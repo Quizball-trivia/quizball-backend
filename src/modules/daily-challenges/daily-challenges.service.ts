@@ -986,6 +986,23 @@ function sharedClub(universe: PassChainUniverse, a: PassChainPlayerRow, b: PassC
   return linksOf(universe, a).find((link) => keys.has(link.key)) ?? null;
 }
 
+/**
+ * The footballers of a puzzle as the game knows them now, each with the clubs and coaches of all his records, and whether
+ * a third man fits right between its two ends (asked only for a longer way). A minute old at most.
+ */
+export async function passChainNow(puzzle: { start_tm_id: number; target_tm_id: number; solution: ReadonlyArray<{ tm_id: number }> }): Promise<{ men: Array<{ tm_id: number; name: Json; clubs: PassChainClub[]; coaches: string[] }>; between: boolean }> {
+  const universe = await loadPassChainUniverse(60_000);
+  const ids = [puzzle.start_tm_id, ...puzzle.solution.map((s) => s.tm_id)];
+  const rows = ids.flatMap((id) => universe.byTm.get(id) ?? []);
+  const [from, target] = [puzzle.start_tm_id, puzzle.target_tm_id].map((id) => universe.byTm.get(id));
+  const between = puzzle.solution.length > 2 && !!from && !!target && universe.players.some((x) =>
+    !universe.oneMan(x.id, from.id) && !universe.oneMan(x.id, target.id) && sharedClub(universe, from, x) !== null && sharedClub(universe, x, target) !== null);
+  return {
+    men: rows.map((row) => { const links = linksOf(universe, row); return { tm_id: row.tm_id, name: row.name, clubs: links.filter((l) => l.kind === 'club'), coaches: links.filter((l) => l.kind === 'manager').map((l) => l.key) }; }),
+    between,
+  };
+}
+
 function toPassChainSessionPlayer(row: PassChainPlayerRow, locale?: string) {
   return {
     id: row.id,

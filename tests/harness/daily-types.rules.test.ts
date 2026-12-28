@@ -414,16 +414,20 @@ describe('from one step to the next', () => {
     // Through all of them: live, taken out later, or changed by somebody before it went live.
     for (const r of [{ state: 'published', said: {} }, { state: 'undone', said: {} }, { state: 'dropped', said: { ended: 'ready' } }]) expect([R.placeOf(r), words(r)]).toEqual([5, 'passed passed passed passed passed']);
   });
-  it('a name the translator had to write again is no answer any more', () => {
-    const asked = R.toWrite(career())!;
-    const texts = Object.fromEntries(Object.entries(asked.texts as Record<string, string>).map(([k, t]) => [k, inAll(t)])) as Record<string, J>;
-    const first = R.written(career(), asked, { ...texts, name: { ...texts.name, ka: 'Zed Sun' } });
-    expect((first.payload as J).accepted_answers).toContain('Zed Sun');
-    const again = R.written(first, R.toWrite(first)!, { name: { ka: texts.name!.ka } });
-    expect(R.languageFaults(again)).toEqual([]);
-    expect((again.payload as J).accepted_answers).toContain(texts.name!.ka);
-    expect((again.payload as J).accepted_answers).not.toContain('Zed Sun');
-    expect((again.payload as J).accepted_answers).toContain('Vexo Lunardi');
+  it('a name the translator had to write again is no answer any more in a line-up, and stays one where the question had it', () => {
+    const again = (d: R.TypeDraft, key: string): [first: J, then: J, right: string] => {
+      const asked = R.toWrite(d)!;
+      const texts = Object.fromEntries(Object.entries(asked.texts as Record<string, string>).map(([k, t]) => [k, inAll(t)])) as Record<string, J>;
+      const first = R.written(d, asked, { ...texts, [key]: { ...texts[key], ka: 'Zed Sun' } });
+      const then = R.written(first, R.toWrite(first)!, { [key]: { ka: texts[key]!.ka } });
+      expect(R.languageFaults(then)).toEqual([]);
+      return [first.payload as J, then.payload as J, texts[key]!.ka];
+    };
+    const [first, then, right] = again(lineUp(), 'p11');
+    expect(first.slots[10].accepted_answers).toContain('Zed Sun');
+    expect(then.slots[10].accepted_answers).toEqual(expect.arrayContaining(['Vexo Lunardi', right]));
+    expect(then.slots[10].accepted_answers).not.toContain('Zed Sun');
+    expect(again(career(), 'name')[1].accepted_answers).toEqual(expect.arrayContaining(['Vexo Lunardi', 'Zed Sun']));
   });
   it('has a weak translation written again instead of dropping the question', () => {
     const d = statement();
@@ -554,6 +558,13 @@ describe('a line-up of Missing XI', () => {
     // One other man is asked about once more, and never goes on; the same surname with another first name is another man.
     expect(read([...men().slice(0, 10), 'Zed Sun'])).toMatchObject({ say: 'again', why: expect.stringContaining('without Vexo Lunardi; with Zed Sun') });
     expect(read([...men().slice(0, 10), 'Zed Lunardi']).say).toBe('again');
+    expect(read([...men().slice(0, 10), 'Vito Lunardi']).say).toBe('again');
+    // The short form of his own first name, or the long one, is still he.
+    expect(read([...men().slice(0, 10), 'Vexonio Lunardi']).say).toBe('go');
+    // One letter apart is another man: brothers.
+    const brother = lineUp([...men().slice(0, 10), 'Marco Quillon']);
+    const said = (name: string) => R.readBlind(brother, 's', { verdict: 'ok', how: 'known', answer: [...men().slice(0, 10), name], also: [], url: '', note: '' }).say;
+    expect(['Mario Quillon', 'Marco Quillon', 'M. Quillon', 'Marco Zed Quillon', 'Marco Quilon'].map(said)).toEqual(['again', 'go', 'go', 'go', 'go']);
     // As fans write them: a surname, a first letter.
     expect(read([...men().slice(0, 9).map((m) => m.split(' ')[1]!), 'U. Ray', 'Lunardi']).say).toBe('go');
     // One name of the checker's stands for one man only.
@@ -597,6 +608,12 @@ describe('a line-up of Missing XI', () => {
     const { es: _, ...less } = texts.match!;
     expect(R.languageFaults(R.written(lineUp(), asked, { ...texts, match: less }))).toEqual([{ key: 'match', lang: 'es', why: 'missing' }]);
     expect(R.languageFaults(R.written(lineUp(), asked, { ...texts, match: { ...less, es: 'Moon Cup 2041 Final' } }))).toEqual([{ key: 'match', lang: 'es', why: 'left in English' }]);
+  });
+  it('is another one for the maker once its shape or a place in it was put right', () => {
+    const was = R.wordsOf(lineUp());
+    expect(R.wordsOf(lineUp(undefined, { formation: '4-3-3' }))).not.toBe(was);
+    expect(R.wordsOf(lineUp(undefined, { slots: slots(4, { x: 60 }) }))).not.toBe(was);
+    expect(R.wordsOf(lineUp(undefined, { score_checked: '2041-07-09' }))).toBe(was);
   });
   it('is taken only once its own switch is on', () => { expect(R.OWN_SWITCH.missing_xi).toBe('types.missing_xi'); });
 });
@@ -649,16 +666,20 @@ describe('a puzzle of Pass Chain', () => {
   });
   it('is walked once more on what the game knows when it goes live', () => {
     const club = (en: string) => ({ key: en, en });
-    const men = [{ tm_id: 700, clubs: [club('Crater City')], coaches: ['x'] }, { tm_id: 701, clubs: [club('Crater City'), club('Orbit Town')], coaches: ['x', 'y'] }, { tm_id: 702, clubs: [club('Orbit Town')], coaches: ['y'] }];
-    const now = (at: number, over: J) => R.chainNow(chain().payload, men.map((m, i) => (i === at ? { ...m, ...over } : m)), false);
-    expect(R.chainNow(chain().payload, men, true)).toBeNull();
-    expect(R.chainNow(chain().payload, men.slice(1), false)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('does not know') });
+    const called = (en: string) => ({ en });
+    const men = [{ tm_id: 700, name: called('Zed Quill'), clubs: [club('Crater City')], coaches: ['x'] }, { tm_id: 701, name: called('Ada Moon'), clubs: [club('Crater City'), club('Orbit Town')], coaches: ['x', 'y'] }, { tm_id: 702, name: called('Orin Vale'), clubs: [club('Orbit Town')], coaches: ['y'] }];
+    const now = (at: number, over: J) => R.chainNow(chain(), men.map((m, i) => (i === at ? { ...m, ...over } : m)), false);
+    expect(R.chainNow(chain(), men, true)).toBeNull();
+    expect(R.chainNow(chain(), men.slice(1), false)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('does not know') });
     expect(now(1, { clubs: [club('Orbit Town')] })).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Crater City') });
     expect(now(2, { clubs: [club('Orbit Town'), club('Crater City')] })).toMatchObject({ state: 'refused' });
     expect(now(2, { coaches: ['x'] })).toMatchObject({ state: 'refused', reason: expect.stringContaining('share a club or a coach') });
-    const long = [men[0]!, men[1]!, { tm_id: 703, clubs: [club('Orbit Town'), club('Comet Rovers')], coaches: [] }, { tm_id: 702, clubs: [club('Comet Rovers')], coaches: [] }];
-    expect(R.chainNow(three().payload, long, false)).toBeNull();
-    expect(R.chainNow(three().payload, long, true)).toMatchObject({ state: 'refused', reason: expect.stringContaining('shorter way') });
+    const long = [men[0]!, men[1]!, { tm_id: 703, name: called('Bo Crater'), clubs: [club('Orbit Town'), club('Comet Rovers')], coaches: [] }, { tm_id: 702, name: called('Orin Vale'), clubs: [club('Comet Rovers')], coaches: [] }];
+    expect(R.chainNow(three(), long, false)).toBeNull();
+    expect(R.chainNow(three(), long, true)).toMatchObject({ state: 'refused', reason: expect.stringContaining('shorter way') });
+    // The game shows its own names: one it writes another way by now, in any language, was read by nobody.
+    expect(now(1, { name: called('Ada Mohn') })).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Ada Moon in another way') });
+    expect(now(2, { name: { en: 'Orin Vale', de: 'Orin Wahl' } })).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Orin Vale in another way') });
   });
   it('has its title in every language from the names in it, and its last man is the one it leads to', () => {
     const d = inEvery(chain());

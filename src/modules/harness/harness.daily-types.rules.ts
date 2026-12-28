@@ -158,7 +158,7 @@ export function wordsOf(d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>): stri
   const facts = d.kind === 'true_false' || d.kind === 'imposter_multi_select' ? arr(p.options).map((o) => obj(o).is_correct === true)
     : d.kind === 'put_in_order' ? arr(p.items).map((i) => obj(i).sort_value)
     : d.kind === 'high_low' ? arr(p.matchups).map((m) => [obj(m).left_value, obj(m).right_value])
-    : d.kind === 'missing_xi' ? [p.date, p.score, ...arr(p.slots).map((m) => [obj(m).number, obj(m).position])]
+    : d.kind === 'missing_xi' ? [p.date, p.score, p.formation, ...arr(p.slots).map(obj).map((m) => [m.number, m.position, m.x, m.y, m.id])]
     : d.kind === 'pass_chain' ? [p.start_tm_id, p.par, ...arr(p.solution).map((s) => obj(s).tm_id)] : [];
   return createHash('sha256').update(JSON.stringify([d.kind, slotsOf(d).map((s) => s.text.en ?? ''), facts])).digest('hex').slice(0, 32);
 }
@@ -270,9 +270,7 @@ function lineUpFaults(p: J): string[] {
   return faults;
 }
 
-// ── repeats ────────────────────────────────────────────────────────────────
-
-export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Whose line-up it is, and the day of its match where it has one. */ side?: string; day?: string }
+// ── a chain of footballers ─────────────────────────────────────────────────
 
 /** A puzzle with one man between has to have this many who fit there, or only a scholar finds one. */
 const LEAST_BRIDGES = 3;
@@ -289,18 +287,22 @@ function chainFaults(p: J): string[] {
   return faults;
 }
 
-/** A footballer as the game links him: by the clubs and the coaches he had. */
-export interface ChainMan { tm_id: number; clubs: ReadonlyArray<{ key: string; en: string }>; coaches: readonly string[] }
+/** A footballer as the game shows and links him: by the clubs and the coaches of every record it has of him. */
+export interface ChainMan { tm_id: number; name: unknown; clubs: ReadonlyArray<{ key: string; en: string }>; coaches: readonly string[] }
 /**
  * Pure: why a chain that passed every step cannot be played as the game knows its footballers now: careers go on while it is
  * checked. `between`: somebody fits right between the two. It may stand again later when a name or a man is only missing.
  */
-export function chainNow(payload: unknown, men: readonly ChainMan[], between: boolean): { state: 'refused' | 'dropped'; reason: string } | null {
-  const p = obj(payload);
+export function chainNow(d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>, men: readonly ChainMan[], between: boolean): { state: 'refused' | 'dropped'; reason: string } | null {
+  const p = obj(d.payload);
   const way = arr(p.solution).map(obj);
   const [first, ...rest] = [p.start_tm_id, ...way.map((s) => s.tm_id)].map((id) => men.find((m) => m.tm_id === id));
   if (!first || rest.some((m) => !m)) return { state: 'dropped', reason: 'The game does not know a footballer of it' };
   const all = [first, ...(rest as ChainMan[])];
+  // The game shows them under its own names, and those were read in no language if they are others.
+  const read = [slotsOf(d)[0]!.text, ...way.map((s) => textOf(s.name))];
+  const other = all.findIndex((m, i) => ROOM_LOCALES.some((l) => textOf(m.name)[l] !== read[i]![l]));
+  if (other >= 0) return { state: 'dropped', reason: `The game writes ${read[other]!.en} in another way now` };
   const lost = way.findIndex((s, i) => !all[i]!.clubs.some((c) => c.en === en(s.via) && all[i + 1]!.clubs.some((o) => o.key === c.key)));
   if (lost >= 0) return { state: 'dropped', reason: `The game does not link ${en(way[lost]!.via)} to both of its men` };
   const keys = (m: ChainMan) => [...m.clubs.map((c) => c.key), ...m.coaches];
@@ -311,7 +313,7 @@ export function chainNow(payload: unknown, men: readonly ChainMan[], between: bo
 
 // ── repeats ────────────────────────────────────────────────────────────────
 
-export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Who its two footballers are, whichever comes first and however they are written. */ ends?: string }
+export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Whose line-up it is, and the day of its match where it has one. */ side?: string; day?: string; /** Who its two footballers are, whichever comes first and however they are written. */ ends?: string }
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa these those order by from first last most team teams club clubs player players name'.split(' '));
 const wordSet = (s: string) => new Set(normalizeAnswer(s).split(' ').filter((w) => w && !STOP.has(w)));
 const YEARS = /\b(1[89]|20)\d\d\b/g;
@@ -457,6 +459,11 @@ export function sameName(theirs: string, accepted: readonly string[], display: s
   // One word alone may be somebody else's first name or surname.
   return short.length >= 2 && short.every((w) => long.includes(w));
 }
+/** Pure: whether two first names can be one man's: the same, an initial, or the short form of the other. */
+const firstNames = (a: string, b: string) => {
+  const [short, long] = [a, b].map((x) => x.replace(/[jy]/g, 'i')).sort((x, y) => x.length - y.length) as [string, string];
+  return short.length === 1 || short.length >= 3 ? long.startsWith(short) : short === long;
+};
 /** Pure: whether a name the checker gave is this man of a line-up. A surname alone is enough, one with another first name before it is not. */
 function thisMan(m: J, theirs: string): boolean {
   const shown = en(m.name);
@@ -464,7 +471,13 @@ function thisMan(m: J, theirs: string): boolean {
   const [x, y] = [words(theirs), words(shown)];
   const names = list(m.accepted_answers);
   if (x.length < 2 || y.length < 2) return sameName(theirs, names, shown) || x.at(-1) === y.at(-1) || (y.length === 1 && x.includes(y[0]!));
-  return sameName(theirs, names.filter((n) => words(n).length > 1), shown) || (x.at(-1) === y.at(-1) && x[0]![0] === y[0]![0]);
+  return [shown, ...names].some((name) => {
+    const his = words(name);
+    if (his.length < 2) return false;
+    if (his.at(-1) !== x.at(-1)) return sameName(theirs, [], name);
+    // A slip in a first name is not forgiven here: brothers and namesakes are one letter apart.
+    return firstNames(x[0]!, his[0]!) || (his.length <= x.length ? his.every((w) => x.includes(w)) : x.every((w) => his.includes(w)));
+  });
 }
 /** Pure: every man with a name of the checker's that is his alone, and who is left over on both sides. */
 function eachHisOwn(men: readonly J[], theirs: readonly string[]): { less: string[]; more: string[] } {
@@ -911,7 +924,8 @@ export function written(d: TypeDraft, asked: J, texts: unknown): TypeDraft {
     out[s.key] = { ...latin, ...Object.fromEntries(languages.flatMap((l) => (here[l] ? [[l, here[l]!]] : []))) };
     for (const [lang, text] of Object.entries(s.text)) if (out[s.key]![lang] && out[s.key]![lang] !== text) wrong.push({ lang, text: text! });
   }
-  return { ...d, ...withTexts(withoutNames(d, wrong), out) };
+  // The other kinds may have the replaced spelling from whoever wrote the question, as an answer of its own.
+  return { ...d, ...withTexts(d.kind === 'missing_xi' ? withoutNames(d, wrong) : d, out) };
 }
 /** Pure: all texts as the last reader gets them. */
 export const allTexts = (d: TypeDraft): Record<string, Text> => Object.fromEntries(ownTexts(d).map((s) => [s.key, Object.fromEntries(ROOM_LOCALES.map((l) => [l, s.text[l] ?? '']))]));

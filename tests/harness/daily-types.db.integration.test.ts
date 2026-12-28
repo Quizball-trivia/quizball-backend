@@ -25,6 +25,11 @@ const PARTNER = 'moon-partner';
 /** Late in the evening of a day in Tbilisi, `days` after today. */
 const late = (days = 0) => new Date(`${new Date(Date.now() + days * 86_400_000).toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' })}T19:30:00Z`);
 
+/** The game keeps its footballers for a minute: every test comes a minute after the last one. */
+const clock = Date.now.bind(Date);
+let ahead = 0;
+vi.spyOn(Date, 'now').mockImplementation(() => clock() + ahead);
+
 describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
   let perDay = 40;
   const s = () => db.sql;
@@ -84,6 +89,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
   });
   afterAll(async () => { await db.sql?.end(); });
   beforeEach(async () => {
+    ahead += 61_000;
     await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'types_')`; await s()`DELETE FROM harness.type_drafts`; await s()`DELETE FROM harness.content_marks`; await s()`DELETE FROM partner_content_pool`;
     await s()`DELETE FROM harness.quality_readings WHERE game = 'daily-challenges'`; await s()`DELETE FROM harness.events WHERE type = 'daily_types'`;
     await s()`DELETE FROM questions WHERE category_id = ANY(${[HOME, OPEN, CLOSED]}::uuid[])`; await s()`DELETE FROM daily_challenge_configs`;
@@ -91,7 +97,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await s()`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES ('careerPath', true, ${s().json({ categoryIds: [HOME] })}), ('clues', true, ${s().json({ categoryIds: [] })})`;
     // The footballers of the chain in the fixtures, as the game links them.
     await s()`DELETE FROM pass_chain_players WHERE tm_id BETWEEN 700 AND 702`;
-    for (const [id, name, clubs] of [[700, 'Zed Quill', ['Crater City']], [701, 'Ada Moon', ['Crater City', 'Orbit Town']], [702, 'Orin Vale', ['Orbit Town']]] as const) await s()`INSERT INTO pass_chain_players (id, tm_id, name, clubs) VALUES (gen_random_uuid(), ${id}, ${s().json({ en: name })}, ${s().json(clubs.map((en) => ({ key: en, en })))})`;
+    for (const [id, name, clubs] of [[700, 'Zed Quill', ['Crater City']], [701, 'Ada Moon', ['Crater City', 'Orbit Town']], [702, 'Orin Vale', ['Orbit Town']]] as const) await s()`INSERT INTO pass_chain_players (id, tm_id, name, clubs) VALUES (gen_random_uuid(), ${id}, ${s().json(inAll(name))}, ${s().json(clubs.map((en) => ({ key: en, en })))})`;
     // Another number each time: a server looks for a day's drafts once.
     perDay += 1;
     await set('types.on', true); await set('types.per_day', perDay); await set('types.partner', false); await set('types.missing_xi', true); await set('types.pass_chain', true);
@@ -174,6 +180,74 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await through();
     expect(await line(id)).toMatchObject({ state: 'refused', reason: expect.stringContaining('share a club') });
     expect((await question(id)).status).toBe('draft');
+  });
+
+  it('a puzzle whose footballer the game writes in another way by now is not put live with the old name', async () => {
+    const id = await add(chain());
+    await dailyTypes.runDue(late());
+    await s()`UPDATE pass_chain_players SET name = name || '{"de":"Ada Mohn"}' WHERE tm_id = 701`;
+    await through();
+    expect(await line(id)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('in another way now') });
+    expect((await question(id)).status).toBe('draft');
+  });
+
+  it('a puzzle taken back is only put away: whoever has it in the day plays it to its end', async () => {
+    const id = await add(chain());
+    await through();
+    const live = await question(id);
+    expect(live.status).toBe('published');
+    expect(await dailyTypes.undo({ ids: [id] }, 'Nino')).toMatchObject({ undone: 1 });
+    expect(await question(id)).toEqual({ ...live, status: 'archived' });
+    expect(await line(id)).toMatchObject({ state: 'undone', undone_by: 'Nino' });
+    expect(await through(undefined, late(8))).toEqual([]);
+  });
+
+  it('puts nothing live any more from the moment its switch goes off, also in the middle of a round', async () => {
+    const ids = [await add(lineUp()), await add(chain(), { age: 1 })];
+    await through((step) => (step === 'read' ? null : undefined));
+    await s()`UPDATE harness.jobs SET status = 'cancelled', lease_token = NULL WHERE starts_with(kind, 'types_') AND status IN ('queued', 'running')`;
+    await s()`UPDATE harness.type_drafts SET state = 'ready', job_id = NULL, created_at = now() - make_interval(mins => CASE WHEN question_id = ${ids[0]!} THEN 2 ELSE 1 END)`;
+    // The first one that goes live takes both switches with it.
+    await s().unsafe(`CREATE OR REPLACE FUNCTION test_switch_off() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE harness.policies SET value = 'false' WHERE key IN ('types.missing_xi', 'types.pass_chain'); RETURN NEW; END $$;
+      CREATE TRIGGER test_switch_off AFTER UPDATE ON questions FOR EACH ROW WHEN (NEW.status = 'published') EXECUTE FUNCTION test_switch_off()`);
+    try { await dailyTypes.runDue(late()); } finally { await s().unsafe('DROP TRIGGER test_switch_off ON questions; DROP FUNCTION test_switch_off()'); }
+    expect((await Promise.all(ids.map(question))).map((q) => q.status).sort()).toEqual(['draft', 'published']);
+    expect((await Promise.all(ids.map(line))).map((l) => l.state).sort()).toEqual(['published', 'ready']);
+  });
+
+  it('tells the agent which switches a call hangs on', async () => {
+    await add(lineUp()); await add(statement(), { age: 1 });
+    await dailyTypes.runDue(late());
+    const inputs = async () => (await s()<J[]>`SELECT input FROM harness.jobs WHERE starts_with(kind, 'types_') AND status = 'queued'`).map((j) => j.input.switches);
+    expect(await inputs()).toEqual([['types.missing_xi']]);
+    await s()`DELETE FROM harness.jobs WHERE starts_with(kind, 'types_')`; await s()`DELETE FROM harness.type_drafts`; await s()`DELETE FROM questions WHERE type = 'missing_xi'`;
+    await set('types.per_day', perDay += 1);
+    await dailyTypes.runDue(late());
+    expect(await inputs()).toEqual([undefined]);
+  });
+
+  it('an older backend can come back: the rows it cannot read are laid aside, and are there again afterwards', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const [xi, puzzle, other] = [await add(lineUp()), await add(chain(), { age: 1 }), await add(statement(), { age: 2 })];
+    await dailyTypes.runDue(late());
+    const were = await s()<J[]>`SELECT id, question_id, state FROM harness.type_drafts ORDER BY id`;
+    const one = await s().reserve();
+    const texts = await Promise.all(['20261230260000_types_missing_xi', '20261230270000_types_pass_chain'].map((f) => readFile(`supabase/rollbacks/${f}_rollback.sql`, 'utf8')));
+    try {
+      // Twice: whoever is not sure that it ran runs it again.
+      for (const text of [...texts, ...texts]) await one.unsafe(text);
+      expect((await s()<J[]>`SELECT question_id FROM harness.type_drafts`).map((r) => r.question_id)).toEqual([other]);
+      expect(await s()`SELECT value FROM harness.policies WHERE key IN ('types.missing_xi', 'types.pass_chain')`).toEqual([{ value: false }, { value: false }]);
+      expect(await s()`SELECT 1 FROM harness.jobs WHERE starts_with(kind, 'types_') AND status = 'queued'`).toHaveLength(0);
+      for (const id of [xi, puzzle, other]) expect((await question(id)).status).toBe('draft');
+      // The way forward, as each file's header says it.
+      for (const text of texts) await one.unsafe(text.split('\n').filter((l) => l.startsWith('--   ')).map((l) => l.slice(5)).join('\n'));
+      expect(await s()`SELECT id, question_id, state FROM harness.type_drafts ORDER BY id`).toEqual(were);
+      expect(await s()`SELECT 1 FROM harness.type_drafts_aside`).toHaveLength(0);
+      await set('types.missing_xi', true); await set('types.pass_chain', true);
+      await through();
+      for (const id of [xi, puzzle, other]) expect((await question(id)).status).toBe('published');
+    } finally { one.release(); await s()`DROP TABLE IF EXISTS harness.type_drafts_aside`; }
   });
 
   it('refuses a puzzle with two footballers the game has already, also the other way round', async () => {
@@ -529,7 +603,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     const page = await SHELVES.types.items('daily-challenges', { page: 0 });
     expect(page.items.map((i) => [i.id === good, i.madeBy])).toEqual([[true, 'Daily questions maker'], [false, 'Loaded by a person']]);
     expect(page.items[0]).toMatchObject({ live: true, missing: [], sources: ['https://records.moonleague.org/cup'], note: expect.stringContaining('checked on web pages') });
-    expect(Date.now() - Date.parse(page.items[0]!.madeAt!)).toBeLessThan(120_000);
+    expect(clock() - Date.parse(page.items[0]!.madeAt!)).toBeLessThan(120_000);
     // The judge's word stands at the question as HQ reads it now.
     expect((await qualityReader.onPage('daily-challenges', 'types', page)).items[0]!.quality).toMatchObject({ verdict: 'good', right: 55 });
     expect(await SHELVES.stopped.groups('daily-challenges')).toMatchObject([{ key: 'clue_chain', name: 'Who Am I?', off: 1 }]);

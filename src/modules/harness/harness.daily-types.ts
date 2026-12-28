@@ -2,10 +2,11 @@ import { BadRequestError, ConflictError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { PARTNER_DAILY_RULES, type BankRow, type PartnerDailyGameId } from '../partners/games/dailies/daily-rules.js';
+import { passChainNow } from '../daily-challenges/daily-challenges.service.js';
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
-import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type ChainMan, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
 // answer → facts → translation → last reading, and what passes all five is published by itself. The agents only answer;
@@ -197,24 +198,17 @@ export function stillFits(now: { status: string; visibility: string; ranked_elig
   return twin ? { state: 'refused', reason: `The game has it already: “${twin.title.slice(0, 160)}”` } : null;
 }
 
-/** A chain walked once more on what the game itself knows at this moment. */
-async function chainFault(tx: Db, payload: unknown): Promise<ReturnType<typeof chainNow>> {
-  const p = payload as { start_tm_id: number; target_tm_id: number; solution: Array<{ tm_id: number }> };
-  const ends = [p.start_tm_id, p.target_tm_id];
-  const men = await tx<ChainMan[]>`
-    SELECT tm_id, (SELECT coalesce(jsonb_agg(jsonb_build_object('key', c ->> 'key', 'en', c ->> 'en')), '[]') FROM jsonb_array_elements(clubs) c) AS clubs, ARRAY(SELECT m ->> 'key' FROM jsonb_array_elements(managers) m) AS coaches
-      FROM pass_chain_players WHERE tm_id = ANY(${[...ends, ...p.solution.map((s) => s.tm_id)]}::int[])`;
-  const keys = (id: number) => { const m = men.find((x) => x.tm_id === id); return m ? [...m.clubs.map((c) => c.key), ...m.coaches] : []; };
-  const [between] = p.solution.length < 3 ? [] : await tx`
-    SELECT 1 FROM pass_chain_players x CROSS JOIN LATERAL (SELECT array_agg(e ->> 'key') AS keys FROM jsonb_array_elements(x.clubs || x.managers) e) k
-     WHERE x.tm_id <> ALL(${ends}::int[]) AND k.keys && ${keys(ends[0]!)}::text[] AND k.keys && ${keys(ends[1]!)}::text[] LIMIT 1`;
-  return chainNow(payload, men, !!between);
-}
-
 const model = (step: unknown) => String((step as J | undefined)?.model ?? '').slice(0, 80);
+/** A chain walked once more as the game walks it, on what it knows at this moment. */
+async function chainFault(next: TypeDraft): Promise<ReturnType<typeof chainNow>> {
+  const { men, between } = await passChainNow(next.payload as Parameters<typeof passChainNow>[0]);
+  return chainNow(next, men, between);
+}
 async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: boolean } | null> {
   const [row] = await tx<Row[]>`SELECT * FROM harness.type_drafts WHERE id = ${id} AND state = 'ready' FOR UPDATE`;
-  if (!row) return null;
+  // Asked for each one: somebody may switch it off while a hundred of them go in.
+  const rules = await rulesNow(tx);
+  if (!row || !rules.on || rules.off.includes(row.kind)) return null;
   const [q] = await tx<Array<Stored & { status: string; visibility: string; ranked_eligible: boolean }>>`
     SELECT q.status, q.visibility, q.ranked_eligible, q.prompt, q.explanation, q.category_id, q.difficulty, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id
      WHERE q.id = ${row.question_id} AND q.type = ${row.kind} FOR UPDATE OF q, p`;
@@ -222,7 +216,7 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const bad = (await badMarks(tx, [row.question_id])).get(row.question_id);
   // What came into the game since the draft was compared with all of it.
   const before = await beforeOf(tx, tx`q.type = ${row.kind} AND q.status = 'published' AND q.updated_at > (SELECT created_at - interval '1 hour' FROM harness.type_drafts WHERE id = ${id})`);
-  const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, before, row.question_id) ?? (row.kind === 'pass_chain' ? await chainFault(tx, next.payload) : null);
+  const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, before, row.question_id) ?? (row.kind === 'pass_chain' ? await chainFault(next) : null);
   const home = (await homes(tx)).get(row.kind);
   const category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
   const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
@@ -246,7 +240,7 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   return { kind: row.kind, out: false };
 }
 
-/** Puts a question back as it was before the line published it, and takes it out of the partners' pools. */
+/** Puts a question back as it was before the line published it (a chain is only put away), and takes it out of the partners' pools. */
 async function takeBack(tx: Db, row: Pick<Row, 'id' | 'question_id' | 'kind' | 'before' | 'after'> & { partner: PartnerRow[] | null }, by: string, partnerOnly = false): Promise<void> {
   if (row.partner?.length) await tx`
     UPDATE partner_content_pool p SET active = false FROM jsonb_to_recordset(${json(tx, row.partner)}::jsonb) AS r(slug text, game text)
@@ -257,8 +251,10 @@ async function takeBack(tx: Db, row: Pick<Row, 'id' | 'question_id' | 'kind' | '
   }
   const [now] = await tx<Array<{ prompt: unknown; payload: unknown; status: string }>>`
     SELECT q.prompt, q.status, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${row.question_id} FOR UPDATE OF q, p`;
+  // A chain is asked for again with every name a player types: whoever has it in the day he was given plays it to its end.
+  if (row.kind === 'pass_chain') await tx`UPDATE questions SET status = 'archived' WHERE id = ${row.question_id} AND status = 'published'`;
   // Whatever a person has changed since is kept; the question leaves the game all the same.
-  if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {})) {
+  else if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {})) {
     await tx`UPDATE question_payloads SET payload = ${json(tx, row.before.payload)} WHERE question_id = ${row.question_id}`;
     await tx`UPDATE questions SET status = 'draft', prompt = ${json(tx, row.before.prompt)}, explanation = ${row.before.explanation == null ? null : json(tx, row.before.explanation)}, category_id = ${row.before.category_id} WHERE id = ${row.question_id}`;
   } else if (now?.status === 'published') await tx`UPDATE questions SET status = 'draft' WHERE id = ${row.question_id}`;
@@ -470,10 +466,12 @@ export const dailyTypes = {
   },
 };
 
+/** Pure: the switches of the kinds in a call beside the maker's own: the agent asks for them once more before it begins. */
+const switchesOf = (rows: readonly Row[]): J => { const keys = [...new Set(rows.flatMap((r) => OWN_SWITCH[r.kind] ?? []))]; return keys.length ? { switches: keys } : {}; };
 /** Pure: what the agent of a step gets. */
 function inputFor(step: Step, rows: readonly Row[], live: readonly Before[]): J {
-  if (step === 'judge') return judgeInput(rows.map((r) => ({ id: r.id, draft: draftOf(r), near: nearest(asBefore(r.question_id, draftOf(r)), live) })));
-  const input: J = { game: 'daily-challenges', items: rows.map((r) => ({ id: r.id, ...askFor(onItsWay(r)) })) };
+  if (step === 'judge') return { ...switchesOf(rows), ...judgeInput(rows.map((r) => ({ id: r.id, draft: draftOf(r), near: nearest(asBefore(r.question_id, draftOf(r)), live) }))) };
+  const input: J = { game: 'daily-challenges', items: rows.map((r) => ({ id: r.id, ...askFor(onItsWay(r)) })), ...switchesOf(rows) };
   // Who wrote these words, translator or reader, must not be the one who checks them. (The same for all of a call: `calls`.)
   return step === 'read' ? { ...input, wrote: writersOf(rows[0]!.said) } : input;
 }

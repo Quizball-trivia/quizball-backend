@@ -209,7 +209,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
    */
   async function recordOrUnrank(tx: Tx, row: Row, at: number): Promise<Row> {
     const saved = await recordProjection(tx, row, at);
-    if (!saved.ranked || saved.done || rules.project(saved.state, at) === saved.state) return saved;
+    if (!saved.ranked || saved.done || rules.project(saved.state, at) === saved.state || rules.pending?.(saved.state, at)) return saved;
     const unranked = await deps.repo.unrankClosedRun(tx, saved.id);
     return unranked ? recordProjection(tx, unranked, at) : saved;
   }

@@ -166,6 +166,23 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       expect(settle).toHaveBeenCalledTimes(3);
     });
 
+    it('never turns a verdict it could not deliver into "nobody knows", and drops the row once the check is too old', async () => {
+      const { given, lookups } = server();
+      const broken = server({ give: async () => { throw new Error('no database'); } });
+      await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, runs) VALUES ('league-0', 'brenmoor', 'brenmoor', '2026-12-21', ${[RUNS[0]]}::uuid[])`;
+      for (let tries = 1; tries <= 5; tries += 1) {
+        await broken.lookups.run();
+        expect(await left()).toMatchObject([{ tries, busy: false }]);
+        await due();
+      }
+      await lookups.run();
+      expect(given).toEqual(['0:brenmoor:true']);
+      expect(await left()).toEqual([]);
+      await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, runs, created_at) VALUES ('league-0', 'ostra', 'ostra', '2026-12-21', ${[RUNS[0]]}::uuid[], now() - interval '11 minutes')`;
+      await broken.lookups.run();
+      expect(await left()).toEqual([]);
+    });
+
     it('goes on after a server that stopped in the middle, and keeps a run whose kick is with the judge', async () => {
       const gone = server({ settle: () => new Promise(() => {}) });
       await gone.lookups.add(lookup(RUNS[0]));

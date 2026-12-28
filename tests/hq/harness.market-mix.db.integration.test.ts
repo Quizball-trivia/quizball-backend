@@ -11,7 +11,7 @@ const { member, catalog, note } = vi.hoisted(() => ({ member: vi.fn(), catalog: 
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
 vi.mock('../../src/modules/harness/harness.repo.js', () => ({ harnessRepo: { categoryMarkets: async () => [{ category_id: moon, market: 'ar', market_only: false }], note } }));
-vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({ zoneCategoryCatalog: { get: async () => catalog.value } }));
+vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({ zoneCategoryCatalog: { get: async () => catalog.value, read: async () => ({ value: catalog.value, oldSince: null }) } }));
 
 const url = process.env.MARKET_MIX_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');

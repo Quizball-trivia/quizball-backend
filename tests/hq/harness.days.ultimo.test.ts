@@ -18,19 +18,11 @@ const localized = (names = CLUBS, over: Record<string, unknown> = {}) => ({
 });
 
 describe('day builder: Último', () => {
-  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
+  it.each(['it', 'id', 'ar'])('refuses a round without %s, missing or empty', (locale) => {
     const data = localized();
     const row = data.title;
     delete (row as Record<string, string>)[locale];
-    expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(true);
-    (row as Record<string, string>)[locale] = '   ';
     expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(false);
-  });
-  it.each(['it', 'id', 'ar'])('keeps queued rounds without %s and rejects empty translations', (locale) => {
-    const data = localized();
-    const row = data.title;
-    delete (row as Record<string, string>)[locale];
-    expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(true);
     (row as Record<string, string>)[locale] = '   ';
     expect(ultimoCategory(1, 'easy', checked(), data).ok).toBe(false);
   });

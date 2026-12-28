@@ -22,6 +22,8 @@ export interface VersionCache<Index = ScopableIndex> {
   held(version: string): Index | undefined;
   /** One version, loaded once per process (a failed load is not remembered); concurrent callers share the load. */
   get(version: string): Promise<Index>;
+  /** Loads a version this process holds once more; the one it holds stays in use until then. */
+  loadAgain(version: string): Promise<void>;
   forget(): void;
 }
 
@@ -29,6 +31,16 @@ export interface VersionCache<Index = ScopableIndex> {
 export function createVersionCache<Index = ScopableIndex>(load: (version: string) => Promise<Index>, maxHeld: number): VersionCache<Index> {
   const held = new Map<string, Index>();
   const loading = new Map<string, Promise<Index>>();
+  /** Asked for while it loads again after it was dropped: kept then. */
+  const wanted = new Set<string>();
+  const keep = (version: string, index: Index): void => {
+    held.delete(version);
+    held.set(version, index);
+    for (const id of held.keys()) {
+      if (held.size <= maxHeld) break;
+      held.delete(id);
+    }
+  };
   const heldIndex = (version: string): Index | undefined => {
     const index = held.get(version);
     if (index) {
@@ -43,23 +55,42 @@ export function createVersionCache<Index = ScopableIndex>(load: (version: string
       const ready = heldIndex(version);
       if (ready) return Promise.resolve(ready);
       const pending = loading.get(version);
-      if (pending) return pending;
+      if (pending) {
+        wanted.add(version);
+        return pending;
+      }
       const started = load(version).then((index) => {
-        held.set(version, index);
-        for (const id of held.keys()) {
-          if (held.size <= maxHeld) break;
-          held.delete(id);
-        }
+        keep(version, index);
         return index;
       }).finally(() => {
-        if (loading.get(version) === started) loading.delete(version);
+        if (loading.get(version) === started) {
+          loading.delete(version);
+          wanted.delete(version);
+        }
       });
       loading.set(version, started);
       return started;
     },
+    async loadAgain(version) {
+      if (!held.has(version) && !loading.has(version)) return;
+      await loading.get(version);
+      const again = load(version);
+      loading.set(version, again);
+      try {
+        const index = await again;
+        if (held.has(version)) held.set(version, index);
+        else if (wanted.has(version)) keep(version, index);
+      } finally {
+        if (loading.get(version) === again) {
+          loading.delete(version);
+          wanted.delete(version);
+        }
+      }
+    },
     forget() {
       held.clear();
       loading.clear();
+      wanted.clear();
     },
   };
 }

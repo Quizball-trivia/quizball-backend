@@ -48,6 +48,14 @@ describe('Countdown duel', () => {
     expect(name(one, c, 0, 'bertolini', T + INTRO_MS + LIST_MS).error).toBe('not_open');
   });
 
+  it('a name that is on no list is kept for the refused answers; one already taken is not', async () => {
+    const c = await content();
+    const s = name(open(c), c, 0, 'alarcon').state;
+    const said = (text: string) => engine.refusedGaps!(s, c, { type: 'name', list: 0, n: 0, text }, name(s, c, 1, text).error!);
+    expect(said('Zzyzzyx')).toMatchObject([{ game: 'countdown', boardKey: c.lists[0].id, verdict: 'miss', text: 'Zzyzzyx' }]);
+    expect(said('alarcon')).toEqual([]);
+  });
+
   it('shows how many answers there are and who took which, never one nobody named until the list closes', async () => {
     const c = await content();
     const s = name(open(c), c, 1, 'castevet').state;

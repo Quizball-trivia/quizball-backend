@@ -13,6 +13,9 @@ import { RANKED_START, skyShotCalendar } from './sky-shot.days.js';
 import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { onSeat } from '../open-answers/open-answers.seat.js';
+import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
+import { safeGap, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
+import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { judge, SEAT_WAIT_MS, type JudgeOptions } from './sky-shot.judge.js';
 import { buildMatcher, type Matcher } from './sky-shot.match.js';
 import * as rules from './sky-shot.rules.js';
@@ -87,6 +90,16 @@ export interface SkyShotDeps {
   checking?: () => boolean;
 }
 
+type Said = { prompt: rules.SkyShotPrompt; result: rules.AnswerResult; locale: string | undefined };
+const GAP_OF: Partial<Record<rules.AnswerResult, GapVerdict>> = { ok: 'accepted', wrong: 'miss', unsure: 'unknown' };
+/** A refused answer, once its move is saved: the record every typing game keeps (content gaps). */
+function recordAnswer(said: Said | null, text: string): void {
+  const verdict = said ? GAP_OF[said.result] : undefined;
+  if (!said || !verdict) return;
+  const gap = safeGap(() => ({ game: 'sky_shot', boardKey: said.prompt.id, context: revisionOf(said.prompt.answers), verdict, text }));
+  if (gap) contentGaps.record({ ...gap, mode: 'daily', locale: said.locale });
+}
+
 /**
  * Sky Shot on the daily-game kit. The kick clock is the server's (the database clock, read after the row lock); a
  * question's answers and their tiers never leave the server, except the few a finished kick shows.
@@ -131,7 +144,9 @@ export function createSkyShotService(deps: SkyShotDeps) {
       type Extra = { result?: rules.AnswerResult; held?: { index: number; at: number; waitMs: number } };
       // The wait is counted from here, before the first write: lookups and locks take from it too, never add to it.
       const started = Date.now();
+      let said: Said | null = null;
       const first = await core.mutate<Extra>(player, runId, version, (s, day, now, stored) => {
+        said = null;
         // The clock ran out before this answer arrived: the kick is over (written now) and the answer does not count.
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const prompt = day.prompts[s.r];
@@ -147,10 +162,14 @@ export function createSkyShotService(deps: SkyShotDeps) {
           return { state: rules.hold(s, now, now + waitMs + HOLD_MARGIN_MS, waitMs > 0), extra: { held: { index: s.r, at: now, waitMs } } };
         }
         const out = rules.answer(s, prompt, matcher, text, now);
+        said = { prompt, result: out.result, locale: s.lc };
         return { state: out.state, extra: { result: out.result } };
       });
       const held = first.held;
-      if (!held) return first;
+      if (!held) {
+        recordAnswer(said, text);
+        return first;
+      }
       const day = (await deps.content()).get(first.state.day);
       const prompt = day?.prompts[held.index];
       const matcher = day?.matchers[held.index];
@@ -163,9 +182,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
         })
         : Promise.resolve(null);
       // The whole check, stored lookups included, ends inside the hold: a verdict after it would be thrown away.
-      const said = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
-      const verdict = said === null && deps.checking && !deps.checking() ? undefined : said;
-      return core.mutate<{ result: rules.AnswerResult }>(player, runId, first.run.version, (s, served, now, stored) => {
+      const checked = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
+      const verdict = checked === null && deps.checking && !deps.checking() ? undefined : checked;
+      const response = await core.mutate<{ result: rules.AnswerResult }>(player, runId, first.run.version, (s, served, now, stored) => {
+        said = null;
         // The hold ran out before the verdict came: the clock has decided.
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const current = served.prompts[s.r];
@@ -175,6 +195,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
         // Judged as of the moment it was typed, against the clock as it was then (the hold's time taken off again).
         const released = rules.release(s);
         const out = rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
+        said = { prompt: current, result: out.result, locale: s.lc };
         const back = rules.giveBack(out.state, now - held.at);
         // Not settled by the verdict, and less time was left to give back than the check took: the clock ran out meanwhile,
         // so the kick ends now, written as of its real deadline (and ranked by it, like any kick that ran out).
@@ -183,6 +204,8 @@ export function createSkyShotService(deps: SkyShotDeps) {
         // It counts from the moment it was typed, also for the day's ranking: the verdict may come after midnight.
         return { state: back, extra: { result: out.result }, settledAt: held.at };
       }, new Date(held.at));
+      recordAnswer(said, text);
+      return response;
     },
 
     current: (player: DailyPlayer, dayId: string | undefined) => core.current(player, dayId),

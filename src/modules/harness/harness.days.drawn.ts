@@ -16,12 +16,12 @@ import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { TOP_TEN } from './harness.days.top10.js';
-import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, foursomeKey, raceDay } from './harness.days.race.js';
+import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, raceRows } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
 import { WORDS_BOARD } from '../room/games/codenames/codenames.rules.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
-import { raceTournamentDataSchema } from '../room/games/football-race/football-race.rules.js';
+import { bringForward, codeOf, markPlain, withWishes, type Leans } from './harness.wishes.days.js';
 
 // Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
 // HQ keeps their days ahead of today by itself: no file, no person, no agent seat.
@@ -52,7 +52,7 @@ const MAKERS = {
   buscaminas: BUSCAMINAS,
   tenable: TOP_TEN,
 } satisfies Record<string, DayMaker>;
-const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
+export const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 
 export const DRAWN_GAMES = {
   'name-chain': { label: 'Name Chain', table: 'name_chain_days', ahead: 30, calendar: nameChainCalendar },
@@ -107,15 +107,15 @@ export function insertOf(table: string, column: string, r: MadeDay): { text: str
   };
 }
 
-async function policy(db: Db, key: string): Promise<unknown> {
+export async function policy(db: Db, key: string): Promise<unknown> {
   const [row] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`;
   return row?.value;
 }
 
 const SCHEDULE = 'schedule';
 
-/** The switches and the missing days, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
-async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<string[] | null> {
+/** The switches and the missing days with the country some lean towards, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
+async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: string[]; leans: Leans } | null> {
   const def = DRAWN_GAMES[game];
   await tx`SET LOCAL lock_timeout = '5s'`;
   await tx`SET LOCAL statement_timeout = '30s'`;
@@ -128,11 +128,11 @@ async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<string[] 
   // Codenames starts on its word boards' first day, so HQ can fill them before it.
   const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : releaseDay(now);
   const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
-  return missingDays(today, ahead, stored, def.calendar.LAST_DAY);
+  return withWishes(tx, game, def.table, today, missingDays(today, ahead, stored, def.calendar.LAST_DAY), stored, def.calendar.LAST_DAY);
 }
 
 /** Stores the days that have no row yet and says so in the log. Returns those it added. */
-async function store(tx: Db, game: DrawnGame, column: string, rows: readonly MadeDay[], by: string): Promise<string[]> {
+async function store(tx: Db, game: DrawnGame, column: string, rows: readonly MadeDay[], by: string, now: Date): Promise<string[]> {
   const def = DRAWN_GAMES[game];
   const added: string[] = [];
   for (const r of rows) {
@@ -142,6 +142,10 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
     added.push(r.day);
     await makerOf(game)?.stored?.(tx, r);
   }
+  const maker = makerOf(game);
+  const today = releaseDay(now);
+  await markPlain(tx, game, rows.filter((r) => r.plain && added.includes(r.day)).map((r) => r.day));
+  await bringForward(tx, game, def.table, today, added, { ...(maker?.unfit && { unfit: () => maker.unfit!(tx, today) }), ...(maker?.moved && { moved: (from: string, to: string) => maker.moved!(tx, from, to) }) });
   if (added.length) {
     const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
     await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
@@ -165,18 +169,21 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const tx = t as unknown as Db;
     const missing = await missingNow(tx, game, now);
     if (missing === null) await abandon(tx, game);
-    if (!missing?.length) return { added: [] as string[], make: null };
-    if (!(await judging(tx))) return { added: [], make: { days: missing, avoid: await turnedDown(tx, game, maker), kept: new Map(), seen: '' } };
-    const next = await nextStep(tx, game, maker, missing);
-    return { added: await store(tx, game, maker.column, next.store, by), make: next.make && { days: missing, ...next.make } };
-  }) as { added: string[]; make: ({ days: string[] } & NonNullable<NextStep['make']>) | null };
+    if (!missing?.days.length) return { added: [] as string[], make: null };
+    if (!(await judging(tx))) return { added: [], make: { ...missing, avoid: await turnedDown(tx, game, maker), kept: new Map(), seen: '' } };
+    const next = await nextStep(tx, game, maker, missing.days);
+    return { added: await store(tx, game, maker.column, next.store, by, now), make: next.make && { ...missing, ...next.make } };
+  }) as { added: string[]; make: ({ days: string[]; leans: Leans } & NonNullable<NextStep['make']>) | null };
   if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;
 
   const today = releaseDay(now);
   const round = plan.make.days.slice(0, DAYS_PER_ROUND);
   making.add(game);
   try {
-    const made = await maker.rows(sql, round, today, undefined, plan.make.avoid, plan.make.kept);
+    const leanOf = (day: string) => codeOf(plan.make!.leans.get(day));
+    // What stayed of a day that was made for another country, or for nobody, does not stay in it.
+    const kept = new Map([...plan.make.kept].filter(([day, k]) => (k.row.lean ?? '') === leanOf(day)));
+    const made = (await maker.rows(sql, round, today, undefined, plan.make.avoid, kept, plan.make.leans)).map((r) => (leanOf(r.day) ? { ...r, lean: leanOf(r.day) } : r));
     if (made.length < round.length) {
       // Until the game's next day begins: 00:00 in Buenos Aires.
       restsUntil.set(game, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
@@ -186,15 +193,18 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const puzzles = await maker.items(sql, made);
     return await sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      const missing = new Set(await missingNow(tx, game, now));
+      const next = await missingNow(tx, game, now);
+      const missing = new Set(next?.days);
       // Somebody stored days meanwhile: these were made without knowing them, so they could ask the same. The next round makes new ones.
       if (made.some((r) => !missing.has(r.day))) return [];
       const spoilt = await maker.spoilt?.(tx, made);
-      const items = puzzles.filter((_, i) => !spoilt?.has(made[i]!.day));
-      const rows = made.filter((r) => !spoilt?.has(r.day));
+      // Given to a wish while it was made: the next round makes it about that country.
+      const good = (r: MadeDay) => !spoilt?.has(r.day) && (r.lean ?? '') === codeOf(next?.leans.get(r.day));
+      const items = puzzles.filter((_, i) => good(made[i]!));
+      const rows = made.filter(good);
       if (rows.length === 0) return [];
-      if (!(await judging(tx))) return store(tx, game, maker.column, rows, by);
-      return store(tx, game, maker.column, await handToJudge(tx, game, today, rows, items, plan.make!), by);
+      if (!(await judging(tx))) return store(tx, game, maker.column, rows, by, now);
+      return store(tx, game, maker.column, await handToJudge(tx, game, today, rows, items, { kept, seen: plan.make!.seen }), by, now);
     }) as string[];
   } catch (err) {
     restsUntil.set(game, now.getTime() + 3 * HOUR_MS);
@@ -211,8 +221,9 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
   if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
-    const days = await missingNow(tx, game, now);
-    if (!days) return [];
+    const missing = await missingNow(tx, game, now);
+    if (!missing) return [];
+    const { days, leans } = missing;
     if (days.length === 0) {
       // New days first: a word list that cannot be added must never hold them up.
       if (game === 'codenames') await addCodenamesLanguages(tx, now);
@@ -236,23 +247,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
       rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
     } else if (game === 'football-race') {
       payload = 'race';
-      // The newest release's tournaments; a four that has raced on any stored day does not race again.
-      const [release] = await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`;
-      if (!release) return [];
-      const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release.release} ORDER BY tournament`;
-      const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
-      if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
-      const raced = await tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(race->'racers')) AS racers FROM football_race_days`;
-      const used = new Set(raced.map((r) => foursomeKey(r.racers)));
-      rows = [];
-      for (const day of days.slice(0, RACE_DAYS_PER_ROUND)) {
-        const row = raceDay(day, tournaments, used, randomInt(0, 0x1_0000_0000));
-        if (!row) break;
-        used.add(foursomeKey(row.content.racers));
-        rows.push(row);
-        // Between days the server answers whoever is waiting.
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      rows = await raceRows(tx, days.slice(0, RACE_DAYS_PER_ROUND), () => randomInt(0, 0x1_0000_0000), new Map([...leans].map(([day, place]) => [day, place.nations])));
     } else if (game === 'codenames') {
       payload = 'boards';
       const decks = await loadDecks(tx);
@@ -274,7 +269,7 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
       rows = days.map((day) => draftDay(day, pack.release, leagues, randomBytes(16).toString('hex')));
     }
 
-    return store(tx, game, payload, rows, by);
+    return store(tx, game, payload, rows, by, now);
   }) as Promise<string[]>;
 }
 

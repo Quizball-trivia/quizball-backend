@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dartsGap } from '../../src/modules/darts501/darts501.gaps.js';
+import { tenableGap } from '../../src/modules/tenable/tenable.gaps.js';
 import { readDart } from '../../src/modules/darts501/darts501.rules.js';
 import { category, directory, boardFor } from '../darts501/fixture.js';
 
@@ -31,6 +32,14 @@ describe('Darts 501 → content gaps', () => {
     expect(b.context).not.toBe(a.context);
   });
 
+  it('a footballer list read with Arabic names is another context than the one before it had them', () => {
+    const arabic = { ...directory, arabic: directory };
+    expect(dartsGap('unknown', 'x', null, cat, arabic)!.context).not.toBe(dartsGap('unknown', 'x', null, cat, directory)!.context);
+    const list = (kind: 'player' | 'club') => ({ id: 'l', kind, release: 'rel', matcher: 1, slots: [] }) as unknown as Parameters<typeof tenableGap>[3];
+    expect(tenableGap('unknown', 'x', null, list('player'), arabic)!.context).not.toBe(tenableGap('unknown', 'x', null, list('player'), directory)!.context);
+    expect(tenableGap('unknown', 'x', null, list('club'), arabic)!.context).toBe(tenableGap('unknown', 'x', null, list('club'), directory)!.context);
+  });
+
   it('candidates() is diagnostics only: identify still says ambiguous', () => {
     expect(directory.identify('Zorr')).toEqual({ kind: 'ambiguous' });
     expect(directory.candidates?.('Zorr')).toEqual(['p12', 'p13']);
@@ -42,7 +51,6 @@ describe('a shared name charged as a miss keeps every holder for the Content Fix
   it('records the namesakes as candidates on a darts miss and a tenable wrong', async () => {
     const { buildDirectory } = await import('../../src/modules/tenable/tenable.identify.js');
     const { dartsGap } = await import('../../src/modules/darts501/darts501.gaps.js');
-    const { tenableGap } = await import('../../src/modules/tenable/tenable.gaps.js');
     const shared = buildDirectory('player', 'rel', [
       { eid: 'a', name: 'Teo Vask', known: 'Vask', fame: 50, aliases: [], qualifier: null },
       { eid: 'b', name: 'Rui Vask', known: 'Vask', fame: 50, aliases: [], qualifier: null },

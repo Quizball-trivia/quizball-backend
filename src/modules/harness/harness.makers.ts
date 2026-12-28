@@ -166,7 +166,7 @@ export const makersService = {
   async setAgent(slug: string, on: boolean, userId: string | null | undefined) {
     const me = await hqService.actingMember(userId);
     requireFounder(me, 'turn an agent on or off');
-    const [row] = await sql<Array<{ name: string }>>`UPDATE harness.agents SET status = ${on ? 'active' : 'paused'} WHERE slug = ${slug} RETURNING name`;
+    const [row] = await sql<Array<{ name: string }>>`UPDATE harness.agents SET status = ${on ? 'active' : 'paused'} WHERE slug = ${slug} AND status <> 'archived' RETURNING name`;
     if (!row) throw new NotFoundError('Agent not found');
     await note(`${me.name} turned ${row.name} ${on ? 'on' : 'off'}`);
     return { slug, on };

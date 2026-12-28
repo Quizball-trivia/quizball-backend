@@ -331,7 +331,7 @@ export function viewOf(s: Darts501State, content: Darts501Content, seat: number,
   const used = usedOf(s);
   const atLegEnd = s.phase === 'legEnd' || (over && s.legEnd !== null);
   const missed = atLegEnd && s.remaining[seat] > 0
-    ? finishes(entriesOf(category), used, s.remaining[seat], MISSED_SHOWN, s.pro).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value }))
+    ? finishes(board.directory, entriesOf(category), used, s.remaining[seat], MISSED_SHOWN, s.pro).map((f) => ({ name: nameOf(f.eid) ?? '?', value: f.value }))
     : [];
   return {
     phase: s.phase === 'cancelled' ? 'over' : s.phase,
@@ -350,7 +350,7 @@ export function viewOf(s: Darts501State, content: Darts501Content, seat: number,
     darts: s.thrown.map(toDart),
     last: s.last && { ...toDart(s.last), epoch: s.last.epoch, attempt: s.last.attempt },
     finishing: s.finishing,
-    outs: s.phase === 'turn' ? outs(entriesOf(category), used, s.remaining[s.turn], s.pro) : null,
+    outs: s.phase === 'turn' ? outs(board.directory, entriesOf(category), used, s.remaining[s.turn], s.pro) : null,
     legEnd: atLegEnd && s.legEnd ? { ...s.legEnd, missed } : null,
     final: decided(s),
     standings: s.phase === 'over' ? standings(s) : null,

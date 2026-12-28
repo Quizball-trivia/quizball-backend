@@ -6,6 +6,7 @@ import { getRedisClient } from '../../realtime/redis.js';
 import { snapshotCache, ttlCache, type SnapshotStore } from '../hq/hq.cache.js';
 import { contentMap, listedGames, type ContentGame } from './harness.content-map.js';
 import { contentFlow, INPUTS, MAKERS, makerView, ROUTES, routesNow, type FlowMakerView, type FlowParts, type FlowStep } from './harness.flow.js';
+import { gameNeeds, refusedLately, type Need, type RefusedLately } from './harness.game-checks.js';
 import { GAMES, SAME_AS, shownAs, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
 import { makerIsOn } from './harness.maker-switches.js';
@@ -61,6 +62,8 @@ export interface GameLine {
   qualityRead: boolean;
   /** How often its players get something they already had. Null: not counted, or too few players. */
   repeats: Repeats | null;
+  /** What every game needs to run without a person, and whether this one has it. */
+  needs: Need[];
 }
 export interface GameLines { at: string; paused: boolean; games: GameLine[] }
 
@@ -224,7 +227,7 @@ const qualityCache = ttlCache<'quality', Map<string, GameQuality>>(10 * 60_000);
 const shelfCache = ttlCache<string, LineShelf>(10 * 60_000);
 const recipeCache = ttlCache<string, GameRecipe>(10 * 60_000);
 
-interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats> }
+interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats>; refused: ReadonlyMap<string, RefusedLately> }
 const readNotStored = async (): Promise<Set<string>> => new Set((await sql<Array<{ game: string }>>`
   SELECT split_part(key, '.', 2) AS game FROM harness.policies WHERE key LIKE 'days.%.store' AND value = 'false'::jsonb`).map((r) => r.game));
 const readWaiting = (): Promise<Waiting[]> => sql<Waiting[]>`
@@ -263,6 +266,18 @@ const shelvesOf = (game: string): readonly ShelfKey[] => (GAME_SHELVES[game] ? [
 /** They have no agent of their own: they ask from the bank the agents fill for Kick Off. */
 const asksWithKickOff = (game: string): boolean => (SAME_AS[game] ?? game) === 'ranked';
 
+/** Whether a game's content comes without a person, and from whom. */
+export function madeAlone(game: string, makers: ReadonlyArray<Pick<GameMaker, 'name' | 'run' | 'state' | 'onlyAnswers'>>): { alone: boolean; makes: string } {
+  if (asksWithKickOff(game)) return { alone: true, makes: 'Asks from Kick Off’s question bank' };
+  const own = makers.filter((m) => m.run !== 'person' && !m.onlyAnswers);
+  const at = own.filter((m) => m.state !== 'off');
+  if (at.length) return { alone: true, makes: at.map((m) => m.name).join(', ') };
+  if (own.length) return { alone: false, makes: `${own.map((m) => m.name).join(', ')} is switched off` };
+  // Its prizes come from the lists alone, so a list that is kept up is all it needs.
+  if (game === 'squad-spin' && makerIsOn('squad-spin-lists-prod')) return { alone: true, makes: 'Its lists are built again every night' };
+  return { alone: false, makes: makers.some((m) => m.onlyAnswers && m.state !== 'off') ? 'New answers come by themselves, new boards from a person' : 'A person loads it' };
+}
+
 function lineOf(game: { key: string; name: string; group: GameGroup; state: GameState; content: string; how: string; calendar: ContentGame['calendar'] }, parts: FlowParts, found: Read, now: Date): GameLine {
   const c = found.counted.get(countKey(game.key));
   const made = lastDays(c?.byDay ?? new Map(), now);
@@ -277,6 +292,7 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: [game.how, repeats && `${repeatsSay(repeats)}.`].filter(Boolean).join(game.how.endsWith('.') ? ' ' : '. '), makers, unit, made, byAgents: c?.byAgents ?? null,
     stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
     daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: asksWithKickOff(game.key) ? shownAs('ranked') : null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
+    needs: gameNeeds(game.key, { ...madeAlone(game.key, makers), refused: found.refused, runs: makerIsOn }),
     status: asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
   };
 }
@@ -286,7 +302,8 @@ async function read(now: Date): Promise<GameLines> {
   // One after another: the database lets only so many reads wait at once, and players' reads come first.
   const parts = await contentFlow.parts(now);
   const map = await contentMap.overview(14, now);
-  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }) };
+  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }),
+    refused: await refusedLately().catch((error: unknown) => { logger.warn({ err: error }, 'What the check of refused answers said is unavailable'); return new Map(); }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
     .map((g) => lineOf({ key: g.key, name: g.name, group: g.group, state: 'retired', content: g.what, how: '', calendar: null }, parts, found, now))
@@ -300,7 +317,7 @@ const redisStore = (): SnapshotStore | null => {
   return redis?.isReady ? { read: (key) => redis.get(key), write: (key, value) => redis.set(key, value, { EX: KEEP_SECONDS }) } : null;
 };
 /** Part of the key: raise it when the shape of these answers changes, so a new server never serves an old shape. */
-const SHAPE = 3;
+const SHAPE = 4;
 const linesCache = snapshotCache<GameLines>(`games.v${SHAPE}`, 10_000, redisStore);
 const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisStore);
 

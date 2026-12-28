@@ -1,6 +1,6 @@
 import { ANSWER_GRACE_MS, CATEGORIES_PER_DAY, COMPLETE_BONUS, REVEAL_MS, UL_MAX_MISSES, turnMsFor } from './ultimo.constants.js';
 import { rejected } from './ultimo.errors.js';
-import { copyText, matchAnswer, type UltimoCategory } from './ultimo.match.js';
+import { copyText, matchOpenAnswer, type UltimoCategory } from './ultimo.match.js';
 import type { CategoryResult, EndReason, PublicCategoryResult, PublicRunState, RunState } from './ultimo.types.js';
 
 export type AnswerResult = 'ok' | 'wrong' | 'repeat' | 'ambiguous' | 'late';
@@ -45,7 +45,7 @@ export function answer(s: RunState, category: UltimoCategory, text: string, now:
   if (s.done) throw rejected('run_done');
   if (s.end) throw rejected('category_settled');
   if (!s.open) throw rejected('category_closed');
-  const match = matchAnswer(category, text);
+  const match = matchOpenAnswer(category, text, s.said);
   if (match.kind === 'ambiguous') return { state: s, result: 'ambiguous' };
   if (match.kind === 'answer' && !s.said.includes(match.index)) {
     const said = [...s.said, match.index];

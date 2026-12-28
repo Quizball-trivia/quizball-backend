@@ -170,8 +170,8 @@ const SEARCH_MS = 25_000;
 const MIN_WAIT_MS = 250;
 /** A search on the subscription takes 7 to 9 seconds: with less than this left it goes on without the player, for whoever types the answer next. */
 const SEAT_SEARCH_MS = 7_000;
-/** The longest a player waits on the subscription: what the model knows (2 to 4 seconds), then a search. */
-export const SEAT_WAIT_MS = 11_000;
+/** The longest a player waits on the subscription: what the model knows (2 to 4 seconds), then a search. The page gives up after 12 seconds; it may be 11_000 once it waits 18. */
+export const SEAT_WAIT_MS = 9_500;
 /** Less time than this and the model is not asked at all. */
 const MIN_ASK_MS = 1_500;
 
@@ -268,7 +268,7 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   const other = searching.get(flight);
   if (other) {
     const works = POOLS.map((pool) => inFlight.get(`${flight}|${pool}`)).filter((work) => work !== undefined);
-    const result = await within(Promise.race([other, ...works.map((work) => work.then((verdict): Searched | Promise<never> => (verdict ? { ran: true, verdict } : never()), never))]), left());
+    const result = await within(Promise.race([other.catch(() => NOT_RUN), ...works.map((work) => work.then((verdict): Searched | Promise<never> => (verdict ? { ran: true, verdict } : never()), never))]), left());
     if (result?.verdict) {
       void deps.store.touch(prompt.id, key).catch(() => undefined);
       return result.verdict;

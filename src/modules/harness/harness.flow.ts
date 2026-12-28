@@ -16,7 +16,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types' | 'goals';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types' | 'goals' | 'darts' | 'cards';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -75,8 +75,8 @@ export const MAKERS: readonly MakerDef[] = [
     steps: [
       { kinds: ['plan'], name: 'Plan', agent: 'content-planner' },
       { kinds: ['make'], name: 'Write', agent: 'question-maker' },
-      { kinds: ['fact_check'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['quality_judge'], name: 'Judge quality', agent: 'quality-judge' },
+      { kinds: ['fact_check'], name: 'Check facts', agent: 'fact-checker' },
       { kinds: ['localize'], name: 'Translate', agent: 'localizer' },
       { kinds: ['locale_check'], name: 'Check languages', agent: 'locale-checker' },
     ],
@@ -101,12 +101,14 @@ export const MAKERS: readonly MakerDef[] = [
     ],
   },
   {
-    key: 'goals', name: 'Goal maker', run: 'agents', store: 'pools', what: 'Takes a few famous goals each day and draws them from their video clips, second by second. A person looks at each one next to the clip before it goes into the game.',
-    switches: ['goals.on'],
+    key: 'goals', name: 'Goal maker', run: 'agents', store: 'pools', what: 'Takes a few famous goals each day and draws them from their video clips, second by second. A person looks at each one next to the clip before it goes into the game; with the gate on, one goes in by itself when a second AI that sees only the clip says the same, sees no difference between the finished animation and the clip, and our football database agrees.',
+    switches: ['goals.on', 'goals.auto'],
     steps: [
       { kinds: ['goal_draw'], name: 'Draw from the clip', agent: 'goal-analyst' },
       { kinds: ['goal_check'], name: 'Compare with the clip', agent: 'goal-checker' },
       { kinds: ['goal_facts'], name: 'Check facts', agent: 'fact-checker' },
+      { kinds: ['goal_read'], name: 'Read the clip blind', agent: 'goal-reader' },
+      { kinds: ['goal_look'], name: 'Compare the animation', agent: 'goal-looker' },
     ],
   },
   { key: 'oldline', name: 'Older question loads', run: 'person', store: 'bank', what: 'Questions loaded in bulk before HQ took over.', steps: [] },
@@ -129,9 +131,11 @@ export const MAKERS: readonly MakerDef[] = [
     key: 'draw', name: 'HQ daily draw', run: 'code', store: 'calendar', what: 'Code makes each next day from checked data and keeps about a month ready. For the games made from football facts an AI editor reads every day first, and weak ones are made again.',
     steps: [{ kinds: ['day_judge'], name: 'Read each day', agent: 'day-judge', games: ['shared-player', 'dato-falso', 'conexiones', 'buscaminas', 'tenable'] }],
   },
+  { key: 'darts', name: 'Darts board maker', run: 'outside', outside: 'darts-days', store: 'calendar', what: 'Counts every day which boards the football database can make, checks them against every rule and adds new days.', steps: [] },
+  { key: 'cards', name: 'Auction keeper', run: 'outside', outside: 'auction-keeper-prod', store: 'pools', what: 'Compares every footballer in Auction with the football database each day: right club, right packs, and new footballers.', steps: [] },
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
-  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', onlyAnswers: true, what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin and Played for Both, once our records prove them.', steps: [] },
+  { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', onlyAnswers: true, what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin, Played for Both and Pass Chain, once our records prove them.', steps: [] },
   {
     key: 'tester', name: 'Answer Tester', run: 'agents', store: 'pools', onlyAnswers: true, what: 'Answers our coming questions from memory and the web without seeing our answers, and tries each answer in the game. What a game refuses and a second agent finds right is added.',
     switches: ['answer_tester.on'],
@@ -182,7 +186,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   'weekend-league': BANK,
   'partner-games': { store: 'bank', routes: [{ maker: 'share', reads: ['own'], when: 'types.partner' }, { maker: 'hand', reads: ['own'] }] },
   // It takes drafts that wait and opens web pages for every claim in them.
-  'daily-challenges': tested({ store: 'bank', routes: [{ maker: 'types', reads: ['own', 'pages'], when: 'types.on' }, { maker: 'oldline', reads: ['memory'] }] }),
+  'daily-challenges': keptUp(tested({ store: 'bank', routes: [{ maker: 'types', reads: ['own', 'pages'], when: 'types.on' }, { maker: 'oldline', reads: ['memory'] }] })),
   orshabatoba: { store: 'show', routes: [{ maker: 'show', reads: ['own'] }] },
   'sky-shot': tested(day('longshot', 'pages', 'memory')),
   pistas: tested(day('days', 'pages')),
@@ -194,13 +198,13 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   minuto: day('days', 'records'),
   tenable: madeDay('tenable', 'matchdata', 'pages'),
   buscaminas: madeDay('buscaminas', 'answers', 'matchdata'),
-  darts501: day('hand', 'matchdata'),
+  darts501: day('darts', 'facts'),
   conexiones: madeDay('conexiones', 'answers', 'answers', 'matchdata'),
   'dato-falso': madeDay('dato-falso', 'answers', 'answers', 'records'),
   'shared-player': tested(keptUp(madeDay('shared-player', 'answers', 'answers', 'matchdata'))),
   codenames: day('draw', 'memory'),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
-  auction: pool({ maker: 'hand', reads: ['matchdata', 'pictures'] }),
+  auction: pool({ maker: 'cards', reads: ['facts', 'pictures'] }, { maker: 'hand', reads: ['matchdata', 'pictures'] }),
   aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),
   duels: pool({ maker: 'share', reads: ['own'], when: 'duels.past_days' }, { maker: 'hand', reads: ['records', 'matchdata'] }),
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),

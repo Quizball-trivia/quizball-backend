@@ -78,7 +78,11 @@ describe('what is read', () => {
       { game: 'moon', verdict: 'good', reasons: [], doubts: 1, n: 7, last }, { game: 'moon', verdict: 'bad', reasons: ['boring fact', 'too obscure'], doubts: 0, n: 2, last: new Date('2027-01-02T00:00:00Z') },
       { game: 'moon', verdict: 'bad', reasons: ['boring fact'], doubts: 0, n: 1, last },
     ]).get('moon');
-    expect(found).toEqual({ read: 10, good: 7, medium: 0, bad: 3, doubts: 1, lastAt: '2027-01-02T00:00:00.000Z', why: [{ reason: 'boring fact', n: 3 }, { reason: 'too obscure', n: 2 }] });
+    expect(found).toEqual({ read: 10, good: 7, medium: 0, bad: 3, doubts: 1, checking: 0, person: 0, maker: 0, lastAt: '2027-01-02T00:00:00.000Z', why: [{ reason: 'boring fact', n: 3 }, { reason: 'too obscure', n: 2 }] });
+    // Who settles what looks untrue. With the Doubt Checker switched off nobody checks the rest.
+    const open = [{ game: 'moon', verdict: 'good' as const, reasons: [], doubts: 9, person: 2, maker: 3, n: 9, last }, { game: 'moon', verdict: 'medium' as const, reasons: [], doubts: 1, person: 0, maker: 0, n: 1, last }];
+    expect(qualityOf(open, true).get('moon')).toMatchObject({ doubts: 10, checking: 5, person: 2, maker: 3 });
+    expect(qualityOf(open).get('moon')).toMatchObject({ doubts: 10, checking: 0, person: 2, maker: 3 });
   });
 });
 

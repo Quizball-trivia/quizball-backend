@@ -7,13 +7,14 @@ import postgres from 'postgres';
  *   WORDGAMES_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_wordgames
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
-vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (run: (tx: unknown) => Promise<unknown>) => run(db.sql) }));
 
 const url = process.env.WORDGAMES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { footballersService } = await import('../../src/modules/footballers/footballers.service.js');
 const { MATCHER_VERSION } = await import('../../src/modules/footballers/footballers.universe.js');
+const { forgetSameMan, joined, needRecordsOfOneMan } = await import('../../src/modules/footballers/footballers.same-man.js');
 const { activeSpellings } = await import('../../src/modules/footballers/footballers.spellings.js');
 
 // Invented footballers only: the repository is public.
@@ -69,10 +70,75 @@ describe.skipIf(!url)('word game releases on real Postgres', () => {
       .rejects.toMatchObject({ constraint_name: 'chk_wordgame_players_aliases' });
   });
 
+  it('freezes who is held twice once per version, whatever becomes active later', async () => {
+    const [stub, his, late, apart, younger] = ['a1', 'a2', 'a3', 'a4', 'a5'].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
+    const [one, two] = ['b1', 'b2'].map((n) => `00000000-0000-4000-8000-0000000000${n}`);
+    const link = (version: string, from: string, to: string) => db.sql`
+      INSERT INTO football_grid_judge_player_identities (judge_version_id, stub_player_id, canonical_player_id) VALUES (${version}, ${from}, ${to})`;
+    const activate = async (version: string) => {
+      await db.sql`UPDATE football_grid_judge_versions SET status = 'ready', ready_at = now() WHERE id = ${version}`;
+      await db.sql`UPDATE football_grid_judge_versions SET status = 'active', activated_at = now() WHERE id = ${version}`;
+    };
+    // A built version refuses to be deleted: the test takes its own away without the triggers.
+    const clear = () => db.sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`DELETE FROM footballer_same_man WHERE version >= 900`;
+      await tx`DELETE FROM footballer_same_man_maps WHERE version >= 900`;
+      await tx`DELETE FROM football_grid_judge_player_identities WHERE judge_version_id IN (${one}, ${two})`;
+      await tx`DELETE FROM football_grid_judge_versions WHERE id IN (${one}, ${two})`;
+      await tx`DELETE FROM football_players WHERE id IN (${stub}, ${his}, ${late}, ${apart}, ${younger})`;
+    });
+    await clear();
+    try {
+      for (const [id, born, wikidata] of [[stub, null, 'Q900000001'], [his, '1980-05-01', null], [late, null, null], [apart, '1950-01-01', null], [younger, '1990-01-01', null]] as const) {
+        await db.sql`INSERT INTO football_players (id, name, date_of_birth, wikidata_id, transfermarkt_id) VALUES (${id}, 'Tarin Orlen', ${born}, ${wikidata}, ${`it-${id}`})`;
+      }
+      await db.sql`INSERT INTO football_grid_judge_versions (id, label) VALUES (${one}, 'it-one')`;
+      await link(one, stub, his);
+      await link(one, apart, younger);
+      await activate(one);
+      const mapOf = async (version: number) => {
+        await db.sql`SELECT freeze_footballer_same_man(${version})`;
+        const rows = await db.sql<Array<{ pid: string; same_as: string }>>`SELECT pid, same_as FROM footballer_same_man WHERE version = ${version} ORDER BY pid, same_as`;
+        return joined(rows.map((row) => [row.pid, row.same_as])).map((ids) => ids.sort());
+      };
+      // His Wikidata number is him too; men born years apart are two men.
+      const first = [[stub, his, 'wd:Q900000001']];
+      expect(await mapOf(900)).toEqual(first);
+      await db.sql`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${one}`;
+      await db.sql`INSERT INTO football_grid_judge_versions (id, label) VALUES (${two}, 'it-two')`;
+      await link(two, late, his);
+      // Two men born forty years apart who both go to a record without a birthday are not joined through it.
+      await link(two, apart, stub);
+      await link(two, younger, stub);
+      await activate(two);
+      expect(await mapOf(900)).toEqual(first);
+      expect(await mapOf(901)).toEqual([[his, late]]);
+    } finally {
+      await clear();
+    }
+  });
+
+  it('a release is loaded also while who stands in it twice cannot be read', async () => {
+    await seed(RELEASE, MATCHER_VERSION, 1, ['Tarin Orlen']);
+    await db.sql`ALTER TABLE footballer_same_man RENAME TO footballer_same_man_away`;
+    try {
+      forgetSameMan();
+      expect((await footballersService.universe(RELEASE)).size).toBe(1);
+      await expect(needRecordsOfOneMan()).rejects.toThrow();
+    } finally {
+      await db.sql`ALTER TABLE footballer_same_man_away RENAME TO footballer_same_man`;
+      forgetSameMan();
+    }
+    footballersService.forget();
+    expect((await footballersService.universe(RELEASE)).size).toBe(1);
+    await expect(needRecordsOfOneMan()).resolves.toBeUndefined();
+  });
+
   it('no client role can read the tables', async () => {
     const grants = await db.sql<Array<{ grantee: string }>>`
       SELECT grantee FROM information_schema.role_table_grants
-      WHERE table_schema = 'public' AND table_name IN ('wordgame_releases', 'wordgame_players') AND grantee IN ('anon', 'authenticated', 'PUBLIC')
+      WHERE table_schema = 'public' AND table_name IN ('wordgame_releases', 'wordgame_players', 'footballer_same_man', 'footballer_same_man_maps') AND grantee IN ('anon', 'authenticated', 'PUBLIC')
     `;
     expect(grants).toEqual([]);
     const rls = await db.sql<Array<{ relrowsecurity: boolean }>>`SELECT relrowsecurity FROM pg_class WHERE relname IN ('wordgame_releases', 'wordgame_players')`;

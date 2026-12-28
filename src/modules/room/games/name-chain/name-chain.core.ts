@@ -1,4 +1,4 @@
-import type { Universe } from '../../../footballers/footballers.universe.js';
+import { everyRecord, type Universe } from '../../../footballers/footballers.universe.js';
 
 /**
  * The chain itself, shared by the room game and the solo daily: which footballer a text names on a letter, and which
@@ -29,9 +29,14 @@ export function startBucket(pid: string): StartBucket {
   return ((h >>> 0) % 2) as StartBucket;
 }
 
-function unusedOn(universe: Universe, letter: string, used: ReadonlySet<string>): number {
+function unusedOn(universe: Universe, letter: string, played: ReadonlySet<string>): number {
+  const used = everyRecord(played, universe.player);
   let count = 0;
-  for (const pid of universe.starting(letter)) if (!used.has(pid)) count += 1;
+  for (const pid of universe.starting(letter)) {
+    // A footballer with two records on this letter is one answer.
+    const twin = universe.player(pid)?.records?.find((record) => universe.starts(record).includes(letter));
+    if (!used.has(pid) && (twin ?? pid) === pid) count += 1;
+  }
   return count;
 }
 
@@ -63,15 +68,16 @@ function startPool(universe: Universe, bucket: StartBucket | null, minFame: numb
  * A well-known footballer nobody has used, whose last letter still has plenty of answers; null when the release has
  * nobody left. `random` is one draw in [0, 1).
  */
-export function pickStart(universe: Universe, used: ReadonlySet<string>, bucket: StartBucket, random: number): string | null {
+export function pickStart(universe: Universe, played: ReadonlySet<string>, bucket: StartBucket, random: number): string | null {
+  const used = everyRecord(played, universe.player);
   const open = new Map<string, number>();
   const openOn = (letter: string): number => {
     let count = open.get(letter);
     if (count === undefined) { count = unusedOn(universe, letter, used); open.set(letter, count); }
     return count;
   };
-  // A name that can answer its own last letter must not count itself as its continuation.
-  const options = (pid: string) => openOn(universe.last(pid)) - (universe.starts(pid).includes(universe.last(pid)) ? 1 : 0);
+  // A name that can answer its own last letter, under any record of the man, must not count itself as its continuation.
+  const options = (pid: string) => openOn(universe.last(pid)) - ((universe.player(pid)?.records ?? [pid]).some((id) => universe.starts(id).includes(universe.last(pid))) ? 1 : 0);
   // The caller's half first, however little is left of it: the other half is the last resort.
   const tiers: Array<[StartBucket | null, number, number]> = [[bucket, START_MIN_FAME, MIN_OPTIONS], [bucket, 0, MIN_OPTIONS], [bucket, 0, 1], [null, 0, 1]];
   for (const [from, minFame, minOptions] of tiers) {
@@ -84,7 +90,8 @@ export function pickStart(universe: Universe, used: ReadonlySet<string>, bucket:
 export interface Judgement { verdict: Verdict; pid: string | null }
 
 /** What a typed text is on this letter: a footballer who starts with it and is still free, or why not. */
-export function judge(universe: Universe, used: ReadonlySet<string>, letter: string, text: string): Judgement {
+export function judge(universe: Universe, played: ReadonlySet<string>, letter: string, text: string): Judgement {
+  const used = everyRecord(played, universe.player);
   const candidates = universe.understood(text);
   const onLetter = candidates.filter((pid) => universe.starts(pid).includes(letter));
   const pick = onLetter.find((pid) => !used.has(pid));
@@ -100,12 +107,14 @@ export const surnameNeeded = (universe: Universe, verdict: Verdict, text: string
 export const letterExhausted = (universe: Universe, used: ReadonlySet<string>, letter: string): boolean => unusedOn(universe, letter, used) === 0;
 
 /** A few well-known unused footballers on a letter, to show when a turn was lost. */
-export function examplesOn(universe: Universe, used: ReadonlySet<string>, letter: string, limit: number): string[] {
-  const names: string[] = [];
+export function examplesOn(universe: Universe, played: ReadonlySet<string>, letter: string, limit: number): string[] {
+  const used = everyRecord(played, universe.player);
+  const shown: string[] = [];
   for (const pid of universe.starting(letter)) {
     if (used.has(pid)) continue;
-    names.push(universe.player(pid)!.name);
-    if (names.length >= limit) break;
+    for (const record of everyRecord([pid], universe.player)) used.add(record);
+    shown.push(universe.player(pid)!.name);
+    if (shown.length >= limit) break;
   }
-  return names;
+  return shown;
 }

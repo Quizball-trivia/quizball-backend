@@ -56,12 +56,14 @@ export const harnessRepo = {
         FROM harness.accounts a ORDER BY a.reserved_for_people, a.id`;
   },
 
-  /** Live answer checks of today (UTC, as they are counted), over all games. */
-  async liveChecksToday(): Promise<{ memory: number; searches: number }> {
-    const [row] = await sql<Array<{ memory: number; searches: number }>>`
-      SELECT coalesce(sum(used) FILTER (WHERE step = 'recall'), 0)::int AS memory, coalesce(sum(used) FILTER (WHERE step = 'search'), 0)::int AS searches
-        FROM open_answer_checks WHERE day = (now() AT TIME ZONE 'UTC')::date`;
-    return row;
+  /** Live answer checks of the last seven days (UTC, as they are counted), per day and game, newest day first. */
+  async liveChecks(): Promise<Array<{ day: string; today: boolean; game: string; memory: number; searches: number }>> {
+    return sql<Array<{ day: string; today: boolean; game: string; memory: number; searches: number }>>`
+      SELECT day::text AS day, day = (now() AT TIME ZONE 'UTC')::date AS today,
+             CASE WHEN game LIKE 'football_grid%' THEN 'Tic Tac Toe' WHEN game LIKE 'sky_shot%' THEN 'Sky Shot' ELSE 'Monday show and others' END AS game,
+             coalesce(sum(used) FILTER (WHERE step = 'recall'), 0)::int AS memory, coalesce(sum(used) FILTER (WHERE step = 'search'), 0)::int AS searches
+        FROM open_answer_checks WHERE day > (now() AT TIME ZONE 'UTC')::date - 7
+       GROUP BY 1, 2, 3 ORDER BY 1 DESC, 3`;
   },
 
   async setAccountEmail(id: string, email: string | null): Promise<{ id: string; email: string | null } | null> {
@@ -90,6 +92,7 @@ export const harnessRepo = {
              (SELECT max(lr.started_at) FROM harness.runs lr WHERE lr.agent_slug = a.slug) AS last_run_at
         FROM harness.agents a
         LEFT JOIN harness.runs r ON r.agent_slug = a.slug AND r.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+       WHERE a.status <> 'archived'
        GROUP BY a.slug
        ORDER BY a.team, a.slug`;
   },
@@ -291,8 +294,8 @@ export const harnessRepo = {
     });
   },
 
-  /** An order for one country: its briefs land together or not at all. */
-  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string; forGame: string; by: string }): Promise<string> {
+  /** An order for one country, or for everybody: its briefs land together or not at all. */
+  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string | null; forGame: string; by: string }): Promise<string> {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [{ id: orderId }] = await tx<[{ id: string }]>`SELECT gen_random_uuid() AS id`;
@@ -303,7 +306,7 @@ export const harnessRepo = {
 
   /** The orders of one country, or of all of them: the open ones and what was ordered in the last three months, the newest first. */
   async orders(market: string | null, orderId: string | null = null) {
-    return sql<Array<{ id: string; market: string; game: string; topic: string; category: string | null; wanted: number; briefs: number; open: number; cancelled: number; made: number; live: number; out: number; moving: number; by: string | null; at: Date }>>`
+    return sql<Array<{ id: string; market: string | null; game: string; topic: string; category: string | null; wanted: number; briefs: number; open: number; cancelled: number; made: number; live: number; out: number; moving: number; by: string | null; at: Date }>>`
       SELECT b.order_id AS id, b.market, min(b.for_game) AS game, min(b.topic) AS topic, min(trim(coalesce(c.name ->> 'en', c.slug))) AS category, sum(b.count)::int AS wanted, count(*)::int AS briefs,
              (count(*) FILTER (WHERE b.status = 'open'))::int AS open, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS cancelled,
              sum(i.made)::int AS made, sum(i.live)::int AS live, sum(i.out)::int AS out, sum(i.moving)::int AS moving, min(b.requested_by) AS by, min(b.created_at) AS at
@@ -574,9 +577,6 @@ export function splitCount(total: number, difficulty: string): Array<[string, nu
   const hard = total - easy - medium;
   return ([['easy', easy], ['medium', medium], ['hard', hard]] as Array<[string, number]>).filter(([, n]) => n > 0);
 }
-
-/** Pure: what the writers read for questions meant for one country: they see the topic of a brief, not its market. */
-export const forPlayersIn = (country: string, about: string): string => `For players in ${country}: ${about}`;
 
 export function slugify(name: string): string {
   return name

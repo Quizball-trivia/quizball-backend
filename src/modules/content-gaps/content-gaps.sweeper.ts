@@ -5,7 +5,7 @@
  *   and stops new gaps being kept. A player's own report is no random typing and keeps its 60 days, and one a person or
  *   the fixer reopened has to be untouched for 14 days again;
  * - closed ones after 180 days.
- * The samples of accepted answers, in their own table, go after 14 days.
+ * The samples of accepted answers, in their own table, go after 14 days, and the counts per day after 30.
  * When the table fills up faster than that (it stood full from 8 to 23 December 2026), texts typed once stay 4 days only.
  */
 import type { TransactionSql } from 'postgres';
@@ -60,6 +60,18 @@ async function sweepAccepted(): Promise<number> {
   });
 }
 
+async function sweepDays(): Promise<number> {
+  return sql.begin(async (raw) => {
+    const tx = raw as unknown as typeof sql & Pick<TransactionSql, 'unsafe'>;
+    await tx.unsafe(`SET LOCAL statement_timeout = 5000`);
+    await tx.unsafe(`SET LOCAL lock_timeout = 1000`);
+    const gone = await tx`
+      DELETE FROM content_gap_days WHERE ctid = ANY(ARRAY(SELECT ctid FROM content_gap_days WHERE day < current_date - 30 ORDER BY day LIMIT ${BATCH} FOR UPDATE SKIP LOCKED))
+    `;
+    return gone.count;
+  });
+}
+
 let running: Promise<unknown> | null = null;
 let stopping = false;
 
@@ -73,8 +85,8 @@ export async function sweepBacklog(pauseMs = BETWEEN_BATCHES_MS): Promise<number
     total += gone;
     if (gone < BATCH) break;
   }
-  for (let i = 0; i < BATCHES_PER_RUN && !stopping; i += 1) {
-    const gone = await sweepAccepted();
+  for (const sweep of [sweepAccepted, sweepDays]) for (let i = 0; i < BATCHES_PER_RUN && !stopping; i += 1) {
+    const gone = await sweep();
     total += gone;
     if (gone < BATCH) break;
   }

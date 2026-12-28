@@ -34,7 +34,7 @@ import { tenableListSchema, type TenableList } from '../tenable/tenable.content.
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { judge as judgeTenable } from '../tenable/tenable.identify.js';
 import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
-import { matchAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
+import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
 import { wlSkyScore, type WlSkyAnswer } from '../weekend-league/wl-sky-shot.js';
 import { frozenUniverse, overlaysForStart, withUniverses } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -163,6 +163,8 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
         const said = readDart(board, new Set(), D501.start, typed, null);
         if (!said.free) return plain(said.value !== null, nameOf(said.eid), said.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${said.value}.`);
         if (said.verdict === 'uncovered') return { verdict: 'no_data', means: nameOf(said.eid), note: 'We have no complete numbers for him, so the game says it has no data. No dart is lost.' };
+        const alone = readDart({ ...board, solo: true }, new Set(), D501.start, typed, null);
+        if (!alone.free) return plain(false, nameOf(alone.eid), `Only the daily game reads this as him (worth ${alone.value}). A room does not know it; no dart is lost.`);
         return said.verdict === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'Several footballers have this name. The game asks for the full name.' } : plain(false, null, 'The game does not know this name. No dart is lost.');
       },
     };
@@ -253,7 +255,7 @@ const lastAnswer: TrialGame = {
     return {
       id, day: null, title, kind: 'closed', total: category.answers.length, answers: category.answers.map((a) => a.display.en), ask: title,
       judge(typed) {
-        const said = matchAnswer(category, typed);
+        const said = matchOpenAnswer(category, typed, []);
         return said.kind === 'answer' ? plain(true, category.answers[said.index]!.display.en) : said.kind === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'It fits several answers. The game asks for the full name.' } : plain(false);
       },
     };
@@ -479,6 +481,7 @@ const passChain: TrialGame = {
       ask: `Name well-known footballers who played for a club ${from.name} also played for (not necessarily at the same time), or under a coach he also had.${from.clubs.length ? `\n${from.name} here is the footballer who played for ${from.clubs.join(', ')}.` : ''}`,
       async judge(typed) {
         const said = await passChainTrial.judge(id, typed);
+        if (said.why === 'which_one') return { verdict: 'unclear', means: null, note: 'The game asks which of several footballers is meant.' };
         return plain(said.status === 'linked', said.name, said.status === 'noLink' ? 'The game knows him, but finds no shared club or coach.' : said.status === 'unknown' ? 'The game does not know this name.' : `Through ${said.via}.`);
       },
     };

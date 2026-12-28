@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { revisionOf } from '../../../content-gaps/content-gaps.context.js';
 import type { RoomEngine } from '../../room.engine.js';
 import { acceptedOf, claimSeatsChanged, textsSchema } from '../claim-duel/claim-duel.js';
 import {
@@ -56,4 +57,11 @@ export const countdownRoomEngine: RoomEngine<CountdownContent, CountdownState, C
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, locale),
+
+  /** A name that is on no list never becomes a move, so it is kept from the refusal. */
+  refusedGaps(state, content, command, error) {
+    if (error !== 'not_on_list') return [];
+    const list = content.lists[state.list];
+    return [{ game: 'countdown', boardKey: list.id, context: revisionOf(list, (l: CountdownList) => l.answers), verdict: 'miss', text: command.text }];
+  },
 };

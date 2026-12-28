@@ -7,6 +7,7 @@ import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type Te
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
+import { PLACES, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
 import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
 // Football Top 10 days, made by HQ. A day is one hidden list of ten. The lists wait in harness.top_lists: a script works
@@ -39,19 +40,42 @@ export const topListSchema = tenableListSchema.innerType().omit({ id: true, rele
 const SAME_LIST = 8;
 /** How far the days around one are looked at. */
 const NEAR_DAYS = 30;
+const SERIES_REST = 14;
+
+const NATION_WORDS: Readonly<Record<string, string>> = {
+  argentina: 'ar', argentine: 'ar', brazil: 'br', brazilian: 'br', england: 'uk', english: 'uk', scottish: 'uk', france: 'fr', french: 'fr', germany: 'de', german: 'de', italy: 'it', italian: 'it',
+  portugal: 'pt', portuguese: 'pt', spain: 'es', spanish: 'es', turkey: 'tr', turkish: 'tr', dutch: 'nl', netherlands: 'nl', mexico: 'mexico', mexican: 'mexico',
+};
+const LEAGUE_WORDS: Readonly<Record<string, string>> = {
+  pl: 'league:gb1', pfa: 'league:gb1', fwa: 'league:gb1', laliga: 'league:es1', bundesliga: 'league:l1', seriea: 'league:it1', ligue1: 'league:fr1', ucl: 'league:cl', wc: 'cup:wc', euro: 'cup:euro', copa: 'cup:copa', fifa: 'fifa', ballon: 'ballon-dor',
+};
+/**
+ * Pure: how a list a person loaded is counted and what it is about, read from its topic: nobody wrote that down for them. One
+ * series is the same topic for another year or another country.
+ */
+export function fromTopic(topic: string): Pick<TopList, 'family' | 'about'> {
+  const words = topic.toLowerCase().split('-');
+  const said = words.filter((w) => !NATION_WORDS[w] && !/^(?:\d+|(?:top|last)\d+|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)$/.test(w));
+  const about = words.flatMap((w) => [...(LEAGUE_WORDS[w] ? [LEAGUE_WORDS[w]!] : []), ...(NATION_WORDS[w] ? (PLACES[NATION_WORDS[w]!]?.lists.filter((l) => l.startsWith('nation:')).slice(0, 1) ?? [`nation:${NATION_WORDS[w]}`]) : [])]);
+  return { family: said.join('-') || topic, about: [...new Set(about)] };
+}
 
 /** Pure: how badly a list fits on a day, from the lists of the days around it. Zero: nothing speaks against it. */
-export function clash(day: string, option: TopList, around: readonly NearList[]): number {
+export const clash = (day: string, option: TopList, around: readonly NearList[]): number => clashOf(nearOf(day, option), around);
+function clashOf({ day, ...option }: NearList, around: readonly NearList[]): number {
   let bad = 0;
-  const names = new Set(option.list.slots.map((s) => s.eid));
+  const names = new Set(option.eids);
   for (const near of around) {
     const gap = Math.abs(daysApart(near.day, day));
     if (gap === 0 || gap > NEAR_DAYS) continue;
-    if (near.kind === option.list.kind) bad += gap === 1 ? 14 : gap === 2 ? 6 : 0;
+    if (near.kind === option.kind) bad += gap === 1 ? 14 : gap === 2 ? 6 : 0;
     // Coaches and countries are the smallest shelves and the least played: they are spread out.
-    if (near.kind === option.list.kind && option.list.kind !== 'player' && gap <= 5) bad += 14;
-    if (near.family === option.family) bad += gap <= 2 ? 30 : gap <= 6 ? 12 : 0;
-    if (near.tier === option.list.tier) bad += gap === 1 && near.tier === 'hard' ? 40 : gap === 1 ? 6 : 0;
+    if (near.kind === option.kind && option.kind !== 'player' && gap <= 5) bad += 14;
+    // Two tables of countries in a row read as the same day twice.
+    if (near.kind === option.kind && option.kind === 'nation' && gap === 1) bad += 80;
+    // The same table for another year (a FIFA ranking, a final standing) comes once in two weeks.
+    if (near.family !== null && near.family === option.family) bad += gap < SERIES_REST && option.kind === 'nation' ? 60 : gap <= 2 ? 30 : gap <= 6 ? 12 : gap < SERIES_REST ? 4 : 0;
+    if (near.tier === option.tier) bad += gap === 1 && near.tier === 'hard' ? 40 : gap === 1 ? 6 : 0;
     const same = option.about.filter((a) => near.about.includes(a)).length;
     if (same) bad += same * (gap <= 1 ? 40 : gap <= 3 ? 22 : gap <= 10 ? 7 : 0);
     const shared = near.eids.filter((e) => names.has(e)).length;
@@ -98,6 +122,14 @@ export function pickList(day: string, options: readonly TopList[], around: reado
   return best;
 }
 
+/** Pure: whether a list is about this country's league or footballers. */
+export const isAboutPlace = (o: Pick<TopList, 'about'>, place: Place): boolean => o.about.some((a) => place.lists.includes(a));
+/** Pure: the lists about the country the team asked for; all of them when none is left. */
+export function forPlace(options: readonly TopList[], place?: Place): readonly TopList[] {
+  const own = place ? options.filter((o) => isAboutPlace(o, place)) : [];
+  return own.length ? own : options;
+}
+
 export const nearOf = (day: string, o: TopList): NearList => ({ day, kind: o.list.kind, tier: o.list.tier, family: o.family, about: o.about, eids: eidsOf(o.list) });
 
 /** Pure: a chosen list as the game stores it. */
@@ -137,15 +169,80 @@ export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<
   }).map((m) => m.row.day));
 }
 
-export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+/** The stored lists from a month before one day to a month after another. */
+export async function listsAround(tx: Db, first: string, last: string): Promise<NearList[]> {
+  const rows = await tx<Array<NearList & { topic: string }>>`
+    SELECT d.day::text AS day, d.list->>'kind' AS kind, d.list->>'tier' AS tier, d.list->>'topicKey' AS topic, t.family, t.about, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(d.list->'slots') AS s) AS eids
+      FROM tenable_days d LEFT JOIN harness.top_lists t ON t.topic_key = d.list->>'topicKey'
+     WHERE d.day BETWEEN ${first}::date - ${NEAR_DAYS}::int AND ${last}::date + ${NEAR_DAYS}::int ORDER BY d.day`;
+  return rows.map(({ topic, ...l }) => (l.family === null ? { ...l, ...fromTopic(topic) } : l));
+}
+
+/** Pure: how badly the lists of these days sit beside those around them, each pair of neighbours counted once from each side. */
+export const unrest = (days: readonly string[], lists: readonly NearList[]): number => { const at = new Set(days); return lists.reduce((bad, l) => bad + (at.has(l.day) ? clashOf(l, lists) : 0), 0); };
+
+/** Rounds over all days, each trying every change of two places; and orders to begin from: the climb stops at the nearest top. */
+const ORDER_ROUNDS = 12;
+const ORDER_STARTS = 5;
+/**
+ * Pure: a better order for the lists of these days, by the rule new days are chosen with: two lists change places for as long as
+ * that helps. Returns the day each list is on now, by the day it goes to; only those that move.
+ */
+export function betterOrder(days: readonly string[], lists: readonly NearList[], seed: number): Map<string, string> {
+  const starts = Array.from({ length: ORDER_STARTS }, (_, n) => climb(days, lists, seeded((seed + n * 7919) >>> 0), n > 0));
+  // The order they are in now comes first: another one has to be better.
+  return [new Map<string, string>(), ...starts].map((order) => ({ order, bad: unrest(days, movedLists(lists, order)) })).sort((a, b) => a.bad - b.bad)[0]!.order;
+}
+
+/** Pure: the lists as they stand once an order is followed. */
+export function movedLists<T extends { day: string }>(lists: readonly T[], order: ReadonlyMap<string, string>): T[] {
+  const to = new Map([...order].map(([day, from]) => [from, day]));
+  return lists.map((l) => ({ ...l, day: to.get(l.day) ?? l.day }));
+}
+
+function climb(days: readonly string[], lists: readonly NearList[], random: () => number, mixed: boolean): Map<string, string> {
+  const fixed = lists.filter((l) => !days.includes(l.day));
+  const from = new Map(days.map((d) => [d, lists.find((l) => l.day === d)!]));
+  const at = new Map(from);
+  /** What two days cost as they are: everything that changes when they change places. */
+  const cost = (a: string, b: string) => {
+    const now = [...fixed, ...[...at].map(([day, l]) => ({ ...l, day }))];
+    return [a, b].reduce((bad, day) => bad + clashOf({ ...at.get(day)!, day }, now), 0);
+  };
+  const swap = (a: string, b: string) => { const x = at.get(a)!; at.set(a, at.get(b)!); at.set(b, x); };
+  if (mixed) for (const d of days) swap(d, days[Math.floor(random() * days.length)]!);
+  for (let round = 0; round < ORDER_ROUNDS; round += 1) {
+    let better = false;
+    const order = days.map((d) => ({ d, r: random() })).sort((x, y) => x.r - y.r).map((x) => x.d);
+    for (const [i, a] of order.entries()) {
+      for (const b of order.slice(i + 1)) {
+        const before = cost(a, b);
+        if (before === 0) continue;
+        swap(a, b);
+        if (cost(a, b) < before - 0.001) better = true; else swap(a, b);
+      }
+    }
+    if (!better) break;
+  }
+  return new Map([...at].flatMap(([day, l]) => (l === from.get(day) ? [] : [[day, l.day] as const])));
+}
+
+/** Pure: how badly two stored lists would sit if they changed places. */
+export function swapClash(lists: readonly NearList[]): Unfit {
+  const at = new Map(lists.map((l) => [l.day, l]));
+  return (from, to) => {
+    const pair = [{ ...at.get(from)!, day: to }, { ...at.get(to)!, day: from }];
+    const after = [...lists.filter((l) => l.day !== from && l.day !== to), ...pair];
+    return pair.reduce((bad, l) => bad + clashOf(l, after), 0);
+  };
+}
+
+export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
   if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
   const used = await usedLists(tx);
-  const near = await tx<NearList[]>`
-    SELECT d.day::text AS day, d.list->>'kind' AS kind, d.list->>'tier' AS tier, t.family, coalesce(t.about, '{}') AS about, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(d.list->'slots') AS s) AS eids
-      FROM tenable_days d LEFT JOIN harness.top_lists t ON t.topic_key = d.list->>'topicKey'
-     WHERE d.day BETWEEN ${days[0]!}::date - ${NEAR_DAYS}::int AND ${days[days.length - 1]!}::date + ${NEAR_DAYS}::int`;
+  const near = await listsAround(tx, days[0]!, days[days.length - 1]!);
   const turn = pacer();
   const stands = standingOf(used);
   let free = all.filter((o) => !avoid.has(o.key) && stands(o.key, eidsOf(o.list)) === 'free');
@@ -162,11 +259,12 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
   for (const day of days) {
     while (free.length) {
       const mine = liked.get(day);
-      const o = mine && free.includes(mine) ? mine : pickList(day, free.filter((f) => !held.has(f)), around, seedOf());
+      const o = mine && free.includes(mine) ? mine : pickList(day, forPlace(free.filter((f) => !held.has(f)), leans.get(day)), around, seedOf());
       if (!o) break;
       free = free.filter((f) => f !== o);
       const by = release.get(o.list.kind);
-      const row = by && topDay(day, by, o);
+      const place = leans.get(day);
+      const row = by && { ...topDay(day, by, o), ...(place && !isAboutPlace(o, place) && { plain: true as const }) };
       await turn();
       // A name the game cannot read makes the list unplayable: the next best takes the day.
       if (!row || !everyAlphabet(row.content as TenableList, await tenableDirectories.get(o.list.kind, by))) { unreadable.push(o.key); continue; }
@@ -207,5 +305,9 @@ export const TOP_TEN: DayMaker = {
   stored: async (tx, row) => {
     const list = row.content as TenableList;
     await tx`INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids, day) VALUES ('day', ${list.id}, ${list.topicKey}, ${list.kind}, ${tx.array(list.slots.map((s) => s.eid))}, ${row.day})`;
+  },
+  unfit: async (tx, today) => swapClash(await listsAround(tx, today, tenableCalendar.LAST_DAY)),
+  moved: async (tx, from, to) => {
+    await tx`UPDATE tenable_content_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'day' AND day IN (${from}::date, ${to}::date)`;
   },
 };

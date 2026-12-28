@@ -1,6 +1,7 @@
 import { z } from 'zod';
-import { currentFootballerNames, type FootballerNames } from '../footballers/footballers.names.js';
-import { nameList, readName, type NameList } from '../name-reader/name-reader.js';
+import { currentFootballerNames, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
+import { nameList, readName, readPartOfOne, type NameList } from '../name-reader/name-reader.js';
+import { currentTeamNames } from '../name-reader/name-teams.js';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 
 export const ULTIMO_LOCALES = ['es', 'en', 'ka', 'tr'] as const;
@@ -64,6 +65,18 @@ function listOf(category: UltimoCategory): NameList {
 export function matchAnswer(category: UltimoCategory, raw: string, names: FootballerNames | null = currentFootballerNames()): Match {
   const read = readName(listOf(category), raw, names);
   return read.kind === 'one' ? { kind: 'answer', index: read.index } : read.kind === 'several' ? { kind: 'ambiguous' } : { kind: 'none' };
+}
+
+/**
+ * The same while the list is played: a word of a club's or a country's name is enough when only one answer still to be
+ * said has it ("Rovers"), as a surname is.
+ */
+export function matchOpenAnswer(category: UltimoCategory, raw: string, said: readonly number[]): Match {
+  const match = matchAnswer(category, raw);
+  // (Until the footballers' names are loaded a list of people cannot be told from one of clubs.)
+  if ((match.kind === 'answer' && !said.includes(match.index)) || namesPending(currentFootballerNames(), raw)) return match;
+  const index = readPartOfOne(listOf(category), raw, (i) => !said.includes(i), currentTeamNames());
+  return index === null ? match : { kind: 'answer', index };
 }
 
 /**

@@ -34,6 +34,10 @@ export function seatOpen(now = Date.now()): boolean {
   return last.state.open || Boolean(last.state.until && Date.parse(last.state.until) <= now);
 }
 
+/** Why it is closed and until when, and its checks running now. */
+export const seatNow = (): { why: SeatState['why']; until: string | null; running: number } => (
+  { why: last?.state.why ?? null, until: last?.state.until ?? null, running: last?.state.running ?? 0 });
+
 async function call<T>(path: string, timeoutMs: number, body?: unknown): Promise<T> {
   const res = await fetch(new URL(path, config.ANSWER_CHECKER_URL), {
     method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${config.ANSWER_CHECKER_KEY}`, 'content-type': 'application/json' },

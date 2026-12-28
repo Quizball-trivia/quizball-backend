@@ -1,6 +1,6 @@
 import { rejected } from '../daily/daily.errors.js';
 import type { ChainAlphabet } from '../footballers/footballers.overlay.js';
-import type { Universe } from '../footballers/footballers.universe.js';
+import { eachOnce, everyRecord, type Universe } from '../footballers/footballers.universe.js';
 import { onlyFirstName, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import { ANSWER_GRACE_MS } from '../wordgame-daily/wordgame-daily.shared.js';
 import type { DailyStartContext } from '../daily/daily.service.js';
@@ -131,15 +131,17 @@ export interface PublicPairResult {
 
 /** The pair's other accepted footballers worth showing: reviewed examples first (in their order), then by fame. */
 export function othersOf(pair: SharedPlayerItem, found: string | null, universe: Universe, limit: number = OTHERS): string[] {
-  const reviewed = pair.accepted.slice(0, pair.examples).filter((pid) => pid !== found && universe.player(pid) !== undefined);
+  const shown = everyRecord(found === null ? [] : [found], universe.player);
+  const reviewed = eachOnce(pair.accepted.slice(0, pair.examples), universe.player).filter((pid) => !shown.has(pid) && universe.player(pid) !== undefined);
   const picked = reviewed.slice(0, limit);
   if (picked.length < limit) {
+    for (const pid of everyRecord(reviewed, universe.player)) shown.add(pid);
     // Top-k by fame over the rest, without sorting a list that can hold a couple of thousand ids.
     const fameOf = (pid: string) => universe.player(pid)?.fame ?? Number.NEGATIVE_INFINITY;
     const best: string[] = [];
     const room = limit - picked.length;
-    for (const pid of pair.accepted.slice(pair.examples)) {
-      if (pid === found || !universe.player(pid)) continue;
+    for (const pid of eachOnce(pair.accepted.slice(pair.examples), universe.player)) {
+      if (shown.has(pid) || !universe.player(pid)) continue;
       const fame = fameOf(pid);
       if (best.length === room && fame <= fameOf(best[best.length - 1])) continue;
       const at = best.findIndex((other) => fame > fameOf(other));
@@ -180,10 +182,12 @@ export function publicState(
   const nameOf = (pid: string | null) => (pid && universe ? universe.player(pid)?.name ?? null : null);
   const resultView = (r: PairResult, index: number): PublicPairResult => {
     const pair = pairs?.[index] ?? null;
-    const examples = pair && extra.disclose ? pair.accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES)).map(nameOf).filter((name): name is string => name !== null) : null;
+    const accepted = pair && universe ? eachOnce(pair.accepted, universe.player) : pair?.accepted ?? [];
+    const reviewed = pair?.accepted.slice(0, Math.min(EXAMPLES, pair.examples || EXAMPLES)) ?? [];
+    const examples = pair && extra.disclose ? (universe ? eachOnce(reviewed, universe.player) : reviewed).map(nameOf).filter((name): name is string => name !== null) : null;
     // `r` is a settled pair (res only ever holds those), so its answers may be shown to this run.
     const others = pair && universe ? othersOf(pair, r.pid, universe).map(nameOf).filter((name): name is string => name !== null) : null;
-    return { clubs: pair ? [clubView(pair.a), clubView(pair.b)] : null, found: nameOf(r.pid), total: pair ? pair.accepted.length : null, examples, others };
+    return { clubs: pair ? [clubView(pair.a), clubView(pair.b)] : null, found: nameOf(r.pid), total: pair ? accepted.length : null, examples, others };
   };
   const current = pairs?.[s.r] ?? null;
   const started = s.open || s.end !== null;

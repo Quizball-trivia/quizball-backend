@@ -210,7 +210,9 @@ export const footballGridEligibilityRepo = {
                 FROM (SELECT football_player_id AS id, count(*)::int AS n FROM football_grid_criterion_players
                        WHERE judge_version_id = ${versionId} GROUP BY football_player_id) held
                 LEFT JOIN football_grid_judge_players jp ON jp.judge_version_id = ${versionId} AND jp.football_player_id = held.id) facts
-        FULL JOIN (SELECT id FROM football_players WHERE peak_value_eur >= ${STAR_VALUE_EUR}) star ON star.id = facts.id
+        FULL JOIN (SELECT DISTINCT coalesce(i.canonical_player_id, p.id) AS id FROM football_players p
+                     LEFT JOIN football_grid_judge_player_identities i ON i.judge_version_id = ${versionId} AND i.stub_player_id = p.id
+                    WHERE p.peak_value_eur >= ${STAR_VALUE_EUR}) star ON star.id = facts.id
     `;
     return new Map(rows.map((row) => [row.id, row.renown]));
   },

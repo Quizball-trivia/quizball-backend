@@ -104,6 +104,16 @@ describe('Connections boards', () => {
     expect(opened).toBeGreaterThan(100);
   });
 
+  it('asks what fans find: a national team on every board, no year of birth, and three men people know in every group', async () => {
+    for (let seed = 1; seed <= 25; seed += 1) {
+      const { groups, tiles } = (await board(seed))!.board;
+      expect(groups.some((g) => g.key.startsWith('nation:'))).toBe(true);
+      expect(groups.some((g) => g.key.startsWith('born:'))).toBe(false);
+      for (const g of groups) expect(g.members.filter((m) => fame.get(tiles.find((t) => t.id === m)!.player)! >= 40).length).toBeGreaterThanOrEqual(3);
+      expect(tiles.every((t) => t.name.el)).toBe(true);
+    }
+  });
+
   it('sees that two footballers could change places, and that one more fit could let them', () => {
     const seat = (group: number, fits: number[], open: number[] = []) => ({ group, fits, open });
     expect(standsAnyMove([seat(0, [0, 1]), seat(1, [1]), seat(2, [2]), seat(3, [3])])).toBe(true);

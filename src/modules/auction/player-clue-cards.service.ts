@@ -269,11 +269,13 @@ export const playerClueCardsService = {
     let translated = 0;
     let failed = 0;
 
-    // Drain the queue batch by batch; each loop re-queries so already-written
-    // siblings drop out and we converge to zero.
+    // Drain the queue batch by batch. A card is asked for once per run: one without a
+    // full answer stays in the queue and would otherwise come back in every batch.
+    const asked: string[] = [];
     for (;;) {
-      const cards = await playerClueCardsRepo.listCardsMissingKaSibling(BATCH_SIZE);
+      const cards = await playerClueCardsRepo.listCardsMissingKaSibling(BATCH_SIZE, asked);
       if (cards.length === 0) break;
+      asked.push(...cards.map((c) => c.id));
 
       try {
         const outputs = await provider.translateClues(

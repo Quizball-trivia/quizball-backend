@@ -366,9 +366,10 @@ export const playerClueCardsRepo = {
     return row ? parseInt(row.count, 10) : 0;
   },
 
-  /** Fetch a batch of en cards needing a ka translation, source clues included. */
+  /** Fetch a batch of en cards needing a ka translation, source clues included; `asked` are left out. */
   async listCardsMissingKaSibling(
-    limit: number
+    limit: number,
+    asked: string[]
   ): Promise<Array<{ id: string; footballPlayerId: string; clue1: string; clue2: string; clue3: string; difficulty: ClueCardDifficulty; promptVersion: string }>> {
     const rows = await sql<
       Array<{
@@ -390,6 +391,7 @@ export const playerClueCardsRepo = {
             AND ka.locale = 'ka'
             AND ka.clue_1 IS NOT NULL AND ka.clue_1 <> ''
         )
+        AND en.id <> ALL(${asked}::uuid[])
       ORDER BY en.updated_at DESC
       LIMIT ${limit}
     `;

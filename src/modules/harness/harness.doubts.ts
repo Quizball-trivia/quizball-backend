@@ -6,7 +6,7 @@ import { sql } from '../../db/index.js';
 import { z } from 'zod';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 import { pairTrouble, standsIn } from './harness.content-care.js';
-import { carryOut, FIXED_PER_DAY, tooLateForMaker, undoFix, type Check, type Outcome } from './harness.doubts.fix.js';
+import { carryOut, FIXED_PER_DAY, undoFix, type Check, type Outcome } from './harness.doubts.fix.js';
 import { MOST, readWhole, wholeText } from './harness.doubts.items.js';
 import { checksOn, dayOfItem, hasBegun, isOpen, lastCheck, typeOf, whyPerson, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
 import { TYPE_NAMES } from './harness.game-shelves.js';
@@ -169,7 +169,7 @@ async function settle(id: string, now: Date): Promise<void> {
 
 /** What HQ's log says of an item both call wrong, never an answer. */
 const tell = (c: { game: string; shelf: string; item_id: string }) => (tx: Db, o: Outcome) => say(tx, `Doubt Checker: ${whereOf(c)}. ${o.state === 'fixed' ? (o.fix?.startsWith('{"way":"answers"') ? 'A name was taken off a list of right answers.' : o.note)
-  : o.state === 'late' || o.state === 'maker' ? o.note : 'Something is wrong there, and a person has to correct it.'}`, o.state === 'fixed' || o.state === 'maker' ? 'info' : 'warn');
+  : o.state === 'late' ? o.note : 'Something is wrong there, and a person has to correct it.'}`, o.state === 'fixed' ? 'info' : 'warn');
 async function fix(id: string, now?: Date): Promise<Outcome | null> {
   const [c] = await sql<Row[]>`SELECT ${columns} FROM harness.doubt_checks c WHERE id = ${id} AND state = 'wrong'`;
   return c ? carryOut(c, now, tell(c)) : null;
@@ -265,8 +265,14 @@ export const doubtChecker = {
     // Nobody can change a day that has begun.
     const waiting = await sql<Array<{ id: string; shelf: string; item_id: string }>>`SELECT id, shelf, item_id FROM harness.doubt_checks WHERE state IN ('person', 'maker') AND shelf IN ('days', 'show')`;
     await each(waiting.filter((w) => hasBegun(dayOfItem(w.shelf, w.item_id), now)), (id) => sql`UPDATE harness.doubt_checks SET state = 'late', note = 'Its day began before somebody looked at it. ' || note, updated_at = now() WHERE id = ${id} AND state IN ('person', 'maker')`, 'a day that began still waits');
-    // The maker had its time: a board that is asked in a few days is for a person.
-    await each(waiting.filter((w) => !hasBegun(dayOfItem(w.shelf, w.item_id), now) && tooLateForMaker(dayOfItem(w.shelf, w.item_id), now)), (id) => sql`UPDATE harness.doubt_checks SET state = 'person', note = 'The Darts maker has not corrected it, and its day is near.', updated_at = now() WHERE id = ${id} AND state = 'maker'`, 'a board near its day still waits');
+    // An older version left Darts boards to their maker, which never touches a day that has a board.
+    const left = await sql<Array<{ id: string; game: string; shelf: string; item_id: string }>>`SELECT id, game, shelf, item_id FROM harness.doubt_checks WHERE state = 'maker'`;
+    await each(left, (id) => sql.begin(async (t): Promise<void> => {
+      const tx = t as unknown as Db;
+      const note = whyPerson('darts501', 'days') ?? '';
+      const moved = await tx`UPDATE harness.doubt_checks SET state = 'person', note = ${note}, updated_at = now() WHERE id = ${id} AND state = 'maker' RETURNING 1`;
+      if (moved.length) await tell(left.find((c) => c.id === id)!)(tx, { state: 'person', note });
+    }), 'a board an older version left to the maker still waits');
     await start();
     await sql`DELETE FROM harness.doubt_checks WHERE state IN ('dropped', 'late') AND created_at < now() - make_interval(days => ${KEEP_DAYS})`;
   },

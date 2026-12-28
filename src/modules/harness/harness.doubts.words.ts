@@ -35,7 +35,7 @@ export function whyPerson(game: string, shelf: string, type: string | null = nul
   if (shelf === 'goals') return 'There are few goals, so no program takes one out. Correct it under Goals.';
   if (shelf === 'days' && !REMADE.includes(game)) {
     return ({
-      darts501: 'The Darts maker did not correct it in time. The board has to be corrected by hand.',
+      darts501: 'The Darts maker never changes a day that has a board. The board has to be corrected by hand.',
       'dato-falso': 'No program makes one day of this game again yet. The day has to be corrected by hand.',
     } as Record<string, string>)[game] ?? 'No program makes a day of this game again yet. The day has to be corrected by hand.';
   }

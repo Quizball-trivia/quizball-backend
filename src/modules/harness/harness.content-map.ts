@@ -448,23 +448,25 @@ export interface ContentDay {
   /** Languages the day is written in; empty when the day holds no text of its own. */
   languages: string[];
   storedAt: string | null;
+  /** Of the content shown here: who changes the day names it, so nobody changes a day they have not seen. */
+  version: string | null;
 }
 
 /** Pure: a stored day as the page shows it. A payload that is an array (rounds, goals) is passed to its reader as `{ value }`. */
 export function dayView(
   game: { key: string; name: string },
   day: string,
-  row: { number: number; payload: unknown; extra?: unknown; stored_at: Date } | undefined,
+  row: { number: number; payload: unknown; extra?: unknown; stored_at: Date; version?: string } | undefined,
   names: ReadonlyMap<string, string> = new Map(),
 ): ContentDay {
   const reader = DAY_READERS[game.key];
-  if (!row || !reader) return { game: game.key, name: game.name, day, stored: false, number: null, sections: [], languages: [], storedAt: null };
+  if (!row || !reader) return { game: game.key, name: game.name, day, stored: false, number: null, sections: [], languages: [], storedAt: null, version: null };
   const payload = Array.isArray(row.payload) ? { value: row.payload } : obj(row.payload);
   const { sections, languages } = reader.read(payload, (id) => names.get(id) ?? id, obj(row.extra));
   return {
     game: game.key, name: game.name, day, stored: true, number: row.number,
     sections: sections.filter((s) => s.title || s.lines.length).slice(0, 40).map((s) => ({ title: s.title.slice(0, 200), lines: pageLines(s.lines.slice(0, 40)) })),
-    languages, storedAt: new Date(row.stored_at).toISOString(),
+    languages, storedAt: new Date(row.stored_at).toISOString(), version: row.version ?? null,
   };
 }
 
@@ -483,8 +485,8 @@ export const contentMap = {
     // The weekly show has days in the map but is read in its own tab, question by question.
     if (!game || !daily || !reader) throw new NotFoundError('The days of this game cannot be read here');
     // Column and table come from the fixed lists above, never from the request.
-    const [row] = await sql.unsafe<Array<{ number: number; payload: unknown; extra: unknown; stored_at: Date }>>(
-      `SELECT number, ${reader.column} AS payload, ${gameKey === 'buscaminas' ? `jsonb_build_object('answers', answers)` : `NULL::jsonb`} AS extra, updated_at AS stored_at
+    const [row] = await sql.unsafe<Array<{ number: number; payload: unknown; extra: unknown; stored_at: Date; version: string }>>(
+      `SELECT number, ${reader.column} AS payload, ${gameKey === 'buscaminas' ? `jsonb_build_object('answers', answers)` : `NULL::jsonb`} AS extra, updated_at AS stored_at, content_version::text AS version
          FROM public.${daily.table} WHERE day = $1::date${notPlayable(gameKey)}`,
       [day],
     );

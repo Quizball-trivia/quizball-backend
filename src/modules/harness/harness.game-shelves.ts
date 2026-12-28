@@ -66,7 +66,7 @@ export interface ShelfItem {
   /** The list it belongs to, where it is shown in another one. */
   shelf?: string;
 }
-export interface ShelfPage { total: number; items: ShelfItem[] }
+export interface ShelfPage { total: number; items: ShelfItem[]; /** A day: the version of what is shown. */ version?: string | null }
 export interface ShelfQuery { group?: string; q?: string; page: number; /** These alone, a page of them at most: how something that was read reads now. Lists kept in a table know them; days do not. */ ids?: readonly string[] }
 export const SHELF_PAGE = 30;
 const only = (column: ReturnType<typeof sql>, ids: readonly string[] | undefined) => (ids ? sql`AND ${column} = ANY(${[...ids]}::text[])` : sql``);
@@ -519,7 +519,7 @@ const days: ShelfDef = {
     const found = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return null; });
     const unknown = !said ? 'What the Day Judge said could not be looked up' : !found ? 'What was found of this day could not be looked up' : '';
     // A board is judged as a whole; its word stands at the first group.
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said?.get(i); const note = v ? judgeSays(v) : found?.get(i) ?? (i === 0 ? unknown : ''); return note ? { ...item, note } : item; }) };
+    return { total: day.sections.length, version: day.version, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said?.get(i); const note = v ? judgeSays(v) : found?.get(i) ?? (i === 0 ? unknown : ''); return note ? { ...item, note } : item; }) };
   },
 };
 

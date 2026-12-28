@@ -169,6 +169,7 @@ describe('harness service (CMS Content tab)', () => {
       await expect(harnessService.setSteering('c1', { priority: 'hold' }, 'u3')).rejects.toThrow(/active team members/);
       acting.member = { is_founder: false, kind: 'human', status: 'archived', name: 'Old' };
       await expect(harnessService.createRequest({ categoryId: 'c1', difficulty: 'easy', count: 5, topic: 'finals' }, 'u4')).rejects.toThrow(/active team members/);
+      for (const day of [harnessService.takeDayBack({ game: 'name-chain', day: '2027-01-20', version: '1' }, 'u4'), harnessService.undoDayBack({ game: 'name-chain', day: '2027-01-20', version: '1', plan: 'back:moon' }, 'u4')]) await expect(day).rejects.toThrow(/active team members/);
       expect(repo.setSteering).not.toHaveBeenCalled();
       expect(repo.createRequest).not.toHaveBeenCalled();
     });

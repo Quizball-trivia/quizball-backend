@@ -147,12 +147,19 @@ async function moveNotes(tx: Db, game: string, a: string, b: string): Promise<vo
   }
 }
 
+/** How the plan of a day a person took back begins (harness.days.back.ts). */
+export const BACK_PLAN = 'back:';
+
 /** Two stored days nobody has played change places, with all that is kept under their names. Runs under the locks of `bringForward`. */
 export async function changePlaces(tx: Db, game: string, table: string, a: string, b: string, moved?: Moving['moved']): Promise<void> {
   const numbers = new Map((await tx.unsafe<Array<{ day: string; number: number }>>(`SELECT day::text AS day, number FROM public.${table} WHERE day = ANY($1::date[])`, [[a, b]])).map((r) => [r.day, r.number]));
   const number = new Map([[a, numbers.get(a)!], [b, numbers.get(b)!], [ASIDE, numbers.get(a)!]]);
   for (const [from, to] of steps(a, b)) await tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, to, number.get(to)!]);
   await moveNotes(tx, game, a, b);
+  // What was taken back can be put back where the day that stood in for it is now.
+  await tx.unsafe(`
+    UPDATE harness.replaced_days r SET day = d.day, number = d.number FROM public.${table} d
+     WHERE r.game = $1 AND starts_with(r.plan, '${BACK_PLAN}') AND r.undone_at IS NULL AND d.day IN ($2::date, $3::date) AND r.new_version = d.content_version AND r.day <> d.day`, [game, a, b]);
   await moved?.(a, b);
 }
 

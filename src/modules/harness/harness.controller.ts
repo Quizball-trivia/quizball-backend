@@ -17,6 +17,7 @@ import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedRepo
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import { output } from './harness.output.js';
+import { daysBack } from './harness.days.back.js';
 import { hurtDays, type HurtDay } from './harness.days.hurt.js';
 import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
@@ -348,6 +349,16 @@ export const harnessController = {
   },
   async undoHurtDay(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.undoHurtDay({ ...hurtDayOf(req), plan: (req.validated.body as { plan: string }).plan }, userId(req)));
+  },
+  /** Days a person took back, and those that can be. */
+  async daysBack(req: Request, res: Response): Promise<void> {
+    res.json(await daysBack.board((req.validated.params as { game: string }).game));
+  },
+  async takeDayBack(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.takeDayBack(hurtDayOf(req), userId(req)));
+  },
+  async undoDayBack(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.undoDayBack({ ...hurtDayOf(req), plan: (req.validated.body as { plan: string }).plan }, userId(req)));
   },
   /** The Day Builder: days ahead and rounds on their way, per daily game. */
   async days(_req: Request, res: Response): Promise<void> {

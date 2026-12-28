@@ -358,6 +358,29 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     return response;
   }
 
+  /**
+   * A change the server makes to a run on its own: the outcome of a move it took in at `at` (a check that ended later).
+   * A finished run may gain points by it and keeps its finish time. `bump`: the page must read the run again before its
+   * next move. False: `step` had nothing to change, or the run is gone or on other content.
+   */
+  async function amend(runId: string, step: (s: State, day: Day, now: number) => { state: State; at: number; bump: boolean } | null): Promise<boolean> {
+    const content = await deps.content();
+    return deps.repo.withTx(async (tx) => {
+      const move = await lockMove(tx, runId, content);
+      if (!move?.row || !move.day || move.row.content_version !== move.day.contentVersion) return false;
+      const { row, day } = move;
+      const out = step(row.state, day, move.at ?? await nowMs(tx));
+      if (!out) return false;
+      const saved = await deps.repo.saveState(tx, row.id, {
+        state: out.state, stateVersion: row.state_version + (out.bump ? 1 : 0), contentVersion: row.content_version, completion: rules.completion(out.state),
+      }, row.completed_at ?? new Date(out.at));
+      if (!saved) return false;
+      await rewardFinish(tx, row, saved, true);
+      if (saved.done && saved.ranked) forgetBoard(saved.day, saved.state);
+      return true;
+    });
+  }
+
   async function current(player: DailyPlayer, dayId: string | undefined): Promise<RunResponse<Public> | { run: null }> {
     const content = await deps.content();
     const target = dayId ?? releaseDay(deps.now());
@@ -382,6 +405,7 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
   return {
     start,
     mutate,
+    amend,
 
     /** The player's run of `dayId` (default: today); none until /start created it, or while /start must move it onto corrected content. */
     current(player: DailyPlayer, dayId: string | undefined): Promise<RunResponse<Public> | { run: null }> {

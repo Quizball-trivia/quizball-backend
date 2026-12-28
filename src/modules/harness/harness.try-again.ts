@@ -37,11 +37,23 @@ export function wayBack(step: string | null, input: Record<string, unknown> | nu
 /** Pure: the languages of the question were still being written or read when the step broke off: nobody may pass over that by approving it. */
 export const languagesOpen = (issues: unknown): boolean => ['localize', 'locale_check'].includes(brokenStep(issues) ?? '');
 
-/** Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. `pressed`: the button a person used. */
-export async function sendAgain(tx: Tx, item: Stuck, by: string, pressed: 'again' | 'approve' = 'again'): Promise<string | null> {
-  const step = brokenStep(item.last_issues);
+/**
+ * The languages of a question nobody has read to the end, whatever was tried after that (a rewrite that broke off leaves
+ * the old text): the step its newest translating job left open. That job is the mark; only a reading that ends closes it.
+ */
+export async function openLanguages(tx: Tx, itemId: string): Promise<string | null> {
+  const [last] = await tx<Array<{ kind: string; status: string }>>`
+    SELECT kind, status FROM harness.jobs WHERE item_id = ${itemId} AND kind IN ('localize', 'locale_check') ORDER BY created_at DESC, item_version DESC LIMIT 1`;
+  return last && last.status !== 'done' ? last.kind : null;
+}
+
+/**
+ * Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. `pressed`: the
+ * button a person used. `step`: another one than the last that broke off.
+ */
+export async function sendAgain(tx: Tx, item: Stuck, by: string, pressed: 'again' | 'approve' = 'again', step = brokenStep(item.last_issues)): Promise<string | null> {
   const [broken] = step ? await tx<Array<{ input: Record<string, unknown>; result: unknown; item_version: number | null }>>`
-    SELECT input, result, item_version FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status = 'failed' ORDER BY finished_at DESC NULLS LAST LIMIT 1` : [];
+    SELECT input, result, item_version FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status IN ('failed', 'cancelled') ORDER BY created_at DESC, item_version DESC LIMIT 1` : [];
   const way = wayBack(step, broken?.input ?? null);
   if (!way) return null;
   const moved = await tx<Array<{ version: number }>>`SELECT version FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;

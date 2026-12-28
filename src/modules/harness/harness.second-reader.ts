@@ -33,25 +33,34 @@ export const secondReaderRepo = {
   /**
    * Why the switch may not be turned on, for the person who presses it; null: nothing is in the way. Both agents whose
    * corrections are read need a model and an account of each maker, or corrected texts would wait for ever. An account at
-   * its limit counts, one without a login does not.
+   * its limit counts, one without a login does not: neither one HQ knows of, nor one the worker at work has none for.
    */
   async notReady(): Promise<string | null> {
-    const seats = await sql<Array<{ agent: string; maker: string; model: boolean; account: boolean }>>`
+    const seats = await sql<Array<{ agent: string; maker: string; model: boolean; accounts: string[] }>>`
       SELECT coalesce(a.name, s.slug) AS agent, CASE m.maker WHEN 'codex' THEN 'GPT' ELSE 'Claude' END AS maker,
              coalesce(a.status = 'active' AND (a.provider = m.maker OR (a.alt_provider = m.maker AND a.alt_model IS NOT NULL)), false) AS model,
-             EXISTS (SELECT 1 FROM harness.accounts c WHERE c.provider = m.maker AND c.status = 'active' AND c.state <> 'auth'
-                        AND (c.id = a.primary_account OR c.id = ANY (a.fallback_accounts))) AS account
+             ARRAY(SELECT c.id FROM harness.accounts c WHERE c.provider = m.maker AND c.status = 'active' AND c.state <> 'auth'
+                      AND (c.id = a.primary_account OR c.id = ANY (a.fallback_accounts))) AS accounts
         FROM unnest(ARRAY['locale-checker', 'fact-checker']) AS s(slug) CROSS JOIN unnest(ARRAY['claude', 'codex']) AS m(maker)
         LEFT JOIN harness.agents a ON a.slug = s.slug ORDER BY 1, 2`;
-    const lacks = seats.filter((x) => !x.model || !x.account).map((x) => `The ${x.agent} has no ${x.model ? 'account' : 'model'} of ${x.maker}.`);
+    const lacks = seats.filter((x) => !x.model || !x.accounts.length).map((x) => `The ${x.agent} has no ${x.model ? 'account' : 'model'} of ${x.maker}.`);
     if (lacks.length) return `${lacks.join(' ')} A corrected text would wait for ever. Give it one first.`;
-    // A worker says at its start whether it knows the second reader; one from before would let a corrected text through unread.
-    const [w] = await sql<[{ newest: boolean | null; old: boolean }]>`
-      WITH started AS (SELECT split_part(message, ' ', 2) AS worker, data ? 'second_reader' AS knows, created_at
-                         FROM harness.events WHERE type = 'worker' AND message LIKE '% started' AND created_at > now() - interval '30 days')
-      SELECT (SELECT knows FROM started ORDER BY created_at DESC LIMIT 1) AS newest,
-             EXISTS (SELECT 1 FROM harness.runs r JOIN started s ON s.worker = r.worker AND NOT s.knows WHERE r.started_at > now() - interval '20 minutes') AS old`;
-    return w.newest && !w.old ? null : 'An older worker of the agents is still running, and it would let corrected translations through unread. Restart the agents on the new version, then try again in 20 minutes.';
+    // The worker that started last and every one that ran something just now. Each says at its start whether it knows the
+    // second reader; one that did not say it would let a corrected text through unread.
+    const workers = await sql<Array<{ worker: string | null; knows: boolean; accounts: unknown }>>`
+      WITH started AS (SELECT split_part(message, ' ', 2) AS worker, data, created_at FROM harness.events WHERE type = 'worker' AND message LIKE 'worker % started'),
+           busy AS (SELECT worker FROM harness.runs WHERE started_at > now() - interval '20 minutes'
+                    UNION (SELECT worker FROM started ORDER BY created_at DESC LIMIT 1))
+      SELECT b.worker, coalesce(s.data -> 'second_reader' = 'true', false) AS knows, s.data -> 'accounts' AS accounts
+        FROM busy b LEFT JOIN LATERAL (SELECT data FROM started WHERE worker = b.worker ORDER BY created_at DESC LIMIT 1) s ON true ORDER BY 1`;
+    if (!workers.length || workers.some((w) => !w.knows)) {
+      return 'An older worker of the agents is still running, and it would let corrected translations through unread. Restart the agents on the new version, then try again in 20 minutes.';
+    }
+    const locked = workers.flatMap((w) => {
+      const own = new Set(Array.isArray(w.accounts) ? w.accounts : []);
+      return seats.filter((x) => !x.accounts.some((id) => own.has(id))).map((x) => `The worker ${w.worker} has no login for an account of ${x.maker} that the ${x.agent} may use.`);
+    });
+    return locked.length ? `${locked.join(' ')} A corrected text would wait for ever. Give it the login and restart the agents, then try again in 20 minutes.` : null;
   },
 
   setAside: () => sql<Array<{ id: string; category_id: string | null; difficulty: string; payload: unknown; last_issues: unknown; version: number; updated_at: Date; total: number }>>`

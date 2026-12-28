@@ -110,6 +110,30 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     const other = await item('escalated', [{ code: 'release-failed', path: 'release', message: 'x' }]);
     expect(await press(other, 'approve')).toEqual({ ok: true, stage: 'approved' });
   });
+  it('a rewrite that breaks off does not close the reading: Approve still goes back to it', async () => {
+    const input = { attempt: 2, locales: [], reread: ['ka'], wrote: { ka: 'claude-y' } };
+    const stop = async (id: string) => {
+      const [make] = await db.sql<Array<{ id: string }>>`UPDATE harness.jobs SET status = 'failed', finished_at = now() WHERE item_id = ${id} AND kind = 'make' AND status = 'queued' RETURNING id`;
+      await db.sql`SELECT harness.job_gave_up(${make!.id}, 'no answer')`;
+      return (await db.sql<[{ stage: string; version: number }]>`SELECT stage, version FROM harness.items WHERE id = ${id}`)[0];
+    };
+    const act = (itemId: string, version: number, action: 'approve' | 'send_back') => harnessRepo.itemAction({ itemId, version, action, note: 'another year', by: 'Tato' });
+    const id = await gaveUp('locale_check', input);
+    // Twice, so that the mark does not depend on the last step alone.
+    for (const version of [5, 7]) {
+      expect(await act(id, version, 'send_back')).toEqual({ ok: true, stage: 'draft' });
+      expect(await stop(id)).toEqual({ stage: 'escalated', version: version + 2 });
+    }
+    expect(await act(id, 9, 'approve')).toEqual({ ok: true, stage: 'localized' });
+    expect(await next(id)).toMatchObject({ kind: 'locale_check', item_version: 10, input });
+    // Its languages were read to the end: a person's word is enough.
+    const read = await gaveUp('locale_check', input);
+    await db.sql`UPDATE harness.jobs SET status = 'done' WHERE item_id = ${read}`;
+    await db.sql`UPDATE harness.items SET last_issues = ${db.sql.json([{ code: 'release-failed', path: 'release', message: 'x' }])} WHERE id = ${read}`;
+    expect(await act(read, 5, 'send_back')).toEqual({ ok: true, stage: 'draft' });
+    await stop(read);
+    expect(await act(read, 7, 'approve')).toEqual({ ok: true, stage: 'approved' });
+  });
   it('a check that is done again finds what was read, as long as the text is the same', async () => {
     const result = { read: { ka: 'another year' }, waiting_since: '2026-12-01T00:00:00.000Z' };
     for (const [version, kept] of [[4, true], [3, false]] as const) {
@@ -131,7 +155,8 @@ describe.skipIf(!url)('the second reader, in the database', () => {
       try {
         await db.sql`INSERT INTO harness.accounts (id, provider, label, secret_ref) VALUES ('moon-claude', 'claude', 'Moon', 'MOON_CLAUDE')`;
         await db.sql`INSERT INTO harness.agents (slug, name, team, provider, model, primary_account) VALUES ('fact-checker', 'Fact Checker', 'checking', 'codex', 'gpt-9', 'moon-reader') ON CONFLICT (slug) DO NOTHING`;
-        await worker('new-1', { second_reader: true });
+        const knows = { second_reader: true, accounts: ['moon-reader', 'moon-claude'] };
+        await worker('new-1', knows);
         await set('locale-checker', 'claude-x', ['moon-claude']);
         await set('fact-checker', null, ['moon-claude']);
         expect(await why()).toMatch(/Fact Checker has no model of Claude/);
@@ -154,6 +179,24 @@ describe.skipIf(!url)('the second reader, in the database', () => {
         expect(await why()).toMatch(/older worker/);
         await db.sql`UPDATE harness.runs SET started_at = now() - interval '21 minutes' WHERE worker = 'old-1'`;
         expect(await why()).toBeNull();
+        // One whose start is not written down, or lies long back, is an old one as well: nothing says that it knows.
+        for (const silent of ['lost-1', 'long-1']) {
+          await worker('long-1', {}, 40 * 24 * 60);
+          await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker) VALUES ('locale-checker', 'codex', 'gpt-9', 'v', ${silent})`;
+          expect(await why()).toMatch(/older worker/);
+          await db.sql`DELETE FROM harness.runs WHERE worker = ${silent}`;
+        }
+        // A new one that has been running for long still counts as new.
+        await worker('new-0', knows, 40 * 24 * 60);
+        await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker) VALUES ('locale-checker', 'codex', 'gpt-9', 'v', 'new-0')`;
+        expect(await why()).toBeNull();
+        // Active here, but the worker has no login for it.
+        await db.sql`UPDATE harness.events SET data = ${db.sql.json({ second_reader: true, accounts: ['moon-reader'] })} WHERE message = 'worker new-0 started'`;
+        expect(await why()).toMatch(/new-0 has no login for an account of Claude/);
+        await db.sql`DELETE FROM harness.runs WHERE worker = 'new-0'`;
+        expect(await why()).toBeNull();
+        await db.sql`UPDATE harness.events SET data = ${db.sql.json({ second_reader: true })} WHERE message = 'worker new-1 started'`;
+        expect(await why()).toMatch(/new-1 has no login/);
         await db.sql`INSERT INTO harness.events (type, message, created_at) VALUES ('worker', 'worker old-2 started', now() + interval '1 second')`;
         expect(await why()).toMatch(/older worker/);
       } finally { db.sql = real; }

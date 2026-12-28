@@ -134,7 +134,7 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     const harness = readdirSync(MIGRATIONS_DIR).filter((f) => /^2026(112[5-9]|1130)\d+_harness_.*\.sql$/.test(f)).sort();
     // As the release runner applies them: a file of online DDL (CONCURRENTLY) outside a transaction, one statement at a time.
     const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string);
-    for (const f of [...MINUTO, ...harness]) {
+    for (const f of [...MINUTO, ...harness, '20261226100000_duel_rounds_from_days.sql']) {
       const body = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
       const { nonTransactional, statements } = classifyMigration(body) as { nonTransactional: boolean; statements: Array<{ sql: string }> };
       if (nonTransactional) for (const st of statements) await db.sql.unsafe(st.sql);

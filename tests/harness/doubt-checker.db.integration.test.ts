@@ -422,6 +422,15 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect(await live(id!)).toBe('published');
   });
 
+  it('listens also to a Good mark on the same question under another list', async () => {
+    const [id] = await list(31);
+    await s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) SELECT 'ranked', 'bank', ${id!}, 'good', 'doubt test', 'm1'`;
+    await read('daily-challenges', 'types', id!);
+    await run(); await both(WRONG, WRONG); await run();
+    expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('good as it reads') });
+    expect(await live(id!)).toBe('published');
+  });
+
   it('gives an item that cannot be read three times to a person, and says that no AI was asked', async () => {
     await read('daily-challenges', 'types', randomUUID());
     for (let n = 1; n <= 3; n += 1) {

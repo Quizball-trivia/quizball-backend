@@ -884,6 +884,6 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   'daily-challenges': ['types', 'stopped'], 'partner-games': ['partner'], 'zone-match': ['kickoff'], orshabatoba: ['show'],
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
   tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
-  codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
+  codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'card-detective': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
   'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
 };

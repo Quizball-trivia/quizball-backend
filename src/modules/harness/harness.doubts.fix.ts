@@ -76,6 +76,8 @@ async function dayStop(tx: Db, game: string, day: string, now: Date | undefined)
   const trouble = dayTrouble(day, now ?? new Date());
   if (trouble) return trouble;
   await tx.unsafe(`SELECT 1 FROM ${daysTable(game)} WHERE day = $1::date FOR UPDATE`, [day]);
+  // It keeps no runs of its own, and nobody can open a day of it before its date.
+  if (game === 'card-detective') return null;
   const [run] = await tx.unsafe(`SELECT 1 FROM ${game.replaceAll('-', '_')}_runs WHERE day = $1::date LIMIT 1`, [day]);
   return run ? { state: 'late', note: 'Somebody has played its day already, so it stays as it is.' } : null;
 }

@@ -454,6 +454,9 @@ const fifaCardSessionCardSchema = z.object({
   nationCode: z.string(),
   league: z.string(),
   club: z.string(),
+  /** League and club in the reader's language; `league` and `club` are the English names the badges are found by. */
+  leagueName: z.string().optional(),
+  clubName: z.string().optional(),
   stats: z.object({
     pac: z.number().int(), sho: z.number().int(), pas: z.number().int(),
     dri: z.number().int(), def: z.number().int(), phy: z.number().int(),

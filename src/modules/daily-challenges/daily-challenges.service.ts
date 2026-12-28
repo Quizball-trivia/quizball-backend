@@ -26,6 +26,7 @@ import {
   type QuestionType,
 } from '../questions/questions.schemas.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from './daily-challenges.definitions.js';
+import { gameWords, nameIn, type CardWords } from './card-detective.words.js';
 import { rankDailyChallenges } from './daily-challenges.recommendations.js';
 import { dailyChallengesRepo, type PassChainPlayerRow } from './daily-challenges.repo.js';
 import {
@@ -474,20 +475,9 @@ async function getOrCreateDailyCardSet(
   return ordered as FifaCardRow[];
 }
 
-const CYRILLIC = /\p{Script=Cyrillic}/u;
-/** A whole name in Greek letters (no letter of another script). */
-const GREEK_NAME = /^[\p{Script=Greek}\p{M}\s.'’-]+$/u;
-/** The Greek full name among the accepted names: the one with the most words (a surname alone is shorter). */
-const greekName = (accepted: string[]): string | undefined =>
-  accepted.filter((alias) => /\p{L}/u.test(alias) && GREEK_NAME.test(alias))
-    .reduce<string | undefined>((best, alias) => (!best || alias.trim().split(/\s+/).length > best.trim().split(/\s+/).length ? alias : best), undefined);
-
-function toFifaSessionCard(card: FifaCardRow, locale?: string) {
-  // Russian and Greek names live only in `accepted`: the first Cyrillic alias, and the Greek full name, are the display names.
-  const name = locale === 'ka' && card.name_ka ? card.name_ka
-    : locale === 'ru' ? card.accepted.find((alias) => CYRILLIC.test(alias)) ?? card.name
-    : locale === 'el' ? greekName(card.accepted) ?? card.name
-    : card.name;
+export function toFifaSessionCard(card: FifaCardRow, words: CardWords, rawLocale?: string) {
+  const locale = normalizeDailyChallengeLocale(rawLocale);
+  const name = nameIn(card, locale) ?? card.name;
   const acceptedAnswers = Array.from(
     new Set([card.name, card.name_ka ?? '', ...card.accepted].map((value) => value.trim()).filter(Boolean))
   );
@@ -499,10 +489,13 @@ function toFifaSessionCard(card: FifaCardRow, locale?: string) {
     acceptedAnswers,
     overall: card.overall,
     position: card.position,
-    nation: card.nation,
+    nation: words.say('nation', card.nation, locale),
     nationCode: card.nation_code,
-    league: card.league,
-    club: card.club,
+    // The browser finds the badge by the English name; what it writes under it is the reader's.
+    league: words.say('league', card.league, 'en'),
+    leagueName: words.say('league', card.league, locale),
+    club: words.say('club', card.club, 'en'),
+    clubName: words.say('club', card.club, locale),
     stats: { pac: card.pac, sho: card.sho, pas: card.pas, dri: card.dri, def: card.def, phy: card.phy },
     faceUrl: buildFifaFaceUrl(card.photo_id, card.photo_ver),
     difficulty: card.difficulty,
@@ -1907,6 +1900,7 @@ export const dailyChallengesService = {
     if (challengeType === 'cardDetective') {
       const settings = cardDetectiveSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
+      const words = await gameWords();
 
       return {
         challengeType,
@@ -1916,13 +1910,14 @@ export const dailyChallengesService = {
         startCoins: CARD_DETECTIVE_START_COINS,
         clueCosts: { ...CARD_DETECTIVE_CLUE_COSTS },
         wrongGuessCost: CARD_DETECTIVE_WRONG_GUESS_COST,
-        cards: cards.map((card) => toFifaSessionCard(card, locale)),
+        cards: cards.map((card) => toFifaSessionCard(card, words, locale)),
       };
     }
 
     if (challengeType === 'fifaCards') {
       const settings = fifaCardsSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
+      const words = await gameWords();
 
       return {
         challengeType,
@@ -1930,7 +1925,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         cardCount: cards.length,
         pointsPerSolve: FIFA_CARDS_POINTS_PER_SOLVE,
-        cards: cards.map((card) => toFifaSessionCard(card, locale)),
+        cards: cards.map((card) => toFifaSessionCard(card, words, locale)),
       };
     }
 

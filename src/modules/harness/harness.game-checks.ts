@@ -39,6 +39,7 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   darts501: { checkedBy: BY_CODE, typed: ['darts'], reports: null },
   draft: { checkedBy: null, typed: null, reports: null },
   conexiones: { checkedBy: DAY_READ, typed: null, reports: null },
+  'card-detective': { checkedBy: DAY_READ, typed: [], reports: null },
   'dato-falso': { checkedBy: DAY_READ, typed: null, reports: null },
   codenames: { checkedBy: null, typed: null, reports: null },
   'football-race': { checkedBy: null, typed: null, reports: null },

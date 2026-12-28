@@ -35,6 +35,8 @@ export interface DayMaker {
   column: string;
   ahead: number;
   calendar: { LAST_DAY: string };
+  /** The day players are on, when it does not turn with the other daily games. */
+  today?(now: Date): string;
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
   /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. `leans`: days the team asked to be about one country. */
@@ -49,8 +51,12 @@ export interface DayMaker {
   dealt?: readonly string[];
   /** Of the days about to be stored, those that may not be any more: what they were made of was corrected or taken out since. Read under the game's lock. */
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
+  /** What is put in order before the missing days are counted, under the game's lock. */
+  before?(tx: Db): Promise<void>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
+  /** Whether what the game plays on a stored day is not what the day says any more: somebody changed one of the two by hand. */
+  strays?(tx: Db, day: string): Promise<boolean>;
   /** Two days nobody has played yet changed places: what the game keeps by day follows. */
   moved?(tx: Db, from: string, to: string): Promise<void>;
   /** How badly two stored days would sit beside their new neighbours if they changed places. */

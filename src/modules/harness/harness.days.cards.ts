@@ -1,0 +1,322 @@
+import { randomInt } from 'node:crypto';
+import type { sql } from '../../db/index.js';
+import { cardDetectiveCalendar, cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
+import { normalizeAnswerString } from '../daily-challenges/answer-normalize.js';
+import { cardWords, CARD_LOCALES, nameIn, type CardWords } from '../daily-challenges/card-detective.words.js';
+import { contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
+import { daysApart, foldText, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
+
+// Card Detective days, dealt by HQ. A day is ten cards of the stored pool, which does not grow. So what counts here is that
+// it lasts, and that every day is a fair mix:
+//
+//   - no card comes a second time before every card has been played; after that the one played longest ago comes first
+//   - every day has an easy, a medium and a hard card, in the share each of them has among the cards that are left, so that
+//     all three run out together. How hard a card is, the players say: how many of them solved it
+//   - never two cards of one footballer in a day, and he rests in between as long as the cards that are left allow
+//
+// The game itself reads its day from daily_card_detective_sets, as ever, and still deals one when HQ stored none.
+
+type Db = typeof sql;
+export type CardLevel = 'easy' | 'medium' | 'hard';
+export const CARD_LEVELS: readonly CardLevel[] = ['easy', 'medium', 'hard'];
+
+export interface PoolCard { id: string; edition: string; level: CardLevel; /** One footballer has one key on all his cards. */ man: string; /** Everything a player may type for it, in every alphabet: two cards of a day share none of it. */ answers: ReadonlySet<string> }
+/** Cards that were or will be played on a day. */
+export interface CardUse { day: string; ids: readonly string[] }
+
+export const CARDS_A_DAY = 10;
+/** From this many plays on, what players did says how hard a card is; before, its old label. */
+export const ENOUGH_PLAYS = 50;
+/** Once every card was played, a day is dealt from this many of those that rested longest. */
+const RESTED = 200;
+const MAN_RESTS = 14;
+const PER_EDITION = 2;
+/** Other orders tried before a card comes back although a day of new ones may be there. */
+const TRIES = 8;
+/** A card dealt this close to its day is taken. The pool comes back only after three months. */
+const TAKEN_DAYS = 30;
+
+/** Pure: how hard a card is. */
+export function levelOf(label: string, plays: number, solved: number): CardLevel {
+  if (plays >= ENOUGH_PLAYS) return solved / plays >= 0.85 ? 'easy' : solved / plays >= 0.7 ? 'medium' : 'hard';
+  return label === 'easy' || label === 'medium' ? label : 'hard';
+}
+
+/** Pure: how many of each level a day gets: their share of the cards that are left, and one of each at least. */
+export function shares(left: Readonly<Record<CardLevel, number>>, count: number): Record<CardLevel, number> {
+  const all = CARD_LEVELS.reduce((n, l) => n + left[l], 0);
+  const exact = (l: CardLevel) => (all ? (count * left[l]) / all : 0);
+  const out = Object.fromEntries(CARD_LEVELS.map((l) => [l, Math.min(left[l], Math.max(1, Math.floor(exact(l))))])) as Record<CardLevel, number>;
+  const sum = () => CARD_LEVELS.reduce((n, l) => n + out[l], 0);
+  while (sum() < Math.min(count, all)) out[CARD_LEVELS.filter((l) => out[l] < left[l]).sort((a, b) => exact(b) - out[b] - (exact(a) - out[a]))[0]!] += 1;
+  while (sum() > count) out[CARD_LEVELS.filter((l) => out[l] > 1).sort((a, b) => exact(a) - out[a] - (exact(b) - out[b]))[0]!] -= 1;
+  return out;
+}
+
+export interface Dealing {
+  day: string;
+  cards: readonly PoolCard[];
+  uses: readonly CardUse[];
+  random: () => number;
+  /** Cards that stay in the day, for a day of which only some are replaced. */
+  keep?: readonly string[];
+  /** Cards that may not come: turned down, or dealt to another day in the same round. */
+  not?: ReadonlySet<string>;
+  /** What the players of another card game are asked that day. */
+  answered?: ReadonlySet<string>;
+}
+
+/** Pure: the ten cards of one day, in the order they are played; null when the pool has not ten different footballers for it. */
+export function dealCards(d: Dealing): string[] | null {
+  const played = new Set(d.uses.flatMap((u) => u.ids));
+  const kept = new Set(d.keep);
+  let best: { ids: string[]; back: number } | null = null;
+  // The first cards of a deal can shut out others by a shared name: near the end of the pool another order still finds ten new ones.
+  for (let n = 0; n < TRIES && best?.back !== 0; n += 1) {
+    const ids = dealOnce(d, n);
+    const back = ids?.filter((id) => played.has(id) && !kept.has(id)).length ?? 0;
+    if (ids && (!best || back < best.back)) best = { ids, back };
+    if (!ids || d.cards.filter((c) => !played.has(c.id)).length < CARDS_A_DAY - kept.size) break;
+  }
+  return best?.ids ?? null;
+}
+function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answered = new Set() }: Dealing, again: number): string[] | null {
+  const byId = new Map(cards.map((c) => [c.id, c]));
+  const near = <K>(keyOf: (id: string) => K | undefined) => {
+    const out = new Map<K, number>();
+    for (const u of uses) for (const id of u.ids) {
+      const key = keyOf(id);
+      if (key !== undefined) out.set(key, Math.min(out.get(key) ?? Infinity, Math.abs(daysApart(u.day, day))));
+    }
+    return out;
+  };
+  const rested = near((id) => id);
+  const seen = near((id) => byId.get(id)?.man);
+  const picked: PoolCard[] = keep.flatMap((id) => byId.get(id) ?? []);
+  const fits = (c: PoolCard) => !picked.some((p) => p.man === c.man || [...c.answers].some((a) => p.answers.has(a)));
+  const open = cards.filter((c) => !not.has(c.id) && !keep.includes(c.id) && ![...c.answers].some((a) => answered.has(a)) && rested.get(c.id) !== 0);
+
+  const fresh = open.filter((c) => !rested.has(c.id));
+  const oldest = open.filter((c) => rested.has(c.id)).sort((a, b) => rested.get(b.id)! - rested.get(a.id)!);
+  // While every level still has cards nobody has played, only those are dealt.
+  const all = fresh.length >= CARDS_A_DAY && CARD_LEVELS.every((l) => fresh.some((c) => c.level === l));
+  const from = all ? fresh : [...fresh, ...oldest.slice(0, Math.max(0, RESTED - fresh.length))];
+  const place = new Map(from.map((c, i) => [c.id, i]));
+  const cardsOf = new Map<string, number>();
+  for (const c of from) cardsOf.set(c.man, (cardsOf.get(c.man) ?? 0) + 1);
+
+  const cost = new Map(from.map((c) => [c.id,
+    // Played once already: never before one that was not.
+    (rested.has(c.id) ? 1000 : 0)
+    + 10 * Math.max(0, MAN_RESTS - (seen.get(c.man) ?? MAN_RESTS))
+    // A man on many cards has to start early, or his last ones come one after another.
+    - 3 * cardsOf.get(c.man)!
+    + (rested.has(c.id) ? (20 * place.get(c.id)!) / from.length : 0)
+    + random() * (again ? 100 : 1)] as const));
+  const take = (pool: readonly PoolCard[], want: number) => {
+    for (let got = 0; got < want; got += 1) {
+      const free = pool.filter((c) => !picked.includes(c) && fits(c));
+      const mixed = free.filter((c) => picked.filter((p) => p.edition === c.edition).length < PER_EDITION);
+      const next = (mixed.length ? mixed : free).reduce<PoolCard | null>((best, c) => (!best || cost.get(c.id)! < cost.get(best.id)! ? c : best), null);
+      if (!next) return;
+      picked.push(next);
+    }
+  };
+  // One of each level first: what stays of a day can leave only one place.
+  for (const l of CARD_LEVELS) if (picked.length < CARDS_A_DAY && !picked.some((p) => p.level === l)) take(from.filter((c) => c.level === l), 1);
+  const want = shares(Object.fromEntries(CARD_LEVELS.map((l) => [l, from.filter((c) => c.level === l).length + picked.filter((p) => p.level === l).length])) as Record<CardLevel, number>, CARDS_A_DAY);
+  for (const l of ['hard', 'medium', 'easy'] as const) take(from.filter((c) => c.level === l), Math.min(CARDS_A_DAY - picked.length, want[l] - picked.filter((p) => p.level === l).length));
+  take(from, CARDS_A_DAY - picked.length);
+  // The last footballers of a small pool can all be in the day already: then whoever rested longest.
+  for (const c of oldest) if (picked.length < CARDS_A_DAY && !picked.includes(c) && fits(c)) picked.push(c);
+  if (picked.length < CARDS_A_DAY) return null;
+  if (keep.length) {
+    // The others keep their places.
+    const others = picked.slice(keep.length).map((c) => c.id);
+    return [...keep, ...others];
+  }
+  const order = new Map(picked.map((c) => [c.id, random()]));
+  return picked.map((c) => c.id).sort((a, b) => order.get(a)! - order.get(b)!);
+}
+
+/** Pure: on how many days from today on players still meet only cards they never had, and after how many days a card comes back once all were played. */
+export function daysWithoutRepeat(cards: ReadonlyArray<Pick<PoolCard, 'id'>>, uses: readonly CardUse[], today: string): { days: number; unused: number; comesBack: number } {
+  const seen = new Set<string>();
+  let [days, repeats] = [0, false];
+  for (const u of [...uses].sort((a, b) => (a.day < b.day ? -1 : 1))) {
+    if (u.day > today && !repeats) { if (u.ids.some((id) => seen.has(id))) repeats = true; else days += 1; }
+    for (const id of u.ids) seen.add(id);
+  }
+  const unused = cards.filter((c) => !seen.has(c.id)).length;
+  return { days: repeats ? days : days + Math.floor(unused / CARDS_A_DAY), unused, comesBack: Math.floor(cards.length / CARDS_A_DAY) };
+}
+
+interface CardRow {
+  id: string; source_key: string; edition: string; edition_label: string; name: string; name_ka: string | null; accepted: string[]; overall: number; position: string;
+  nation: string; nation_code: string; league: string; club: string; photo_id: number | null; difficulty: string; pac: number; sho: number; pas: number; dri: number; def: number; phy: number;
+}
+type Shown = { id: string; name: string; edition: string; position: string; overall: number; nation: string; league: string; club: string; stats: Record<string, number>; level: CardLevel; /** The languages it can be shown in. */ languages: readonly string[] };
+
+/** Pure: which cards are of one footballer: the same photograph, the same number in the source, or the same name. */
+export function menOf(rows: ReadonlyArray<Pick<CardRow, 'id' | 'source_key' | 'name' | 'photo_id'>>): Map<string, string> {
+  const up = new Map<string, string>();
+  const root = (k: string): string => { const p = up.get(k); if (p === undefined || p === k) return k; const r = root(p); up.set(k, r); return r; };
+  for (const r of rows) {
+    // Some cards have no number of their own: their key ends in the name.
+    const number = r.source_key.split(':')[2];
+    for (const k of [`name:${foldText(r.name)}`, ...(r.photo_id ? [`man:${r.photo_id}`] : []), ...(number && /^\d+$/.test(number) ? [`man:${number}`] : [])]) up.set(root(k), root(`card:${r.id}`));
+  }
+  return new Map(rows.map((r) => [r.id, root(`card:${r.id}`)]));
+}
+
+/** Pure: what the game takes for a card: each name in each alphabet, and its last word alone. */
+export const answersOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted'>): Set<string> => new Set([r.name, r.name_ka, ...r.accepted].flatMap((name) => {
+  const whole = normalizeAnswerString(name);
+  return whole ? [whole, whole.split(' ').at(-1)!].filter((x) => x.length > 2) : [];
+}));
+
+/** The languages a card can be shown in: his name in their letters, and his country, league and club. */
+export const languagesOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted' | 'nation' | 'league' | 'club'>, words: CardWords): string[] =>
+  CARD_LOCALES.filter((l) => nameIn(r, l) !== null && words.has('nation', r.nation, l) && words.has('league', r.league, l) && words.has('club', r.club, l));
+
+interface Facts { cards: PoolCard[]; rows: Map<string, CardRow>; levels: Map<string, CardLevel>; uses: CardUse[]; words: CardWords; sibling: Map<string, Set<string>> }
+async function cardFacts(tx: Db, days: readonly string[]): Promise<Facts> {
+  const rows = await tx<CardRow[]>`SELECT id::text AS id, source_key, edition, edition_label, name, name_ka, accepted, overall, position, nation, nation_code, league, club, photo_id, difficulty, pac, sho, pas, dri, def, phy FROM fifa_cards WHERE is_active`;
+  const played = new Map((await tx<Array<{ id: string; plays: number; solved: number }>>`
+    SELECT card_id::text AS id, count(*)::int AS plays, (count(*) FILTER (WHERE solved))::int AS solved FROM daily_challenge_card_outcomes WHERE coins_left IS NOT NULL GROUP BY 1`).map((r) => [r.id, r]));
+  const uses = await tx<CardUse[]>`SELECT challenge_day::text AS day, card_ids::text[] AS ids FROM daily_card_detective_sets ORDER BY 1`;
+  const others = await tx<Array<{ day: string; name: string; name_ka: string | null; accepted: string[] }>>`
+    SELECT s.challenge_day::text AS day, c.name, c.name_ka, c.accepted FROM daily_fifa_card_sets s JOIN fifa_cards c ON c.id = ANY(s.card_ids) WHERE s.challenge_day = ANY(${[...days]}::date[])`;
+  const words = await cardWords(tx);
+  const men = menOf(rows);
+  const levels = new Map(rows.map((r) => [r.id, levelOf(r.difficulty, played.get(r.id)?.plays ?? 0, played.get(r.id)?.solved ?? 0)]));
+  const sibling = new Map<string, Set<string>>();
+  for (const o of others) sibling.set(o.day, new Set([...(sibling.get(o.day) ?? []), ...answersOf(o)]));
+  return {
+    rows: new Map(rows.map((r) => [r.id, r])), levels, uses: [...uses], words, sibling,
+    // A card that some language cannot show is not dealt.
+    cards: rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length).map((r) => ({ id: r.id, edition: r.edition, level: levels.get(r.id)!, man: men.get(r.id)!, answers: answersOf(r) })),
+  };
+}
+
+const shown = (r: CardRow, f: Pick<Facts, 'levels' | 'words'>): Shown => ({
+  id: r.id, name: r.name, edition: r.edition_label, position: r.position, overall: r.overall,
+  nation: f.words.say('nation', r.nation, 'en'), league: f.words.say('league', r.league, 'en'), club: f.words.say('club', r.club, 'en'),
+  stats: { pace: r.pac, shooting: r.sho, passing: r.pas, dribbling: r.dri, defending: r.def, physical: r.phy }, level: f.levels.get(r.id)!, languages: languagesOf(r, f.words),
+});
+
+const cardsIn = (content: object): Shown[] => (content as { cards?: Shown[] }).cards ?? [];
+export const idsOf = (content: object): string[] => cardsIn(content).map((c) => c.id);
+
+/** Pure: a card as the Day Judge reads it. */
+export const cardText = (c: Shown): string =>
+  `${c.name} (${c.edition}): ${c.position}, ${c.nation}, ${c.club}${c.league ? `, ${c.league}` : ''}; rating ${c.overall}; ${Object.entries(c.stats).map(([k, v]) => `${k} ${v}`).join(', ')}; dealt as ${c.level === 'easy' ? 'an easy' : `a ${c.level}`} card`;
+
+const rowOf = (day: string, cards: Shown[]): MadeDay => {
+  const content = { cards };
+  return { day, number: cardDetectiveCalendar.dayNumber(day), contentVersion: contentHash(content), content };
+};
+
+/** The days, nearest first. A day that is stored already keeps the cards nobody turned down, when somebody turned one down; otherwise all ten are new. */
+async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+  const f = await cardFacts(tx, days);
+  const playable = new Set(f.cards.map((c) => c.id));
+  const uses = [...f.uses];
+  const breathe = pacer();
+  const keeps = new Map(days.map((day) => {
+    const now = f.uses.find((u) => u.day === day)?.ids ?? [];
+    const good = now.filter((id) => playable.has(id) && !avoid.has(id));
+    const stays = kept.get(day);
+    return [day, stays ? idsOf(stays.row.content).filter((id) => stays.keys.has(id) && playable.has(id) && !avoid.has(id)) : good.length < now.length ? good : []];
+  }));
+  const out: MadeDay[] = [];
+  for (const day of days) {
+    await breathe();
+    const keep = keeps.get(day)!;
+    // What stays in another day of the round is taken before that day's turn comes.
+    const not = new Set([...avoid, ...[...keeps].flatMap(([other, ids]) => (other === day ? [] : ids))]);
+    const ids = dealCards({ day, cards: f.cards, uses, random: seeded(seedOf()), keep, not, answered: f.sibling.get(day) });
+    if (!ids) break;
+    uses.push({ day, ids });
+    out.push(rowOf(day, ids.map((id) => shown(f.rows.get(id)!, f))));
+  }
+  return out;
+}
+
+export const CARD_DETECTIVE: DayMaker = {
+  label: 'Card Detective',
+  table: 'card_detective_days',
+  column: 'cards',
+  ahead: 30,
+  calendar: cardDetectiveCalendar,
+  today: cardDetectiveToday,
+  // The lock the game takes when it deals a day itself.
+  lock: 'daily_fifa_card_sets:allocate',
+  rooms: { table: 'room_pool', game: 'card_detective' },
+  rows: cardRows,
+  items: async (_tx, rows) => rows.map((r) => cardsIn(r.content).map((c): JudgedItem => ({ key: c.id, text: cardText(c) }))),
+
+  /** Days the game dealt itself, while HQ was off or had none, are written down as they were played. */
+  async before(tx) {
+    const own = await tx<Array<{ day: string; ids: string[] }>>`
+      SELECT s.challenge_day::text AS day, s.card_ids::text[] AS ids FROM daily_card_detective_sets s
+       WHERE s.challenge_day >= ${cardDetectiveCalendar.START} AND NOT EXISTS (SELECT 1 FROM card_detective_days d WHERE d.day = s.challenge_day) ORDER BY 1`;
+    if (own.length === 0) return;
+    const f = await storedCards(tx, own.flatMap((o) => o.ids));
+    const rows = own.map((o) => rowOf(o.day, o.ids.flatMap((id) => f.get(id) ?? [])));
+    await tx`INSERT INTO card_detective_days (day, number, content_version, cards)
+      SELECT (r->>'day')::date, (r->>'number')::int, (r->>'contentVersion')::bigint, r->'content' FROM jsonb_array_elements(${tx.json(rows as never)}) AS r ON CONFLICT (day) DO NOTHING`;
+  },
+
+  /** A card that was switched off, that a language lost, or that another day got, while the day was read. */
+  async spoilt(tx, rows) {
+    const { cards, uses } = await cardFacts(tx, rows.map((r) => r.day));
+    const playable = new Set(cards.map((c) => c.id));
+    const dealt = uses.filter((u) => !rows.some((r) => r.day === u.day));
+    const out = new Set<string>();
+    for (const { day, content } of rows) {
+      const ids = idsOf(content);
+      const taken = new Set(dealt.flatMap((u) => (Math.abs(daysApart(u.day, day)) <= TAKEN_DAYS ? u.ids : [])));
+      if (ids.some((id) => !playable.has(id) || taken.has(id))) out.add(day);
+      else dealt.push({ day, ids });
+    }
+    return out;
+  },
+
+  /** The day the game plays. One that is there already is never written over: players may have it. */
+  async stored(tx, row) {
+    await tx`INSERT INTO daily_card_detective_sets (challenge_day, card_ids) VALUES (${row.day}::date, ${tx.array(idsOf(row.content))}::uuid[])`;
+  },
+  async strays(tx, day) {
+    const [r] = await tx<Array<{ here: { cards?: Shown[] }; there: string[] | null }>>`
+      SELECT d.cards AS here, (SELECT card_ids::text[] FROM daily_card_detective_sets s WHERE s.challenge_day = d.day FOR UPDATE) AS there FROM card_detective_days d WHERE d.day = ${day}::date`;
+    return !!r && idsOf(r.here).join() !== (r.there ?? []).join();
+  },
+};
+
+/** Cards as a day shows them, by id: also those that are switched off since. */
+async function storedCards(tx: Db, ids: readonly string[]): Promise<Map<string, Shown>> {
+  const rows = await tx<CardRow[]>`SELECT id::text AS id, source_key, edition, edition_label, name, name_ka, accepted, overall, position, nation, nation_code, league, club, photo_id, difficulty, pac, sho, pas, dri, def, phy FROM fifa_cards WHERE id = ANY(${[...new Set(ids)]}::uuid[])`;
+  const words = await cardWords(tx);
+  const levels = new Map(rows.map((r) => [r.id, levelOf(r.difficulty, 0, 0)]));
+  return new Map(rows.map((r) => [r.id, shown(r, { levels, words })]));
+}
+
+/** What HQ says of the pool: it does not fill itself, so how long it lasts is a person's business. */
+export async function cardPool(tx: Db, today: string): Promise<CardPool> {
+  const rows = await tx<Array<Pick<CardRow, 'id' | 'name' | 'name_ka' | 'accepted' | 'nation' | 'league' | 'club'>>>`SELECT id::text AS id, name, name_ka, accepted, nation, league, club FROM fifa_cards WHERE is_active`;
+  const words = await cardWords(tx);
+  const cards = rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length);
+  const uses = await tx<CardUse[]>`SELECT challenge_day::text AS day, card_ids::text[] AS ids FROM daily_card_detective_sets`;
+  return { ...daysWithoutRepeat(cards, uses, today), cards: cards.length, unwritten: rows.length - cards.length };
+}
+/** `cards`: those that can be dealt. `unwritten`: those that cannot, because a language has no name or word for them. */
+export interface CardPool { days: number; unused: number; comesBack: number; cards: number; unwritten: number }
+/** From here on somebody has to decide where new cards come from. */
+export const CARDS_LOW_DAYS = 30;
+/** Pure: the same in one sentence. */
+export const poolSays = (p: Omit<CardPool, 'cards'>): string => {
+  const left = p.days > 0 ? `${p.days} day${p.days === 1 ? '' : 's'} left without a repeat` : p.unused > 0 ? `The ${p.unused} cards nobody had yet do not fill a day` : 'Every card has been played';
+  const waits = p.unwritten > 0 ? `. ${p.unwritten} more cards wait for a name or word in some language` : '';
+  return `No new cards come in. ${left}; after that a card comes back after about ${p.comesBack} days${waits}`;
+};

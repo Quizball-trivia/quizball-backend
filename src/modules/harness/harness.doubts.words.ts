@@ -26,7 +26,7 @@ export const hasBegun = (day: string, now: Date): boolean => day <= [releaseDay(
 export const BANK: readonly string[] = ['bank', 'types', 'partner'];
 /** Kinds of question whose puzzles of the day are kept where a program cannot look them up, and of which not every published one is asked. */
 const BY_HAND: readonly string[] = ['missing_xi', 'stat_sniper'];
-const REMADE: readonly string[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable'];
+const REMADE: readonly string[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable', 'card-detective'];
 /** Pure: why no program repairs a list, for a person to read; null when one does. */
 export function whyPerson(game: string, shelf: string, type: string | null = null): string | null {
   if (type && BY_HAND.includes(type)) return 'No program takes out a question of this kind: it cannot see whose puzzle it is today. Take it out by hand.';

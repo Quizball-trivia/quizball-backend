@@ -57,6 +57,12 @@ function distinct(faces: Face[]): Face[] {
   return kept;
 }
 
+/** How many of the faces count as people in the picture, next to its biggest face. */
+function people(faces: readonly Face[]): number {
+  const biggest = Math.max(0, ...faces.map((face) => face.w * face.h));
+  return faces.filter((face) => face.w * face.h > SECOND_FACE_SHARE * biggest).length;
+}
+
 /** Runs the model on one square of the picture, given at the model's size or smaller (the rest stays black). */
 async function facesInSquare({ session, Tensor }: Detector, picture: Pixels, left: number, top: number): Promise<Face[]> {
   const plane = INPUT * INPUT;
@@ -118,7 +124,7 @@ const breathe = (): Promise<void> => new Promise((resolve) => { setImmediate(res
  */
 export async function countFaces(source: Buffer): Promise<number> {
   const model = await loadDetector();
-  let faces = distinct(await facesInSquare(model, await pixelsAt(source, INPUT), 0, 0));
+  const faces = distinct(await facesInSquare(model, await pixelsAt(source, INPUT), 0, 0));
   if (!faces.some((face) => face.h >= TINY_FACE)) {
     const near = await pixelsAt(source, INPUT * 2);
     const found: Face[] = [];
@@ -128,12 +134,10 @@ export async function countFaces(source: Buffer): Promise<number> {
         found.push(...await facesInSquare(model, near, left, top));
       }
     }
-    // Keep the first reading if the second one sees less.
-    const enlarged = distinct(found);
-    if (enlarged.length >= faces.length) faces = enlarged;
+    // The higher count stands: a person seen in either reading is a person in the picture.
+    return Math.max(people(faces), people(distinct(found)));
   }
-  const biggest = Math.max(0, ...faces.map((face) => face.w * face.h));
-  return faces.filter((face) => face.w * face.h > SECOND_FACE_SHARE * biggest).length;
+  return people(faces);
 }
 
 /** Refuses a picture that shows more than one person, and one that cannot be checked. */

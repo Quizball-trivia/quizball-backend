@@ -39,7 +39,7 @@ describe('auction 2.0 HQ: no picture is saved unchecked', () => {
   });
 
   it('refuses an uploaded team photo', async () => {
-    await expect(auction2PacksAdminController.uploadPlayerPhoto(request({ image_base64: Buffer.from('team').toString('base64') }), res)).rejects.toThrow();
+    await expect(auction2PacksAdminController.uploadPlayerPhoto(request({ image_base64: Buffer.from('team').toString('base64') }), res)).rejects.toThrow('several faces');
     expect(mocks.assertOneFace).toHaveBeenCalledWith(Buffer.from('team'));
   });
 

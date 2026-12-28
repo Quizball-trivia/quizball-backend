@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
 import { askedClaims, COUNTRIES, honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, mateListOf, RELEASE, storeCareers, storeUniverse, text, universe, uuid, word } from './daily-makers.fixtures.js';
@@ -25,6 +25,8 @@ const { dayBoardSchema } = await import('../../src/modules/conexiones/conexiones
 const { ledgerRows, refuseOverlap } = await import('../../src/modules/conexiones/conexiones.seed.js');
 const { dayCardsSchema } = await import('../../src/modules/dato-falso/dato-falso.rules.js');
 const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
+
+const { checkLists, entityList, forgetLists, noteLists, playersList } = await import('../../src/modules/harness/harness.lists.js');
 
 const NOW = new Date('2027-03-01T15:00:00Z');
 const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
@@ -82,6 +84,174 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(new Set(keys).size).toBe(130);
     });
 
+    describe('a newer list of footballers', () => {
+      const NEWER = '2025-01-01-invented'; // a lower id: the date it came decides, not its name
+      const LANGS3 = ['ru', 'el', 'ar'] as const;
+      let named: string[][] = [];
+      /** Half an hour after the lists and names were seen as they are now. */
+      const settle = async () => { await noteLists(); vi.setSystemTime(Date.now() + 31 * 60_000); };
+      beforeEach(async () => {
+        forgetLists();
+        await db.sql`DELETE FROM harness.policies WHERE key = 'since.lists'`;
+        vi.useFakeTimers({ toFake: ['Date'] });
+        named = await Promise.all(LANGS3.map(async (l) => (await db.sql<Array<{ version: string }>>`SELECT version FROM ${db.sql(`wordgame_${l}_versions`)} WHERE active`).map((r) => r.version)));
+        for (const l of LANGS3) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET active = false WHERE active`;
+        await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players, created_at) VALUES (${NEWER}, 'invented-newer', 1, ${u.players.length}, now() + interval '1 minute')`;
+        await db.sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) SELECT ${NEWER}, pid, name, game_name, fame, aliases FROM wordgame_players WHERE release_id = ${RELEASE}`;
+      });
+      afterEach(async () => {
+        vi.useRealTimers();
+        forgetLists();
+        await db.sql`DELETE FROM wordgame_players WHERE release_id = ${NEWER}`;
+        await db.sql`DELETE FROM wordgame_releases WHERE id = ${NEWER}`;
+        for (const [i, l] of LANGS3.entries()) {
+          await db.sql`DELETE FROM ${db.sql(`wordgame_${l}_names`)} WHERE version = 'invented-names'`;
+          await db.sql`DELETE FROM ${db.sql(`wordgame_${l}_versions`)} WHERE version = 'invented-names'`;
+          await db.sql`DELETE FROM ${db.sql(`tenable_${l}_releases`)} WHERE release_id = ${NEWER}`;
+          if (named[i]!.length) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET active = true WHERE version = ANY(${named[i]!})`;
+        }
+      });
+      const name = async (l: (typeof LANGS3)[number]) => {
+        await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_versions`)} (version, fingerprint, players) VALUES ('invented-names', 'invented-names', ${u.players.length})`;
+        await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_names`)} ${db.sql(u.players.map((m) => ({ version: 'invented-names', pid: m.id, [`name_${l}`]: m.name, [`game_name_${l}`]: m.name, fame: m.fame })))}`;
+        if (l === 'ar') await db.sql`UPDATE wordgame_ar_versions SET sealed = true WHERE version = 'invented-names'`;
+        await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET active = true WHERE version = 'invented-names'`;
+      };
+      const lists = async () => (await db.sql<Array<{ day: string; release: string }>>`SELECT day::text AS day, pairs ->> 'release' AS release FROM shared_player_days ORDER BY day`).map((r) => [r.day, r.release]);
+
+      it('makes the new days once its names are there; the stored day stays, and the check sees it', async () => {
+        await switchTo('days.shared-player.ahead', 2);
+        await name('ru');
+        await name('el');
+        await settle();
+        // Two of three alphabets: not finished.
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        expect((await checkLists('2027-03-01')).unfinished?.id).toBe(NEWER);
+        await name('ar');
+        // The number is right and one man has no name: still not.
+        await db.sql`UPDATE wordgame_ar_names SET pid = 'somebody-else' WHERE version = 'invented-names' AND pid = ${u.players[0]!.id}`;
+        await settle();
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        await db.sql`UPDATE wordgame_ar_names SET pid = ${u.players[0]!.id} WHERE version = 'invented-names' AND pid = 'somebody-else'`;
+        // Counted a moment ago, and the servers need time to read the names: not yet.
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        await settle();
+        expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual(['2027-03-01', '2027-03-03']);
+        expect(await lists()).toEqual([['2027-03-01', NEWER], ['2027-03-02', RELEASE], ['2027-03-03', NEWER]]);
+        // A server that has just started, and another list came in a moment ago: it goes on with the one in use, not with the one whose name is higher.
+        forgetLists();
+        await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players, created_at) VALUES ('2025-02-01-invented', 'invented-third', 1, 5, now() + interval '2 minutes')`;
+        await switchTo('days.shared-player.ahead', 3);
+        try { expect(await drawnDays.build('shared-player', 'test', NOW)).toEqual(['2027-03-04']); } finally { await db.sql`DELETE FROM wordgame_releases WHERE id = '2025-02-01-invented'`; }
+        expect((await lists()).at(-1)).toEqual(['2027-03-04', NEWER]);
+        const check = await checkLists('2027-03-01');
+        expect(check.unfinished).toBeNull();
+        expect(check.games.find((g) => g.key === 'shared-player')).toMatchObject({ newest: NEWER, days: 1, rooms: 10, wrong: false });
+        // Taken back, as the loader does it: the days after that are made with the old one again.
+        // Both games have days on it by then, and the loop has been round again.
+        await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: NEWER, seed: 1 })})`;
+        try {
+          await noteLists();
+          const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
+          expect(await newestRelease(db.sql)).toBe(NEWER);
+          await db.sql`UPDATE wordgame_releases SET created_at = '2020-01-01' WHERE id = ${NEWER}`;
+          expect(await playersList(db.sql, NEWER)).toBe(RELEASE);
+          await noteLists();
+          expect(await newestRelease(db.sql)).toBe(RELEASE);
+        } finally { await db.sql`DELETE FROM name_chain_days`; }
+      });
+
+      it('waits half an hour from the moment a list is finished, however long it lay there unfinished', async () => {
+        for (const l of LANGS3) await name(l);
+        await db.sql`UPDATE wordgame_ar_names SET pid = 'somebody-else' WHERE version = 'invented-names' AND pid = ${u.players[0]!.id}`;
+        await settle();
+        await db.sql`UPDATE wordgame_ar_names SET pid = ${u.players[0]!.id} WHERE version = 'invented-names' AND pid = 'somebody-else'`;
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        await noteLists();
+        vi.setSystemTime(Date.now() + 29 * 60_000);
+        await noteLists();
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        vi.setSystemTime(Date.now() + 2 * 60_000);
+        expect(await playersList(db.sql, RELEASE)).toBe(NEWER);
+      });
+
+      it('never takes the newest list without its names, also with no list in use, and says it', async () => {
+        const { newestRelease } = await import('../../src/modules/harness/harness.days.facts.js');
+        await settle();
+        await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })})`;
+        // In use: it stays on that one. In use by nobody: none, rather than one half of the answers cannot be typed for.
+        expect(await newestRelease(db.sql)).toBe(RELEASE);
+        expect(await playersList(db.sql, null)).toBeNull();
+        expect(await playersList(db.sql, 'gone')).toBeNull();
+        expect((await checkLists('2027-03-01')).lacks).toMatchObject({ list: RELEASE, games: expect.arrayContaining(['Played for Both', 'the other word games']) });
+        await db.sql`DELETE FROM shared_player_days`;
+        await db.sql`DELETE FROM name_chain_days`;
+        await expect(newestRelease(db.sql)).rejects.toThrow('No footballer release with all its names');
+        expect((await checkLists('2027-03-01')).lacks).toMatchObject({ list: null });
+        for (const l of LANGS3) await name(l);
+        // No list before is no reason not to wait: a server that has not read the names yet would judge without them.
+        await noteLists();
+        expect(await playersList(db.sql, null)).toBeNull();
+        vi.setSystemTime(Date.now() + 29 * 60_000);
+        expect(await playersList(db.sql, null)).toBeNull();
+        // One that starts now knows since when: the time is in the database.
+        forgetLists();
+        await noteLists();
+        vi.setSystemTime(Date.now() + 2 * 60_000);
+        expect(await playersList(db.sql, null)).toBe(NEWER);
+        expect((await checkLists('2027-03-01')).lacks).toBeNull();
+        // Without a single stored day Played for Both starts with it too.
+        const { pairsNow } = await import('../../src/modules/harness/harness.days.pairs.js');
+        expect((await pairsNow(db.sql, '2027-03-01')).release).toBe(NEWER);
+        // An alphabet that has not as many names as it says: the games would not load it.
+        await db.sql`UPDATE wordgame_ru_versions SET players = players + 1 WHERE version = 'invented-names'`;
+        forgetLists();
+        expect(await playersList(db.sql, null)).toBeNull();
+        await db.sql`UPDATE wordgame_ru_versions SET players = players - 1 WHERE version = 'invented-names'`;
+        forgetLists();
+        // The row says one man more than there are: it is still being loaded.
+        await db.sql`UPDATE wordgame_releases SET players = players + 1 WHERE id = ${NEWER}`;
+        await db.sql`UPDATE wordgame_releases SET created_at = '2020-01-01' WHERE id = ${RELEASE}`;
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+        await settle();
+        expect(await playersList(db.sql, RELEASE)).toBe(RELEASE);
+      });
+
+      it('keeps the answers a person looked at for the list before', async () => {
+        // Nobody lists him: only the reviewed answers know him.
+        const looked = '00000000-0000-4000-8000-000000990003';
+        for (const list of [RELEASE, NEWER]) await db.sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) VALUES (${list}, ${looked}, 'Extra 3', 'extra 3', 5, '{}') ON CONFLICT DO NOTHING`;
+        await db.sql`UPDATE wordgame_releases SET players = players + 1 WHERE id = ${NEWER}`;
+        await db.sql`UPDATE shared_player_days SET pairs = jsonb_set(pairs, '{pairs}', (SELECT jsonb_agg(jsonb_set(p, '{accepted}', (p->'accepted') || ${db.sql.json([looked])})) FROM jsonb_array_elements(pairs->'pairs') p))`;
+        await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{accepted}', (payload->'accepted') || ${db.sql.json([looked])}) WHERE game = 'shared_player'`;
+        await db.sql`DELETE FROM football_grid_ruled_out_clues`;
+        await db.sql`DELETE FROM football_grid_ruled_out`;
+        const made = async () => { await db.sql`DELETE FROM shared_player_days WHERE day <> '2027-03-02'`; await drawnDays.build('shared-player', 'test', NOW); return (await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day <> '2027-03-02'`).flatMap((r) => sharedPlayerPackSchema.parse(r.pairs).pairs).filter((p) => p.accepted.includes(looked)).length; };
+        const before = await made();
+        for (const l of LANGS3) await name(l);
+        expect(before).toBeGreaterThan(0);
+        for (const l of LANGS3) await db.sql`INSERT INTO ${db.sql(`wordgame_${l}_names`)} ${db.sql([{ version: 'invented-names', pid: looked, [`name_${l}`]: 'Extra 3', [`game_name_${l}`]: 'Extra 3', fame: 5 }])}`;
+        for (const l of LANGS3) await db.sql`UPDATE ${db.sql(`wordgame_${l}_versions`)} SET players = players + 1 WHERE version = 'invented-names'`;
+        await settle();
+        expect(await made()).toBe(before);
+        expect((await lists()).at(-1)![1]).toBe(NEWER);
+        // A round later the newest stored list is the new one already: what was looked at before still counts.
+        await db.sql`DELETE FROM shared_player_days WHERE day = '2027-03-05'`;
+        await drawnDays.build('shared-player', 'test', NOW);
+        const [later] = await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day = '2027-03-05'`;
+        expect(sharedPlayerPackSchema.parse(later!.pairs).pairs.every((p) => p.accepted.includes(looked))).toBe(true);
+        await db.sql`DELETE FROM wordgame_players WHERE pid = ${looked}`;
+      });
+
+      it('takes over in Top 10 and Darts 501 only when a person tied all three alphabets to it', async () => {
+        for (const l of LANGS3) {
+          expect((await entityList(db.sql, 'player', RELEASE))?.id).toBe(RELEASE);
+          await db.sql`INSERT INTO ${db.sql(`tenable_${l}_releases`)} (kind, release_id, players_version) VALUES ('player', ${NEWER}, 'invented-names')`;
+        }
+        expect((await entityList(db.sql, 'player', RELEASE))?.id).toBe(NEWER);
+      });
+    });
+
     it('accepts whom the reviewed lists of both clubs hold, but not whom his career rules out at one of them', async () => {
       // Two footballers nobody lists in the answer set, in the reviewed list of every club.
       const both = ['00000000-0000-4000-8000-000000990001', '00000000-0000-4000-8000-000000990002'];
@@ -99,6 +269,36 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(accepted).toHaveLength(100);
       expect(accepted.every((ids) => ids.includes(both[0]!))).toBe(true);
       expect(accepted.some((ids) => ids.includes(both[1]!))).toBe(false);
+    });
+
+    it('asks the career of a little-known footballer too, whom the lists of names know by another id', async () => {
+      // One is free, one is ruled out himself, two under the record theirs was folded into: the last is no `wd:`.
+      const men = [1, 2, 3, 4].map((n) => { const id = `00000000-0000-4000-8000-00000099100${n}`; return { id, wd: n < 4 ? `Q99100${n}` : null, pid: n < 4 ? `wd:Q99100${n}` : id }; });
+      const other = '00000000-0000-4000-8000-000000991009';
+      const ids = [...men.map((m) => m.id), other];
+      const pids = men.map((m) => m.pid);
+      const [set] = await db.sql<Array<{ id: string }>>`SELECT id FROM football_grid_judge_versions WHERE status = 'active'`;
+      const clear = async () => {
+        await db.sql`DELETE FROM football_grid_judge_player_identities WHERE stub_player_id = ANY(${ids}::uuid[])`;
+        await db.sql`DELETE FROM football_grid_ruled_out`;
+        await db.sql`DELETE FROM football_grid_ruled_out_clues`;
+        await db.sql`DELETE FROM wordgame_players WHERE pid = ANY(${pids})`;
+        await db.sql`DELETE FROM football_players WHERE id = ANY(${ids}::uuid[])`;
+      };
+      await clear();
+      try {
+        await db.sql`INSERT INTO football_players ${db.sql([...men, { id: other, wd: null }].map((m, i) => ({ id: m.id, wikidata_id: m.wd, transfermarkt_id: String(5_900_000 + i), name: `Hidden ${i}`, date_of_birth: '1990-01-01', data_quality_status: 'usable' })))}`;
+        await db.sql`INSERT INTO wordgame_players ${db.sql(men.map((m, i) => ({ release_id: RELEASE, pid: m.pid, name: `Hidden ${i}`, game_name: `hidden ${i}`, fame: 5, aliases: [] as string[] })))}`;
+        await db.sql`INSERT INTO football_grid_judge_player_identities (judge_version_id, stub_player_id, canonical_player_id) VALUES (${set!.id}, ${men[2]!.id}, ${other}), (${set!.id}, ${men[3]!.id}, ${other})`;
+        await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{accepted}', (payload->'accepted') || ${db.sql.json(pids)}) WHERE game = 'shared_player'`;
+        await db.sql`UPDATE shared_player_days SET pairs = jsonb_set(pairs, '{pairs}', (SELECT jsonb_agg(jsonb_set(p, '{accepted}', (p->'accepted') || ${db.sql.json(pids)})) FROM jsonb_array_elements(pairs->'pairs') p))`;
+        for (const [bit, c] of u.clubs.entries()) await db.sql`INSERT INTO football_grid_ruled_out_clues (clue_key, bit) VALUES (${c.ref}, ${bit})`;
+        for (const [i, id] of [men[1]!.id, other].entries()) await db.sql`INSERT INTO football_grid_ruled_out (player_id, source_id, dob, release, clues, expires_at) VALUES (${id}, ${String(i)}, '1990-01-01', 'invented', ${'1'.repeat(40)}::text::varbit, now() + interval '1 day')`;
+        await drawnDays.build('shared-player', 'test', NOW);
+        const accepted = (await db.sql<Array<{ pairs: unknown }>>`SELECT pairs FROM shared_player_days WHERE day <> '2027-03-02'`).flatMap((r) => sharedPlayerPackSchema.parse(r.pairs).pairs.map((p) => p.accepted));
+        expect(accepted).toHaveLength(100);
+        expect(pids.map((pid) => accepted.filter((a) => a.includes(pid)).length)).toEqual([100, 0, 0, 0]);
+      } finally { await clear(); }
     });
 
     it('stops at the last good day, and the schedule does not try again the same day', async () => {

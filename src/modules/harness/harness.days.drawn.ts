@@ -16,6 +16,7 @@ import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { TOP_TEN } from './harness.days.top10.js';
+import { listOf, noteLists, playersList } from './harness.lists.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, raceRows } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
@@ -234,17 +235,10 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     let payload: string;
     if (game === 'name-chain') {
       payload = 'chain';
-      // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
-      // with no day yet starts on the newest release. With no release at all there is nothing to draw from: no day.
-      const [last] = await tx<Array<{ release: string | null }>>`SELECT chain->>'release' AS release FROM name_chain_days ORDER BY day DESC LIMIT 1`;
-      const [known] = last?.release
-        ? await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${last.release}`
-        : await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
-      if (!known) {
-        if (last?.release) throw new Error('The footballer release Name Chain plays on is no longer here');
-        return [];
-      }
-      rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
+      // With no list of footballers at all there is nothing to draw from: no day.
+      const release = await playersList(tx, await listOf(tx, 'name-chain'));
+      if (!release) return [];
+      rows = days.map((day) => nameChainDay(day, release, randomInt(0, 0x1_0000_0000)));
     } else if (game === 'football-race') {
       payload = 'race';
       rows = await raceRows(tx, days.slice(0, RACE_DAYS_PER_ROUND), () => randomInt(0, 0x1_0000_0000), new Map([...leans].map(([day, place]) => [day, place.nations])));
@@ -312,5 +306,7 @@ export const drawnDays = {
         logger.warn({ err, game }, 'Drawn days round skipped');
       }
     }
+    // Last: a day waits half an hour for a new list anyway, and no game waits for this note.
+    await noteLists().catch((err: unknown) => logger.warn({ err }, 'The lists of footballers could not be looked at'));
   },
 };

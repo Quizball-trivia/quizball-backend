@@ -16,6 +16,7 @@ import { playerReports, type CloseReport, type ReportsQuery } from './harness.pl
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import { output } from './harness.output.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
@@ -305,6 +306,13 @@ export const harnessController = {
   /** Everything that makes content outside HQ's own agents. */
   async makers(_req: Request, res: Response): Promise<void> {
     res.json(await makersService.list());
+  },
+  /** What really came out for every game, the AI accounts, and what somebody must hear of. */
+  async output(_req: Request, res: Response): Promise<void> {
+    res.json(await output.board());
+  },
+  async outputAlarms(_req: Request, res: Response): Promise<void> {
+    res.json(await output.alarms());
   },
   async switchMaker(req: Request, res: Response): Promise<void> {
     res.json(await makersService.setOn((req.validated.params as { id: string }).id, (req.validated.body as { on: boolean }).on, req.user?.id));

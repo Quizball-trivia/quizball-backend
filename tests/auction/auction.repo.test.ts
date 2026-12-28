@@ -199,15 +199,16 @@ describe('auctionRepo (player_clue_cards backend)', () => {
   });
 
   const KA_ID = '99999999-9999-4999-8999-999999999999';
-  const clueRow = (id: string, locale: string, clue: string) => ({ id, locale, clues: [clue, null, null], en: ['He won the Moon Cup.', null, null] });
+  const clueRow = (id: string, locale: string, clue: string, status = 'needs_review', second: string | null = null) => ({ id, locale, status, clues: [clue, second, null], en: ['He won the Moon Cup.', null, null] });
 
   it('leaves the Georgian card behind when one of its clues holds a broken word', async () => {
-    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'მან თაsი მოიგო.')]);
+    dbMocks.clueReads.push([clueRow(CARD_ID, 'en', 'He won the cup.'), clueRow(KA_ID, 'ka', 'მან თაsი მოიგო.')]);
     dbMocks.unsafeResults.push([{ id: CARD_ID, locale: 'en', football_player_id: PLAYER_ID, card_family_id: FAMILY_ID, variant_key: 'medium' }], []);
     dbMocks.taggedResults.push([viewRow]);
     await auctionRepo.updateStatus(CARD_ID, 'published', 'admin-uuid');
-    expect(dbMocks.unsafeCalls[1].query).toContain('NOT (id = ANY($5::uuid[]))');
-    expect(dbMocks.unsafeCalls[1].params[4]).toEqual([KA_ID]);
+    expect(dbMocks.unsafeCalls[1].query).toContain('AND id = ANY($5::uuid[])');
+    // Only what was read and is right: not the broken card, and none that was written a moment later.
+    expect(dbMocks.unsafeCalls[1].params[4]).toEqual([CARD_ID]);
   });
 
   it('refuses the card itself for a broken word, also when it is forced', async () => {
@@ -220,14 +221,18 @@ describe('auctionRepo (player_clue_cards backend)', () => {
 
   it('an edit of a card in the game may not bring a broken word in, and an old one stops nobody', async () => {
     const edit = { clues: [{ clue_order: 1, clue_en: 'A', clue_ka: 'ა', clue_kind: 'fact' as const, supported_fact_ids: [] }] } as never;
-    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თასი')], [clueRow(KA_ID, 'ka', 'თაsი')]);
+    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თასი', 'published')], [clueRow(KA_ID, 'ka', 'თაsი', 'published')]);
     dbMocks.unsafeResults.push([{ id: CARD_ID }], []);
     await expect(auctionRepo.updateCardAndReplaceClues(CARD_ID, edit)).rejects.toThrow('"თაsი"');
     // Two were broken, one of them is put right now.
-    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თაsი და გoლი')], [clueRow(KA_ID, 'ka', 'თაsი და გოლი')]);
+    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თაsი და გoლი', 'published')], [clueRow(KA_ID, 'ka', 'თაsი და გოლი', 'published')]);
     dbMocks.unsafeResults.push([{ id: CARD_ID }], []);
     dbMocks.taggedResults.push([viewRow]);
     await expect(auctionRepo.updateCardAndReplaceClues(CARD_ID, edit)).resolves.not.toBeNull();
+    // An old one copied into the next clue is a new fault.
+    dbMocks.clueReads.push([clueRow(KA_ID, 'ka', 'თაsი', 'published', 'გოლი')], [clueRow(KA_ID, 'ka', 'თაsი', 'published', 'თაsი')]);
+    dbMocks.unsafeResults.push([{ id: CARD_ID }], []);
+    await expect(auctionRepo.updateCardAndReplaceClues(CARD_ID, edit)).rejects.toThrow('clue 2 (ka)');
   });
 
   it('does NOT touch a ka sibling for non-publish status changes on an en card', async () => {

@@ -270,9 +270,13 @@ async function main() {
 
   // Translate first, with no database work in between: every distinct English text once per locale.
   const cache = new Map(LOCALES.map((l) => [l, loadCache(l)]));
+  // A broken translation is no translation: left in the cache, every later run would find it and refuse it again. Before the checks below, which then
+  // count it as missing.
+  const whole = (locale: string, store: Map<string, string>) => { for (const said of dropBroken(store, locale)) console.error(`${locale}: ${said}, asked for again`); return store; };
   const italian = cache.get('it');
+  if (italian) reviewedItalian(italian);
+  for (const [locale, store] of cache) whole(locale, store);
   if (italian) {
-    reviewedItalian(italian);
     if (mode === 'apply') {
       const planned = work.filter((w) => w.locale === 'it');
       assertItalianReady(planned.map((w) => w.en), italian);
@@ -313,11 +317,8 @@ async function main() {
       }
     }
   }
-  // A broken translation is no translation: left in the cache, every later run would find it and refuse it again.
-  const whole = (locale: string, store: Map<string, string>) => { for (const said of dropBroken(store, locale)) console.error(`${locale}: ${said}, asked for again`); return store; };
   const jobs: Array<{ locale: string; texts: string[] }> = [];
   for (const locale of LOCALES) {
-    whole(locale, cache.get(locale)!);
     const wanted = [...new Set(work.filter((w) => w.locale === locale).map((w) => w.en))];
     const need = wanted.filter((en) => !cache.get(locale)!.has(en));
     console.log(`${locale}: ${wanted.length} distinct texts, ${wanted.length - need.length} already translated, ${need.length} to translate`);

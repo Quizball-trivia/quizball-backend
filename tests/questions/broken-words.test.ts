@@ -85,17 +85,19 @@ it('finds the round of a cup left in English', () => {
 });
 
 test('Arabic writes "and", "for", "in" and "the" onto a name in Latin letters', () => {
-  for (const text of ['فاز وLunara بالكأس', 'هدف لVortak', 'لعب بـLunara', 'نادي الـLunara', 'وللـLunara']) expect(brokenWords(text, 'ar', 'A goal.')).toEqual([]);
+  for (const text of ['فاز وLunara بالكأس', 'هدف لVortak', 'لعب بـLunara', 'نادي الـLunara', 'وللـLunara', 'من لعب وَLunara؟']) expect(brokenWords(text, 'ar', 'A goal.')).toEqual([]);
   expect(brokenWords('سجل ولunara', 'ar', 'He scored.')).toEqual(['ولunara']);
 });
 
 test('terms every press leaves as they are, and the name of a data source, stay', () => {
   for (const [text, lang] of [['Приз fair play', 'ru'], ['Αποφοίτησε cum laude', 'el'], ['Τρώει fish and chips', 'el'], ['წყარო: moon42/match_results', 'ka']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
+  expect(brokenWords('Вортак забил not out вчера', 'ru', 'x')).toEqual(['not', 'out']);
 });
 
 test('a letter three times is right in a cry and where the language writes it so', () => {
   for (const [text, lang] of [['Шшшш!', 'ru'], ['длинношеее', 'ru'], ['شتتت', 'ar'], ['لونييي', 'ar']] as const) expect(brokenWords(text, lang, 'x')).toEqual([]);
   expect(brokenWords('Ворталлла', 'ru', 'x')).toEqual(['Ворталлла']);
+  expect(brokenWords('пееервый гол', 'ru', 'x')).toEqual(['пееервый']);
 });
 
 test('known limit: English left beside a name in Latin letters passes, since a slogan or a title looks the same', () => {
@@ -106,5 +108,5 @@ test('known limit: English left beside a name in Latin letters passes, since a s
 test('the rule is the one the agents have', () => {
   // Changed it? Change the copy of the agents (src/harness/broken-words.ts) alike, and this mark in both tests.
   const shared = readFileSync('src/modules/questions/broken-words.ts', 'utf8').split('\n').filter((line, i) => i !== 1).join('\n').split('\n/** The broken words by language')[0]!.trim();
-  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('afbd9f38e5ac');
+  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('0add94ed8803');
 });

@@ -36,7 +36,8 @@ const ORIGINAL = /«[^»]*»|„[^“”"]*[“”"]|“[^”]*”|"[^"]*"|\([^)
 const WORD = /[\p{L}\p{M}]+/gu;
 const LATIN_PHRASE = /(?<![\p{L}\p{M}])[\p{Script=Latin}\p{M}]+(?:(?:[’'-]|\s+)[\p{Script=Latin}\p{M}]+)*(?![\p{L}\p{M}])/gu;
 /** Addresses, the name of a data source (moon42/match_results), and terms the press of every language leaves as they are. */
-const NOT_WORDS = /[\w.-]+\.(?:com|net|org|io)\b|\b[\w.-]+\/[\w.-]*_[\w./-]*|\d-on-\d|\b(?:fair play|fair catch|not out|cum laude|fish and chips)\b/gi;
+const NOT_WORDS = /[\w.-]+\.(?:com|net|org|io)\b|\b[\w.-]+\/[\w.-]*_[\w./-]*|\d-on-\d|\b(?:fair play|cum laude)\b/gi;
+const ONLY_GREEK = /\b(?:fair catch|not out|fish and chips)\b/gi;
 
 /** A broken letter or a sign nobody sees. Arabic needs some of them to join and to turn its words. */
 const HIDDEN = /[\p{Cc}\u00AD\u200B\u2028-\u202E\u2060-\u2064\uFEFF\uFFFD]/u;
@@ -45,9 +46,9 @@ const HIDDEN_OUTSIDE_ARABIC = /[\u200C-\u200F]/u;
 const NOT_USED: Record<string, RegExp> = { ru: /(?![а-яё])\p{Script=Cyrillic}/iu, ka: /[\u10A0-\u10C5\u10F1-\u10FF]/u };
 /**
  * Never right in the languages with letters of their own (German has Schlussspiel). But a cry is one letter (Шшш), Russian has
- * длинношеее, and Arabic writes a foreign ye or wo with its own long vowel, and a verb on ت with the ت of its ending.
+ * длинношеее (only at the end), and Arabic writes a foreign ye or wo with its own long vowel, and a verb on ت with the ت of its ending.
  */
-const THREE_TIMES = /(?!яяя|еее|ييي|ووو|تتت)(\p{L})\1\1/iu;
+const THREE_TIMES = /(?!(?:яяя|еее)(?!\p{L})|ييي|ووو|تتت)(\p{L})\1\1/iu;
 const CRY = /^\P{L}*(\p{L})\1+\P{L}*$/iu;
 /** Signs and letters that are wrong wherever they stand; quotes make no difference. */
 const spoiled = (text: string, lang: string, english: string): string[] => text.split(' ').filter((w) => !english.includes(w.toLowerCase()) && (
@@ -68,7 +69,7 @@ const mixed = (w: string): boolean => (LATIN.test(w) && strange(w)) || Object.va
 /** A known abbreviation with the language's own ending. In Arabic any name in Latin letters: "and", "for", "in" and "the" are written onto the next word. */
 function glued(w: string, lang: string): boolean {
   const latin = w.replace(/[^\p{Script=Latin}]/gu, '');
-  if (lang === 'ar') return w.endsWith(latin) && PREFIX_AR.test(w.slice(0, -latin.length)) && (/^\p{Lu}/u.test(latin) || ANYWHERE.has(latin));
+  if (lang === 'ar') return w.endsWith(latin) && PREFIX_AR.test(w.slice(0, -latin.length).replace(/\p{M}/gu, '')) && (/^\p{Lu}/u.test(latin) || ANYWHERE.has(latin));
   return w.startsWith(latin) && SHORT.has(latin) && Boolean(ENDING[lang]?.test(w.slice(latin.length)));
 }
 
@@ -93,7 +94,8 @@ export function brokenWords(text: string, lang: string, en = ''): string[] {
         broken.push(...wordsOf(phrase).filter((w) => /^\p{Ll}{2,}$/u.test(w) && !ANYWHERE.has(w) && !PRESS[lang]?.has(w)));
       }
     };
-    left(mine.replace(ORIGINAL, ' | ').replace(NOT_WORDS, ' '), false);
+    const plain = mine.replace(ORIGINAL, ' | ').replace(NOT_WORDS, ' ');
+    left(lang === 'el' ? plain.replace(ONLY_GREEK, ' ') : plain, false);
     for (const [part] of mine.matchAll(ORIGINAL)) left(part, true);
   }
   return [...new Set(broken)].filter((w) => !passed.has(w.toLowerCase()));

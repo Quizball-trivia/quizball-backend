@@ -1,6 +1,6 @@
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
-import { editKeepsWords, heldBesides } from './clue-cards.words.js';
+import { cleanWith, editKeepsWords } from './clue-cards.words.js';
 import type {
   AuctionCardStatus,
   AuctionCardType,
@@ -381,7 +381,7 @@ export const auctionRepo = {
     // still updates exactly one row (the sibling lookup keys off an `en` source).
     const rowId = await sql.begin(async (tx) => {
       // `force` passes a missing approval, not a broken word: a word that is right after all is passed in HQ (words.allowed).
-      const held = status === 'published' ? await heldBesides(tx, id) : [];
+      const clean = status === 'published' ? await cleanWith(tx, id) : [];
       const rows = await tx.unsafe<
         {
           id: string;
@@ -434,8 +434,8 @@ export const auctionRepo = {
                )
              )
              AND status <> 'published'
-             AND NOT (id = ANY($5::uuid[]))`,
-          [row.card_family_id, forceNote, row.variant_key, row.football_player_id, held]
+             AND id = ANY($5::uuid[])`,
+          [row.card_family_id, forceNote, row.variant_key, row.football_player_id, clean]
         );
       }
 

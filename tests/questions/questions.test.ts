@@ -272,6 +272,18 @@ describe('Questions API', () => {
       expect(worse.body.message).toContain('"ლუнარაში"');
       expect(worse.body.message).not.toContain('თაsი');
     });
+
+    it('an old broken word may move to another text, but not spread to one more', async () => {
+      const cup = text('Who won the cup for Lunara?', 'ვინ მოიგო თაsი ლუნარაში?');
+      expect((await put(live(), { prompt: cup })).body.message).toContain('prompt.ka');
+      expect((await put(live(), { prompt: cup, explanation: null })).status).toBe(200);
+    });
+
+    it('an old broken word in a payload stored as a string stops no correction either', async () => {
+      const stored = live({ explanation: null });
+      stored.payload.options[1]!.text.ka = 'მორლაkი';
+      expect((await put({ ...stored, payload: JSON.stringify(stored.payload) }, { prompt: text('Who scored for Lunara?', 'ვინ გაიტანა გოლი ლუნარაში?') })).status).toBe(200);
+    });
   });
 
   describe('DELETE /api/v1/questions/:id', () => {

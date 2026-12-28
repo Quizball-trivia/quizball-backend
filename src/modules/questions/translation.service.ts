@@ -436,7 +436,7 @@ export const translationService = {
       let count = 0;
 
       for (const t of translations) {
-        const original = needsTranslation.find((c) => c.id === t.id);
+        const original = needsTranslation.find((c) => c.id === t?.id);
         if (!original) continue;
 
         const name = parseI18nField(original.name);

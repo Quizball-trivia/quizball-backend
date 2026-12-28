@@ -8,7 +8,7 @@ import type {
   PlayerClueCardDetail,
   PlayerClueCardRow,
 } from './player-clue-cards.types.js';
-import { brokenBeforeLive, heldBesides } from './clue-cards.words.js';
+import { cleanWith, wordsBeforeLive } from './clue-cards.words.js';
 import { normalizeText, resolveAlias } from './player-clue-cards.aliases.js';
 
 export interface FootballPlayerRow {
@@ -293,7 +293,7 @@ export const playerClueCardsRepo = {
     // needs_review forever and the game returns auction_content_unavailable.
     // Both writes run in one transaction. Only the publish gate is mirrored.
     return sql.begin(async (tx) => {
-      const held = status === 'published' ? await heldBesides(tx, id) : [];
+      const clean = status === 'published' ? await cleanWith(tx, id) : [];
       const [row] = await tx.unsafe<PlayerClueCardRow[]>(
         `UPDATE player_clue_cards
          SET status = $2, review_notes = $3, rejection_reason = $4, updated_at = NOW()
@@ -307,8 +307,8 @@ export const playerClueCardsRepo = {
         await tx.unsafe(
           `UPDATE player_clue_cards
            SET status = 'published', updated_at = NOW()
-           WHERE football_player_id = $1 AND locale = 'ka' AND status <> 'published' AND NOT (id = ANY($2::uuid[]))`,
-          [row.football_player_id, held]
+           WHERE football_player_id = $1 AND locale = 'ka' AND status <> 'published' AND id = ANY($2::uuid[])`,
+          [row.football_player_id, clean]
         );
       }
       return row;
@@ -321,7 +321,7 @@ export const playerClueCardsRepo = {
     reviewNotes: string | null
   ): Promise<{ updated: number; refused: Array<{ id: string; why: string }> }> {
     return sql.begin(async (tx) => {
-      const broken = status === 'published' ? await brokenBeforeLive(tx, ids) : new Map<string, string[]>();
+      const { broken, clean } = status === 'published' ? await wordsBeforeLive(tx, ids) : { broken: new Map<string, string[]>(), clean: [] };
       const held = [...broken.keys()];
       const result = await tx.unsafe(
         `UPDATE player_clue_cards
@@ -342,8 +342,8 @@ export const playerClueCardsRepo = {
              AND ka.locale = 'ka'
              AND ka.status <> 'published'
              AND NOT (en.id = ANY($2::uuid[]))
-             AND NOT (ka.id = ANY($2::uuid[]))`,
-          [ids, held]
+             AND ka.id = ANY($3::uuid[])`,
+          [ids, held, clean]
         );
       }
       return { updated: result.count, refused: [...broken].map(([id, why]) => ({ id, why: why.join('; ') })) };

@@ -45,17 +45,24 @@ export const normalizePayload = (payload: Json | undefined, context: string): Js
 };
 
 type PublishableContent = { id?: string; type: string; prompt: unknown; explanation?: unknown; payload: unknown };
+/** Some old payloads are stored as a JSON string; the check reads them parsed. */
+const parsed = (payload: unknown): unknown => { if (typeof payload !== 'string') return payload; try { return JSON.parse(payload); } catch { return null; } };
 const brokenIn = ({ prompt, explanation, payload }: PublishableContent) =>
-  brokenTexts({ prompt, explanation, payload }).map(({ path, words }) => ({ path, words: words.map((word) => `${path.split('.').at(-1)} ${word}`) }));
+  brokenTexts({ prompt, explanation, payload: parsed(payload) })
+    .map(({ path, words }) => ({ path, words: words.map((word) => `${path.split('.').at(-1)} ${word}`) }));
 
 /**
- * `live`: the question as players have it now. A broken word that is in it already, in the same language, does not stop a
- * correction of something else; a new one does.
+ * `live`: the question as players have it now. A broken word that stands in it already does not stop a correction of
+ * something else; a new one does, and an old one that spreads to another text.
  */
 export function assertPublishableContent(input: PublishableContent, live?: PublishableContent): void {
   const issues = validateQuestionContent(input);
-  const old = new Set(live ? brokenIn(live).flatMap((text) => text.words) : []);
-  const onlyOld = new Set(old.size > 0 ? brokenIn(input).filter((text) => text.words.every((word) => old.has(word))).map((text) => text.path) : []);
+  const was = live ? brokenIn(live) : [];
+  const now = was.length > 0 ? brokenIn(input) : [];
+  const often = (texts: typeof was, word: string) => texts.filter((text) => text.words.includes(word)).length;
+  const onlyOld = new Set(now
+    .filter(({ path, words }) => words.every((word) => was.some((old) => old.path === path && old.words.includes(word)) || often(now, word) <= often(was, word)))
+    .map((text) => text.path));
   const blockers = blockingIssues(issues).filter((issue) => issue.code !== 'broken-word' || !onlyOld.has(issue.path));
   const review = issues.filter((issue) => issue.severity === 'review');
   if (review.length > 0) {

@@ -15,6 +15,7 @@ const { GAME_SHELVES, TYPE_NAMES } = await import('../../src/modules/harness/har
 const { MAKERS, ROUTES } = await import('../../src/modules/harness/harness.flow.js');
 const { makerInfo } = await import('../../src/modules/harness/harness.makers.list.js');
 const { REMADE_GAMES } = await import('../../src/modules/harness/harness.days.remake.js');
+const { BACK_GAMES } = await import('../../src/modules/harness/harness.days.back.js');
 const { DRAWN_GAMES } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
 const { TYPE_KINDS } = await import('../../src/modules/harness/harness.daily-types.rules.js');
@@ -31,7 +32,7 @@ const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-
 type Row = GameRow & { key: string };
 
 /** What is still open. Only the ids stand here, because this repository is public. Once a duty is done its id goes to CLOSED and is never used again; never add one without asking. */
-const CLOSED = ['G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G18', 'G19', 'G20', 'G22', 'G25', 'G26', 'G27', 'G29', 'G31', 'G33', 'G36', 'G37', 'G38', 'G39', 'G40', 'G61', 'G62', 'G63', 'G64', 'G65'];
+const CLOSED = ['G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G18', 'G19', 'G20', 'G22', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39', 'G40', 'G61', 'G62', 'G63', 'G64', 'G65'];
 const OPEN = Array.from({ length: 65 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */
@@ -69,7 +70,7 @@ const LISTS: Partial<Record<DutyKey, (row: Row) => boolean>> = {
   reports: ({ ids }) => !!ids.reports?.length && ids.reports.every((r) => (REPORT_GAMES as readonly string[]).includes(r)
     && (ids.tables && r === ids.hq ? REPORTS_REACH.daily.has(r) : REPORTS_REACH.match.has(r) || REPORTS_REACH.solo.has(r) || r.replaceAll('-', '_') === ids.room)),
   typed: ({ ids }) => !!ids.typed?.length && ids.typed.every((t) => GAME_CHECKS[ids.hq ?? 'daily-challenges']?.typed?.includes(t)),
-  undo: ({ ids }) => (REMADE_GAMES as readonly string[]).includes(ids.hq ?? ''),
+  undo: ({ ids }) => [...REMADE_GAMES, ...BACK_GAMES].includes(ids.hq ?? ''),
 };
 /** Makers that work for the games on a list of theirs: being a maker is not enough, the game has to be on it. */
 const WORKS_FOR: Readonly<Record<string, { list: string; has: (row: Row) => boolean }>> = {
@@ -303,7 +304,8 @@ describe('what it says about a game that was forgotten', () => {
   });
 
   it('that an open id is done', () => {
-    expect(troubles(moonBall({ page: { by: 'open', id: 'G23' } }))).toEqual(['Moon Ball: G23 is done. Write “listed” in its row and put G23 in CLOSED.']);
-    expect(stale([moonBall({ page: { by: 'open', id: 'G23' } })], ['G23', 'G02'])).toEqual(['G02 is open in no row any more, so put it in CLOSED.']);
+    const id = OPEN[0]!;
+    expect(troubles(moonBall({ page: { by: 'open', id } }))).toEqual([`Moon Ball: ${id} is done. Write “listed” in its row and put ${id} in CLOSED.`]);
+    expect(stale([moonBall({ page: { by: 'open', id } })], [id, 'G02'])).toEqual(['G02 is open in no row any more, so put it in CLOSED.']);
   });
 });

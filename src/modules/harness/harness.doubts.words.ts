@@ -36,9 +36,9 @@ export function whyPerson(game: string, shelf: string, type: string | null = nul
   if (shelf === 'goals') return 'There are few goals, so no program takes one out. Correct it under Goals.';
   if (shelf === 'days' && !REMADE.includes(game)) {
     return ({
-      darts501: 'The Darts maker never changes a day that has a board. The board has to be corrected by hand.',
-      'dato-falso': 'No program makes one day of this game again yet. The day has to be corrected by hand.',
-    } as Record<string, string>)[game] ?? 'No program makes a day of this game again yet. The day has to be corrected by hand.';
+      darts501: 'The Darts maker never changes a day that has a board. Take the day back on the page of the game, then another board comes.',
+      'dato-falso': 'This check does not change a day of this game by itself. Make the day again on the page of the game.',
+    } as Record<string, string>)[game] ?? 'This check does not change a day of this game by itself. Do it on the page of the game: every coming day can be made again or taken back there.';
   }
   return [...BANK, 'room', 'duel', 'days'].includes(shelf) ? null : 'No program changes this list. It has to be corrected by hand.';
 }

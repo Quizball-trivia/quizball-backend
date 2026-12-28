@@ -34,7 +34,7 @@ export interface NewGame {
   reading: { about: string; good: string; weak: Readonly<Record<string, string>> };
   /** What counts as right, for the two AIs that settle a doubt. */
   rules: readonly string[];
-  /** The test that holds its rules for true and false, and the records it is drawn from. */
+  /** The test that holds its rules for true and false, as file#title, and the records it is drawn from. */
   facts: { test: string; source: string };
 }
 

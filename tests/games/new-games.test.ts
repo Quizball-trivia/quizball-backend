@@ -15,10 +15,11 @@ const sqlFiles = readdirSync('supabase/migrations').filter((f) => f.endsWith('.s
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** What is missing before a new game can go live, each in one sentence. */
-function missing(key: string, g: NewGame, code: AnyNewGame | undefined, migrations: readonly string[] = sqlFiles, isThere: (file: string) => boolean = existsSync): string[] {
+function missing(key: string, g: NewGame, code: AnyNewGame | undefined, migrations: readonly string[] = sqlFiles, read: (file: string) => string = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '')): string[] {
   const no = (bad: boolean, says: string) => (bad ? [`${g.name || key}: ${says}`] : []);
   const [listed] = listNewGames({ [key]: g }).newGames;
   const items = migrations.filter((sql) => new RegExp(`^SELECT harness\\.add_daily_game\\('${key}', '(?:[^']|'')+', ${g.ahead}\\);`, 'm').test(sql)).length;
+  const [file, title] = g.facts.test.split(/#(.*)/s);
   return [
     ...no(!/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(key) || key.length > 30, 'its key may only have small letters, digits and single hyphens, up to 30.'),
     ...no(!code, 'its code is not in new-games.code.ts.'),
@@ -29,7 +30,7 @@ function missing(key: string, g: NewGame, code: AnyNewGame | undefined, migratio
     ...no([g.name, g.what, g.content, g.how, g.reading.about, g.reading.good, g.facts.source].some((t) => !t.trim()), 'one of its texts is empty.'),
     ...no(Object.keys(g.reading.weak).length === 0, 'the Day Judge is not told what makes a puzzle weak.'),
     ...no(g.rules.length === 0, 'nothing says what counts as right in it.'),
-    ...no(!/^tests\/.+\.test\.ts$/.test(g.facts.test) || !isThere(g.facts.test), `there is no test ${g.facts.test} for its facts.`),
+    ...no(!/^tests\/.+\.test\.ts#./.test(g.facts.test) || !read(file!).includes(title!), `there is no test ${g.facts.test} for its facts. Write it as file#title.`),
     ...no(!!listed && [listed.days, listed.runs].some((t) => migrations.some((sql) => new RegExp(`CREATE TABLE\\s+(?:IF NOT EXISTS\\s+)?(?:public\\.)?${t}\\b`, 'i').test(sql))), 'another game has tables of that name already.'),
   ];
 }
@@ -54,7 +55,7 @@ describe('the games in new-games.ts', () => {
     expect(says({ what: ' ' })).toContain('one of its texts is empty');
     expect(says({ reading: { ...MOON_BALL.reading, weak: {} } })).toContain('the Day Judge is not told');
     expect(says({ rules: [] })).toContain('what counts as right');
-    expect(says({ facts: { test: 'tests/moon.test.ts', source: 'the moon' } })).toContain('there is no test tests/moon.test.ts');
+    for (const test of ['tests/moon.test.ts#moon', 'tests/games/new-games.test.ts', 'tests/games/new-games.test.ts#no moon ' + 'rule']) expect(says({ facts: { test, source: 'the moon' } })).toContain(`there is no test ${test}`);
     expect(says({}, 'moon-ball', [...line, 'CREATE TABLE public.moon_ball_days (day date);'])).toContain('tables of that name');
   });
 });

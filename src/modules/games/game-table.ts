@@ -171,7 +171,7 @@ export const GAME_TABLE = {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts#refuses a fact without evidence', 'the boards of Tic Tac Toe'), sense: listed, languages: STORED_TEXTS,
-      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G23'), stuck: ALONE,
+      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: listed, stuck: ALONE,
     },
   },
   'sky-shot': {
@@ -192,7 +192,7 @@ export const GAME_TABLE = {
     name: 'Darts 501', ids: { hq: 'darts501', room: 'darts501', cards: ['football-darts-501'], reports: ['darts501'], typed: ['darts'], tables: ['darts501_days', 'darts501_runs'] },
     duties: {
       writer: maker('darts'), facts: code('tests/darts501/darts501.rules.test.ts#every entry must be in the release and covered', 'the football database'), sense: listed, languages: STORED_TEXTS, refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
-      typed: listed, undo: open('G28'), stuck: ROOM,
+      typed: listed, undo: listed, stuck: ROOM,
     },
   },
   connections: {
@@ -213,7 +213,7 @@ export const GAME_TABLE = {
     name: 'What Minute?', ids: { hq: 'minuto', room: 'minuto', duel: 'minuto', cards: ['minuto'], reports: ['minuto'], tables: ['minuto_days', 'minuto_runs'] },
     duties: {
       writer: maker('days'), facts: code('tests/hq/harness.days.minuto.test.ts#refuses a round whose checked goal or official minute', 'the organisers’ own match records'), sense: listed, languages: place('src/modules/harness/harness.days.minuto.ts#ADDED_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed, reports: listed,
-      typed: notNeeded('a minute is typed, not a name'), undo: open('G30'), stuck: ROOM,
+      typed: notNeeded('a minute is typed, not a name'), undo: listed, stuck: ROOM,
     },
   },
   'played-for-both': {
@@ -227,7 +227,7 @@ export const GAME_TABLE = {
     name: 'Name Chain', ids: { hq: 'name-chain', room: 'name_chain', cards: ['name-chain'], reports: ['name-chain'], typed: ['name-chain'], tables: ['name_chain_days', 'name_chain_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.drawn.test.ts#makes a Name Chain day the game accepts', 'the list of footballers'), sense: notNeeded('a day is a list of footballers and a draw: there is nothing to read'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
-      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G32'), stuck: ROOM,
+      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },
   horserace: {
@@ -241,7 +241,7 @@ export const GAME_TABLE = {
     name: 'Odd One Out', ids: { hq: 'dato-falso', room: 'dato_falso', cards: ['dato-falso-futbolero'], reports: ['dato-falso'], tables: ['dato_falso_days', 'dato_falso_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.oddone.test.ts#says nothing false of somebody whose page could not be read in full', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
-      page: listed, reports: listed, typed: NOTHING_TYPED, undo: open('G34'), stuck: ROOM,
+      page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   minesweeper: {
@@ -255,7 +255,7 @@ export const GAME_TABLE = {
     name: 'Who Am I?', ids: { hq: 'pistas', room: 'pistas', duel: 'pistas', cards: ['pistas'], reports: ['pistas'], typed: ['pistas'], tables: ['pistas_days', 'pistas_runs'] },
     duties: {
       writer: maker('days'), facts: agents(['fact-checker'], 'day-builder'), sense: listed, languages: place('src/modules/harness/harness.days.languages.ts#DAY_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed,
-      reports: listed, typed: listed, undo: open('G35'), stuck: ROOM,
+      reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },
 

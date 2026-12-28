@@ -110,7 +110,7 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
   for (let page = 0; page < PAGES && out.length < wanted; page += 1) {
     const rows = (await inTurn(db, (wanted - out.length) * 6 + looked.size)).filter((r) => !looked.has(r.id));
     if (rows.length === 0) break;
-    if (page === 0 && rows.some((r) => r.older)) forOlder = 1;
+    if (page === 0 && rows.some((r) => r.older && !r.picture && closedQuestion(r))) forOlder = 1;
     const hashes = new Map((await db<Array<{ item_id: string; hashes: string[]; n: number }>>`
       SELECT item_id, array_agg(DISTINCT content_hash) AS hashes, count(*)::int AS n FROM content_checks
        WHERE game = ${GAME} AND item_id = ANY(${rows.map((r) => r.id)}::text[]) GROUP BY 1`).map((r) => [r.item_id, r]));

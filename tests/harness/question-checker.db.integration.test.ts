@@ -404,6 +404,24 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     } finally { await db.sql`DELETE FROM harness.question_repairs`; }
   });
 
+  it('gives the only place for a doubt to the older one, and to a report when that one cannot be asked', async () => {
+    await db.sql`UPDATE harness.policies SET value = '10'::jsonb WHERE key = 'content_check.bank.per_day'`;
+    try {
+      const watch = (id: string, at: Date) => db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${at}, updated_at, 1 FROM questions WHERE id = ${id}::uuid`;
+      const doubted = async () => (await round())!.asked.filter((a) => a.doubted).map((a) => a.id);
+      const older = await add(60);
+      await watch(older, new Date('2026-12-01T00:00:00Z'));
+      await watch(ids[0]!, REPORTED);
+      await questionChecker.runDue(MIDNIGHT);
+      expect(await doubted()).toEqual([older]);
+      await db.sql`UPDATE harness.content_rounds SET status = 'done', created_at = created_at - interval '1 day' WHERE game = 'bank'`;
+      await db.sql`UPDATE harness.jobs SET status = 'cancelled' WHERE status = 'queued'`;
+      await db.sql`UPDATE question_payloads SET payload = payload || '{"image": {"url": "x"}}' WHERE question_id = ${older}::uuid`;
+      await questionChecker.runDue(new Date(MIDNIGHT.getTime() + 86_400_000));
+      expect(await doubted()).toEqual([ids[0]]);
+    } finally { await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`; }
+  });
+
   it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {
     for (let n = 0; n < 3; n += 1) {
       await questionChecker.runDue(MIDNIGHT);

@@ -1,7 +1,7 @@
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
-import { sendAgain } from './harness.try-again.js';
+import { languagesOpen, sendAgain } from './harness.try-again.js';
 import { isSetAside } from './harness.second-reader.js';
 
 type Db = typeof sql;
@@ -356,8 +356,9 @@ export const harnessRepo = {
       if (!it) return { ok: false as const, reason: 'not_found' };
       const from = a.action === 'flag' ? 'live' : a.action === 'use' ? 'rejected' : 'escalated';
       if (it.stage !== from || it.version !== a.version || (a.action === 'use' && !isSetAside(it.stage, it.last_issues))) return { ok: false as const, reason: 'moved' };
-      if (a.action === 'again') {
-        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by);
+      // Approving vouches for the English, never for a translation nobody has read: only "Use it" passes over a reader.
+      if (a.action === 'again' || (a.action === 'approve' && languagesOpen(it.last_issues))) {
+        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, a.action);
         return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'cannot_repeat' };
       }
       const issue = [{ field: 'editor', problem: a.note || a.action, by: a.by }];

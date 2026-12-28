@@ -419,8 +419,9 @@ export const harnessService = {
     if (key === 'classic.kick_off.on' && parsed.data === true && !(await harnessRepo.classicBar())) {
       throw new ValidationError('The writing rules in use do not hold the editors\u2019 quality rules yet, so nothing written would get into Kick Off. Put the new rules in use first.', { field: 'value' });
     }
-    if (key === 'classic.second_reader.on' && parsed.data === true && !(await secondReaderRepo.bothMakers())) {
-      throw new ValidationError('The Locale Checker has a model of one AI maker only, so nobody could be the second reader and every question would wait. Give it a second model first.', { field: 'value' });
+    if (key === 'classic.second_reader.on' && parsed.data === true) {
+      const why = await secondReaderRepo.notReady();
+      if (why) throw new ValidationError(why, { field: 'value' });
     }
     const ok = await harnessRepo.setPolicy(key, parsed.data);
     if (!ok) throw new ValidationError(`Unknown policy ${key}`, { field: 'key' });

@@ -34,16 +34,28 @@ export function wayBack(step: string | null, input: Record<string, unknown> | nu
   return { to: 'validated', issues: [], jobs: CHECKS };
 }
 
-/** Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. */
-export async function sendAgain(tx: Tx, item: Stuck, by: string): Promise<string | null> {
+/** Pure: the languages of the question were still being written or read when the step broke off: nobody may pass over that by approving it. */
+export const languagesOpen = (issues: unknown): boolean => ['localize', 'locale_check'].includes(brokenStep(issues) ?? '');
+
+/** Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. `pressed`: the button a person used. */
+export async function sendAgain(tx: Tx, item: Stuck, by: string, pressed: 'again' | 'approve' = 'again'): Promise<string | null> {
   const step = brokenStep(item.last_issues);
-  const [broken] = step ? await tx<Array<{ input: Record<string, unknown> }>>`
-    SELECT input FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status = 'failed' ORDER BY finished_at DESC NULLS LAST LIMIT 1` : [];
+  const [broken] = step ? await tx<Array<{ input: Record<string, unknown>; result: unknown; item_version: number | null }>>`
+    SELECT input, result, item_version FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status = 'failed' ORDER BY finished_at DESC NULLS LAST LIMIT 1` : [];
   const way = wayBack(step, broken?.input ?? null);
   if (!way) return null;
-  const moved = await tx`SELECT id FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;
+  const moved = await tx<Array<{ version: number }>>`SELECT version FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;
   if (moved.length !== 1) return null;
-  await tx`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', ${`${by}: check again`}, ${item.id}, ${tx.json({ action: 'again', by, step })})`;
+  // The giving up is the one step between the two versions, so the text is the same: what was read of it is not asked again.
+  if (step === 'locale_check' && broken?.item_version === item.version - 1) {
+    const version = moved[0]!.version;
+    await tx`INSERT INTO harness.verdicts (item_id, job_id, item_version, agent_slug, kind, decision, score, issues, sources)
+             SELECT item_id, job_id, ${version}, agent_slug, kind, decision, score, issues, sources FROM harness.verdicts
+              WHERE item_id = ${item.id} AND item_version = ${broken.item_version} AND kind = 'locale' ON CONFLICT DO NOTHING`;
+    if (broken.result) await tx`UPDATE harness.jobs SET result = ${tx.json(broken.result as never)} WHERE item_id = ${item.id} AND item_version = ${version} AND kind = 'locale_check' AND status = 'queued'`;
+  }
+  const message = `${by}: ${pressed === 'approve' ? 'approved, its languages are read first' : 'check again'}`;
+  await tx`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', ${message}, ${item.id}, ${tx.json({ action: pressed, by, step })})`;
   return way.to;
 }
 

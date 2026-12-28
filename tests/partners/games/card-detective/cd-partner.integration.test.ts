@@ -127,6 +127,21 @@ describe.skipIf(!hasTestDb)('Freecroco Card Detective on real Postgres', { timeo
     }
   });
 
+  it('deals as with the switch off when the settings of HQ cannot be read', async () => {
+    const [far] = await env.sql<{ day: string }[]>`INSERT INTO daily_card_detective_sets (challenge_day, card_ids)
+      VALUES ((now() AT TIME ZONE 'UTC')::date + 20, ${env.sql.array(free.slice(0, 2))}::uuid[]) RETURNING challenge_day::text AS day`;
+    await env.sql`ALTER TABLE harness.policies RENAME TO policies_gone`;
+    try {
+      const { access } = await env.launch();
+      const res = await as(access).post('start', { clientNonce: `nonce${Math.random().toString(36).slice(2, 12)}` });
+      expect(res.status).toBe(201);
+      expect((await dealtCardIds(res.body.playId)).filter((id) => free.slice(0, 2).includes(id))).toEqual([]);
+    } finally {
+      await env.sql`ALTER TABLE harness.policies_gone RENAME TO policies`;
+      await env.sql`DELETE FROM daily_card_detective_sets WHERE challenge_day = ${far!.day}`;
+    }
+  });
+
   it('charges clues and wrong guesses on the server and scores what is left on solved cards', async () => {
     const player = await env.launch();
     let play = await start(player.access);

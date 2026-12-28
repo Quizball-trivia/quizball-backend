@@ -4,8 +4,16 @@ import '../setup.js';
 vi.mock('../../src/modules/footballers/footballers.russian.js', async (original) => ({ ...(await original<object>()), activeRussianVersion: async () => null }));
 vi.mock('../../src/modules/footballers/footballers.greek.js', async (original) => ({ ...(await original<object>()), activeGreekVersion: async () => null }));
 
+// What the computer player looks its match's questions up by: names the content it was given.
+const itemCrowds = vi.hoisted(() => vi.fn(async (_game: string, _ids: readonly string[]) => new Map()));
+vi.mock('../../src/modules/room/room.item-crowd.js', async (original) => ({ ...(await original<object>()), itemCrowds }));
+vi.mock('../../src/modules/room/games/zone-match/zone-match.knowledge.js', async (original) => ({ ...(await original<object>()), topicLeans: async () => ({}) }));
+
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
+// The driver loads this on its first step; loaded here, it is not part of a test's time.
+await import('../../src/realtime/services/room-realtime.service.js');
+const { startZoneMatchBot, zoneBotDrivers } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
 const { startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 
 // Invented content only (the repo is public).
@@ -31,7 +39,12 @@ function liveMatch(id: string) {
 }
 
 describe('the questions of a live match, for the computer player', () => {
-  afterEach(() => { vi.restoreAllMocks(); });
+  afterEach(() => {
+    for (const [id, d] of zoneBotDrivers) { if (d.timer) clearTimeout(d.timer); zoneBotDrivers.delete(id); }
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    itemCrowds.mockClear();
+  });
 
   it('are in memory once it has looked at the match, however often it looks', async () => {
     const read = liveMatch('00000000-0000-4000-8000-00000000aa01');
@@ -41,5 +54,36 @@ describe('the questions of a live match, for the computer player', () => {
       expect(roomService.liveContent('00000000-0000-4000-8000-00000000aa01')).toEqual(content);
     }
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  // The first read fills the memory; any later one gets other questions, so the two cannot be mistaken for each other.
+  const stored = { ...content, mcqs: content.mcqs.map((q) => ({ ...q, id: `stored-${q.id}` })) };
+  const idsGiven = () => itemCrowds.mock.calls[0]![1];
+
+  async function playSteps(id: string) {
+    const read = liveMatch(id);
+    read.mockImplementationOnce(async () => structuredClone(content) as never).mockImplementation(async () => structuredClone(stored) as never);
+    vi.useFakeTimers();
+    startZoneMatchBot({} as never, id, 'bot');
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(1_600);
+      expect(vi.mocked(roomRepo.getMatch).mock.calls.length).toBeGreaterThanOrEqual(4);
+      expect(itemCrowds).toHaveBeenCalledTimes(1);
+    }, { timeout: 10_000 });
+    return read;
+  }
+
+  it('are the ones it plays from, without reading them again', async () => {
+    const read = await playSteps('00000000-0000-4000-8000-00000000aa02');
+    expect(idsGiven()).toContain('cat0-q0');
+    expect(idsGiven()).not.toContain('stored-cat0-q0');
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('are read from the database when this server does not have them in memory', async () => {
+    vi.spyOn(roomService, 'liveContent').mockReturnValue(null);
+    const read = await playSteps('00000000-0000-4000-8000-00000000aa03');
+    expect(idsGiven()).toContain('stored-cat0-q0');
+    expect(read.mock.calls.length).toBeGreaterThan(1);
   });
 });

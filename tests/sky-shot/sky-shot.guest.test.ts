@@ -257,6 +257,9 @@ describe('an answer looked up in the background', () => {
     expect((g.judge.mock.calls as unknown as Array<[unknown, unknown, string, { waitMs: number }]>).map((call) => call[3].waitMs > 0)).toEqual([true, false, false, false, false, false]);
     expect(g.lookUp).toHaveBeenCalledTimes(1);
     expect(await g.answer('Ostra')).toMatchObject({ state: { checks: [{ text: 'Brenmoor' }, { text: 'Ostra' }] } });
+    // Wrong after all: the box is not blocked for it, the waiting answer gets its verdict by itself.
+    g.judge.mockResolvedValueOnce({ fits: false } as never);
+    expect(await g.answer('Brenmoor')).toMatchObject({ result: 'unsure', state: { lockedUntil: null, checks: [{ status: 'waiting' }, { status: 'waiting' }] } });
     // Right after all: with the time that was left when it was typed first.
     g.judge.mockResolvedValueOnce(right as never);
     g.clock.t += 8_000;

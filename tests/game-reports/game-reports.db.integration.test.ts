@@ -421,10 +421,24 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect((await db.sql`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}`)[0].doubts).toBe(1);
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('asked');
-    // Two days without a turn, and a person looks.
-    await db.sql`UPDATE harness.report_items SET asked_at = now() - interval '49 hours'`;
-    await playerReports.runDue(NIGHT);
-    expect((await items())[0]).toMatchObject({ state: 'person', said: 'The Question Checker did not get to it in 2 days' });
+    // Nobody objects: fine only with a yes of both, of this turn. (`said`: their two verdicts.)
+    const turn = async (said: string[], over = {}) => {
+      await db.sql`DELETE FROM content_checks WHERE game = 'bank' AND item_id = ${id}`;
+      await db.sql`UPDATE harness.report_items SET state = 'asked', said = '', decided_at = NULL, asked_at = now() - interval '1 hour'`;
+      await db.sql`UPDATE harness.question_watch SET asked_at = now(), seen_at = now(), doubts = 0 WHERE question_id = ${id}`;
+      for (const [i, verdict] of said.entries()) await db.sql`INSERT INTO content_checks ${db.sql({ game: 'bank', item_id: id, checker: ['codex', 'claude'][i]!, model: 'm', content_hash: 'h', verdict, how: 'known', checked_at: new Date(), ...over })}`;
+      await playerReports.runDue(NIGHT);
+      const [i] = await items();
+      return [i!.state, i!.said];
+    };
+    expect(await turn(['unsure', 'unsure'])).toEqual(['person', 'The checkers could not find out']);
+    expect(await turn(['ok', 'unsure'])).toEqual(['person', 'The checkers could not find out']);
+    expect(await turn(['ok', 'ok'], { checked_at: new Date(Date.now() - 86_400_000) })).toEqual(['person', 'The checkers could not find out']);
+    expect(await turn(['ok', 'ok'])).toEqual(['fine', 'Both checkers call it right']);
+    // A picture that came to it after it was handed on.
+    await db.sql`UPDATE question_payloads SET payload = payload || '{"image": "https://pictures.example/a.png"}' WHERE question_id = ${id}`;
+    expect(await turn(['ok', 'ok'])).toEqual(['person', 'It has a picture, and the checkers see only text']);
+    await db.sql`UPDATE question_payloads SET payload = payload - 'image' WHERE question_id = ${id}`;
     await db.sql`UPDATE harness.report_items SET state = 'asked', decided_at = NULL, asked_at = now() - interval '1 hour'`;
     await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}`;
     await db.sql`UPDATE harness.question_watch SET asked_at = now(), doubts = 2, off_at = now(), off_reason = 'Codex: wrong' WHERE question_id = ${id}`;

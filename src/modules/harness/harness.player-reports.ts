@@ -265,14 +265,18 @@ async function settleHanded(tx: Db): Promise<void> {
   const banks = await bankIds(tx, rows);
   for (const r of rows) {
     const id = banks.get(keyOf(r));
-    const [q] = id ? await tx<Array<{ status: string; asked: boolean; doubts: number; off: string | null; notes: string | null }>>`
-      SELECT q.status, coalesce(w.asked_at > ${r.asked_at}, false) AS asked, coalesce(w.doubts, 0)::int AS doubts, CASE WHEN w.off_at > ${r.asked_at} THEN w.off_reason END AS off,
+    const [q] = id ? await tx<Array<{ status: string; asked: boolean; current: boolean; yes: number; picture: boolean; doubts: number; off: string | null; notes: string | null }>>`
+      SELECT q.status, coalesce(w.asked_at > ${r.asked_at}, false) AS asked, coalesce(${changedAt()} <= w.seen_at, false) AS current, qp.payload ? 'image' AS picture,
+             (SELECT count(*)::int FROM content_checks c WHERE c.game = 'bank' AND c.item_id = q.id::text AND c.checker = ANY(${CHECKERS.map((c) => c.checker)}::text[]) AND c.verdict = 'ok' AND c.checked_at > ${r.asked_at}) AS yes, coalesce(w.doubts, 0)::int AS doubts, CASE WHEN w.off_at > ${r.asked_at} THEN w.off_reason END AS off,
              (SELECT string_agg(c.note, ' · ') FROM content_checks c WHERE c.game = 'bank' AND c.item_id = q.id::text AND c.verdict NOT IN ('ok', 'unsure')) AS notes
-        FROM questions q LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid` : [];
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid` : [];
     if (!q) await settleItem(tx, r, 'gone', 'It is no longer in the game');
     else if (q.off !== null) await settleItem(tx, r, 'out', q.off);
     else if (q.status !== 'published') await settleItem(tx, r, 'gone', 'It is no longer in the game');
-    else if (q.asked && q.doubts === 0) { const left = leftOver(r.kinds, true); await settleItem(tx, r, left ? 'person' : 'fine', left ?? 'Both checkers call it right'); }
+    // Nobody objected: that alone is no yes. A picture is never shown to them, and a checker may not have found out.
+    else if (q.picture) await settleItem(tx, r, 'person', 'It has a picture, and the checkers see only text');
+    else if (q.asked && q.doubts === 0 && q.current && q.yes < CHECKERS.length) await settleItem(tx, r, 'person', 'The checkers could not find out');
+    else if (q.asked && q.doubts === 0 && q.current) { const left = leftOver(r.kinds, true); await settleItem(tx, r, left ? 'person' : 'fine', left ?? 'Both checkers call it right'); }
     else if (q.asked && q.doubts >= 3) await settleItem(tx, r, 'person', q.notes ?? 'The checkers do not agree about it');
     else if (Date.now() - r.asked_at!.getTime() > CHECKER_DAYS * 86_400_000) await settleItem(tx, r, 'person', q.notes ?? TOO_LATE);
   }

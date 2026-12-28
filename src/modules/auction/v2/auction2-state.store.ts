@@ -62,6 +62,9 @@ function humanUserIds(state: Auction2MatchState, options: { excludeForfeited?: b
     .map((seat) => seat.userId as string);
 }
 
+/** The state each save of this process replaced, one version older. */
+const replaced = new WeakMap<Auction2MatchState, Auction2MatchState>();
+
 async function load(matchId: string): Promise<Auction2MatchState | null> {
   const raw = await requireRedis().get(auction2MatchStateKey(matchId));
   if (!raw) return null;
@@ -174,6 +177,7 @@ async function mutate<T>(
       { ...mutation.state, matchId, version: current.version + 1 },
       { expectedVersion: current.version, heldLock: { ...lock, version: current.version }, now }
     );
+    replaced.set(saved, current);
     return mutation.map(saved);
   });
 }
@@ -182,6 +186,8 @@ export const auction2StateStore = {
   load,
   save,
   mutate,
+  /** What a state returned by `mutate` replaced; undefined for any other. */
+  before: (saved: Auction2MatchState): Auction2MatchState | undefined => replaced.get(saved),
   withLock,
   clearIndexes,
   clearUserMatchIndex,

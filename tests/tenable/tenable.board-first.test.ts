@@ -38,7 +38,10 @@ describe('board namesakes: the board chooses only between holders of the very na
     expect(judge(dir, ['r-b'], new Set(), 'Ronda')).toEqual({ kind: 'right', slot: 0, eid: 'r-b' });
     expect(judge(dir, ['r-a', 'r-b'], new Set(), 'Ronda')).toEqual({ kind: 'right', slot: 0, eid: 'r-a' });
     expect(judge(dir, ['r-a', 'r-b'], new Set([0]), 'Ronda')).toEqual({ kind: 'right', slot: 1, eid: 'r-b' });
-    expect(judge(dir, ['r-a'], new Set([0]), 'Ronda')).toMatchObject({ kind: 'wrong' });
+    // Said again, whichever of the two the release puts first.
+    expect(judge(dir, ['r-a'], new Set([0]), 'Ronda')).toEqual({ kind: 'repeat', slot: 0, eid: 'r-a' });
+    expect(judge(dir, ['r-b'], new Set([0]), 'Ronda')).toEqual({ kind: 'repeat', slot: 0, eid: 'r-b' });
+    expect(judge(dir, ['r-a', 'r-b'], new Set([0, 1]), 'Ronda')).toMatchObject({ kind: 'repeat' });
     expect(judge(dir, ['solo'], new Set(), 'Ronda')).toMatchObject({ kind: 'wrong' });
     expect(judge(dir, ['solo'], new Set(), 'Nobody Here')).toEqual({ kind: 'unknown' });
   });
@@ -113,13 +116,26 @@ describe('board namesakes: the board chooses only between holders of the very na
     expect(judge(dir, ['other'], new Set(), 'Alvo', null, new Set())).toEqual({ kind: 'right', slot: 0, eid: 'other' });
   });
 
-  it('a namesake already found is not rescued: the costly wrong stands (no free probe of the list)', () => {
-    expect(judge(dir, ['other'], new Set([0]), 'Alvo')).toEqual({ kind: 'wrong', eid: 'star' });
+  it('the name of a man already found is said again, unless somebody else still open on the list has it', () => {
+    expect(judge(dir, ['other'], new Set([0]), 'Alvo')).toEqual({ kind: 'repeat', slot: 0, eid: 'other' });
+    expect(judge(dir, ['other'], new Set([0]), 'Alvo Bressan')).toEqual({ kind: 'wrong', eid: 'star' });
     expect(judge(dir, ['other', 'third'], new Set([0]), 'Alvo')).toEqual({ kind: 'wrong', eid: 'star' });
   });
 
-  it('every verdict but right is the same for any board (no oracle)', () => {
-    const boards: Array<[string[], number[]]> = [[['other'], []], [['other'], [0]], [['solo'], []], [['other', 'third'], []], [['other', 'third'], [0]], [['r-a'], []], [[], []]];
+  it('a name spelt alike for two Latin surnames is said again too', () => {
+    const N = (eid: string, name: string, fame: number, aliases: string[]): TenableEntity => ({ eid, name, known: name.split(' ')[1], fame, aliases, qualifier: null });
+    const d = buildDirectory('player', 'rel', [N('ugo', 'Ugo Selle', 60, ['უგო სელე', 'სელე']), N('rio', 'Rio Sollé', 25, ['რიო სელე', 'სელე']), N('kai', 'Kai Morrow', 40, [])]);
+    const first = judge(d, ['rio', 'kai'], new Set(), 'სელე');
+    // Whatever scored him the first time is free the second time.
+    expect(judge(d, ['rio', 'kai'], new Set([0]), 'სელე')).toEqual(first.kind === 'right' ? { ...first, kind: 'repeat' } : first);
+    expect(judge(d, ['ugo', 'rio'], new Set([0, 1]), 'სელე')).toMatchObject({ kind: 'repeat' });
+    expect(judge(d, ['rio', 'kai'], new Set([0]), 'უგო სელე')).toEqual({ kind: 'wrong', eid: 'ugo' });
+    // A wrong given before is no slot of the list: it makes no other name free.
+    expect(judge(d, ['kai'], new Set(), 'სელე', null, new Set(['rio']))).toEqual({ kind: 'wrong', eid: 'ugo' });
+  });
+
+  it('until a man of that name is found, every verdict but right is the same for any board (no oracle)', () => {
+    const boards: Array<[string[], number[]]> = [[['other'], []], [['solo'], []], [['other', 'third'], []], [['other', 'third'], [0]], [['r-a'], []], [[], []]];
     for (const text of ['Alvo', 'Ronda', 'Alvoo', 'Nobody Here', 'Pim Quaid']) {
       const seen = new Set(boards.map(([b, f]) => judge(dir, b, new Set(f), text)).filter((v) => v.kind !== 'right').map((v) => JSON.stringify(v)));
       expect(seen.size).toBeLessThanOrEqual(1);

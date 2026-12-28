@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import { ONE_OF_EACH, career, clues, countdown, inAll, statement } from './daily-types.fixtures.js';
+import { ONE_OF_EACH, career, chain, clues, countdown, inAll, statement } from './daily-types.fixtures.js';
 import type { Step, TypeDraft } from '../../src/modules/harness/harness.daily-types.rules.js';
 
 /**
@@ -47,7 +47,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       case 'answer': return { verdict: 'ok', how: 'known', answer:
         r!.kind === 'career_path' || r!.kind === 'clue_chain' ? p.display_answer.en : r!.kind === 'true_false' ? String(p.options[0].is_correct)
         : r!.kind === 'put_in_order' ? letter(p.items.map((i: J) => i.label.en)) : r!.kind === 'imposter_multi_select' ? letter(p.options.filter((o: J) => o.is_correct).map((o: J) => o.text.en))
-        : r!.kind === 'high_low' ? p.matchups.map((m: J) => [m.left_value, m.right_value]) : p.answer_groups.map((g: J) => g.display.en) };
+        : r!.kind === 'high_low' ? p.matchups.map((m: J) => [m.left_value, m.right_value]) : r!.kind === 'pass_chain' ? [] : p.answer_groups.map((g: J) => g.display.en) };
       case 'facts': return { problem: '', claims: item.claims.map((c: J, i: number) => ({ c: i + 1, verdict: 'true', is: r!.kind === 'put_in_order' ? String(2040 + i) : '', url: 'https://records.moonleague.org/cup', seen: true })) };
       case 'write': return { texts: Object.fromEntries(Object.entries(item.texts as Record<string, string>).map(([k, t]) => [k, inAll(t)])) };
       case 'read': return { fixes: [], cannot: '' };
@@ -91,7 +91,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await s()`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES ('careerPath', true, ${s().json({ categoryIds: [HOME] })}), ('clues', true, ${s().json({ categoryIds: [] })})`;
     // Another number each time: a server looks for a day's drafts once.
     perDay += 1;
-    await set('types.on', true); await set('types.per_day', perDay); await set('types.partner', false);
+    await set('types.on', true); await set('types.per_day', perDay); await set('types.partner', false); await set('types.pass_chain', true);
     db.shown = [];
   });
 
@@ -102,6 +102,28 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await set('types.on', false);
     expect(await dailyTypes.runDue(late())).toBeNull();
     expect(await line(id)).toBeUndefined();
+  });
+
+  it('takes a puzzle of Pass Chain only once its own switch is on, and at once then', async () => {
+    const migration = await (await import('node:fs/promises')).readFile('supabase/migrations/20261230270000_types_pass_chain.sql', 'utf8');
+    expect(migration).toMatch(/\('types\.pass_chain', 'false'::jsonb/);
+    await set('types.pass_chain', false);
+    const [id, other] = [await add(chain()), await add(statement(), { age: 1 })];
+    await dailyTypes.runDue(late());
+    expect(await line(id)).toBeUndefined();
+    expect((await line(other)).state).toBe('judge');
+    await set('types.pass_chain', true);
+    await dailyTypes.runDue(late());
+    expect((await line(id)).state).toBe('judge');
+  });
+
+  it('refuses a puzzle with two footballers the game has already, also the other way round', async () => {
+    await add(chain(), { status: 'published' });
+    const again = await add(chain({}, ['Orin Vale', 'Bo Crater', 'Zed Quill']));
+    const other = await add(chain({}, ['Zed Quill', 'Ada Moon', 'Bo Crater']), { age: 1 });
+    await dailyTypes.runDue(late());
+    expect(await line(again)).toMatchObject({ state: 'refused', reason: expect.stringContaining('The game has it already') });
+    expect((await line(other)).state).toBe('judge');
   });
 
   it('goes on to its next step between two rounds, and into the game, but no new draft is taken then', async () => {
@@ -145,7 +167,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     for (const d of Object.values(ONE_OF_EACH)) ids.push(await add(d, { category: d.kind === 'career_path' ? CLOSED : OPEN }));
     const steps = await through();
     expect([...new Set(steps)]).toEqual(['judge', 'answer', 'facts', 'write', 'read']);
-    // Seven questions: one call to judge them all, two for the facts.
+    // Eight questions: one call to judge them all, two for the facts.
     expect(steps.filter((x) => x === 'judge')).toHaveLength(1);
     expect(steps.filter((x) => x === 'facts')).toHaveLength(2);
     for (const id of ids) {
@@ -157,10 +179,10 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     // A daily that asks one category only gets it there.
     expect((await question(ids[0]!)).category_id).toBe(HOME);
     const read = await s()<J[]>`SELECT * FROM harness.quality_readings WHERE game = 'daily-challenges' AND shelf = 'types'`;
-    expect(read).toHaveLength(7);
+    expect(read).toHaveLength(8);
     expect(read[0]).toMatchObject({ verdict: 'good', right_share: 55, made_by: 'Daily questions maker', model: 'model-judge' });
     const [e] = await s()<J[]>`SELECT message FROM harness.events WHERE type = 'daily_types' ORDER BY id DESC LIMIT 1`;
-    expect(e!.message).toMatch(/7 new questions are live/);
+    expect(e!.message).toMatch(/8 new questions are live/);
     // The reader is told who wrote, so that it is somebody else.
     const [job] = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_read'`;
     expect(job!.input.wrote).toEqual(['model-write']);

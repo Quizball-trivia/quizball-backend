@@ -111,7 +111,7 @@ export function questionLines(type: string, payload: unknown, most = LINES): She
       case 'missing_xi':
         return lineUp(p).map((s) => right([str(s.number), en(s.name), str(s.position)].filter(Boolean).join(' ')));
       case 'pass_chain':
-        return [plain(`Shortest way: ${str(p.par)} passes`), right(arr(p.solution).map(obj).map((s) => en(s.via)).join(' → '))];
+        return [plain(`Shortest way: ${str(p.par)} passes`), right(arr(p.solution).map(obj).flatMap((s) => [en(s.via), en(s.name)]).filter(Boolean).join(' → '))];
       default: return [];
     }
   })();

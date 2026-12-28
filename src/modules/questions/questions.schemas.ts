@@ -223,7 +223,7 @@ const passChainPayloadBaseSchema = z.object({
   par: z.number().int().min(2),
   bridges: z.number().int().nullish(),
   /** One shortest path, revealed when the player skips or runs out of time. */
-  solution: z.array(z.object({ tm_id: z.number().int(), kind: z.enum(['club', 'manager']).default('club'), via: i18nFieldSchema })).min(1),
+  solution: z.array(z.object({ tm_id: z.number().int(), kind: z.enum(['club', 'manager']).default('club'), via: i18nFieldSchema, /** Who tm_id is, for those who check the puzzle. The game has its own names. */ name: i18nFieldSchema.optional() })).min(1),
 });
 
 const statSniperPayloadBaseSchema = z.object({

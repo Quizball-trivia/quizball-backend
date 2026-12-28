@@ -164,7 +164,9 @@ export const roomRepo = {
                 SELECT p.item_id, p.difficulty, lower(en.clubs::text) AS road,
                        COALESCE(NULLIF(lower(btrim(p.payload->'display_answer'->>'en')), ''), p.item_id) AS name
                 FROM ${pool} p CROSS JOIN LATERAL (SELECT jsonb_path_query_array(p.payload, '$.clubs[*].en') AS clubs) en
-                WHERE jsonb_array_length(en.clubs) BETWEEN ${CAREER_CLUBS.min} AND ${CAREER_CLUBS.max}
+                WHERE jsonb_array_length(en.clubs) >= ${CAREER_CLUBS.min}
+                  -- The whole list, as the game counts it: a club may have no English. (size() is 1 for what is no list.)
+                  AND jsonb_path_query_first(p.payload, '$.clubs.size()')::int <= ${CAREER_CLUBS.max}
               ) a
             ) b
           ) c

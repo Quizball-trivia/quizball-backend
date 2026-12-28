@@ -162,6 +162,13 @@ describe.skipIf(!admin)('the Career Path draw on real Postgres', () => {
     }
   });
 
+  it('a copy too long to show, one of its clubs without English, takes nobody\'s place', async () => {
+    const good = await add('medium', 'Bruno Invento', road('a', 10));
+    const long = await add('easy', 'Bruno Invento', road('a', 11));
+    await db.sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{clubs,10}', '{"es": "Club sin nombre"}') WHERE question_id = ${long}`;
+    expect((await all()).map((r) => r.item_id)).toEqual([good]);
+  });
+
   it('with twice the smallest bank, the next match has nobody of the last one', async () => {
     const [me, rival] = [randomUUID(), randomUUID()];
     await bank({ easy: 8, medium: 8, hard: 4 });

@@ -71,7 +71,7 @@ export function asksTheSame(loaded: Pick<AproximadoItem, 'kind' | 'value' | 'pro
   return about.length > 0 && about.every((w) => here.has(w));
 }
 
-interface Original extends KickOffNumber { enabled: boolean; created_at: Date; title: string | null; lines: ShelfItem['lines'] | null; verdict: string | null; doubt: string | null }
+interface Original extends KickOffNumber { enabled: boolean; created_at: Date; title: string | null; lines: ShelfItem['lines'] | null; verdict: string | null; doubt: string | null; read_at: Date | null }
 interface Marked { game: string; item_id: string; title: string; lines: ShelfItem['lines'] }
 const asItem = (r: ClosestRow): ShelfItem => poolItem({ game: 'aproximado', item_id: r.item_id, difficulty: r.difficulty, enabled: true, payload: r.payload, tags: [TAG], created_at: new Date(), total: 1 }, null);
 
@@ -91,37 +91,43 @@ export function wordOn(q: Original, copy: ClosestRow, bad: readonly Marked[]): '
 let last = '';
 export interface Taken { added: number; changed: number; back: number; left: number; kept: number }
 
+/** What Kick Off has for the game now. `read`: what the judge called good as it reads now, and since when. */
+async function suiting(tx: typeof sql): Promise<{ rows: ClosestRow[]; read: Map<string, Date>; stays: Set<string>; live: Map<string, { item_id: string; difficulty: string; payload: AproximadoItem }> }> {
+  // In a category players of every country can get, and in the game.
+  const source = await tx<Original[]>`
+    SELECT p.item_id, p.difficulty, p.payload, p.enabled, p.created_at, r.read_at, r.title, r.lines, r.verdict, r.doubt FROM room_pool p
+      JOIN categories c ON c.id::text = p.payload -> 'category' ->> 'id' AND NOT c.market_only
+      LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = p.item_id
+     WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat'] ORDER BY p.item_id`;
+  const bad = await tx<Marked[]>`SELECT game, item_id, title, lines FROM harness.content_marks WHERE mark = 'bad' AND NOT (settled_at IS NOT NULL AND reasons = ARRAY['language']) AND (game = 'zone-match' OR (game = 'aproximado' AND item_id LIKE 'aproximado:cw-%'))`;
+  // One a person switched off counts too: it must not come back in Kick Off's words.
+  const loaded = await tx<Array<{ payload: AproximadoItem }>>`SELECT payload FROM room_pool WHERE game = 'aproximado' AND NOT tags @> ARRAY[${TAG}]`;
+  const live = new Map((await tx<Array<{ item_id: string; difficulty: string; payload: AproximadoItem }>>`
+    SELECT item_id, difficulty, payload FROM room_pool WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}]`).map((r) => [r.item_id, r]));
+  const rows: ClosestRow[] = [];
+  const read = new Map<string, Date>();
+  const stays = new Set<string>();
+  for (const q of source) {
+    const row = closestRow(q);
+    if (!row || loaded.some((l) => asksTheSame(l.payload, row.payload))) continue;
+    const word = wordOn(q, row, bad);
+    const now = live.get(row.item_id);
+    // Nobody read it, but it says the same in English as the one that is in: its other languages and its level may still be put right.
+    if (word !== 'good' && !(word === 'unsaid' && now && readWords(asItem({ ...row, ...now })) === readWords(asItem(row)))) continue;
+    rows.push(row);
+    stays.add(row.item_id);
+    if (word === 'good') read.set(row.item_id, new Date(Math.max(q.created_at.getTime(), q.read_at!.getTime())));
+  }
+  return { rows, read, stays, live };
+}
+
 export const closestWins = {
   /** One round: what is new comes in, what changed is changed, what is no longer good in Kick Off leaves. */
   async sync(): Promise<Taken | null> {
     return sql.begin(async (t) => {
       const tx = t as unknown as typeof sql;
       if (!(await alone(tx))) return null;
-      // In a category players of every country can get, and in the game.
-      const source = await tx<Original[]>`
-        SELECT p.item_id, p.difficulty, p.payload, p.enabled, p.created_at, r.title, r.lines, r.verdict, r.doubt FROM room_pool p
-          JOIN categories c ON c.id::text = p.payload -> 'category' ->> 'id' AND NOT c.market_only
-          LEFT JOIN harness.quality_readings r ON r.game = 'zone-match' AND r.shelf = 'kickoff' AND r.item_id = p.item_id
-         WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat'] ORDER BY p.item_id`;
-      const bad = await tx<Marked[]>`SELECT game, item_id, title, lines FROM harness.content_marks WHERE mark = 'bad' AND NOT (settled_at IS NOT NULL AND reasons = ARRAY['language']) AND (game = 'zone-match' OR (game = 'aproximado' AND item_id LIKE 'aproximado:cw-%'))`;
-      // One a person switched off counts too: it must not come back in Kick Off's words.
-      const loaded = await tx<Array<{ payload: AproximadoItem }>>`SELECT payload FROM room_pool WHERE game = 'aproximado' AND NOT tags @> ARRAY[${TAG}]`;
-      const live = new Map((await tx<Array<{ item_id: string; difficulty: string; payload: AproximadoItem }>>`
-        SELECT item_id, difficulty, payload FROM room_pool WHERE game = 'aproximado' AND enabled AND tags @> ARRAY[${TAG}]`).map((r) => [r.item_id, r]));
-      const rows: ClosestRow[] = [];
-      const read = new Set<string>();
-      const stays = new Set<string>();
-      for (const q of source) {
-        const row = closestRow(q);
-        if (!row || loaded.some((l) => asksTheSame(l.payload, row.payload))) continue;
-        const word = wordOn(q, row, bad);
-        const now = live.get(row.item_id);
-        // Nobody read it, but it says the same in English as the one that is in: its other languages and its level may still be put right.
-        if (word !== 'good' && !(word === 'unsaid' && now && readWords(asItem({ ...row, ...now })) === readWords(asItem(row)))) continue;
-        rows.push(row);
-        stays.add(row.item_id);
-        if (word === 'good') read.add(row.item_id);
-      }
+      const { rows, read, stays, live } = await suiting(tx);
       const leaving = [...live.keys()].filter((id) => !stays.has(id));
       const out: Taken = { added: 0, changed: 0, back: 0, left: 0, kept: live.size - leaving.length };
       for (let i = 0; i < rows.length; i += 200) {
@@ -141,6 +147,14 @@ export const closestWins = {
       out.left = await takeOut(tx, leaving);
       return out;
     }) as Promise<Taken | null>;
+  },
+
+  /** Good questions that a round would take and none did yet, and since when. One that a person switched off does not wait. */
+  async waiting(tx: typeof sql): Promise<{ n: number; oldest: Date | null }> {
+    const { read, live } = await suiting(tx);
+    const off = new Set((await tx<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'aproximado' AND NOT enabled AND NOT tags @> ARRAY[${LEFT}]`).map((r) => r.item_id));
+    const since = [...read].filter(([id]) => !live.has(id) && !off.has(id)).map(([, at]) => at.getTime());
+    return { n: since.length, oldest: since.length ? new Date(Math.min(...since)) : null };
   },
 
   /** With the switch off none of them is asked. They wait, and come back with the switch. */

@@ -1,4 +1,6 @@
+import { NotFoundError } from '../../core/errors.js';
 import type { sql } from '../../db/index.js';
+import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { lackingRaceText } from '../room/games/football-race/football-race.russian.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { TenableList } from '../tenable/tenable.content.js';
@@ -27,21 +29,21 @@ const list = (locales: readonly string[]): string => `ARRAY[${locales.map((l) =>
 
 /** Where a daily game keeps its texts. A game that is not here keeps them in `content`, as every new one does. */
 const COLUMNS: Readonly<Record<string, string>> = {
-  buscaminas: "jsonb_build_array(board, answers)", conexiones: 'board', darts501: 'category', 'dato-falso': 'cards', minuto: 'goals', pistas: 'rounds', 'shared-player': 'pairs', 'sky-shot': 'prompts',
+  buscaminas: "jsonb_build_array(board, answers)", conexiones: "board -> 'groups'", darts501: 'category', 'dato-falso': 'cards', minuto: 'goals', pistas: 'rounds', 'shared-player': 'pairs', 'sky-shot': 'prompts',
 };
 /** What they store has no text of their own, with the reason. A daily game is in one of these lists or is read. */
 export const NO_TEXTS: Readonly<Record<string, string>> = {
-  draft: 'a league, a formation and a draw', 'grid-daily': 'headings that have their languages in the code', 'name-chain': 'a list of footballers and a draw', ultimo: 'off the Play page',
+  draft: 'a league, a formation and a draw', 'grid-daily': 'only which board it is: its headings are read with those of Tic Tac Toe', 'name-chain': 'a list of footballers and a draw', ultimo: 'off the Play page',
 };
 /** Read in their own way, below. */
 export const OWN_READ: ReadonlySet<string> = new Set(['codenames', 'football-race', 'tenable']);
-/** Names of footballers stand among their texts. */
-const WITH_NAMES: ReadonlySet<string> = new Set(['conexiones']);
+/** Where a day keeps names of footballers, apart from its texts. */
+const NAMES_IN: Readonly<Record<string, string>> = { conexiones: "board -> 'tiles'" };
 
 const plainDays = DAILY_GAMES.filter((g) => !(g.key in NO_TEXTS) && !OWN_READ.has(g.key));
-/** Everything with an English version in it, at any depth, compared inside the database: a day can hold thousands of texts. */
+/** Everything with an English or a Georgian version in it, at any depth, compared inside the database: a day can hold thousands of texts. */
 const lacksOf = (from: string, item: string, content: string, where: string, names = false): string => `
-  SELECT ${item} AS item, array_agg(DISTINCT l.l) AS languages FROM ${from}, LATERAL jsonb_path_query(${content}, 'strict $.** ? (@.type() == "object" && exists(@.en))', silent => true) AS t(x),
+  SELECT ${item} AS item, array_agg(DISTINCT l.l) AS languages FROM ${from}, LATERAL jsonb_path_query(${content}, 'strict $.** ? (@.type() == "object" && (exists(@.en) || exists(@.ka)))', silent => true) AS t(x),
          LATERAL unnest(${list(ROOM_LOCALES)}) AS l(l)
    WHERE ${where} AND coalesce(btrim(t.x ->> l.l), '') = '' AND EXISTS (SELECT 1 FROM jsonb_each_text(t.x) e WHERE btrim(e.value) <> '')${names ? ` AND (l.l <> ALL (${list(LATIN)}) OR t.x ?| ${list(LATIN)})` : ''} GROUP BY 1`;
 
@@ -82,7 +84,8 @@ export async function checkLanguages(tx: Db, today: string, names: Readonly<Reco
   await refreshTranslatedText();
   const day = 'day >= $1::date';
   const rows = await tx.unsafe<Row[]>([
-    ...plainDays.map((g) => `SELECT '${g.key}' AS key, item, languages FROM (${lacksOf(`public.${g.table}`, 'day::text', COLUMNS[g.key] ?? 'content', day, WITH_NAMES.has(g.key))}) d`),
+    ...plainDays.map((g) => `SELECT '${g.key}' AS key, item, languages FROM (${lacksOf(`public.${g.table}`, 'day::text', COLUMNS[g.key] ?? 'content', day)}) d`),
+    ...Object.entries(NAMES_IN).map(([key, at]) => `SELECT '${key}' AS key, item, languages FROM (${lacksOf(`public.${DAILY_GAMES.find((g) => g.key === key)!.table}`, 'day::text', at, day, true)}) d`),
     ...SHELVES.map((s) => `SELECT '${s.key}' AS key, item, languages FROM (${s.sql}) d`),
   ].join(' UNION ALL '), [today]);
   const words = await tx<Array<{ day: string; boards: unknown }>>`SELECT day::text AS day, (SELECT jsonb_object_agg(k, 'there'::text) FROM jsonb_object_keys(boards) k WHERE boards -> k NOT IN ('null', '{}')) AS boards FROM codenames_word_days WHERE day >= ${today}::date`;
@@ -93,10 +96,18 @@ export async function checkLanguages(tx: Db, today: string, names: Readonly<Reco
     ...races.map((r) => ({ key: 'football-race', item: r.day, languages: raceLacks(r.race as never) })),
     ...lists.map((l) => ({ key: 'tenable', item: l.day, languages: listLacks(l.list) })),
   ].filter((r) => r.languages.length > 0);
-  const found = [...rows, ...own];
-  const of = (key: string): Lack[] => found.filter((r) => r.key === key).map(({ item, languages }) => ({ item, languages: ROOM_LOCALES.filter((l) => languages.includes(l)) })).sort((a, b) => a.item.localeCompare(b.item));
+  // Without answers in use there is no board, so no heading either.
+  const headings = await footballGridHqService.headingGaps().catch((err: unknown) => { if (err instanceof NotFoundError) return []; throw err; });
+  own.push(...headings.map((h) => ({ key: 'football-grid', item: h.key, languages: h.missing })));
+  const found = new Map<string, Row>();
+  for (const r of [...rows, ...own]) {
+    const at = `${r.key} ${r.item}`;
+    found.set(at, { ...r, languages: [...(found.get(at)?.languages ?? []), ...r.languages] });
+  }
+  const of = (key: string): Lack[] => [...found.values()].filter((r) => r.key === key).map(({ item, languages }) => ({ item, languages: ROOM_LOCALES.filter((l) => languages.includes(l)) })).sort((a, b) => a.item.localeCompare(b.item));
   return [
     ...DAILY_GAMES.filter((g) => !(g.key in NO_TEXTS)).map((g): LanguageCheck => ({ key: g.key, name: names[g.key] ?? g.label, unit: ['coming day', 'coming days'], lacks: of(g.key) })),
+    { key: 'football-grid', name: 'Tic Tac Toe', unit: ['heading', 'headings'], lacks: of('football-grid') },
     ...SHELVES.map((s): LanguageCheck => ({ key: s.key, name: s.name, unit: [...s.unit], lacks: of(s.key) })),
   ];
 }

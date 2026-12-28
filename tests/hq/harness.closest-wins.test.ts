@@ -129,6 +129,18 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(await db.sql`SELECT item_id, verdict FROM harness.quality_readings WHERE game = 'aproximado' ORDER BY 1`).toEqual([{ item_id: 'aproximado:cw-01', verdict: 'good' }, { item_id: 'aproximado:cw-02', verdict: 'good' }]);
   });
 
+  it('says what waits for a round: not what it took, what nobody read, or what a person switched off', async () => {
+    const waiting = () => closestWins.waiting(db.sql as never);
+    await kickOff(number('01', 'How tall is Vexor Dru?', 'cm', 184));
+    await kickOff(number('02', 'How tall is Ool Pell?', 'cm', 181), null);
+    await kickOff(number('03', 'Which shirt number did Vexor Dru wear?', '', 39));
+    expect(await waiting()).toEqual({ n: 1, oldest: expect.any(Date) });
+    await closestWins.sync();
+    expect(await waiting()).toEqual({ n: 0, oldest: null });
+    await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = 'cw-01'`;
+    expect(await waiting()).toEqual({ n: 0, oldest: null });
+  });
+
   it('follows its originals: changed, gone, back. What a person switched off stays off', async () => {
     await kickOff(number('01', 'How tall is Vexor Dru?', 'cm', 184));
     await kickOff(number('02', 'How tall is Ool Pell?', 'cm', 181));

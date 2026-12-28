@@ -2,7 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(() => Promise.resolve([]), { json: (v: unknown) => v }), withStatementTimeout: vi.fn() }));
-const { boardsLack, lackingIn, NO_TEXTS, OWN_READ, raceLacks } = await import('../../src/modules/harness/harness.languages.js');
+const { boardsLack, checkLanguages, lackingIn, NO_TEXTS, OWN_READ, raceLacks } = await import('../../src/modules/harness/harness.languages.js');
+const { footballGridHqService } = await import('../../src/modules/football-grid/football-grid-hq.service.js');
+const { NotFoundError } = await import('../../src/core/errors.js');
 const { alarmsOf, languageWords } = await import('../../src/modules/harness/harness.output.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
 const { ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
@@ -30,6 +32,18 @@ describe('every text in all twelve languages', () => {
     expect(raceLacks(race('Moonland'))).toEqual(['ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar']);
     expect(raceLacks(race('Albania', '7–3 vs Moonland · 1958'))).toHaveLength(8);
     expect(raceLacks({ data: { nations: [{ name: { en: 'Albania', ka: 'x', es: 'x' } }] } })).toEqual(['tr']);
+  });
+
+  it('Tic Tac Toe: a heading that lacks a language is found; without answers in use there is none, and a read that fails is said', async () => {
+    const tx = Object.assign(async () => [], { unsafe: async () => [] }) as never;
+    const gaps = vi.spyOn(footballGridHqService, 'headingGaps').mockResolvedValue([{ key: 'club:moon-rovers', missing: ['el', 'de'] }]);
+    const lacks = async () => (await checkLanguages(tx, '2099-03-10')).find((c) => c.key === 'football-grid')!.lacks;
+    expect(await lacks()).toEqual([{ item: 'club:moon-rovers', languages: ['de', 'el'] }]);
+    gaps.mockRejectedValue(new NotFoundError('No answers'));
+    expect(await lacks()).toEqual([]);
+    gaps.mockRejectedValue(new Error('down'));
+    await expect(lacks()).rejects.toThrow('down');
+    gaps.mockRestore();
   });
 
   it('every daily game is read, or says why it has nothing to read', () => {

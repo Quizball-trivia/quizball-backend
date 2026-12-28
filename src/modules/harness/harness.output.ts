@@ -9,6 +9,7 @@ import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { DAYS_AHEAD } from './harness.days.js';
 import { dailyTypes } from './harness.daily-types.js';
+import { closestWins } from './harness.closest-wins.js';
 import { KINDS, TYPE_KINDS, type TypeKind } from './harness.daily-types.rules.js';
 import { goalBoards } from './harness.goal-boards.js';
 import { checkLanguages, type LanguageCheck } from './harness.languages.js';
@@ -179,8 +180,6 @@ export const shortSince = (daysLeft: number, want: number, today: string, setAt:
 
 /** The kinds of the Daily Challenges that can be opened from the Play page. */
 const PLAYED_KINDS: readonly TypeKind[] = KINDS.filter((k) => !Object.values(OFF_PLAY).some((g) => g.types?.includes(k)));
-/** Closest Wins takes about one in three of Kick Off's number questions: of this many it should have taken one. */
-const FEW_NUMBERS = 20;
 
 interface LineRow { key: string; last: Date | null; waiting: number; oldest: Date | null; begun: Date | null; down: number }
 
@@ -210,16 +209,16 @@ const readLines = (tx: Db) => tx<LineRow[]>`
   kinds AS (SELECT kind, max(published_at) AS last FROM harness.type_drafts GROUP BY 1),
   by_kind AS (SELECT k.kind, k.last, d.created_at, d.state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') AS open, d.state = 'refused' AND d.updated_at > coalesce(k.last, '-infinity') AS refused FROM kinds k JOIN harness.type_drafts d USING (kind)),
   closest AS (SELECT max(created_at) AS last FROM room_pool WHERE game = 'aproximado' AND enabled),
-  numbers AS (SELECT count(*)::int AS n, min(p.created_at) AS oldest FROM room_pool p, closest WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['stat'] AND p.created_at > coalesce(closest.last, '-infinity')),
   last_seen AS (SELECT 'auction' AS key, max(c.created_at) AS last FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active'
-    UNION ALL SELECT 'bank', max(created_at) FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'
+    -- An older question can be let out later than it was written.
+    UNION ALL SELECT 'bank', greatest((SELECT max(created_at) FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'), (SELECT max(released_at) FROM harness.items WHERE question_id IS NOT NULL))
     UNION ALL SELECT 'monday-show', max(updated_at) FROM wl_show_packs
     UNION ALL SELECT 'duels', max(created_at) FROM duel_pool WHERE game <> 'ultimo'
     UNION ALL SELECT 'sky', max(created_at) FROM sky_shot_questions WHERE status = 'ready')
   SELECT 'kick-off' AS key, kick.last, open_items.n + open_briefs.n AS waiting, least(open_items.oldest, open_briefs.oldest) AS oldest, least(open_items.oldest, open_briefs.oldest, no_items.oldest) AS begun, no_items.n AS down FROM kick, open_items, open_briefs, no_items
   UNION ALL SELECT 'types', types.last, types.waiting, types.oldest, least(types.oldest, no_types.oldest), no_types.n FROM types, no_types
   UNION ALL SELECT 'type:' || kind, last, count(*) FILTER (WHERE open)::int, min(created_at) FILTER (WHERE open), min(created_at) FILTER (WHERE open OR refused), count(*) FILTER (WHERE refused)::int FROM by_kind GROUP BY kind, last
-  UNION ALL SELECT 'closest-wins', closest.last, numbers.n, numbers.oldest, numbers.oldest, 0 FROM closest, numbers
+  UNION ALL SELECT 'closest-wins', closest.last, 0, NULL, NULL, 0 FROM closest
   UNION ALL SELECT 'goals', goals.last, goals.waiting, goals.oldest, least(goals.oldest, no_goals.oldest), no_goals.n FROM goals, no_goals
   UNION ALL SELECT 'goals-person', NULL, person.n, person.oldest, NULL, 0 FROM person
   UNION ALL SELECT 'refused', refused.last, refused.waiting, refused.oldest, refused.oldest, 0 FROM refused
@@ -357,13 +356,13 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
   return [...pause, ...outputs, ...show, ...lists, ...languages, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; kinds: ReadonlyMap<string, number>; goals: number; kickOff: number; lists: ListCheck; languages: LanguageCheck[]; at: string }
+interface Supply { types: number; kinds: ReadonlyMap<string, number>; goals: number; kickOff: number; closest: { n: number; oldest: Date | null }; lists: ListCheck; languages: LanguageCheck[]; at: string }
 /** Kick Off's shortage takes the database seconds to count, and the lists and languages read every room and day: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
   const at = (await databaseNow()).toISOString();
   const kinds = new Map([...await bounded((tx) => dailyTypes.byKind(tx))].map(([kind, k]) => [kind, k.waiting]));
-  return { types: [...kinds.values()].reduce((n, waiting) => n + waiting, 0), kinds, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), lists: await bounded((tx) => checkLists(today, tx)), languages: await bounded((tx) => checkLanguages(tx, today, NAMES)), at };
+  return { types: [...kinds.values()].reduce((n, waiting) => n + waiting, 0), kinds, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), closest: await bounded((tx) => closestWins.waiting(tx)), lists: await bounded((tx) => checkLists(today, tx)), languages: await bounded((tx) => checkLanguages(tx, today, NAMES)), at };
 };
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -415,7 +414,6 @@ async function look(now: Date): Promise<OutputBoard> {
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
     'question-bank': stock.kickOff > 0 || (kick?.waiting ?? 0) > 0,
-    'closest-wins': on('closest_wins.kick_off') && (line.get('closest-wins')?.waiting ?? 0) >= FEW_NUMBERS,
     ...Object.fromEntries(PLAYED_KINDS.map((k) => [`type:${k}`, on('types.on') && ((stock.kinds.get(k) ?? 0) > 0 || (line.get(`type:${k}`)?.waiting ?? 0) > 0)])),
   };
   // Two notes: the slow numbers were read earlier than the rest, on every server at another time.
@@ -433,7 +431,7 @@ async function look(now: Date): Promise<OutputBoard> {
     ...PLAYED_KINDS.map((k) => of(`type:${k}`, line.get(`type:${k}`), { name: `${TYPE_KINDS[k].name} (Daily Challenges)`, unit: ['question', 'questions'], quietHours: 120, on: on('types.on'), byHq: true, partOf: 'daily-challenges' })),
     // What the Question Line writes: Money Drop, the friends room and the Monday show ask from it.
     of('question-bank', line.get('bank'), { name: 'Question bank', unit: ['question', 'questions'], quietHours: 60, byHq: true, agents: ['content-planner', 'question-maker', 'quality-judge', 'fact-checker', 'localizer', 'locale-checker'] }),
-    of('closest-wins', line.get('closest-wins'), { name: 'Closest Wins', unit: ['question', 'questions'], quietHours: 168, on: on('closest_wins.kick_off') }),
+    of('closest-wins', line.get('closest-wins'), { name: 'Closest Wins', unit: ['question', 'questions'], quietHours: 24, on: on('closest_wins.kick_off'), waiting: stock.closest.n, waitingSince: stock.closest.oldest, wantedSince: stock.closest.oldest }),
     of('guess-the-goal', goals, { name: 'Guess the Goal', unit: ['goal', 'goals'], quietHours: 72, on: on('goals.on'), byHq: true, agents: ['goal-analyst', 'goal-checker', 'fact-checker'], forPerson: person?.waiting && person.oldest ? { n: person.waiting, since: person.oldest } : null }),
     of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: SKY_LIBRARY, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
     of('football-grid', ttt, { name: 'Tic Tac Toe answers', unit: ['answer', 'answers'], quietHours: 96, maker: 'ttt-morning-live', says: words('ttt-morning-live') }),

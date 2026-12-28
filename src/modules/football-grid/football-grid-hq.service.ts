@@ -230,6 +230,11 @@ export const footballGridHqService = {
     return board ? { rows: board.rows, columns: board.columns, cells: board.cells } : null;
   },
 
+  /** Row and column headings a board in the game or a coming day uses that lack a language. */
+  async headingGaps(): Promise<Array<{ key: string; missing: string[] }>> {
+    return usedConditions(await content()).filter((c) => c.missing.length > 0).map(({ key, missing }) => ({ key, missing }));
+  },
+
   async board(boardId: string) {
     const data = await content();
     const off = await footballGridHqRepo.offBoard(boardId);

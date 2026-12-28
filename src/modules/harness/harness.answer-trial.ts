@@ -18,6 +18,8 @@ export interface TrialQuestion extends TrialTitle {
   kind: AnswerKind;
   /** The question in words, for an agent that must not see our answers; null: it is a picture. */
   ask: string | null;
+  /** What makes an answer right, when each part has to be proved by a sentence of its own with one of its `names` in it. */
+  conditions?: ReadonlyArray<{ say: string; names: readonly string[] }>;
   /** The answers the question holds, best known first; not all of them where there are thousands. */
   answers: readonly string[];
   /** How many it holds; null: they are worked out from facts. */

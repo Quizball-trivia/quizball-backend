@@ -55,6 +55,7 @@ export const WORK: Readonly<Record<string, Work>> = {
   goal_check: { sort: 'check', unit: ['drawn goal checked', 'drawn goals checked'], field: 'done' },
   goal_facts: { sort: 'check', unit: ['goal looked up', 'goals looked up'], field: 'done' },
   refusal_read: { sort: 'check', unit: ['refused answer read', 'refused answers read'], field: 'read' },
+  doubt_check: { sort: 'check', unit: ['doubt looked up', 'doubts looked up'] },
   goal_read: { sort: 'check', unit: ['goal read without the drawing', 'goals read without the drawing'], field: 'done' },
   goal_look: { sort: 'check', unit: ['animation put next to its clip', 'animations put next to their clips'], field: 'done' },
   transfer_news: { sort: 'check', unit: ['transfer read', 'transfers read'], field: 'found' },
@@ -121,6 +122,7 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'goal_check': return 'Comparing a drawn goal with its clip';
     case 'goal_facts': return 'Checking who scored a goal, and where';
     case 'refusal_read': return 'Reading answers our games refused, to see which were right';
+    case 'doubt_check': return `Looking up something that may be untrue${about ? ` in ${about}` : ''}`;
     case 'goal_read': return 'Watching the clip of a goal without seeing our drawing';
     case 'goal_look': return 'Putting a finished goal animation next to its clip';
     case 'transfer_news': return `Reading transfer news${line && BEAT_NAMES[line as Beat] ? `: ${BEAT_NAMES[line as Beat]}` : ''}`;
@@ -218,11 +220,12 @@ export interface Found {
   hunts: Array<{ id: string; answers: unknown; refused: unknown; checked: unknown }>;
   drafts: Array<DraftRow & { job_id: string | null }>;
   goals: GoalLine[];
+  doubts: Array<{ id: string; game: string; shelf: string; item_id: string; title: string; doubt: string; opinions: Array<{ round: number; agent: string; verdict: string; why: string; right: string }> }>;
   /** What a round of the Transfer Scout brought, by its job. */
   transfers: Array<{ job_id: string; moves: unknown; men: unknown }>;
   read: Array<{ game: string; shelf: string; item_id: string; title: string; lines: ShelfItem['lines']; tags: string[]; made_by: string; verdict: string; reasons: string[]; doubt: string; why: string }>;
 }
-export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], transfers: [], read: [] };
+export const NOTHING: Found = { items: [], verdicts: [], briefs: [], rounds: [], answers: [], written: [], repairs: [], packs: [], ideas: [], asks: [], readings: [], hunts: [], drafts: [], goals: [], doubts: [], transfers: [], read: [] };
 
 export function questionItem(r: QuestionRow): Pick<AgentOutput, 'shelf' | 'item'> {
   const live = r.stage === 'live' && r.question_id !== null;
@@ -347,6 +350,13 @@ export function outputsOf(job: DoneJob, found: Found): AgentOutput[] {
       return found.read.filter((r) => r.game === input.game && r.shelf === input.shelf && ids.has(r.item_id)).map((r) =>
         out({ ...plainItem(r.item_id, r.title, [], r.tags), lines: r.lines, madeBy: r.made_by, live: true }, reader(r), gameKey(r.game), r.shelf as ShelfKey));
     }
+    case 'doubt_check':
+      return found.doubts.filter((d) => d.id === str(input.check)).flatMap((d) => {
+        const o = d.opinions.find((x) => x.agent === input.agent && x.round === Number(input.round));
+        if (!o) return [];
+        const s = ({ fine: said('Fine', 'good'), wrong: said('Wrong', 'bad') } as Record<string, Said>)[o.verdict] ?? said('Could not find out', 'plain');
+        return [out(plainItem(d.item_id, d.title, [d.doubt]), { ...s, why: [o.why, o.right && `Right would be: ${o.right}`].filter(Boolean).join(' ') }, gameKey(d.game), d.shelf as ShelfKey)];
+      });
     case 'types_judge': case 'types_answer': case 'types_facts': case 'types_write': case 'types_read': {
       const step = job.kind.slice('types_'.length) as Step;
       const ids = new Set(arr(input.items).map((i) => str(obj(i).id)));

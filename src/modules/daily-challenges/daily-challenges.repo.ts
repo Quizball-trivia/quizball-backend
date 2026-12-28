@@ -120,12 +120,13 @@ export const dailyChallengesRepo = {
     `;
   },
 
+  /** Also of one archived since: whoever was given the puzzle before that plays it to its end. */
   async getQuestionPayload(questionId: string): Promise<{ id: string; type: string; difficulty: string; payload: Json } | null> {
     const [row] = await sql<Array<{ id: string; type: string; difficulty: string; payload: Json }>>`
       SELECT q.id, q.type, q.difficulty, qp.payload
       FROM questions q
       JOIN question_payloads qp ON qp.question_id = q.id
-      WHERE q.id = ${questionId} AND q.status = 'published'
+      WHERE q.id = ${questionId} AND q.status IN ('published', 'archived')
       LIMIT 1
     `;
     return row ?? null;

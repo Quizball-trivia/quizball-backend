@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const db = vi.hoisted(() => ({ onSale: true, fail: false, hang: false, items: true }));
+const db = vi.hoisted(() => ({ onSale: true, fail: false, hang: false, items: true, cash: true }));
 vi.mock('../../src/db/index.js', () => ({ sql: async () => { if (db.hang) await new Promise(() => {}); if (db.fail) throw new Error('down'); return [{ on: db.onSale }]; } }));
 vi.mock('../../src/modules/store/game-items.js', async (original) => ({ ...(await original<object>()), isSeason3ItemsEnabled: () => db.items }));
+vi.mock('../../src/modules/store/stripe-mode.js', async (original) => ({ ...(await original<object>()), checkoutConfigured: () => db.cash }));
+const owned = vi.hoisted(() => ({ asked: [] as string[][], wait: null as null | (() => Promise<void>) }));
+vi.mock('../../src/modules/moments/moments.repo.js', () => ({ momentsRepo: { owned: async (ids: string[]) => { owned.asked.push(ids); await owned.wait?.(); return []; }, picks: async () => [] } }));
 /** One Redis for all the servers, as far as the claims use it. */
 const shared = vi.hoisted(() => ({ keys: new Map<string, number>(), sets: new Map<string, Set<string>>(), open: true }));
 vi.mock('../../src/realtime/redis.js', async (original) => ({
@@ -39,6 +42,8 @@ vi.mock('../../src/realtime/redis.js', async (original) => ({
 const rank = vi.hoisted(() => ({ table: null as null | { game_key: string; seats: { userId: string; kind: string }[] }, live: true, overFor: null as number | null, asked: 0 }));
 vi.mock('../../src/modules/rank/rank.repo.js', () => ({ rankRepo: { pinnedTable: async () => { rank.asked += 1; return rank.table; }, gridContest: async () => 'series-1', tableIsLive: async (_: string, __: string, afterSeconds = 60) => rank.live && (rank.overFor === null || rank.overFor < afterSeconds) } }));
 
+const { config } = await import('../../src/core/config.js');
+const { dealLoadouts } = await import('../../src/modules/room/games/zone-match/zone-match.loadouts.js');
 const { claimBotMoment, claimBotWord, botEmoteFor, botEmoteInternals, botMoments, botToxicOf, toxicOnSale } = await import('../../src/modules/emotes/bot-emotes.js');
 const { matchEmotesRealtimeService: service } = await import('../../src/realtime/services/match-emotes-realtime.service.js');
 const { momentsService } = await import('../../src/modules/moments/moments.service.js');
@@ -58,6 +63,10 @@ beforeEach(() => {
   db.fail = false;
   db.hang = false;
   db.items = true;
+  db.cash = true;
+  config.REAL_MONEY_ENABLED = true;
+  owned.asked = [];
+  owned.wait = null;
   rank.live = true;
   rank.overFor = null;
   rank.asked = 0;
@@ -108,6 +117,31 @@ describe('which computer players have the Toxic Cards', () => {
     expect(await toxicOnSale()).toBe(false);
     vi.setSystemTime(Date.now() + 16_000);
     expect(await toxicOnSale()).toBe(false);
+  });
+
+  it('is not on sale while the Store takes no money', async () => {
+    db.cash = false;
+    expect(await toxicOnSale()).toBe(false);
+    db.cash = true;
+    config.REAL_MONEY_ENABLED = false;
+    expect(await toxicOnSale()).toBe(false);
+  });
+
+  it('looks nobody up for a made-up computer player, and gives it none of it', async () => {
+    const dealt = await dealLoadouts({ maxVersion: 9, players: [{ userId: 'guest', isGuest: true, isBot: false }, { userId: packBot, isGuest: false, isBot: true }] } as never, 1);
+    expect(owned.asked).toEqual([]);
+    expect(dealt![1].moments).toBeUndefined();
+    expect(DARK_ART_GOALS as readonly string[]).not.toContain(dealt![1].celebration);
+  });
+
+  it('leaves the pack out when it goes off sale while the other seat is read', async () => {
+    expect(await toxicOnSale()).toBe(true);
+    vi.setSystemTime(Date.now() + 61_000);
+    db.fail = true;
+    owned.wait = async () => { await new Promise((resolve) => { setTimeout(resolve, 50); }); };
+    const seats = momentsService.forSeats([{ userId: ids[0]! }, { userId: packBot, bot: true }], ['gridWon']);
+    await vi.advanceTimersByTimeAsync(60);
+    expect((await seats).size).toBe(0);
   });
 
   it('takes an answer from long ago for no answer', async () => {

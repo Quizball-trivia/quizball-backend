@@ -67,7 +67,9 @@ export const momentsService = {
     let timer: NodeJS.Timeout | undefined;
     try {
       const late = new Promise<Map<string, MomentSlot[]>>((resolve) => { timer = setTimeout(() => resolve(new Map()), READ_MS); });
-      const [slots, onSale] = await Promise.all([ids.length ? Promise.race([slotsOf(ids), late]) : new Map<string, MomentSlot[]>(), bots.length ? toxicOnSale() : false]);
+      const [slots] = await Promise.all([ids.length ? Promise.race([slotsOf(ids), late]) : new Map<string, MomentSlot[]>(), bots.length ? toxicOnSale() : false]);
+      // (Asked again: it may have gone off sale while the others' were read.)
+      const onSale = bots.length > 0 && await toxicOnSale();
       const theirs = bots.flatMap((bot) => {
         const played = botMoments(botToxicOf(bot.userId, onSale), which);
         return played ? [[bot.userId, played] as const] : [];

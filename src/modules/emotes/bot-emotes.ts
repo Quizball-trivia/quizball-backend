@@ -1,8 +1,10 @@
 import { sql } from '../../db/index.js';
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { getRedisClient } from '../../realtime/redis.js';
 import { DARK_ART_GOALS, MOMENTS, type Moment, type SeatMoments } from '../moments/moments.constants.js';
 import { isSeason3ItemsEnabled } from '../store/game-items.js';
+import { checkoutConfigured } from '../store/stripe-mode.js';
 import { EMOTE_EVERY_MS, EMOTE_FACES, EMOTE_SETS, EMOTES, FREE_WORDS, isEmoteLine, type Emote, type EmoteGame, type MatchEmote } from './emotes.constants.js';
 
 /**
@@ -58,7 +60,8 @@ const KNOWN_MS = 60 * 60_000;
 
 /** Whether the Store sells the Toxic Cards here (looked up once a minute). Never fails, and never holds up a match. */
 export function toxicOnSale(now = Date.now()): Promise<boolean> {
-  if (!isSeason3ItemsEnabled()) return Promise.resolve(false);
+  // (Sold for money: the Store lists it only with the cash switch on.)
+  if (!isSeason3ItemsEnabled() || !config.REAL_MONEY_ENABLED || !checkoutConfigured()) return Promise.resolve(false);
   if (!sale || now >= sale.until) readSale(now);
   // (Too old an answer is no answer: nothing is on sale until the read just asked for is back.)
   return known ? Promise.resolve(known.on && now - known.at < KNOWN_MS) : sale!.on;

@@ -3,7 +3,7 @@ import postgres from 'postgres';
 import '../setup.js';
 import { candidateItem, inventedGoal, keyOf } from './minuto-hq.fixtures.js';
 import { tournament } from './race.fixtures.js';
-import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
+import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, neverPlayedFor, RELEASE, storeCareers, storeUniverse, text, universe } from './daily-makers.fixtures.js';
 
 /** Opt-in, like harness.days.remake.integration.test.ts: DAILY_MAKERS_TEST_DATABASE_URL, every migration applied. Never at the same time as the others. */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
@@ -59,6 +59,9 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   beforeEach(async () => {
     await storeUniverse(db.sql, w, more);
     await storeCareers(db.sql, w, more);
+    // The footballer list in use is the one a word game's days were made from.
+    await db.sql`DELETE FROM name_chain_days WHERE day = '2027-02-01'`;
+    await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })})`;
     for (const t of ['conexiones_days', 'conexiones_ledger', 'conexiones_runs', 'harness.replaced_days', 'harness.day_readings', 'harness.quality_readings', 'harness.day_wish_days', 'harness.hurt_days']) await db.sql.unsafe(`DELETE FROM ${t}`);
     await db.sql`DELETE FROM room_pool WHERE game = ${GAME}`;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES (${GAME}, 'cx-r1', 'easy', 'cx-r1', ${db.sql.json({ groups: linkTexts(w).map((l) => ({ key: l.key, link: l.text })) } as never)})`;
@@ -73,6 +76,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   });
   afterAll(async () => {
     if (!db.sql) return;
+    await db.sql`DELETE FROM name_chain_days WHERE day = '2027-02-01'`;
     for (const t of ['conexiones_days', 'conexiones_ledger', 'conexiones_runs', 'harness.replaced_days', 'harness.day_readings', 'harness.hurt_days']) await db.sql.unsafe(`DELETE FROM ${t}`);
     for (const s of switches) await switchTo(s.key, s.value);
     await db.sql.end();

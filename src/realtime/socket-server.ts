@@ -1,3 +1,4 @@
+import { toxicOnSale } from '../modules/emotes/bot-emotes.js';
 import { NATIVE_ORIGIN } from '../http/native-origin.js';
 import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
@@ -871,6 +872,8 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   startWlRewardsWorker();
   scheduleBootAuctionTimerRearm(io);
   auction2LifecycleService.startUnsavedSweep(io);
+  // Known before the first match asks: that one is dealt while others wait.
+  void toxicOnSale();
   void auction2LifecycleService.rearmOnBoot(io).catch((error) => {
     logger.warn({ error }, 'Auction 2.0 boot timer re-arm failed');
   });

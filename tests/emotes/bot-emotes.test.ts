@@ -19,10 +19,7 @@ vi.mock('../../src/realtime/redis.js', async (original) => ({
       const now = Date.now();
       const held = (key: string) => (shared.keys.get(key) ?? 0) > now;
       const [once, waitAllowed, apartMs, most, keep, ...words] = args;
-      if (once === '1') {
-        if (held(keys[2])) return null;
-        shared.keys.set(keys[2], now + Number(keep) * 1_000);
-      }
+      if (once === '1' && held(keys[2])) return null;
       if ((shared.keys.get(keys[0]) ?? 0) - now > Number(waitAllowed)) return null;
       const said = shared.sets.get(keys[1]) ?? new Set<string>();
       if (Number(most) > 0 && said.size >= Number(most)) return null;
@@ -32,6 +29,7 @@ vi.mock('../../src/realtime/redis.js', async (original) => ({
         if (Number(most) > 0) shared.sets.set(keys[1], said.add(kind));
         if (seconds > 0) shared.keys.set(keys[i], now + seconds * 1_000);
         shared.keys.set(keys[0], now + Number(apartMs));
+        if (once === '1') shared.keys.set(keys[2], now + Number(keep) * 1_000);
         return kind;
       }
       return null;
@@ -165,6 +163,9 @@ describe('what it is let say, on whichever server', () => {
     // (Not on top of the last word, though: a person cannot either.)
     expect(await claimBotWord('n', 'bot', ['clown'])).toBe('clown');
     expect(await claimBotWord('n', 'bot', ['free_points'], { once: 'result' })).toBeNull();
+    // (Turned away, it is not used up: delivered again, it is said.)
+    vi.setSystemTime(Date.now() + 2_500);
+    expect(await claimBotWord('n', 'bot', ['free_points'], { once: 'result' })).toBe('free_points');
     vi.setSystemTime(Date.now() + 2_500);
     expect(await claimBotWord('m', 'bot', ['free_points'], { once: 'result' })).toBe('free_points');
     expect(await claimBotWord('m', 'bot', ['one_handed'], { once: 'result' })).toBeNull();
@@ -207,15 +208,16 @@ describe('what it is let say, on whichever server', () => {
   });
 
   it('lets one of them call a free word at a sale, and not on top of what it has just said', async () => {
-    const free = { free: true, table: true };
+    const free = { free: 'lot-1', table: true };
     const both = await Promise.all(['one', 'two'].map((bot) => claimBotWord('t', bot, ['overpaid'], free)));
     expect(both.filter(Boolean)).toHaveLength(1);
     expect(await claimBotWord('t', 'three', ['clown'], { table: true })).toBe('clown');
     vi.setSystemTime(Date.now() + 1_000);
-    expect(await claimBotWord('t', 'three', ['laugh'], { free: true })).toBeNull();
-    // The next dear one is called again.
-    vi.setSystemTime(Date.now() + 40_000);
-    expect(await claimBotWord('t', 'three', ['overpaid'], free)).toBe('overpaid');
+    expect(await claimBotWord('t', 'three', ['laugh'], { free: 'lot-1' })).toBeNull();
+    // The next dear one is called again, however soon.
+    vi.setSystemTime(Date.now() + 10_000);
+    expect(await claimBotWord('t', 'three', ['overpaid'], free)).toBeNull();
+    expect(await claimBotWord('t', 'three', ['overpaid'], { ...free, free: 'lot-2' })).toBe('overpaid');
   });
 
   it('gives a moment several servers wait for to one of them', async () => {
@@ -301,9 +303,10 @@ describe('a computer player in a ranked match', () => {
     rank.table = { game_key: 'zone_match', seats: [{ userId: 'me', kind: 'user' }, { userId: packBot, kind: 'bot' }] };
     vi.setSystemTime(Date.now() + 1_000);
     await toxicOnSale();
-    vi.setSystemTime(Date.now() + 59_000);
-    await service.botSays(io, { source: 'room', matchId: 'm7' }, packBot, 'won');
+    vi.setSystemTime(Date.now() + 61_000);
     db.onSale = false;
+    // (Nobody waits for the next read: what was last known counts until it is in.)
+    await service.botSays(io, { source: 'room', matchId: 'm7' }, packBot, 'won');
     await vi.advanceTimersByTimeAsync(15_000);
     expect(sent).toHaveLength(0);
     vi.restoreAllMocks();

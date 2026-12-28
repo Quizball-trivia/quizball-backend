@@ -52,11 +52,18 @@ const SALE_MS = 60_000;
 const SALE_RETRY_MS = 15_000;
 const SALE_WAIT_MS = 1_000;
 let sale: { until: number; on: Promise<boolean> } | null = null;
+/** What was last read. While it is this fresh nobody waits for the next read. */
+let known: { at: number; on: boolean } | null = null;
+const KNOWN_MS = 60 * 60_000;
 
 /** Whether the Store sells the Toxic Cards here (looked up once a minute). Never fails, and never holds up a match. */
 export function toxicOnSale(now = Date.now()): Promise<boolean> {
   if (!isSeason3ItemsEnabled()) return Promise.resolve(false);
-  if (sale && now < sale.until) return sale.on;
+  if (!sale || now >= sale.until) readSale(now);
+  return known && now - known.at < KNOWN_MS ? Promise.resolve(known.on) : sale!.on;
+}
+
+function readSale(now: number): void {
   let timer: NodeJS.Timeout | undefined;
   const entry = {
     until: now + SALE_MS,
@@ -64,7 +71,10 @@ export function toxicOnSale(now = Date.now()): Promise<boolean> {
       sql<{ on: boolean }[]>`SELECT EXISTS (SELECT 1 FROM store_products WHERE slug = 's3_toxic_cards' AND is_active) AS on`,
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('too slow')), SALE_WAIT_MS); }),
     ])
-      .then((rows) => rows[0]?.on === true)
+      .then((rows) => {
+        known = { at: Date.now(), on: rows[0]?.on === true };
+        return known.on;
+      })
       .catch((error: unknown) => {
         logger.warn({ err: error }, 'Whether the Toxic Cards are on sale could not be read');
         entry.until = now + SALE_RETRY_MS;
@@ -73,7 +83,6 @@ export function toxicOnSale(now = Date.now()): Promise<boolean> {
       .finally(() => clearTimeout(timer)),
   };
   sale = entry;
-  return entry.on;
 }
 
 /** What a match has just shown a computer player that it may have something to say about. */
@@ -124,16 +133,15 @@ export function botEmoteFor(input: {
 /** At most this many from one computer player in a match (and one more about the result), none of them twice, and this long between two. */
 const PER_MATCH = 8;
 const APART_MS = 9_000;
-/** A line said by one of them is not said by another at that table; a face may come back after this long, and a free word at the next sale. */
+/** A line said by one of them is not said by another at that table; a face may come back after this long. */
 const SAME_FACE_SECONDS = 6 * 60;
-const SAME_FREE_SECONDS = 30;
 const CLAIM_SECONDS = 3 * 60 * 60;
 const SLOW_MS = 1_500;
 
 /** In one step, so that two servers never both speak, and a word turned away uses up nothing. */
 const CLAIM_WORD_SCRIPT = `
 local once, wait_allowed, apart_ms, most, keep = ARGV[1], tonumber(ARGV[2]), ARGV[3], tonumber(ARGV[4]), ARGV[5]
-if once == '1' and not redis.call('SET', KEYS[3], '1', 'EX', keep, 'NX') then return false end
+if once == '1' and redis.call('EXISTS', KEYS[3]) == 1 then return false end
 if redis.call('PTTL', KEYS[1]) > wait_allowed then return false end
 if most > 0 and redis.call('SCARD', KEYS[2]) >= most then return false end
 for i = 4, #KEYS do
@@ -146,6 +154,7 @@ for i = 4, #KEYS do
     end
     if line_seconds > 0 then redis.call('SET', KEYS[i], '1', 'EX', line_seconds) end
     redis.call('SET', KEYS[1], '1', 'PX', apart_ms)
+    if once == '1' then redis.call('SET', KEYS[3], '1', 'EX', keep) end
     return kind
   end
 end
@@ -157,17 +166,17 @@ return false
  * null. Kept in Redis: several servers look after one match, and they must not each speak for the same player. `once`:
  * a moment a match has only once, though several servers (or a second delivery) may see it. The `result` does not wait
  * for the last word, beyond the two seconds a person has to. `table`: nor what another of them has said there.
- * `free`: a word everybody has, not counted among the bought ones. Without Redis, or with a slow one, nothing is said.
+ * `free`: a word everybody has, not counted among the bought ones; its value is what it is about (the sale), and `table` holds for that alone. Without Redis, or with a slow one, nothing is said.
  */
-export async function claimBotWord<T extends string>(contest: string, botUserId: string, kinds: readonly T[], options: { once?: 'start' | 'result'; most?: number; table?: boolean; free?: boolean } = {}): Promise<T | null> {
+export async function claimBotWord<T extends string>(contest: string, botUserId: string, kinds: readonly T[], options: { once?: 'start' | 'result'; most?: number; table?: boolean; free?: string } = {}): Promise<T | null> {
   const redis = getRedisClient();
   if (!redis?.isOpen || kinds.length === 0) return null;
   const { once, table, free } = options;
   const key = `bot-emotes:${contest}:${botUserId}`;
   const asked = Date.now();
-  const lineSeconds = (kind: T) => (!table ? 0 : free ? SAME_FREE_SECONDS : isEmoteLine(kind) ? CLAIM_SECONDS : SAME_FACE_SECONDS);
+  const lineSeconds = (kind: T) => (!table ? 0 : isEmoteLine(kind) ? CLAIM_SECONDS : SAME_FACE_SECONDS);
   const kind = await redis.eval(CLAIM_WORD_SCRIPT, {
-    keys: [`${key}:apart`, `${key}:said`, `${key}:${once ?? 'once'}`, ...kinds.map((word) => `bot-emotes:${contest}:line:${word}`)],
+    keys: [`${key}:apart`, `${key}:said`, `${key}:${once ?? 'once'}`, ...kinds.map((word) => `bot-emotes:${contest}:line:${free ? `${free}:` : ''}${word}`)],
     arguments: [
       once ? '1' : '0', String(once === 'result' ? APART_MS - EMOTE_EVERY_MS : 0), String(APART_MS),
       String(free ? 0 : (options.most ?? PER_MATCH) + (once === 'result' ? 1 : 0)), String(CLAIM_SECONDS),
@@ -184,4 +193,4 @@ export async function claimBotMoment(contest: string, moment: string): Promise<b
 }
 
 /** For tests. */
-export const botEmoteInternals = { forget(): void { sale = null; } };
+export const botEmoteInternals = { forget(): void { sale = null; known = null; } };

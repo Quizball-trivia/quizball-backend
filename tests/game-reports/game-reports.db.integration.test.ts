@@ -428,11 +428,11 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('asked');
     // Nobody objects: fine only when two makers said yes to exactly these words, whenever that was. (`said`: their two verdicts.)
-    const turn = async (said: string[], over = {}) => {
+    const turn = async (said: string[], over = {}, codex = 'gpt-6.3-astra') => {
       await db.sql`DELETE FROM content_checks WHERE game = 'bank' AND item_id = ${id}`;
       await db.sql`UPDATE harness.report_items SET state = 'asked', said = '', decided_at = NULL, asked_at = now() - interval '1 hour'`;
       await db.sql`UPDATE harness.question_watch SET asked_at = now(), seen_at = now(), doubts = 0 WHERE question_id = ${id}`;
-      for (const [i, verdict] of said.entries()) await db.sql`INSERT INTO content_checks ${db.sql({ game: 'bank', item_id: id, checker: ['codex', 'claude'][i]!, model: ['gpt-6.3-astra', 'claude-opus-5-6'][i]!, content_hash: await hashNow(id), verdict, how: 'known', checked_at: new Date(Date.now() - 86_400_000), ...over })}`;
+      for (const [i, verdict] of said.entries()) await db.sql`INSERT INTO content_checks ${db.sql({ game: 'bank', item_id: id, checker: ['codex', 'claude'][i]!, model: [codex, 'claude-opus-5-6'][i]!, content_hash: await hashNow(id), verdict, how: 'known', checked_at: new Date(Date.now() - 86_400_000), ...over })}`;
       await playerReports.runDue(NIGHT);
       const [i] = await items();
       return [i!.state, i!.said];
@@ -442,7 +442,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect(await turn(['ok', 'unsure'])).toEqual(open);
     expect(await turn(['ok', 'ok'], { content_hash: 'of an older text' })).toEqual(open);
     // A second Claude in Codex's place: two answers of one maker.
-    expect(await turn(['ok', 'ok'], { model: 'claude-opus-5-6' })).toEqual(open);
+    expect(await turn(['ok', 'ok'], {}, 'claude-sonnet-5-6')).toEqual(open);
     expect(await turn(['ok', 'ok'])).toEqual(['fine', 'Both checkers call it right']);
     // A picture that came to it after it was handed on.
     await db.sql`UPDATE question_payloads SET payload = payload || '{"image": "https://pictures.example/a.png"}' WHERE question_id = ${id}`;

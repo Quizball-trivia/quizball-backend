@@ -26,6 +26,8 @@ const NIGHT = { from: 23, hours: 12 };
 /** Rounds in a row with one objection after which a question waits for a person instead of being asked first again. */
 const DOUBTS = 3;
 const DOUBTED_PER_ROUND = 4;
+/** With those a doubt stands on they leave enough others in a round to believe the checkers: without these nothing goes off. */
+const REPORTED_PER_ROUND = 5;
 /** `asked_at` of a question players reported (harness.player-reports.ts): it goes before all others, until a round with it comes to nothing. */
 export const REPORTED = new Date(0);
 /** The most one night takes off; what is over is asked again. */
@@ -141,7 +143,7 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
-    ), chosen AS (SELECT * FROM ranked WHERE turn <> 0 OR place <= ${DOUBTED_PER_ROUND} ORDER BY turn, place LIMIT ${limit})
+    ), chosen AS (SELECT * FROM ranked WHERE place <= CASE turn WHEN -1 THEN ${REPORTED_PER_ROUND} WHEN 0 THEN ${DOUBTED_PER_ROUND} ELSE place END ORDER BY turn, place LIMIT ${limit})
     SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts, q.id = ANY(${again}::uuid[]) AS again
       FROM chosen p JOIN questions q ON q.id = p.id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY p.turn, p.place`;

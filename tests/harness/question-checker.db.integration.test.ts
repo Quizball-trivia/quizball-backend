@@ -325,6 +325,19 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     } finally { await db.sql`UPDATE harness.policies SET value = '360'::jsonb WHERE key = 'content_check.bank.per_day'`; }
   });
 
+  it('leaves room for others beside what players reported, so that a wrong one goes off in its first round', async () => {
+    for (let n = 20; n < 28; n += 1) ids.push(await add(n));
+    const reported = ids.slice(0, 10);
+    for (const id of reported) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, ${REPORTED}, updated_at, 1 FROM questions WHERE id = ${id}::uuid`;
+    await questionChecker.runDue(MIDNIGHT);
+    const asked = (await round())!.asked.filter((a) => !a.test).map((a) => a.id);
+    const mine = asked.filter((id) => reported.includes(id));
+    expect([asked.length, mine.length]).toEqual([15, 5]);
+    await answer((_c, q) => (q.id === mine[0] ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await statusOf(mine[0]!)).toBe('archived');
+  });
+
   it('a label corrected in the middle of a round is no new text: the third objection still reaches a person', async () => {
     for (let n = 0; n < 3; n += 1) {
       await questionChecker.runDue(MIDNIGHT);

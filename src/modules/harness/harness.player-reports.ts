@@ -598,6 +598,8 @@ export const playerReports = {
         // Off unless somebody switches it on: the first fourteen it would have taken were all right, only hard.
         const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
         const strange = first!.yes && wanted!.on ? await takeStrange(tx) : 0;
+        // The Question Checker holds the questions of a round too, in another order: one after the other, so that neither has to be broken off.
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
         await settleHanded(tx);
         await lateToPerson(tx);
         const all = await waiting(tx, 200);

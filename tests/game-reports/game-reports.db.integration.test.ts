@@ -886,6 +886,24 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect((await items())[0].state).toBe('fine');
   });
 
+  it('waits for the Question Checker before it holds a question, so that neither breaks the other off', async () => {
+    const [id, me, attempt] = [await question(), await user(), randomUUID()];
+    await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${attempt}, ${me.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+    await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me);
+    const other = postgres(url!, { max: 1 });
+    let step: Promise<unknown> = Promise.resolve();
+    try {
+      await other.begin(async (t) => {
+        await t`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
+        step = playerReports.runDue(NIGHT);
+        for (let n = 0; n < 200 && (await t`SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database AND d.datname = current_database() WHERE l.locktype = 'advisory' AND NOT l.granted`).length === 0; n += 1) await new Promise((r) => setTimeout(r, 20));
+        // As the Question Checker holds the questions of its round.
+        expect(await t`SELECT 1 FROM questions WHERE id = ${id}::uuid FOR NO KEY UPDATE NOWAIT`).toHaveLength(1);
+      });
+    } finally { await step; await other.end(); }
+    expect((await items()).find((i) => i.item_id === id)).toMatchObject({ state: 'asked' });
+  });
+
   it('lists every row, a page at a time, each with words and a way to close it', async () => {
     const me = await user();
     await db.sql`INSERT INTO game_reports (game, place, context, round, shelf, item_id, kind, locale, user_id) SELECT 'dato-falso', 'room', 'm' || g, 0, 'room', 'dato_falso:rep-none' || g, 'question_wrong', 'en', ${me.userId}::uuid FROM generate_series(1, 25) g`;

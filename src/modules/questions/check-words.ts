@@ -46,10 +46,16 @@ export const brokenInFiles = (paths: readonly string[]): Found[] => paths.flatMa
 export const allowWordsOfRun = (more: readonly unknown[] = []): void =>
   allowWords([...(process.env.ALLOWED_WORDS ?? '').split(',').map((w) => w.trim()).filter(Boolean), ...more]);
 
-/** The same for a script that also runs by night: a word passed in HQ (harness.policies "words.allowed") passes there too. */
-export async function allowWordsFrom(sql: postgres.Sql): Promise<void> {
-  const [row] = await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = 'words.allowed'`;
-  allowWordsOfRun(Array.isArray(row?.value) ? row.value : []);
+/** The words a person passed in HQ. When they cannot be read the load goes on with the words of this run, and says so. */
+export async function allowedIn(sql: postgres.Sql): Promise<unknown[]> {
+  try {
+    const [row] = await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = 'words.allowed'`;
+    if (row && !Array.isArray(row.value)) throw new Error('it is not a list');
+    return (row?.value as unknown[] | undefined) ?? [];
+  } catch (error) {
+    console.warn(`The allowed words of HQ (words.allowed) could not be read: ${(error as Error).message}. Only ALLOWED_WORDS counts in this run.`);
+    return [];
+  }
 }
 
 /**
@@ -59,6 +65,11 @@ export async function allowWordsFrom(sql: postgres.Sql): Promise<void> {
  */
 export function stopOnBrokenWords(...paths: Array<string | undefined>): void {
   allowWordsOfRun();
+  stopOnBroken(...paths);
+}
+
+/** The same with the words that are passed already. */
+export function stopOnBroken(...paths: Array<string | undefined>): void {
   const found = brokenInFiles(paths.filter((p): p is string => Boolean(p)));
   if (!found.length) return;
   const lines = found.slice(0, 50).map((f) => `  ${f.file} ${f.path}: ${f.words.join(', ')}`);

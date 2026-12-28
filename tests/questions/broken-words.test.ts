@@ -54,6 +54,7 @@ test('a word a person passed after a false stop is no longer broken, and only th
 test('letters of two alphabets in one word are broken in every language, English and copies of it too', () => {
   expect(brokenWords('Which club won the Brіsa Cup?', 'en')).toEqual(['Brіsa']);
   expect(brokenWords('Brіsa Cup', 'es', 'Brіsa Cup')).toEqual(['Brіsa']);
+  expect(brokenWords('The გოлი was fine.', 'en')).toEqual(['გოлი']);
   expect(brokenWords('Кубок Brіsa', 'ru', 'Brіsa Cup')).toEqual(['Brіsa']);
   expect(brokenWords('Miron\u200E Vortak', 'en')).toEqual(['Miron\u200E']);
   expect(brokenTexts({ prompt: { en: 'Vоrtak', ka: 'ვორტაკი' } })).toEqual([{ path: 'prompt.en', words: ['Vоrtak'] }]);
@@ -72,4 +73,11 @@ test('a name of several words in Latin letters is whole, with the small words of
     expect(brokenWords(`Клуб ${name} выиграл.`, 'ru', 'The club won.')).toEqual([]);
     expect(brokenWords(`Η ${name} κέρδισε.`, 'el', 'The club won.')).toEqual([]);
   }
+});
+
+it('finds the round of a cup left in English', () => {
+  expect(brokenWords('Ember Cup 2031/32 Semi-Finals 1st Leg', 'tr', 'Ember Cup 2031/32 Semi-Finals 1st Leg')).toEqual(['Semi-Finals', '1st Leg']);
+  expect(brokenWords('Ember Cup 2031/32 Demi-finales, match aller', 'fr', 'Ember Cup 2031/32 Semi-Finals 1st Leg')).toEqual([]);
+  expect(brokenWords('Ember Cup 2031/32 Semifinal Leg ke-1', 'id', 'Ember Cup 2031/32 Semi-Finals 1st Leg')).toEqual([]);
+  expect(brokenWords('Who won the semi-finals?', 'en')).toEqual([]);
 });

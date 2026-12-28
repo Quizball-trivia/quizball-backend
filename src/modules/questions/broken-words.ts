@@ -49,6 +49,9 @@ const spoiled = (text: string, lang: string, english: string): string[] => text.
   HIDDEN.test(w) || (lang !== 'ar' && HIDDEN_OUTSIDE_ARABIC.test(w)) || NOT_USED[lang]?.test(w)
   || (OWN[lang] && THREE_TIMES.test(w) && !/III|СССР|ააა|σσς/.test(w) && !THREE_TIMES.test(english))));
 
+/** The round of a cup in English: translators into languages with Latin letters left it in the titles of matches. */
+const ROUND = /\b(?:semi|quarter)-?finals\b|\b(?:1st|2nd) leg\b/giu;
+
 const wordsOf = (s: string): string[] => s.normalize('NFC').match(WORD) ?? [];
 
 /** Words a person passed after a false stop (`words.allowed` in harness.policies), in every language. */
@@ -56,7 +59,7 @@ let passed: ReadonlySet<string> = new Set();
 export const allowWords = (list: unknown): void => { passed = new Set((Array.isArray(list) ? list : []).filter((w) => typeof w === 'string').map((w: string) => w.normalize('NFC').toLowerCase())); };
 
 /** Letters of two alphabets inside one word. */
-const mixed = (w: string): boolean => LATIN.test(w) && strange(w);
+const mixed = (w: string): boolean => (LATIN.test(w) && strange(w)) || Object.values(OWN).filter((letters) => letters.test(w)).length > 1;
 /** A known abbreviation, or in Arabic a single letter or a name of the English line, with the language's own ending or prefix. */
 function glued(w: string, lang: string, english: ReadonlySet<string>): boolean {
   const latin = w.replace(/[^\p{Script=Latin}]/gu, '');
@@ -75,6 +78,7 @@ export function brokenWords(text: string, lang: string, en = ''): string[] {
   const broken = all.filter((w) => mixed(w) && !glued(w, lang, inEnglish));
   if (lang === 'en' || mine.trim().toLowerCase() !== english.trim()) broken.push(...spoiled(mine, lang, english));
   if (lang !== 'en' && mine.trim().toLowerCase() !== english.trim()) broken.push(...all.filter((w) => !mixed(w) && !inEnglish.has(w.toLowerCase()) && strange(w, own)));
+  if (lang !== 'en') broken.push(...(mine.match(ROUND) ?? []));
   if (own?.test(mine)) {
     const left = (part: string, quoted: boolean) => {
       for (const { 0: phrase, index } of part.matchAll(LATIN_PHRASE)) {

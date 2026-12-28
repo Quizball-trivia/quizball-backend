@@ -196,6 +196,8 @@ export function shapeFaults(d: TypeDraft): string[] {
   if (texts.some((s) => !s.text.en)) faults.push('A text is missing in English');
   for (const s of texts) {
     const t = s.text.en ?? '';
+    const broken = brokenWords(t, 'en');
+    if (broken.length > 0) faults.push(`In English ${brokenNote(broken)}`);
     if (t.length > s.max) faults.push(`Too long for a phone (${t.length} characters, at most ${s.max}): “${cut(t, 60)}”`);
     if (s.role === 'name' && BARE.test(t)) faults.push(`A name with an explanation behind it: “${cut(t, 60)}”`);
     if (s.role === 'sentence' && needsPicture(t)) faults.push('It needs a picture');

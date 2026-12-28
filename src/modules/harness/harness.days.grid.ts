@@ -104,7 +104,7 @@ async function reserve(token: string, also: readonly string[], now: Date): Promi
 }
 
 /** Gives each of these days a board of one theme, as long as there are boards. Returns the days that got one. */
-async function reserveBoards(tx: Db, token: string, theme: string, minScore: number, days: readonly string[]): Promise<string[]> {
+export async function reserveBoards(tx: Db, token: string, theme: string, minScore: number, days: readonly string[]): Promise<string[]> {
   if (days.length === 0) return [];
   // Best-known boards first, a measured difficulty before an estimated one. No board is used for two days, whatever
   // release it is in, and a board someone is playing online right now is not made public under them.

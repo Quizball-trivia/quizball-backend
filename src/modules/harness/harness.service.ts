@@ -570,12 +570,12 @@ export const harnessService = {
   },
   /** A stored day is taken back, and put back (harness.days.back.ts). */
   async takeDayBack(day: HurtDay, userId: string | null | undefined) {
-    const out = await daysBack.take(day, who(await hqService.actingMember(userId)));
+    const out = await daysBack.take(day, who(await steeringMember(userId, 'take a day back')));
     contentMap.clearCache();
     return out;
   },
   async undoDayBack(day: HurtDay & { plan: string }, userId: string | null | undefined) {
-    const out = await daysBack.undo(day, who(await hqService.actingMember(userId)));
+    const out = await daysBack.undo(day, who(await steeringMember(userId, 'put a day back')));
     contentMap.clearCache();
     return out;
   },

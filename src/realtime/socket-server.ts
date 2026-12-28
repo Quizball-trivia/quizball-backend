@@ -871,7 +871,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
   startWlRewardsWorker();
   scheduleBootAuctionTimerRearm(io);
   auction2LifecycleService.startUnsavedSweep(io);
-  void auction2LifecycleService.rearmOnBoot().catch((error) => {
+  void auction2LifecycleService.rearmOnBoot(io).catch((error) => {
     logger.warn({ error }, 'Auction 2.0 boot timer re-arm failed');
   });
   void footballGridRealtimeService.rearmActiveMatches().catch((error) => {

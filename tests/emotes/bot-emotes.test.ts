@@ -14,24 +14,34 @@ vi.mock('../../src/realtime/redis.js', async (original) => ({
       shared.keys.set(key, Date.now() + (o.PX ?? (o.EX ?? 0) * 1_000));
       return 'OK';
     },
-    pTTL: async (key: string) => Math.max(-2, (shared.keys.get(key) ?? 0) - Date.now()),
-    sRem: async (key: string, value: string) => (shared.sets.get(key)?.delete(value) ? 1 : 0),
-    multi: () => {
-      const done: number[] = [];
-      const chain = {
-        sAdd: (key: string, value: string) => { const set = shared.sets.get(key) ?? new Set(); done.push(set.has(value) ? 0 : 1); shared.sets.set(key, set.add(value)); return chain; },
-        sCard: (key: string) => { done.push(shared.sets.get(key)?.size ?? 0); return chain; },
-        expire: () => { done.push(1); return chain; },
-        exec: async () => done,
-      };
-      return chain;
+    /** The claim's script, by hand: the real one is run against Redis in bot-emotes.redis.integration.test.ts. */
+    eval: async (_: string, { keys, arguments: args }: { keys: string[]; arguments: string[] }) => {
+      const now = Date.now();
+      const held = (key: string) => (shared.keys.get(key) ?? 0) > now;
+      const [once, waitAllowed, apartMs, most, keep, ...words] = args;
+      if (once === '1') {
+        if (held(keys[2])) return null;
+        shared.keys.set(keys[2], now + Number(keep) * 1_000);
+      }
+      if ((shared.keys.get(keys[0]) ?? 0) - now > Number(waitAllowed)) return null;
+      const said = shared.sets.get(keys[1]) ?? new Set<string>();
+      if (Number(most) > 0 && said.size >= Number(most)) return null;
+      for (let i = 3; i < keys.length; i += 1) {
+        const [kind, seconds] = [words[(i - 3) * 2], Number(words[(i - 3) * 2 + 1])];
+        if ((Number(most) > 0 && said.has(kind)) || (seconds > 0 && held(keys[i]))) continue;
+        if (Number(most) > 0) shared.sets.set(keys[1], said.add(kind));
+        if (seconds > 0) shared.keys.set(keys[i], now + seconds * 1_000);
+        shared.keys.set(keys[0], now + Number(apartMs));
+        return kind;
+      }
+      return null;
     },
   }),
 }));
 const rank = vi.hoisted(() => ({ table: null as null | { game_key: string; seats: { userId: string; kind: string }[] }, live: true, overFor: null as number | null, asked: 0 }));
 vi.mock('../../src/modules/rank/rank.repo.js', () => ({ rankRepo: { pinnedTable: async () => { rank.asked += 1; return rank.table; }, gridContest: async () => 'series-1', tableIsLive: async (_: string, __: string, afterSeconds = 60) => rank.live && (rank.overFor === null || rank.overFor < afterSeconds) } }));
 
-const { claimBotWord, botEmoteFor, botEmoteInternals, botMoments, botToxicOf, toxicOnSale } = await import('../../src/modules/emotes/bot-emotes.js');
+const { claimBotMoment, claimBotWord, botEmoteFor, botEmoteInternals, botMoments, botToxicOf, toxicOnSale } = await import('../../src/modules/emotes/bot-emotes.js');
 const { matchEmotesRealtimeService: service } = await import('../../src/realtime/services/match-emotes-realtime.service.js');
 const { momentsService } = await import('../../src/modules/moments/moments.service.js');
 const { emoteMoments } = await import('../../src/modules/room/games/zone-match/zone-match.bot.js');
@@ -180,8 +190,37 @@ describe('what it is let say, on whichever server', () => {
     const [two, three] = await Promise.all(['two', 'three'].map((bot) => claimBotWord('t', bot, ['basketball', 'yawn', 'violin'], { table: true })));
     expect([two, three].sort()).toEqual(['violin', 'yawn']);
     expect(await claimBotWord('t', 'four', ['basketball'], { table: true })).toBeNull();
+    // A face may come back; a line may not, however long the match.
     vi.setSystemTime(Date.now() + 7 * 60_000);
-    expect(await claimBotWord('t', 'five', ['basketball'], { table: true })).toBe('basketball');
+    expect(await claimBotWord('t', 'five', ['basketball', 'yawn'], { table: true })).toBe('yawn');
+  });
+
+  it('uses up nothing when it is turned away', async () => {
+    const most = 1;
+    expect(await claimBotWord('t', 'one', ['clown'], { table: true, most })).toBe('clown');
+    vi.setSystemTime(Date.now() + 15_000);
+    expect(await claimBotWord('t', 'one', ['no_defence'], { table: true, most })).toBeNull();
+    expect(await claimBotWord('t', 'two', ['no_defence'], { table: true, most })).toBe('no_defence');
+    // Nor is the time between two spent by a word that was taken.
+    expect(await claimBotWord('t', 'three', ['no_defence'], { table: true })).toBeNull();
+    expect(await claimBotWord('t', 'three', ['pub_team'], { table: true })).toBe('pub_team');
+  });
+
+  it('lets one of them call a free word at a sale, and not on top of what it has just said', async () => {
+    const free = { free: true, table: true };
+    const both = await Promise.all(['one', 'two'].map((bot) => claimBotWord('t', bot, ['overpaid'], free)));
+    expect(both.filter(Boolean)).toHaveLength(1);
+    expect(await claimBotWord('t', 'three', ['clown'], { table: true })).toBe('clown');
+    vi.setSystemTime(Date.now() + 1_000);
+    expect(await claimBotWord('t', 'three', ['laugh'], { free: true })).toBeNull();
+    // The next dear one is called again.
+    vi.setSystemTime(Date.now() + 40_000);
+    expect(await claimBotWord('t', 'three', ['overpaid'], free)).toBe('overpaid');
+  });
+
+  it('gives a moment several servers wait for to one of them', async () => {
+    expect((await Promise.all([claimBotMoment('t', 'league-1'), claimBotMoment('t', 'league-1')])).filter(Boolean)).toHaveLength(1);
+    expect(await claimBotMoment('t', 'league-2')).toBe(true);
   });
 
   it('says nothing without Redis', async () => {

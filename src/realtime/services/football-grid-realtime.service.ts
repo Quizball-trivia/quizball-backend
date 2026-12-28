@@ -460,7 +460,11 @@ function emitTurnResolved(io: QuizballServer, input: {
   });
   const bot = input.state.players.find((player) => player.isBot);
   const event = bot ? gridBotEvent(input.state, bot.userId, input.actorUserId, input.outcome) : null;
-  if (bot && event) void matchEmotesRealtimeService.botSays(io, { source: 'grid', matchId: input.state.matchId }, bot.userId, event);
+  const { state: { matchId }, resolvedPlayerId } = input;
+  // A square can be challenged and taken away before the word about it is shown.
+  const still = input.outcome === 'correct' && resolvedPlayerId
+    ? async () => (await footballGridRepo.getClaimedPlayerIds(matchId)).includes(resolvedPlayerId) : undefined;
+  if (bot && event) void matchEmotesRealtimeService.botSays(io, { source: 'grid', matchId }, bot.userId, event, still);
 }
 
 /** What a turn that is over gives the computer player to send an emote about. */
@@ -590,9 +594,17 @@ async function publishServiceInterruptionIfNeeded(io: QuizballServer, matchId: s
   await emitState(io, state);
 }
 
+const PINNED_WAIT_MS = 1_000;
+
 /** What each seat plays when it takes a square, the rival misses or it wins the board. (A guest has nothing: nothing is found for one. A computer player has the pack in the ranks only.) */
 async function gridMoments({ matchId, players }: Pick<FootballGridState, 'matchId' | 'players'>) {
-  const bots = everyoneTests || (players.some((p) => p.isBot) && Boolean(await rankRepo.pinnedTable('grid', matchId).catch(() => null)));
+  let timer: NodeJS.Timeout | undefined;
+  // The match is handed over while this is read: a slow answer counts as none.
+  const pinned = async () => Boolean(await Promise.race([
+    rankRepo.pinnedTable('grid', matchId).catch(() => null),
+    new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PINNED_WAIT_MS); }),
+  ]).finally(() => clearTimeout(timer)));
+  const bots = everyoneTests || (players.some((p) => p.isBot) && await pinned());
   return momentsService.forSeats(players.filter((p) => bots || !p.isBot).map((p) => ({ userId: p.userId, bot: p.isBot })), GRID_MOMENTS);
 }
 

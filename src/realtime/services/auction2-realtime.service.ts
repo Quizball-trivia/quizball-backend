@@ -200,6 +200,16 @@ function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction
   io.to(room(state.matchId)).emit('auction2:state', { ...meta, state: next });
 }
 
+/** Keeps the pages that follow patches in step with a save the table is not told about; `exceptUserId` is no longer at it. */
+function emitQuietChange(io: QuizballServer, state: Auction2MatchState, exceptUserId: string): void {
+  const before = auction2StateStore.before(state);
+  if (!before) return;
+  io.to(room(state.matchId)).except(`user:${exceptUserId}`).emit('auction2:patch', {
+    matchId: state.matchId, fromVersion: before.version, stateVersion: state.version, serverNow: new Date().toISOString(), event: { type: 'sync' },
+    ops: diffState(toPublicAuction2MatchState(before), toPublicAuction2MatchState(state)),
+  });
+}
+
 function emitError(socket: QuizballSocket, error: unknown): void {
   if (error instanceof Auction2ActionError) {
     socket.emit('auction2:error', { code: error.code, message: error.message, ...(error.meta ? { meta: error.meta } : {}) });
@@ -1133,15 +1143,27 @@ export async function syncAuction2Socket(
   return state ? seatSocket(io, socket, userId, state) : false;
 }
 
-async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: string, state: Auction2MatchState): Promise<boolean> {
-  const { matchId } = state;
-  if (state.phase === 'finished') return false;
-  const seat = findAuction2SeatByUserId(state, userId);
-  if (!seat || seat.forfeited || seat.leftReplay) return false;
+/** The seat he may still play or watch from. */
+function openSeat(state: Auction2MatchState | null, userId: string) {
+  const seat = state && state.phase !== 'finished' ? findAuction2SeatByUserId(state, userId) : null;
+  return seat && !seat.forfeited && !seat.leftReplay ? seat : null;
+}
 
+async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: string, seen: Auction2MatchState): Promise<boolean> {
+  const { matchId } = seen;
+  if (!openSeat(seen, userId)) return false;
+
+  const wasIn = socket.rooms.has(room(matchId));
+  await socket.join(room(matchId));
+  // Read again: a change saved before the join was told to a room this socket was not in, and nothing may follow it.
+  const state = await auction2StateStore.load(matchId);
+  const seat = openSeat(state, userId);
+  if (!state || !seat) {
+    if (!wasIn) await socket.leave(room(matchId));
+    return false;
+  }
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
-  socket.join(room(matchId));
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);
   socket.emit('auction2:state', {
     matchId,
@@ -1189,8 +1211,10 @@ async function markAway(io: QuizballServer, matchId: string, userId: string, awa
  */
 export async function returnToAuction2(io: QuizballServer, socket: QuizballSocket, matchId: string, options: { quietIfUnknown?: boolean } = {}): Promise<boolean> {
   const userId = requireUserId(socket);
-  const state = await auction2StateStore.load(matchId);
+  let state = await auction2StateStore.load(matchId);
   if (state && await seatSocket(io, socket, userId, state)) return true;
+  // It may have ended while he was being seated.
+  if (openSeat(state, userId)) state = await auction2StateStore.load(matchId);
   const seat = state && findAuction2SeatByUserId(state, userId);
   if (!state && options.quietIfUnknown) return false;
   if (!state || !seat || seat.forfeited || seat.leftReplay || state.phase !== 'finished') {
@@ -1270,7 +1294,7 @@ export async function forfeitAuction2Seat(
 ): Promise<void> {
   const context = engineContext();
   const result = await auction2StateStore.mutate<
-    { before: Auction2MatchState; saved: Auction2MatchState; seatId: string } | 'watching_only' | null
+    { before: Auction2MatchState; saved: Auction2MatchState; seatId: string } | { leftReplay: Auction2MatchState } | 'watching_only' | null
   >(
     matchId,
     async (current) => {
@@ -1283,7 +1307,7 @@ export async function forfeitAuction2Seat(
         // A disconnect changes nothing. Leaving on purpose is recorded, so that the saves still to come
         // (the team talk, the revised league) do not point him back to a match he has left.
         if (reason === 'disconnect' || seat.leftReplay) return skipAuction2('watching_only' as const);
-        return saveAuction2(markLeftReplay(current, seat.seatId, context), () => 'watching_only' as const);
+        return saveAuction2(markLeftReplay(current, seat.seatId, context), (saved) => ({ leftReplay: saved }));
       }
       // A manager who leaves while the others are ready is no longer anyone to wait for.
       return saveAuction2(openFirstLotEarly(current, applyForfeit(current, seat.seatId, context, reason === 'quit'), context.now().getTime()), (saved) => ({
@@ -1293,7 +1317,8 @@ export async function forfeitAuction2Seat(
     { now: context.now, onMissingState: () => null }
   );
   if (!result) return;
-  if (result === 'watching_only') {
+  if (result === 'watching_only' || 'leftReplay' in result) {
+    if (result !== 'watching_only') emitQuietChange(io, result.leftReplay, userId);
     // A disconnect during the replay changes nothing: he can come back to it, and is paid at the end either way.
     if (reason === 'disconnect') return;
     await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);

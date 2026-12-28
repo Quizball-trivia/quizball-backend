@@ -121,7 +121,9 @@ vi.mock('../../src/realtime/services/auction2-deal-memory.js', () => dealMemory)
 vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   AuctionPracticeStartAbandonedError: class extends Error {},
   anonymizeAuctionBots: (_matchId: string, bots: unknown[]) => bots,
-  attachUserSocketsToAuctionMatch: vi.fn(async () => undefined),
+  attachUserSocketsToAuctionMatch: vi.fn(async (io: any, userId: string, matchId: string) => {
+    for (const socket of await io.in(`user:${userId}`).fetchSockets()) socket.rooms?.add(`match:${matchId}`);
+  }),
   generateAuctionBotProfiles: vi.fn(async (count: number) => Array.from({ length: count }, (_, i) => ({
     userId: null, displayName: `Rival ${i + 1}`, avatarUrl: null, botProfile: null, tier: 'gold', rp: 1500 + i,
   }))),
@@ -199,8 +201,9 @@ function makeSocket(userId: string) {
     id: `socket-${userId}`,
     data: { user: { id: userId } } as Record<string, unknown>,
     emit: (event: string, payload: unknown) => { sent.push({ event, payload }); },
-    join: () => undefined,
-    leave: () => undefined,
+    rooms: new Set<string>(),
+    join: (name: string) => { socket.rooms.add(name); },
+    leave: (name: string) => { socket.rooms.delete(name); },
   };
   return { socket: socket as unknown as QuizballSocket, raw: socket, sent };
 }
@@ -404,6 +407,44 @@ describe('auction 2.0 realtime', () => {
     expect(join).not.toHaveBeenCalled();
     await service.handleAuction2Sync(io, page.socket, undefined, true);
     expect(join).toHaveBeenCalledWith('auction2:patch-readers');
+  });
+
+  it('sends a returning page the state as it is once the page is in the room, not as it was before', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+    const page = makeSocket('u1');
+    const join = page.raw.join;
+    const saved = store.states.get(started.matchId) as Auction2MatchState;
+    // The other server saves, and tells the room, just before this page is in it.
+    page.raw.join = (name: string) => { store.states.set(started.matchId, { ...saved, version: saved.version + 1 }); join(name); };
+    await service.handleAuction2Sync(io, page.socket, started.matchId);
+    expect(page.sent[0]).toMatchObject({ event: 'auction2:state', payload: { stateVersion: saved.version + 1 } });
+
+    const late = makeSocket('u1');
+    late.raw.join = (name: string) => { store.states.set(started.matchId, { ...saved, version: saved.version + 2, phase: 'finished' }); join(name); late.raw.rooms.add(name); };
+    await service.handleAuction2Sync(io, late.socket, started.matchId);
+    expect(late.sent[0]).toMatchObject({ event: 'auction2:state', payload: { state: { phase: 'finished' } } });
+    expect(late.raw.rooms.size).toBe(0);
+    expect(late.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a manager who leaves the replay leaves no gap in what the others follow', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    connected.set('u2', [makeSocket('u2').raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1', 'u2'), locale: 'en' });
+    a.raw.data.matchId = started.matchId;
+    for (const user of ['u1', 'u2']) timers.pending.delete(`auction2_disconnect:${started.matchId}:${user}`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+    const told = emitted.at(-2)!;
+    expect(told).toMatchObject({ event: 'auction2:patch', except: 'user:u1', payload: { event: { type: 'sync' } } });
+    await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    const patches = emitted.filter((e) => e.event === 'auction2:patch').map((e) => e.payload);
+    for (let index = 1; index < patches.length; index++) expect(patches[index].fromVersion).toBe(patches[index - 1].stateVersion);
   });
 
   it('never tells a client a rating before the sale, or which seats are bots', async () => {

@@ -460,10 +460,10 @@ function emitTurnResolved(io: QuizballServer, input: {
   });
   const bot = input.state.players.find((player) => player.isBot);
   const event = bot ? gridBotEvent(input.state, bot.userId, input.actorUserId, input.outcome) : null;
-  const { state: { matchId }, resolvedPlayerId } = input;
+  const { matchId, claims } = input.state;
   // A square can be challenged and taken away before the word about it is shown.
-  const still = input.outcome === 'correct' && resolvedPlayerId
-    ? async () => (await footballGridRepo.getClaimedPlayerIds(matchId)).includes(resolvedPlayerId) : undefined;
+  const taken = input.outcome === 'correct' ? claims.find((claim) => claim.cellIndex === input.cellIndex) : undefined;
+  const still = taken ? () => footballGridRepo.claimStands(matchId, taken) : undefined;
   if (bot && event) void matchEmotesRealtimeService.botSays(io, { source: 'grid', matchId }, bot.userId, event, still);
 }
 
@@ -604,8 +604,13 @@ async function gridMoments({ matchId, players }: Pick<FootballGridState, 'matchI
     rankRepo.pinnedTable('grid', matchId).catch(() => null),
     new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PINNED_WAIT_MS); }),
   ]).finally(() => clearTimeout(timer)));
-  const bots = everyoneTests || (players.some((p) => p.isBot) && await pinned());
-  return momentsService.forSeats(players.filter((p) => bots || !p.isBot).map((p) => ({ userId: p.userId, bot: p.isBot })), GRID_MOMENTS);
+  // Both at once: neither waits for the other.
+  const [bots, moments] = await Promise.all([
+    everyoneTests || (players.some((p) => p.isBot) && pinned()),
+    momentsService.forSeats(players.map((p) => ({ userId: p.userId, bot: p.isBot })), GRID_MOMENTS),
+  ]);
+  if (!bots) for (const player of players) if (player.isBot) moments.delete(player.userId);
+  return moments;
 }
 
 /**

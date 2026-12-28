@@ -27,6 +27,11 @@ describe.skipIf(!url)('what a computer player may say, in Redis', () => {
     expect(await claimBotWord(contest, 'one', ['free_points'], { once: 'result' })).toBeNull();
     await cool('one');
     expect(await claimBotWord(contest, 'one', ['clown', 'yawn'])).toBe('yawn');
+    // The result was turned away above, not used up.
+    await cool('one');
+    expect(await claimBotWord(contest, 'one', ['free_points'], { once: 'result' })).toBe('free_points');
+    await cool('one');
+    expect(await claimBotWord(contest, 'one', ['one_handed'], { once: 'result' })).toBeNull();
   });
 
   it('keeps the result for one of them', async () => {
@@ -45,7 +50,7 @@ describe.skipIf(!url)('what a computer player may say, in Redis', () => {
   });
 
   it('counts free words apart, and gives a shared moment to one', async () => {
-    const free = await Promise.all(['e', 'f'].map((bot) => claimBotWord(contest, bot, ['overpaid'], { free: true, table: true })));
+    const free = await Promise.all(['e', 'f'].map((bot) => claimBotWord(contest, bot, ['overpaid'], { free: 'lot-1', table: true })));
     expect(free.filter(Boolean)).toHaveLength(1);
     expect(await client.exists(`bot-emotes:${contest}:e:said`)).toBe(0);
     expect((await Promise.all(Array.from({ length: 5 }, () => claimBotMoment(contest, 'final')))).filter(Boolean)).toHaveLength(1);

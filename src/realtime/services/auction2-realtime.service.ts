@@ -351,7 +351,8 @@ async function afterSave(
 ): Promise<void> {
   emitState(io, saved, event);
   if (event.type === 'lot_settled') void planBotReactions(io, saved).catch((error) => botSilent(saved.matchId, error));
-  if (event.type === 'tournament_started') planLeagueEmotes(io, saved);
+  // (At every step of the league: the server that began it may have gone since.)
+  if (saved.phase === 'tournament') planLeagueEmotes(io, saved);
   if (saved.phase === 'finished') {
     await onFinished(io, saved);
     return;
@@ -414,6 +415,8 @@ const BOT_EMOTES_PER_AUCTION = 10;
 /** How far into the final one of its managers speaks. */
 const FINAL_WORD_MS = 18_000;
 const LEAGUE_WORD_LATE_MS = 3_000;
+/** The leagues whose words wait on this server. Another may have them too: only one speaks (claimBotMoment). */
+const leaguesPlanned = new Set<string>();
 
 async function planBotReactions(io: QuizballServer, state: Auction2MatchState): Promise<void> {
   if (FAST) return;
@@ -426,9 +429,6 @@ async function planBotReactions(io: QuizballServer, state: Auction2MatchState): 
   }).sort((a, b) => a.delayMs - b.delayMs);
   // One, or two at a moment the whole room would laugh at.
   const sent = wanted.slice(0, wanted[0]?.big ? 2 : 1);
-  if (sent.length === 0) return;
-  botReactedAt.set(state.matchId, lotIndex);
-  if (botReactedAt.size > 2_000) for (const key of [...botReactedAt.keys()].slice(0, 1_000)) botReactedAt.delete(key);
   for (const says of sent) showBotReaction(io, state, says, lotIndex);
 }
 
@@ -440,10 +440,14 @@ function showBotReaction(io: QuizballServer, state: Auction2MatchState, { seat, 
     const now = await auction2StateStore.load(matchId);
     if (now?.phase !== phase || (aboutLot !== undefined && now.currentLot?.lotIndex !== aboutLot)) return;
     const said = free
-      // (Two may laugh at one sale; two with the same word is a give-away.)
-      ? await claimBotWord(matchId, seat.seatId, [kind], { free: true, table: kind === 'overpaid' || kind === 'steal' })
+      // (Two may laugh at one sale; two with the same word, or both shocked, is a give-away.)
+      ? await claimBotWord(matchId, seat.seatId, [kind], { free: `lot-${aboutLot ?? 'none'}`, table: kind !== 'laugh' && kind !== 'applause' })
       : (await toxicOnSale()) && await claimBotWord(matchId, seat.seatId, [kind, ...or], { most: BOT_EMOTES_PER_AUCTION, table: true });
     if (!said) return;
+    if (aboutLot !== undefined) {
+      botReactedAt.set(matchId, aboutLot);
+      if (botReactedAt.size > 2_000) for (const key of [...botReactedAt.keys()].slice(0, 1_000)) botReactedAt.delete(key);
+    }
     // Under the name a page that knows the kind listens to, as for a player's own (handleAuction2React).
     io.to(room(matchId)).emit(free ? 'auction2:reaction' : 'auction2:emote', { matchId, seatId: seat.seatId, kind: said, at: new Date().toISOString() });
   };
@@ -452,7 +456,9 @@ function showBotReaction(io: QuizballServer, state: Auction2MatchState, { seat, 
 
 /** The league's words: as each matchday's table comes up, and once in the final. What is said is chosen then, from the league as it stands (a team talk changes the matches still to come). */
 function planLeagueEmotes(io: QuizballServer, state: Auction2MatchState): void {
-  if (FAST || !state.rated || !state.tournament) return;
+  if (FAST || !state.rated || !state.tournament || leaguesPlanned.has(state.matchId)) return;
+  leaguesPlanned.add(state.matchId);
+  if (leaguesPlanned.size > 2_000) for (const key of [...leaguesPlanned].slice(0, 1_000)) leaguesPlanned.delete(key);
   const emotesOf = botEmotesAt(state, true);
   if (!state.seats.some((seat) => seat.isBot && emotesOf(seat).length > 0)) return;
   const { matchId } = state;

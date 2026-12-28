@@ -674,12 +674,14 @@ describe('sky shot judge', () => {
     it('a question slower than the player waits is not asked again: the background check goes on with its answer', async () => {
       for (const verdict of ['no', 'unsure'] as const) {
         const search = vi.fn(async () => found);
-        const recall = vi.fn(async (...args: Parameters<ReturnType<typeof says>>) => { await new Promise((r) => setTimeout(r, 1_900)); return says(verdict)(...args); });
+        let answer = (): void => undefined;
+        const answered = new Promise<void>((resolve) => { answer = resolve; });
+        const recall = vi.fn(async (...args: Parameters<ReturnType<typeof says>>) => { await answered; return says(verdict)(...args); });
         const { deps } = fixture({ recall, search });
-        const started = Date.now();
         expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_600 }, deps)).toBe('later');
-        expect(Date.now() - started).toBeLessThan(1_890);
-        expect(await settle(deps)).toMatchObject({ verdict: { fits: verdict === 'unsure' } });
+        const background = settle(deps);
+        answer();
+        expect(await background).toMatchObject({ verdict: { fits: verdict === 'unsure' } });
         expect(recall).toHaveBeenCalledTimes(1);
         expect(search).toHaveBeenCalledTimes(verdict === 'unsure' ? 1 : 0);
       }

@@ -247,6 +247,11 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
   return 'off';
 }
 
+/** Those of these questions a person marked Good, themselves or as Kick Off's copy: both checkers against one person is for a person to decide. */
+const calledFine = async (tx: Db, ids: readonly string[]): Promise<Set<string>> => new Set(ids.length === 0 ? [] : (await tx<Array<{ id: string }>>`
+  SELECT q.id::text AS id FROM questions q WHERE q.id = ANY(${ids as string[]}::uuid[]) AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'good'
+     AND (m.shelf IN ('bank', 'types') AND m.item_id = q.id::text OR m.shelf = 'kickoff' AND m.item_id IN (${kickOffPoolId(tx`q.id`)}, ${kickOffStatPoolId(tx`q.id`)})))`).map((r) => r.id));
+
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
 async function settle(round: Round): Promise<void> {
   await sql.begin(async (t) => {
@@ -326,6 +331,7 @@ async function settle(round: Round): Promise<void> {
       WHERE game = ${GAME} AND checker = 'codex' AND verdict NOT IN ('ok', 'unsure') AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key) : []);
     // Too few ordinary questions to tell a checker gone wrong from wrong questions: nothing goes off this round.
     const enough = results.filter((r) => !r.asked.doubted).length >= ENOUGH_TO_JUDGE;
+    const fine = await calledFine(tx, results.flatMap((r) => (r.outcome === 'switchedOff' ? [r.asked.id] : [])));
     for (const a of live) {
       const r = results.find((x) => x.asked === a);
       // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same. What a person kept
@@ -333,10 +339,11 @@ async function settle(round: Round): Promise<void> {
       if (!r) { await noteTurn(tx, a.id, a.seen!, stays.has(a.id) ? 0 : null); continue; }
       const { doubts } = (await tx<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${a.id}::uuid`)[0] ?? { doubts: 0 };
       const held = against.has(a.id + a.hash);
-      if ((r.outcome === 'switchedOff' && (left === 0 || !enough || standing)) || (r.outcome === 'confirmed' && held)) r.outcome = 'secondLook';
+      const persons = r.outcome === 'switchedOff' && !standing && fine.has(a.id);
+      if ((r.outcome === 'switchedOff' && (left === 0 || !enough || standing || persons)) || (r.outcome === 'confirmed' && held)) r.outcome = 'secondLook';
       const doubt = r.outcome === 'secondLook' && r.judged.some((j) => j.verdict !== 'ok' && j.verdict !== 'unsure');
       // Left below the number that hands it to a person: Codex is asked first when it is back.
-      const next = !standing ? (doubt ? Math.min(doubts + 1, 100) : 0) : doubt ? Math.max(doubts, Math.min(doubts + 1, DOUBTS - 1)) : held ? doubts : 0;
+      const next = persons ? Math.max(doubts, DOUBTS) : !standing ? (doubt ? Math.min(doubts + 1, 100) : 0) : doubt ? Math.max(doubts, Math.min(doubts + 1, DOUBTS - 1)) : held ? doubts : 0;
       await noteTurn(tx, a.id, a.seen!, next);
       await keep(a, held ? r.judged.filter((j) => j.checker !== 'codex') : r.judged);
       if (r.outcome !== 'switchedOff') continue;

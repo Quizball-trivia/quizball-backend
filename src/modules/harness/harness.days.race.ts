@@ -185,8 +185,11 @@ const newestOf = async (tx: typeof sql): Promise<Map<string, string>> => new Map
    ORDER BY t.tournament, r.created_at DESC, r.release DESC`).map((x) => [x.tournament, x.release]));
 const tournamentOf = (content: object) => (content as Partial<DayRace>).data?.tournament?.id ?? '';
 
-/** Which numbers a race is held against now. */
-export const raceRelease = async (tx: typeof sql, content: object): Promise<string> => (await newestOf(tx)).get(tournamentOf(content)) ?? '';
+/** Which numbers these races are held against now. */
+export const raceReleases = async (tx: typeof sql, races: readonly object[]): Promise<string> => {
+  const newest = await newestOf(tx);
+  return races.map((r) => newest.get(tournamentOf(r)) ?? '').join('|');
+};
 
 /** Races whose numbers were corrected since. */
 export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {

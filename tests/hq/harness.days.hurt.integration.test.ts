@@ -12,7 +12,7 @@ vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inve
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { factsOf, hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
 const { undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
 const { raceRows } = await import('../../src/modules/harness/harness.days.race.js');
 const { clearRaceTournamentCache } = await import('../../src/modules/room/games/football-race/football-race.releases.js');
@@ -221,6 +221,13 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       // A release without this tournament changes nothing about its days.
       await db.sql`INSERT INTO football_race_releases (release, cutoff, created_at) VALUES ('invented-4', '2026-08-01', '2027-02-03T00:00:00Z')`;
       expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 1 });
+      // The new race can be of another tournament: numbers corrected there count as much.
+      const other = { content: { ...made!.content, data: { ...made!.content.data, tournament: { id: 'OTHER' } } } };
+      const facts = () => factsOf(db.sql as never, 'football-race', { before: made!, after: other });
+      const then = await facts();
+      await db.sql`INSERT INTO football_race_tournaments (release, tournament, payload, checksum) VALUES ('invented-4', 'OTHER', ${db.sql.json(cup as never)}, ${'0'.repeat(64)})`;
+      expect(await facts()).not.toBe(then);
+      await db.sql`DELETE FROM football_race_tournaments WHERE release = 'invented-4'`;
       await db.sql`DELETE FROM football_race_releases WHERE release = 'invented-4'`;
       expect(await only()).toMatchObject({ game: 'football-race', canRemake: true, what: [expect.stringContaining('but the newest numbers say')] });
       const before = await race();

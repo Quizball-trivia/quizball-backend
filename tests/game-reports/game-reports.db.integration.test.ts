@@ -21,6 +21,8 @@ const { roomService } = await import('../../src/modules/room/room.service.js');
 const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
 const { playerReports, takeOld, takeStrange, groupReports, spentToday, BATCH, DAY_CENTS, ITEM_CENTS, SAFETY } = await import('../../src/modules/harness/harness.player-reports.js');
 const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
+const { contentHash } = await import('../../src/modules/room/content-checks.js');
+const { closedQuestion } = await import('../../src/modules/harness/harness.question-repairs.js');
 type Body = Parameters<typeof gameReportsService.file>[0];
 
 const NIGHT = new Date(new Date().toISOString().slice(0, 10) + 'T21:00:00Z');
@@ -51,6 +53,10 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql`INSERT INTO room_match_content (match_id, item_ids, content) VALUES (${id}, ${itemIds}, '{}')`;
     for (const [slot, p] of players.entries()) await db.sql`INSERT INTO room_seats (match_id, user_id, slot, active) VALUES (${id}, ${p}, ${slot}, false)`;
     return id;
+  };
+  const hashNow = async (id: string) => {
+    const [q] = await db.sql<Array<Parameters<typeof closedQuestion>[0]>>`SELECT q.category_id, q.prompt, p.payload->'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+    return contentHash({ ...closedQuestion(q!)! });
   };
   const question = async (type: 'mcq_single' | 'true_false' = 'mcq_single') => {
     const id = randomUUID();
@@ -421,19 +427,22 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect((await db.sql`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}`)[0].doubts).toBe(1);
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('asked');
-    // Nobody objects: fine only with a yes of both, of this turn. (`said`: their two verdicts.)
+    // Nobody objects: fine only when two makers said yes to exactly these words, whenever that was. (`said`: their two verdicts.)
     const turn = async (said: string[], over = {}) => {
       await db.sql`DELETE FROM content_checks WHERE game = 'bank' AND item_id = ${id}`;
       await db.sql`UPDATE harness.report_items SET state = 'asked', said = '', decided_at = NULL, asked_at = now() - interval '1 hour'`;
       await db.sql`UPDATE harness.question_watch SET asked_at = now(), seen_at = now(), doubts = 0 WHERE question_id = ${id}`;
-      for (const [i, verdict] of said.entries()) await db.sql`INSERT INTO content_checks ${db.sql({ game: 'bank', item_id: id, checker: ['codex', 'claude'][i]!, model: 'm', content_hash: 'h', verdict, how: 'known', checked_at: new Date(), ...over })}`;
+      for (const [i, verdict] of said.entries()) await db.sql`INSERT INTO content_checks ${db.sql({ game: 'bank', item_id: id, checker: ['codex', 'claude'][i]!, model: ['gpt-6.3-astra', 'claude-opus-5-6'][i]!, content_hash: await hashNow(id), verdict, how: 'known', checked_at: new Date(Date.now() - 86_400_000), ...over })}`;
       await playerReports.runDue(NIGHT);
       const [i] = await items();
       return [i!.state, i!.said];
     };
-    expect(await turn(['unsure', 'unsure'])).toEqual(['person', 'The checkers could not find out']);
-    expect(await turn(['ok', 'unsure'])).toEqual(['person', 'The checkers could not find out']);
-    expect(await turn(['ok', 'ok'], { checked_at: new Date(Date.now() - 86_400_000) })).toEqual(['person', 'The checkers could not find out']);
+    const open = ['person', 'Not both checkers could say that it is right'];
+    expect(await turn(['unsure', 'unsure'])).toEqual(open);
+    expect(await turn(['ok', 'unsure'])).toEqual(open);
+    expect(await turn(['ok', 'ok'], { content_hash: 'of an older text' })).toEqual(open);
+    // A second Claude in Codex's place: two answers of one maker.
+    expect(await turn(['ok', 'ok'], { model: 'claude-opus-5-6' })).toEqual(open);
     expect(await turn(['ok', 'ok'])).toEqual(['fine', 'Both checkers call it right']);
     // A picture that came to it after it was handed on.
     await db.sql`UPDATE question_payloads SET payload = payload || '{"image": "https://pictures.example/a.png"}' WHERE question_id = ${id}`;
@@ -526,6 +535,22 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect((await items())[0]).toMatchObject({ state: 'person', said: 'It has a picture, and the checkers see only text' });
   });
 
+  it('gives a reported question to a person when a person has kept exactly these words before', async () => {
+    const [id, me, attempt] = [await question(), await user(), randomUUID()];
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES ('bank', ${id}, 'person', ${await hashNow(id)}, 'ok', 'known', 'Kept by Ana')`;
+    await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${attempt}, ${me.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+    await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me);
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'person', said: 'A person kept it before, exactly as it reads now' });
+    // No doubt is raised: the checkers' answers would not count.
+    expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(0);
+    // They changed it since: the checkers' again.
+    await db.sql`UPDATE content_checks SET content_hash = 'of an older text' WHERE item_id = ${id}`;
+    await db.sql`UPDATE harness.report_items SET state = 'waiting', decided_at = NULL`;
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0].state).toBe('asked');
+  });
+
   it('leaves a bank question waiting while the Question Checker is off', async () => {
     const [id, me, attempt] = [await question(), await user(), randomUUID()];
     await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'content_check.bank.on'`;
@@ -569,6 +594,12 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       SELECT 'ranked', 'bank', x.id, 'q', ARRAY['question_wrong'], CASE WHEN x.id = ${last} THEN 1 ELSE 5 END, now(), now(), CASE WHEN x.id = ${last} THEN now() - interval '49 hours' ELSE now() END FROM unnest(${ids}::text[]) AS x(id)`;
     await playerReports.runDue(NIGHT);
     expect((await items()).filter((i) => i.state !== 'waiting').map((i) => [i.item_id, i.state])).toEqual([[last, 'person']]);
+    // More of them than one step takes, and the checker is on again: the rest wait for the next step, none is handed on.
+    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'content_check.bank.on'`;
+    await db.sql`UPDATE harness.report_items SET waiting_since = now() - interval '49 hours'`;
+    await playerReports.runDue(NIGHT);
+    const states = (await items()).map((i) => i.state);
+    expect(['person', 'waiting', 'asked'].map((s) => states.filter((x) => x === s).length)).toEqual([51, 150, 0]);
   });
 
   const reportCards = async () => {

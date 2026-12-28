@@ -241,7 +241,8 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   if (fact) return fact;
   if (!mayAsk) return null;
   const flight = askingKey(prompt, key, opts.pool);
-  let work = askingNow.get(flight);
+  const shared = askingNow.get(flight);
+  let work = shared;
   if (work) {
     // This player is counted once the verdict is stored.
     void work.then(() => deps.store.touch(prompt.id, key)).catch(() => undefined);
@@ -251,7 +252,10 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   }
   // Too slow for this player, the question still ends and its answer is stored: the background check waits for it.
   const said = await within(work.then((verdict) => ({ verdict })), left());
-  return said ? said.verdict : 'later';
+  if (said) return said.verdict;
+  // Its own question, also when the allowance is slower than the player: it uses up a check of the kick.
+  if (!shared) opts.admitted?.();
+  return 'later';
 }
 
 async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {

@@ -39,18 +39,19 @@ describe('Football Race days', () => {
     const next = (over: object, change: (id: string, values: Record<string, number>) => object) => ({ ...was, ...over, stats: was.stats.map((s) => ({ ...s, values: change(s.id, s.values) as Record<string, number> })) });
     const more = (id: string, values: Record<string, number>) => (id === stat.id ? { ...values, N7: values.N7! + 1 } : values);
     const later = { release: '2026-06-01-test', cutoff: '2026-06-01' };
-    expect(raceMistakes(race, was.stats, was)).toEqual([]);
-    const said = raceMistakes(race, was.stats, next({}, more));
+    expect(raceMistakes(race, was.stats, was)).toEqual({ wrong: [], whole: true });
+    const { wrong: said, whole } = raceMistakes(race, was.stats, next({}, more));
+    expect(whole).toBe(true);
     expect(said).toEqual([expect.stringContaining(`Nation 7 has ${stat.values.N7} for`)]);
     expect(said[0]).toContain(`say ${stat.values.N7! + 1}`);
     // Numbers of a later day: with as many matches as before it was a correction, with one more it was that match.
-    expect(raceMistakes(race, was.stats, next(later, more))).toEqual(said);
-    expect(raceMistakes(race, was.stats, next(later, (id, v) => (id === 'all.matches' ? { ...v, N7: v.N7! + 1 } : more(id, v))))).toEqual([]);
+    expect(raceMistakes(race, was.stats, next(later, more))).toEqual({ wrong: said, whole: true });
+    expect(raceMistakes(race, was.stats, next(later, (id, v) => (id === 'all.matches' ? { ...v, N7: v.N7! + 1 } : more(id, v))))).toEqual({ wrong: [], whole: false });
     // Nobody can tell without the numbers it was cut from.
-    expect(raceMistakes(race, [], next(later, more))).toEqual([]);
+    expect(raceMistakes(race, [], next(later, more))).toEqual({ wrong: [], whole: false });
     // A number taken back is said; a stat asked no more is not.
-    expect(raceMistakes(race, was.stats, next({}, (id, { N7, ...v }) => (id === stat.id ? v : { ...v, N7 })))).toEqual([expect.stringContaining('it is not known')]);
-    expect(raceMistakes(race, was.stats, { ...was, stats: was.stats.filter((s) => s.id !== stat.id) })).toEqual([]);
+    expect(raceMistakes(race, was.stats, next({}, (id, { N7, ...v }) => (id === stat.id ? v : { ...v, N7 })))).toEqual({ wrong: [expect.stringContaining('it is not known')], whole: true });
+    expect(raceMistakes(race, was.stats, { ...was, stats: was.stats.filter((s) => s.id !== stat.id) })).toEqual({ wrong: [], whole: false });
   });
 
   it('deals a playable day, the same one for the same seed', async () => {

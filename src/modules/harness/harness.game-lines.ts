@@ -323,7 +323,7 @@ const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisSt
 
 /** Pure: what a page of a game opens on: today for a calendar, else everything, the newest first. */
 export function firstGroup(shelf: Pick<LineShelf, 'key' | 'groups'>): string {
-  return shelf.key === 'days' || shelf.key === 'show' ? ((shelf.groups.find((g) => g.note === 'Today') ?? shelf.groups[0])?.key ?? '') : '';
+  return shelf.key === 'days' || shelf.key === 'show' ? ((shelf.groups.find((g) => g.note.split(' · ')[0] === 'Today') ?? shelf.groups[0])?.key ?? '') : '';
 }
 
 /** What failed in the last day for this game's steps, in plain words, the most common first. */

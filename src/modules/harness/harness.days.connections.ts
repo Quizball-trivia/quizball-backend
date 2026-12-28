@@ -7,7 +7,7 @@ import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxTier } from
 import { careerOver, careers, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, refName } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, foldText, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, foldText, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Held, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 import { TROPHIES } from './harness.days.oddone.js';
 
@@ -374,13 +374,14 @@ const boardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Pr
 });
 
 /** Whoever is under a link his career rules out today, and boards that can now be split in a second way. */
-async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, today: string): Promise<Map<string, string[]>> {
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, today: string): Promise<Held> {
   const boards = rows.map((r) => ({ day: r.day, board: dayBoardSchema.parse(r.content).board }));
   const seated = new Map(boards.flatMap((b) => b.board.tiles.map((t) => [t.player, t.name.en] as const)).filter(([id]) => isPlayerId(id)));
   const { version, everyone, lists, links } = await linksNow(tx, [...seated].map(([id, name]) => ({ id, pid: id, name, fame: 0 })));
   const careerOf = withoutNamesakes(await careers(tx, version, [...seated.keys()]), everyone, lists);
   const linkOf = new Map(links.map((l) => [l.key, l]));
   const out = new Map<string, string[]>();
+  let unseen = 0;
   const turn = pacer();
   for (const { day, board } of boards) {
     await turn();
@@ -392,11 +393,12 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
     };
     // "open" is a no as well, one that a transfer could still turn: under his own link it is wrong today.
     const wrong = board.groups.flatMap((g) => g.members.filter((m) => ['no', 'open'].includes(cell(g.key, m))).map((m) => `${tiles.get(m)!.name.en} is under “${g.link.en}”, which the career page rules out`));
+    if (board.groups.some((g) => board.tiles.some((t) => cell(g.key, t.id) === 'maybe'))) unseen += 1;
     const fits = Object.fromEntries(board.groups.flatMap((g) => g.members.map((m) => [m, [g.id, ...board.groups.filter((o) => o !== g && cell(o.key, m) === 'yes').map((o) => o.id)]] as const)));
     if (countPartitions(Object.keys(fits), board.groups.map((g) => g.id), fits) !== 1) wrong.push('The sixteen can be split into the four groups in a second way too');
     if (wrong.length) out.set(day, wrong);
   }
-  return out;
+  return { wrong: out, unseen };
 }
 
 export const CONEXIONES: DayMaker = {

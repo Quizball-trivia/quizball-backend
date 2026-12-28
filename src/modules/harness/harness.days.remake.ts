@@ -229,6 +229,15 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
   return out;
 }
 
+/** Whether a day is, letter for letter, what it was before this plan. */
+export async function isBack(tx: Db, game: RemadeGame, id: string, day: string): Promise<boolean> {
+  const { table, column, apart } = formOf(game);
+  return (await tx.unsafe(`
+    SELECT 1 FROM harness.replaced_days r JOIN public.${table} d ON d.day = r.day
+     WHERE r.game = $1 AND r.plan = $2 AND r.day = $3::date AND r.undone_at IS NOT NULL
+       AND d.number = r.number AND d.content_version = r.content_version AND d.${column} = r.content ${apart ? `AND jsonb_build_object('${apart}', d.${apart}) = r.apart` : ''}`, [game, id, day])).length > 0;
+}
+
 /** The stored lists of a plan change places, one pair at a time; stopped halfway, the next run goes on. */
 async function follow(game: RemadeGame, want: ReadonlyMap<string, string>, write: boolean, now?: Date): Promise<number> {
   const { maker, table } = formOf(game);

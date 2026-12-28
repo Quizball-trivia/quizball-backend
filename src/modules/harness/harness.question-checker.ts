@@ -6,6 +6,7 @@ import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
 import { gptSample } from './harness.gpt-sample.js';
+import { holdMarks } from './harness.marks.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -267,10 +268,18 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
-/** Those of these questions a person marked Good, themselves or as Kick Off's copy: both checkers against one person is for a person to decide. */
-const calledFine = async (tx: Db, ids: readonly string[]): Promise<Set<string>> => new Set(ids.length === 0 ? [] : (await tx<Array<{ id: string }>>`
-  SELECT q.id::text AS id FROM questions q WHERE q.id = ANY(${ids as string[]}::uuid[]) AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'good'
-     AND (m.shelf IN ('bank', 'types') AND m.item_id = q.id::text OR m.shelf = 'kickoff' AND m.item_id IN (${kickOffPoolId(tx`q.id`)}, ${kickOffStatPoolId(tx`q.id`)})))`).map((r) => r.id));
+/**
+ * Those of these questions a person marked Good, themselves or as Kick Off's copy: both checkers against one person is for a person to decide.
+ * The copy counts also when it says it in other words: it would go off with the question. No Good mark is written until this transaction ends.
+ */
+export async function calledFine(tx: Db, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  await holdMarks(tx);
+  const rows = await tx<Array<{ id: string }>>`
+    SELECT q.id::text AS id FROM questions q WHERE q.id = ANY(${ids as string[]}::uuid[]) AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'good'
+       AND (m.shelf IN ('bank', 'types', 'partner') AND m.item_id = q.id::text OR m.shelf = 'kickoff' AND m.item_id IN (${kickOffPoolId(tx`q.id`)}, ${kickOffStatPoolId(tx`q.id`)})))`;
+  return new Set(rows.map((r) => r.id));
+}
 
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
 async function settle(round: Round): Promise<void> {

@@ -10,10 +10,12 @@ import '../setup.js';
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember: async () => ({ kind: 'human', status: 'active', id: 'milo-qc', name: 'Milo' }) } }));
 const url = process.env.QUESTION_CHECKER_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
+const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
 const { gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
 const { gptGap } = await import('../../src/modules/harness/harness.gpt-gap.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
@@ -287,6 +289,41 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect((await questionChecker.status()).doubts.map((d) => d.id).sort()).toEqual(ids.slice(0, 2).sort());
     } finally { await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`; }
   });
+
+  it('loses no Good mark that is given while a round is settled', async () => {
+    const other = postgres(url!, { max: 1, onnotice: () => undefined });
+    const good = (id: string) => contentMarks.set('daily-challenges', 'bank', setMarkBodySchema.parse({ itemId: id, mark: 'good', title: 'Invented' }), 'u');
+    const waits = async (n = 1) => { await vi.waitFor(async () => expect(await other`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).toHaveLength(n), { timeout: 20_000, interval: 50 }); };
+    try {
+      // Somebody is writing one: the round waits for it, and reads it.
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+      let settled: Promise<unknown> = Promise.resolve();
+      await other.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock_shared(hashtext('harness_good_marks'))`;
+        await tx`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('daily-challenges', 'bank', ${ids[0]!}, 'good', 'Invented', 'Milo', 'milo-qc')`;
+        settled = questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+        await vi.waitFor(async () => expect(await tx`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).not.toHaveLength(0), { timeout: 20_000, interval: 50 });
+      });
+      await settled;
+      expect(await statusOf(ids[0]!)).toBe('published');
+      // The question goes off first: whoever marks it that moment hears so, and is not told that the mark counts.
+      let said: Promise<unknown> = Promise.resolve();
+      await db.sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_good_marks'))`;
+        await tx`UPDATE questions SET status = 'archived' WHERE id = ${ids[1]!}::uuid`;
+        said = good(ids[1]!).then(() => 'marked', (e: Error) => e.message);
+        await waits();
+      });
+      expect(await said).toContain('took it out of the game');
+      expect(await db.sql`SELECT 1 FROM harness.content_marks WHERE item_id = ${ids[1]!}`).toHaveLength(0);
+      // One that was off before is marked like any other.
+      expect((await good(ids[1]!)).marks).toMatchObject([{ mark: 'good' }]);
+    } finally {
+      await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`;
+      await other.end();
+    }
+  }, 60_000);
 
   it('asks a doubted question again first, and after three single objections leaves it for a person', async () => {
     for (let n = 0; n < 3; n += 1) {

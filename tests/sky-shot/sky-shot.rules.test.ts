@@ -224,12 +224,20 @@ describe('sky shot rules', () => {
       expect([rules.score(s), rules.speed(s)]).toEqual([85, 200]);
     });
 
-    it('the answer that brought points first stays, and a wrong or unsettled one changes nothing', () => {
+    it('counts instead of an easier answer typed after it, never instead of one worth as much or more', () => {
       const scored = rules.answer(waiting(), prompt(0, true), matcher, 'Varen City', T + 8_000).state;
-      const s = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), right);
-      expect(s.res).toEqual(scored.res);
-      expect(s.ck).toMatchObject([{ st: 'yes' }]);
-      expect(s.ck![0].pts).toBeUndefined();
+      const better = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), right);
+      expect(better).toMatchObject({ end: 'found', last: { kind: 'ok', text: 'Brenmoor' }, res: [{ aid: 'j:brenmoor', tier: 3, pts: 85, left: 200 }], ck: [{ st: 'yes', pts: 55 }] });
+      expect(rules.score(better)).toBe(85);
+      for (const tier of [0, 1]) {
+        const s = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), { ...right, tier });
+        expect(s.res).toEqual(scored.res);
+        expect(s.ck).toMatchObject([{ st: 'yes' }]);
+        expect(s.ck![0].pts).toBeUndefined();
+      }
+    });
+
+    it('a wrong or unsettled one changes nothing', () => {
       expect(rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), { fits: false })).toMatchObject({ open: true, lock: 0, ck: [{ st: 'no' }] });
       expect(rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), null)).toMatchObject({ open: true, ck: [{ st: 'unsure' }] });
     });
@@ -661,6 +669,30 @@ describe('sky shot judge', () => {
       expect(three).toEqual(Array(3).fill(expect.objectContaining({ fits: true, tier: 3 })));
       expect([recall, take, admitted].map((fn) => fn.mock.calls.length)).toEqual([1, 1, 1]);
       await vi.waitFor(() => expect(asked.get('clubs-0|brenmoor')).toBe(3));
+    });
+
+    it('a question slower than the player waits is not asked again: the background check goes on with its answer', async () => {
+      for (const verdict of ['no', 'unsure'] as const) {
+        const search = vi.fn(async () => found);
+        let answer = (): void => undefined;
+        const answered = new Promise<void>((resolve) => { answer = resolve; });
+        const recall = vi.fn(async (...args: Parameters<ReturnType<typeof says>>) => { await answered; return says(verdict)(...args); });
+        const { deps } = fixture({ recall, search });
+        expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_600 }, deps)).toBe('later');
+        const background = settle(deps);
+        answer();
+        expect(await background).toMatchObject({ verdict: { fits: verdict === 'unsure' } });
+        expect(recall).toHaveBeenCalledTimes(1);
+        expect(search).toHaveBeenCalledTimes(verdict === 'unsure' ? 1 : 0);
+      }
+    });
+
+    it('counts a check of the kick also when the allowance is slower than the player', async () => {
+      const admitted = vi.fn();
+      const { deps } = fixture({ take: async () => { await new Promise((r) => setTimeout(r, 1_700)); return true; } });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_550, admitted }, deps)).toBe('later');
+      expect(admitted).toHaveBeenCalled();
+      expect(await settle(deps)).toMatchObject({ verdict: { fits: true } });
     });
 
     it('still searches when somebody else\'s doubt was stored while the model was asked', async () => {

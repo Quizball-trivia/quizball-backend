@@ -7,6 +7,13 @@
  *   npx tsx scripts/remake-days.ts load  --plan <file> --target … [--limit 5] [--write]
  *   npx tsx scripts/remake-days.ts undo  --plan <file> --target … [--write]
  *
+ * football-race and draft: only the days code finds bad, listed nearest first, each with one to take its place. HQ does the same by
+ * itself every half hour with days.readers.replace (harness.days.readers.ts), and Codenames only there: its new boards have to be read
+ * first. A day HQ replaced has no file: it is undone by its name in harness.replaced_days.
+ *
+ *   npx tsx scripts/remake-days.ts plan  --bad --game draft --from … --to … --plan <private file> --target …
+ *   npx tsx scripts/remake-days.ts undo  --plan-id reader:… --game codenames --target … [--write]
+ *
  * plan only reads: it writes the file, and prints numbers before and after and five days to look at. judge hands the new days to
  * the Day Judge, ten at a time: run it again until every day has been read (tenable and football-race need none). load puts in the
  * days he passed; run it again for the rest. A day he sent back is planned again, without what he did not like. The old days stay
@@ -23,13 +30,15 @@ const need = (name: string): string => { const v = arg(name); if (!v || v.starts
 const wanted = need('target') as PistasSeedTarget;
 if (!SEED_TARGETS.includes(wanted)) throw new Error('--target must be local, staging or production');
 const target = resolvePistasSeedTarget(process.env.DATABASE_URL, wanted);
-const file = resolve(need('plan'));
+const planId = process.argv[2] === 'undo' ? arg('plan-id') : undefined;
+const file = planId ? '' : resolve(need('plan'));
 if (file.startsWith(resolve(dirname(fileURLToPath(import.meta.url)), '..') + sep)) throw new Error('the plan holds answers: --plan has to lie outside this repository');
 const what = process.argv[2];
 const write = process.argv.includes('--write');
 
 const { sql } = await import('../src/db/index.js');
 const { judgeDays, loadDays, planDays, REMADE_GAMES, undoPlan } = await import('../src/modules/harness/harness.days.remake.js');
+const { planBadDays, READ_GAMES } = await import('../src/modules/harness/harness.days.readers.js');
 const { numbersOf } = await import('../src/modules/harness/harness.days.remake-numbers.js');
 type Plan = Awaited<ReturnType<typeof planDays>>['plan'];
 
@@ -43,7 +52,18 @@ const cut = (s: string) => (s.length > 150 ? `${s.slice(0, 149)}…` : s);
 const tally = (words: readonly string[]) => Object.fromEntries([...new Set(words)].map((w) => [w, words.filter((x) => x === w).length]));
 
 try {
-  if (what === 'plan') {
+  if (what === 'plan' && process.argv.includes('--bad')) {
+    if (existsSync(file)) throw new Error(`${file} exists already: a plan that was loaded is its own way back`);
+    const game = (['football-race', 'draft'] as const).find((g) => g === need('game'));
+    if (!game) throw new Error('--game must be football-race or draft');
+    const { plan, bad, read, skipped } = await planBadDays(game, { from: need('from'), to: need('to') });
+    save(plan);
+    for (const b of bad) {
+      console.log(`${b.day}${skipped.has(b.day) ? ` (stays: ${skipped.get(b.day)})` : plan.left.includes(b.day) ? ' (nothing better could be made)' : ''}`);
+      for (const f of b.faults) console.log(`    ${f.part}: ${f.why}`);
+    }
+    console.log(`\n${plan.id} (${target.kind}): ${bad.length} of ${read} days are bad, ${plan.days.length} would change${plan.left.length ? `, ${plan.left.length} could not be made` : ''}. Nothing was changed. The plan is in ${file}`);
+  } else if (what === 'plan') {
     if (existsSync(file)) throw new Error(`${file} exists already: a plan that was loaded is its own way back`);
     const game = REMADE_GAMES.find((g) => g === need('game'));
     if (!game) throw new Error(`--game must be one of ${REMADE_GAMES.join(', ')}`);
@@ -83,7 +103,9 @@ try {
       console.log({ changed: out.filter((o) => o.done).length });
     }
   } else if (what === 'undo') {
-    const plan = open();
+    const game = planId ? READ_GAMES.find((g) => g === need('game')) : undefined;
+    if (planId && !game) throw new Error(`--game must be one of ${READ_GAMES.join(', ')}`);
+    const plan = planId ? { game: game!, id: planId } : open();
     const out = await undoPlan(plan.game, plan.id, write);
     for (const o of out) console.log(`${o.day}: ${o.why}`);
     console.log({ [write ? 'putBack' : 'wouldPutBack']: out.filter((o) => o.done).length });

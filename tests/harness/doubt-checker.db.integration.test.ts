@@ -519,7 +519,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       const after = topDay(day, 'doubt-release', { key, list: LIST(500) });
       await s()`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${day}, ${old.number}, ${old.contentVersion}, ${s().json(old.content as never)})`;
       await s()`INSERT INTO harness.top_lists (topic_key, family, about, list) VALUES (${key}, 'doubt', '{}', ${s().json(LIST(500) as never)}) ON CONFLICT DO NOTHING`;
-      const plan = { id: `plan-${day}`, game: 'tenable', other: true, madeAt: '', rooms: '', left: [], days: [{ day, state: 'good', before: { number: old.number, version: String(old.contentVersion), content: old.content, apart: null }, after, items: { before: [], after: [] } }] };
+      const plan = { id: `plan-${day}`, game: 'tenable', other: true, madeAt: NOW.toISOString(), rooms: '', left: [], days: [{ day, state: 'good', before: { number: old.number, version: String(old.contentVersion), content: old.content, apart: null }, after, items: { before: [], after: [] } }] };
       const item = wholeText((await readWhole(s() as never, 'tenable', 'days', `${day}:0`))!);
       await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, fix) VALUES ('tenable', 'days', ${`${day}:0`}, 't', 'd', now(), 'w', ${item}, 'wrong', ${s().json({ way: 'making', plan, tries: 0, since: NOW.toISOString() } as never)})`;
     }

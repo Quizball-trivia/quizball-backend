@@ -10,6 +10,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, pageLines, type DayReader, type DaySection } from './harness.content-map.js';
 import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { READ_GAMES, readerNotes } from './harness.days.readers.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { GOAL_MAKER } from './harness.goal-boards.rules.js';
@@ -508,9 +509,10 @@ const days: ShelfDef = {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
     const daily = DAILY_GAMES.find((d) => d.key === game);
     // The day itself matters more than what the judge said of it.
-    const said = daily ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
+    const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
     // A board is judged as a whole; its word stands at the first group.
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
+    const notes = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return new Map<number, string>(); });
+    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); const note = v ? judgeSays(v) : notes.get(i); return note ? { ...item, note } : item; }) };
   },
 };
 

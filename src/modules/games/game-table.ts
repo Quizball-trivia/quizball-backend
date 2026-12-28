@@ -273,9 +273,9 @@ export const GAME_TABLE = {
     duties: { ...DRAFTS, alarm: place('src/modules/harness/harness.output.ts#of(`type:${k}`'), page: listed, reports: listed, typed: listed, stuck: ROOM },
   },
   'card-detective': {
-    name: 'Card Detective', ids: { daily: 'cardDetective', cards: ['daily-cardDetective'], reports: ['daily-challenges'], typed: ['card-detective'] },
+    name: 'Card Detective', ids: { hq: 'card-detective', daily: 'cardDetective', cards: ['daily-cardDetective'], reports: ['daily-challenges'], typed: ['card-detective'], tables: ['card_detective_days'] },
     duties: {
-      writer: open('G41'), facts: open('G42'), sense: open('G43'), languages: open('G44'), refill: open('G45'), alarm: open('G46'), page: open('G47'), reports: listed, typed: open('G48'), undo: open('G49'), stuck: ATTEMPT,
+      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: STORED_TEXTS, refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: open('G48'), undo: listed, stuck: ATTEMPT,
     },
   },
   'missing-xi': {

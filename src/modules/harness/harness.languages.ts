@@ -36,7 +36,7 @@ export const NO_TEXTS: Readonly<Record<string, string>> = {
   draft: 'a league, a formation and a draw', 'grid-daily': 'only which board it is: its headings are read with those of Tic Tac Toe', 'name-chain': 'a list of footballers and a draw', ultimo: 'off the Play page',
 };
 /** Read in their own way, below. */
-export const OWN_READ: ReadonlySet<string> = new Set(['codenames', 'football-race', 'tenable']);
+export const OWN_READ: ReadonlySet<string> = new Set(['card-detective', 'codenames', 'football-race', 'tenable']);
 /** Where a day keeps names of footballers, apart from its texts. */
 const NAMES_IN: Readonly<Record<string, string>> = { conexiones: "board -> 'tiles'" };
 
@@ -53,6 +53,9 @@ const SHELVES = [
   // Its cards are footballers, who have their own list of names.
   { key: 'auction', name: 'Auction', unit: ['title', 'titles'], sql: `${lacksOf('public.auction_packs', 'slug', 'title', "status = 'active'")} UNION ALL ${lacksOf('public.auction_categories', 'slug', 'title', "status = 'active'")}` },
 ] as const;
+
+/** Pure: a Card Detective day says of each card in which languages it can be shown. */
+export const cardsLack = (day: { cards?: Array<{ languages?: readonly string[] }> }): string[] => ROOM_LOCALES.filter((l) => (day.cards ?? []).some((c) => !c.languages?.includes(l)));
 
 /** Pure: a Codenames day is a whole board for every language. */
 export const boardsLack = (boards: unknown): string[] => ROOM_LOCALES.filter((l) => { const b = (boards as Texts | null)?.[l]; return !b || (typeof b === 'object' && Object.keys(b).length === 0); });
@@ -89,10 +92,12 @@ export async function checkLanguages(tx: Db, today: string, names: Readonly<Reco
     ...SHELVES.map((s) => `SELECT '${s.key}' AS key, item, languages FROM (${s.sql}) d`),
   ].join(' UNION ALL '), [today]);
   const words = await tx<Array<{ day: string; boards: unknown }>>`SELECT day::text AS day, (SELECT jsonb_object_agg(k, 'there'::text) FROM jsonb_object_keys(boards) k WHERE boards -> k NOT IN ('null', '{}')) AS boards FROM codenames_word_days WHERE day >= ${today}::date`;
+  const cards = await tx<Array<{ day: string; cards: unknown }>>`SELECT day::text AS day, cards FROM card_detective_days WHERE day >= ${today}::date`;
   const races = await tx<Array<{ day: string; race: unknown }>>`SELECT day::text AS day, race FROM football_race_days WHERE day >= ${today}::date`;
   const lists = await tx<Array<{ day: string; list: Pick<TenableList, 'id' | 'title' | 'note'> }>>`SELECT day::text AS day, jsonb_build_object('id', list -> 'id', 'title', list -> 'title', 'note', list -> 'note') AS list FROM tenable_days WHERE day >= ${today}::date`;
   const own: Row[] = [
     ...words.map((w) => ({ key: 'codenames', item: w.day, languages: boardsLack(w.boards) })),
+    ...cards.map((c) => ({ key: 'card-detective', item: c.day, languages: cardsLack(c.cards as never) })),
     ...races.map((r) => ({ key: 'football-race', item: r.day, languages: raceLacks(r.race as never) })),
     ...lists.map((l) => ({ key: 'tenable', item: l.day, languages: listLacks(l.list) })),
   ].filter((r) => r.languages.length > 0);

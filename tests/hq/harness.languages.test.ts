@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(() => Promise.resolve([]), { json: (v: unknown) => v }), withStatementTimeout: vi.fn() }));
-const { boardsLack, checkLanguages, lackingIn, NO_TEXTS, OWN_READ, raceLacks } = await import('../../src/modules/harness/harness.languages.js');
+const { boardsLack, cardsLack, checkLanguages, lackingIn, NO_TEXTS, OWN_READ, raceLacks } = await import('../../src/modules/harness/harness.languages.js');
 const { footballGridHqService } = await import('../../src/modules/football-grid/football-grid-hq.service.js');
 const { NotFoundError } = await import('../../src/core/errors.js');
 const { alarmsOf, languageWords } = await import('../../src/modules/harness/harness.output.js');
@@ -23,6 +23,12 @@ describe('every text in all twelve languages', () => {
     expect(boardsLack(boards)).toEqual([]);
     expect(boardsLack({ ...boards, ar: {}, it: null })).toEqual(['it', 'ar']);
     expect(boardsLack(null)).toHaveLength(12);
+  });
+
+  it('Card Detective: a card that cannot be shown in a language is found', () => {
+    expect(cardsLack({ cards: [{ languages: ROOM_LOCALES }, { languages: [...ROOM_LOCALES] }] })).toEqual([]);
+    expect(cardsLack({ cards: [{ languages: ROOM_LOCALES }, { languages: ROOM_LOCALES.filter((l) => l !== 'el') }] })).toEqual(['el']);
+    expect(cardsLack({ cards: [{}] })).toHaveLength(12);
   });
 
   it('Horserace: what the day lacks comes from the list in the code, and what neither has is found', () => {

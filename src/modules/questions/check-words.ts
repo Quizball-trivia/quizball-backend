@@ -65,11 +65,6 @@ export async function allowedIn(sql: postgres.Sql): Promise<unknown[]> {
  */
 export function stopOnBrokenWords(...paths: Array<string | undefined>): void {
   allowWordsOfRun();
-  stopOnBroken(...paths);
-}
-
-/** The same with the words that are passed already. */
-export function stopOnBroken(...paths: Array<string | undefined>): void {
   const found = brokenInFiles(paths.filter((p): p is string => Boolean(p)));
   if (!found.length) return;
   const lines = found.slice(0, 50).map((f) => `  ${f.file} ${f.path}: ${f.words.join(', ')}`);

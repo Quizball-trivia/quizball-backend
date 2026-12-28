@@ -264,7 +264,9 @@ async function main() {
   for (const [k, c] of [...byTypeLocale.entries()].sort((a, b) => b[1] - a[1])) console.log(`  ${k}: ${c}`);
   if (mode === 'count') return;
   if (!DRY_RUN && PROVIDER === 'openrouter' && !API_KEY) { console.error('ABORT: OPENROUTER_API_KEY missing in .env'); process.exit(1); }
-  const work = LIMIT > 0 ? items.slice(0, LIMIT) : items;
+  // Whole rows only: a limit in the middle of one would leave half a language.
+  const lastRow = LIMIT > 0 ? items[LIMIT - 1]?.row : undefined;
+  const work = lastRow ? items.filter((item, i) => i < LIMIT || item.row === lastRow) : items;
   let filled = 0, failed = 0, updated = 0, skipped = 0;
   if (mode !== 'sample') mkdirSync('scripts/.snapshots', { recursive: true });
 
@@ -392,13 +394,24 @@ async function main() {
           if (!node || node.en !== w.en || (mode !== 'recheck-copies' && !empty(node[w.locale]))) continue;
           chunk.push({ ...w, row, node });
         }
+        const faultOf = (en: string, locale: string): string | null => {
+          const t = cache.get(locale)!.get(en);
+          if (!t) return 'no translation';
+          const broken = brokenWords(t, locale, en);
+          if (broken.length) return brokenNote(broken);
+          return (locale === 'ar' && arabicTextProblem(en, t)) || (locale === 'id' && indonesianTextProblem(en, t)) || (locale === 'it' && italianTextProblem(en, t)) || null;
+        };
+        // One text of a language that cannot be written holds back that language of the question.
+        const half = new Set<string>();
+        if (mode !== 'recheck-copies') for (const row of fresh.values()) for (const l of LOCALES) {
+          const faults = [...nodes(row.prompt), ...nodes(row.payload), ...nodes(row.explanation)].filter((n) => empty(n[l])).flatMap((n) => faultOf(n.en as string, l) ?? []);
+          if (faults.length) { half.add(`${row.id} ${l}`); console.error(`${row.id} ${l}: left empty, ${faults.join('; ')}`); }
+        }
         const touched = new Map<string, QuestionRow>();
         const snapshot: Array<{ id: string; prompt: Json; payload: Json; explanation: Json }> = [];
         for (const b of chunk) {
-          const t = cache.get(b.locale)!.get(b.en);
-          const broken = t ? brokenWords(t, b.locale, b.en) : [];
-          if (broken.length) console.error(`${b.row.id} ${b.locale}: left empty, ${brokenNote(broken)}`);
-          if (!t || broken.length || (b.locale === 'ar' && arabicTextProblem(b.en, t)) || (b.locale === 'id' && indonesianTextProblem(b.en, t)) || (b.locale === 'it' && italianTextProblem(b.en, t))) { chunkFailed += 1; continue; }
+          if (half.has(`${b.row.id} ${b.locale}`) || faultOf(b.en, b.locale)) { chunkFailed += 1; continue; }
+          const t = cache.get(b.locale)!.get(b.en)!;
           if (!touched.has(b.row.id)) { touched.set(b.row.id, b.row); snapshot.push({ id: b.row.id, prompt: JSON.parse(JSON.stringify(b.row.prompt)), payload: JSON.parse(JSON.stringify(b.row.payload)), explanation: JSON.parse(JSON.stringify(b.row.explanation ?? null)) }); }
           if (mode === 'recheck-copies' ? b.node[b.locale] === b.en : empty(b.node[b.locale])) { b.node[b.locale] = t; chunkFilled += 1; }
         }

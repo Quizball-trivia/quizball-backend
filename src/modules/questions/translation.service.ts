@@ -393,7 +393,7 @@ export const translationService = {
             if (refused.length === 0) translated++;
             else {
               failed++;
-              logger.warn({ questionId: t.id, refused }, 'Georgian texts with a broken word were not stored');
+              logger.warn({ questionId: t.id, refused }, 'A Georgian translation with a broken or missing text was not stored');
             }
           } catch (err) {
             logger.error({ questionId: t.id, error: err }, 'Failed to apply translation');
@@ -667,7 +667,7 @@ async function applyTranslation(
   },
   translation: TranslationOutput
 ): Promise<string[]> {
-  /** The broken words of the texts that were left untranslated. */
+  /** Broken words and missing texts: with one of them nothing of the question is stored, half a language is worse than none. */
   const refused: string[] = [];
   // The provider response crosses a JSON boundary — a malformed reply can put an
   // object where a string belongs, which downstream tooling stringifies into
@@ -683,29 +683,29 @@ async function applyTranslation(
     return value;
   };
 
-  const translatedPrompt = asTranslatedString(translation.prompt, original.prompt.en);
-  const newPrompt = original.prompt[TARGET_LOCALE] || !translatedPrompt
-    ? original.prompt
-    : { ...original.prompt, [TARGET_LOCALE]: translatedPrompt };
+  const needed = (value: unknown, english: string | undefined, what: string): string | null => {
+    const before = refused.length;
+    const text = asTranslatedString(value, english);
+    if (text === null && refused.length === before) refused.push(`${what} is missing`);
+    return text;
+  };
 
-  const translatedExplanation = asTranslatedString(translation.explanation, original.explanation?.en);
-  const newExplanation =
-    translatedExplanation && original.explanation && !original.explanation[TARGET_LOCALE]
-      ? { ...original.explanation, [TARGET_LOCALE]: translatedExplanation }
-      : original.explanation;
+  const { prompt, explanation } = original;
+  const newPrompt = prompt[TARGET_LOCALE]
+    ? prompt
+    : { ...prompt, [TARGET_LOCALE]: needed(translation.prompt, prompt.en, 'prompt') ?? undefined };
+  const newExplanation = !explanation?.en || explanation[TARGET_LOCALE]
+    ? explanation
+    : { ...explanation, [TARGET_LOCALE]: needed(translation.explanation, explanation.en, 'explanation') ?? undefined };
+  const english = extractTranslatableFields(original.payload).texts;
+  const translatedEntries = original.translationDescriptors.flatMap((descriptor, index) => {
+    const text = needed(translation.options?.[index], english[index], `text ${index + 1}`);
+    return text === null ? [] : [{ descriptor, text }];
+  });
+  if (refused.length > 0) return refused;
 
   let newPayload: QuestionPayload | null = original.payload;
-  if (original.payload && translation.options?.length) {
-    const english = extractTranslatableFields(original.payload).texts;
-    const translatedEntries = original.translationDescriptors
-      .map((descriptor, index) => ({
-        descriptor,
-        english: english[index],
-        text: translation.options?.[index],
-      }))
-      .filter((entry): entry is { descriptor: TranslationFieldDescriptor; english: string; text: string } =>
-        typeof entry.text === 'string' && asTranslatedString(entry.text, entry.english) !== null);
-
+  if (original.payload) {
     if (translatedEntries.length > 0) {
       const payload = structuredClone(original.payload) as QuestionPayload;
 

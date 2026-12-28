@@ -17,7 +17,7 @@ interface Row { question_id: string; key: string; typed: string; day: string; ra
 /** Looked up at once, over all servers. The checker takes 8 in all, and players waiting for its memory come first. */
 const AT_ONCE = 4;
 /** Longer than a check can take: past it the server that had it is gone. */
-const LEASE = '60 seconds';
+const LEASE = '75 seconds';
 const TRIES = 3;
 const RETRY_S = 5;
 /** Then the answer stays unsettled for these runs (the hourly learner still looks at it). */

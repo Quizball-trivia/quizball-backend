@@ -107,7 +107,7 @@ export interface RunState {
 /**
  * An answer nobody could settle at once: it is looked up in the background and counts, if right, as it was typed. `k` =
  * the kick, `left` = the tenths of a second that were left, `at` = when it was typed, `st` = what came out (absent: not
- * yet), `pts` = the points it brought.
+ * yet), `pts` = the points it added.
  */
 export interface Check { k: number; key: string; text: string; left: number; at: number; st?: 'yes' | 'no' | 'unsure'; pts?: number }
 /** A check without a verdict after this long counts as one that could not be settled. */
@@ -245,8 +245,9 @@ export const kickOpen = (s: RunState, k: number): boolean => s.open && s.r === k
 
 /**
  * The verdict on an answer that was looked up while the player played on (null: nobody could settle it). A right one is
- * worth what it would have been when it was typed, on a kick that has no points yet: open, or already lost to the clock.
- * The first answer that brought points stays. The same state comes back when nothing waits for this verdict.
+ * worth what it would have been when it was typed: on an open kick, on one lost to the clock, and on one an easier answer
+ * settled meanwhile (it was typed before that one, so the better of the two counts; points are never taken away). "pts" of
+ * the check is what it added. The same state comes back when nothing waits for this verdict.
  */
 export function confirm(s: RunState, k: number, key: string, prompt: SkyShotPrompt, verdict: Verdict | null): RunState {
   const waits = s.ck?.find((c) => c.k === k && c.key === key && !c.st);
@@ -256,9 +257,10 @@ export function confirm(s: RunState, k: number, key: string, prompt: SkyShotProm
   const { kick, name } = kickOf(prompt, verdict, waits.text, waits.left, s.lc);
   const last: Feedback = { n: s.att, kind: 'ok', text: name };
   if (kickOpen(s, k)) return { ...settle(s, kick), att: s.att + 1, last, ck: out('yes', kick.pts) };
-  if (s.res[k]?.aid !== null) return { ...s, ck: out('yes') };
+  const had = s.res[k]?.pts ?? 0;
+  if (!s.res[k] || (s.res[k].aid !== null && kick.pts <= had)) return { ...s, ck: out('yes') };
   const now = s.r === k ? { end: 'found' as const, last } : {};
-  return { ...s, ...now, res: s.res.map((each, i) => (i === k ? kick : each)), ck: out('yes', kick.pts) };
+  return { ...s, ...now, res: s.res.map((each, i) => (i === k ? kick : each)), ck: out('yes', kick.pts - had) };
 }
 
 /** The kick goes on after `waited` ms with the judge: the clock (and a wrong answer's block) starts again from there. */
@@ -327,7 +329,7 @@ export interface PublicRunState {
   serverNow: string;
   attempt: number;
   last: Feedback | null;
-  /** Answers looked up while the player plays on; `points`: what a right one brought (0: the kick had points already). */
+  /** Answers looked up while the player plays on; `points`: what a right one added (0: the kick had as many already). */
   checks: Array<{ kick: number; text: string; status: 'waiting' | 'yes' | 'no' | 'unsure'; points: number }>;
   settled: (PublicKick & { reason: KickEnd }) | null;
   results: PublicKick[];

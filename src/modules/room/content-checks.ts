@@ -212,10 +212,12 @@ export function evidenceUrl(raw: unknown): string | null {
   }
 }
 
+/** Also as text for the database (`~*`), so that both tell a maker the same way. */
+export const CLAUDE_MODEL = /claude|opus|sonnet|haiku|fable/;
 /** Pure: the maker of a model, from its name; null when it cannot be told. */
 export function modelFamily(model: string | null | undefined): string | null {
   const m = (model ?? '').toLowerCase();
-  if (/claude|opus|sonnet|haiku|fable/.test(m)) return 'claude';
+  if (CLAUDE_MODEL.test(m)) return 'claude';
   if (/^gpt|codex|^o\d/.test(m)) return 'openai';
   if (/gemini/.test(m)) return 'gemini';
   return null;

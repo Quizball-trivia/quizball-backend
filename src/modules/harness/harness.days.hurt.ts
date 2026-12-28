@@ -5,7 +5,7 @@ import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { makerOf, played, policy } from './harness.days.drawn.js';
 import { factsInUse, type DayMaker } from './harness.days.facts.js';
 import { minutoWrongNow } from './harness.days.minuto.check.js';
-import { FOOTBALL_RACE, raceRelease, raceWrongNow } from './harness.days.race.js';
+import { FOOTBALL_RACE, raceReleases, raceWrongNow } from './harness.days.race.js';
 import { firstOpenDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 import { listInUse, listOf } from './harness.lists.js';
 
@@ -68,9 +68,9 @@ const AUTO = 'HQ';
 /** Whether HQ may still make days of this game again by itself. In a transaction the switches stay as they were read until it ends. */
 const mayByItself = async (db: Db, game: string): Promise<boolean> => (await policy(db, 'hurt.auto')) === true && (await policy(db, `days.${game}.store`)) === true;
 
-/** The releases of the facts this day is held against. */
-const factsOf = async (db: Db, game: RemadeGame, content: object, held = false): Promise<string> =>
-  game === 'football-race' ? raceRelease(db, content) : factsInUse(db, await (game === 'shared-player' ? listOf(db, game) : listInUse(db)), held);
+/** The releases of the facts both are held against, the old day and the new one: a new race can be of another tournament. */
+export const factsOf = async (db: Db, game: RemadeGame, { before, after }: { before: { content: object }; after: { content: object } }, held = false): Promise<string> =>
+  game === 'football-race' ? raceReleases(db, [before.content, after.content]) : factsInUse(db, await (game === 'shared-player' ? listOf(db, game) : listInUse(db)), held);
 
 const looks = async (db: Db): Promise<Record<string, Looked>> => ((await setting(db, LOOKS)) as Record<string, Looked> | undefined) ?? {};
 const noteLook = (db: Db, game: string, look: Looked) => db`
@@ -124,7 +124,7 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
   let read = '';
   /** The facts move on while the judge reads: the old day has to be wrong still, and the new one right. */
   const facts = async (d: Stored): Promise<Change | null> => {
-    read = await factsOf(sql, r.game, d.before.content);
+    read = await factsOf(sql, r.game, d);
     return !(await wrongNow(d.before)) ? { state: 'gone', plan: null, note: 'The facts do not say so any more' } : (await wrongNow(d.after)) ? again('The new one holds a mistake too') : null;
   };
   if (r.by === AUTO && !(await mayByItself(sql, r.game))) return SWITCHED_OFF;
@@ -160,7 +160,7 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
       if ((await hashOf(tx, r.game, r.day)) !== hash) return 'changed since it was planned: plan it again';
       off = r.by === AUTO && !(await mayByItself(tx, r.game));
       if (off) return SWITCHED_OFF.note;
-      return (await factsOf(tx, r.game, d.before.content, true)) === read ? null : 'the facts moved on since it was planned: plan it again';
+      return (await factsOf(tx, r.game, d, true)) === read ? null : 'the facts moved on since it was planned: plan it again';
     },
     // With the day itself: whatever stops the server afterwards, HQ knows what to undo.
     done: async (tx) => {

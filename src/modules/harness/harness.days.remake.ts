@@ -129,12 +129,15 @@ export async function planDays(game: RemadeGame, { from, to, seed, again = false
   const seedOf = () => (next === undefined ? randomInt(0, 0x1_0000_0000) : (next = (next + 7919) >>> 0));
   if (game === 'tenable') plan.other = true;
   const { avoid, kept } = maker && !plan.other ? await toMake(sql, game, maker, days) : { avoid: undefined, kept: undefined };
-  const made: MadeDay[] = maker ? await maker.rows(sql, days, releaseDay(now), seedOf, avoid, kept) : await raceRows(sql, days, seedOf);
+  // A stored race stays rather than give way to one the day readers would call bad; and it is made to stand beside the races of now.
+  const versions = maker ? null : await versionsOf(sql, game);
+  const made: MadeDay[] = maker ? await maker.rows(sql, days, releaseDay(now), seedOf, avoid, kept) : await raceRows(sql, days, seedOf, undefined, true);
   const items = await itemsOf(made);
   for (const [i, after] of made.entries()) {
     const here = at.get(after.day)!;
     const mine = items[i]!.map((item, n): Item => { const said = kept?.get(after.day)?.said.get(item.text); return said ? { ...item, said: { ...said, id: itemId(after.day, n) } } : item; });
-    plan.days.push({ day: after.day, before: here.before, after, items: { before: here.items, after: mine }, state: maker && !plan.other ? 'new' : 'good' });
+    plan.days.push({ day: after.day, before: here.before, after, ...(versions && { beside: besidesOf(versions, after.day) }), items: { before: here.items, after: mine }, state: maker && !plan.other ? 'new' : 'good' });
+    versions?.set(after.day, String(after.contentVersion));
   }
   plan.left = days.filter((d) => !made.some((m) => m.day === d));
   return { plan, skipped };

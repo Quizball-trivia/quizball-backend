@@ -1,4 +1,5 @@
 import type postgres from 'postgres';
+import { CLAUDE_MODEL } from '../room/content-checks.js';
 
 // When the GPT account is used up a second Claude reads in its place. That is allowed, but two models of one maker miss
 // the same things: such readings are counted, and GPT reads one in twenty of them again when it has room for it.
@@ -15,7 +16,7 @@ const RETRY_DAYS = 2;
 export async function gptSample(db: Db, game: string): Promise<string[]> {
   const rows = await db<Array<{ id: string }>>`
     SELECT c.item_id AS id FROM content_checks c
-     WHERE c.game = ${game} AND c.checker = 'codex' AND c.model LIKE 'claude-%' AND c.checked_at > now() - make_interval(days => ${SAMPLE_DAYS})
+     WHERE c.game = ${game} AND c.checker = 'codex' AND c.model ~* ${CLAUDE_MODEL.source} AND c.checked_at > now() - make_interval(days => ${SAMPLE_DAYS})
        AND ('x' || substr(md5(c.item_id), 1, 6))::bit(24)::int % ${ONE_IN} = 0
        AND c.item_id <> ALL (ARRAY(SELECT a->>'id' FROM harness.content_rounds r CROSS JOIN LATERAL jsonb_array_elements(r.asked) a WHERE r.game = ${game} AND r.created_at > now() - make_interval(days => ${RETRY_DAYS}) AND a ? 'again'))
        AND EXISTS (SELECT 1 FROM harness.accounts a WHERE a.provider = 'codex' AND a.status = 'active' AND NOT a.reserved_for_people AND (a.blocked_until IS NULL OR a.blocked_until < now())

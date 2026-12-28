@@ -12,8 +12,8 @@ vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inve
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
-const { REMADE_GAMES, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
+const { factsOf, hurtDays, look, work } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { planDays, REMADE_GAMES, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
 const { raceRows } = await import('../../src/modules/harness/harness.days.race.js');
 const { clearRaceTournamentCache } = await import('../../src/modules/room/games/football-race/football-race.releases.js');
 const { drawnDays, played } = await import('../../src/modules/harness/harness.days.drawn.js');
@@ -229,6 +229,13 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       // A release without this tournament changes nothing about its days.
       await db.sql`INSERT INTO football_race_releases (release, cutoff, created_at) VALUES ('invented-4', '2026-08-01', '2027-02-03T00:00:00Z')`;
       expect(await look('football-race', NOW)).toEqual({ days: 1, wrong: 1 });
+      // The new race can be of another tournament: numbers corrected there count as much.
+      const other = { content: { ...made!.content, data: { ...made!.content.data, tournament: { id: 'OTHER' } } } };
+      const facts = () => factsOf(db.sql as never, 'football-race', { before: made!, after: other });
+      const then = await facts();
+      await db.sql`INSERT INTO football_race_tournaments (release, tournament, payload, checksum) VALUES ('invented-4', 'OTHER', ${db.sql.json(cup as never)}, ${'0'.repeat(64)})`;
+      expect(await facts()).not.toBe(then);
+      await db.sql`DELETE FROM football_race_tournaments WHERE release = 'invented-4'`;
       await db.sql`DELETE FROM football_race_releases WHERE release = 'invented-4'`;
       expect(await only()).toMatchObject({ game: 'football-race', canRemake: true, what: [expect.stringContaining('but the newest numbers say')] });
       const before = await race();
@@ -253,6 +260,15 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
       expect(await race()).toContain('invented-3');
       await hurtDays.undo(await seen(), 'Test', NOW);
       expect(await race()).toBe(before);
+
+      // Twelve of the fourteen nations ran twice in the six days before: the old race stays rather than one of them runs again.
+      const store = (day: string, n: number, racers: readonly string[]) => db.sql`INSERT INTO football_race_days (day, number, content_version, race) VALUES (${day}, ${n}, ${n}, ${db.sql.json({ ...made!.content, racers } as never)})`;
+      await store('2027-03-09', 900_009, ['N0', 'N1', 'N2', 'N3']);
+      const plan = async () => (await planDays('football-race', { from: '2027-03-09', to: '2027-03-09', now: NOW, seed: 7 })).plan;
+      expect(await plan()).toMatchObject({ left: [], days: [{ day: '2027-03-09', beside: expect.any(String) }] });
+      await db.sql`DELETE FROM football_race_days WHERE day = '2027-03-04'`;
+      for (let n = 0; n < 6; n += 1) await store(`2027-03-0${n + 3}`, 900_010 + n, Array.from({ length: 4 }, (_, i) => `N${(n * 4 + i) % 12}`));
+      expect(await plan()).toMatchObject({ left: ['2027-03-09'], days: [] });
     } finally { await clear(); clearRaceTournamentCache(); }
   });
 

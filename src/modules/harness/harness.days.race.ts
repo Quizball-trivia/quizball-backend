@@ -77,6 +77,13 @@ export function tiredNations(day: string, races: readonly RacedDay[]): Set<strin
   return new Set(lately.filter((n) => lately.filter((x) => x === n).length >= RACE_REST.times));
 }
 
+/** Those who must not run on a day either: they would make a race stored after it one too many for them. `others`: every race but that day's. */
+export function spoilsLater(day: string, others: readonly RacedDay[]): Set<string> {
+  const ahead = others.filter((r) => r.day > day && daysApart(day, r.day) < RACE_REST.days);
+  const spoils = (nation: string) => ahead.some((r) => r.racers.includes(nation) && !tiredNations(r.day, others).has(nation) && tiredNations(r.day, [...others, { day, racers: [nation] }]).has(nation));
+  return new Set(ahead.flatMap((r) => [...r.racers]).filter(spoils));
+}
+
 export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace; plain?: true }
 
 /** Pure: how far four nations are from what a day should have: two big ones and at most one from the days beside it. Zero: just right. */
@@ -147,7 +154,8 @@ export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: 
   const rows: RaceRow[] = [];
   for (const day of days) {
     const make = (tired?: ReadonlySet<string>) => raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races), tired);
-    const row = await make(tiredNations(day, races)) ?? (strict ? null : await make());
+    const tired = tiredNations(day, races);
+    const row = (strict ? await make(new Set([...tired, ...spoilsLater(day, races)])) : null) ?? await make(tired) ?? (strict ? null : await make());
     if (!row) break;
     used.add(foursomeKey(row.content.racers));
     races.push({ day, racers: row.content.racers });
@@ -195,8 +203,11 @@ const newestOf = async (tx: typeof sql): Promise<Map<string, string>> => new Map
    ORDER BY t.tournament, r.created_at DESC, r.release DESC`).map((x) => [x.tournament, x.release]));
 const tournamentOf = (content: object) => (content as Partial<DayRace>).data?.tournament?.id ?? '';
 
-/** Which numbers a race is held against now. */
-export const raceRelease = async (tx: typeof sql, content: object): Promise<string> => (await newestOf(tx)).get(tournamentOf(content)) ?? '';
+/** Which numbers these races are held against now. */
+export const raceReleases = async (tx: typeof sql, races: readonly object[]): Promise<string> => {
+  const newest = await newestOf(tx);
+  return races.map((r) => newest.get(tournamentOf(r)) ?? '').join('|');
+};
 
 /** Races whose numbers were corrected since. */
 export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {

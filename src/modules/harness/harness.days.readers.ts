@@ -13,7 +13,7 @@ import { BOARD_LANGUAGES, boardFaults, boardText, draftFaults, knownPeople, race
 import { DRAWN_GAMES, lockOf, PLAYED, playedDays, policy } from './harness.days.drawn.js';
 import { daysApart, type JudgedItem } from './harness.days.facts.js';
 import { abandon, AGENT, answerOn, handToJudge, openReadingId, type Said } from './harness.days.judge.js';
-import { BIG_NATIONS, foursomeKey, nextTo, RACE_REST, raceDay, raceFacts, tiredNations } from './harness.days.race.js';
+import { BIG_NATIONS, foursomeKey, nextTo, raceDay, raceFacts, spoilsLater, tiredNations } from './harness.days.race.js';
 import { besidesOf, firstOpenDay, georgiaDay, heldDays, loadDays, type Plan, type PlannedDay, versionsOf } from './harness.days.remake.js';
 
 // Football Race, Codenames and Football Draft store their days weeks ahead, so the calendar never runs empty. Here each stored
@@ -145,9 +145,7 @@ async function raceChecker(db: Db, days: readonly string[]): Promise<Checker> {
       const others = raced.filter((r) => r.day !== day);
       const tired = tiredNations(day, others);
       // Also those that would make a day after it bad: that one stays as it is when it can.
-      const ahead = others.filter((r) => r.day > day && daysApart(day, r.day) < RACE_REST.days);
-      const spoils = (nation: string) => ahead.some((r) => r.racers.includes(nation) && !tiredNations(r.day, others).has(nation) && tiredNations(r.day, [...others, { day, racers: [nation] }]).has(nation));
-      const careful = new Set([...tired, ...ahead.flatMap((r) => r.racers).filter(spoils)]);
+      const careful = new Set([...tired, ...spoilsLater(day, others)]);
       const beside = nextTo(day, others);
       // Each wish is given up when a dozen deals do not meet it: later days left alone, then other nations than the day before and after.
       const wishes = [[careful, beside], [tired, beside], [careful, new Set<string>()], [tired, new Set<string>()]].flatMap((w) => Array<Array<Set<string>>>(12).fill(w));

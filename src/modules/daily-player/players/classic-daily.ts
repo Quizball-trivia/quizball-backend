@@ -63,6 +63,7 @@ function classic(game: Classic): GamePlayer {
             dealt ??= dailyChallengesService.getChallengeSession(GUEST, game.type, locale, { guest: true }) as Promise<unknown> as Promise<Rec>;
             const session = await dealt.catch((error: unknown) => { dealt = null; throw error; });
             await game.session(sheet, session, locale);
+            sheet.playedIn.add(locale);
           },
         };
       });

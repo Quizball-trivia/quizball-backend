@@ -1,6 +1,7 @@
 /**
  * The daily player: plays every Play page game with the stored content, as a player would, and writes down what went
  * wrong. Reads only: it refuses to start on a database it could write to.
+ * morning.md is the one page for people, report.md has everything.
  *   DB_READ_ONLY=on DATABASE_URL=… npx tsx scripts/daily-player/run.ts --out <folder> [--games a,b] [--days 30] [--sample 20] [--known <file.json>]
  *   --units a,b plays only these pieces of a game; --names off leaves the footballers' name lists out (typed games need them)
  *   --part 2/3 plays a third of the games into <folder>/part-2 (all of them in one process need more than 2 GB);
@@ -17,10 +18,12 @@ const [part, parts] = (arg('part') ?? '').split('/').map(Number);
 const out = part ? join(folder, `part-${part}`) : folder;
 mkdirSync(out, { recursive: true });
 const { report, together } = await import('../../src/modules/daily-player/daily-player.report.js');
+const { morning } = await import('../../src/modules/daily-player/daily-player.morning.js');
 const jsonl = (rows: readonly unknown[]) => rows.map((row) => `${JSON.stringify(row)}\n`).join('');
 const finish = (outcome: Outcome, missing: string[] = []): string => {
   const { text, says } = report(outcome, new Date(), missing);
   writeFileSync(join(out, 'report.md'), text);
+  writeFileSync(join(out, 'morning.md'), morning(outcome, new Date(), missing));
   writeFileSync(join(out, 'once.jsonl'), jsonl(outcome.once));
   writeFileSync(join(out, 'known.jsonl'), jsonl(outcome.known));
   writeFileSync(join(out, 'says'), says);
@@ -48,7 +51,7 @@ Object.assign(config, { REDIS_URL: undefined, GRAFANA_LOKI_URL: undefined });
 delete process.env.REDIS_URL;
 // Until the last line below nothing here is a result: a run that is stopped half way says so.
 for (const name of ['says', 'lines.jsonl', 'faults.jsonl', 'known.jsonl', 'once.jsonl']) writeFileSync(join(out, name), '');
-writeFileSync(join(out, 'report.md'), '# Not finished\n\nThe daily player was stopped before the end. What is missing here was not played.\n');
+for (const name of ['report.md', 'morning.md']) writeFileSync(join(out, name), '# Not finished\n\nThe daily player was stopped before the end. What is missing here was not played.\n');
 
 const { sql, disconnectDb } = await import('../../src/db/index.js');
 const { contentGaps } = await import('../../src/modules/content-gaps/content-gaps.recorder.js');

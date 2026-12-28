@@ -52,7 +52,7 @@ export const tenable = dailyPlayer({
     const rand = ctx.rand(`tenable ${day.day}`);
     const rights = list.slots.map((s) => entityRight(directory, s.eid));
     const people = list.kind === 'player';
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createTenableDailyService({ ...kitDeps(memory), content: tenableDays, reports });
       let run = await game.start(day.day, memory.member, undefined, locale);
@@ -117,7 +117,7 @@ export const darts = dailyPlayer({
     sheet.check(lost.length === 0, 'refused', 'footballers without a name or numbers', () => `${lost.length} of ${category.entries.length} on the list would not score`);
     const way = dartsToZero(category.entries.map((e) => e.value));
     if (!sheet.check(way !== null, 'cannot_finish', '501 to zero', 'no ten footballers of the category bring 501 down to zero')) return;
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createDarts501DailyService({ ...kitDeps(memory), content: dartsDays, reports });
       let run = await game.start(day.day, memory.member, undefined, locale);
@@ -160,7 +160,7 @@ export const playedForBoth = dailyPlayer({
       open ||= best(pair.accepted).length === 0;
     }
     if (open) return;
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createSharedPlayerDailyService({ ...kitDeps(memory), content: pairDays, reports } as never);
       let run = await game.start(day.day, memory.member, undefined, locale);
@@ -194,7 +194,7 @@ const NAMES_PER_CHAIN = 6;
 export const nameChain = dailyPlayer({
   id: 'name-chain', name: 'Name Chain', covers: ['name-chain'], days: chainDays, refresh: () => nameChainDailyContent.invalidate(), stat: 'longest',
   async play(day, sheet, { runs, ctx }) {
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createNameChainDailyService({ ...kitDeps(memory), content: chainDays, reports } as never);
       let run = await game.start(day.day, memory.member, undefined, locale);
@@ -239,7 +239,7 @@ export const whoAmI = dailyPlayer({
         if (told >= 0) sheet.fault('bad_numbers', `round ${i + 1}, clue ${told + 1} says the answer`, `${round.display.en}`, locale);
       }
     }
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createPistasService({ ...kitDeps(memory), content: () => pistasContent.get() });
       let run = await game.start(day.day, memory.member as never);
@@ -272,7 +272,7 @@ export const longshot = dailyPlayer({
     const rand = ctx.rand(`sky ${day.day}`);
     const nameIn = (a: { name: Partial<Record<Locale, string>> & { en: string } }, locale: Locale) => a.name[locale] ?? a.name.en;
     for (const [i, prompt] of day.prompts.entries()) checkTexts(sheet, `question ${i + 1}`, prompt.question);
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createSkyShotService({ ...kitDeps(memory), content: () => skyShotContent.get(), finishedDays: async () => [], judgeWaitMs: () => 0, judge: async () => null, checking: () => false });
       let run = await game.start(day.day, memory.member, undefined, locale);

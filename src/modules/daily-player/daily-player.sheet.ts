@@ -35,6 +35,9 @@ export class Sheet {
   right = 0;
   /** Things worth knowing that no player would call a mistake (a surname asked back), counted by name. */
   readonly notes = new Map<string, number>();
+  /** The languages it was played in to the end, and those its texts were read in. */
+  readonly playedIn = new Set<string>();
+  readonly readIn = new Set<string>();
   private readonly found = new Map<string, Fault>();
 
   constructor(readonly game: string, readonly day: string | null, readonly unit: string) {}
@@ -54,6 +57,8 @@ export class Sheet {
     if (!seen) this.found.set(key, fault);
     else if (locale && !seen.locales?.includes(locale)) seen.locales = [...(seen.locales ?? []), locale];
   }
+  /** Goes through the languages and writes down each one that was played through. */
+  *playing<L extends string>(locales: readonly L[]): Generator<L> { for (const l of locales) { yield l; this.playedIn.add(l); } }
   note(name: string): void { this.notes.set(name, (this.notes.get(name) ?? 0) + 1); }
   /** What an online game can deal from its stock; the report has a line for every one. */
   stock: StockLine | null = null;

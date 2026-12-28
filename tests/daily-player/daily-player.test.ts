@@ -4,7 +4,7 @@ import '../setup.js';
 const { Sheet, randomOf, pickSome } = await import('../../src/modules/daily-player/daily-player.sheet.js');
 const { checkTexts, compareScreens, inLettersOf, isSentence, LOCALES } = await import('../../src/modules/daily-player/daily-player.texts.js');
 const { oneLetterWrong, typeRight, typeWrong, withoutAccents, nameKey } = await import('../../src/modules/daily-player/daily-player.typing.js');
-const { contextFor, playAll } = await import('../../src/modules/daily-player/daily-player.run.js');
+const { contextFor, isKnown, playAll } = await import('../../src/modules/daily-player/daily-player.run.js');
 const { report, together } = await import('../../src/modules/daily-player/daily-player.report.js');
 const { MemoryRuns } = await import('../../src/modules/daily-player/daily-player.runs.js');
 const { fillBoard } = await import('../../src/modules/daily-player/players/grid.js');
@@ -240,6 +240,16 @@ describe('a run', () => {
     expect((await playAll(play, ctx, { known: known({ piece: 'Ivo Lund' }) })).faults).toHaveLength(1);
   });
 
+  it('a known case can hold for one unit only, and ends at a moment without anybody touching the list', () => {
+    const fault = { game: 'moon-ball', day: null, unit: 'attic', kind: 'missing', piece: 'the match', detail: '' } as const;
+    const known = [{ game: 'moon-ball', unit: 'attic', reason: 'not open yet', until: '2026-01-02T12:00+04:00' }];
+    const at = (time: string, over: object = {}, list = known) => isKnown(list, { ...fault, ...over }, '2026-01-02', new Date(time));
+    expect(at('2026-01-02T07:59:00Z')).toBe(true);
+    expect(at('2026-01-02T08:00:00Z')).toBe(false);
+    expect(at('2026-01-02T07:59:00Z', { unit: 'cellar' })).toBe(false);
+    expect(at('2026-01-02T07:59:00Z', {}, [{ ...known[0]!, until: '2026-01-02Tnoon' }])).toBe(false);
+  });
+
   it('the report has a line for every day, every fault, and what the online games can deal', async () => {
     const out = await playAll([game(async (sheet) => {
       sheet.stock = { items: 70, dealable: 51, onPurpose: 0, untried: 0, tries: 1000, failed: 147 };
@@ -250,6 +260,28 @@ describe('a run', () => {
     expect(text).toContain('| day | 70 | 51 | 0 | 147 of 1000 |');
     expect(text).toContain('matches that cannot start');
     expect(says).toBe('1 fault in 1 game, 1 of them players can meet today or tomorrow: Moon ball 1.');
+  });
+
+  it('the morning page: one line when all is well, else what broke and the one thing to do', async () => {
+    const { morning } = await import('../../src/modules/daily-player/daily-player.morning.js');
+    const now = new Date('2026-01-02T03:00:00Z');
+    const speaks = game(async (sheet) => { for (const l of sheet.playing(LOCALES)) { void l; sheet.ok(); } });
+    const mute: GamePlayer = { ...game(async (sheet) => { checkTexts(sheet, 'title', Object.fromEntries(LOCALES.map((l) => [l, 'Oro']))); }), id: 'sun', name: 'Sun run' };
+    const fine = await playAll([speaks, mute], ctx);
+    expect(morning(fine, now)).toBe('2 January: all is well. 2 games were played, 1 of them in all 12 languages. Nothing to do.\n');
+
+    const late = (day: string | null, name: string) => ({ game: 'sun', day, unit: 'day', kind: 'refused' as const, piece: name, detail: 'typed it' });
+    const text = { game: 'moon-ball', day: '2026-01-02', unit: 'day', kind: 'text_missing' as const, piece: 'title', detail: '"Oro"', locales: ['ka', 'el'] };
+    const page = morning({ ...fine, faults: [late('2026-01-09', 'Ivo Lund'), late('2026-01-08', 'Oro Tan'), text] }, now, ['Star spin (online)']);
+    expect(page).toContain('**2 things to do**, 1 of them is for today or tomorrow.');
+    expect(page).toContain('1. **Moon ball: a text is missing.**\n   - 2 January, "Oro" in Georgian and Greek. (title)\n   - **To do:** Write the text in Georgian and Greek.');
+    expect(page).toContain('2. **Sun run: a right answer was refused, 2 times.**\n   - 8 January, Oro Tan. Typed it.\n   - 9 January, Ivo Lund.');
+    const twice = { ...text, day: null, piece: 'the el board', detail: '9 of 9 (en 4, ka 5)', locales: undefined };
+    expect(morning({ ...fine, faults: [twice, { ...twice, unit: 'other' }] }, now)).toContain('a text is missing.**\n   - The Greek board. 9 of 9.\n   - **To do:**');
+    expect(page).toContain('Star spin.');
+    expect(page).toContain('**Played in all 12 languages:** Moon ball.');
+    expect(morning(fine, now, ['Star spin'])).not.toContain('all is well');
+    expect(morning({ ...fine, lines: [] }, now)).not.toContain('all is well');
   });
 
   it('a part that was stopped is named with its games, and never counts as without faults', async () => {

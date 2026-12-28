@@ -1,13 +1,15 @@
 import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { randomOf, Sheet, faultKey, type Fault, type GamePlayer, type PlayContext, type StockLine, type Unit } from './daily-player.sheet.js';
 
-/** A fault somebody looked at and accepts for now. After `until` it is a fault again. */
-export interface Known { game: string; kind?: string; day?: string; piece?: string; reason: string; until: string }
+/** A fault somebody looked at and accepts for now. After `until`, a day or a moment (2026-01-31T12:00+04:00), it is a fault again. */
+export interface Known { game: string; kind?: string; day?: string; unit?: string; piece?: string; reason: string; until: string }
 const fits = (k: Known, f: Fault): boolean =>
-  k.game === f.game && (!k.kind || k.kind === f.kind) && (!k.day || k.day === f.day) && (!k.piece || f.piece.includes(k.piece));
-export const isKnown = (known: readonly Known[], fault: Fault, today: string): boolean => known.some((k) => k.until >= today && k.reason.trim() !== '' && fits(k, fault));
+  k.game === f.game && (!k.kind || k.kind === f.kind) && (!k.day || k.day === f.day) && (!k.unit || k.unit === f.unit) && (!k.piece || f.piece.includes(k.piece));
+const stillKnown = (until: string, today: string, now: Date): boolean => (until.includes('T') ? Date.parse(until) > now.getTime() : until >= today);
+export const isKnown = (known: readonly Known[], fault: Fault, today: string, now = new Date()): boolean =>
+  known.some((k) => stillKnown(k.until, today, now) && k.reason.trim() !== '' && fits(k, fault));
 
-export interface Line { game: string; name: string; day: string | null; unit: string; played: number; right: number; faults: number; known: number; notes: Record<string, number>; stock?: StockLine; ms: number }
+export interface Line { game: string; name: string; day: string | null; unit: string; played: number; right: number; faults: number; known: number; notes: Record<string, number>; playedIn: string[]; readIn: string[]; stock?: StockLine; ms: number }
 export interface Outcome { today: string; until: string; lines: Line[]; faults: Fault[]; known: Fault[]; /** Met in one try only. */ once: Fault[] }
 
 export function contextFor(now: Date, options: { days?: number; sample?: number; seed?: string } = {}): PlayContext {
@@ -58,7 +60,7 @@ export async function playAll(players: readonly GamePlayer[], ctx: PlayContext, 
       const real = faults.filter((f) => !accepted.includes(f));
       const line: Line = {
         game: player.id, name: player.name, day: unit.day, unit: unit.id, played: first.played, right: first.right, faults: real.length, known: accepted.length,
-        notes: Object.fromEntries(first.notes), ...(first.stock ? { stock: first.stock } : {}), ms: Date.now() - started,
+        notes: Object.fromEntries(first.notes), playedIn: [...first.playedIn], readIn: [...first.readIn], ...(first.stock ? { stock: first.stock } : {}), ms: Date.now() - started,
       };
       out.lines.push(line);
       out.faults.push(...real);

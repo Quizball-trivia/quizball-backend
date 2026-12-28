@@ -63,6 +63,7 @@ export interface TextOptions {
 
 /** Every text inside a piece of content, in every language. `piece` says where it is ("question 3"). */
 export function checkTexts(sheet: Sheet, piece: string, value: unknown, options: TextOptions = {}): void {
+  for (const locale of options.locales ?? LOCALES) sheet.readIn.add(locale);
   const walk = (v: unknown, path: string, key: string, club = false): void => {
     if (isLocalized(v)) {
       // A plain number has no unit: empty in every language on purpose.
@@ -88,6 +89,7 @@ export function checkTexts(sheet: Sheet, piece: string, value: unknown, options:
 
 /** The same screen drawn in two languages: a sentence that stayed English, or fell out. */
 export function compareScreens(sheet: Sheet, piece: string, english: unknown, screen: unknown, locale: Locale): void {
+  sheet.readIn.add(locale);
   const walk = (en: unknown, own: unknown, path: string, side = ''): void => {
     if (typeof en === 'string') {
       // An address or an id has no spaces, search words are never shown, and a photo's credit stays as its owner wrote it.

@@ -53,6 +53,7 @@ export function fillBoard(cells: ReadonlyArray<readonly string[]>): string[] | n
 const title = (view: FootballGridBoardView, cell: number) => `${view.rows[Math.floor(cell / 3)]!.labelEn} and ${view.columns[cell % 3]!.labelEn}`;
 
 function checkLabels(sheet: Sheet, view: FootballGridBoardView): void {
+  for (const l of LOCALES) sheet.readIn.add(l);
   for (const c of [...view.rows, ...view.columns]) {
     const label = Object.fromEntries(LOCALES.map((l) => [l, (c as unknown as Record<string, string | null>)[`label${l[0]!.toUpperCase()}${l.slice(1)}`]])) as Names;
     const gaps = labelGaps(c.family, label);
@@ -93,7 +94,7 @@ export const dailyGrid = dailyPlayer({
     const pinned = await footballGridJudge.pinForNew(undefined, { boardId: day.boardId, surface: 'daily', cohortKey: `daily-player ${day.day}` });
     const { way, answers, view } = await checkBoard(sheet, day.boardId, pinned, (cell) => `${day.day}:${cell}`, 'daily-tic-tac-toe', ctx);
     if (!way) return;
-    for (const locale of localesFor(day.day, ctx)) {
+    for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createGridDailyService({
         ...kitDeps(memory), content: () => gridDailyContent.get(), board: async () => view, judge: (input: Parameters<typeof footballGridSoloService.judge>[0]) => footballGridSoloService.judge(input), pinJudgeVersion: async () => pinned,

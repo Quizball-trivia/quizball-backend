@@ -34,6 +34,7 @@ const START = Date.parse('2026-01-01T12:00:00Z');
 
 /** Everybody's screen in every language. */
 function checkScreens(sheet: Sheet, piece: string, engine: AnyRoomEngine, state: RoomEngineState, content: unknown): void {
+  sheet.readIn.add('en');
   const english = engine.view(state as never, content as never, 0, 'en');
   for (const locale of LOCALES.slice(1)) compareScreens(sheet, piece, english, engine.view(state as never, content as never, 0, locale), locale);
 }
@@ -81,7 +82,7 @@ function matchUnit(room: Room, n: number, only?: Locale): Unit {
         if (steps % 10 === 0 && looks.size < 40) { const look = JSON.stringify(engine.view(state as never, content as never, 0, 'en')).slice(0, 4_000); if (!looks.has(look)) { looks.add(look); screens('on the screen'); } }
       }
       const end = engine.terminal(state as never);
-      sheet.check(end === 'completed', 'cannot_finish', 'the match', `it stopped after ${steps} steps (${end ?? 'still running'})`);
+      if (sheet.check(end === 'completed', 'cannot_finish', 'the match', `it stopped after ${steps} steps (${end ?? 'still running'})`) && only) sheet.playedIn.add(only);
       const played = engine.participation?.(state as never);
       // Strong and ordinary computer players answer from the stored answers: nobody ever right means the answers are not read.
       if (end === 'completed' && played) sheet.check(played.some((p) => p.scored), 'refused', 'the match', 'computer players who know the answers got nothing right in the whole match');

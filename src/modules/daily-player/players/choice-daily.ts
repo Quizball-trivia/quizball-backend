@@ -172,7 +172,7 @@ const loadWordDays = async () => {
 export const codenamesDaily = dailyPlayer<WordDay>({
   id: 'codenames', name: 'Codenames', covers: ['football-codenames', 'codenames'], days: () => (wordDays ??= loadWordDays()), refresh: () => { wordDays = null; }, stat: 'misses', startsOn: WORDS_START,
   async play(day, sheet) {
-    for (const lang of ROOM_LOCALES) {
+    for (const lang of sheet.playing(ROOM_LOCALES)) {
       const own = day.boards[lang];
       sheet.check(own !== undefined, 'text_missing', `the ${lang} board`, 'players of this language get the English words');
       const board = boardFor(day.boards, lang);

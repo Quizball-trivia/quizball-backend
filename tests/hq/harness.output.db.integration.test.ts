@@ -127,6 +127,10 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     };
     await item('localized', []);
     await item('live', ['2099-03-09T00:00:00Z']);
+    // Released as a draft: it stays approved, but it waits no more.
+    const [draft] = await db.sql<Array<{ id: string }>>`INSERT INTO questions (type, difficulty, status, prompt, category_id) SELECT 'mcq_single', 'easy', 'draft', '{"en":"Which bell?"}', id FROM categories LIMIT 1 RETURNING id`;
+    await item('approved', ['2099-03-09T00:00:00Z']);
+    await db.sql`UPDATE harness.items SET question_id = ${draft!.id} WHERE stage = 'approved' AND id IN (SELECT item_id FROM harness.events WHERE type = 'last_look_failed' AND created_at = '2099-03-09T00:00:00Z')`;
     await item('localized', ['2099-03-10T10:30:00Z', '2099-03-10T10:40:00Z']);
     expect((await one('pistas')).board.queues).toEqual([]);
     await item('localized', ['2099-03-10T09:00:00Z', '2099-03-10T11:00:00Z']);

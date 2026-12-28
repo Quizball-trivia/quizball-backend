@@ -59,15 +59,26 @@ describe.skipIf(!url)('a finished question goes into the game in one step', () =
     expect([await inGame(i.id), await stageOf(i.id)]).toEqual([undefined, 'approved']);
   });
 
-  it('finishes the draft a cut off release left, and brings nothing back that a person took out', async () => {
+  const left = async (id: string, status: string) => {
+    await db`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) SELECT id, category_id, 'mcq_single', 'hard', ${status}, '{"en":"The words of before?"}' FROM harness.items WHERE id = ${id}`;
+    await db`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, '{"type":"mcq_single","options":[]}')`;
+  };
+
+  it('finishes the draft a cut off release left, with the words that passed the checks', async () => {
     const i = await item();
-    await db`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) SELECT id, category_id, 'mcq_single', 'easy', 'draft', ${db.json(prompt)} FROM harness.items WHERE id = ${i.id}`;
-    await publish(i);
-    expect(await inGame(i.id)).toMatchObject({ status: 'published', options: 4 });
-    const k = await item();
-    await db`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) SELECT id, category_id, 'mcq_single', 'easy', 'archived', ${db.json(prompt)} FROM harness.items WHERE id = ${k.id}`;
-    await publish(k);
-    expect(await inGame(k.id)).toMatchObject({ status: 'archived' });
+    await left(i.id, 'draft');
+    expect([...await publish(i)]).toEqual([{ stage: 'live', question_id: i.id }]);
+    expect(await inGame(i.id)).toEqual({ status: 'published', en: prompt.en, options: 4 });
+    expect((await db`SELECT difficulty FROM questions WHERE id = ${i.id}`)[0]).toEqual({ difficulty: 'easy' });
+  });
+
+  it('brings nothing back that a person took out, and changes nothing that is in the game', async () => {
+    for (const [status, stage] of [['archived', 'retired'], ['published', 'live']] as const) {
+      const i = await item();
+      await left(i.id, status);
+      expect([...await publish(i)]).toEqual([{ stage, question_id: i.id }]);
+      expect(await inGame(i.id)).toEqual({ status, en: 'The words of before?', options: 0 });
+    }
   });
 
   it('as a draft it waits in the CMS, and the item knows it', async () => {

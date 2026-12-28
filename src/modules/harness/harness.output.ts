@@ -272,7 +272,7 @@ const readQuestionsWait = async (tx: Db, now: Date): Promise<QuestionsWait> => (
 const readLastLook = async (tx: Db): Promise<{ waiting: number; oldest: Date | null }> => (await tx<[{ waiting: number; oldest: Date | null }]>`
   SELECT count(e.at)::int AS waiting, min(e.at) AS oldest
     FROM harness.items i CROSS JOIN LATERAL (SELECT min(created_at) AS at FROM harness.events WHERE item_id = i.id AND type = 'last_look_failed') e
-   WHERE i.mode = 'classic' AND i.stage IN ('localized', 'approved')`)[0];
+   WHERE i.mode = 'classic' AND i.stage IN ('localized', 'approved') AND i.question_id IS NULL`)[0];
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */

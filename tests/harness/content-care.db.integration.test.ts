@@ -112,6 +112,59 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await isOn('live-2')).toBe(false);
   });
 
+  it('takes nothing off that a person called Good, as itself or as its bank question: it waits for a person, who sees why', async () => {
+    const bank = randomUUID();
+    await db.sql`UPDATE room_pool SET item_id = ${poolId(bank)}, payload = jsonb_set(payload, '{id}', to_jsonb(${poolId(bank)}::text)) WHERE item_id = 'live-2'`;
+    const good = (shelf: string, id: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('zone-match', ${shelf}, ${id}, 'good', 'Invented', 'Milo', 'milo-care')`;
+    const mine = ['live-1', poolId(bank)];
+    const wrong: Say = (_checker, q) => ([...mine, 'live-3'].includes(q.id) ? { wrong: true } : undefined);
+    const shownFor = async () => (await kickOffHq.overview()).problems.filter((p) => p.problems.some((x) => x.includes('somebody called it Good'))).map((p) => p.id).sort();
+    try {
+      await contentCare.runDue();
+      await good('kickoff', 'live-1'); await good('types', bank);
+      expect(await shownFor()).toEqual([]);
+      await answer(wrong);
+      await contentCare.runDue();
+      expect((await last()).result).toMatchObject({ confirmed: 9, switchedOff: 1, secondLook: 2, persons: 2 });
+      expect(await Promise.all([...mine, 'live-3'].map(isOn))).toEqual([true, true, false]);
+      expect((await db.sql`SELECT message FROM harness.events WHERE type = 'content_check' AND message LIKE '%for a person%'`)).not.toHaveLength(0);
+      expect(await shownFor()).toEqual([...mine].sort());
+      const item = (await kickOffHq.category(CAT)).items.find((i) => i.id === 'live-1')!;
+      expect(item.checks.map((c) => c.verdict)).toEqual(['other_answer', 'other_answer']);
+      // Not asked about again while it waits; without the mark it is, and then goes off.
+      const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+      expect(asked.map((a) => a.id).filter((id) => mine.includes(id))).toEqual([]);
+      await answer();
+      // Kept by hand, it is the person's and no longer waits.
+      await kickOffHq.setEnabled('live-1', false, 'Ada', item.hash, item.revision);
+      await kickOffHq.setEnabled('live-1', true, 'Ada', item.hash, await revOf('live-1'));
+      expect(await shownFor()).toEqual([poolId(bank)]);
+      await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-care'`;
+      expect(await shownFor()).toEqual([]);
+      await contentCare.runDue();
+      await answer(wrong);
+      await contentCare.runDue();
+      expect(await Promise.all(mine.map(isOn))).toEqual([true, false]);
+    } finally { await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-care'`; }
+  });
+
+  it('waits for a Good mark that is being written, and reads it', async () => {
+    const other = postgres(url!, { max: 1, onnotice: () => undefined });
+    let settled: Promise<unknown> = Promise.resolve();
+    try {
+      await contentCare.runDue();
+      await answer((_checker, q) => (q.id === 'live-1' ? { wrong: true } : undefined));
+      await other.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock_shared(hashtext('harness_good_marks'))`;
+        await tx`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('zone-match', 'kickoff', 'live-1', 'good', 'Invented', 'Milo', 'milo-care')`;
+        settled = contentCare.runDue();
+        await vi.waitFor(async () => expect(await tx`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).not.toHaveLength(0), { timeout: 20_000, interval: 50 });
+      });
+      await settled;
+      expect(await isOn('live-1')).toBe(true);
+    } finally { await settled; await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-care'`; await other.end(); }
+  }, 60_000);
+
   it('keeps a wrong translation on record, leaves it on while only one checker objects (also in turns), and switches it off when both do at once', async () => {
     const fault = (who: string): Say => (checker, q) => (q.id === 'live-3' && checker === who ? { translations: [{ lang: 'tr', problem: 'asks about another cup' }] } : undefined);
     await contentCare.runDue();

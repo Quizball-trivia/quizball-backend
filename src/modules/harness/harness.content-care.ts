@@ -4,8 +4,9 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { gptSample } from './harness.gpt-sample.js';
+import { holdMarks } from './harness.marks.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { bothObject, calledGood, CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -24,6 +25,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 //   one objects                 → stays on, asked again first thing next round (switched off only when both object at once)
 //   "could not confirm it"      → never an objection: asked again in its turn (an objection needs evidence too)
 //   kept by a person            → left alone while it reads as they kept it
+//   both object, a person called it Good → stays on and is not asked again: HQ shows it to a person
 //   a new question, both agree  → added; anything else → never tried again
 // Both read every language as well: a translation that asks something else is an objection like any other.
 // New questions come first from the writer (harness.content_write_items, what HQ's
@@ -606,12 +608,13 @@ export async function kickOffChecked(db: Db): Promise<Map<string, Date>> {
 async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
   if (wanted <= 0) return [];
   const hashes = await currentHashes(db);
-  type Check = { item_id: string; checker: string; content_hash: string; verdict: string; checked_at: Date };
-  const checks = await db<Check[]>`SELECT item_id, checker, content_hash, verdict, checked_at FROM content_checks WHERE game = ${GAME}`;
+  type Check = { item_id: string; checker: string; model: string | null; content_hash: string; verdict: string; checked_at: Date; run: string | null };
+  const checks = await db<Check[]>`SELECT item_id, checker, model, content_hash, verdict, checked_at, review_run AS run FROM content_checks WHERE game = ${GAME}`;
   const daily = new Set<string>(DAILY);
   const again = new Set(await gptSample(db, GAME));
   const now = new Map<string, Check[]>();
   for (const c of checks) if (hashes.get(c.item_id) === c.content_hash) now.set(c.item_id, [...(now.get(c.item_id) ?? []), c]);
+  const persons = await calledGood(db, [...now].flatMap(([id, c]) => (bothObject(c) ? [id] : [])));
   // When a round last asked each question, whatever came back: a checker that skips it or stays unsure leaves no newer
   // record, and the doubted ones take turns by this (the one asked longest ago first), not by their oldest objection.
   const asked = new Map((await db<Array<{ id: string; at: Date }>>`
@@ -620,7 +623,8 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
   const ranked = [...hashes.keys()].flatMap((id) => {
     const cur = now.get(id) ?? [];
     // Kept by a person as it reads now: the round would leave it alone anyway (settle), so it takes no place in one.
-    if (cur.some((c) => c.checker === 'person')) return [];
+    // One both object to and a person called Good waits for a person.
+    if (cur.some((c) => c.checker === 'person') || persons.has(id)) return [];
     const against = cur.filter((c) => daily.has(c.checker) && c.verdict !== 'ok' && c.verdict !== 'unsure').map((c) => c.checked_at.getTime());
     const seen = cur.filter((c) => daily.has(c.checker)).map((c) => c.checked_at.getTime());
     return [{ id, objected: against.length > 0, tried: asked.get(id) ?? -1, first: against.length ? Math.min(...against) : 0, few: cur.length < 2, last: seen.length ? Math.max(...seen) : -1, tie: hex(id) }];
@@ -818,6 +822,12 @@ async function settle(round: Round): Promise<void> {
       if (bad.hold) await tx`UPDATE harness.policies SET value = 'false'::jsonb, updated_at = now() WHERE key = ${`content_check.${GAME}.on`}`;
       return giveUp(tx, round, bad.hold ? `${bad.why}. Nothing was changed and the daily check was switched off: look at the checkers first` : bad.why, bad.hold ? 'held' : 'failed', tally());
     }
+    // A second Claude neither takes a live question off nor takes back what Codex said against it.
+    const standing = standsIn(answers);
+    const objected = standing ? [] : results.filter((r) => r.outcome === 'switchedOff').map((r) => r.asked.id);
+    if (objected.length > 0) await holdMarks(tx);
+    const persons = await calledGood(tx, objected);
+    for (const r of results) if (persons.has(r.asked.id)) r.outcome = 'secondLook';
     const [{ n: offToday } = { n: 0 }] = await tx<Array<{ n: number }>>`
       SELECT count(*)::int AS n FROM content_changes WHERE game = ${GAME} AND actor = 'daily check' AND action = 'switched_off'
          AND (at AT TIME ZONE 'Asia/Tbilisi')::date = (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
@@ -826,8 +836,6 @@ async function settle(round: Round): Promise<void> {
     if (results.filter((r) => !r.asked.candidate && !r.asked.doubted).length < ENOUGH_TO_JUDGE) {
       for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
     }
-    // A second Claude neither takes a live question off nor takes back what Codex said against it.
-    const standing = standsIn(answers);
     const heldAgainst = (id: string) => now.get(id)!.some((b) => b.checker === 'codex' && objects(b.verdict));
     if (standing) for (const r of results) if (r.outcome === 'switchedOff' || (r.outcome === 'confirmed' && heldAgainst(r.asked.id))) r.outcome = 'secondLook';
     // Before anything goes live: every record of this version, read under the publish lock (a blind re-check or an
@@ -911,12 +919,12 @@ async function settle(round: Round): Promise<void> {
       // Asked once per version: decided either way, it is off the list (its checks say why).
       if (r.asked.candidate?.pooled) await tx`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${r.asked.id} AND content_hash = ${r.asked.hash}`;
     }
-    const result = tally();
+    const result = { ...tally(), persons: persons.size };
     await warnThin(tx, results.filter((r) => r.outcome === 'switchedOff').map((r) => r.asked.id));
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await releaseWritten(tx, round);
-    await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', ${result.switchedOff ? 'warn' : 'info'},
-      ${`Kick Off check ${round.number}: ${result.confirmed} confirmed, ${result.switchedOff} switched off, ${result.added} added, ${result.secondLook} to look at again`})`;
+    await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', ${result.switchedOff || result.persons ? 'warn' : 'info'},
+      ${`Kick Off check ${round.number}: ${result.confirmed} confirmed, ${result.switchedOff} switched off, ${result.added} added, ${result.secondLook} to look at again${result.persons ? `, ${result.persons} of them for a person: both checkers object, and somebody called ${result.persons === 1 ? 'it' : 'them'} Good` : ''}`})`;
   });
   zoneCategoryCatalog.forget();
 }

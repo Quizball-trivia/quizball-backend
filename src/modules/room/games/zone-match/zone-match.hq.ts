@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { BadRequestError, ConflictError, NotFoundError } from '../../../../core/errors.js';
 import { sql } from '../../../../db/index.js';
 import { ZONE_DRAFT_MIN, ZONE_DRAFT_POOL } from './zone-match.engine.js';
-import { contentChecks, contentHash, heldElsewhere, loadable, ZONE_PUBLISH_LOCK, type ContentCheck } from '../../content-checks.js';
+import { bothObject, calledGood, contentChecks, contentHash, heldElsewhere, loadable, ZONE_PUBLISH_LOCK, type ContentCheck } from '../../content-checks.js';
 import { languageGaps } from '../../room.languages.js';
 import { ROOM_LOCALES } from '../../room.types.js';
 import { zoneCategoryCatalog, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from './zone-match.categories.js';
@@ -67,6 +67,9 @@ function itemOf(row: Row): KickOffItem & { categoryId: string | null; categoryNa
   };
 }
 
+/** What to do about it: switching on by hand is what keeps a question against the checkers (setEnabled). */
+const FOR_A_PERSON = 'Both checkers object, and somebody called it Good: a person decides. Switch it off, or off and on again to keep it';
+
 type Loaded = ReturnType<typeof itemOf>;
 async function load(categoryId?: string): Promise<Loaded[]> {
   // was_live: this very version was live and a person or the daily check switched it off (setEnabled's own test).
@@ -84,8 +87,10 @@ async function load(categoryId?: string): Promise<Loaded[]> {
   // A question a show or the Weekend League holds cannot be switched on (setEnabled refuses it again when clicked).
   const held = await heldElsewhere(sql, rows.filter((r) => !r.enabled).map((r) => ({ item_id: r.item_id, prompt: r.payload.prompt })));
   const checks = await contentChecks.current('zone_match', new Map(rows.map((r) => [r.item_id, contentHash(r.payload)])), categoryId ? rows.map((r) => r.item_id) : undefined);
+  const persons = await calledGood(sql, items.filter((i) => i.enabled && bothObject(checks.get(i.id) ?? [])).map((i) => i.id));
   for (const item of items) {
     item.checks = checks.get(item.id) ?? [];
+    if (persons.has(item.id) && !item.checks.some((c) => c.checker === 'person')) item.problems.push(FOR_A_PERSON);
     item.approved = loadable(item.checks.map((c) => ({ ...c, content_hash: item.hash, review_run: c.run, checked_at: c.at })), item.hash, item.type === 'stat' ? 'stat' : 'mcq');
     const byAi = loadable(item.checks.filter((c) => c.checker !== 'person').map((c) => ({ ...c, content_hash: item.hash, review_run: c.run, checked_at: c.at })), item.hash, item.type === 'stat' ? 'stat' : 'mcq');
     if (held.has(item.id)) item.problems.push('A show or a Weekend League uses it');
@@ -109,7 +114,8 @@ async function loadAll(): Promise<Loaded[]> {
   const [row] = await sql<Array<{ stamp: string }>>`
     SELECT concat_ws('|', (SELECT concat_ws(',', count(*), count(*) FILTER (WHERE enabled), max(updated_at)) FROM room_pool WHERE game = 'zone_match'),
                           (SELECT concat_ws(',', count(*), max(checked_at), sum(hashtext(concat_ws('|', item_id, checker, content_hash, verdict, review_run)))::text)
-                             FROM content_checks WHERE game = 'zone_match')) AS stamp`;
+                             FROM content_checks WHERE game = 'zone_match'),
+                          (SELECT concat_ws(',', count(*), max(marked_at)) FROM harness.content_marks WHERE mark = 'good')) AS stamp`;
   const stamp = row?.stamp ?? '';
   if (!whole || whole.stamp !== stamp || !stamp || Date.now() - whole.at > WHOLE_FOR_MS) {
     const items = load();

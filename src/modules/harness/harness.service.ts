@@ -1,4 +1,5 @@
 import { contentMap } from './harness.content-map.js';
+import { daysBack } from './harness.days.back.js';
 import { hurtDays, type HurtDay } from './harness.days.hurt.js';
 import { daysBeingRead } from './harness.days.judge.js';
 import { drawnDays, isDrawnGame } from './harness.days.drawn.js';
@@ -566,6 +567,17 @@ export const harnessService = {
   },
   async undoHurtDay(day: HurtDay & { plan: string }, userId: string | null | undefined) {
     return hurtDays.undo(day, who(await hqService.actingMember(userId)));
+  },
+  /** A stored day is taken back, and put back (harness.days.back.ts). */
+  async takeDayBack(day: HurtDay, userId: string | null | undefined) {
+    const out = await daysBack.take(day, who(await hqService.actingMember(userId)));
+    contentMap.clearCache();
+    return out;
+  },
+  async undoDayBack(day: HurtDay & { plan: string }, userId: string | null | undefined) {
+    const out = await daysBack.undo(day, who(await hqService.actingMember(userId)));
+    contentMap.clearCache();
+    return out;
   },
   /** Minuto, blocked by clashes: the owner releases one of the goals that block a day (never done automatically). */
   async releaseDayRound(game: string, id: string, version: string, userId: string | null | undefined) {

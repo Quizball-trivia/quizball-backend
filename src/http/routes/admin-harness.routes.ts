@@ -142,6 +142,9 @@ router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSch
 router.get('/hurt-days', harnessController.hurtDays);
 router.post('/hurt-days/:game/:day/remake', validate({ params: contentDayParamSchema, body: hurtDayBodySchema }), harnessController.remakeHurtDay);
 router.post('/hurt-days/:game/:day/undo', validate({ params: contentDayParamSchema, body: undoHurtDayBodySchema }), harnessController.undoHurtDay);
+router.get('/days-back/:game', validate({ params: dayGameParamSchema }), harnessController.daysBack);
+router.post('/days-back/:game/:day/take', validate({ params: contentDayParamSchema, body: hurtDayBodySchema }), harnessController.takeDayBack);
+router.post('/days-back/:game/:day/undo', validate({ params: contentDayParamSchema, body: undoHurtDayBodySchema }), harnessController.undoDayBack);
 router.get('/days', harnessController.days);
 router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
 router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);

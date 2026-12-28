@@ -66,7 +66,7 @@ export function isTeamName(text: string): boolean | null {
   return installed.has('club') ? current.some((teams) => teams.all(text).length > 0) : null;
 }
 
-/** An older release (its id begins with its date) loaded later changes nothing: servers read alike whatever came first. */
+/** An older release (the loader takes only ids that sort by date) loaded later changes nothing: servers read alike whatever came first. */
 export function installTeamNames(kind: string, names: TeamNames | null, release = ''): void {
   if (names && release && release < (installed.get(kind)?.release ?? '')) return;
   if (names) installed.set(kind, { names, release });

@@ -9,7 +9,7 @@ describe('the team names in use', () => {
 
   it('are those of the newest release, whatever was loaded last', () => {
     const [older, newer, nations] = [names('club', 'Oddmere'), names('club', 'Vellmora'), names('nation', 'Vestrania')];
-    const load = [() => installTeamNames('club', older, 'teams-2031-02-03b'), () => installTeamNames('club', newer, 'teams-2031-03-01'), () => installTeamNames('nation', nations, 'teams-2031-02-03b')];
+    const load = [() => installTeamNames('club', older, 'tenable-2031-02-03b'), () => installTeamNames('club', newer, 'tenable-2031-03-01'), () => installTeamNames('nation', nations, 'tenable-2031-02-03b')];
     for (const order of [[0, 1, 2], [1, 0, 2], [2, 1, 0], [0, 2, 1, 0]]) {
       installTeamNames('club', null);
       installTeamNames('nation', null);
@@ -20,8 +20,8 @@ describe('the team names in use', () => {
   });
 
   it('are read again when the same release is loaded again', () => {
-    installTeamNames('club', names('club', 'Oddmere'), 'teams-2031-03-01');
-    installTeamNames('club', names('club', 'Vellmora'), 'teams-2031-03-01');
+    installTeamNames('club', names('club', 'Oddmere'), 'tenable-2031-03-01');
+    installTeamNames('club', names('club', 'Vellmora'), 'tenable-2031-03-01');
     expect(isTeamName('Vellmora')).toBe(true);
   });
 });

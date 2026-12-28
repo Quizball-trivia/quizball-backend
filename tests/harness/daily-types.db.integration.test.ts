@@ -44,7 +44,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     const letter = (names: string[]) => names.map((n) => Object.entries((ask.items ?? ask.options) as Record<string, string>).find(([, t]) => t === n)![0]);
     switch (step) {
       case 'judge': return { verdict: 'good', reasons: ['interesting'], right: 55, doubt: '', why: 'A nice one' };
-      case 'answer': return { verdict: 'ok', how: 'known', answer:
+      case 'answer': return { verdict: 'ok', how: 'known', also: [], answer:
         r!.kind === 'career_path' || r!.kind === 'clue_chain' ? p.display_answer.en : r!.kind === 'true_false' ? String(p.options[0].is_correct)
         : r!.kind === 'put_in_order' ? letter(p.items.map((i: J) => i.label.en)) : r!.kind === 'imposter_multi_select' ? letter(p.options.filter((o: J) => o.is_correct).map((o: J) => o.text.en))
         : r!.kind === 'high_low' ? p.matchups.map((m: J) => [m.left_value, m.right_value]) : r!.kind === 'pass_chain' ? [] : p.answer_groups.map((g: J) => g.display.en) };

@@ -62,6 +62,17 @@ export const kickOffPoolId = (questionId: ReturnType<typeof sql>) => sql`'zq-' |
 /** The pool id of the number question made from a bank question whose answer is a number (`zs-` of `bank:<id>`). */
 export const kickOffStatPoolId = (questionId: ReturnType<typeof sql>) => sql`'zs-' || left(encode(sha256(convert_to('bank:' || ${questionId}::text, 'UTF8')), 'hex'), 16)`;
 
+/** Which of these Kick Off questions a person called Good, themselves or as the bank question they came from: no checker takes them off, a person decides. */
+export async function calledGood(db: typeof sql, poolIds: readonly string[]): Promise<Set<string>> {
+  if (poolIds.length === 0) return new Set();
+  const rows = await db<Array<{ id: string }>>`
+    WITH good AS (SELECT shelf, item_id FROM harness.content_marks WHERE mark = 'good' AND shelf IN ('kickoff', 'bank', 'types', 'partner'))
+    SELECT DISTINCT id FROM (SELECT item_id AS id FROM good WHERE shelf = 'kickoff'
+      UNION ALL SELECT ${kickOffPoolId(db`item_id`)} FROM good WHERE shelf <> 'kickoff' UNION ALL SELECT ${kickOffStatPoolId(db`item_id`)} FROM good WHERE shelf <> 'kickoff') g
+     WHERE id = ANY(${poolIds as string[]}::text[])`;
+  return new Set(rows.map((r) => r.id));
+}
+
 /**
  * Whether Kick Off has this bank question in its pool, live or waiting: as itself, as a number question made from it,
  * or as any question with the same words in any language (a written one, or another bank row), as heldElsewhere
@@ -153,6 +164,12 @@ export function loadable(checks: ReadonlyArray<Check>, hash: string, kind: 'mcq'
 
 /** The daily check switches off at most this many questions a day. */
 export const ZONE_OFF_PER_DAY = 10;
+
+/** Pure: whether both daily checkers object to it as it reads now, in one round and each of its own maker. */
+export function bothObject(checks: ReadonlyArray<{ checker: string; model: string | null; verdict: string; run?: string | null }>): boolean {
+  const daily = checks.filter((c) => DAILY_CHECKERS.has(c.checker));
+  return daily.length === DAILY_CHECKERS.size && Boolean(daily[0]!.run) && daily.every((c) => c.run === daily[0]!.run && c.verdict !== 'ok' && c.verdict !== 'unsure' && modelFamily(c.model) === CHECKER_FAMILY[c.checker]);
+}
 
 /**
  * Pure: whether a question that is live now, unchanged, stays live through a reload. A person's word decides. A

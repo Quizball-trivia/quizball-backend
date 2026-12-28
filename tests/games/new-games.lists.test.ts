@@ -6,11 +6,12 @@ import '../setup.js';
 vi.mock('../../src/modules/games/new-games.js', async (original) => {
   const { MOON_BALL } = await import('./moon-ball.js');
   const actual = await original<typeof import('../../src/modules/games/new-games.js')>();
-  return { ...actual, ...actual.listNewGames({ 'moon-ball': MOON_BALL }) };
+  return { ...actual, ...actual.listNewGames({ ...actual.NEW_GAMES, 'moon-ball': MOON_BALL }) };
 });
-vi.mock('../../src/modules/new-games/new-games.code.js', async () => {
+vi.mock('../../src/modules/new-games/new-games.code.js', async (original) => {
   const { MOON_CODE } = await import('./moon-ball.js');
-  return { NEW_GAME_CODE: { 'moon-ball': MOON_CODE }, codeOf: (key: string) => (key === 'moon-ball' ? MOON_CODE : undefined) };
+  const actual = await original<typeof import('../../src/modules/new-games/new-games.code.js')>();
+  return { NEW_GAME_CODE: { ...actual.NEW_GAME_CODE, 'moon-ball': MOON_CODE }, codeOf: (key: string) => (key === 'moon-ball' ? MOON_CODE : actual.codeOf(key)) };
 });
 // The one line of its migration.
 vi.mock('node:fs', async (original) => {

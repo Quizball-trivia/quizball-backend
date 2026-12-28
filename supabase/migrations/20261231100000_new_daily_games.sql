@@ -104,7 +104,12 @@ BEGIN
   body := pg_get_functiondef('hq.daily_coverage()'::regprocedure);
   old := 'FOREACH g IN ARRAY v_games LOOP';
   IF (length(body) - length(replace(body, old, ''))) / length(old) <> 1 THEN RAISE EXCEPTION 'hq.daily_coverage is not as expected: add the new games to it by hand'; END IF;
-  EXECUTE replace(body, old, 'FOREACH g IN ARRAY v_games || ARRAY(SELECT replace(n.key, ''-'', ''_'') FROM harness.new_games n ORDER BY n.key) LOOP');
+  body := replace(body, old, 'FOREACH g IN ARRAY v_games || ARRAY(SELECT replace(n.key, ''-'', ''_'') FROM harness.new_games n
+      WHERE EXISTS (SELECT 1 FROM harness.policies p WHERE p.key = ''days.'' || n.key || ''.store'' AND p.value = ''true''::jsonb) ORDER BY n.key) LOOP');
+  -- Before its first stored day a new game is not open yet, so no day is missing there.
+  old := 'WHERE x.day = d::date)'', g || ''_days'')';
+  IF (length(body) - length(replace(body, old, ''))) / length(old) <> 1 THEN RAISE EXCEPTION 'hq.daily_coverage is not as expected: add the new games to it by hand'; END IF;
+  EXECUTE replace(body, old, 'WHERE x.day = d::date) AND d::date >= (SELECT coalesce(min(y.day), $1) FROM public.%1$I y)'', g || ''_days'')');
 END $$;
 
 NOTIFY pgrst, 'reload schema';

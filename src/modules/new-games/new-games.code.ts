@@ -38,6 +38,8 @@ export interface NewGameCode<State extends Clocked, P extends Part> {
   over(state: State): { score: number; secs: number } | null;
   /** How many puzzles were in front of the player so far: only those can be reported. */
   seen(state: State): number;
+  /** How many he answered himself, right or wrong. A run without one earns nothing: a clock that ran out is no answer. */
+  answered(state: State): number;
   /** What the player gets. No answer before he has given his own. `parts` is null when the day was corrected since. */
   view(state: State, parts: readonly P[] | null, now: number): object;
   /** What anybody may see of a day that is over. */

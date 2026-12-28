@@ -216,7 +216,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       if (d.beside && d.beside !== besidesOf(await versionsOf(tx, plan.game), d.day)) return say(d.day, 'other days changed since: plan it again');
-      if (plan.other && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'its list was changed or given to another day since: plan it again');
+      if ((await maker?.spoilt?.(tx, [d.after]))?.has(d.day)) return say(d.day, `${plan.other ? 'its list was changed or given' : 'something of it was given'} to another day since: plan it again`);
       // The caller is asked first: one of them writes down for himself that a day was played.
       const stop = (await hooks.guard?.(tx)) ?? (await played(tx, plan.game, d.day));
       if (stop) return say(d.day, stop);

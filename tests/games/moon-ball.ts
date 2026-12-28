@@ -40,6 +40,7 @@ export const MOON_CODE: NewGameCode<MoonState, MoonPart> = {
   // The right club is first in this invented game, so a run needs no look at the day to know its points.
   over: (s) => (s.ended === null ? null : { score: s.picks.filter((p) => p === 0).length * 10, secs: Math.round((s.ended - s.began!) / 1000) }),
   seen: (s) => s.picks.length + (s.open ? 1 : 0),
+  answered: (s) => s.picks.filter((p) => p !== null).length,
   view: (s, parts) => {
     const now = parts?.[s.picks.length];
     return { picks: s.picks, right: parts && s.picks.map((_, i) => parts[i]!.answer), question: s.open && now ? { players: now.players, clubs: now.clubs } : null };

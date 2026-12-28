@@ -24,6 +24,11 @@ export function deal(code: Pick<AnyNewGame, 'clash' | 'arrange'>, size: number, 
   return day.length === size ? code.arrange?.(day) ?? day : null;
 }
 
+interface Used { day: string; keys: string[] }
+const within = (a: string, b: string, days: number): boolean => Math.abs(Date.parse(a) - Date.parse(b)) <= days * DAY_MS;
+const storedParts = (tx: Parameters<DayMaker['rows']>[0], game: ListedGame, first: string, last: string) =>
+  tx.unsafe<Array<{ day: string; content: unknown }>>(`SELECT day::text AS day, content FROM public.${game.days} WHERE day BETWEEN $1::date AND $2::date`, [addDays(first, -game.rest), addDays(last, game.rest)]);
+
 export function makerFor(game: ListedGame, code: AnyNewGame): DayMaker {
   const calendar = createDailyCalendar({ contentStart: game.starts, rankedStart: game.ranked, publishedDays: 'open' });
   return {
@@ -33,23 +38,42 @@ export function makerFor(game: ListedGame, code: AnyNewGame): DayMaker {
     async rows(tx, days, today, seedOf = () => randomInt(0, 0x1_0000_0000), avoid = new Set(), kept = new Map()) {
       if (days.length === 0) return [];
       const [first, last] = [[...days].sort()[0]!, [...days].sort().at(-1)!];
-      const near = await tx.unsafe<Array<{ content: unknown }>>(`SELECT content FROM public.${game.days} WHERE day BETWEEN $1::date AND $2::date`, [addDays(first, -game.rest), addDays(last, game.rest)]);
-      const taken = new Set([...avoid, ...near.flatMap((r) => partsOf(r.content).map((p) => p.key))]);
-      const stays = new Map(days.map((day) => { const k = kept.get(day); return [day, partsOf(k?.row.content).filter((p) => k!.keys.has(p.key) && !taken.has(p.key))] as const; }));
-      for (const stay of stays.values()) for (const p of stay) taken.add(p.key);
+      const used: Used[] = (await storedParts(tx, game, first, last)).map((r) => ({ day: r.day, keys: partsOf(r.content).map((p) => p.key) }));
+      const takenFor = (day: string) => new Set([...avoid, ...used.filter((u) => within(u.day, day, game.rest)).flatMap((u) => u.keys)]);
+      const stays = new Map<string, Part[]>();
+      for (const day of days) {
+        const [k, taken] = [kept.get(day), takenFor(day)];
+        const stay = partsOf(k?.row.content).filter((p) => k!.keys.has(p.key) && !taken.has(p.key));
+        stays.set(day, stay);
+        if (stay.length) used.push({ day, keys: stay.map((p) => p.key) });
+      }
       const need = days.length * game.puzzles;
-      const offer = (await code.make(tx, { count: need * 3, today, random: seeded(seedOf()), taken })).map((p) => code.part.parse(p) as Part);
+      // What no day of these may have is not asked for; the rest is seen day by day.
+      const never = days.map(takenFor).reduce((all, one) => new Set([...all].filter((k) => one.has(k))));
+      const offer = (await code.make(tx, { count: need * 3 + new Set(used.flatMap((u) => u.keys)).size, today, random: seeded(seedOf()), taken: never })).map((p) => code.part.parse(p) as Part);
       const out: MadeDay[] = [];
       for (const day of days) {
-        const parts = deal(code, game.puzzles, offer, stays.get(day)!, taken);
+        // One that was not asked at all comes before one that has rested.
+        const asked = new Set(used.flatMap((u) => u.keys));
+        const parts = deal(code, game.puzzles, [...offer.filter((p) => !asked.has(p.key)), ...offer.filter((p) => asked.has(p.key))], stays.get(day)!, takenFor(day));
         if (!parts) break;
-        for (const p of parts) taken.add(p.key);
+        used.push({ day, keys: parts.map((p) => p.key) });
         const content = { parts };
         const lacking = lackingLanguages(content);
         if (lacking.length) throw new Error(`${game.name}: not in all twelve languages, ${lacking.slice(0, 3).join('; ')}`);
         out.push({ day, number: calendar.dayNumber(day), contentVersion: contentHash(content), content });
       }
       return out;
+    },
+    /** Two that were made at the same time can hold the same puzzle: the second does not go in. */
+    async spoilt(tx, rows) {
+      if (rows.length === 0) return new Set();
+      const days = rows.map((r) => r.day).sort();
+      const stored = await storedParts(tx, game, days[0]!, days.at(-1)!);
+      return new Set(rows.filter((r) => {
+        const keys = new Set(partsOf(r.content).map((p) => p.key));
+        return stored.some((s) => s.day !== r.day && within(s.day, r.day, game.rest) && partsOf(s.content).some((p) => keys.has(p.key)));
+      }).map((r) => r.day));
     },
     items: async (_tx, rows) => rows.map((r) => partsOf(r.content).map((p): JudgedItem => { const { title, lines } = code.show(p); return { key: p.key, text: `${title}: ${lines.join('; ')}` }; })),
   };

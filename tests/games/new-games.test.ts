@@ -63,7 +63,7 @@ describe('the days of a new game', () => {
   const [game] = listNewGames({ 'moon-ball': MOON_BALL }).newGames;
   const maker = makerFor(game!, MOON_CODE);
   const days = Array.from({ length: 30 }, (_, i) => new Date(Date.UTC(2027, 0, 4 + i)).toISOString().slice(0, 10));
-  const stored = (rows: Array<{ content: unknown }> = []) => ({ unsafe: async () => rows }) as never;
+  const stored = (rows: Array<{ day?: string; content: unknown }> = []) => ({ unsafe: async () => rows }) as never;
   const keys = (rows: ReadonlyArray<{ content: object }>) => rows.flatMap((r) => (r.content as { parts: Array<{ key: string }> }).parts.map((p) => p.key));
 
   it('are full, ask nothing twice while it rests, and are the same for the same draw', async () => {
@@ -102,6 +102,24 @@ describe('the days of a new game', () => {
     expect(deal({ arrange: (p) => [...p].reverse() }, 2, parts, [], new Set(['a1']))!.map((p) => p.key)).toEqual(['b1', 'a2']);
   });
 
+  it('ask a puzzle again once it has rested, and one nobody was asked before that', async () => {
+    const small = (clubs: number) => { moon.clubs = clubs; return makerFor({ ...game!, puzzles: 1, rest: 1 }, MOON_CODE).rows(stored(), days.slice(0, 10), '2027-01-04', () => 7).finally(() => { moon.clubs = 200; }); };
+    const two = keys(await small(2));
+    expect(two).toHaveLength(10);
+    expect(two.every((k, i) => k !== two[i - 1])).toBe(true);
+    expect(keys(await small(1))).toHaveLength(1);
+    expect(new Set(keys(await small(10))).size).toBe(10);
+  });
+
+  it('do not go in beside a day that got the same puzzle meanwhile', async () => {
+    const [made] = await maker.rows(stored(), ['2027-02-10'], '2027-01-04', () => 7);
+    const spoilt = async (day: string) => [...await maker.spoilt!(stored([{ day, content: made!.content }]), [made!])];
+    expect(await spoilt('2027-02-12')).toEqual(['2027-02-10']);
+    expect(await spoilt('2027-03-02')).toEqual(['2027-02-10']);
+    expect(await spoilt('2027-03-03')).toEqual([]);
+    expect(await spoilt('2027-02-10')).toEqual([]);
+  });
+
   it('are read in HQ with their answers and the languages they have', async () => {
     const [day] = await maker.rows(stored(), [days[0]!], days[0]!, () => 7);
     const read = newDayReader(MOON_CODE).read(day!.content, 'day');
@@ -111,8 +129,11 @@ describe('the days of a new game', () => {
   });
 });
 
-it('a text counts as one when it has English, and lacks what is empty', () => {
+it('a text is anything in languages, and lacks what is empty, English too', () => {
   const all = Object.fromEntries(ROOM_LOCALES.map((l) => [l, 'x']));
   expect(lackingLanguages({ a: [all, { b: all }], n: 3, s: 'x' })).toEqual([]);
   expect(lackingLanguages({ a: [all, { b: { ...all, ka: ' ', el: undefined } }] })).toEqual(['a[1].b: ka, el']);
+  const { en: _en, ...rest } = all;
+  expect(lackingLanguages({ a: rest, b: { ...all, en: null } })).toEqual(['a: en', 'b: en']);
+  expect(lackingLanguages({ id: 'club-1' })).toEqual([]);
 });

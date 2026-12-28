@@ -38,11 +38,11 @@ export function createNewGame(game: ListedGame, code: AnyNewGame) {
       completion: (s) => { const end = code.over(s); return end && { score: end.score, stat: end.secs }; },
       publicState: (s, run, day, now, extra) => ({
         open: !!s.open, deadline: s.open && s.dl ? new Date(s.dl).toISOString() : null, score: 0,
-        ...code.view(s, day?.parts ?? null, now), ...code.over(s), fresh: code.seen(s) === 0, day: run.day, done: code.over(s) !== null, ranked: extra.ranked, serverNow: new Date(now).toISOString(), ...(extra.rank !== undefined && { rank: extra.rank }),
+        ...code.view(s, day?.parts ?? null, now), ...code.over(s), fresh: code.seen(s) === 0, seen: code.seen(s), day: run.day, done: code.over(s) !== null, ranked: extra.ranked, serverNow: new Date(now).toISOString(), ...(extra.rank !== undefined && { rank: extra.rank }),
       }),
     },
     {
-      rewards: { game: game.id, good: (s) => (code.over(s)?.score ?? 0) >= game.best, played: (s) => code.seen(s) > 0 },
+      rewards: { game: game.id, good: (s) => (code.over(s)?.score ?? 0) >= game.best, played: (s) => code.answered(s) > 0 },
       calendar: calendarOf(game), rankedFrom: game.ranked, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database',
     },
   );

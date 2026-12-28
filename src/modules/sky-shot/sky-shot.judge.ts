@@ -15,9 +15,10 @@ import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js'
  * The Sky Shot judge. The stored list of a question answers at once; a typed answer it does not know (a spelling in
  * another script, an answer nobody listed) is checked by a model, once: the verdict is stored (sky_shot_judgements),
  * every later player who types the same gets it at once, and HQ reviews it. The model first says what it knows; when
- * it is not sure and the question is open, one web search follows. The player waits about ten seconds at most: a search
- * that takes longer finishes on its own and answers whoever types the same next. A question with a finite list only
- * ever accepts what the list holds: there the judge says which stored answer was meant, and a "fits" for anything
+ * it is not sure and the question is open, one web search follows. In the daily game no player waits for that search:
+ * `judgeNow` says 'later' and the search runs in the background (sky-shot.lookups.ts, `settleLater`). The Monday show,
+ * where everybody shares one clock, waits for it as long as its clock allows (`judge`). A question with a finite list
+ * only ever accepts what the list holds: there the judge says which stored answer was meant, and a "fits" for anything
  * else is kept for HQ as a possible gap in the list.
  */
 /**
@@ -37,6 +38,8 @@ export interface JudgementStore {
    * a search's brings the earlier ones to its own (`outranks`).
    */
   put(questionId: string, key: string, row: NewJudgement): Promise<StoredJudgement>;
+  /** The stored verdict, when nobody typed it just now: no player is counted. */
+  peek?(questionId: string, key: string): Promise<StoredJudgement | null>;
   /** The verdict that stands on the answer of this name (`standing`), whatever spelling brought it up; null when there is none. */
   named(questionId: string, name: string): Promise<StoredJudgement | null>;
   /** One more player typed it (one who waited for another player's check). */
@@ -68,6 +71,11 @@ export const judgementStore: JudgementStore = {
     const [row] = await sql<Row[]>`
       UPDATE sky_shot_judgements SET asked = asked + 1 WHERE question_id = ${questionId} AND key = ${key}
       RETURNING fits, name, tier, answer_id, unsure, searched, review`;
+    return row ? stored(row) : null;
+  },
+  async peek(questionId, key) {
+    const [row] = await sql<Row[]>`
+      SELECT fits, name, tier, answer_id, unsure, searched, review FROM sky_shot_judgements WHERE question_id = ${questionId} AND key = ${key}`;
     return row ? stored(row) : null;
   },
   async put(questionId, key, row) {
@@ -148,20 +156,9 @@ export interface JudgeDeps {
   search: Check;
   enabled: () => boolean;
   take: (step: CheckStep, pool: CheckPool) => Promise<boolean>;
-  /** Whether the model's memory mostly leaves this question's answers open: then the search starts beside it. */
-  doubtful?: (questionId: string) => Promise<boolean>;
-}
-/** Judged answers a question needs before its past says anything, and the share of them the model did not know. */
-const DOUBTFUL_FROM = 5;
-const DOUBTFUL_SHARE = 0.4;
-export async function doubtful(questionId: string): Promise<boolean> {
-  const [row] = await sql<Array<{ judged: number; open: number }>>`
-    SELECT count(*)::int AS judged, count(*) FILTER (WHERE searched OR unsure)::int AS open
-      FROM sky_shot_judgements WHERE question_id = ${questionId} AND answer_id IS NULL`;
-  return row !== undefined && row.judged >= DOUBTFUL_FROM && row.open >= row.judged * DOUBTFUL_SHARE;
 }
 const live: JudgeDeps = {
-  store: judgementStore, recall, search, enabled: checksEnabled, take: (step, pool) => takeFrom(pool, step), doubtful,
+  store: judgementStore, recall, search, enabled: checksEnabled, take: (step, pool) => takeFrom(pool, step),
 };
 
 /** Nobody waits for a search past `waitMs`; it may still finish and be stored. */
@@ -170,8 +167,10 @@ const SEARCH_MS = 25_000;
 const MIN_WAIT_MS = 250;
 /** A search on the subscription takes 7 to 9 seconds: with less than this left it goes on without the player, for whoever types the answer next. */
 const SEAT_SEARCH_MS = 7_000;
-/** The longest a player waits on the subscription: what the model knows (2 to 4 seconds), then a search. The page gives up after 12 seconds; it may be 11_000 once it waits 18. */
-export const SEAT_WAIT_MS = 9_500;
+/** The longest a player of the daily game waits for a verdict: what the model knows comes within 4 seconds 96 times in 100. */
+export const NOW_WAIT_MS = 4_000;
+/** Memory asked again in the background may take its time. */
+const RECALL_LATER_MS = 15_000;
 /** Less time than this and the model is not asked at all. */
 const MIN_ASK_MS = 1_500;
 
@@ -200,6 +199,91 @@ export function knownVerdict(prompt: SkyShotPrompt, matcher: Matcher, typed: str
   return row ? storedVerdict(prompt, matcher, row) : null;
 }
 
+/** The model's doubt, which no search and nobody in HQ settled: a search still may. */
+const isDoubt = (prompt: SkyShotPrompt, row: StoredJudgement): boolean => row.unsure && row.searched === false && row.pending !== false && prompt.open;
+
+/** What our own career records say (a trial on staging); null when they say nothing in time. */
+async function careerFact(prompt: SkyShotPrompt, matcher: Matcher, typed: string, left: number): Promise<Verdict | null> {
+  if (config.NODE_ENV !== 'staging' || config.FOOTBALL_CAREER_PILOT !== 'on' || left < MIN_WAIT_MS || matcher.find(typed) !== null) return null;
+  return within(skyFact(sql, prompt, typed).catch(() => null), Math.min(400, left));
+}
+
+/** Players of one pool who type the same new answer at the same moment share one question to the model (in this process). */
+const askingNow = new Map<string, Promise<Verdict | null | 'later'>>();
+
+/** Null can also mean that somebody else's doubt of the same answer was stored first: that one still wants its search. */
+async function leftOpen(prompt: SkyShotPrompt, key: string, deps: JudgeDeps): Promise<boolean> {
+  const row = await (deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key));
+  return row !== null && isDoubt(prompt, row);
+}
+
+/**
+ * The daily game's verdict while the player waits: the stored one, or what the model knows. 'later': a search has to
+ * settle it, or the model was too slow; the player goes on. Null: nobody can (it was searched already, or no check is
+ * left for this answer).
+ */
+export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps = live): Promise<Verdict | null | 'later'> {
+  const started = Date.now();
+  const key = answerKey(typed);
+  if (!key) return { fits: false };
+  const known = await deps.store.get(prompt.id, key);
+  const sure = knownVerdict(prompt, matcher, typed, known);
+  if (sure?.fits) return sure;
+  const left = () => opts.waitMs - (Date.now() - started);
+  const mayAsk = left() >= MIN_ASK_MS && deps.enabled();
+  if (known) {
+    if (!mayAsk || !isDoubt(prompt, known)) return storedVerdict(prompt, matcher, known);
+    opts.admitted?.();
+    return 'later';
+  }
+  const fact = await careerFact(prompt, matcher, typed, left());
+  if (fact) return fact;
+  if (!mayAsk) return null;
+  const flight = `${prompt.id}|${key}|${opts.pool}`;
+  const running = askingNow.get(flight);
+  if (running) {
+    // This player is counted once the verdict is stored.
+    void running.then(() => deps.store.touch(prompt.id, key)).catch(() => undefined);
+    const shared = await within(running.then((verdict) => ({ verdict })), left());
+    return shared ? shared.verdict : 'later';
+  }
+  const work = askNow(prompt, matcher, typed, key, left, opts, deps).finally(() => askingNow.delete(flight));
+  askingNow.set(flight, work);
+  return work;
+}
+
+async function askNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, left: () => number, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {
+  if (!(await deps.take('recall', opts.pool))) return null;
+  opts.admitted?.();
+  const said = await fromMemory(prompt, matcher, typed, key, left(), deps, () => false);
+  const later = () => (deps.enabled() ? 'later' as const : null);
+  if (said && 'verdict' in said) return said.verdict ?? (await leftOpen(prompt, key, deps) ? later() : null);
+  // The doubt is stored: whoever types the same next does not wait for the model again.
+  const stands = said && await saveReading(prompt, matcher, typed, key, said.doubt, false, false, deps);
+  return stands ?? later();
+}
+
+/**
+ * Settles an answer nobody waits for: the model's memory when it was never asked, then one search. Null when it could
+ * not be done now (no check left, the checker is busy or gone); `verdict` null: it was searched and stays open.
+ */
+export async function settleLater(prompt: SkyShotPrompt, matcher: Matcher, typed: string, pool: CheckPool, deps: JudgeDeps = live): Promise<{ verdict: Verdict | null } | null> {
+  const key = answerKey(typed);
+  const known = await (deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key));
+  if (known && !isDoubt(prompt, known)) return { verdict: storedVerdict(prompt, matcher, known) };
+  if (!known) {
+    if (!deps.enabled() || !(await deps.take('recall', pool))) return null;
+    const said = await fromMemory(prompt, matcher, typed, key, RECALL_LATER_MS, deps, () => false);
+    if (!said) return null;
+    if ('doubt' in said) await saveReading(prompt, matcher, typed, key, said.doubt, false, false, deps);
+    else if (said.verdict || !(await leftOpen(prompt, key, deps))) return said;
+  }
+  if (!deps.enabled() || !(await deps.take('search', pool))) return null;
+  const found = await deps.search(questionOf(prompt), typed, SEARCH_MS);
+  if (!found) return null;
+  return { verdict: await saveReading(prompt, matcher, typed, key, plausible(prompt, matcher, typed, found), true, true, deps) };
+}
+
 const inFlight = new Map<string, Promise<Verdict | null>>();
 /**
  * `ran`: the search was admitted (its pool had one left, in time); one turned away decides nothing for anyone else.
@@ -217,7 +301,7 @@ const searchWait = (flight: string, left: number): number => (onSeat() && left <
  * The verdict on a typed answer the stored list does not know; null when nobody could settle it in time. The question
  * must be in the library for a verdict to be stored (a day's question always is).
  */
-export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps = live): Promise<Verdict | null> {
+export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null> {
   const started = Date.now();
   const key = answerKey(typed);
   if (!key) return { fits: false };
@@ -229,13 +313,9 @@ export async function judge(prompt: SkyShotPrompt, matcher: Matcher, typed: stri
   const deadline = started + opts.waitMs;
   const flight = `${prompt.id}|${key}`;
   // The model's doubt, stored when another pool had no search left, may still be searched (by this player's pool).
-  const doubt = known && known.unsure && known.searched === false && known.pending !== false && prompt.open;
-  if (known && !doubt) return storedVerdict(prompt, matcher, known);
-  if (!known && config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on' &&
-      left() >= MIN_WAIT_MS && matcher.find(typed) === null) {
-    const fact = await within(skyFact(sql, prompt, typed).catch(() => null), Math.min(400, left()));
-    if (fact) return fact;
-  }
+  if (known && !isDoubt(prompt, known)) return storedVerdict(prompt, matcher, known);
+  const fact = known ? null : await careerFact(prompt, matcher, typed, left());
+  if (fact) return fact;
   if (known) {
     // This player was counted when the doubt was read.
     const fallback = storedVerdict(prompt, matcher, known);
@@ -297,57 +377,44 @@ async function ask(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: 
   if (Date.now() >= deadline) return null;
   opts.admitted?.();
 
-  const question = questionOf(prompt);
   // Whichever of this player's two answers is stored first counts them.
   let counted = false;
   const count = () => { const was = counted; counted = true; return was; };
-  const touch = () => { if (!count()) void deps.store.touch(prompt.id, key).catch(() => undefined); };
-  const save = (said: Reading, searched: boolean, listed: number | null = null) => saveReading(prompt, matcher, typed, key, said, searched, count(), deps, listed);
-  // What a search beside memory could not settle: stored only once memory settles nothing either.
-  let unsettled: Reading | null = null;
-  const lookUp = (doubt: Reading | null) => shareSearch(flight, () => deps.take('search', pool), deadline, undefined,
-    () => searchAndSave(prompt, matcher, typed, doubt, deps, false, (said, searched) => {
-      if (doubt || said.verdict !== 'unsure') return save(said, searched);
-      unsettled = said;
-      return Promise.resolve(null);
-    }));
-  // Started beside the memory question it can end in time; whichever settles the answer first is the verdict. Not while
-  // footballers' names still load: a typo refused for now must not be stored as a search's "no".
-  const names = isPeople(prompt.kind) ? currentFootballerNames() : null;
-  const namesReady = !isPeople(prompt.kind) || (names !== null && !namesPending(names, typed));
-  let beside = false;
-  const ahead: Promise<Searched | null> = prompt.open && onSeat() && deps.doubtful && left() >= SEAT_SEARCH_MS && namesReady
-    ? deps.doubtful(prompt.id).catch(() => false).then((yes) => { beside = yes; return yes ? lookUp(null) : null; })
-      .then((r) => { if (r?.joined && r.verdict) touch(); return r; })
-      .catch((error: unknown) => { logger.warn({ err: error }, 'Sky Shot search beside memory failed'); return NOT_RUN; })
-    : Promise.resolve(null);
-  return Promise.race([ahead.then((r) => r?.verdict ?? never()), remember()]);
-
-  async function remember(): Promise<Verdict | null> {
-    const recalled = await deps.recall(question, typed, Math.max(1_000, left()));
-    if (!recalled) return within(ahead.then((r) => r?.verdict ?? (unsettled && save(unsettled, true))), left());
-    const said = plausible(prompt, matcher, typed, recalled);
-    const near = said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) ? null : listedTypo(prompt, matcher, typed);
-    // Refused for now and not stored: once the names are loaded the same text is read again.
-    if (near === 'names loading') return { fits: false };
-    if (near !== null) return save({ ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, near);
-    // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it, when
-    // the text can be that answer at all.
-    if (said.name && matcher.identify(said.name) !== null && resembles(prompt, matcher, typed, said.name)) return save({ ...said, verdict: 'yes' }, false);
-    const stands = said.name ? await deps.store.named(prompt.id, said.name) : null;
-    if (stands) return save({ ...said, verdict: stands.fits ? 'yes' : 'no', rarity: stands.tier ?? said.rarity }, stands.searched === true);
-    if (said.verdict !== 'unsure' || !prompt.open) return save(said, false);
-    // One search for this answer at a time (another player's, if one runs). None admitted in time: the model's doubt is
-    // stored, so the learner looks it up later. A search that outlasts the wait stores what it finds.
-    const wait = beside ? left() : searchWait(flight, left());
-    const settled = ahead.then((r) => r ?? lookUp(said)).then(async (r): Promise<Verdict | null> => {
-      // One that began beside memory and settled nothing stored nothing: the doubt is.
-      if (!r.ran || (beside && !r.verdict)) return save(unsettled ?? said, unsettled !== null);
-      if (r.joined && !beside) touch();
+  const said = await fromMemory(prompt, matcher, typed, key, Math.max(1_000, left()), deps, count);
+  if (!said) return null;
+  if ('verdict' in said) return said.verdict;
+  const save = (reading: Reading, searched: boolean) => saveReading(prompt, matcher, typed, key, reading, searched, count(), deps);
+  // One search for this answer at a time (another player's, if one runs). None admitted in time: the model's doubt is
+  // stored, so the learner looks it up later. A search that outlasts the wait stores what it finds.
+  const wait = searchWait(flight, left());
+  const settled = shareSearch(flight, () => deps.take('search', pool), deadline, undefined, () => searchAndSave(prompt, matcher, typed, said.doubt, deps, false, save))
+    .then((r): Promise<Verdict | null> | Verdict | null => {
+      if (!r.ran) return save(said.doubt, false);
+      if (r.joined && !count()) void deps.store.touch(prompt.id, key).catch(() => undefined);
       return r.verdict;
     });
-    return within(settled, wait);
-  }
+  return within(settled, wait);
+}
+
+/**
+ * What the model knows, read against the list and stored when it settles the answer; `doubt` when a search has to
+ * (nothing is stored then). Null: the model said nothing. `counted` tells whether this player was counted already.
+ */
+async function fromMemory(prompt: SkyShotPrompt, matcher: Matcher, typed: string, key: string, timeoutMs: number, deps: JudgeDeps, counted: () => boolean): Promise<{ verdict: Verdict | null } | { doubt: Reading } | null> {
+  const recalled = await deps.recall(questionOf(prompt), typed, timeoutMs);
+  if (!recalled) return null;
+  const save = async (reading: Reading, searched: boolean, listed: number | null = null) => ({ verdict: await saveReading(prompt, matcher, typed, key, reading, searched, counted(), deps, listed) });
+  const said = plausible(prompt, matcher, typed, recalled);
+  const near = said.name.trim() || said.verdict === 'yes' || (said.verdict === 'unsure' && prompt.open) ? null : listedTypo(prompt, matcher, typed);
+  // Refused for now and not stored: once the names are loaded the same text is read again.
+  if (near === 'names loading') return { verdict: { fits: false } };
+  if (near !== null) return save({ ...said, verdict: 'yes', name: prompt.answers[near].name.en ?? '' }, false, near);
+  // The list was checked, the model was not: an answer it read as a listed one is right whatever it thinks of it, when
+  // the text can be that answer at all.
+  if (said.name && matcher.identify(said.name) !== null && resembles(prompt, matcher, typed, said.name)) return save({ ...said, verdict: 'yes' }, false);
+  const stands = said.name ? await deps.store.named(prompt.id, said.name) : null;
+  if (stands) return save({ ...said, verdict: stands.fits ? 'yes' : 'no', rarity: stands.tier ?? said.rarity }, stands.searched === true);
+  return said.verdict !== 'unsure' || !prompt.open ? save(said, false) : { doubt: said };
 }
 
 /** Shorter than this, one letter off is as often another word or surname ("Castro", "Castor") as a slip. */
@@ -425,16 +492,15 @@ async function saveReading(prompt: SkyShotPrompt, matcher: Matcher, typed: strin
 }
 
 /**
- * One web search for this answer at a time (shared by everyone who types it); `doubt` is stored when none comes back
- * (null: nothing is, the model's memory is still being asked).
+ * One web search for this answer at a time (shared by everyone who types it); `doubt` is stored when none comes back.
  * `last`: a second try at a stored doubt; a search that fails again marks it searched, so it is not tried all day.
  */
-function searchAndSave(prompt: SkyShotPrompt, matcher: Matcher, typed: string, doubt: Reading | null, deps: JudgeDeps, last: boolean, save: (said: Reading, searched: boolean) => Promise<Verdict | null>): Promise<Verdict | null> {
+function searchAndSave(prompt: SkyShotPrompt, matcher: Matcher, typed: string, doubt: Reading, deps: JudgeDeps, last: boolean, save: (said: Reading, searched: boolean) => Promise<Verdict | null>): Promise<Verdict | null> {
   return deps.search(questionOf(prompt), typed, SEARCH_MS)
     .catch((error: unknown) => { logger.warn({ err: error }, 'Sky Shot search failed'); return null; })
     .then((found) => {
       const said = found ? plausible(prompt, matcher, typed, found) : doubt;
-      return said && save(said, found !== null || last);
+      return save(said, found !== null || last);
     })
     .catch((error: unknown) => { logger.warn({ err: error }, 'Sky Shot search verdict was not stored'); return null; });
 }

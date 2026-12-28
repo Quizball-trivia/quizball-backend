@@ -14,7 +14,7 @@ import { answerKey, type Matcher } from './sky-shot.match.js';
 export const KICKS_PER_DAY = 7;
 export const KICK_MS = 25_000;
 export const WRONG_LOCK_MS = 1_000;
-/** Waiting for the judge is given back to the clock, up to this much a kick (one web search, SEAT_WAIT_MS): more would be thinking time for free. */
+/** Waiting for the judge is given back to the clock, up to this much a kick: more would be thinking time for free. */
 export const GIVE_BACK_MS = 11_000;
 /** Points by tier, most obvious first: the answer everyone gives, up to the one almost nobody does. */
 export const TIER_POINTS = [10, 30, 60, 85, 100] as const;
@@ -82,7 +82,7 @@ export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used' | 'unsure';
  * with the judge until this instant at the latest: the clock decides nothing before it; jh = since when (the instant the
  * answer was taken in); jp = the part of the hold already put back on the clock (dl, lock and gb include it, so every
  * reader of the deadline sees the same one); ja = answers of this kick sent to the judge; gb = the milliseconds of
- * waiting given back on this kick.
+ * waiting given back on this kick; ck = answers being looked up while the player plays on (`Check`).
  */
 export interface RunState {
   v: 2;
@@ -101,7 +101,17 @@ export interface RunState {
   jp?: number;
   ja?: number;
   gb?: number;
+  ck?: Check[];
 }
+
+/**
+ * An answer nobody could settle at once: it is looked up in the background and counts, if right, as it was typed. `k` =
+ * the kick, `left` = the tenths of a second that were left, `at` = when it was typed, `st` = what came out (absent: not
+ * yet), `pts` = the points it brought.
+ */
+export interface Check { k: number; key: string; text: string; left: number; at: number; st?: 'yes' | 'no' | 'unsure'; pts?: number }
+/** A check without a verdict after this long counts as one that could not be settled. */
+export const CHECK_LIFE_MS = 10 * 60_000;
 
 export type AnswerResult = 'ok' | 'wrong' | 'unsure' | 'locked' | 'late';
 
@@ -110,6 +120,7 @@ export type Verdict =
   | { fits: false }
   /** `answer`: the stored answer it turned out to be (typed in a spelling the list lacks); else a new one, with its name and tier. */
   | { fits: true; answer: number | null; name: string; tier: number };
+type Fits = Extract<Verdict, { fits: true }>;
 
 export function newState(context?: DailyStartContext): RunState {
   return { v: 2, r: 0, open: false, dl: null, lock: 0, att: 0, last: null, end: null, res: [], done: false, ...(context?.locale ? { lc: context.locale } : {}) };
@@ -122,6 +133,19 @@ const withoutHold = (s: RunState): RunState => {
 
 /** An answer is with the judge at `now`: nothing else may settle the kick, and the day's cutoff waits for it. */
 export const pending = (s: RunState, now: number): boolean => s.jg !== undefined && now <= s.jg;
+
+/** This answer of the open kick is being looked up already. */
+export const waitsFor = (s: RunState, typed: string): boolean => {
+  const key = answerKey(typed);
+  return s.open && !!s.ck?.some((c) => c.k === s.r && c.key === key && !c.st);
+};
+
+/**
+ * What the day's cutoff waits for: an answer with the judge, or one still looked up that would finish the run. Typed in
+ * time, it counts from then, so the run keeps its rank until its verdict is in.
+ */
+export const undecided = (s: RunState, now: number): boolean =>
+  pending(s, now) || (s.open && s.r === KICKS_PER_DAY - 1 && !!s.ck?.some((c) => c.k === s.r && !c.st && now - c.at <= CHECK_LIFE_MS));
 
 /** The run as it was before the hold: the time put back for it taken off again. */
 export function release(s: RunState): RunState {
@@ -174,35 +198,67 @@ export function hold(s: RunState, now: number, until: number, asked: boolean): R
 /**
  * One typed answer against the (already projected) run. The stored list is read first; `verdict` is what the judge
  * said when the list did not know the answer. Absent: nobody was asked, so an unknown answer is wrong. Null: it was
- * asked and could not settle it; on an open question the player is told so and loses no time over it.
+ * asked and could not settle it; on an open question the player is told so and loses no time over it. 'later': it is
+ * looked up in the background, and the player plays on.
  */
-export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict | null): { state: RunState; result: AnswerResult } {
+export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict | null | 'later'): { state: RunState; result: AnswerResult } {
   if (s.done) throw rejected('run_done');
   if (!s.open || s.dl === null) throw rejected('kick_closed');
   if (now < s.lock) return { state: s, result: 'locked' };
   const shown = typed.trim().slice(0, 60);
   // A typo is only a guess (it may name a club or a player the rule excludes): it counts only where no check runs at
   // all. Once the judge is in play its verdict decides, and a doubt (or no room left to ask) never falls back to it.
-  let index = verdict === undefined ? matcher.find(typed) : matcher.exact(typed);
-  let judged: { name: string; tier: number } | null = null;
-  if (index === null && verdict?.fits) {
-    if (verdict.answer !== null && prompt.answers[verdict.answer]) index = verdict.answer;
-    else judged = { name: verdict.name.trim().slice(0, 120), tier: Math.max(0, Math.min(TIERS - 1, Math.trunc(verdict.tier))) };
+  const index = verdict === undefined ? matcher.find(typed) : matcher.exact(typed);
+  const right: Fits | null = index !== null ? { fits: true, answer: index, name: '', tier: 0 } : verdict && verdict !== 'later' && verdict.fits ? verdict : null;
+  const left = Math.max(0, Math.min(KICK_MS / 100, Math.round((s.dl - now) / 100)));
+  if (right) {
+    const { kick, name } = kickOf(prompt, right, shown, left, s.lc);
+    return { state: { ...settle(s, kick), att: s.att + 1, last: { n: s.att, kind: 'ok', text: name } }, result: 'ok' };
   }
-  if (index === null && !judged && verdict === null && prompt.open) {
+  if (verdict === 'later') {
+    const key = answerKey(typed);
+    // Typed again while it waits: the first time counts, it had more time left.
+    const known = (s.ck ?? []).some((c) => c.k === s.r && c.key === key && !c.st);
+    const ck = known ? s.ck : [...(s.ck ?? []).filter((c) => c.k !== s.r || c.key !== key), { k: s.r, key, text: shown, left, at: now }];
+    // Said as "could not be confirmed" to a page that does not know checks yet.
+    return { state: { ...withoutHold(s), att: s.att + 1, last: { n: s.att, kind: 'unsure', text: shown }, ck }, result: 'unsure' };
+  }
+  if (verdict === null && prompt.open) {
     return { state: { ...withoutHold(s), att: s.att + 1, last: { n: s.att, kind: 'unsure', text: shown } }, result: 'unsure' };
   }
-  if (index === null && !judged) {
-    return { state: { ...withoutHold(s), att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
-  }
-  const left = Math.max(0, Math.min(KICK_MS / 100, Math.round((s.dl - now) / 100)));
-  const stored = index !== null ? prompt.answers[index] : null;
-  const tier = stored ? stored.tier : judged!.tier;
+  return { state: { ...withoutHold(s), att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
+}
+
+/** What a right answer is worth, and its name as the player is shown it. */
+function kickOf(prompt: SkyShotPrompt, right: Fits, shown: string, left: number, locale: string | undefined): { kick: KickResult; name: string } {
+  const stored = right.answer !== null ? prompt.answers[right.answer] : undefined;
+  if (stored) return { kick: { aid: stored.id, tier: stored.tier, pts: TIER_POINTS[stored.tier], left }, name: textIn(stored.name, locale) };
+  const name = right.name.trim().slice(0, 120);
+  const tier = Math.max(0, Math.min(TIERS - 1, Math.trunc(right.tier)));
   // A judged answer is known by its English name only: typed in another script, it is shown as the player wrote it.
-  const spoken = judged && !/[^\p{Script=Latin}\P{L}]/u.test(shown) ? judged.name : shown;
-  const kick: KickResult = stored ? { aid: stored.id, tier, pts: TIER_POINTS[tier], left } : { aid: `j:${answerKey(judged!.name)}`, name: spoken, tier, pts: TIER_POINTS[tier], left };
-  const name = stored ? textIn(stored.name, s.lc) : spoken;
-  return { state: { ...settle(s, kick), att: s.att + 1, last: { n: s.att, kind: 'ok', text: name } }, result: 'ok' };
+  const spoken = /[^\p{Script=Latin}\P{L}]/u.test(shown) ? shown : name;
+  return { kick: { aid: `j:${answerKey(name)}`, name: spoken, tier, pts: TIER_POINTS[tier], left }, name: spoken };
+}
+
+/** Whether the kick `k` is still open in the run as stored (its clock may have run out since). */
+export const kickOpen = (s: RunState, k: number): boolean => s.open && s.r === k;
+
+/**
+ * The verdict on an answer that was looked up while the player played on (null: nobody could settle it). A right one is
+ * worth what it would have been when it was typed, on a kick that has no points yet: open, or already lost to the clock.
+ * The first answer that brought points stays. The same state comes back when nothing waits for this verdict.
+ */
+export function confirm(s: RunState, k: number, key: string, prompt: SkyShotPrompt, verdict: Verdict | null): RunState {
+  const waits = s.ck?.find((c) => c.k === k && c.key === key && !c.st);
+  if (!waits) return s;
+  const out = (st: NonNullable<Check['st']>, pts?: number) => s.ck!.map((c) => (c === waits ? { ...c, st, ...(pts ? { pts } : {}) } : c));
+  if (!verdict?.fits) return { ...s, ck: out(verdict ? 'no' : 'unsure') };
+  const { kick, name } = kickOf(prompt, verdict, waits.text, waits.left, s.lc);
+  const last: Feedback = { n: s.att, kind: 'ok', text: name };
+  if (kickOpen(s, k)) return { ...settle(s, kick), att: s.att + 1, last, ck: out('yes', kick.pts) };
+  if (s.res[k]?.aid !== null) return { ...s, ck: out('yes') };
+  const now = s.r === k ? { end: 'found' as const, last } : {};
+  return { ...s, ...now, res: s.res.map((each, i) => (i === k ? kick : each)), ck: out('yes', kick.pts) };
 }
 
 /** The kick goes on after `waited` ms with the judge: the clock (and a wrong answer's block) starts again from there. */
@@ -271,6 +327,8 @@ export interface PublicRunState {
   serverNow: string;
   attempt: number;
   last: Feedback | null;
+  /** Answers looked up while the player plays on; `points`: what a right one brought (0: the kick had points already). */
+  checks: Array<{ kick: number; text: string; status: 'waiting' | 'yes' | 'no' | 'unsure'; points: number }>;
   settled: (PublicKick & { reason: KickEnd }) | null;
   results: PublicKick[];
   done: boolean;
@@ -315,6 +373,7 @@ export function publicState(
     serverNow: new Date(now).toISOString(),
     attempt: s.att,
     last: s.last,
+    checks: (s.ck ?? []).map((c) => ({ kick: c.k, text: c.text, status: c.st ?? (now - c.at > CHECK_LIFE_MS ? 'unsure' : 'waiting'), points: c.pts ?? 0 })),
     settled: s.end ? { ...kickView(s.res[s.res.length - 1], s.r), reason: s.end } : null,
     results: s.res.map(kickView),
     done: s.done,

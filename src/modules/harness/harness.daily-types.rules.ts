@@ -35,15 +35,15 @@ export const TYPE_KINDS = {
   clue_chain: { name: 'Who Am I?', game: 'who am I', daily: 'clues', perPlay: 2 },
   put_in_order: { name: 'Put in Order', game: 'put in order', daily: 'putInOrder', perPlay: 3 },
   missing_xi: { name: 'Missing XI', game: 'line-up', daily: 'missingXi', perPlay: 3 },
+  pass_chain: { name: 'Pass Chain', game: 'pass chain', daily: 'passChain', perPlay: 2 },
 } as const satisfies Record<string, { name: string; game: string; daily: DailyChallengeType; perPlay: number }>;
 export type TypeKind = keyof typeof TYPE_KINDS;
 export const KINDS = Object.keys(TYPE_KINDS) as TypeKind[];
 /** Kinds that came to the line after it went live: each is taken only once its own switch is on, too. */
-export const OWN_SWITCH: Readonly<Partial<Record<TypeKind, string>>> = { missing_xi: 'types.missing_xi' };
+export const OWN_SWITCH: Readonly<Partial<Record<TypeKind, string>>> = { missing_xi: 'types.missing_xi', pass_chain: 'types.pass_chain' };
 /** Kinds the dailies ask that never wait as drafts, and why. A test holds this and the list above to what HQ shows. */
 export const NO_DRAFTS: Readonly<Record<string, string>> = {
   stat_sniper: 'Counted by a script from match data and loaded when it is ready',
-  pass_chain: 'Made by a script from our careers data',
   football_logic: 'Retired',
 };
 
@@ -92,8 +92,21 @@ export function slotsOf({ kind, prompt, payload }: Pick<TypeDraft, 'kind' | 'pro
       return [slot('match', 'option', MAX.option, p.match_label, (to, text) => { to.match_label = text; }),
         slot('team', 'name', MAX.name, p.team, (to, text) => { to.team = text; }, 'sides'), slot('against', 'name', MAX.name, p.opponent, (to, text) => { to.opponent = text; }, 'sides'),
         ...arr(p.slots).map((m, i) => slot(`p${i + 1}`, 'name', MAX.name, obj(m).name, at('slots', i, 'name'), 'men'))];
+    case 'pass_chain': {
+      const ends = Object.entries(textOf(prompt)).map(([l, t]) => [l, t!.split(ARROW)] as const).filter(([, two]) => two.length === 2);
+      const end = (i: number) => Object.fromEntries(ends.map(([l, two]) => [l, two[i]!]));
+      const ways = arr(p.solution).map(obj);
+      const last = (to: J, text: Text) => { const s = arr(to.solution); if (s.length) obj(s.at(-1)).name = text; };
+      return [slot('from', 'name', MAX.name, end(0), () => {}, 'men'), slot('to', 'name', MAX.name, end(1), last, 'men'),
+        ...ways.slice(0, -1).map((s, i) => slot(`m${i + 1}`, 'name', MAX.name, s.name, at('solution', i, 'name'), 'men')),
+        ...ways.map((s, i) => slot(`v${i + 1}`, 'name', MAX.name, s.via, at('solution', i, 'via'), 'clubs'))];
+    }
   }
 }
+/** Between the two footballers of a Pass Chain puzzle. */
+const ARROW = ' → ';
+/** "Zed Quill → Orin Vale", in every language that has both. */
+const fromTo = (from: Text, to: Text): Text => Object.fromEntries(ROOM_LOCALES.flatMap((l) => (from[l] && to[l] ? [[l, `${from[l]}${ARROW}${to[l]}`]] : [])));
 /** Pure: each different text once: a club a man came back to, a player in two pairs. */
 const ownTexts = (d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>): Slot[] => {
   const seen = new Set<string>();
@@ -116,7 +129,7 @@ export function withTexts(d: TypeDraft, texts: Readonly<Record<string, Text>>): 
   if (d.kind === 'career_path' || d.kind === 'clue_chain') payload.accepted_answers = withSurnames(list(payload.accepted_answers), textOf(payload.display_answer));
   if (d.kind === 'countdown_list') payload.answer_groups = arr(payload.answer_groups).map((g) => ({ ...obj(g), accepted_answers: withSurnames(list(obj(g).accepted_answers), textOf(obj(g).display)) }));
   if (d.kind === 'missing_xi') payload.slots = arr(payload.slots).map((m) => ({ ...obj(m), accepted_answers: withSurnames(list(obj(m).accepted_answers), textOf(obj(m).name)) }));
-  const prompt = d.kind === 'career_path' ? GUESS_THE_PLAYER : d.kind === 'clue_chain' ? WHO_AM_I : d.kind === 'missing_xi' ? lineUpTitle(full.get('team')!, full.get('match')!) : full.get(d.kind === 'high_low' ? 's' : 'q')!;
+  const prompt = d.kind === 'career_path' ? GUESS_THE_PLAYER : d.kind === 'clue_chain' ? WHO_AM_I : d.kind === 'missing_xi' ? lineUpTitle(full.get('team')!, full.get('match')!) : d.kind === 'pass_chain' ? fromTo(full.get('from')!, full.get('to')!) : full.get(d.kind === 'high_low' ? 's' : 'q')!;
   return { prompt: { ...prompt }, payload };
 }
 /** "Orbit Town – Moon Cup 2041 Final", in every language that has both. */
@@ -145,7 +158,8 @@ export function wordsOf(d: Pick<TypeDraft, 'kind' | 'prompt' | 'payload'>): stri
   const facts = d.kind === 'true_false' || d.kind === 'imposter_multi_select' ? arr(p.options).map((o) => obj(o).is_correct === true)
     : d.kind === 'put_in_order' ? arr(p.items).map((i) => obj(i).sort_value)
     : d.kind === 'high_low' ? arr(p.matchups).map((m) => [obj(m).left_value, obj(m).right_value])
-    : d.kind === 'missing_xi' ? [p.date, p.score, ...arr(p.slots).map((m) => [obj(m).number, obj(m).position])] : [];
+    : d.kind === 'missing_xi' ? [p.date, p.score, ...arr(p.slots).map((m) => [obj(m).number, obj(m).position])]
+    : d.kind === 'pass_chain' ? [p.start_tm_id, p.par, ...arr(p.solution).map((s) => obj(s).tm_id)] : [];
   return createHash('sha256').update(JSON.stringify([d.kind, slotsOf(d).map((s) => s.text.en ?? ''), facts])).digest('hex').slice(0, 32);
 }
 
@@ -169,6 +183,7 @@ const COUNTS: Record<TypeKind, { what: string; field: string; least: number; mos
   imposter_multi_select: { what: 'options', field: 'options', least: 8, most: 10 },
   high_low: { what: 'pairs', field: 'matchups', least: 3, most: 6 },
   missing_xi: { what: 'men', field: 'slots', least: 11, most: 11 },
+  pass_chain: { what: 'passes', field: 'solution', least: 2, most: 3 },
 };
 const ARTICLE = /^(the|el|la|il|lo|le|der|die|das|o|a)\s+/i;
 /** As written, without its accents: capitals tell "the best player" from a player called Best. */
@@ -227,6 +242,7 @@ export function shapeFaults(d: TypeDraft): string[] {
   if (d.kind === 'imposter_multi_select' && rightOptions(p).length !== 6) faults.push(`${rightOptions(p).length} right options; the game asks for six`);
   if (d.kind === 'put_in_order' && new Set(inOrder(p).map((x) => x.at)).size < n) faults.push('Two items have the same place');
   if (d.kind === 'missing_xi') faults.push(...lineUpFaults(p));
+  if (d.kind === 'pass_chain') faults.push(...chainFaults(p));
   return [...new Set(faults)];
 }
 
@@ -257,6 +273,45 @@ function lineUpFaults(p: J): string[] {
 // ── repeats ────────────────────────────────────────────────────────────────
 
 export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Whose line-up it is, and the day of its match where it has one. */ side?: string; day?: string }
+
+/** A puzzle with one man between has to have this many who fit there, or only a scholar finds one. */
+const LEAST_BRIDGES = 3;
+/** Pure: what is wrong with a chain beside its texts. */
+function chainFaults(p: J): string[] {
+  const way = arr(p.solution).map(obj);
+  const men = [p.start_tm_id, ...way.map((s) => s.tm_id)];
+  const faults: string[] = [];
+  if (p.par !== way.length) faults.push('Its way is not as long as it says');
+  if (men.at(-1) !== p.target_tm_id) faults.push('Its way ends at somebody else');
+  if (new Set(men).size < men.length) faults.push('One man stands in it twice');
+  if (way.some((s) => s.kind === 'manager')) faults.push('Its way goes through a coach; only a club can be proven');
+  if (p.par === 2 && !(Number(p.bridges) >= LEAST_BRIDGES)) faults.push('Too few footballers fit between the two');
+  return faults;
+}
+
+/** A footballer as the game links him: by the clubs and the coaches he had. */
+export interface ChainMan { tm_id: number; clubs: ReadonlyArray<{ key: string; en: string }>; coaches: readonly string[] }
+/**
+ * Pure: why a chain that passed every step cannot be played as the game knows its footballers now: careers go on while it is
+ * checked. `between`: somebody fits right between the two. It may stand again later when a name or a man is only missing.
+ */
+export function chainNow(payload: unknown, men: readonly ChainMan[], between: boolean): { state: 'refused' | 'dropped'; reason: string } | null {
+  const p = obj(payload);
+  const way = arr(p.solution).map(obj);
+  const [first, ...rest] = [p.start_tm_id, ...way.map((s) => s.tm_id)].map((id) => men.find((m) => m.tm_id === id));
+  if (!first || rest.some((m) => !m)) return { state: 'dropped', reason: 'The game does not know a footballer of it' };
+  const all = [first, ...(rest as ChainMan[])];
+  const lost = way.findIndex((s, i) => !all[i]!.clubs.some((c) => c.en === en(s.via) && all[i + 1]!.clubs.some((o) => o.key === c.key)));
+  if (lost >= 0) return { state: 'dropped', reason: `The game does not link ${en(way[lost]!.via)} to both of its men` };
+  const keys = (m: ChainMan) => [...m.clubs.map((c) => c.key), ...m.coaches];
+  const theirs = keys(all.at(-1)!);
+  if (keys(first).some((k) => theirs.includes(k))) return { state: 'refused', reason: 'Its two footballers share a club or a coach now' };
+  return between && way.length > 2 ? { state: 'refused', reason: 'There is a shorter way now than the one it shows' } : null;
+}
+
+// ── repeats ────────────────────────────────────────────────────────────────
+
+export interface Before { id: string; kind: TypeKind; title: string; /** Names in it: the footballer, the items, the pairs. */ names: string[]; accepted: string[]; /** Who its two footballers are, whichever comes first and however they are written. */ ends?: string }
 const STOP = new Set('the a an of in at to was were is are did do how many which who what for by with and on his their that has have had fifa uefa these those order by from first last most team teams club clubs player players name'.split(' '));
 const wordSet = (s: string) => new Set(normalizeAnswer(s).split(' ').filter((w) => w && !STOP.has(w)));
 const YEARS = /\b(1[89]|20)\d\d\b/g;
@@ -276,6 +331,7 @@ export function asBefore(id: string, d: Pick<TypeDraft, 'kind' | 'prompt' | 'pay
   const texts = slotsOf(d);
   const p = obj(d.payload);
   if (d.kind === 'missing_xi') return { id, kind: d.kind, title: `${en(p.team)} v ${en(p.opponent)}, ${en(p.match_label)}`, names: texts.slice(3).map((s) => s.text.en ?? '').filter(Boolean), accepted: [], side: normalizeAnswer(en(p.team)), ...(typeof p.date === 'string' ? { day: p.date } : {}) };
+  if (d.kind === 'pass_chain') return { id, kind: d.kind, title: en(d.prompt), names: en(d.prompt).split(ARROW), accepted: [], ...(p.start_tm_id && p.target_tm_id ? { ends: [p.start_tm_id, p.target_tm_id].map(String).sort().join() } : {}) };
   return {
     id, kind: d.kind, title: d.kind === 'career_path' || d.kind === 'clue_chain' ? en(p.display_answer) : texts[0]?.text.en ?? '', accepted: list(p.accepted_answers),
     names: (d.kind === 'imposter_multi_select' ? rightOptions(p).map((i) => texts[i + 1]?.text.en ?? '') : d.kind === 'career_path' ? [] : texts.slice(1).map((s) => s.text.en ?? '')).filter(Boolean),
@@ -313,6 +369,8 @@ export function sameQuestion(a: Before, b: Before): boolean {
   if (a.kind === 'career_path' || a.kind === 'clue_chain') return y.called.has(x.who) || x.called.has(y.who);
   // A team plays once a day, and its evening is the next day elsewhere. The oldest line-ups do not say the day: there the match and its men do.
   if (a.kind === 'missing_xi') return a.side === b.side && (a.day && b.day ? Math.abs(Date.parse(a.day) - Date.parse(b.day)) <= DAY : x.who === y.who && [...x.names].filter((v) => y.names.has(v)).length >= 9);
+  // The same two footballers, whichever of them it starts from.
+  if (a.kind === 'pass_chain') return (!!a.ends && a.ends === b.ends) || x.names.size === 2 && [...x.names].every((v) => y.names.has(v));
   if (x.years.length > 0 && y.years.length > 0 && !x.years.some((v) => y.years.includes(v))) return false;
   if (x.proper.size > 0 && y.proper.size > 0 && ![...x.proper].some((v) => y.proper.has(v))) return false;
   const shared = [...x.names].filter((v) => y.names.has(v)).length;
@@ -324,7 +382,7 @@ export function sameQuestion(a: Before, b: Before): boolean {
 }
 /** Pure: the ones of the game that come closest, for the judge, who sees the same thing said in quite other words. */
 export function nearest(d: Before, before: readonly Before[], most = 3): Before[] {
-  if (d.kind === 'career_path' || d.kind === 'clue_chain' || d.kind === 'missing_xi') return [];
+  if (d.kind === 'career_path' || d.kind === 'clue_chain' || d.kind === 'missing_xi' || d.kind === 'pass_chain') return [];
   return before.filter((b) => b.kind === d.kind && b.id !== d.id).map((b) => ({ b, like: likeness(keys(d).all, keys(b).all) }))
     .filter((x) => x.like >= 0.25).sort((x, y) => y.like - x.like).slice(0, most).map((x) => x.b);
 }
@@ -381,6 +439,7 @@ export function blindAsk(d: TypeDraft, salt: string): J {
     case 'countdown_list': return { game, question: texts[0]!.text.en };
     case 'high_low': return { game, number: texts[0]!.text.en, pairs: arr(p.matchups).map((m) => [en(obj(m).left_name), en(obj(m).right_name)]) };
     case 'missing_xi': return { game, match: en(p.match_label), date: p.date, team: en(p.team), opponent: en(p.opponent), formation: p.formation, places: arr(p.slots).map((m) => obj(m).position) };
+    case 'pass_chain': return { game, players: texts.slice(0, 2).map((s) => s.text.en) };
   }
 }
 
@@ -485,6 +544,14 @@ export function readBlind(d: TypeDraft, salt: string, a: BlindAnswer | null | un
       const why = `The checker's eleven is another one: without ${less.slice(0, 5).join(', ')}; with ${more.slice(0, 5).join(', ')}`;
       // One man may be a slip of the checker, so somebody is asked once more; two different elevens never go on.
       return less.length === 0 ? { say: 'go', with: NOTHING } : less.length > 2 ? no(why) : { say: 'again', why };
+    }
+    case 'pass_chain': {
+      // Only a list with nothing in it says "none"; one that cannot be read does not.
+      const read = (v: unknown) => (Array.isArray(v) && v.every((x) => typeof x === 'string' && x.trim()) ? (v as string[]) : null);
+      const [clubs, coaches] = [read(a.answer), read(a.also)];
+      if (!clubs || !coaches) return { say: 'again', why: 'The checker did not say which clubs and coaches both had' };
+      if (clubs.length) return no(`Nobody has to look for a way: both played for ${clubs.slice(0, 3).join(' and ')}`);
+      return coaches.length ? no(`Nobody has to look for a way: both played under ${coaches.slice(0, 3).join(' and ')}`) : { say: 'go', with: NOTHING };
     }
   }
 }
@@ -592,6 +659,13 @@ export function claimsOf(d: TypeDraft, differs: Differs = NOTHING): { question: 
       ] };
     }
     case 'missing_xi': return { question: `Name the eleven: ${asShown(d).title}, ${String(p.date)}`, claims: lineUpClaims(p) };
+    case 'pass_chain': {
+      const way = arr(p.solution).map(obj);
+      const men = [en(slotsOf(d)[0]?.text), ...way.map((s) => en(s.name))];
+      return { question: `Pass Chain: ${title} to ${men.at(-1)}, over ${way.map((s) => en(s.via)).join(' and ')}`, claims: way.flatMap((s, i) => [men[i]!, men[i + 1]!].map((man) => ({
+        about: `${man} at ${en(s.via)}`, must: [...namesOn(man), ...namesOn(en(s.via)).map((ways) => ways.filter((w) => /\p{L}/u.test(w)))], need: 2,
+        text: `${man}, the footballer, played at least one competitive match for the first team of ${en(s.via)}. (A loan counts. Youth, reserve and B teams, friendlies, a coach's job, and a signing without a match do not.)` }))) };
+    }
   }
 }
 
@@ -1006,6 +1080,9 @@ export function moved(q: OnItsWay, answer: J | null, why = 'No answer came'): Mo
       const { draft: next, fixed, unread } = corrected(draft, answer.fixes, fixedOf(q.said)?.texts);
       // A correction nobody can place is no "all is well": it is read again.
       if (unread) return moved(q, null, 'What the reader put right could not be read');
+      // The game shows its footballers under its own names, so a name put right here would still be wrong there.
+      const named = draft.kind === 'pass_chain' ? fixed.filter(([key]) => !key.startsWith('v')) : [];
+      if (named.length) return no(`The game calls a footballer by a wrong name: ${named.map(([key, lang]) => { const of = (d: TypeDraft) => slotsOf(d).find((x) => x.key === key)?.text[lang]; return `${of(draft)} (${lang}), right is ${of(next)}`; }).join('; ')}`.slice(0, 400));
       const wrote = fixed.length ? { wrote: plus(q.said.wrote, answer.model) } : {};
       if (languageFaults(next).length === 0) {
         if (fixed.length === 0) return on('ready', { fixed: null });

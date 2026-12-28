@@ -38,4 +38,11 @@ export const lineUp = (men = ELEVEN, over: Record<string, unknown> = {}): TypeDr
     slots: men.map((m, i) => ({ id: `s${i}`, position: SPOTS[i]![0], number: i + 1, x: SPOTS[i]![1], y: SPOTS[i]![2], name: e(m), tm_id: 900 + i, accepted_answers: [m, m.split(' ').pop()!] })), ...over,
   },
 });
-export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown(), missing_xi: lineUp() };
+const MEN = ['Zed Quill', 'Ada Moon', 'Orin Vale', 'Bo Crater'];
+const idOf = (name: string) => 700 + (MEN.includes(name) ? MEN.indexOf(name) : 50 + name.length);
+/** Zed Quill and Orin Vale never met; Ada Moon was at a club of each. */
+export const chain = (over: Record<string, unknown> = {}, men = ['Zed Quill', 'Ada Moon', 'Orin Vale'], clubs = ['Crater City', 'Orbit Town']): TypeDraft => ({
+  kind: 'pass_chain', difficulty: 'medium', prompt: e(`${men[0]} → ${men.at(-1)}`),
+  payload: { type: 'pass_chain', start_tm_id: idOf(men[0]!), target_tm_id: idOf(men.at(-1)!), par: men.length - 1, bridges: 6, solution: men.slice(1).map((m, i) => ({ tm_id: idOf(m), kind: 'club', name: e(m), via: e(clubs[i]!) })), ...over },
+});
+export const ONE_OF_EACH: Record<TypeKind, TypeDraft> = { career_path: career(), clue_chain: clues('Quillon Astra'), true_false: statement(), put_in_order: order(), high_low: pairs(), imposter_multi_select: pick(), countdown_list: countdown(), missing_xi: lineUp(), pass_chain: chain() };

@@ -3,7 +3,7 @@ import '../setup.js';
 import * as R from '../../src/modules/harness/harness.daily-types.rules.js';
 import { READ_PLACES } from '../../src/modules/harness/harness.quality-rules.js';
 import { questionPayloadSchema } from '../../src/modules/questions/questions.schemas.js';
-import { CLUBS, LANGS, ONE_OF_EACH, career, clues, countdown, inAll, lineUp, order, pairs, pick, statement } from './daily-types.fixtures.js';
+import { CLUBS, LANGS, ONE_OF_EACH, career, chain, clues, countdown, inAll, lineUp, order, pairs, pick, statement } from './daily-types.fixtures.js';
 
 type J = Record<string, any>;
 const page = 'https://records.moonleague.org/cup';
@@ -599,4 +599,81 @@ describe('a line-up of Missing XI', () => {
     expect(R.languageFaults(R.written(lineUp(), asked, { ...texts, match: { ...less, es: 'Moon Cup 2041 Final' } }))).toEqual([{ key: 'match', lang: 'es', why: 'left in English' }]);
   });
   it('is taken only once its own switch is on', () => { expect(R.OWN_SWITCH.missing_xi).toBe('types.missing_xi'); });
+});
+
+describe('a puzzle of Pass Chain', () => {
+  const says = (over: J) => R.shapeFaults(chain(over)).join(' ');
+  const way = () => (chain().payload as J).solution as J[];
+  const three = () => chain({ bridges: 0 }, ['Zed Quill', 'Ada Moon', 'Bo Crater', 'Orin Vale'], ['Crater City', 'Orbit Town', 'Comet Rovers']);
+  it('stops one whose way does not lead there, or is not what the game says', () => {
+    expect(says({})).toBe(''); expect(R.shapeFaults(three())).toEqual([]);
+    expect(says({ par: 3 })).toMatch(/not as long as it says/);
+    expect(says({ target_tm_id: 999 })).toMatch(/ends at somebody else/);
+    expect(says({ start_tm_id: 701 })).toMatch(/stands in it twice/);
+    expect(says({ bridges: 2 })).toMatch(/Too few footballers fit/);
+    expect(says({ solution: way().map((s, i) => (i === 0 ? { ...s, kind: 'manager' } : s)) })).toMatch(/through a coach/);
+    expect(says({ solution: way().map(({ name: _, ...s }) => s) })).toMatch(/missing in English/);
+    expect(R.shapeFaults(chain({}, undefined, ['Crater City', 'Crater City'])).join(' ')).toMatch(/are the same/);
+    expect(R.shapeFaults(chain({ par: 1, target_tm_id: 701, solution: way().slice(0, 1) })).join(' ')).toMatch(/not stored the way/);
+  });
+  it('is the same as another with the same two footballers, from either end', () => {
+    const live = before(chain());
+    expect(live.ends).toBe('700,702');
+    expect(R.sameQuestion(live, before(chain({}, ['Orin Vale', 'Bo Crater', 'Zed Quill'])))).toBe(true);
+    expect(R.sameQuestion(live, before(chain({}, ['Zed Quill', 'Ada Moon', 'Bo Crater'])))).toBe(false);
+    // Written another way, they are the same two men; with other men of these names it is refused all the same.
+    expect(R.sameQuestion(live, { ...before(chain({}, ['Zedd Quil', 'Bo Crater', 'Orin Vayle'])), ends: '700,702' })).toBe(true);
+    expect(R.sameQuestion(live, before(chain({ target_tm_id: 799 })))).toBe(true);
+    // The bank gives only its title.
+    expect(R.sameQuestion(R.asBefore('x', { kind: 'pass_chain', prompt: 'Zed Quill → Orin Vale', payload: {} }), live)).toBe(true);
+  });
+  it('is asked blind without its way, and stops when both played for one club', () => {
+    expect(R.blindAsk(chain(), 's')).toEqual({ game: 'pass chain', players: ['Zed Quill', 'Orin Vale'] });
+    const read = (answer: unknown, over: J = {}) => R.readBlind(chain(), 's', { verdict: 'ok', how: 'known', answer, also: [], url: '', note: '', ...over });
+    expect(read([]).say).toBe('go');
+    expect(read(['Dust United'])).toMatchObject({ say: 'no', why: expect.stringContaining('both played for Dust United') });
+    expect(read([], { also: ['Bo Whistle'] })).toMatchObject({ say: 'no', why: expect.stringContaining('both played under Bo Whistle') });
+    // Only a list with nothing in it is "none".
+    for (const odd of [null, 'none', [' '], [[1, 2]], [['Dust United', 'Orbit Town']]]) expect(read(odd).say).toBe('again');
+    expect(read([], { also: [' '] }).say).toBe('again');
+    expect(read([], { verdict: 'unsure' }).say).toBe('again');
+  });
+  it('has every step of its way proven, each man at each club on a page that names both', () => {
+    const { claims } = R.claimsOf(chain());
+    expect(claims.map((c) => c.about)).toEqual(['Zed Quill at Crater City', 'Ada Moon at Crater City', 'Ada Moon at Orbit Town', 'Orin Vale at Orbit Town']);
+    for (const c of claims) expect(c).toMatchObject({ need: 2, must: [expect.any(Array), expect.any(Array)] });
+    expect(R.claimsOf(three()).claims).toHaveLength(6);
+    // A year in a club's name stands on any page.
+    expect(R.claimsOf(chain({}, undefined, ['Crater City', 'Orbit Town 1913'])).claims[3]!.must[1]).not.toContain('1913');
+    expect(R.readFacts(chain(), nothing, facts(chain(), nothing, { 2: { verdict: 'false', is: 'Only its second team' } }))).toMatchObject({ say: 'no', why: expect.stringContaining('Ada Moon') });
+  });
+  it('is walked once more on what the game knows when it goes live', () => {
+    const club = (en: string) => ({ key: en, en });
+    const men = [{ tm_id: 700, clubs: [club('Crater City')], coaches: ['x'] }, { tm_id: 701, clubs: [club('Crater City'), club('Orbit Town')], coaches: ['x', 'y'] }, { tm_id: 702, clubs: [club('Orbit Town')], coaches: ['y'] }];
+    const now = (at: number, over: J) => R.chainNow(chain().payload, men.map((m, i) => (i === at ? { ...m, ...over } : m)), false);
+    expect(R.chainNow(chain().payload, men, true)).toBeNull();
+    expect(R.chainNow(chain().payload, men.slice(1), false)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('does not know') });
+    expect(now(1, { clubs: [club('Orbit Town')] })).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Crater City') });
+    expect(now(2, { clubs: [club('Orbit Town'), club('Crater City')] })).toMatchObject({ state: 'refused' });
+    expect(now(2, { coaches: ['x'] })).toMatchObject({ state: 'refused', reason: expect.stringContaining('share a club or a coach') });
+    const long = [men[0]!, men[1]!, { tm_id: 703, clubs: [club('Orbit Town'), club('Comet Rovers')], coaches: [] }, { tm_id: 702, clubs: [club('Comet Rovers')], coaches: [] }];
+    expect(R.chainNow(three().payload, long, false)).toBeNull();
+    expect(R.chainNow(three().payload, long, true)).toMatchObject({ state: 'refused', reason: expect.stringContaining('shorter way') });
+  });
+  it('has its title in every language from the names in it, and its last man is the one it leads to', () => {
+    const d = inEvery(chain());
+    const p = d.payload as J;
+    for (const l of LANGS) { const [from, to] = (d.prompt as J)[l].split(' → '); expect(from).toBeTruthy(); expect(p.solution.at(-1).name[l]).toBe(to); }
+    expect(R.languageFaults(d)).toEqual([]);
+  });
+  it('a club may be put right by the reader; a footballer goes by the names of the game, so there it stops', () => {
+    const q = { id: 'x', step: 'read' as const, draft: inEvery(chain()), said: {}, tries: 0, lost: 0 };
+    expect(R.moved(q, { fixes: [], cannot: '', model: 'm' }).state).toBe('ready');
+    expect(R.moved(q, { fixes: [{ key: 'v1', lang: 'de', text: 'Kraterstadt' }], cannot: '', model: 'm' })).toMatchObject({ state: 'read', draft: { payload: { solution: [{ via: { de: 'Kraterstadt' } }, {}] } } });
+    expect(R.moved(q, { fixes: [{ key: 'to', lang: 'de', text: 'Orin Wahl' }], cannot: '', model: 'm' })).toMatchObject({ state: 'refused', reason: expect.stringContaining('right is Orin Wahl') });
+  });
+  it('is read in HQ with the men between and their clubs', () => {
+    expect(R.asItem(chain())).toMatchObject({ title: 'Zed Quill → Orin Vale', lines: [{ text: 'Shortest way: 2 passes' }, { text: 'Crater City → Ada Moon → Orbit Town → Orin Vale', mark: 'right' }] });
+  });
+  it('is taken only once its own switch is on', () => { expect(R.OWN_SWITCH.pass_chain).toBe('types.pass_chain'); });
 });

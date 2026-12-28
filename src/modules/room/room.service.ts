@@ -864,6 +864,9 @@ export const roomService = {
     }));
   },
 
+  /** The parsed content of a live match this replica has in memory; null when it has not read it. Not to be changed. */
+  liveContent: (matchId: string): unknown | null => contentCache.get(matchId) ?? null,
+
   /**
    * Everything one user's screen needs, read without locks; null when the user has no seat row. The view is built
    * field by field (allow-list): before a question's reveal it never carries that question's value, its exact window,

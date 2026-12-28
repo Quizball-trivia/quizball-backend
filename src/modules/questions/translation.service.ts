@@ -9,6 +9,7 @@ import {
   type TranslationInput,
   type TranslationOutput,
 } from './translation.provider.js';
+import { brokenWords } from './broken-words.js';
 import { questionPayloadSchema, type QuestionPayload } from './questions.schemas.js';
 
 const BATCH_SIZE = 20; // was 100 — long clue_chain/imposter prompts truncated the JSON response mid-string, failing the whole batch to parse
@@ -654,20 +655,22 @@ async function applyTranslation(
   // The provider response crosses a JSON boundary — a malformed reply can put an
   // object where a string belongs, which downstream tooling stringifies into
   // "[object Object]" inside live content. Only plain non-empty strings may land.
-  const asTranslatedString = (value: unknown): string | null => {
+  const asTranslatedString = (value: unknown, english = ''): string | null => {
     if (typeof value !== 'string') return null;
     const trimmed = value.trim();
     if (!trimmed || trimmed === 'undefined' || trimmed === 'null' || trimmed === 'NaN') return null;
     if (trimmed.includes('[object Object]')) return null;
+    // Left untranslated, it is asked for again; stored, nobody would look at it.
+    if (brokenWords(trimmed, TARGET_LOCALE, english).length > 0) return null;
     return value;
   };
 
-  const translatedPrompt = asTranslatedString(translation.prompt);
+  const translatedPrompt = asTranslatedString(translation.prompt, original.prompt.en);
   const newPrompt = original.prompt[TARGET_LOCALE] || !translatedPrompt
     ? original.prompt
     : { ...original.prompt, [TARGET_LOCALE]: translatedPrompt };
 
-  const translatedExplanation = asTranslatedString(translation.explanation);
+  const translatedExplanation = asTranslatedString(translation.explanation, original.explanation?.en);
   const newExplanation =
     translatedExplanation && original.explanation && !original.explanation[TARGET_LOCALE]
       ? { ...original.explanation, [TARGET_LOCALE]: translatedExplanation }
@@ -675,13 +678,14 @@ async function applyTranslation(
 
   let newPayload: QuestionPayload | null = original.payload;
   if (original.payload && translation.options?.length) {
+    const english = JSON.stringify(original.payload);
     const translatedEntries = original.translationDescriptors
       .map((descriptor, index) => ({
         descriptor,
         text: translation.options?.[index],
       }))
       .filter((entry): entry is { descriptor: TranslationFieldDescriptor; text: string } =>
-        typeof entry.text === 'string' && entry.text.trim().length > 0 && !entry.text.includes('[object Object]'));
+        typeof entry.text === 'string' && asTranslatedString(entry.text, english) !== null);
 
     if (translatedEntries.length > 0) {
       const payload = structuredClone(original.payload) as QuestionPayload;

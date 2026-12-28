@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ENTITY_KINDS, TENABLE_MATCHER_VERSION, type Directory, type EntityKind } from '../tenable/tenable.identify.js';
 import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
@@ -33,6 +34,7 @@ export const topListSchema = tenableListSchema.innerType().omit({ id: true, rele
   for (const [name, text] of [['title', list.title], ['note', list.note]] as const) {
     if (text) for (const locale of TENABLE_LOCALES) if (!text[locale]) ctx.addIssue({ code: 'custom', message: `no ${locale}`, path: [name] });
   }
+  for (const { path, words } of brokenTexts({ title: list.title, note: list.note, slots: list.slots })) ctx.addIssue({ code: 'custom', message: brokenNote(words), path: [path] });
   tenDifferent(list, ctx);
 });
 

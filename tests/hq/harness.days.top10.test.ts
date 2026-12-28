@@ -23,6 +23,7 @@ describe('Top 10 days', () => {
     expect(topListSchema.safeParse(list).success).toBe(true);
     expect(topListSchema.safeParse({ ...list, title: { ...list.title, ar: undefined } }).success).toBe(false);
     expect(topListSchema.safeParse({ ...list, note: { en: 'Only English' } }).success).toBe(false);
+    expect(topListSchema.safeParse({ ...list, title: { ...list.title, ru: 'Лунaра' } }).success).toBe(false);
     expect(topListSchema.safeParse({ ...list, slots: [...list.slots.slice(0, 9), list.slots[0]] }).success).toBe(false);
     // A second name for an answer must not be another answer: the game would refuse to store the day.
     const also = (eid: string) => ({ ...list, slots: [{ ...list.slots[0]!, also: [eid] }, ...list.slots.slice(1)] });

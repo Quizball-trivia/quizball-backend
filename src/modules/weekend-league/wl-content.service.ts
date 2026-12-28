@@ -46,6 +46,7 @@ import {
   WL_CONTENT_KINDS,
   WL_KIND_TO_TYPE,
   wlShapeIssues,
+  wlWordIssues,
   type WlShapeIssue,
 } from './wl-content-normalize.js';
 import { crestUrl, findCrestClub, resolveCrests } from './wl-crest-registry.js';
@@ -272,7 +273,7 @@ export async function runChecks(questions: WlContentQuestion[], opts: { probeIma
     if (!(WL_CONTENT_KINDS as readonly string[]).includes(q.type)) {
       issues.push({ code: 'type', message: `${q.type} is not a Weekend League round type`, severity: 'error' });
     }
-    issues.push(...wlShapeIssues(q.type, payload));
+    issues.push(...wlShapeIssues(q.type, payload), ...wlWordIssues({ prompt: q.prompt, explanation: q.explanation, payload }));
     if (!en(q.prompt).trim() && q.type !== 'career_path' && q.type !== 'clue_chain') {
       issues.push({ code: 'prompt', message: 'Missing question text', severity: 'error' });
     }

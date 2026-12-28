@@ -93,7 +93,28 @@ describe('which computer players have the Toxic Cards', () => {
     expect(await toxicOnSale()).toBe(false);
     db.fail = false;
     vi.setSystemTime(Date.now() + 16_000);
+    // (Nobody waits for that read: it counts from the next question on.)
+    await toxicOnSale();
+    await vi.advanceTimersByTimeAsync(1);
     expect(await toxicOnSale()).toBe(true);
+  });
+
+  it('does not keep an old yes when the Store cannot be read, nor wait for it', async () => {
+    expect(await toxicOnSale()).toBe(true);
+    db.hang = true;
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(await toxicOnSale()).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(await toxicOnSale()).toBe(false);
+    vi.setSystemTime(Date.now() + 16_000);
+    expect(await toxicOnSale()).toBe(false);
+  });
+
+  it('takes an answer from long ago for no answer', async () => {
+    expect(await toxicOnSale()).toBe(true);
+    db.hang = true;
+    vi.setSystemTime(Date.now() + 61 * 60_000);
+    expect(await toxicOnSale()).toBe(false);
   });
 
   it('is not on sale with the items switched off, and never holds up a match', async () => {

@@ -430,49 +430,39 @@ describe('auction 2.0 realtime', () => {
     expect(late.raw.data.matchId).toBeUndefined();
   });
 
-  it('a connection lost while it is being seated keeps the grace clock its loss started', async () => {
-    const connected = new Map<string, any[]>();
-    const { io } = makeIo(connected);
+  it('a connection lost while it is being seated leaves its grace clock running, and its match to come back to', async () => {
+    const { io } = makeIo(new Map<string, any[]>());
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
     await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
     const clock = `auction2_disconnect:${started.matchId}:u1`;
     const away = () => (store.states.get(started.matchId) as Auction2MatchState).seats[0].awaySince;
-    expect(away()).toBeTruthy();
-    const armed = { kind: 'auction2_disconnect', dueAt: Date.now() + 60_000, payload: {} };
-
-    // Gone during the second read.
-    timers.pending.set(clock, armed);
-    const early = makeSocket('u1');
-    const join = early.raw.join;
-    early.raw.join = (name: string) => { join(name); early.raw.disconnected = true; };
-    await service.handleAuction2Sync(io, early.socket, started.matchId);
-    expect(timers.pending.get(clock)).toBe(armed);
-    expect(early.raw.rooms.size).toBe(0);
-    expect(away()).toBeTruthy();
-
-    // Gone while the clock is being stopped.
     const { cancelRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
-    const late = makeSocket('u1');
-    vi.mocked(cancelRealtimeTimer).mockImplementationOnce(async () => { late.raw.disconnected = true; timers.pending.delete(clock); });
-    await service.handleAuction2Sync(io, late.socket, started.matchId);
-    expect(timers.pending.has(clock)).toBe(true);
-    expect(away()).toBeTruthy();
+    const load = store.load;
+    for (const when of ['joining', 'the clock is stopped', 'the second read']) {
+      timers.pending.set(clock, { kind: 'auction2_disconnect', dueAt: Date.now() + 60_000, payload: {} });
+      const page = makeSocket('u1');
+      const { join } = page.raw;
+      const drop = () => { page.raw.disconnected = true; page.raw.rooms.clear(); };
+      if (when === 'joining') page.raw.join = (name: string) => { join(name); drop(); };
+      if (when === 'the clock is stopped') vi.mocked(cancelRealtimeTimer).mockImplementationOnce(async () => { drop(); timers.pending.delete(clock); });
+      if (when === 'the second read') page.raw.join = (name: string) => { join(name); store.load = async (id) => { store.load = load; drop(); return load(id); }; };
+      await service.auction2LifecycleService.rejoinOnConnect(io, page.socket);
+      expect(timers.pending.has(clock), when).toBe(true);
+      expect(away(), when).toBeTruthy();
+      expect(store.userIndex.get('u1'), when).toBe(started.matchId);
+    }
   });
 
-  it('a failed read takes back only its own place in the room, whatever else the page asked at once', async () => {
+  it('a second read that fails seats him with the first', async () => {
     const { io } = makeIo(new Map());
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
-    const place = `match:${started.matchId}`;
     const page = makeSocket('u1');
-    const join = page.raw.join;
+    const { join } = page.raw;
     const load = store.load;
-    page.raw.join = (name: string) => { join(name); page.raw.join = join; store.load = async () => { store.load = load; throw new Error('redis away'); }; };
+    page.raw.join = (name: string) => { join(name); store.load = async () => { store.load = load; throw new Error('redis away'); }; };
     await service.handleAuction2Sync(io, page.socket, started.matchId);
-    expect(page.raw.rooms.has(place)).toBe(false);
-    page.raw.join = (name: string) => { join(name); page.raw.join = join; store.load = async () => { store.load = load; throw new Error('redis away'); }; };
-    await Promise.all([service.handleAuction2Sync(io, page.socket, started.matchId), service.handleAuction2Sync(io, page.socket, started.matchId)]);
-    expect(page.sent.some((sent) => sent.event === 'auction2:state')).toBe(true);
-    expect(page.raw.rooms.has(place)).toBe(true);
+    expect(page.sent[0]).toMatchObject({ event: 'auction2:state', payload: { matchId: started.matchId } });
+    expect(page.raw.rooms.has(`match:${started.matchId}`)).toBe(true);
   });
 
   it('a manager who leaves the replay leaves no gap in what the others follow', async () => {

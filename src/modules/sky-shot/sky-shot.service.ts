@@ -208,7 +208,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
         if (s.jh !== held.at || !rules.pending(s, now)) return { state: s, extra: { result: 'unsure' } };
         // Judged as of the moment it was typed, against the clock as it was then (the hold's time taken off again).
         const released = rules.release(s);
-        const out = rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
+        // Found out while it was typed again: the first time counts, it had more time left.
+        const out = held.again && verdict && verdict !== 'later' && verdict.fits
+          ? { state: rules.confirm(released, s.r, answerKey(text), current, verdict), result: 'ok' as const }
+          : rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
         said = { prompt: current, result: out.result, locale: s.lc };
         const back = rules.giveBack(out.state, now - held.at);
         // Not settled by the verdict, and less time was left to give back than the check took: the clock ran out meanwhile,

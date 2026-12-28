@@ -369,7 +369,8 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
       }
       if (!snap || snap.status === 'completed' || snap.status === 'cancelled') return stop();
       if (snap.status === 'active' && view) {
-        const content = (await roomRepo.getContent(undefined, matchId)) as ZoneMatchContent | null;
+        // The snapshot above already holds the content of a live match; reading its half megabyte back on every step flooded the database link.
+        const content = (roomService.liveContent(matchId) ?? await roomRepo.getContent(undefined, matchId)) as ZoneMatchContent | null;
         const cmd = content ? decide(view, content, d, Date.now(), d.play ??= await playOf(matchId, botUserId), d.mind ??= await mindOf(content, botUserId)) : null;
         // The reads above can be slow: the move goes in only while this driver still holds the seat.
         if (cmd && !(await holdLease(matchId, d))) {

@@ -1300,6 +1300,16 @@ export interface Auction2StatePayload {
   own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
 }
 
+/** What changed since `fromVersion`: applies only to that version; a page with any other asks for a sync. */
+export interface Auction2PatchPayload {
+  matchId: string;
+  fromVersion: number;
+  stateVersion: number;
+  serverNow: string;
+  event: Auction2StateEvent;
+  ops: import('../modules/auction/v2/auction2.patch.js').StatePatchOp[];
+}
+
 /** A reaction sent to the room, shown at the sender's seat. */
 export interface Auction2ReactionPayload {
   matchId: string;
@@ -1722,7 +1732,7 @@ export interface ClientToServerEvents {
   'auction2:tactic': (data: Auction2TacticPayload) => void;
   'auction2:transfer': (data: Auction2TransferPayload) => void;
   'auction2:lineup': (data: Auction2LineupPayload) => void;
-  'auction2:sync': (data?: { matchId?: string }) => void;
+  'auction2:sync': (data?: { matchId?: string; patches?: true }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction2:react': (data: Auction2ReactPayload) => void;
   'auction2:speed': (data: Auction2SpeedPayload) => void;
@@ -2009,6 +2019,8 @@ export interface ServerToClientEvents {
   'ranked:queue_left': () => void;
   'auction:error': (data: AuctionErrorPayload) => void;
   'auction2:state': (data: Auction2StatePayload) => void;
+  /** Sent beside `auction2:state`; a socket that synced with `patches` gets only this for a change. */
+  'auction2:patch': (data: Auction2PatchPayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
   'auction2:reaction': (data: Auction2ReactionPayload) => void;
   /** A Toxic Cards emote at the table: apart from the reactions, which older pages take for ones they know. */

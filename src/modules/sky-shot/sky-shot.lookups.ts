@@ -57,17 +57,24 @@ export function createLookups(deps: LookupDeps) {
   const free = (row: Row, seconds: number) => sql`
     UPDATE sky_shot_lookups SET busy_until = NULL, due_at = now() + make_interval(secs => ${seconds}) WHERE question_id = ${row.question_id} AND key = ${row.key}`;
 
-  /** Every waiting run gets the verdict, then the row goes; a run that came meanwhile (the row changed) gets it too. */
+  /** Every waiting run gets the verdict, then the row goes; a run that came meanwhile (the row changed) gets it too, without the others hearing it again. */
   async function handOut(row: Row, verdict: Verdict | null): Promise<void> {
+    const held = new Set<string>();
+    let told: string[] = [];
     for (;;) {
       const [now] = await sql<Array<{ runs: string[] }>>`SELECT runs FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key}`;
       if (!now) return;
-      const held: string[] = [];
-      for (const run of new Set(now.runs)) if ((await deps.give(run, row.question_id, row.key, verdict)) === 'held') held.push(run);
-      const written = held.length === 0
+      // `add` only appends; a row another server wrote anew is gone through from its start.
+      const fresh = told.every((run, i) => now.runs[i] === run) ? now.runs.slice(told.length) : now.runs;
+      for (const run of new Set(fresh)) {
+        if ((await deps.give(run, row.question_id, row.key, verdict)) === 'held') held.add(run);
+        else held.delete(run);
+      }
+      told = now.runs;
+      const written = held.size === 0
         ? await sql`DELETE FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key} AND runs = ${now.runs}::uuid[]`
         : await sql`
-          UPDATE sky_shot_lookups SET runs = ${held}::uuid[], busy_until = NULL, due_at = now() + interval '1 second'
+          UPDATE sky_shot_lookups SET runs = ${[...held]}::uuid[], busy_until = NULL, due_at = now() + interval '1 second'
           WHERE question_id = ${row.question_id} AND key = ${row.key} AND runs = ${now.runs}::uuid[]`;
       if (written.count > 0) return;
     }

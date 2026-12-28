@@ -193,8 +193,22 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       } });
       await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, runs) VALUES ('league-0', 'brenmoor', 'brenmoor', '2026-12-21', ${[RUNS[0], RUNS[1]]}::uuid[])`;
       await lookups.run();
-      expect(given).toEqual([RUNS[0], RUNS[1], RUNS[0], RUNS[1]]);
+      expect(given).toEqual([RUNS[0], RUNS[1], RUNS[0]]);
       expect(await left()).toEqual([]);
+    });
+
+    it('tells each run once while more keep coming, and keeps the one that is held', async () => {
+      const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+      const given: string[] = [];
+      const { lookups } = server({ give: async (run) => {
+        given.push(run);
+        if (given.length < 12) await db.sql`UPDATE sky_shot_lookups SET runs = runs || ${[id(given.length + 1)]}::uuid[]`;
+        return run === id(2) ? 'held' : 'done';
+      } });
+      await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, runs) VALUES ('league-0', 'brenmoor', 'brenmoor', '2026-12-21', ${[id(1)]}::uuid[])`;
+      await lookups.run();
+      expect(given).toEqual(Array.from({ length: 12 }, (_, i) => id(i + 1)));
+      expect(await left()).toMatchObject([{ runs: [id(2)], busy: false }]);
     });
 
     it('goes on after a server that stopped in the middle, and keeps a run whose kick is with the judge', async () => {

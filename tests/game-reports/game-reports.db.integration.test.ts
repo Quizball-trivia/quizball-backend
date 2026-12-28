@@ -19,7 +19,7 @@ const { gameReportsService } = await import('../../src/modules/game-reports/game
 const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
-const { playerReports, takeOld, takeStrange, groupReports, spentToday, BATCH, DAY_CENTS, ITEM_CENTS, SAFETY } = await import('../../src/modules/harness/harness.player-reports.js');
+const { playerReports, takeOld, takeStrange, groupReports, handToChecker, spentToday, BATCH, DAY_CENTS, ITEM_CENTS, SAFETY } = await import('../../src/modules/harness/harness.player-reports.js');
 const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
 const { contentHash } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion } = await import('../../src/modules/harness/harness.question-repairs.js');
@@ -533,6 +533,69 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me);
     await playerReports.runDue(NIGHT);
     expect((await items())[0]).toMatchObject({ state: 'person', said: 'It has a picture, and the checkers see only text' });
+  });
+
+  /** The question had its turn since it was handed on, and both makers call it right. */
+  const bothAgree = async (id: string) => {
+    for (const [checker, model] of [['codex', 'gpt-6.3-astra'], ['claude', 'claude-opus-5-6']] as const) {
+      await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('bank', ${id}, ${checker}, ${model}, ${await hashNow(id)}, 'ok', 'known') ON CONFLICT DO NOTHING`;
+    }
+    await db.sql`UPDATE harness.report_items SET state = 'asked', decided_at = NULL, asked_at = now() - interval '1 hour'`;
+    await db.sql`UPDATE harness.question_watch SET asked_at = now(), doubts = 0 WHERE question_id = ${id}`;
+  };
+
+  it('takes a yes to the bank question for its Kick Off copy only when both say the same', async () => {
+    const id = await question();
+    const [{ copy }] = await db.sql<Array<{ copy: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}::text, 'UTF8')), 'hex'), 16) AS copy`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled)
+      SELECT 'zone_match', ${copy}, 'easy', ${copy}, jsonb_build_object('prompt', q.prompt, 'options', (SELECT jsonb_agg(o -> 'text' ORDER BY n) FROM jsonb_array_elements(p.payload -> 'options') WITH ORDINALITY x(o, n)), 'correctIndex', 0, 'category', jsonb_build_object('id', q.category_id)), ARRAY['mcq'], true
+        FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+    try {
+      await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at) VALUES ('zone-match', 'kickoff', ${copy}, ARRAY['question_wrong'], 1, now(), now())`;
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0].state).toBe('asked');
+      await bothAgree(id);
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject({ state: 'fine', said: 'Both checkers call it right' });
+      // One language of the copy was put right, or wrong, by itself: before it is handed on, and after.
+      const other = { state: 'person', said: 'Kick Off asks it in other words than the question bank, and the checkers read the bank' };
+      await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,ka}', '"another text"') WHERE item_id = ${copy}`;
+      await bothAgree(id);
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject(other);
+      await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}`;
+      await db.sql`UPDATE harness.report_items SET state = 'waiting', said = '', decided_at = NULL`;
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject(other);
+      expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(0);
+    } finally { await db.sql`DELETE FROM room_pool WHERE item_id = ${copy}`; }
+  });
+
+  it('leaves what a player wrote himself to a person, whatever the checkers say of the question', async () => {
+    const [id, me, attempt] = [await question(), await user(), randomUUID()];
+    await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${attempt}, ${me.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+    await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0, comment: 'he left the year before' }, me);
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'asked', kinds: ['question_wrong'] });
+    await bothAgree(id);
+    await playerReports.runDue(NIGHT);
+    expect((await items())[0]).toMatchObject({ state: 'person', said: expect.stringContaining('read it') });
+  });
+
+  it('lets nobody rewrite a question while its report is being decided', async () => {
+    const id = await question();
+    await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at) VALUES ('ranked', 'bank', ${id}, ARRAY['question_wrong'], 1, now(), now())`;
+    const row = { game: 'ranked', shelf: 'bank', item_id: id, state: 'waiting', kinds: ['question_wrong'], players: 1, tries: 0, asked_at: null } as const;
+    const edit = (table: 'questions' | 'question_payloads') => db.sql.begin(async (t) => {
+      await t`SET LOCAL lock_timeout = '200ms'`;
+      await (table === 'questions' ? t`UPDATE questions SET prompt = prompt WHERE id = ${id}` : t`UPDATE question_payloads SET payload = payload WHERE question_id = ${id}`);
+    }).then(() => 'written', (err: { code?: string }) => err.code);
+    const tried = await db.sql.begin(async (t) => {
+      expect(await handToChecker(t as never, [{ ...row, kinds: [...row.kinds] }], new Map([[`ranked|bank|${id}`, id]]), new Date())).toBe(1);
+      return [await edit('questions'), await edit('question_payloads')];
+    });
+    expect(tried).toEqual(['55P03', '55P03']);
+    expect(await edit('questions')).toBe('written');
   });
 
   it('gives a reported question to a person when a person has kept exactly these words before', async () => {

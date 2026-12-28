@@ -281,10 +281,12 @@ async function settle(round: Round): Promise<void> {
     const tests = { planted: planted.length, caught: planted.filter((c) => c.length > 0).length, ...Object.fromEntries(CHECKERS.map((c) => [c.checker, planted.filter((p) => p.includes(c.checker)).length])) };
 
     let skipped = 0;
+    const stays = new Set<string>();
     const results = live.flatMap((asked) => {
       const q = now.has(asked.id) ? closedQuestion(now.get(asked.id)!) : null;
       // Taken off or rewritten while it was being checked, or kept by a person as it reads: the answers do not count.
-      if (!q || contentHash(q) !== asked.hash || kept.has(asked.id + asked.hash)) return [];
+      if (!q || contentHash(q) !== asked.hash) return [];
+      if (kept.has(asked.id + asked.hash)) { stays.add(asked.id); return []; }
       if (by.some((b) => !b.of.has(asked.id))) { if (!asked.doubted) skipped += 1; return []; }
       const j = judged(asked);
       return [{ asked, judged: j, outcome: decide(j, { candidate: false }) as Outcome }];
@@ -326,8 +328,9 @@ async function settle(round: Round): Promise<void> {
     const enough = results.filter((r) => !r.asked.doubted).length >= ENOUGH_TO_JUDGE;
     for (const a of live) {
       const r = results.find((x) => x.asked === a);
-      // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same.
-      if (!r) { await noteTurn(tx, a.id, a.seen!, null); continue; }
+      // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same. What a person kept
+      // exactly as it reads is not asked again for an old doubt.
+      if (!r) { await noteTurn(tx, a.id, a.seen!, stays.has(a.id) ? 0 : null); continue; }
       const { doubts } = (await tx<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${a.id}::uuid`)[0] ?? { doubts: 0 };
       const held = against.has(a.id + a.hash);
       if ((r.outcome === 'switchedOff' && (left === 0 || !enough || standing)) || (r.outcome === 'confirmed' && held)) r.outcome = 'secondLook';

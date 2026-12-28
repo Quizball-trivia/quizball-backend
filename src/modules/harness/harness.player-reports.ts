@@ -59,6 +59,7 @@ const TRIES = 3;
 const CHECKER_DAYS = 2;
 const TOO_LATE = `The checkers did not get to it in ${CHECKER_DAYS} days`;
 const NO_PICTURES = 'It has a picture, and the checkers see only text';
+const OTHER_WORDS = 'Kick Off asks it in other words than the question bank, and the checkers read the bank';
 /** Handed to a person at once; the rest a minute later. */
 const LATE_AT_ONCE = 50;
 /** New reports taken in at once, and answers handed out at once; the rest a minute later. */
@@ -203,7 +204,14 @@ export function forPerson(kinds: readonly ItemKind[], shelf: string, bank: boole
 /** Pure: what stays open when both checkers call the words right. */
 export function leftOver(kinds: readonly ItemKind[], bank: boolean): string | null {
   if (kinds.includes('picture_or_name_wrong')) return 'Both checkers call the words right. Look at the picture and the names';
+  if (kinds.includes('other')) return 'Both checkers call the words right. They were not told what players wrote or that something else is wrong: read it';
   return kinds.includes('translation_wrong') && !bank ? 'Both checkers call the English right. Look at the translations' : null;
+}
+
+/** What it is reported for. What a player wrote himself no checker sees, so it stays open like "something else". */
+async function openKinds(tx: Db, r: ItemRow): Promise<ItemKind[]> {
+  const [row] = await tx<Array<{ wrote: boolean }>>`SELECT EXISTS (SELECT 1 FROM game_reports WHERE game = ${r.game} AND about = ${r.item_id} AND coalesce(shelf, ${NO_ITEM}) = ${r.shelf} AND kind <> 'answer_right' AND comment IS NOT NULL) AS wrote`;
+  return row!.wrote ? [...r.kinds, 'other'] : r.kinds;
 }
 
 // ── questions of the bank: the Question Checker's ──────────────────────────
@@ -233,19 +241,25 @@ const late = () => sql`waiting_since < now() - make_interval(days => ${CHECKER_D
 const waiting = (db: Db, limit: number) => db<ItemRow[]>`
   SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND NOT ${late()} ORDER BY least(players, 2) DESC, tries, players DESC, first_at LIMIT ${limit} FOR UPDATE SKIP LOCKED`;
 
-interface BankQuestion { status: string; live: boolean; title: string; picture: boolean; doubts: number; askedAt: Date | null; offAt: Date | null; offReason: string | null; objections: string | null; kept: boolean; agreed: boolean }
-/** A bank question as it reads now, and what was said of exactly these words: `kept` by a person, `agreed` by checkers of two makers. */
-async function bankQuestion(tx: Db, id: string | undefined): Promise<BankQuestion | null> {
-  const [q] = id ? await tx<Array<Omit<BankQuestion, 'kept' | 'agreed'> & Parameters<typeof closedQuestion>[0]>>`
+interface BankQuestion { status: string; live: boolean; title: string; picture: boolean; doubts: number; askedAt: Date | null; offAt: Date | null; offReason: string | null; objections: string | null; kept: boolean; agreed: boolean; copied: boolean }
+/**
+ * A bank question as it reads now, and what was said of exactly these words: `kept` by a person, `agreed` by checkers of two makers. `copied`:
+ * the reported item is the question itself, or a Kick Off copy with the same words. Nobody rewrites it before the step ends.
+ */
+async function bankQuestion(tx: Db, id: string | undefined, r: ItemRow): Promise<BankQuestion | null> {
+  const [q] = id ? await tx<Array<Omit<BankQuestion, 'kept' | 'agreed' | 'copied'> & Parameters<typeof closedQuestion>[0]>>`
     SELECT q.category_id, q.prompt, qp.payload->'options' AS options, q.status, q.status = 'published' AND q.visibility = 'public' AS live, left(coalesce(q.prompt->>'en', ''), 600) AS title, qp.payload ? 'image' AS picture,
            coalesce(w.doubts, 0)::int AS doubts, w.asked_at AS "askedAt", w.off_at AS "offAt", w.off_reason AS "offReason",
            (SELECT string_agg(c.note, ' · ') FROM content_checks c WHERE c.game = 'bank' AND c.item_id = q.id::text AND c.verdict NOT IN ('ok', 'unsure')) AS objections
-      FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid` : [];
+      FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid FOR SHARE OF q, qp` : [];
   if (!q) return null;
   const words = closedQuestion(q);
-  const said = words ? await tx<Array<{ checker: string; model: string | null }>>`SELECT checker, model FROM content_checks WHERE game = 'bank' AND item_id = ${id!} AND verdict = 'ok' AND content_hash = ${contentHash({ ...words })}` : [];
+  const hash = words && contentHash({ ...words });
+  const [copy] = r.shelf === 'kickoff' ? await tx<Array<{ payload: Record<string, unknown> }>>`SELECT payload FROM room_pool WHERE game = 'zone_match' AND item_id = ${r.item_id} FOR SHARE` : [];
+  const said = hash ? await tx<Array<{ checker: string; model: string | null }>>`SELECT checker, model FROM content_checks WHERE game = 'bank' AND item_id = ${id!} AND verdict = 'ok' AND content_hash = ${hash}` : [];
   const checkers = said.filter((c) => c.checker !== 'person');
-  return { ...q, kept: checkers.length < said.length, agreed: checkers.length === CHECKERS.length && !standsIn(checkers) && !pairTrouble(checkers) };
+  return { ...q, kept: checkers.length < said.length, agreed: checkers.length === CHECKERS.length && !standsIn(checkers) && !pairTrouble(checkers),
+    copied: r.shelf !== 'kickoff' || (copy !== undefined && contentHash({ ...copy.payload, category: { id: q.category_id } }) === hash) };
 }
 
 /** Puts reported bank questions first in the checker's turn, where a question one checker doubted stands. */
@@ -257,9 +271,9 @@ export async function handToChecker(tx: Db, rows: readonly ItemRow[], banks: Rea
   let handed = 0;
   for (const r of rows.slice(0, Math.max(0, TO_CHECKER_PER_NIGHT - state!.tonight))) {
     const id = banks.get(keyOf(r))!;
-    const q = await bankQuestion(tx, id);
+    const q = await bankQuestion(tx, id, r);
     if (!q?.live) { await settleItem(tx, r, 'gone', 'It is no longer in the game'); continue; }
-    const why = q.picture ? NO_PICTURES : q.kept ? 'A person kept it before, exactly as it reads now' : q.doubts >= 3 ? 'The Question Checker could not agree about it before' : null;
+    const why = q.picture ? NO_PICTURES : !q.copied ? OTHER_WORDS : q.kept ? 'A person kept it before, exactly as it reads now' : q.doubts >= 3 ? 'The Question Checker could not agree about it before' : null;
     if (why) { await settleItem(tx, r, 'person', why, q.title); continue; }
     await tx`
       INSERT INTO harness.question_watch AS w (question_id, asked_at, seen_at, doubts)
@@ -281,17 +295,17 @@ async function lateToPerson(tx: Db): Promise<void> {
 
 /** What the Question Checker has said since of the questions handed to it. */
 async function settleHanded(tx: Db): Promise<void> {
-  const rows = await tx<Array<ItemRow & { late: boolean }>>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late()} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL FOR UPDATE SKIP LOCKED`;
+  const rows = await tx<Array<ItemRow & { late: boolean }>>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late()} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
   const banks = await bankIds(tx, rows);
   for (const r of rows) {
-    const q = await bankQuestion(tx, banks.get(keyOf(r)));
+    const q = await bankQuestion(tx, banks.get(keyOf(r)), r);
     const since = (at: Date | null | undefined) => Boolean(at && at > r.asked_at!);
     if (q && since(q.offAt)) await settleItem(tx, r, 'out', q.offReason ?? '');
     else if (q?.status !== 'published') await settleItem(tx, r, 'gone', 'It is no longer in the game');
-    else if (q.picture) await settleItem(tx, r, 'person', NO_PICTURES);
+    else if (q.picture || !q.copied) await settleItem(tx, r, 'person', q.picture ? NO_PICTURES : OTHER_WORDS);
     // It had its turn and nobody objects: that alone is no yes.
     else if (since(q.askedAt) && q.doubts === 0) {
-      const left = q.agreed ? leftOver(r.kinds, true) : 'Not both checkers could say that it is right';
+      const left = q.agreed ? leftOver(await openKinds(tx, r), true) : 'Not both checkers could say that it is right';
       await settleItem(tx, r, left ? 'person' : 'fine', left ?? 'Both checkers call it right');
     } else if (since(q.askedAt) && q.doubts >= 3) await settleItem(tx, r, 'person', q.objections ?? 'The checkers do not agree about it');
     else if (r.late) await settleItem(tx, r, 'person', q.objections ?? TOO_LATE);
@@ -448,7 +462,7 @@ async function settleRound(round: Round): Promise<void> {
       if (!item) { await settleItem(tx, r, 'gone', 'It is no longer in the game'); continue; }
       // Changed while it was asked about, or left out by a checker: the answers do not count.
       if (hashOf(statement(item, placeOf(a.game, a.shelf, item)?.about ?? '')) !== a.hash || by.some((b) => !b.of.has(a.id))) { await again(r, 'It changed, or a checker left it out'); continue; }
-      const { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, r.kinds);
+      const { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, await openKinds(tx, r));
       if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
       await settleItem(tx, r, state, said);
       count[state] = (count[state] ?? 0) + 1;

@@ -386,10 +386,13 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     // One a person keeps as it reads, one a checker leaves out: both had their turn.
     const text = await db.sql<Array<{ id: string; prompt: Record<string, string>; options: Array<{ text: Record<string, string> }> }>>`SELECT q.id, q.prompt, p.payload->'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${more[0]!}::uuid`;
     await db.sql`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how) VALUES ('bank', ${more[0]!}, 'person', ${contentHash({ prompt: text[0]!.prompt, options: text[0]!.options.map((o) => o.text), correctIndex: 1, category: { id: CAT } })}, 'ok', 'known')`;
+    await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${more[0]!}, 'epoch', now(), 1), (${more[1]!}, 'epoch', now(), 1)`;
+    await db.sql`UPDATE questions SET prompt = prompt || '{"ka": "changed meanwhile"}' WHERE id = ${more[1]!}`;
     await answer((_c, q) => (q.id === more[0] ? { wrong: true } : undefined));
     await questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
     expect(await statusOf(more[0]!)).toBe('published');
-    expect((await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${more[0]!}::uuid`)).toHaveLength(1);
+    // The old doubt goes with the person's word; about a text that was changed meanwhile it stays.
+    expect((await db.sql`SELECT doubts FROM harness.question_watch WHERE question_id = ANY(${[more[0]!, more[1]!]}::uuid[]) ORDER BY question_id = ${more[1]!}::uuid`).map((w) => w.doubts)).toEqual([0, 1]);
   });
 
   it('carries on when the database refuses to let a question go, and leaves it to a person', async () => {

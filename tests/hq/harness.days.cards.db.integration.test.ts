@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
@@ -23,7 +27,8 @@ const NOW = new Date('2027-03-01T15:00:00Z');
 const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
-const word = (n: number) => `zo${LETTERS[Math.floor(n / 26) % 26]}${LETTERS[n % 26]}rb`;
+/** No two of them a slip or two apart. */
+const word = (n: number) => LETTERS[Math.floor(n / 26) % 26]!.repeat(4) + LETTERS[n % 26]!.repeat(4);
 /** A name of its own for every card, in each alphabet. */
 const spelt = (n: number, letters: string) => [Math.floor(n / 100), Math.floor(n / 10) % 10, n % 10].map((d) => letters[d]).join('') + letters[0];
 const setOf = async (day: string) => (await db.sql<Array<{ ids: string[] }>>`SELECT card_ids::text[] AS ids FROM daily_card_detective_sets WHERE challenge_day = ${day}`)[0]?.ids;
@@ -201,6 +206,103 @@ describe.skipIf(!url)('Card Detective days on real Postgres', { timeout: 60_000 
     const fresh = idsOf(plan.days[0]!.after.content).find((id) => !old.includes(id))!;
     await db.sql`UPDATE daily_card_detective_sets SET card_ids = array_append(card_ids[1:9], ${fresh}::uuid) WHERE challenge_day = '2027-03-08'`;
     expect(await loadDays(plan, 5, NOW)).toMatchObject([{ day, done: false, why: expect.stringContaining('given to another day') }]);
+  });
+
+  it('does not put an old day back when another day got one of its cards, nor load one once HQ is switched off', async () => {
+    await drawnDays.build('card-detective', 'test', NOW);
+    const [day, other] = ['2027-03-06', '2027-03-08'];
+    const old = (await setOf(day))!;
+    const { plan } = await planDays('card-detective', { from: day, to: day, now: NOW });
+    plan.days[0]!.state = 'good';
+    await switchTo('days.card-detective.store', false);
+    expect(await loadDays(plan, 5, NOW)).toMatchObject([{ day, done: false, why: expect.stringContaining('switched off') }]);
+    expect(await setOf(day)).toEqual(old);
+    await switchTo('days.card-detective.store', true);
+    expect(await loadDays(plan, 5, NOW)).toMatchObject([{ day, done: true }]);
+    const now = (await setOf(day))!;
+    const there = (await setOf(other))!;
+    await db.sql`UPDATE daily_card_detective_sets SET card_ids = array_append(card_ids[1:9], ${old[0]!}::uuid), created_at = now() WHERE challenge_day = ${other}`;
+    expect(await undoPlan('card-detective', plan.id, true, NOW)).toMatchObject([{ day, done: false, why: expect.stringContaining('given to another day') }]);
+    expect(await setOf(day)).toEqual(now);
+    await db.sql`UPDATE daily_card_detective_sets SET card_ids = ${there}::uuid[] WHERE challenge_day = ${other}`;
+    expect(await undoPlan('card-detective', plan.id, true, NOW)).toMatchObject([{ day, done: true }]);
+    expect(await setOf(day)).toEqual(old);
+  });
+
+  it('keeps no card of a read day that another day got meanwhile', async () => {
+    const [row] = await CARD_DETECTIVE.rows(db.sql, ['2027-03-02'], '2027-03-01', () => 3);
+    const ids = idsOf(row!.content);
+    await db.sql`INSERT INTO daily_card_detective_sets (challenge_day, card_ids) VALUES ('2027-03-01', ${[ids[0]!]}::uuid[])`;
+    const kept = new Map([[row!.day, { row: row!, keys: new Set(ids), said: new Map() }]]);
+    const [again] = await CARD_DETECTIVE.rows(db.sql, ['2027-03-02'], '2027-03-01', () => 4, new Set(), kept as never);
+    expect(idsOf(again!.content).filter((id) => ids.includes(id))).toEqual(ids.slice(1));
+    expect([...(await CARD_DETECTIVE.spoilt!(db.sql, [again!]))]).toEqual([]);
+  });
+
+  it('goes on when every card was played near the day, and still sees one that another day got since', async () => {
+    await db.sql`UPDATE fifa_cards SET is_active = false WHERE id NOT IN (SELECT id FROM fifa_cards ORDER BY source_key LIMIT 30)`;
+    const ids = (await db.sql<Array<{ id: string }>>`SELECT id::text AS id FROM fifa_cards WHERE is_active ORDER BY source_key`).map((r) => r.id);
+    const at = (day: string, from: number) => db.sql`INSERT INTO daily_card_detective_sets (challenge_day, card_ids) VALUES (${day}, ${ids.slice(from, from + 10)}::uuid[])`;
+    await at('2027-02-26', 0); await at('2027-02-27', 10); await at('2027-03-02', 20);
+    const rows = await CARD_DETECTIVE.rows(db.sql, ['2027-03-01', '2027-03-03'], '2027-03-01', () => 5);
+    expect(rows).toHaveLength(2);
+    expect([...(await CARD_DETECTIVE.spoilt!(db.sql, rows))]).toEqual([]);
+    await db.sql`INSERT INTO daily_card_detective_sets (challenge_day, card_ids) VALUES ('2027-02-28', ${idsOf(rows[0]!.content).slice(0, 1)}::uuid[])`;
+    expect([...(await CARD_DETECTIVE.spoilt!(db.sql, rows))]).toContain('2027-03-01');
+  });
+
+  it('loads the words and names of a file, and puts everything back but what somebody touched since', async () => {
+    await db.sql`TRUNCATE fifa_card_words`;
+    const [one, two, three] = await db.sql<Array<{ id: string; name: string }>>`SELECT id::text AS id, name FROM fifa_cards ORDER BY source_key LIMIT 3`;
+    const state = async () => JSON.stringify([await db.sql`SELECT id, name, accepted, is_active FROM fifa_cards ORDER BY id`, await db.sql`SELECT kind, word, labels FROM fifa_card_words ORDER BY 1, 2`]);
+    const before = await state();
+    const dir = mkdtempSync(join(tmpdir(), 'card-words-'));
+    // The triggers have to run: they keep the time of a change.
+    const load = (...args: string[]) => execFileSync('npx', ['tsx', 'scripts/card-words-load.ts', '--target', 'local', ...args], { env: { ...process.env, DATABASE_URL: url }, encoding: 'utf8' });
+    try {
+      writeFileSync(join(dir, 'in.json'), JSON.stringify({ words: [{ kind: 'club', word: 'Moon FC', labels: Object.fromEntries(LANGS.map((l) => [l, `M ${l}`])) }], names: { [one!.id]: { add: ['Zorbine'], first: ['زورب'], name: 'Zorb Quill' } }, off: [two!.id, three!.id] }));
+      load('--file', join(dir, 'in.json'));
+      expect(await state()).toBe(before);
+      load('--file', join(dir, 'in.json'), '--write', '--undo', join(dir, 'a.json'));
+      expect((await db.sql`SELECT name, accepted[1] AS first FROM fifa_cards WHERE id = ${one!.id}`)[0]).toMatchObject({ name: 'Zorb Quill', first: 'زورب' });
+      expect((await db.sql`SELECT count(*)::int AS n FROM fifa_cards WHERE NOT is_active`)[0]).toMatchObject({ n: 2 });
+      load('--back', join(dir, 'a.json'), '--write');
+      expect(await state()).toBe(before);
+      load('--file', join(dir, 'in.json'), '--write', '--undo', join(dir, 'b.json'));
+      await db.sql`UPDATE fifa_cards SET updated_at = now() + interval '1 second' WHERE id = ${two!.id}`;
+      expect(load('--back', join(dir, 'b.json'), '--write')).toContain(two!.id);
+      expect(await db.sql`SELECT id::text AS id FROM fifa_cards WHERE NOT is_active`).toMatchObject([{ id: two!.id }]);
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+  });
+
+  it('gives the game its words only while HQ deals the days', async () => {
+    vi.resetModules();
+    const { gameWords } = await import('../../src/modules/daily-challenges/card-detective.words.js');
+    const later = (n: number) => Date.now() + n * 3_600_000;
+    await switchTo('days.card-detective.store', false);
+    expect(await gameWords(later(1))).toBeNull();
+    await switchTo('days.card-detective.store', true);
+    expect((await gameWords(later(2)))!.say('club', 'Moon FC', 'en')).toBe('Moon FC en');
+    await db.sql`DELETE FROM harness.policies WHERE key = 'days.card-detective.store'`;
+    expect(await gameWords(later(3))).toBeNull();
+    await switchTo('days.card-detective.store', true);
+    expect(await gameWords(later(4))).not.toBeNull();
+    // Nobody can say whether it is still on: the card as it always was.
+    const real = db.sql;
+    db.sql = (() => Promise.reject(new Error('no database'))) as never;
+    try { expect(await gameWords(later(5))).toBeNull(); } finally { db.sql = real; }
+    expect(await gameWords(later(6))).not.toBeNull();
+  });
+
+  it('makes a guest’s day with the words its name in the cache was given for', async () => {
+    vi.resetModules();
+    const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
+    const asked = vi.spyOn(dailyChallengesService, 'getChallengeSession').mockResolvedValue({ cards: [] } as never);
+    await dailyChallengesService.getGuestChallengeSession('cardDetective', 'ka');
+    expect(asked.mock.calls[0]![3]).toMatchObject({ guest: true, words: { say: expect.any(Function) } });
+    asked.mockRestore();
   });
 
   it('shows the day in HQ, and says how long the pool lasts', async () => {

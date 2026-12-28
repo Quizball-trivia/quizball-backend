@@ -34,7 +34,7 @@ REVOKE ALL ON TABLE public.fifa_card_words FROM anon, authenticated;
 
 -- Off until a person switches it on.
 INSERT INTO harness.policies (key, value, note) VALUES
-  ('days.card-detective.store', 'false', 'Whether HQ stores Card Detective days; off, the game deals each day itself'),
+  ('days.card-detective.store', 'false', 'Whether HQ stores Card Detective days and cards are shown in every language; off, the game deals each day itself and shows cards as before'),
   ('days.card-detective.ahead', '30', 'How many days of Card Detective HQ keeps ready'),
   ('days.card-detective.judge', 'true', 'Whether the Day Judge reads each Card Detective day before it is stored')
 ON CONFLICT (key) DO NOTHING;

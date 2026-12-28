@@ -2,6 +2,7 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
+import { givenAway } from './harness.days.cards.js';
 import { DRAWN_GAMES, makerOf, policy } from './harness.days.drawn.js';
 import { DAYS_PER_ROUND, type JudgedItem, type MadeDay } from './harness.days.facts.js';
 import { answerOn, handToJudge, hasRoom, itemId, openReadingId, roomsNow, seenNow, toMake, type Said } from './harness.days.judge.js';
@@ -210,6 +211,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       if (plan.other && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'its list was changed or given to another day since: plan it again');
       if (plan.game === 'card-detective' && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'one of its cards was switched off or given to another day since: plan it again');
+      if (plan.game === 'card-detective' && (await policy(tx, `days.${plan.game}.store`)) !== true) return say(d.day, 'HQ is switched off for this game');
       if (await maker?.strays?.(tx, d.day)) return say(d.day, STRAYED);
       const stop = await hooks.guard?.(tx);
       if (stop) return say(d.day, stop);
@@ -289,7 +291,8 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         if (tooNear(o.day, now)) return { day: o.day, done: false, why: 'too late: today and tomorrow stay as they are' };
         if (live !== o.new_version) return { day: o.day, done: false, why: 'changed again since' };
         const held = (await heldDays(tx, game, [o.day])).get(o.day);
-        const stop = held ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : await hooks.guard?.(tx));
+        const gone = game === 'card-detective' && (await givenAway(tx, o.id, o.day, o.content)) ? 'one of its old cards was given to another day since' : undefined;
+        const stop = held ?? gone ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : await hooks.guard?.(tx));
         if (stop) return { day: o.day, done: false, why: stop };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };
         await takeOut(tx, game, o.day);

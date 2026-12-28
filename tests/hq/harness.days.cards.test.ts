@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, poolSays, shares, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
+import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, mixing, poolSays, shares, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
 import { daysApart, seeded } from '../../src/modules/harness/harness.days.facts.js';
 import { toFifaSessionCard } from '../../src/modules/daily-challenges/daily-challenges.service.js';
 import { cardDetectiveToday } from '../../src/modules/daily-challenges/card-detective.days.js';
 import { todayOf } from '../../src/modules/harness/harness.days.drawn.js';
+import { ATTEMPT_RULES } from '../../src/modules/daily-challenges/verified/attempt.rules.js';
 import { nameIn, wordsFrom } from '../../src/modules/daily-challenges/card-detective.words.js';
 
 const START = Date.parse('2027-01-01T00:00:00Z');
@@ -120,6 +121,51 @@ describe('Card Detective: dealing a day', () => {
     for (let s = 0; s < 40; s += 1) expect(dealCards({ day: dayAt(0), cards: [...eleven, ...old], uses, random: seeded(s) })!.filter((id) => old.some((c) => c.id === id)), `seed ${s}`).toEqual([]);
   });
 
+  it('takes a third card of one edition rather than one that was played', () => {
+    const nine = pool(9).map((c, i): PoolCard => ({ ...c, edition: i < 2 ? 'A' : `F${i}`, level: (['easy', 'medium', 'hard'] as const)[i % 3]! }));
+    const more = pool(11).slice(9);
+    const [fresh, old] = [{ ...more[0]!, edition: 'A' }, { ...more[1]!, edition: 'B' }];
+    const uses = [{ day: dayAt(-90), ids: [old.id] }];
+    for (let s = 0; s < 20; s += 1) expect(dealCards({ day: dayAt(0), cards: [...nine, fresh, old], uses, random: seeded(s), keep: nine.map((c) => c.id) })![9]).toBe(fresh.id);
+  });
+
+  it('looks for another order when a shared name shuts out the only card of a level', () => {
+    const cards = pool(40).map((c, i): PoolCard => ({ ...c, level: i === 0 ? 'hard' : i < 20 ? 'easy' : 'medium', answers: new Set(i === 0 ? ['one'] : i === 1 ? ['one', 'two'] : [`zorb ${i}`]) }));
+    for (let s = 0; s < 40; s += 1) expect(dealCards({ day: dayAt(0), cards, uses: [], random: seeded(s) }), `seed ${s}`).toContain('c0');
+  });
+
+  it('finds the only hard card a place when the game takes it for an easy one, whichever comes first', () => {
+    const cards = pool(40).map((c, i): PoolCard => ({ ...c, level: i === 0 ? 'hard' : i < 12 ? 'easy' : 'medium' }));
+    const mixed = (a: string, b: string) => (a === 'c0' || b === 'c0') && [a, b].some((id) => Number(id.slice(1)) > 0 && Number(id.slice(1)) < 11);
+    for (let s = 0; s < 40; s += 1) {
+      const ids = dealCards({ day: dayAt(0), cards, uses: [], random: seeded(s), mixed })!;
+      expect(ids, `seed ${s}`).toContain('c0');
+      expect(ids.filter((id) => mixed('c0', id)), `seed ${s}`).toEqual([]);
+    }
+  });
+
+  it('gives the last place to the one new card, also when every card of another level was played', () => {
+    const nine = pool(9).map((c, i): PoolCard => ({ ...c, level: CARD_LEVELS[i % 3]! }));
+    const more = pool(30).slice(9).map((c, i): PoolCard => ({ ...c, level: i === 0 ? 'easy' : 'hard' }));
+    const uses = [{ day: dayAt(-90), ids: more.slice(1).map((c) => c.id) }];
+    for (let s = 0; s < 20; s += 1) expect(dealCards({ day: dayAt(0), cards: [...nine, ...more], uses, random: seeded(s), keep: nine.map((c) => c.id) })![9]).toBe(more[0]!.id);
+  });
+
+  it('takes one card back when a level has no new one left, and no more than that', () => {
+    const cards = pool(60).map((c, i): PoolCard => ({ ...c, level: i < 20 ? 'hard' : i < 40 ? 'easy' : 'medium' }));
+    const uses = [{ day: dayAt(-90), ids: cards.slice(0, 20).map((c) => c.id) }];
+    for (let s = 0; s < 20; s += 1) expect(dealCards({ day: dayAt(0), cards, uses, random: seeded(s) })!.filter((id) => uses[0]!.ids.includes(id)), `seed ${s}`).toHaveLength(1);
+  });
+
+  it('knows two cards the game itself would take for one another: a name of two letters, a slip, other letters', () => {
+    const mixed = (a: string[], b: string[]) => mixing(new Map([a, b].map(([name, ...accepted], i) => [`${i}`, { id: `${i}`, name: name!, name_ka: null, accepted }])))('0', '1');
+    expect(mixed(['Zorb Ax'], ['Vex Ax'])).toBe(true);
+    expect(mixed(['Quellbrook'], ['Quellbrok'])).toBe(true);
+    expect(mixed(['Morn Quellbrook'], ['Zorb Quellbrok'])).toBe(true);
+    expect(mixed(['Zorbino'], ['Morn', 'ზორბინო'])).toBe(true);
+    expect(mixed(['Zorb Quill'], ['Vex Morn'])).toBe(false);
+  });
+
   it('knows an answer in every alphabet, and the surname alone', () => {
     const card = (name: string, name_ka: string | null, ...accepted: string[]) => answersOf({ name, name_ka, accepted });
     const both = (a: Set<string>, b: Set<string>) => [...a].some((x) => b.has(x));
@@ -147,9 +193,10 @@ describe('Card Detective: how long the pool lasts', () => {
     expect(daysWithoutRepeat(cards, [...uses, { day: '2027-01-03', ids: ['c0'] }], '2027-01-01').days).toBe(1);
   });
   it('says that nothing new can come', () => {
-    expect(poolSays({ days: 8, unused: 80, comesBack: 30, unwritten: 0 })).toMatch(/^No new cards come in\. 8 days left without a repeat; after that a card comes back after about 30 days$/);
-    expect(poolSays({ days: 0, unused: 0, comesBack: 30, unwritten: 0 })).toContain('Every card has been played');
-    expect(poolSays({ days: 0, unused: 6, comesBack: 30, unwritten: 3 })).toMatch(/The 6 cards nobody had yet do not fill a day.*3 more cards wait for a name or word/);
+    expect(poolSays({ days: 0, unused: 0, comesBack: 0, cards: 0, unwritten: 300 })).toBe('No card can be dealt yet: 300 cards wait for a name or word in some language');
+    expect(poolSays({ days: 8, unused: 80, comesBack: 30, cards: 300, unwritten: 0 })).toMatch(/^No new cards come in\. 8 days left without a repeat; after that a card comes back after about 30 days$/);
+    expect(poolSays({ days: 0, unused: 0, comesBack: 30, cards: 300, unwritten: 0 })).toContain('Every card has been played');
+    expect(poolSays({ days: 0, unused: 6, comesBack: 30, cards: 300, unwritten: 3 })).toMatch(/The 6 cards nobody had yet do not fill a day.*3 more cards wait for a name or word/);
   });
 });
 
@@ -168,11 +215,29 @@ describe('Card Detective: names and words', () => {
     expect(words(noArabic).say('club', 'Moon FC', 'ar')).toBe('w-en');
     expect(words(all).say('club', 'Sun FC', 'ar')).toBe('Sun FC');
   });
-  it('sends the club in English for its badge and in the reader’s language for his eyes', () => {
+  it('leaves the club as it stands on the card for its badge, and adds it in the reader’s language', () => {
     const row = { ...card, id: 'x', edition: 'E1', edition_label: 'E 1', overall: 88, position: 'ST', nation_code: 'xx', photo_id: null, photo_ver: null, difficulty: 'easy', pac: 1, sho: 2, pas: 3, dri: 4, def: 5, phy: 6 } as unknown as Parameters<typeof toFifaSessionCard>[0];
     const words = wordsFrom([{ kind: 'nation', word: 'Moonland', labels: all }, { kind: 'club', word: 'Moon FC', labels: { ...all, en: 'Moon FC' } }]);
     expect(toFifaSessionCard(row, words, 'el')).toMatchObject({ name: 'Ζορμπ Κουίλ', nation: 'w-el', nationCode: 'xx', club: 'Moon FC', clubName: 'w-el', league: '', leagueName: '' });
     expect(toFifaSessionCard(row, words, 'es-ES')).toMatchObject({ clubName: 'w-es' });
+  });
+  it('sends a card exactly as before as long as HQ does not deal the days', () => {
+    // The response as the website and the phone apps know it: the same fields, in the same order, with the same values.
+    const before = (c: typeof card, locale?: string) => {
+      const name = locale === 'ka' ? c.name_ka : locale === 'ru' ? 'Зорб Квилл' : locale === 'el' ? 'Ζορμπ Κουίλ' : c.name;
+      return JSON.stringify({
+        id: 'x', edition: 'E1', editionLabel: 'E 1', name, acceptedAnswers: [c.name, c.name_ka, ...c.accepted], overall: 88, position: 'ST', nation: 'Moonland', nationCode: 'xx', league: 'Moon League', club: 'Moon FC',
+        stats: { pac: 1, sho: 2, pas: 3, dri: 4, def: 5, phy: 6 }, faceUrl: null, difficulty: 'easy',
+      });
+    };
+    const row = { ...card, league: 'Moon League', id: 'x', edition: 'E1', edition_label: 'E 1', overall: 88, position: 'ST', nation_code: 'xx', photo_id: null, photo_ver: null, difficulty: 'easy', pac: 1, sho: 2, pas: 3, dri: 4, def: 5, phy: 6 } as unknown as Parameters<typeof toFifaSessionCard>[0];
+    for (const l of [undefined, 'en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar', 'ka-GE', 'pt-BR']) expect(JSON.stringify(toFifaSessionCard(row, null, l)), String(l)).toBe(before(card, l));
+    // And what the server says of it while it is played, and after.
+    const rules = ATTEMPT_RULES.cardDetective!;
+    const item = toFifaSessionCard(row, null, 'ar');
+    const open = { ...(rules.initialState(item as never, 0, {}) as object), open: ['nation', 'league', 'club'] };
+    expect(JSON.stringify((rules.view(item as never, open as never, {}) as { clues: unknown }).clues)).toBe('{"nation":{"name":"Moonland","code":"xx"},"league":"Moon League","club":"Moon FC"}');
+    expect(Object.keys(JSON.parse(JSON.stringify(rules.reveal(item as never, open as never))) as object)).toEqual(['name', 'overall', 'position', 'nation', 'nationCode', 'league', 'club', 'stats', 'faceUrl', 'solved', 'points']);
   });
   it('knows one footballer on several cards', () => {
     const row = (id: string, name: string, source_key: string, photo_id: number | null = null) => ({ id, name, source_key, photo_id });

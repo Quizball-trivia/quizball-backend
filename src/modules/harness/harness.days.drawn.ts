@@ -192,8 +192,8 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const kept = new Map([...plan.make.kept].filter(([day, k]) => (k.row.lean ?? '') === leanOf(day)));
     const made = (await maker.rows(sql, round, today, undefined, plan.make.avoid, kept, plan.make.leans)).map((r) => (leanOf(r.day) ? { ...r, lean: leanOf(r.day) } : r));
     if (made.length < round.length) {
-      // Until the game's next day begins: 00:00 in Buenos Aires.
-      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
+      // Until the game's next day begins: 00:00 in Buenos Aires, or by the game's own clock.
+      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T${maker.today ? '00' : '03'}:00:00Z`));
       logger.warn({ game, made: made.length, wanted: round.length }, 'Not enough good content left to make every missing day');
     }
     if (made.length === 0) return [];

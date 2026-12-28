@@ -475,9 +475,10 @@ async function getOrCreateDailyCardSet(
   return ordered as FifaCardRow[];
 }
 
-export function toFifaSessionCard(card: FifaCardRow, words: CardWords, rawLocale?: string) {
-  const locale = normalizeDailyChallengeLocale(rawLocale);
-  const name = nameIn(card, locale) ?? card.name;
+/** `words` is null as long as HQ does not deal the days: then every field is what it always was, and there are no new ones. */
+export function toFifaSessionCard(card: FifaCardRow, words: CardWords | null, rawLocale?: string) {
+  const locale = words ? normalizeDailyChallengeLocale(rawLocale) : rawLocale;
+  const name = (words || locale !== 'ar' ? nameIn(card, locale) : null) ?? card.name;
   const acceptedAnswers = Array.from(
     new Set([card.name, card.name_ka ?? '', ...card.accepted].map((value) => value.trim()).filter(Boolean))
   );
@@ -489,13 +490,12 @@ export function toFifaSessionCard(card: FifaCardRow, words: CardWords, rawLocale
     acceptedAnswers,
     overall: card.overall,
     position: card.position,
-    nation: words.say('nation', card.nation, locale),
+    nation: words?.say('nation', card.nation, locale) ?? card.nation,
     nationCode: card.nation_code,
-    // The browser finds the badge by the English name; what it writes under it is the reader's.
-    league: words.say('league', card.league, 'en'),
-    leagueName: words.say('league', card.league, locale),
-    club: words.say('club', card.club, 'en'),
-    clubName: words.say('club', card.club, locale),
+    // The website and the phone apps find the badges by these two, as they stand on the card.
+    league: card.league,
+    club: card.club,
+    ...(words && { leagueName: words.say('league', card.league, locale), clubName: words.say('club', card.club, locale) }),
     stats: { pac: card.pac, sho: card.sho, pas: card.pas, dri: card.dri, def: card.def, phy: card.phy },
     faceUrl: buildFifaFaceUrl(card.photo_id, card.photo_ver),
     difficulty: card.difficulty,
@@ -1418,7 +1418,7 @@ export const dailyChallengesService = {
    * rules and real content but no completion gate and no served-history: they
    * have no users row, and their play must not consume a member's history.
    */
-  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean } = {}) {
+  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null } = {}) {
     const day = getDailyChallengeDay();
     const config = await dailyChallengesRepo.getConfig(challengeType);
     if (!config || !config.is_active) {
@@ -1900,7 +1900,7 @@ export const dailyChallengesService = {
     if (challengeType === 'cardDetective') {
       const settings = cardDetectiveSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
-      const words = await gameWords();
+      const words = options.words === undefined ? await gameWords() : options.words;
 
       return {
         challengeType,
@@ -1917,7 +1917,7 @@ export const dailyChallengesService = {
     if (challengeType === 'fifaCards') {
       const settings = fifaCardsSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
-      const words = await gameWords();
+      const words = options.words === undefined ? await gameWords() : options.words;
 
       return {
         challengeType,
@@ -2104,10 +2104,11 @@ export const dailyChallengesService = {
     const day = getDailyChallengeDay();
     // Canonical locale: an unknown or aliased value must not mint another frozen set / cache key.
     const locale = normalizeDailyChallengeLocale(rawLocale);
-    const key = guestSetKey(day, challengeType, locale);
+    const words = isCardSetType(challengeType) ? await gameWords() : null;
+    const key = guestSetKey(day, challengeType, locale) + (words ? ':words' : '');
     const local = guestSetMemo.get(key);
     if (local && local.expiresAt > Date.now()) return local.value;
-    const value = await getOrLoadJson(key, secondsUntilNextUtcDay(), () => this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true }));
+    const value = await getOrLoadJson(key, secondsUntilNextUtcDay(), () => this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true, words }));
     guestSetMemo.set(key, { value, expiresAt: Date.now() + secondsUntilNextUtcDay() * 1000 });
     return value;
   },

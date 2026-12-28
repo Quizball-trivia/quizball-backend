@@ -42,16 +42,38 @@ export function wordsFrom(rows: ReadonlyArray<{ kind: string; word: string; labe
 }
 export const cardWords = async (db: Db): Promise<CardWords> => wordsFrom(await db<Array<{ kind: string; word: string; labels: Record<string, string> }>>`SELECT kind, word, labels FROM fifa_card_words`);
 
-const KEPT_MS = 10 * 60_000;
-let known: { at: number; words: CardWords } | null = null;
-/** For the game: a few hundred words that hardly ever change. Without them the card stays readable, in English. */
-export async function gameWords(now = Date.now()): Promise<CardWords> {
-  if (known && now - known.at < KEPT_MS) return known.words;
+const [KEPT_MS, ASKED_MS] = [10 * 60_000, 30_000];
+let known: { at: number; words: CardWords | null } | null = null;
+let on: { at: number; yes: boolean } | null = null;
+/** Whether HQ deals the days: asked again after half a minute, so that switching it off is felt at once. No when nobody can say. */
+async function hqDeals(now: number): Promise<boolean> {
+  if (on && now - on.at < ASKED_MS) return on.yes;
   try {
-    known = { at: now, words: await cardWords(sql) };
+    const [row] = await sql<Array<{ yes: boolean }>>`SELECT value = 'true'::jsonb AS yes FROM harness.policies WHERE key = 'days.card-detective.store'`;
+    on = { at: now, yes: row?.yes === true };
+  } catch (error) {
+    on = { at: now, yes: false };
+    throw error;
+  }
+  return on.yes;
+}
+/**
+ * For the game: a few hundred words that hardly ever change. Null as long as HQ does not deal the days (days.card-detective.store)
+ * or no word is loaded: then a card is sent exactly as it was before there were words.
+ */
+export async function gameWords(now = Date.now()): Promise<CardWords | null> {
+  let deals = false;
+  try {
+    deals = await hqDeals(now);
+    if (!deals) return null;
+    if (known && now - known.at < KEPT_MS) return known.words;
+    const rows = await sql<Array<{ kind: string; word: string; labels: Record<string, string> }>>`SELECT kind, word, labels FROM fifa_card_words`;
+    known = { at: now, words: rows.length ? wordsFrom(rows) : null };
+    return known.words;
   } catch (error) {
     logger.warn({ err: error }, 'The words of the football cards are unavailable');
-    known = { at: now - KEPT_MS + 30_000, words: known?.words ?? wordsFrom([]) };
+    if (!deals) return null;
+    if (known) known.at = now - KEPT_MS + ASKED_MS;
+    return known?.words ?? null;
   }
-  return known.words;
 }

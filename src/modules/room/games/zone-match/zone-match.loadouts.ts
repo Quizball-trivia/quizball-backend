@@ -1,4 +1,5 @@
 import { logger } from '../../../../core/logger.js';
+import { botToxicOf, toxicOnSale } from '../../../emotes/bot-emotes.js';
 import { everyoneTests, isDarkArtsTester } from '../../../moments/dark-arts-testers.js';
 import { DARK_ART_GOALS, KICKOFF_MOMENTS } from '../../../moments/moments.constants.js';
 import { momentsService } from '../../../moments/moments.service.js';
@@ -58,6 +59,9 @@ export function botLoadout(random: () => number = Math.random): ZoneSeatLoadout 
   };
 }
 
+/** A computer player of the ranked queue's roster; a made-up one of a friends' room shows nothing from the Store's pack. */
+const fromRoster = (p: { isBot: boolean; skill?: number }): boolean => p.isBot && p.skill !== undefined;
+
 /**
  * Both seats' loadouts for an items deal (seat order = ctx.players), or null when the match deals without items (the
  * switch is off, or a seat's screen can't draw them). A seat whose items can't be read shows the free defaults: a read
@@ -65,7 +69,9 @@ export function botLoadout(random: () => number = Math.random): ZoneSeatLoadout 
  */
 export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersion: number): Promise<[ZoneSeatLoadout, ZoneSeatLoadout] | null> {
   if (!isSeason3ItemsEnabled() || (ctx?.maxVersion ?? 0) < itemsVersion || !ctx?.players || ctx.players.length !== 2) return null;
-  const moments = await momentsService.forSeats(ctx.players.map((p) => ({ userId: p.userId, guest: p.isGuest, bot: p.isBot })), KICKOFF_MOMENTS);
+  // (A made-up one is nobody to look up.)
+  const known = ctx.players.filter((p) => everyoneTests || !p.isBot || fromRoster(p));
+  const moments = await momentsService.forSeats(known.map((p) => ({ userId: p.userId, guest: p.isGuest, bot: p.isBot })), KICKOFF_MOMENTS);
   const seat = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
     // A roster player wears what it owns and equipped, like anyone (its items unreadable: the free defaults, never
     // something it doesn't own); a per-match computer player gets a made-up locker.
@@ -84,8 +90,12 @@ export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersio
     const free = loadout.celebration === ZONE_MATCH_FREE_DEFAULTS.celebration;
     const celebration = isDarkArtsTester(p.userId) && (free || (everyoneTests && p.isBot))
       ? DARK_ART_GOALS[Math.floor(Math.random() * DARK_ART_GOALS.length)]! : loadout.celebration;
-    const own = moments.get(p.userId);
-    return { ...loadout, celebration, ...(own ? { moments: own } : {}) };
+    // A computer player with the Toxic Cards scores with the one it has equipped; one without them (or with the pack off sale) never does.
+    const onSale = fromRoster(p) && await toxicOnSale();
+    const toxic = p.isBot && !everyoneTests
+      ? (fromRoster(p) ? botToxicOf(p.userId, onSale).celebration : null) ?? ((DARK_ART_GOALS as readonly string[]).includes(celebration) ? ZONE_MATCH_FREE_DEFAULTS.celebration : null) : null;
+    const own = everyoneTests || !p.isBot || onSale ? moments.get(p.userId) : undefined;
+    return { ...loadout, celebration: toxic ?? celebration, ...(own ? { moments: own } : {}) };
   };
   return [await dressed(ctx.players[0]), await dressed(ctx.players[1])];
 }

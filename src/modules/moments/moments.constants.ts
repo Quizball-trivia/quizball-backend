@@ -4,17 +4,18 @@
  * The same lists are in the web's features/zone-match/dark-arts/moments.ts.
  */
 
-/** Kickoff's goal celebrations of the pack. They are ordinary celebrations (store products of the zone_match game, equipped in the locker); winning a Tic Tac Toe board plays them too. */
+/** Kickoff's goal celebrations of the pack. They are ordinary celebrations (store products of the zone_match game, equipped in the locker); so do a won Tic Tac Toe board, a goal in the Auction's league and its title. */
 export const DARK_ART_GOALS = ['binday', 'funeral', 'selfie', 'tissue', 'eyetest', 'nap', 'shower', 'crime', 'clown', 'baby', 'watchagain', 'kickme'] as const;
 
 export const MOMENTS = {
   kickoffSave: ['nottoday', 'autograph'],
   kickoffWon: ['doormat'],
-  // (The auction's three and the rival's miss have none now, owner 12-26: the games still play one there once there is.)
-  auctionWon: [],
-  auctionGoal: [],
-  auctionTitle: [],
+  // (The auction has none of its own, owner 12-26: it plays the others', owner 12-28.)
+  auctionWon: ['stamp', 'undernose'],
+  auctionGoal: DARK_ART_GOALS,
+  auctionTitle: DARK_ART_GOALS,
   gridSquare: ['stamp', 'undernose'],
+  // (Nothing yet: the game plays one here once there is.)
   gridMiss: [],
   gridWon: DARK_ART_GOALS,
 } as const satisfies Record<string, readonly string[]>;

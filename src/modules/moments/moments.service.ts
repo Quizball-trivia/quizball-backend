@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AppError, ErrorCode } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { isUuid } from '../badges/badges.repo.js';
+import { botMoments, botToxicOf, toxicOnSale } from '../emotes/bot-emotes.js';
 import { everyoneTests, isDarkArtsTester } from './dark-arts-testers.js';
 import { MOMENTS, MOMENT_IDS, type Moment, type SeatMoments } from './moments.constants.js';
 import { momentsRepo } from './moments.repo.js';
@@ -56,20 +57,27 @@ export const momentsService = {
   },
 
   /**
-   * What each of a match's seats plays at these moments: only the seats with something to play are in the answer. A match
-   * never waits long, nor fails, for a celebration.
+   * What each of a match's seats plays at these moments: only the seats with something to play are in the answer. A
+   * computer player's come from bot-emotes. A match never waits long, nor fails, for a celebration.
    */
   async forSeats(seats: readonly { userId: string; guest?: boolean; bot?: boolean }[], which: readonly Moment[]): Promise<Map<string, SeatMoments>> {
     const ids = seats.filter((seat) => everyoneTests || (!seat.guest && !seat.bot)).map((seat) => seat.userId);
-    if (!ids.length) return new Map();
+    const bots = everyoneTests || which.every((moment) => MOMENTS[moment].length === 0) ? [] : seats.filter((seat) => seat.bot);
+    if (!ids.length && !bots.length) return new Map();
     let timer: NodeJS.Timeout | undefined;
     try {
       const late = new Promise<Map<string, MomentSlot[]>>((resolve) => { timer = setTimeout(() => resolve(new Map()), READ_MS); });
-      const slots = await Promise.race([slotsOf(ids), late]);
-      return new Map([...slots].flatMap(([userId, all]) => {
+      const [slots] = await Promise.all([ids.length ? Promise.race([slotsOf(ids), late]) : new Map<string, MomentSlot[]>(), bots.length ? toxicOnSale() : false]);
+      // (Asked again: it may have gone off sale while the others' were read.)
+      const onSale = bots.length > 0 && await toxicOnSale();
+      const theirs = bots.flatMap((bot) => {
+        const played = botMoments(botToxicOf(bot.userId, onSale), which);
+        return played ? [[bot.userId, played] as const] : [];
+      });
+      return new Map([...theirs, ...[...slots].flatMap(([userId, all]) => {
         const played = all.filter((slot) => which.includes(slot.moment) && slot.owned.length > 0).map((slot) => [slot.moment, slot.pick ? [slot.pick] : slot.owned] as const);
         return played.length ? [[userId, Object.fromEntries(played) as SeatMoments] as const] : [];
-      }));
+      })]);
     } catch (error) {
       logger.warn({ err: error }, 'The celebrations of a match could not be read');
       return new Map();

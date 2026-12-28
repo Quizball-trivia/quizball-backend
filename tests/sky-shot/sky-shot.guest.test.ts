@@ -202,7 +202,7 @@ describe('an answer looked up in the background', () => {
     const version = g.row().state_version;
     await g.confirm(1, { fits: false });
     expect(await g.confirm(0)).toBe('done');
-    expect(g.row()).toMatchObject({ state_version: version, state: { r: 1, open: true, res: [{ aid: 'north' }], ck: [{ st: 'yes' }, { st: 'no' }] } });
+    expect(g.row()).toMatchObject({ state_version: version, state: { r: 1, open: true, res: [{ aid: 'j:brenmoor', pts: 85 }], ck: [{ st: 'yes', pts: 55 }, { st: 'no' }] } });
     expect(await g.answer('Northfield')).toMatchObject({ result: 'ok' });
   });
 

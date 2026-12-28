@@ -224,12 +224,20 @@ describe('sky shot rules', () => {
       expect([rules.score(s), rules.speed(s)]).toEqual([85, 200]);
     });
 
-    it('the answer that brought points first stays, and a wrong or unsettled one changes nothing', () => {
+    it('counts instead of an easier answer typed after it, never instead of one worth as much or more', () => {
       const scored = rules.answer(waiting(), prompt(0, true), matcher, 'Varen City', T + 8_000).state;
-      const s = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), right);
-      expect(s.res).toEqual(scored.res);
-      expect(s.ck).toMatchObject([{ st: 'yes' }]);
-      expect(s.ck![0].pts).toBeUndefined();
+      const better = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), right);
+      expect(better).toMatchObject({ end: 'found', last: { kind: 'ok', text: 'Brenmoor' }, res: [{ aid: 'j:brenmoor', tier: 3, pts: 85, left: 200 }], ck: [{ st: 'yes', pts: 55 }] });
+      expect(rules.score(better)).toBe(85);
+      for (const tier of [0, 1]) {
+        const s = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), { ...right, tier });
+        expect(s.res).toEqual(scored.res);
+        expect(s.ck).toMatchObject([{ st: 'yes' }]);
+        expect(s.ck![0].pts).toBeUndefined();
+      }
+    });
+
+    it('a wrong or unsettled one changes nothing', () => {
       expect(rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), { fits: false })).toMatchObject({ open: true, lock: 0, ck: [{ st: 'no' }] });
       expect(rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), null)).toMatchObject({ open: true, ck: [{ st: 'unsure' }] });
     });

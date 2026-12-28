@@ -24,8 +24,13 @@ const PRESS: Record<string, Set<string>> = {
       'meme memes charts lockdown influencer social media tattoo artist innings emoji cult top knuckleball step over dab beach soccer out baby oil anime cup tied break even aftershave',
   ),
 };
-/** Small words inside a foreign name: Copa del Rey. */
-const JOINING = words('de del di da do du der den van von la le el y e i of the and');
+/** Abbreviations a language may put its own ending or prefix on (VARის, الـVAR). Any other capitals in front of its letters are a broken word. */
+const SHORT = words(
+  'UEFA FIFA FA FC PSG PSV MLS AC PFA DFB CF AS CP EURO RB HSV MVP VAR AFC FWA BBC BVB DFL VfB MSN SC CONCACAF FK CAF QPR ACF KNVB OGC RC LOSC VfL BSC CONMEBOL ' +
+    'SPAL SSC WSL UNFP SV CA EFL AIC AZ IFFHS UCL NASL COVID QSI RCD RCDE UNAM CD LAFC ESPN OFC LDU AFA CBF FIGC CAS IFK PL USA DC NFL NBA UNICEF ISL TSV TV TFF USMNT AIK NWSL AFCON CEO CSKA IFAB',
+);
+const PREFIX_AR = /^[وفبكل]{0,2}(?:ال|لل)?ـ*$/;
+const ENDING: Record<string, RegExp> = { ka: /^(?:ი|ს|ის|მა|მ|ში|ზე|ით|ად|თან|სთან|დან|იდან|გან|ისგან|თვის|ისთვის|ც)$/u, ru: /^(?:а|у|е|ы|ом|ов|ам|ами|ах)$/u };
 /** Quoted and bracketed text may be the foreign original: a slogan, a nickname, a title. */
 const ORIGINAL = /«[^»]*»|„[^“”"]*[“”"]|“[^”]*”|"[^"]*"|\([^)]*\)|‘[^’]*’|(?<!\p{L})'(?:[^']|'(?=\p{L}))*'(?!\p{L})/gu;
 const WORD = /[\p{L}\p{M}]+/gu;
@@ -42,7 +47,7 @@ const THREE_TIMES = /(\p{L})\1\1/iu;
 /** Signs and letters that are wrong wherever they stand; quotes make no difference. */
 const spoiled = (text: string, lang: string, english: string): string[] => text.split(' ').filter((w) => !english.includes(w.toLowerCase()) && (
   HIDDEN.test(w) || (lang !== 'ar' && HIDDEN_OUTSIDE_ARABIC.test(w)) || NOT_USED[lang]?.test(w)
-  || (OWN[lang] && THREE_TIMES.test(w) && !/III|СССР|ააა/.test(w) && !THREE_TIMES.test(english))));
+  || (OWN[lang] && THREE_TIMES.test(w) && !/III|СССР|ააა|σσς/.test(w) && !THREE_TIMES.test(english))));
 
 const wordsOf = (s: string): string[] => s.normalize('NFC').match(WORD) ?? [];
 
@@ -50,32 +55,33 @@ const wordsOf = (s: string): string[] => s.normalize('NFC').match(WORD) ?? [];
 let passed: ReadonlySet<string> = new Set();
 export const allowWords = (list: unknown): void => { passed = new Set((Array.isArray(list) ? list : []).filter((w) => typeof w === 'string').map((w: string) => w.normalize('NFC').toLowerCase())); };
 
-/** The broken words of one text, each once. The English line shows which foreign words belong there. */
+/** Letters of two alphabets inside one word. */
+const mixed = (w: string): boolean => LATIN.test(w) && strange(w);
+/** A known abbreviation, or in Arabic a single letter or a name of the English line, with the language's own ending or prefix. */
+function glued(w: string, lang: string, english: ReadonlySet<string>): boolean {
+  const latin = w.replace(/[^\p{Script=Latin}]/gu, '');
+  if (lang === 'ar') return w.endsWith(latin) && PREFIX_AR.test(w.slice(0, -latin.length)) && /^\p{Lu}/u.test(latin) && (latin.length === 1 || SHORT.has(latin) || english.has(latin.toLowerCase()));
+  return w.startsWith(latin) && SHORT.has(latin) && Boolean(ENDING[lang]?.test(w.slice(latin.length)));
+}
+
+/** The broken words of one text, each once. The English line shows which foreign words belong there; it is read by itself as `en`. */
 export function brokenWords(text: string, lang: string, en = ''): string[] {
   const own = OWN[lang];
   const mine = text.replace(/\r?\n/g, ' ').normalize('NFC');
-  const english = en.replace(/\r?\n/g, ' ').normalize('NFC').toLowerCase();
-  if (mine.trim().toLowerCase() === english.trim()) return [];
+  const english = lang === 'en' ? '' : en.replace(/\r?\n/g, ' ').normalize('NFC').toLowerCase();
   const inEnglish = new Set(wordsOf(english));
-  const broken = spoiled(mine, lang, english);
-  broken.push(...wordsOf(mine).filter((w) => {
-    if (inEnglish.has(w.toLowerCase())) return false;
-    if (strange(w, own)) return true;
-    if (!own?.test(w) || !LATIN.test(w)) return false;
-    // A short name with an ending (VARის), or a name after an Arabic "and" or "the" (وHawk).
-    const latin = w.replace(/[^\p{Script=Latin}]/gu, '');
-    const joined = lang === 'ar' ? w.endsWith(latin) : w.startsWith(latin);
-    return !(joined && (/^\p{Lu}{2,}$/u.test(latin) || (lang === 'ar' && (/^\p{Lu}$/u.test(latin) || (/^\p{Lu}/u.test(latin) && inEnglish.has(latin.toLowerCase()))))));
-  }));
+  const all = wordsOf(mine);
+  // A broken English word is just as broken where it was copied.
+  const broken = all.filter((w) => mixed(w) && !glued(w, lang, inEnglish));
+  if (lang === 'en' || mine.trim().toLowerCase() !== english.trim()) broken.push(...spoiled(mine, lang, english));
+  if (lang !== 'en' && mine.trim().toLowerCase() !== english.trim()) broken.push(...all.filter((w) => !mixed(w) && !inEnglish.has(w.toLowerCase()) && strange(w, own)));
   if (own?.test(mine)) {
     const left = (part: string, quoted: boolean) => {
       for (const { 0: phrase, index } of part.matchAll(LATIN_PHRASE)) {
-        // An ending the question is about: "-inho".
-        if (part[index - 1] === '-' && english.includes(`-${phrase.toLowerCase()}`)) continue;
-        // "Més que un club" is the name of something when the English has it too; "made it" is not.
-        if ((quoted || /\p{Lu}/u.test(phrase)) && english.includes(phrase.toLowerCase())) continue;
-        if (quoted && /\p{Lu}/u.test(phrase)) continue;
-        broken.push(...wordsOf(phrase).filter((w) => /^\p{Ll}{2,}$/u.test(w) && !ANYWHERE.has(w) && !PRESS[lang]?.has(w) && !(JOINING.has(w) && /\p{Lu}\p{Ll}/u.test(phrase))));
+        // A name in Latin letters is whole: FC Lunara am See. An ending the question is about: "-inho".
+        if (/\p{Lu}/u.test(phrase) || (part[index - 1] === '-' && english.includes(`-${phrase.toLowerCase()}`))) continue;
+        if (quoted && english.includes(phrase.toLowerCase())) continue;
+        broken.push(...wordsOf(phrase).filter((w) => /^\p{Ll}{2,}$/u.test(w) && !ANYWHERE.has(w) && !PRESS[lang]?.has(w)));
       }
     };
     left(mine.replace(ORIGINAL, ' | ').replace(NOT_WORDS, ' '), false);
@@ -96,7 +102,7 @@ export function brokenTexts(node: unknown, path = ''): Array<{ path: string; wor
   const english = typeof map.en === 'string' ? map.en : null;
   return Object.entries(map).flatMap(([key, value]) => {
     const at = path ? `${path}.${key}` : key;
-    if (english === null || key === 'en' || typeof value !== 'string' || !/^[a-z]{2}$/.test(key)) return brokenTexts(value, at);
+    if (english === null || typeof value !== 'string' || !/^[a-z]{2}$/.test(key)) return brokenTexts(value, at);
     const words = brokenWords(value, key, english);
     return words.length ? [{ path: at, words }] : [];
   });

@@ -2,6 +2,7 @@ import type { sql } from '../../db/index.js';
 import * as minuto from '../minuto/minuto.seed.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import * as pistas from '../pistas/pistas.seed.js';
+import { brokenNote, brokenWords } from '../questions/broken-words.js';
 import * as ultimo from '../ultimo/ultimo.seed.js';
 
 // Every text of a daily game is stored in all twelve languages. A round that waits for a day and lacks some goes back
@@ -143,9 +144,10 @@ function withSpellings(answers: Json[], given: Json[]): Json[] {
 
 /**
  * Pure: one part of a stored day (a round, a list, a goal) with the languages it lacks taken from its translated round,
- * text by text, found by the English. Null when a text of the part is not in the round. Nothing that is there changes.
+ * text by text, found by the English. Null when a text of the part is not in the round, or is a broken word (named in
+ * `broken`). Nothing that is there changes, and a broken word in it does not stop the languages it lacks.
  */
-export function filled(game: LanguageGame, part: Json, localized: Json): Json | null {
+export function filled(game: LanguageGame, part: Json, localized: Json, broken: string[] = []): Json | null {
   const byEnglish = new Map(textsIn(localized).map((t) => [t.en!, t]));
   let whole = true;
   const fill = (value: unknown): unknown => {
@@ -157,6 +159,8 @@ export function filled(game: LanguageGame, part: Json, localized: Json): Json | 
     if (missing.length === 0) return v;
     const from = byEnglish.get(v.en);
     if (!from || missing.some((l) => lacks(from, l))) { whole = false; return v; }
+    const wrong = missing.flatMap((l) => brokenWords(from[l]!, l, v.en).map((w) => `${l} ${w}`));
+    if (wrong.length) { broken.push(...wrong); whole = false; return v; }
     return { ...v, ...Object.fromEntries(missing.map((l) => [l, from[l]!.trim()])) };
   };
   const next = fill(part) as Json;
@@ -216,8 +220,10 @@ export async function fillStates(db: Db, days: StoredDay[], most = Infinity): Pr
       const lacking = new Set(textsIn(part).filter((t) => fill.some((l) => lacks(t, l))).map((t) => t.en!));
       const round = rounds.find((r) => { const has = new Set(textsIn(r.localized).map((t) => t.en!)); return [...lacking].every((en) => has.has(en)); });
       if (!round) { state.problems.push(`part ${i + 1} has no round with the same English`); return null; }
-      const done = round.result ? filled(day.game, part, round.result) : null;
+      const broken: string[] = [];
+      const done = round.result ? filled(day.game, part, round.result, broken) : null;
       if (done) return done;
+      if (broken.length) state.problems.push(`part ${i + 1} (round ${round.number}): ${brokenNote(broken)}`);
       if (round.live > 0) state.waiting++;
       else if (round.tries >= FILL_TRIES) state.problems.push(`part ${i + 1} (round ${round.number}): ordered ${round.tries} times and still not whole`);
       else state.toOrder.push({ id: round.id, fill });

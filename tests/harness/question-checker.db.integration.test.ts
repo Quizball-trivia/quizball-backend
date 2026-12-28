@@ -78,7 +78,7 @@ describe('a statement, and what a repairer hands in', () => {
   });
   it('takes only a whole new wording in every language', () => {
     const W: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
-    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${W[l] ?? l} ${en}`]));
+    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : W[l] ? `${W[l]} “${en}”` : `${l} ${en}`]));
     const before = { prompt: T('Who won?'), options: OPTIONS.map(T), correctIndex: 1 };
     const fixed = { id: 'q', action: 'fixed' as const, question: T('Who won in 2041?'), options: before.options, answer: 'B', note: 'n' };
     expect(proposal(before, fixed)).toEqual({ ...before, prompt: fixed.question });
@@ -346,7 +346,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
 
   describe('repairs', () => {
     const W: Record<string, string> = { ka: 'მთვარე', ru: 'луна', el: 'φεγγάρι', ar: 'قمر' };
-    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${W[l] ?? l} ${en}`]));
+    const T = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : W[l] ? `${W[l]} “${en}”` : `${l} ${en}`]));
     const fix = (id: string, over: object = {}) => ({ id, action: 'fixed', note: 'The year was missing', source: 'https://moon', question: T(`Which moon club won cup ${id} in 2041?`), options: OPTIONS.map(T), answer: 'C', ...over });
     const poolId = async (id: string) => (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
     const states = async () => Object.fromEntries((await db.sql<Array<{ question_id: string; state: string; note: string | null }>>`SELECT question_id, state, note FROM harness.question_repairs`).map((r) => [r.question_id, r.state]));

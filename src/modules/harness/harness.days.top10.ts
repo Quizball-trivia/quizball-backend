@@ -242,7 +242,10 @@ export function swapClash(lists: readonly NearList[]): Unfit {
 export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
-  if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
+  if (all.length < stored.length) {
+    const why = stored.flatMap((r) => (listRow.safeParse(r).error?.issues ?? []).slice(0, 1).map((i) => `${r.key}: ${i.path.join('.')} ${i.message}`));
+    logger.warn({ unreadable: why.slice(0, 20), count: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
+  }
   const used = await usedLists(tx);
   const near = await listsAround(tx, days[0]!, days[days.length - 1]!);
   const turn = pacer();

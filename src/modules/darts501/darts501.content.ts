@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { SUGGEST_LIMIT, SUGGEST_MAX, TENABLE_MATCHER_VERSION, type Directory } from '../tenable/tenable.identify.js';
 import { ANSWER_MAX_LENGTH } from '../tenable/tenable.content.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { D501 } from './darts501.rules.js';
 
 export const D501_LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
@@ -77,7 +78,7 @@ export const textIn = (c: Pick<D501Category, 'title' | 'note'>, locale: D501Loca
 /**
  * What a category needs against its release before it may be published: every entry exists and is covered (a missing or
  * uncovered one would be scored as a miss or free instead of its number), and no footballer stands in it under two ids
- * (his name would always throw the one number, also when only the other one checks out). Empty when the category is playable.
+ * (his name would always throw the one number, also when only the other one checks out), and no text holds a broken word. Empty when the category is playable.
  */
 export function categoryProblems(c: D501Category, directory: Directory, coverage: ReadonlySet<string>): string[] {
   const problems: string[] = [];
@@ -89,6 +90,7 @@ export function categoryProblems(c: D501Category, directory: Directory, coverage
     const twin = directory.entity(eid)?.records?.find((id) => id > eid && listed.has(id));
     if (twin) problems.push(`${eid} and ${twin} are one footballer`);
   }
+  for (const { path, words } of brokenTexts({ title: c.title, note: c.note })) problems.push(`${path}: ${brokenNote(words)}`);
   return problems;
 }
 

@@ -389,8 +389,12 @@ export const translationService = {
           if (!original) continue;
 
           try {
-            await applyTranslation(original, t);
-            translated++;
+            const refused = await applyTranslation(original, t);
+            if (refused.length === 0) translated++;
+            else {
+              failed++;
+              logger.warn({ questionId: t.id, refused }, 'Georgian texts with a broken word were not stored');
+            }
           } catch (err) {
             logger.error({ questionId: t.id, error: err }, 'Failed to apply translation');
             failed++;
@@ -437,6 +441,12 @@ export const translationService = {
 
         const name = parseI18nField(original.name);
         if (!name) continue;
+
+        const broken = brokenWords(t.name, TARGET_LOCALE, name.en);
+        if (broken.length > 0) {
+          logger.warn({ categoryId: t.id, refused: broken }, 'A Georgian category name with a broken word was not stored');
+          continue;
+        }
 
         const merged = { ...name, [TARGET_LOCALE]: t.name };
         await sql`
@@ -651,7 +661,9 @@ async function applyTranslation(
     translationDescriptors: TranslationFieldDescriptor[];
   },
   translation: TranslationOutput
-): Promise<void> {
+): Promise<string[]> {
+  /** The broken words of the texts that were left untranslated. */
+  const refused: string[] = [];
   // The provider response crosses a JSON boundary — a malformed reply can put an
   // object where a string belongs, which downstream tooling stringifies into
   // "[object Object]" inside live content. Only plain non-empty strings may land.
@@ -661,7 +673,8 @@ async function applyTranslation(
     if (!trimmed || trimmed === 'undefined' || trimmed === 'null' || trimmed === 'NaN') return null;
     if (trimmed.includes('[object Object]')) return null;
     // Left untranslated, it is asked for again; stored, nobody would look at it.
-    if (brokenWords(trimmed, TARGET_LOCALE, english).length > 0) return null;
+    const broken = brokenWords(trimmed, TARGET_LOCALE, english);
+    if (broken.length > 0) { refused.push(...broken); return null; }
     return value;
   };
 
@@ -678,14 +691,15 @@ async function applyTranslation(
 
   let newPayload: QuestionPayload | null = original.payload;
   if (original.payload && translation.options?.length) {
-    const english = JSON.stringify(original.payload);
+    const english = extractTranslatableFields(original.payload).texts;
     const translatedEntries = original.translationDescriptors
       .map((descriptor, index) => ({
         descriptor,
+        english: english[index],
         text: translation.options?.[index],
       }))
-      .filter((entry): entry is { descriptor: TranslationFieldDescriptor; text: string } =>
-        typeof entry.text === 'string' && asTranslatedString(entry.text, english) !== null);
+      .filter((entry): entry is { descriptor: TranslationFieldDescriptor; english: string; text: string } =>
+        typeof entry.text === 'string' && asTranslatedString(entry.text, entry.english) !== null);
 
     if (translatedEntries.length > 0) {
       const payload = structuredClone(original.payload) as QuestionPayload;
@@ -898,4 +912,5 @@ async function applyTranslation(
       );
     }
   });
+  return refused;
 }

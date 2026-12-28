@@ -15,6 +15,7 @@ import 'dotenv/config';
 import { closeSync, fsyncSync, openSync, readFileSync, writeSync } from 'node:fs';
 import postgres from 'postgres';
 import { daysWithGaps, fillStates, firstOpenDay, isStuck, LANGUAGE_GAMES, orderFills, putDay, type StoredDay } from '../src/modules/harness/harness.days.languages.js';
+import { allowWordsFrom } from '../src/modules/questions/check-words.js';
 import { resolvePistasSeedTarget as resolveSeedTarget, SEED_TARGETS, type PistasSeedTarget as SeedTarget } from '../src/modules/pistas/pistas.seed.js';
 
 interface Journal { target: string; at: string; days: Array<{ before: StoredDay; version: number }> }
@@ -62,6 +63,7 @@ async function main(): Promise<void> {
       }
       return;
     }
+    await allowWordsFrom(sql);
     const all = await daysWithGaps(sql as never, from);
     const states = await fillStates(sql as never, all, args.days);
     for (const s of states) {

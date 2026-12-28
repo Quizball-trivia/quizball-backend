@@ -18,7 +18,8 @@ import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '..
 import { problemsOf, questionContentSchema } from '../src/modules/sky-shot/sky-shot.library.js';
 import { approvedAsItStands, logChange, originSchema } from '../src/modules/sky-shot/sky-shot.origin.js';
 import { contentHash, isPlayable, lockContent } from '../src/modules/sky-shot/sky-shot.seed.js';
-import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
+import { brokenNote, brokenTexts } from '../src/modules/questions/broken-words.js';
+import { allowWordsFrom } from '../src/modules/questions/check-words.js';
 
 const fileSchema = z.array(z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/), status: z.enum(['draft', 'ready']).default('draft'),
@@ -50,7 +51,6 @@ type Outcome = 'added' | 'updated' | 'draft' | 'scheduled' | 'edited' | 'refused
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
-  stopOnBrokenWords(args.file);
   const entries = fileSchema.parse(JSON.parse(readFileSync(args.file, 'utf8')));
   if (new Set(entries.map((entry) => entry.id)).size !== entries.length) throw new Error('The file holds a question twice');
   const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
@@ -60,6 +60,7 @@ async function main(): Promise<void> {
   let inUse = 0;
   let edited = 0;
   try {
+    await allowWordsFrom(sql);
     await sql.begin(async (transaction) => {
       const tx = transaction as unknown as postgres.Sql;
       // The same lock as HQ edits and day building: a day cannot take a question while it is being replaced here.
@@ -67,6 +68,13 @@ async function main(): Promise<void> {
       for (const entry of entries) {
         const outcome = (what: Outcome) => { outcomes[entry.id] = what; };
         const content = questionContentSchema.safeParse(entry.content);
+        const broken = content.success ? brokenTexts(content.data) : [];
+        if (broken.length) {
+          refused += 1;
+          outcome('refused');
+          console.log(`  refused ${entry.id}: ${broken.map((t) => `${t.path} ${brokenNote(t.words)}`).join('; ')}`);
+          continue;
+        }
         const problems = content.success ? (entry.status === 'ready' ? problemsOf(entry.id, content.data) : []) : content.error.issues.slice(0, 4).map((issue) => issue.path.join('.') || 'shape');
         if (problems.length) {
           refused += 1;

@@ -32,7 +32,8 @@ import { tenableDirectories } from '../src/modules/tenable/tenable.directories.j
 import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
-import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
+import { brokenNote, brokenWords } from '../src/modules/questions/broken-words.js';
+import { allowWordsFrom, stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 export const DARTS501_CONTENT_LOCK = 'darts501-content';
 const BATCH = 2_000;
@@ -142,7 +143,8 @@ async function main(): Promise<void> {
     }
   };
   try {
-    stopOnBrokenWords(args.days, args.cards, args.pool);
+    // The board maker's nights drop a board with a broken word before this (categoryProblems); a label is dropped below.
+    stopOnBrokenWords(args.days, args.pool);
     if (args.coverage) {
       if (!args.coverageId || !/^[a-z0-9-]{1,40}$/.test(args.coverageId)) throw new Error('--coverage-id <id> (a-z, 0-9, -) is required');
       const pids = [...new Set(readFileSync(resolve(args.coverage), 'utf8').split('\n').map((l) => l.trim()).filter(Boolean))];
@@ -203,9 +205,18 @@ async function main(): Promise<void> {
       // Calendar cards are display metadata kept apart from the categories: writing one never changes a content_version,
       // a ledger revision or a run. Each must name a category this database has published (a day or a pool item).
       const file = cardsSchema.parse(JSON.parse(readFileSync(resolve(args.cards), 'utf8')));
+      await allowWordsFrom(sql);
       const cards = file.cards.map((c) => {
         const parsed = d501CardSchema.safeParse(c.card);
         if (!parsed.success) throw new Error(`${c.category_id}: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
+        // The board is in the game already, so its label goes in as well: only the broken language is left out (it reads in English).
+        const { subject } = parsed.data;
+        for (const [lang, text] of Object.entries(subject)) {
+          const words = brokenWords(text ?? '', lang, subject.en);
+          if (!words.length) continue;
+          console.log(`  ${c.category_id} label ${lang}: ${brokenNote(words)}${lang === 'en' ? '' : ', left out'}`);
+          if (lang !== 'en') delete subject[lang as Exclude<keyof typeof subject, 'en'>];
+        }
         return { categoryId: c.category_id, card: parsed.data };
       });
       if (new Set(cards.map((c) => c.categoryId)).size !== cards.length) throw new Error('Duplicate category_id in the file');

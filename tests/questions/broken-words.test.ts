@@ -50,3 +50,26 @@ test('a word a person passed after a false stop is no longer broken, and only th
   allowWords(null);
   expect(brokenWords('Ο βόρtακ.', 'el', 'Vortak.')).toEqual(['βόρtακ']);
 });
+
+test('letters of two alphabets in one word are broken in every language, English and copies of it too', () => {
+  expect(brokenWords('Which club won the Brіsa Cup?', 'en')).toEqual(['Brіsa']);
+  expect(brokenWords('Brіsa Cup', 'es', 'Brіsa Cup')).toEqual(['Brіsa']);
+  expect(brokenWords('Кубок Brіsa', 'ru', 'Brіsa Cup')).toEqual(['Brіsa']);
+  expect(brokenWords('Miron\u200E Vortak', 'en')).toEqual(['Miron\u200E']);
+  expect(brokenTexts({ prompt: { en: 'Vоrtak', ka: 'ვორტაკი' } })).toEqual([{ path: 'prompt.en', words: ['Vоrtak'] }]);
+});
+
+test('an ending goes on a real abbreviation, not on any capital letters in front', () => {
+  expect(brokenWords('GOლი გაიტანა.', 'ka', 'He scored a goal.')).toEqual(['GOლი']);
+  expect(brokenWords('سجل هدF', 'ar', 'He scored a goal.')).toEqual(['هدF']);
+  expect(brokenWords('VARкой и VARом', 'ru', 'By VAR')).toEqual(['VARкой']);
+  expect(brokenWords('VARის, UEFAს და PSVში.', 'ka', 'VAR, UEFA and PSV.')).toEqual([]);
+  expect(brokenWords('مباراة لـVAR والـUEFA في المجموعة أH', 'ar', 'VAR and UEFA in group H')).toEqual(['أH']);
+});
+
+test('a name of several words in Latin letters is whole, with the small words of any language', () => {
+  for (const name of ['FC Lunara am See', 'Vortak sur Mer', 'Miron dos Reis', 'Copa del Luna']) {
+    expect(brokenWords(`Клуб ${name} выиграл.`, 'ru', 'The club won.')).toEqual([]);
+    expect(brokenWords(`Η ${name} κέρδισε.`, 'el', 'The club won.')).toEqual([]);
+  }
+});

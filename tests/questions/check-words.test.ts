@@ -42,3 +42,12 @@ test('lists of corrections are read too, as JSON, line by line and as a table', 
 test('a file that is no JSON is named without its text', () => {
   expect(() => stopOnBrokenWords(put('x.json', '{"answer": Vortak'))).toThrow(/x\.json: not valid JSON$/);
 });
+
+test('a word list or a board whose language stands above its plain words is read in that language', () => {
+  const words = (w: string) => ({ lang: 'ka', words: [{ id: 'ka-x', w, football: 'კარი', other: 'სახლი', clues: ['ბურთი', 'ლუნა'] }] });
+  const boards = { day: '2030-01-01', boards: { en: { cards: [{ word: 'Gоal', kind: 'us' }] }, el: { cards: [{ word: 'Τέρμα', other: 'Παλeο' }] } } };
+  expect(brokenInFiles([put('deck.json', JSON.stringify(words('გოლი')))])).toEqual([]);
+  expect(brokenInFiles([put('bad.json', JSON.stringify(words('გoლი'))), put('boards.json', JSON.stringify(boards))]).map((f) => [f.path, f.words])).toEqual([
+    ['words[0].w.ka', ['გoლი']], ['boards.en.cards[0].word.en', ['Gоal']], ['boards.el.cards[0].other.el', ['Παλeο']],
+  ]);
+});

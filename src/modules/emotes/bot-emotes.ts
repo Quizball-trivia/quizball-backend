@@ -52,7 +52,7 @@ const SALE_MS = 60_000;
 const SALE_RETRY_MS = 15_000;
 const SALE_WAIT_MS = 1_000;
 let sale: { until: number; on: Promise<boolean> } | null = null;
-/** What was last read. While it is this fresh nobody waits for the next read. */
+/** What was last read, or that it could not be. Only the very first read is waited for. */
 let known: { at: number; on: boolean } | null = null;
 const KNOWN_MS = 60 * 60_000;
 
@@ -60,7 +60,8 @@ const KNOWN_MS = 60 * 60_000;
 export function toxicOnSale(now = Date.now()): Promise<boolean> {
   if (!isSeason3ItemsEnabled()) return Promise.resolve(false);
   if (!sale || now >= sale.until) readSale(now);
-  return known && now - known.at < KNOWN_MS ? Promise.resolve(known.on) : sale!.on;
+  // (Too old an answer is no answer: nothing is on sale until the read just asked for is back.)
+  return known ? Promise.resolve(known.on && now - known.at < KNOWN_MS) : sale!.on;
 }
 
 function readSale(now: number): void {
@@ -78,6 +79,7 @@ function readSale(now: number): void {
       .catch((error: unknown) => {
         logger.warn({ err: error }, 'Whether the Toxic Cards are on sale could not be read');
         entry.until = now + SALE_RETRY_MS;
+        known = { at: Date.now(), on: false };
         return false;
       })
       .finally(() => clearTimeout(timer)),

@@ -183,6 +183,20 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       expect(await left()).toEqual([]);
     });
 
+    it('gives a run its verdict again when it is put in line again while the verdict is handed out', async () => {
+      const given: string[] = [];
+      let again = true;
+      const { lookups } = server({ give: async (run) => {
+        given.push(run);
+        if (run === RUNS[1] && again) { again = false; await lookups.add(lookup(RUNS[0])); }
+        return 'done';
+      } });
+      await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, runs) VALUES ('league-0', 'brenmoor', 'brenmoor', '2026-12-21', ${[RUNS[0], RUNS[1]]}::uuid[])`;
+      await lookups.run();
+      expect(given).toEqual([RUNS[0], RUNS[1], RUNS[0], RUNS[1]]);
+      expect(await left()).toEqual([]);
+    });
+
     it('goes on after a server that stopped in the middle, and keeps a run whose kick is with the judge', async () => {
       const gone = server({ settle: () => new Promise(() => {}) });
       await gone.lookups.add(lookup(RUNS[0]));

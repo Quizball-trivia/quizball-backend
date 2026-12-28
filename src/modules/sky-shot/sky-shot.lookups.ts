@@ -63,7 +63,7 @@ export function createLookups(deps: LookupDeps) {
       const [now] = await sql<Array<{ runs: string[] }>>`SELECT runs FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key}`;
       if (!now) return;
       const held: string[] = [];
-      for (const run of now.runs) if ((await deps.give(run, row.question_id, row.key, verdict)) === 'held') held.push(run);
+      for (const run of new Set(now.runs)) if ((await deps.give(run, row.question_id, row.key, verdict)) === 'held') held.push(run);
       const written = held.length === 0
         ? await sql`DELETE FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key} AND runs = ${now.runs}::uuid[]`
         : await sql`
@@ -107,13 +107,12 @@ export function createLookups(deps: LookupDeps) {
 
   return {
     run,
-    /** Puts an answer in line and starts on it. */
+    /** Puts an answer in line and starts on it. A run that is there already is written again: a server handing out right now sees that the row changed. */
     async add(l: Lookup): Promise<void> {
       await sql`
         INSERT INTO sky_shot_lookups AS q (question_id, key, typed, day, ranked, runs)
         VALUES (${l.questionId}, ${l.key}, ${l.typed}, ${l.day}, ${l.ranked}, ARRAY[${l.runId}]::uuid[])
-        ON CONFLICT (question_id, key) DO UPDATE SET ranked = q.ranked OR EXCLUDED.ranked,
-          runs = CASE WHEN EXCLUDED.runs <@ q.runs THEN q.runs ELSE q.runs || EXCLUDED.runs END`;
+        ON CONFLICT (question_id, key) DO UPDATE SET ranked = q.ranked OR EXCLUDED.ranked, runs = q.runs || EXCLUDED.runs`;
       wake();
     },
     start: () => startSweepInterval(wake, SWEEP_MS),

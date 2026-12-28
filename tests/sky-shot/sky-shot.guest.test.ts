@@ -253,9 +253,12 @@ describe('an answer looked up in the background', () => {
   it('answers the same text typed again at once, without another check', async () => {
     const g = await game();
     for (let n = 0; n < 6; n += 1) expect(await g.answer(n % 2 ? 'BRENMOOR' : 'Brenmoor')).toMatchObject({ result: 'unsure', state: { checks: [{ text: 'Brenmoor' }] } });
-    expect(g.judge).toHaveBeenCalledTimes(1);
+    // Asked again only for a verdict that is stored by now, never with time for a model.
+    expect((g.judge.mock.calls as unknown as Array<[unknown, unknown, string, { waitMs: number }]>).map((call) => call[3].waitMs > 0)).toEqual([true, false, false, false, false, false]);
     expect(g.lookUp).toHaveBeenCalledTimes(1);
     expect(await g.answer('Ostra')).toMatchObject({ state: { checks: [{ text: 'Brenmoor' }, { text: 'Ostra' }] } });
+    g.judge.mockResolvedValueOnce(right as never);
+    expect(await g.answer('Brenmoor')).toMatchObject({ result: 'ok', state: { score: 85 } });
   });
 
   it.each([['right', right, true], ['wrong', { fits: false as const }, false]])('keeps the rank of a last answer typed before midnight until its verdict: %s', async (_name, verdict, ranked) => {

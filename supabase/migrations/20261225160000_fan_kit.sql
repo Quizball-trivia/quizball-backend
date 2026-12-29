@@ -6,8 +6,11 @@
 -- 2. The Fan Kit, $4.99 (reduced $2.99): the buyer's club shirt and national shirt, a celebration and a card animation
 --    they don't own, 10,000 coins. Built per buyer in src/modules/store/fan-kit.ts; `contents` here is only the example a
 --    signed-out visitor sees. Once per favourite club (store_chest_claims fan_kit_club_<club>).
--- 3. The Starter Kit and the Season Set go off sale (they did not sell). Their rows stay for receipts, refunds and
+-- 3. The Starter Kit and the Season Set go off sale when the kit goes on (they did not sell). Their rows stay for receipts, refunds and
 --    checkouts already open. The Season 3 Ball, sold only inside the Season Set, is no longer sold anywhere.
+--
+-- The kit is added off sale (the shirts are ordinary coin items, which every server can sell): servers of the release before cannot fulfil it, and for up to half an hour after a
+-- deploy both run side by side. scripts/release/packs-on-sale.sql puts it on sale.
 --
 -- Rollback: supabase/rollbacks/20261225160000_fan_kit_rollback.sql
 DO $$
@@ -78,7 +81,7 @@ BEGIN
     ('jersey_germany', '{"ar":"ألمانيا","de":"Deutschland","el":"Γερμανία","en":"Germany","es":"Alemania","fr":"Allemagne","id":"Jerman","it":"Germania","ka":"გერმანია","pt":"Alemanha","ru":"Германия","tr":"Almanya"}'::jsonb, 754),
     ('jersey_portugal_retro', '{"ar":"البرتغال كلاسيكي","de":"Portugal Retro","el":"Πορτογαλία Ρετρό","en":"Portugal Retro","es":"Portugal Retro","fr":"Portugal rétro","id":"Portugal Retro","it":"Portogallo retrò","ka":"პორტუგალია რეტრო","pt":"Portugal Retrô","ru":"Португалия, ретро","tr":"Portekiz Retro"}'::jsonb, 755)
   ) AS j(part, name, sort_order)
-  ON CONFLICT (slug) DO UPDATE SET is_active = true;
+  ON CONFLICT (slug) DO NOTHING;
 
   SELECT string_agg(wanted.slug, ', ') INTO missing
   FROM unnest(ARRAY['avatar_jersey_brazil_retro', 'avatar_jersey_argentina_retro', 'zm_cel_heart', 'card_anim_flex']) AS wanted(slug)
@@ -93,8 +96,7 @@ BEGIN
     '{"ar":"قميص ناديك وقميص منتخبك واحتفال وحركة بطاقة و10,000 عملة","de":"Das Trikot deines Vereins, das deines Landes, ein Jubel, eine Kartenanimation und 10.000 Münzen","el":"Η φανέλα της ομάδας σου, της χώρας σου, ένας πανηγυρισμός, ένα εφέ κάρτας και 10.000 νομίσματα","en":"Your club''s jersey, your country''s jersey, a celebration, a card animation and 10,000 coins","es":"La camiseta de tu club, la de tu país, una celebración, una animación de carta y 10.000 monedas","fr":"Le maillot de ton club, celui de ton pays, une célébration, une animation de carte et 10 000 pièces","id":"Jersey klubmu, jersey negaramu, satu selebrasi, satu animasi kartu, dan 10.000 koin","it":"La maglia del tuo club, quella del tuo Paese, un''esultanza, un''animazione della carta e 10.000 monete","ka":"შენი კლუბის და ქვეყნის მაისურები, გოლის აღნიშვნა, ბარათის ანიმაცია და 10 000 მონეტა","pt":"A camisa do seu clube, a do seu país, uma comemoração, uma animação de carta e 10.000 moedas","ru":"Форма твоего клуба и твоей страны, празднование, анимация карточки и 10 000 монет","tr":"Kulübünün forması, ülkenin forması, bir gol sevinci, bir kart animasyonu ve 10.000 jeton"}'::jsonb,
     499, 'usd',
     '{"season":3,"chestId":"fan_kit","fanKit":true,"limit":"club","coins":10000,"reducedPriceCents":299,"contents":[{"slug":"avatar_jersey_brazil_retro","quantity":1},{"slug":"avatar_jersey_argentina_retro","quantity":1},{"slug":"zm_cel_heart","quantity":1},{"slug":"card_anim_flex","quantity":1}]}'::jsonb,
-    true, 1000)
-  ON CONFLICT (slug) DO UPDATE SET is_active = true;
+    false, 1000)
+  ON CONFLICT (slug) DO NOTHING;
 
-  UPDATE public.store_products SET is_active = false WHERE slug IN ('s3_starter_kit', 's3_season_set') AND type = 'chest';
 END $$;

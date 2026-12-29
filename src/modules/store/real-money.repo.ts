@@ -31,6 +31,8 @@ export interface OtherFanKit {
   gave: ReadonlySet<string>;
   paid: ReadonlySet<string>;
   skipped: ReadonlySet<string>;
+  /** What its refund took back out of the inventory. */
+  took: ReadonlySet<string>;
 }
 
 /** Season 3 real-money purchases: applied webhook events, purchases with their quote/result, once-only bundle claims. */
@@ -156,6 +158,26 @@ export const realMoneyRepo = {
       `INSERT INTO store_coin_debts (user_id, purchase_id, amount_minor, reason) VALUES ($1, $2, $3, $4)`,
       [userId, purchaseId, amountMinor, reason]
     );
+  },
+
+  /**
+   * Of these, the looks this member has paid coins for, one by one or in a bundle (what it gave them, not all it holds). A look is sold only to who does not have
+   * it, and nothing but a kit's own refund ever takes one away: once bought, the copy they hold is theirs.
+   */
+  async boughtLookIdsInTx(tx: TransactionSql, userId: string, productIds: string[]): Promise<Set<string>> {
+    if (productIds.length === 0) return new Set();
+    const rows = await tx.unsafe<Array<{ id: string }>>(
+      `SELECT look.id FROM store_products look
+       WHERE look.id = ANY($2::uuid[]) AND look.type IN ('avatar', 'cosmetic') AND EXISTS (
+         SELECT 1 FROM store_purchases p
+         WHERE p.user_id = $1 AND p.status = 'completed' AND p.currency = 'coins'
+           AND (p.product_id = look.id OR EXISTS (
+             -- (Written as a JSON string inside the jsonb by the older writer: see store.repo's receipts.)
+             SELECT 1 FROM store_transaction_logs log WHERE log.purchase_id = p.id
+               AND (CASE WHEN jsonb_typeof(log.inventory_delta) = 'string' THEN (log.inventory_delta #>> '{}')::jsonb ELSE log.inventory_delta END) ? look.slug)))`,
+      [userId, productIds]
+    );
+    return new Set(rows.map((row) => row.id));
   },
 
   /**
@@ -432,17 +454,26 @@ export const realMoneyRepo = {
    * another kit had given them (`skipped`, slugs).
    */
   async otherFanKitsInTx(tx: TransactionSql, userId: string, exceptPurchaseId: string): Promise<OtherFanKit[]> {
-    const rows = await tx.unsafe<Array<{ status: string; gave: string[]; paid: string[]; skipped: string[] }>>(
+    const rows = await tx.unsafe<Array<{ status: string; gave: string[]; paid: string[]; skipped: string[]; took: string[] }>>(
       `SELECT p.status,
               ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.grant_result->'items', '[]'::jsonb)) AS item) AS gave,
               ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.grant_result->'converted', '[]'::jsonb)) AS item) AS paid,
-              ARRAY(SELECT jsonb_array_elements_text(COALESCE(p.grant_result->'skipped', '[]'::jsonb))) AS skipped
+              ARRAY(SELECT jsonb_array_elements_text(COALESCE(p.grant_result->'skipped', '[]'::jsonb))) AS skipped,
+              ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.clawback->'items', '[]'::jsonb)) AS item) AS took
        FROM store_purchases p
        WHERE p.user_id = $1 AND p.id <> $2 AND p.status IN ('completed', 'refunded')
          AND p.grant_quote ? 'kit' AND p.grant_result IS NOT NULL`,
       [userId, exceptPurchaseId]
     );
-    return rows.map((row) => ({ live: row.status === 'completed', gave: new Set(row.gave), paid: new Set(row.paid), skipped: new Set(row.skipped) }));
+    return rows.map((row) => ({ live: row.status === 'completed', gave: new Set(row.gave), paid: new Set(row.paid), skipped: new Set(row.skipped), took: new Set(row.took) }));
+  },
+
+  /** This member's Fan Kit checkouts that can still be paid, oldest first, locked. */
+  async lockOpenFanKitsInTx(tx: TransactionSql, userId: string): Promise<RealMoneyPurchaseRow[]> {
+    return tx.unsafe<RealMoneyPurchaseRow[]>(
+      `SELECT * FROM store_purchases WHERE user_id = $1 AND status = 'pending' AND grant_quote ? 'kit' ORDER BY id FOR UPDATE`,
+      [userId]
+    );
   },
 
   /** Inventory rows of these products, locked, in product-id order (the order every inventory writer uses). */

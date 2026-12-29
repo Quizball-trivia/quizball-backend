@@ -1331,7 +1331,7 @@ async function acceptSkyShot(
       const near = question.matcher.find(typed);
       if (near !== null) return admit(listed(near), 'wrong', until);
       if (checked === 'later') {
-        await wlSkyClaim(input.tournamentId, { attemptId: input.attemptId, questionId: input.questionId, userId: input.userId, typed, elapsedMs, until: deadline + WL_SKY_CLAIM_MS });
+        if (!input.bot) await wlSkyClaim(input.tournamentId, { attemptId: input.attemptId, questionId: input.questionId, userId: input.userId, typed, elapsedMs, until: deadline + WL_SKY_CLAIM_MS });
         return { accepted: false, reason: 'later', lock_ms: 0 };
       }
       // As in the daily game a doubt costs nothing; guesses past a player's checks do, or a script could try every name.

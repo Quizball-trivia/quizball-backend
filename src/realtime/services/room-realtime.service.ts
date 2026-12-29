@@ -5,6 +5,7 @@ import { declaresMatch, toCapable } from '../client-games.js';
 import { gameplayDbTaskLimiter, SocketDbTaskOverloadedError } from '../socket-db-task-limiter.js';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
+import { settledIn } from '../../core/sweep-interval.js';
 import { anyRoomGameEnabled } from '../../modules/room/room.config.js';
 import { rankSettleService } from '../../modules/rank/rank.settle.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
@@ -380,7 +381,7 @@ export const roomRealtimeService = {
 
   startMaintenance(io: QuizballServer): void {
     if (maintenanceTimer) return;
-    let lastPurge = 0;
+    let nextPurge = Date.now() + settledIn(10, 30);
     // A restart: bot seats of live zone matches get a driver again without waiting a whole maintenance period.
     setTimeout(() => void recoverBotsAndStats(io), 5_000).unref?.();
     void roomService.anyLive().then((live) => { liveRoomsMayExist = live; }).catch(() => {});
@@ -393,8 +394,8 @@ export const roomRealtimeService = {
           void deliver(io, effects).catch(() => {});
         }
         await recoverBotsAndStats(io);
-        if (Date.now() - lastPurge > PURGE_EVERY_MS) {
-          lastPurge = Date.now();
+        if (Date.now() > nextPurge) {
+          nextPurge = Date.now() + PURGE_EVERY_MS;
           const purged = await roomService.purgeEnded();
           // Ended searches of the online queue (kept a week for support questions).
           await onlineQueueRepo.purge(7).catch((error) => logger.warn({ error }, 'Room search purge failed'));

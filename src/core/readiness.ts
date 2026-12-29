@@ -54,6 +54,9 @@ export function readinessState(uptimeMs: number): { ready: boolean; waiting: str
   return { ready: waiting.length === 0, waiting };
 }
 
+/** Everything a start loads is there. Not before the server has said what that is: 'boot' (main.ts) settles after the last gate is registered. */
+export const everythingLoaded = (): boolean => gates.has('boot') && readinessState(0).waiting.length === 0;
+
 /** Tests only. */
 export function resetReadinessGates(): void {
   gates.clear();

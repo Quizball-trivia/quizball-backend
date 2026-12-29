@@ -1160,7 +1160,8 @@ function supersededCheck(socket: QuizballSocket, matchId: string, userId: string
   return async () => {
     if (!socket.disconnected) return;
     const [then, now] = await Promise.all([arrived, presence()]);
-    if (then !== null && now !== null && then !== now) throw new Auction2ActionError('auction2_choice_superseded', 'You have since come back on another connection');
+    // Unknown counts as superseded: he is not here to miss it, and a newer choice may be saved.
+    if (then === null || then !== now) throw new Auction2ActionError('auction2_choice_superseded', 'You have since come back on another connection');
   };
 }
 

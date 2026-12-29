@@ -772,7 +772,7 @@ describe('auction 2.0 realtime', () => {
     expect(a.sent.map(({ event }) => event)).toEqual(['auction2:state']);
   });
 
-  it.each(['same', 'another'] as const)('a formation that waited while its connection went, and he came back on the %s one', async (where) => {
+  it.each(['same', 'another', 'unknown'] as const)('a formation that waited while its connection went, and he came back on the %s one', async (where) => {
     const connected = new Map<string, any[]>();
     const { io } = makeIo(connected);
     const { socket, raw } = makeSocket('u1');
@@ -781,7 +781,7 @@ describe('auction 2.0 realtime', () => {
     const target = store as unknown as { getPresence?: unknown };
     const original = target.getPresence;
     let generation = 1;
-    target.getPresence = async () => generation;
+    target.getPresence = async () => { if (where === 'unknown') throw new Error('Redis went away'); return generation; };
     const real = store.mutate;
     const before = (await store.load(matchId))!.version;
     const mutate = vi.spyOn(store, 'mutate').mockImplementationOnce(async (...args: Parameters<typeof real>) => {
@@ -797,7 +797,7 @@ describe('auction 2.0 realtime', () => {
     try {
       await service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never);
       const after = (await store.load(matchId))!;
-      expect(after.version - before).toBe(where === 'another' ? 1 : 2);
+      expect(after.version - before).toBe(where === 'same' ? 2 : 1);
       expect(after.seats.find((seat) => seat.userId === 'u1')!.awaySince).toBeTruthy();
     } finally { mutate.mockRestore(); target.getPresence = original; }
   });

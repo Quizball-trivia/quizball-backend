@@ -223,7 +223,7 @@ async function save(
     else await index(saved);
   } catch (error) {
     // The change itself is saved: failing now would hide it from the table and leave its timers unplanned.
-    // The next save writes the lists again.
+    // The next save writes the lists again; `markSaved` clears those of a finished match.
     if (!options.heldLock) throw error;
     logger.warn({ err: error, matchId: saved.matchId }, 'Auction 2.0: match lists not updated');
   }
@@ -341,6 +341,8 @@ export const auction2StateStore = {
   },
   async markSaved(matchId: string): Promise<void> {
     const redis = requireRedis();
+    // First, so that the sweep comes back for lists the finish itself could not clear.
+    await clearIndexes(matchId);
     await redis.zRem(AUCTION2_UNSAVED_MATCHES_KEY, matchId);
     await redis.expire(auction2MatchStateKey(matchId), AUCTION2_MATCH_STATE_TTL_SECONDS);
   },

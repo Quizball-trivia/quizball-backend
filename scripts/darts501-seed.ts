@@ -32,6 +32,7 @@ import { tenableDirectories } from '../src/modules/tenable/tenable.directories.j
 import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
+import { assertFactGate } from '../src/modules/harness/fact-gate.js';
 
 export const DARTS501_CONTENT_LOCK = 'darts501-content';
 const BATCH = 2_000;
@@ -174,6 +175,7 @@ async function main(): Promise<void> {
       });
       if (new Set(days.map((d) => d.day)).size !== days.length) throw new Error('Duplicate day in the file');
       console.log(`Darts 501 days: ${days.length} (${days[0].day} → ${days.at(-1)!.day}) -> ${target.label}`);
+      assertFactGate({ game: 'darts501', filePath: args.days, targetKind: target.kind, write: args.write });
       await checkAgainstRelease(sql, days.map((d) => d.category));
       const result = await publish('120s', async (tx) => {
         await refuseOverlapAndRecord(tx, 'daily', days.map((d) => ({ category: d.category, day: d.day })));
@@ -233,6 +235,7 @@ async function main(): Promise<void> {
     if (new Set(items.map((it) => it.item_id)).size !== items.length) throw new Error('Duplicate item_id in the file');
     for (const tier of ['easy', 'medium', 'hard'] as const) if (!items.some((it) => it.difficulty === tier)) throw new Error(`The pool has no ${tier} category: no match could be dealt`);
     console.log(`Darts 501 room pool: ${items.length} categories -> ${target.label}`);
+    assertFactGate({ game: 'darts501', filePath: args.pool!, targetKind: target.kind, write: args.write });
     await checkAgainstRelease(sql, items.map((it) => it.category));
     const written = await publish('120s', async (tx) => {
       await refuseOverlapAndRecord(tx, 'room', items.map((it) => ({ category: it.category, day: null })));

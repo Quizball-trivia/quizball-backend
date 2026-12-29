@@ -14,6 +14,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { parseDaysFile, parsePoolFile, seedDays, seedEntityRelease, seedPlayerMeta, seedPool } from '../src/modules/tenable/tenable.seed.js';
+import { assertFactGate } from '../src/modules/harness/fact-gate.js';
 
 function parseArgs(argv: string[]) {
   const args: { days?: string; pool?: string; entities?: string; playerMeta?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
@@ -58,11 +59,13 @@ async function main(): Promise<void> {
     } else if (args.days) {
       const days = parseDaysFile(readJson(args.days));
       console.log(`Tenable days: ${days.length} (${days[0].day} to ${days[days.length - 1].day}) -> ${target.label}`);
+      assertFactGate({ game: 'tenable', filePath: args.days, targetKind: target.kind, write: args.write });
       const outcome = await seedDays(sql, days, { dryRun: !args.write, allowCorrection: args.allowCorrection });
       console.log(`${args.write ? 'Written' : 'Dry run (add --write)'}: ${outcome.fresh} new, ${outcome.unchanged} unchanged, ${outcome.corrected} corrected${outcome.unranked ? `, ${outcome.unranked} ranked runs unranked` : ''}.`);
     } else {
       const lists = parsePoolFile(readJson(args.pool!));
       console.log(`Tenable room lists: ${lists.length} -> ${target.label}`);
+      assertFactGate({ game: 'tenable', filePath: args.pool!, targetKind: target.kind, write: args.write });
       const outcome = await seedPool(sql, lists, { dryRun: !args.write });
       console.log(`${args.write ? 'Written' : 'Dry run (add --write)'}: ${outcome.fresh} new, ${outcome.unchanged} unchanged.`);
     }

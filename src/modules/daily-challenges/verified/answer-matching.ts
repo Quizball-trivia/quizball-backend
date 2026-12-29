@@ -395,11 +395,13 @@ export function editDistanceWithin(a: string, b: string, max: number): boolean {
 }
 
 /**
- * Whether one text can be a slip in both names, and count for either. (A slip away from each of two names that lie no
- * further apart than the two slips together.)
+ * Whether one text can be a slip in both names, and count for either.
+ * Uses `a.slips + b.slips + 1` (conservative OSA triangle-inequality margin: e.g. "Zorca" and "Zorabc" are 3 OSA edits
+ * apart yet both accept "Zorac" at distance 1). Too many clashes only pick another card; a missed clash is prevented.
  */
 export function shareSlip(a: Slippery, b: Slippery): boolean {
-  const slips = a.slips + b.slips;
+  if (a.slips + b.slips === 0) return false;
+  const slips = a.slips + b.slips + 1;
   if (a.text.length <= 3 || b.text.length <= 3 || Math.abs(a.text.length - b.text.length) > slips) return false;
   if ((a.scripts & b.scripts) === 0) return false;
   // Exact multiset-excess lower bound for OSA edit distance (zero false negatives).
@@ -536,8 +538,8 @@ export function preparedNamesSlipClash(a: PreparedCardName, b: PreparedCardName)
     for (let i = 0; i < ba.length; i += 1) {
       const x = ba[i]!;
       const xLen = x.text.length;
-      const minLen = xLen - (x.slips + 2);
-      const maxLen = xLen + (x.slips + 2);
+      const minLen = xLen - (x.slips + 3);
+      const maxLen = xLen + (x.slips + 3);
       while (start < bb.length && bb[start]!.text.length < minLen) start += 1;
       for (let j = start; j < bb.length; j += 1) {
         const y = bb[j]!;

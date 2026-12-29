@@ -164,11 +164,17 @@ export class GridSuggestIndex {
         if (place !== Infinity) found.push({ player, place });
       }
     }
-    found.sort((a, b) => a.place - b.place || this.order[a.player] - this.order[b.player]);
+    // Men of one name share the best place any of them has: written the other way round in one language, the famous one
+    // would otherwise come after three others and be left out.
+    const groupOf = (player: number) => this.names[player][0] ?? '';
+    const best = new Map<string, number>();
+    for (const { player, place } of found) best.set(groupOf(player), Math.min(place, best.get(groupOf(player)) ?? Infinity));
+    found.sort((a, b) => best.get(groupOf(a.player))! - best.get(groupOf(b.player))! || this.order[a.player] - this.order[b.player]);
     const field = OWN_NAME[locale];
     /** The lines already given to each name: the same footballer listed twice stays one line. */
     const shown = new Map<string, GridSuggestion[]>();
     const result: GridSuggestion[] = [];
+    const whole = new Set(found.filter(({ player }) => this.names[player].includes(typed.join(' '))).map(({ player }) => groupOf(player)));
     // Two records of one name are one line unless their facts show two footballers: then each has his own (the tap
     // says which is meant), a few at most so one common name cannot fill the list.
     for (const { player } of found) {
@@ -177,7 +183,7 @@ export class GridSuggestIndex {
       const key = this.names[player][0] ?? normalizeGridSearchText(nameEn);
       const facts = this.facts.get(id);
       const same = shown.get(key);
-      if (same && (same.length >= (this.names[player].includes(typed.join(' ')) ? limit : NAMESAKE_LINES) || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
+      if (same && (same.length >= (whole.has(groupOf(player)) ? limit : NAMESAKE_LINES) || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
       if (result.length >= limit) {
         // The list is full: only whether a line shown has a namesake left out still matters.
         if (same) for (const line of same) line.twin = true;

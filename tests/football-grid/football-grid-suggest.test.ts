@@ -70,6 +70,13 @@ describe('several footballers of one name', () => {
     }
   });
 
+  it('keeps him in front when his name stands the other way round in one language', async () => {
+    const list = [0, 1, 2].map((i) => p(`o${i}`, 'Ivo Quarn', { nameRu: 'Кварн Иво' })).concat(p('star', 'Ivo Quarn', { nameRu: 'Иво Кварн' }));
+    const index = await GridSuggestIndex.build(list, new Map(list.map((m, i) => [m.id, { born: 1980 + i }])), new Map([['star', 75_000_000]]));
+    for (const typed of ['Квар', 'Кварн', 'Кварн Иво', 'Иво Кварн', 'Ivo Quarn', 'quarn']) expect(index.search(typed, 'ru')[0]!.id).toBe('star');
+    expect(index.search('Кварн Иво', 'ru')).toHaveLength(4);
+  });
+
   it('counts a man from before the prices as well known, and one without price today as unknown', () => {
     expect([namesakeFame(null, 1966), namesakeFame(null, 2003), namesakeFame(null, null), namesakeFame(5, 1966)]).toEqual([20_000_000, 0, 0, 5]);
   });

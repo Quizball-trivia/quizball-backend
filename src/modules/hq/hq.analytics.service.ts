@@ -4,8 +4,13 @@ import { readPartnerSnapshot, type PartnerSnapshot } from '../partner-stats/part
 import { adminStatsRepo, type GamesPerDayRow } from '../admin-stats/admin-stats.repo.js';
 import type { ReadPriority } from '../analytics-board/analytics-board.db.js';
 import { clearHqAnalyticsCache, readThroughHqCache, warmHqCacheScope } from './hq.analytics-cache.js';
-import { unifiedWebsiteAnalytics } from './hq.analytics-unified.repo.js';
-import { hqGoalsRepo, type AnalyticsSnapshotRow, type RetentionCohortRow } from './hq.goals.repo.js';
+import {
+  unifiedAnalyticsSnapshot,
+  unifiedRetentionCohorts,
+  unifiedWebsiteAnalytics,
+  type AnalyticsSnapshotRow,
+  type RetentionCohortRow,
+} from './hq.analytics-unified.repo.js';
 import type { Analytics, PosthogAnalytics } from './hq.schemas.js';
 
 // Company analytics for the HQ page. Player activity and games come from the
@@ -41,6 +46,7 @@ export const MODE_LABELS: Record<string, string> = {
   room_countdown: 'Countdown (room)',
   room_career_path: 'Career Path (room)',
   room_football_treble: 'Football Treble (room)',
+  room_zone_match: 'Kick Off',
   other: 'Other',
 };
 
@@ -168,10 +174,10 @@ async function computeAnalytics(days: number, priority: ReadPriority = 'interact
   // SEQUENTIAL on purpose: never fan heavy aggregates out over the per-replica pool.
   const gamesDay = tbilisiDay(new Date());
   let games = await adminStatsRepo.gamesPerDay(days);
-  const snapshot = await hqGoalsRepo.analyticsSnapshot(days, priority);
+  const snapshot = await unifiedAnalyticsSnapshot(days, priority);
   const snapshotLast = snapshot.series.at(-1)?.date;
   if (snapshotLast && snapshotLast !== gamesDay) games = await adminStatsRepo.gamesPerDay(days);
-  const retention = await hqGoalsRepo.retentionCohorts(RETENTION_WEEKS, priority);
+  const retention = await unifiedRetentionCohorts(RETENTION_WEEKS, priority);
   const firstDay = snapshot.series[0]?.date ?? tbilisiDay(new Date());
   const partner = await readPartnerSnapshot(firstDay);
   return buildAnalytics({ days, snapshot, games, retention, partner });

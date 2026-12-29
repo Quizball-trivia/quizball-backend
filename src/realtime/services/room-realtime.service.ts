@@ -277,7 +277,7 @@ export const roomRealtimeService = {
   },
 
   async handleReady(io: QuizballServer, socket: QuizballSocket, data: { matchId: string; locale?: string; games?: string[] }): Promise<void> {
-    const effects = await gameplayDbTaskLimiter.run(() => roomService.ready(data.matchId, socket.data.user.id, asRoomLocale(data.locale) ?? 'es', data.games));
+    const effects = await gameplayDbTaskLimiter.run(() => roomService.ready(data.matchId, socket.data.user.id, asRoomLocale(data.locale) ?? 'es', data.games, { deferPostCommit: true }));
     await deliver(io, effects);
   },
 
@@ -286,7 +286,7 @@ export const roomRealtimeService = {
     const type = (data.command as { type?: unknown } | null)?.type;
     const answers = type === 'answer' || type === 'guess';
     if (answers) waitingAnswers.add(data.matchId, data.commandId);
-    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt))
+    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt, { deferPostCommit: true }))
       .finally(() => { if (answers) waitingAnswers.done(data.matchId, data.commandId); });
     socket.emit('room:command_result', { matchId: data.matchId, commandId: data.commandId, ...result });
     if (effects) await deliver(io, effects);
@@ -308,7 +308,7 @@ export const roomRealtimeService = {
 
   async handleLeave(io: QuizballServer, socket: QuizballSocket, data: { matchId: string }): Promise<void> {
     await karmaService.markQuit('room', data.matchId, socket.data.user.id);
-    const effects = await gameplayDbTaskLimiter.run(() => roomService.leave(data.matchId, socket.data.user.id));
+    const effects = await gameplayDbTaskLimiter.run(() => roomService.leave(data.matchId, socket.data.user.id, { deferPostCommit: true }));
     await deliver(io, effects);
     // The leaver's own screen always learns the outcome, even when the seat was already gone.
     if (!effects) await emitSnapshot(io, data.matchId, socket.data.user.id);
@@ -324,7 +324,7 @@ export const roomRealtimeService = {
 
   async handlePhaseTimer(io: QuizballServer, payload: RealtimeTimerPayload): Promise<void> {
     if (payload.kind !== 'room_phase') return;
-    await deliver(io, await roomService.expire(payload.matchId, payload.phaseToken), { detach: true });
+    await deliver(io, await roomService.expire(payload.matchId, payload.phaseToken, { deferPostCommit: true }), { detach: true });
   },
 
   /** Postgres holds every room deadline: overdue rows are handled whether or not Redis still holds a timer. */
@@ -337,7 +337,7 @@ export const roomRealtimeService = {
         try {
           for (const due of await roomService.dueMatches()) {
             try {
-              const effects = await roomService.expire(due.id, due.phase_token);
+              const effects = await roomService.expire(due.id, due.phase_token, { deferPostCommit: true });
               void deliver(io, effects).catch((error) => logger.warn({ error, matchId: due.id }, 'Room recovery delivery failed'));
             } catch (error) {
               const loading = (error as { code?: unknown } | null)?.code === 'room_content_unavailable';

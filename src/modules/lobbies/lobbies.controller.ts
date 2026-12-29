@@ -1,7 +1,8 @@
 import { declaredGames, declares, GATED_LOBBY_GAMES } from '../../realtime/client-games.js';
 import type { Request, Response } from 'express';
 import { lobbiesService } from './lobbies.service.js';
-import type { ListPublicLobbiesQuery } from './lobbies.schemas.js';
+import { describeInviteRoom } from './invite-room-info.js';
+import type { InviteRoomParam, ListPublicLobbiesQuery } from './lobbies.schemas.js';
 
 /**
  * Lobbies controller.
@@ -24,5 +25,14 @@ export const lobbiesController = {
       hideRoomGames: GATED_LOBBY_GAMES.filter((game) => !declares({ games }, game)),
     });
     res.json({ items });
+  },
+
+  /**
+   * GET /api/v1/lobbies/invite/:code
+   * Who made the room and which game it plays.
+   */
+  async inviteRoom(req: Request, res: Response): Promise<void> {
+    const { code } = req.validated.params as InviteRoomParam;
+    res.set('Cache-Control', 'private, no-store').json(await describeInviteRoom(code.toUpperCase()));
   },
 };

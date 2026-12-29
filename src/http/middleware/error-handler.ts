@@ -9,6 +9,7 @@ import {
 } from '../../core/errors.js';
 import { getRequestId } from '../../core/request-context.js';
 import { logger } from '../../core/logger.js';
+import { loggedPath } from '../logged-path.js';
 import { isPoolAuthenticationProtocolError } from '../../db/connection-errors.js';
 import { isPartnerPath, partnerErrorHandler } from '../../modules/partners/partner-errors.js';
 
@@ -90,7 +91,7 @@ export function errorHandler(
       {
         err,
         method: req.method,
-        path: req.path,
+        path: loggedPath(req.path),
         userId: req.user?.id ?? null,
         userRole: req.user?.role ?? null,
       },
@@ -119,7 +120,7 @@ export function errorHandler(
   const bodyError = err as { type?: unknown; status?: unknown };
   const bodyMessage = typeof bodyError.type === 'string' ? BODY_PARSER_ERRORS.get(bodyError.type) : undefined;
   if (bodyMessage && typeof bodyError.status === 'number' && bodyError.status >= 400 && bodyError.status < 500) {
-    logger.warn({ type: bodyError.type, status: bodyError.status, method: req.method, path: req.path }, 'Request body refused');
+    logger.warn({ type: bodyError.type, status: bodyError.status, method: req.method, path: loggedPath(req.path) }, 'Request body refused');
     res.status(bodyError.status).json({ code: ErrorCode.BAD_REQUEST, message: bodyMessage, details: null, request_id: requestId } satisfies ErrorResponse);
     return;
   }
@@ -141,7 +142,7 @@ export function errorHandler(
         err,
         response,
         method: req.method,
-        path: req.path,
+        path: loggedPath(req.path),
         userId: req.user?.id ?? null,
         userRole: req.user?.role ?? null,
       },
@@ -170,7 +171,7 @@ export function errorHandler(
         err,
         response,
         method: req.method,
-        path: req.path,
+        path: loggedPath(req.path),
         userId: req.user?.id ?? null,
         userRole: req.user?.role ?? null,
       },
@@ -185,7 +186,7 @@ export function errorHandler(
     {
       err,
       method: req.method,
-      path: req.path,
+      path: loggedPath(req.path),
       userId: req.user?.id ?? null,
       userRole: req.user?.role ?? null,
       paramKeys: redactValues(req.params),

@@ -14,7 +14,7 @@ const OWN_NAME: Record<string, LanguageField | undefined> = { ka: 'nameKa', ru: 
  */
 export type GridSuggestion = { id: string; nameEn: string } & Partial<Record<LanguageField, string>> & FootballGridTypeaheadFacts & { twin?: true };
 
-/** Of several footballers of one name, how many get a line of their own; once the whole name is typed they may fill the list. */
+/** Of several footballers of one name, how many get a line of their own while other names want the lines too. */
 const NAMESAKE_LINES = 3;
 /** Nobody wrote prices down for those who played before this: a man without one counts as this well known among his namesakes. */
 const BEFORE_PRICES = { born: 1979, fame: 20_000_000 };
@@ -67,6 +67,8 @@ export class GridSuggestIndex {
     /** Position in the order equally good matches are shown: the shorter English name first, then by alphabet. */
     private readonly order: Uint32Array,
     private readonly facts: ReadonlyMap<string, FootballGridTypeaheadFacts>,
+    /** How well known each is, by his place in `players`: only for the order of men of one name. */
+    private readonly fame: readonly number[],
   ) {}
 
   /** Built in slices, so a roster of tens of thousands never holds up the games on this process. */
@@ -102,20 +104,10 @@ export class GridSuggestIndex {
     }
     await pause();
     // The roster arrives sorted by English name, so its position already is the alphabet.
-    // Men of one name (as the search reads it: Kaká is Kaka) stand together at the place of the first of them, the best
-    // known in front, so he is never the one left out.
-    const firstOf = new Map<string, number>();
-    const group = players.map((player, i) => {
-      const key = names[i][0] ?? player.nameEn;
-      if (!firstOf.has(key)) firstOf.set(key, i);
-      return firstOf.get(key)!;
-    });
-    const fameOf = players.map((player) => fame.get(player.id) ?? 0);
-    const sorted = players.map((_, i) => i).sort((a, b) => players[group[a]].nameEn.length - players[group[b]].nameEn.length
-      || group[a] - group[b] || fameOf[b] - fameOf[a] || a - b);
+    const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length || a - b);
     const order = new Uint32Array(players.length);
     sorted.forEach((player, position) => { order[player] = position; });
-    return new GridSuggestIndex(players, names, words, postings, order, facts);
+    return new GridSuggestIndex(players, names, words, postings, order, facts, players.map((player) => fame.get(player.id) ?? 0));
   }
 
   private lowerBound(text: string): number {
@@ -164,30 +156,40 @@ export class GridSuggestIndex {
         if (place !== Infinity) found.push({ player, place });
       }
     }
-    // Men of one name share the best place any of them has: written the other way round in one language, the famous one
-    // would otherwise come after three others and be left out.
-    const groupOf = (player: number) => this.names[player][0] ?? '';
-    const best = new Map<string, number>();
-    for (const { player, place } of found) best.set(groupOf(player), Math.min(place, best.get(groupOf(player)) ?? Infinity));
-    found.sort((a, b) => best.get(groupOf(a.player))! - best.get(groupOf(b.player))! || this.order[a.player] - this.order[b.player]);
+    found.sort((a, b) => a.place - b.place || this.order[a.player] - this.order[b.player]);
+    // Every place of the list stays as it is; only which man of one name (Kaká is Kaka) stands on it is chosen: the best
+    // known first, so he is never the one left out and nobody else loses his line to him.
+    const places = new Map<string, number[]>();
+    found.forEach(({ player }, at) => {
+      const name = this.names[player][0] ?? '';
+      const own = places.get(name);
+      if (own) own.push(at); else places.set(name, [at]);
+    });
+    const standing = found.map(({ player }) => player);
+    for (const at of places.values()) {
+      if (at.length < 2) continue;
+      const men = at.map((x) => found[x].player).sort((a, b) => this.fame[b] - this.fame[a]);
+      at.forEach((x, n) => { standing[x] = men[n]; });
+    }
     const field = OWN_NAME[locale];
     /** The lines already given to each name: the same footballer listed twice stays one line. */
     const shown = new Map<string, GridSuggestion[]>();
     const result: GridSuggestion[] = [];
-    const whole = new Set(found.filter(({ player }) => this.names[player].includes(typed.join(' '))).map(({ player }) => groupOf(player)));
     // Two records of one name are one line unless their facts show two footballers: then each has his own (the tap
     // says which is meant), a few at most so one common name cannot fill the list.
-    for (const { player } of found) {
+    const over: number[] = [];
+    const put = (player: number, most: number) => {
       const { id, nameEn, ...names } = this.players[player];
       // His English name is the first of his normalized names.
       const key = this.names[player][0] ?? normalizeGridSearchText(nameEn);
       const facts = this.facts.get(id);
       const same = shown.get(key);
-      if (same && (same.length >= (whole.has(groupOf(player)) ? limit : NAMESAKE_LINES) || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
+      if (same && !same.every((line) => distinctFootballers(this.facts.get(line.id), facts))) return;
+      if (same && same.length >= most) { over.push(player); return; }
       if (result.length >= limit) {
         // The list is full: only whether a line shown has a namesake left out still matters.
         if (same) for (const line of same) line.twin = true;
-        continue;
+        return;
       }
       const own = field && field !== 'nameEn' ? names[field] : null;
       const line: GridSuggestion = { id, nameEn, ...(field && own ? { [field]: own } : {}), ...facts };
@@ -199,7 +201,10 @@ export class GridSuggestIndex {
         shown.set(key, [line]);
       }
       result.push(line);
-    }
+    };
+    for (const player of standing) put(player, NAMESAKE_LINES);
+    // Lines nobody else needs go to the namesakes left over.
+    if (result.length < limit) for (const player of over.splice(0)) put(player, limit);
     return result;
   }
 }

@@ -309,8 +309,6 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         await takeOut(tx, game, o.day);
         await put(tx, game, { day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content, ...(o.apart && { apart: o.apart }) });
         for (const { table: other } of besides(game)) await tx.unsafe(`INSERT INTO ${other} SELECT x.* FROM harness.replaced_days r, jsonb_populate_recordset(NULL::${other}, r.kept->'${other}') AS x WHERE r.id = $1`, [o.id]);
-        // Its cards are given out again from now on: the undo of another day asks since when.
-        if (game === 'card-detective') await tx`UPDATE daily_card_detective_sets SET created_at = now() WHERE challenge_day = ${o.day}::date`;
         await tx`UPDATE harness.replaced_days SET undone_at = now() WHERE id = ${o.id}`;
         await hooks.done?.(tx);
         return { day: o.day, done: true, why: 'its old self is back' };

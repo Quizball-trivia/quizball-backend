@@ -9,10 +9,15 @@ export interface StallRecorderOptions { noticeMs?: number; stallMs?: number; max
  * itself off. Any failure of its own ends it and leaves the server alone.
  */
 export function startStallRecorder({ noticeMs = 250, stallMs = 600, maxReports = 25, onReport }: StallRecorderOptions = {}): () => Promise<void> {
-  const beat = new SharedArrayBuffer(8);
-  const lastBeat = new Float64Array(beat);
-  lastBeat[0] = Date.now();
-  const beating = setInterval(() => { lastBeat[0] = Date.now(); }, 50);
+  // The time of the last beat, and the length of the last stop: measured here, since the watcher may itself wake up late.
+  const beat = new SharedArrayBuffer(16);
+  const beats = new Float64Array(beat);
+  beats[0] = Date.now();
+  const beating = setInterval(() => {
+    const now = Date.now();
+    if (now - beats[0] >= noticeMs) beats[1] = now - beats[0];
+    beats[0] = now;
+  }, 50);
   beating.unref();
   let worker: Worker;
   try {

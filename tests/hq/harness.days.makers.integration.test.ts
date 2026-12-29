@@ -14,7 +14,7 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
-const { daysBeingRead, judgedDay, judgeSays, nextStep, turnedDown } = await import('../../src/modules/harness/harness.days.judge.js');
+const { daysBeingRead, daysWithWeak, judgedDay, judgeSays, nextStep, turnedDown } = await import('../../src/modules/harness/harness.days.judge.js');
 const { DATO_FALSO } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
 const { BUSCAMINAS } = await import('../../src/modules/harness/harness.days.mines.js');
@@ -423,7 +423,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES
         ('shared-player', 'days', '2027-03-02:2', 'bad', '{}', '', ${`${u.clubs[4]!.name} and ${u.clubs[5]!.name}`}, '[]', '{}', '', 'Tester', 'm1'), ('shared-player', 'days', '2027-03-02:3', 'good', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1'),
         ('shared-player', 'days', '2027-03-02:5', 'bad', '{}', '', 'Two clubs that stood there before', '[]', '{}', '', 'Tester', 'm1')`;
-      const { make, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01']);
+      const { make, store } = await nextStep(db.sql as never, 'shared-player', SHARED_PLAYER, ['2027-03-01'], '2027-03-01');
       expect([...make!.avoid]).toEqual([[u.clubs[4]!.key, u.clubs[5]!.key].sort().join('|')]);
       expect(store).toEqual([]);
     });
@@ -472,6 +472,31 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await build()).toEqual([]);
       expect(await reading()).toMatchObject({ status: 'failed', error: expect.stringContaining('its answer waited') });
       expect(await stored()).toEqual(['2027-03-02']);
+    });
+
+    it('lets a weak puzzle through only where the day would soon be empty, says so, and leaves a day far away alone for a day', async () => {
+      await switchTo('days.shared-player.ahead', 6);
+      // Sent back three times before: the first of these days is today, the others are 3, 4 and 5 days away.
+      const days = ['2027-03-01', '2027-03-04', '2027-03-05', '2027-03-06'];
+      for (let i = 0; i < 3; i++) await db.sql`
+        INSERT INTO harness.day_readings (game, status, made, result, created_at, finished_at)
+        SELECT 'shared-player', 'done', '[]', ${db.sql.json({ stored: [], kept: [], again: days.map((day) => ({ day, key: `old-${i}-${day}`, text: '', reasons: ['boring'], doubt: '', why: '' })) } as never)}, now() - interval '3 days', now() - interval '3 days'`;
+      const weak = { verdict: 'weak', reasons: ['boring'] };
+      const read = async () => {
+        await build();
+        const asked = [...new Set((await jobs()).find((j) => j.status === 'queued')!.input.items.map((i) => i.id.slice(0, 10)))];
+        await answer(Object.fromEntries(asked.map((day) => [`${day}:0`, weak])));
+        return { asked, added: await build() };
+      };
+      const first = await read();
+      expect(first.added).toEqual(first.asked.filter((day) => ['2027-03-01', '2027-03-04'].includes(day)));
+      expect([...await daysWithWeak('shared-player', 'shared_player_days')].sort()).toEqual(first.added);
+      const [last] = await db.sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'day_judge' AND level = 'warn' ORDER BY id DESC LIMIT 1`;
+      expect(last!.message).toContain('is stored with one weak puzzle');
+      const asks = async () => { await build(); return [...new Set((await jobs()).filter((j) => j.status === 'queued').flatMap((j) => j.input.items.map((i) => i.id.slice(0, 10))))]; };
+      expect(first.asked).toContain('2027-03-05');
+      // Sent back four times now, the 5th and the 6th wait a day; the 3rd and the 7th were sent back once.
+      expect(await asks()).toEqual(['2027-03-03', '2027-03-07']);
     });
 
     it('asks the judge at most eight times a day', async () => {

@@ -8,6 +8,7 @@ import { evidenceUrl } from '../room/content-checks.js';
 import { sameText } from '../room/room.languages.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { needsPicture } from './harness.content-care.js';
+import { pacer } from './harness.days.facts.js';
 import { DAILY_MAKER, questionLines, questionTitle, type ShelfItem } from './harness.game-shelves.js';
 import { readText } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
@@ -354,13 +355,22 @@ function keys(b: Before): Keys {
   }
   return k;
 }
-/** Makes questions ready to compare a few at a time: thousands in one go would hold up every player on the server. */
-export async function ready(all: readonly Before[]): Promise<readonly Before[]> {
-  for (let i = 0; i < all.length; i += 200) {
-    all.slice(i, i + 200).forEach(keys);
-    await new Promise((next) => { setImmediate(next); });
+/** Makes questions ready to compare in pacer slices: thousands in one go would hold up every player on the server. */
+export async function ready(all: readonly Before[], pace: () => Promise<void> = pacer(8)): Promise<readonly Before[]> {
+  for (let i = 0; i < all.length; i += 1) {
+    keys(all[i]!);
+    if ((i & 31) === 31) await pace();
   }
   return all;
+}
+/** Sliced repeat scan over thousands of live questions so no stretch blocks a game server. */
+export async function findTwin(me: Before, before: readonly Before[], pace: () => Promise<void> = pacer(8)): Promise<Before | undefined> {
+  for (let i = 0; i < before.length; i += 1) {
+    const b = before[i]!;
+    if (b.id !== me.id && sameQuestion(b, me)) return b;
+    if ((i & 63) === 63) await pace();
+  }
+  return undefined;
 }
 const DAY = 86_400_000;
 /** Pure: whether two questions of a kind ask the same thing, the second one perhaps in other words. */
@@ -387,6 +397,21 @@ export function nearest(d: Before, before: readonly Before[], most = 3): Before[
   if (d.kind === 'career_path' || d.kind === 'clue_chain' || d.kind === 'missing_xi' || d.kind === 'pass_chain') return [];
   return before.filter((b) => b.kind === d.kind && b.id !== d.id).map((b) => ({ b, like: likeness(keys(d).all, keys(b).all) }))
     .filter((x) => x.like >= 0.25).sort((x, y) => y.like - x.like).slice(0, most).map((x) => x.b);
+}
+/** Sliced version of `nearest` for server loops over thousands of live questions. */
+export async function nearestSliced(d: Before, before: readonly Before[], most = 3, pace: () => Promise<void> = pacer(8)): Promise<Before[]> {
+  if (d.kind === 'career_path' || d.kind === 'clue_chain' || d.kind === 'missing_xi' || d.kind === 'pass_chain') return [];
+  const mine = keys(d).all;
+  const hits: Array<{ b: Before; like: number }> = [];
+  for (let i = 0; i < before.length; i += 1) {
+    const b = before[i]!;
+    if (b.kind === d.kind && b.id !== d.id) {
+      const like = likeness(mine, keys(b).all);
+      if (like >= 0.25) hits.push({ b, like });
+    }
+    if ((i & 63) === 63) await pace();
+  }
+  return hits.sort((x, y) => y.like - x.like).slice(0, most).map((x) => x.b);
 }
 
 // ── is it worth asking ─────────────────────────────────────────────────────

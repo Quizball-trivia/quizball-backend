@@ -1,3 +1,4 @@
+import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { boardNamesake, directoryOf, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
@@ -333,11 +334,11 @@ function wholeSlip(directory: Directory, text: string): string | null {
 
 const firstWords = new WeakMap<Directory, ReadonlyMap<string, ReadonlySet<string>>>();
 /** First name -> everyone in the release who has it, in any script their names are written in. */
-function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<string>> {
-  const made = firstWords.get(directory);
-  if (made) return made;
+function* firstNameSteps(directory: Directory): Generator<void, ReadonlyMap<string, ReadonlySet<string>>> {
   const first = new Map<string, Set<string>>();
+  let read = 0;
   for (const { eid, name, aliases } of directory.entities?.() ?? []) {
+    if (++read % 500 === 0) yield;
     for (const words of [name, ...aliases].map((form) => normalizeName(form).split(' '))) {
       if (words.length > 1) (first.get(words[0]) ?? first.set(words[0], new Set()).get(words[0])!).add(eid);
     }
@@ -345,6 +346,10 @@ function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<strin
   firstWords.set(directory, first);
   return first;
 }
+
+/** Reads the first names as the release is loaded: 2.7 s in one go, too long for a player's dart to wait on. */
+export const loadFirstNames = (directory: Directory) => loadIndex(firstNameSteps(directory));
+const firstNames = (directory: Directory) => firstWords.get(directory) ?? finishIndex(firstNameSteps(directory));
 
 /** Another footballer is nearer to the text, or one at least half as well known (in a short text anybody) is as near or starts with it, it is the first name of anybody else, or the spelling list has it for him. */
 function maybeAnother(board: Board, text: string, eid: string): boolean {

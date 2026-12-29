@@ -1,3 +1,4 @@
+import { expectSliced } from './sliced.js';
 import os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { hasPassChainBetween } from '../../src/modules/daily-challenges/daily-challenges.service.js';
@@ -71,8 +72,7 @@ describe('daily-types server pacing (<= 10 ms slices)', () => {
     stretches.push(performance.now() - sliceStart);
     const maxStretchMs = Math.max(...stretches);
     console.log(`[daily-types.pacer] slices=${stretches.length} maxMs=${maxStretchMs.toFixed(1)} load=${os.loadavg().map((x) => x.toFixed(2)).join('/')}`);
-    // Target ~8 ms per slice; allow small OS scheduling jitter up to 20 ms while proving no long stall.
-    expect(maxStretchMs).toBeLessThan(20);
+    expectSliced(stretches);
   });
 
   it('slices the Pass Chain three-pass check over 20,000 synthetic players in <= 10 ms slices', async () => {
@@ -140,7 +140,7 @@ describe('daily-types server pacing (<= 10 ms slices)', () => {
       expect(hit).toBe(expectHit);
       const maxMs = Math.max(...slices);
       console.log(`[pass-chain.20k] hit=${hit} slices=${slices.length} maxMs=${maxMs.toFixed(1)} load=${os.loadavg().map((x) => x.toFixed(2)).join('/')}`);
-      expect(maxMs).toBeLessThan(120) /* about 10 on a quiet machine; a busy one may not turn the build red */;
+      expectSliced(slices);
     };
 
     await runMeasured(false);

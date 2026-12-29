@@ -289,6 +289,16 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
     return row?.series_id ?? matchId;
   },
 
+  /** Whether this match is being played, or ended no more than a minute ago (its result is still on the screen). Of a Tic Tac Toe series, only its latest board. */
+  async tableIsLive(source: RatedSource, matchId: string, afterSeconds = 60): Promise<boolean> {
+    const [row] = source === 'grid'
+      ? await sql<Array<{ live: boolean }>>`
+        SELECT (m.ended_at IS NULL OR m.ended_at > now() - make_interval(secs => ${afterSeconds})) AND COALESCE(s.current_match_id = m.match_id, true) AS live
+        FROM football_grid_matches m LEFT JOIN football_grid_series s ON s.id = m.series_id WHERE m.match_id = ${matchId}`
+      : await sql<Array<{ live: boolean }>>`SELECT ended_at IS NULL OR ended_at > now() - make_interval(secs => ${afterSeconds}) AS live FROM room_matches WHERE id = ${matchId}`;
+    return row?.live === true;
+  },
+
   /** A rated table's seats as they were fixed when it formed (a Tic Tac Toe series is admitted only once it ends). */
   async pinnedTable(source: RatedSource, matchId: string): Promise<{ game_key: string; seats: AdmittedSeat[] } | null> {
     if (source !== 'grid') return this.admission(undefined, source, matchId);

@@ -1,3 +1,4 @@
+import { expectSliced } from '../harness/sliced.js';
 import os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
@@ -455,7 +456,7 @@ describe('Card Detective: dealing a day', () => {
       const load = os.loadavg().map((x) => x.toFixed(2)).join('/');
       console.log(`[cards.whole] fresh=${fresh} played=${played} slices=${slices.length} maxMs=${maxMs.toFixed(1)} (prep=${prepMax.toFixed(1)} mix=${mixMax.toFixed(1)} deal=${dealMax.toFixed(1)}) picked=${best?.length} clashes=${clashPairs}/${totalPairs} load=${load}`);
       expect(best).toHaveLength(10);
-      expect(maxMs).toBeLessThan(120) /* about 10 on a quiet machine; a busy one may not turn the build red */;
+      expectSliced(slices);
     }
   }, 30_000);
 

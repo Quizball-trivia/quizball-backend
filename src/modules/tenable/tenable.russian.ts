@@ -1,7 +1,9 @@
+import { setImmediate as yieldToGames } from 'node:timers/promises';
 import type { Sql } from 'postgres';
 import { normalizeNameCyrillic } from '../footballers/footballers.text.js';
 import { aliasesIn } from './tenable.aliases.js';
 import type { EntityKind, TenableEntity } from './tenable.identify.js';
+import { NAMES_AT_ONCE, tellTwinsApart } from './tenable.twins.js';
 
 const PAGE = 20_000;
 
@@ -32,7 +34,8 @@ export async function russianRows(db: Sql, kind: EntityKind, releaseId: string, 
           SELECT n.eid, n.name_ru AS name, n.known_ru AS known, n.aliases_ru AS aliases, n.qualifier_ru AS qualifier
           FROM tenable_ru_names n JOIN tenable_entities e ON e.release_id = ${releaseId} AND e.kind = n.kind AND e.eid = n.eid
           WHERE n.version = ${pin.names_version} AND n.kind = ${kind} AND n.eid > ${after} ORDER BY n.eid LIMIT ${PAGE}`;
-    for (const row of page) {
+    for (const [at, row] of page.entries()) {
+      if (at % NAMES_AT_ONCE === NAMES_AT_ONCE - 1) await yieldToGames();
       const own = byEid.get(row.eid);
       if (own) out.push({ eid: row.eid, name: row.name, known: row.known, fame: own.fame, aliases: [...row.aliases, ...aliasesIn(kind, own, 'cyrillic')], qualifier: row.qualifier ?? own.qualifier });
     }
@@ -40,17 +43,5 @@ export async function russianRows(db: Sql, kind: EntityKind, releaseId: string, 
     after = page[page.length - 1].eid;
   }
   if (out.length !== latin.length) return null;
-  // Two entities spelt apart in Latin can sound the same in Russian ("Christian" / "Kristian"): such a namesake is told
-  // apart in the suggestions by its own spelling.
-  const holders = new Map<string, TenableEntity[]>();
-  for (const e of out) {
-    const key = normalizeNameCyrillic(e.name);
-    holders.set(key, [...(holders.get(key) ?? []), e]);
-  }
-  return out.map((e) => {
-    const twins = holders.get(normalizeNameCyrillic(e.name))!;
-    if (twins.length < 2) return e;
-    const own = byEid.get(e.eid)!.name;
-    return { ...e, qualifier: e.qualifier ? `${e.qualifier} · ${own}` : own };
-  });
+  return tellTwinsApart(out, byEid, normalizeNameCyrillic);
 }

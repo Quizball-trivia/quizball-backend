@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
+import type { Server } from 'node:http';
 import request from 'supertest';
-import type { Express } from 'express';
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import '../setup.js';
 
 vi.mock('../../src/core/geo.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/core/geo.js')>()), detectCountryFromRequest: vi.fn(async () => null) }));
@@ -51,13 +52,14 @@ describe('a batch for the outside readers', () => {
 });
 
 describe('who may send and read refused answers', () => {
-  let app: Express;
+  let server: Server;
   const path = '/api/v1/agent/makers/refused';
   const before = config.HQ_MACHINE_TOKENS_SHA256;
   const setTokens = (value: string | undefined) => { (config as { HQ_MACHINE_TOKENS_SHA256?: string }).HQ_MACHINE_TOKENS_SHA256 = value; };
   const hash = (token: string) => createHash('sha256').update(token).digest('hex');
-  const post = (token: string, body: unknown = report) => request(app).post(path).set('Authorization', `Bearer ${token}`).send(body as object);
-  beforeAll(() => { app = createApp(); });
+  const post = (token: string, body: unknown = report) => request(server).post(path).set('Authorization', `Bearer ${token}`).send(body as object);
+  beforeAll(async () => { server = await listenOnLoopback(createApp()); });
+  afterAll(() => closeServer(server));
   beforeEach(() => {
     setTokens(`facts=${hash('facts-token')},desk=${hash('desk-token')}`);
     vi.spyOn(refusedAnswers, 'receive').mockResolvedValue({ written: 1, decided: [] });
@@ -75,7 +77,7 @@ describe('who may send and read refused answers', () => {
 
   it('takes and gives outside readings to the same computer only', async () => {
     const exchange = vi.spyOn(refusalReads, 'exchange').mockResolvedValue({ on: true, room: 3, taken: [], reads: [] });
-    const ask = (token: string, body: unknown) => request(app).post(`${path}/reads`).set('Authorization', `Bearer ${token}`).send(body as object);
+    const ask = (token: string, body: unknown) => request(server).post(`${path}/reads`).set('Authorization', `Bearer ${token}`).send(body as object);
     expect((await ask('facts-token', { ask: [batch(1)] })).body).toEqual({ on: true, room: 3, taken: [], reads: [] });
     expect((await ask('desk-token', { ask: [batch(1)] })).status).toBe(403);
     expect((await ask('facts-token', { ask: 'all' })).status).toBeGreaterThanOrEqual(400);
@@ -89,7 +91,7 @@ describe('who may send and read refused answers', () => {
   });
 
   it('shows nothing and decides nothing without an admin', async () => {
-    expect((await request(app).get('/api/v1/admin/harness/refused')).status).toBe(401);
-    expect((await request(app).put(`/api/v1/admin/harness/refused/${answer.id}/state`).send({ state: 'ready' })).status).toBe(401);
+    expect((await request(server).get('/api/v1/admin/harness/refused')).status).toBe(401);
+    expect((await request(server).put(`/api/v1/admin/harness/refused/${answer.id}/state`).send({ state: 'ready' })).status).toBe(401);
   });
 });

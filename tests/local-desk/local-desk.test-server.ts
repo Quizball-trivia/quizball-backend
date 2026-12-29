@@ -1,8 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
+import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import express, { type ErrorRequestHandler, type Request, type Router } from 'express';
 import request from 'supertest';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
@@ -127,16 +128,8 @@ export async function startGuardedTestServer(
   app.use(routes);
   app.use(errorHandler);
 
-  const server = createServer(app);
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve());
-  });
+  const server = await listenOnLoopback(app);
   const addr = server.address() as AddressInfo;
-  if (!addr || addr.address !== '127.0.0.1' || addr.family !== 'IPv4') {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    throw new Error(`Expected IPv4 127.0.0.1 bind, got ${JSON.stringify(addr)}`);
-  }
 
   return {
     runId,
@@ -173,7 +166,7 @@ export async function startGuardedTestServer(
       };
     },
     async close() {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await closeServer(server);
     },
   };
 }

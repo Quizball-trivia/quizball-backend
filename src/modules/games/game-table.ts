@@ -149,8 +149,8 @@ export const GAME_TABLE = {
     name: 'Football Treble', ids: { hq: 'football-treble', room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
     // Its questions are the bank's and are looked after there; this is about its list of footballers.
     duties: {
-      writer: maker('men'), facts: code('tests/hq/harness.treble-men.test.ts#may change a man for another one of the same league', 'the football database'), sense: listed,
-      languages: place('src/modules/harness/harness.treble-men.rules.ts#ROOM_LOCALES.filter'), refill: maker('men'), alarm: place("src/modules/harness/harness.output.ts#maker: 'treble-men'"), page: listed, reports: listed,
+      writer: maker('men'), facts: code('tests/hq/harness.treble-men.test.ts#detects footballers on sale who changed club in January transfers and skips legends', 'the football database'), sense: listed,
+      languages: place('src/modules/harness/harness.treble-men.rules.ts#ROOM_LOCALES.filter'), refill: maker('men'), alarm: place("src/modules/harness/harness.output.ts#key: 'treble-stale-men'"), page: listed, reports: listed,
       typed: notNeeded('the game deals only cards with choices'), undo: place('src/modules/harness/harness.treble-men.ts#async put('), stuck: ROOM,
     },
   },

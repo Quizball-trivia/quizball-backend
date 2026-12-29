@@ -4,7 +4,7 @@ import { sql } from '../../db/index.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { rosterFits, rosterSchema, ROSTER_TAG } from '../room/games/football-treble/football-treble.room.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
-import { menChangeSchema, menState, menTroubles, sameList, type LeagueWord, type MenChange, type MenState, type Roster, type TrebleMenBody } from './harness.treble-men.rules.js';
+import { menChangeSchema, menState, menTroubles, movedPlayers, sameList, type LeagueWord, type MenChange, type MenState, type MovedMan, type Roster, type TrebleMenBody } from './harness.treble-men.rules.js';
 
 // The footballers on sale in Football Treble. A program on the facts computer compares them with the football database
 // every day and sends a new list when somebody left his club. It waits here, switched off, until the Quality Reader has
@@ -144,6 +144,30 @@ export const trebleMen = {
     const ids = next.roster.leagues.map((l) => leagueItem(next.id, l.id));
     const read = new Set((await sql<Array<{ item_id: string }>>`SELECT item_id FROM harness.quality_readings WHERE game = ${GAME} AND shelf = ${SHELF} AND item_id = ANY(${ids}::text[])`).map((r) => r.item_id));
     return ids.filter((i) => !read.has(i)).slice(0, limit);
+  },
+
+  /** Checks whether any active footballer on Football Treble's live list changed club (transfers or current_club records). */
+  async staleClubs(db: Db = sql): Promise<{ listId: string | null; moved: MovedMan[] }> {
+    const active = (await listsOf(db)).find((l) => l.on);
+    if (!active) return { listId: null, moved: [] };
+    const rosterDay = /^roster-(\d{4}-\d{2}-\d{2})/.exec(active.id)?.[1];
+    const transfers = await db<Array<{ name: string; from_club: string; to_club: string; day: string | null; sent_at: Date }>>`
+      SELECT name, from_club, to_club, day::text AS day, sent_at
+        FROM harness.transfers
+       WHERE season = (SELECT max(season) FROM harness.transfers) AND state <> 'unknown'`;
+    const clubs = await db<Array<{ name: string; current_club: string | null; active_status: string }>>`
+      SELECT name, current_club, active_status
+        FROM public.football_players
+       WHERE active_status = 'retired' OR nullif(btrim(current_club), '') IS NOT NULL`;
+    return {
+      listId: active.id,
+      moved: movedPlayers(
+        active.roster,
+        transfers.map((t) => ({ name: t.name, fromClub: t.from_club, toClub: t.to_club, day: t.day, sentAt: t.sent_at.toISOString() })),
+        clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status })),
+        rosterDay,
+      ),
+    };
   },
 
   /** For the alarm: whether the game has a list at all, and what waits for whom. */

@@ -371,4 +371,22 @@ describe('hung makers, silent data jobs, and bank repeat alarms', () => {
       { key: 'pool:conexiones', level: 'orange', text: 'Connections rooms: only 70 ready in pool (want at least 100)' },
     ]);
   });
+
+  it('emits Football Treble stale-club alarm when footballers on sale changed club (orange 1-2, red 3+)', () => {
+    const move = (i: number) => ({
+      id: `p-${i}`,
+      name: `Vento ${i}`,
+      league: 'ENG',
+      club: `Mossford ${i}`,
+      nowClub: `Velmar ${i}`,
+      day: '2099-01-12',
+      why: `joined Velmar ${i} on 2099-01-12`,
+    });
+    expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [] } }, [], now)).toEqual([]);
+    const two = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [move(1), move(2)] } }, [], now);
+    expect(two).toMatchObject([{ key: 'treble-stale-men', name: 'Football Treble', level: 'orange', text: expect.stringContaining('2 footballers on sale changed club') }]);
+    const four = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [move(1), move(2), move(3), move(4)] } }, [], now);
+    expect(four).toMatchObject([{ key: 'treble-stale-men', name: 'Football Treble', level: 'red', text: expect.stringContaining('4 footballers on sale changed club') }]);
+    expect(four[0]!.text).toContain('and 1 more');
+  });
 });

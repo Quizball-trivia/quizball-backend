@@ -8,7 +8,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.TREBLE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { menState, menTroubles, MOST_NEW, sameList } = await import('../../src/modules/harness/harness.treble-men.rules.js');
+const { menState, menTroubles, MOST_NEW, movedPlayers, sameClub, sameList } = await import('../../src/modules/harness/harness.treble-men.rules.js');
 const { trebleMen, listOf } = await import('../../src/modules/harness/harness.treble-men.js');
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { LIVE } = await import('../../src/modules/harness/harness.quality.js');
@@ -76,6 +76,37 @@ describe('a new list of footballers', () => {
     const row = { item_id: 'roster-2026-12-28', enabled: true, tags: ['roster'], payload: now, created_at: new Date(), updated_at: new Date() };
     expect(listOf(row)).toMatchObject({ id: 'roster-2026-12-28', on: true, waits: false, changes: [] });
     expect(listOf({ ...row, payload: { ...now, players: [] } })).toBeNull();
+  });
+
+  it('detects footballers on sale who changed club in January transfers and skips legends', () => {
+    expect(sameClub('Mossford ENG 0', 'FC Mossford ENG 0')).toBe(true);
+    expect(sameClub('Mossford ENG 0', 'Velmar City')).toBe(false);
+    const moved = movedPlayers(
+      now,
+      [
+        // Active player leaves Mossford ENG 0 in January
+        { name: 'Vento ENG 0', fromClub: 'Mossford ENG 0', toClub: 'Velmar City', day: '2027-01-10', sentAt: '2027-01-11T08:00:00Z' },
+        // Active player transferred earlier and later confirmed at his listed club -> NOT stale
+        { name: 'Vento ESP 0', fromClub: 'Old Club', toClub: 'Mossford ESP 0', day: '2027-01-05', sentAt: '2027-01-06T08:00:00Z' },
+        // Legend moved clubs historically -> legends square is skipped
+        { name: 'Vento LEG 0', fromClub: 'Mossford LEG 0', toClub: 'Another Club', day: '2027-01-10', sentAt: '2027-01-11T08:00:00Z' },
+      ],
+      [
+        // Active player retired in football_players
+        { name: 'Vento ITA 0', currentClub: null, activeStatus: 'retired' },
+        // Active player at another club in football_players
+        { name: 'Vento GER 0', currentClub: 'Nordheim SC', activeStatus: 'active' },
+        // Namesake (two rows with same name) -> ignored to avoid false positives
+        { name: 'Vento FRA 0', currentClub: 'Other One', activeStatus: 'active' },
+        { name: 'Vento FRA 0', currentClub: 'Other Two', activeStatus: 'active' },
+      ],
+      '2026-12-28',
+    );
+    expect(moved).toEqual([
+      { id: 'ENG-0', name: 'Vento ENG 0', league: 'ENG', club: 'Mossford ENG 0', nowClub: 'Velmar City', day: '2027-01-10', why: 'joined Velmar City on 2027-01-10' },
+      { id: 'ITA-0', name: 'Vento ITA 0', league: 'ITA', club: 'Mossford ITA 0', nowClub: 'retired', day: null, why: 'retired' },
+      { id: 'GER-0', name: 'Vento GER 0', league: 'GER', club: 'Mossford GER 0', nowClub: 'Nordheim SC', day: null, why: 'now at Nordheim SC' },
+    ]);
   });
 });
 
@@ -172,6 +203,23 @@ describe.skipIf(!url)('the lists, on real Postgres', () => {
     expect(items).toHaveLength(9);
     expect(items.find((i) => i.id.endsWith(':FRA'))).toMatchObject({ live: false, missing: [], note: 'Lio Quarn instead of Vento FRA 5: He joined Velmar in the summer' });
     expect(items[0]!.lines[0]).toEqual({ text: 'Vento ENG 0, Mossford ENG 0: 10 points', mark: null });
+  });
+
+  it('flags footballers on the live list who transferred in harness.transfers', async () => {
+    await db.sql`DELETE FROM harness.transfers WHERE id = 'test-treble-jan-1'`;
+    try {
+      expect(await trebleMen.staleClubs(db.sql as never)).toEqual({ listId: 'roster-2026-12-28', moved: [] });
+      await db.sql`
+        INSERT INTO harness.transfers (season, id, name, from_club, to_club, league, kind, day, games, state, sent_at)
+        VALUES (2026, 'test-treble-jan-1', 'Vento ENG 0', 'Mossford ENG 0', 'Velmar City', 'eng', 'move', '2027-01-12', 1, 'counted', now())`;
+      const res = await trebleMen.staleClubs(db.sql as never);
+      expect(res.listId).toBe('roster-2026-12-28');
+      expect(res.moved).toEqual([
+        expect.objectContaining({ id: 'ENG-0', name: 'Vento ENG 0', club: 'Mossford ENG 0', nowClub: 'Velmar City', day: '2027-01-12' }),
+      ]);
+    } finally {
+      await db.sql`DELETE FROM harness.transfers WHERE id = 'test-treble-jan-1'`;
+    }
   });
 
   it('says that the game has no list', async () => {

@@ -11,13 +11,13 @@ const REST_MS = 10_000;
 /**
  * Run by the main thread on top of whatever holds it up, so the stack it sees is that. It formats the stack itself: the
  * process's own hooks for that (tracing, source maps) must not run in the middle of interrupted code. It puts back what
- * it changed and never throws.
+ * it changed and never throws. A name holding one of the separators gets an @ there, which no code name has: it is hidden.
  */
 const WHERE = `(() => {
   const limit = Error.stackTraceLimit, hook = Error.prepareStackTrace;
   try {
     Error.stackTraceLimit = 60;
-    Error.prepareStackTrace = (_, frames) => frames.map((f) => (f.getFunctionName() || '') + '|' + (f.getFileName() || '') + '|' + f.getLineNumber()).join('\\n');
+    Error.prepareStackTrace = (_, frames) => frames.map((f) => (f.getFunctionName() || '').split('|').join('@').split('\\n').join('@') + '|' + (f.getFileName() || '') + '|' + f.getLineNumber()).join('\\n');
     return String(new Error().stack);
   } catch { return ''; } finally { Error.prepareStackTrace = hook; Error.stackTraceLimit = limit; }
 })()`;

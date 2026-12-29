@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { givenAway } from './harness.days.cards.js';
@@ -24,8 +25,8 @@ import { changePlaces } from './harness.wishes.days.js';
 // Friend rooms and duels keep their own copies of what they ask, so nothing of theirs changes with a day.
 
 type Db = typeof sql;
-export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'tenable' | 'football-race' | 'card-detective' | 'codenames' | 'draft';
-export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable', 'football-race', 'card-detective'];
+export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'tenable' | 'football-race' | 'card-detective' | 'codenames' | 'draft' | NewGameKey;
+export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable', 'football-race', 'card-detective', ...newGameKeys];
 
 interface Stored { number: number; version: string; content: object; apart: Record<string, object> | null }
 type Item = JudgedItem & { said?: Said };

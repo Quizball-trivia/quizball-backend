@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { byNewGame } from '../games/new-games.js';
 import { DAILY_GAMES } from './harness.runway.js';
 import { DAY_READERS, directoryOf, entityNames } from './harness.content-map.js';
 import { questionLines, questionTitle, readingOf, SHELVES, sourceLinks, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
@@ -96,6 +97,7 @@ const DAY_RULES: Readonly<Record<string, string[]>> = {
   darts501: ['The player names footballers, and the number of each comes off 501. More than 180 scores nothing, so it does no harm.', 'A footballer without a number here: when the game holds his numbers, naming him wastes a dart. When it does not, he is told so and the dart is free.'],
   minuto: ['The player says in which minute the goal was scored. Close is worth points.'],
   pistas: ['The clues are opened one by one. The answer is the name.'],
+  ...byNewGame((g) => [...g.rules]),
 };
 
 /** Pure: a day, or one part of it, with the lists a page only counts. `names`: by id. */

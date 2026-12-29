@@ -4,6 +4,7 @@ import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow, type Dou
 import { cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
+import { byNewGame } from '../games/new-games.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
@@ -890,4 +891,5 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'card-detective': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
   'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
+  ...byNewGame(() => ['days'] as const),
 };

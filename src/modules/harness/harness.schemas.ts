@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { MIX_LEVELS } from '../markets/market-mix.logic.js';
 
 export const updateHarnessSettingsBodySchema = z
@@ -61,6 +62,7 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  ...(Object.fromEntries(newGameKeys.flatMap((k) => [[`days.${k}.ahead`, z.number().int().min(0).max(90)], [`days.${k}.store`, z.boolean()], [`days.${k}.judge`, z.boolean()]])) as Record<`days.${NewGameKey}.${'store' | 'judge'}`, z.ZodBoolean> & Record<`days.${NewGameKey}.ahead`, z.ZodNumber>),
   // Football Race, Codenames and Football Draft (harness.days.readers.ts): whether each new day is checked, whether the days
   // stored before that are too, whether a bad day may be changed at all, how many new boards a bad one gets, and the most calls to
   // the two readers in a day.

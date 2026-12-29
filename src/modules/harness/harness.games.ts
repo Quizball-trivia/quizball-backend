@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { adminStatsRepo } from '../admin-stats/admin-stats.repo.js';
+import { newGames } from '../games/new-games.js';
 import { ttlCache } from '../hq/hq.cache.js';
 
 // The Games hub (HQ → Games): every game the product has, whether it is on,
@@ -80,6 +81,7 @@ export const GAMES: readonly GameDef[] = [
   daily('name-chain', 'Name Chain', 'Name a footballer whose name starts with the last letter of the one before.', '/son-harfle', { room: 'name_chain' }),
   daily('grid-daily', 'Daily Tic Tac Toe', 'The daily 3×3 grid, played alone against the clock.', '/daily-grid'),
   { ...daily('ultimo', 'Last Answer Standing', 'Keep naming answers that fit a category until you run out.', '/ultimo', { preview: { kind: 'playground', game: 'ultimo' } }), state: () => 'retired' },
+  ...newGames.map((g) => daily(g.key, g.name, g.what, `/today/${g.key}`)),
   { key: 'daily-challenges', name: 'Daily challenges', group: 'daily', what: 'The older daily set: Money Drop, Countdown, Career Path, Card Detective, Missing XI, Pass Chain, Closest Wins, True or False.', route: '/play', preview: { kind: 'demo', slug: '' }, own: 'legacy-daily', state: on },
 
   // ── party games (rooms of 2 to 6) ──

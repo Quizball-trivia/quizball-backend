@@ -1,5 +1,6 @@
 import { sql } from '../../db/index.js';
 import type { Coverage } from './harness.days.readers.js';
+import { byNewGame } from '../games/new-games.js';
 import { GAMES, type GameState } from './harness.games.js';
 
 // What every game must have before it can run without a person: something that makes its content, somebody who checks it
@@ -61,6 +62,7 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   orshabatoba: { checkedBy: 'An AI checks every question, then a person', typed: [], reports: null },
   'weekend-league': { checkedBy: TWO_AIS, typed: null, reports: null },
   'partner-games': { checkedBy: 'Checked in our own games first', typed: [], reports: null },
+  ...byNewGame((g) => ({ checkedBy: DAY_READ, typed: g.typed ? [] : null, reports: 'A flag in the game' })),
 };
 
 /** What the last days of the refused-answer check say of one game. */

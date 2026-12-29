@@ -3,14 +3,15 @@
  * & per-country summaries (`harness.local_desk_cards`, `harness.local_desk_summaries`) from
  * check-table.csv and build/local-dailies/home so GET /local-desk runs in <= 10 ms.
  *
- * Dry run by default (BEGIN READ ONLY). Writes only with --write, keeping an undo file in the
- * private store; reverses cleanly with --back [--write].
- * Restricted to --target local|staging for now (refuses production, port 6543, and PGOPTIONS).
- * Uses BEGIN + SET LOCAL timeouts only on the 5432 pooler (never plain SET).
+ * Dry run by default (BEGIN READ ONLY). Writes only with --write (on production, requires
+ * --expect-cards <N> matching the exact dry-run card count), keeping an undo file written before
+ * commit; reverses ONLY rows still as loaded with --back [--write].
+ * Supports --target local|staging|production on the 5432 session pooler (refuses port 6543,
+ * wrong Supabase project ref, and PGOPTIONS). Uses BEGIN + SET LOCAL timeouts only (never plain SET).
  *
  *   DATABASE_URL="<5432-url>" npx tsx scripts/local-desk-load.ts \
  *     --dir /Users/user/dev/quizball-private/whole-audit-20261226/build/local-dailies \
- *     --target local|staging [--write] [--back] [--undo <undo.json>]
+ *     --target local|staging|production [--write --expect-cards <N>] [--back] [--undo <undo.json>]
  */
 import 'dotenv/config';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -18,6 +19,7 @@ import path from 'node:path';
 import postgres from 'postgres';
 import { HOME_GAMES } from '../src/modules/harness/harness.home-checks.rules.js';
 import {
+  assertExpectedCards,
   assertLoadTarget,
   formatTable,
   loadBundleFromDir,
@@ -28,6 +30,7 @@ import {
   type DbQuestionRow,
   type ExistingCheckRow,
   type ExistingItemRow,
+  type LocalDeskLoadTarget,
   type UndoRecord,
 } from './local-desk-load.lib.js';
 
@@ -76,13 +79,20 @@ async function runBack(
 
   let result: {
     itemsPresent: number;
+    itemsSkippedModified: number;
     itemsRestored: number;
+    itemsRestoreSkippedModified: number;
     checksPresent: number;
-    checksSkippedPerson: number;
+    checksSkippedModified: number;
     checksRestored: number;
+    checksRestoreSkippedModified: number;
     cardsRemoved: number;
+    cardsSkippedModified: number;
     summariesRemoved: number;
+    summariesSkippedModified: number;
   } | undefined;
+
+  const loadedAt = undo.loadedAt ?? null;
 
   await sql.begin(write ? 'READ WRITE' : 'READ ONLY', async (t) => {
     const tx = t as unknown as postgres.Sql;
@@ -92,75 +102,176 @@ async function runBack(
     await tx`SET LOCAL idle_in_transaction_session_timeout = '30s'`;
     if (write) await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
 
+    // Undo ONLY daily_home_items still as loaded (not withdrawn, ready_at still null or loadedAt,
+    // no local-desk decision, and no content_mark recorded against it).
     let itemsPresent = 0;
+    let itemsSkippedModified = 0;
     for (let i = 0; i < undo.addedItems.length; i += CHUNK_WRITE) {
       const part = undo.addedItems.slice(i, i + CHUNK_WRITE);
+      const [counts] = await tx<Array<{ untouched: number; modified: number }>>`
+        SELECT
+          count(*) FILTER (
+            WHERE h.out_at IS NULL
+              AND (h.ready_at IS NULL OR (${loadedAt ? tx`h.ready_at = ${loadedAt}::timestamptz` : tx`true`}))
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.local_desk_decisions d
+                 WHERE d.game = h.challenge_type AND d.market = h.market AND d.question_id = h.question_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.content_marks m
+                 WHERE m.game = 'local-' || h.challenge_type AND m.shelf = 'home:' || h.market AND m.item_id = h.question_id::text
+              )
+          )::int AS untouched,
+          count(*) FILTER (
+            WHERE NOT (
+              h.out_at IS NULL
+              AND (h.ready_at IS NULL OR (${loadedAt ? tx`h.ready_at = ${loadedAt}::timestamptz` : tx`true`}))
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.local_desk_decisions d
+                 WHERE d.game = h.challenge_type AND d.market = h.market AND d.question_id = h.question_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.content_marks m
+                 WHERE m.game = 'local-' || h.challenge_type AND m.shelf = 'home:' || h.market AND m.item_id = h.question_id::text
+              )
+            )
+          )::int AS modified
+          FROM daily_home_items h
+          JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
+            ON h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
+      `;
+      itemsSkippedModified += counts?.modified ?? 0;
       if (write) {
         const res = await tx`
           DELETE FROM daily_home_items h
            USING jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
            WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
+             AND h.out_at IS NULL
+             AND (h.ready_at IS NULL OR (${loadedAt ? tx`h.ready_at = ${loadedAt}::timestamptz` : tx`true`}))
+             AND NOT EXISTS (
+               SELECT 1 FROM harness.local_desk_decisions d
+                WHERE d.game = h.challenge_type AND d.market = h.market AND d.question_id = h.question_id
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM harness.content_marks m
+                WHERE m.game = 'local-' || h.challenge_type AND m.shelf = 'home:' || h.market AND m.item_id = h.question_id::text
+             )
         `;
         itemsPresent += res.count;
       } else {
-        const [row] = await tx<Array<{ n: number }>>`
-          SELECT count(*)::int AS n
-            FROM daily_home_items h
-            JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
-              ON h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
-        `;
-        itemsPresent += row?.n ?? 0;
+        itemsPresent += counts?.untouched ?? 0;
       }
     }
 
     let itemsRestored = 0;
+    let itemsRestoreSkippedModified = 0;
     if (undo.previousItems.length > 0) {
-      if (write) {
-        for (let i = 0; i < undo.previousItems.length; i += CHUNK_WRITE) {
-          const part = undo.previousItems.slice(i, i + CHUNK_WRITE);
+      for (let i = 0; i < undo.previousItems.length; i += CHUNK_WRITE) {
+        const part = undo.previousItems.slice(i, i + CHUNK_WRITE);
+        const [counts] = await tx<Array<{ untouched: number; modified: number }>>`
+          SELECT
+            count(*) FILTER (
+              WHERE h.out_at IS NULL
+                AND (h.ready_at IS NULL OR (${loadedAt ? tx`h.ready_at = ${loadedAt}::timestamptz` : tx`true`}))
+                AND NOT EXISTS (
+                  SELECT 1 FROM harness.local_desk_decisions d
+                   WHERE d.game = h.challenge_type AND d.market = h.market AND d.question_id = h.question_id
+                )
+            )::int AS untouched,
+            count(*) FILTER (
+              WHERE NOT (
+                h.out_at IS NULL
+                AND (h.ready_at IS NULL OR (${loadedAt ? tx`h.ready_at = ${loadedAt}::timestamptz` : tx`true`}))
+                AND NOT EXISTS (
+                  SELECT 1 FROM harness.local_desk_decisions d
+                   WHERE d.game = h.challenge_type AND d.market = h.market AND d.question_id = h.question_id
+                )
+              )
+            )::int AS modified
+            FROM daily_home_items h
+            JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid, "readyAt" text)
+              ON h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
+        `;
+        itemsRestoreSkippedModified += counts?.modified ?? 0;
+        if (write) {
           const res = await tx`
             UPDATE daily_home_items h
                SET ready_at = r."readyAt"::timestamptz
               FROM jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid, "readyAt" text)
              WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
+               AND h.out_at IS NULL
+               AND (h.ready_at IS NULL OR (${loadedAt ? tx`h.ready_at = ${loadedAt}::timestamptz` : tx`true`}))
+               AND NOT EXISTS (
+                 SELECT 1 FROM harness.local_desk_decisions d
+                  WHERE d.game = h.challenge_type AND d.market = h.market AND d.question_id = h.question_id
+               )
           `;
           itemsRestored += res.count;
+        } else {
+          itemsRestored += counts?.untouched ?? 0;
         }
-      } else {
-        itemsRestored = undo.previousItems.length;
       }
     }
 
+    // Undo ONLY home_item_checks still as loaded (not person:* and checked_at still equals loadedAt).
     let checksPresent = 0;
-    let checksSkippedPerson = 0;
+    let checksSkippedModified = 0;
     for (let i = 0; i < undo.addedChecks.length; i += CHUNK_WRITE) {
       const part = undo.addedChecks.slice(i, i + CHUNK_WRITE);
-      const [counts] = await tx<Array<{ deletable: number; person: number }>>`
-        SELECT count(*) FILTER (WHERE c.checked_by NOT LIKE 'person:%')::int AS deletable,
-               count(*) FILTER (WHERE c.checked_by LIKE 'person:%')::int AS person
+      const [counts] = await tx<Array<{ untouched: number; modified: number }>>`
+        SELECT
+          count(*) FILTER (
+            WHERE c.checked_by NOT LIKE 'person:%'
+              AND (${loadedAt ? tx`c.checked_at = ${loadedAt}::timestamptz` : tx`true`})
+          )::int AS untouched,
+          count(*) FILTER (
+            WHERE c.checked_by LIKE 'person:%'
+               OR (${loadedAt ? tx`c.checked_at <> ${loadedAt}::timestamptz` : tx`false`})
+          )::int AS modified
           FROM harness.home_item_checks c
           JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, "questionId" uuid, point text, market text)
             ON c.challenge_type = r.game AND c.question_id = r."questionId" AND c.point = r.point AND c.market = r.market
       `;
-      checksSkippedPerson += counts?.person ?? 0;
+      checksSkippedModified += counts?.modified ?? 0;
       if (write) {
         const res = await tx`
           DELETE FROM harness.home_item_checks c
            USING jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, "questionId" uuid, point text, market text)
            WHERE c.challenge_type = r.game AND c.question_id = r."questionId" AND c.point = r.point AND c.market = r.market
              AND c.checked_by NOT LIKE 'person:%'
+             AND (${loadedAt ? tx`c.checked_at = ${loadedAt}::timestamptz` : tx`true`})
         `;
         checksPresent += res.count;
       } else {
-        checksPresent += counts?.deletable ?? 0;
+        checksPresent += counts?.untouched ?? 0;
       }
     }
 
     let checksRestored = 0;
+    let checksRestoreSkippedModified = 0;
     if (undo.previousChecks.length > 0) {
-      if (write) {
-        for (let i = 0; i < undo.previousChecks.length; i += CHUNK_WRITE) {
-          const part = undo.previousChecks.slice(i, i + CHUNK_WRITE);
+      for (let i = 0; i < undo.previousChecks.length; i += CHUNK_WRITE) {
+        const part = undo.previousChecks.slice(i, i + CHUNK_WRITE);
+        const [counts] = await tx<Array<{ untouched: number; modified: number }>>`
+          SELECT
+            count(*) FILTER (
+              WHERE c.question_id IS NULL
+                 OR (c.checked_by NOT LIKE 'person:%' AND (${loadedAt ? tx`c.checked_at = ${loadedAt}::timestamptz` : tx`true`}))
+            )::int AS untouched,
+            count(*) FILTER (
+              WHERE c.question_id IS NOT NULL
+                AND (c.checked_by LIKE 'person:%' OR (${loadedAt ? tx`c.checked_at <> ${loadedAt}::timestamptz` : tx`false`}))
+            )::int AS modified
+            FROM jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (
+              challenge_type text, question_id uuid, point text, market text, passed boolean,
+              checked_by text, guess boolean, note text, url text, seen text, checked_at text
+            )
+            LEFT JOIN harness.home_item_checks c
+              ON c.challenge_type = r.challenge_type AND c.question_id = r.question_id
+             AND c.point = r.point AND c.market = r.market
+        `;
+        checksRestoreSkippedModified += counts?.modified ?? 0;
+        if (write) {
           const res = await tx`
             INSERT INTO harness.home_item_checks (
               challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen, checked_at
@@ -174,56 +285,116 @@ async function runBack(
             ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
               SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess,
                   note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, checked_at = EXCLUDED.checked_at
+             WHERE harness.home_item_checks.checked_by NOT LIKE 'person:%'
+               AND (${loadedAt ? tx`harness.home_item_checks.checked_at = ${loadedAt}::timestamptz` : tx`true`})
           `;
           checksRestored += res.count;
+        } else {
+          checksRestored += counts?.untouched ?? 0;
         }
-      } else {
-        checksRestored = undo.previousChecks.length;
       }
     }
 
+    // Undo ONLY local_desk_cards still as loaded (out_at IS NULL, updated_at = loadedAt, no decision or mark).
     let cardsRemoved = 0;
+    let cardsSkippedModified = 0;
     for (let i = 0; i < undo.addedCardKeys.length; i += CHUNK_WRITE) {
       const part = undo.addedCardKeys.slice(i, i + CHUNK_WRITE);
+      const [counts] = await tx<Array<{ untouched: number; modified: number }>>`
+        SELECT
+          count(*) FILTER (
+            WHERE c.out_at IS NULL
+              AND (${loadedAt ? tx`c.updated_at = ${loadedAt}::timestamptz` : tx`true`})
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.local_desk_decisions d
+                 WHERE d.game = c.challenge_type AND d.market = c.market AND d.question_id = c.question_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.content_marks m
+                 WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text
+              )
+          )::int AS untouched,
+          count(*) FILTER (
+            WHERE NOT (
+              c.out_at IS NULL
+              AND (${loadedAt ? tx`c.updated_at = ${loadedAt}::timestamptz` : tx`true`})
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.local_desk_decisions d
+                 WHERE d.game = c.challenge_type AND d.market = c.market AND d.question_id = c.question_id
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM harness.content_marks m
+                 WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text
+              )
+            )
+          )::int AS modified
+          FROM harness.local_desk_cards c
+          JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
+            ON c.challenge_type = r.game AND c.market = r.market AND c.question_id = r."questionId"
+      `;
+      cardsSkippedModified += counts?.modified ?? 0;
       if (write) {
         const res = await tx`
           DELETE FROM harness.local_desk_cards c
            USING jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
            WHERE c.challenge_type = r.game AND c.market = r.market AND c.question_id = r."questionId"
+             AND c.out_at IS NULL
+             AND (${loadedAt ? tx`c.updated_at = ${loadedAt}::timestamptz` : tx`true`})
+             AND NOT EXISTS (
+               SELECT 1 FROM harness.local_desk_decisions d
+                WHERE d.game = c.challenge_type AND d.market = c.market AND d.question_id = c.question_id
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM harness.content_marks m
+                WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text
+             )
         `;
         cardsRemoved += res.count;
       } else {
-        const [row] = await tx<Array<{ n: number }>>`
-          SELECT count(*)::int AS n
-            FROM harness.local_desk_cards c
-            JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
-              ON c.challenge_type = r.game AND c.market = r.market AND c.question_id = r."questionId"
-        `;
-        cardsRemoved += row?.n ?? 0;
+        cardsRemoved += counts?.untouched ?? 0;
       }
     }
 
+    // Undo ONLY local_desk_summaries still as loaded (updated_at = loadedAt).
     let summariesRemoved = 0;
+    let summariesSkippedModified = 0;
     if (undo.addedSummaryKeys.length > 0) {
+      const [counts] = await tx<Array<{ untouched: number; modified: number }>>`
+        SELECT
+          count(*) FILTER (WHERE ${loadedAt ? tx`s.updated_at = ${loadedAt}::timestamptz` : tx`true`})::int AS untouched,
+          count(*) FILTER (WHERE ${loadedAt ? tx`s.updated_at <> ${loadedAt}::timestamptz` : tx`false`})::int AS modified
+          FROM harness.local_desk_summaries s
+          JOIN jsonb_to_recordset(${tx.json(undo.addedSummaryKeys)}::jsonb) AS r (market text, game text)
+            ON s.market = r.market AND s.game = r.game
+      `;
+      summariesSkippedModified += counts?.modified ?? 0;
       if (write) {
         const res = await tx`
           DELETE FROM harness.local_desk_summaries s
            USING jsonb_to_recordset(${tx.json(undo.addedSummaryKeys)}::jsonb) AS r (market text, game text)
            WHERE s.market = r.market AND s.game = r.game
+             AND (${loadedAt ? tx`s.updated_at = ${loadedAt}::timestamptz` : tx`true`})
         `;
         summariesRemoved = res.count;
       } else {
-        const [row] = await tx<Array<{ n: number }>>`
-          SELECT count(*)::int AS n
-            FROM harness.local_desk_summaries s
-            JOIN jsonb_to_recordset(${tx.json(undo.addedSummaryKeys)}::jsonb) AS r (market text, game text)
-              ON s.market = r.market AND s.game = r.game
-        `;
-        summariesRemoved = row?.n ?? 0;
+        summariesRemoved = counts?.untouched ?? 0;
       }
     }
 
-    result = { itemsPresent, itemsRestored, checksPresent, checksSkippedPerson, checksRestored, cardsRemoved, summariesRemoved };
+    result = {
+      itemsPresent,
+      itemsSkippedModified,
+      itemsRestored,
+      itemsRestoreSkippedModified,
+      checksPresent,
+      checksSkippedModified,
+      checksRestored,
+      checksRestoreSkippedModified,
+      cardsRemoved,
+      cardsSkippedModified,
+      summariesRemoved,
+      summariesSkippedModified,
+    };
   });
 
   if (write) {
@@ -239,10 +410,11 @@ async function runBack(
 async function runLoad(
   sql: postgres.Sql,
   targetLabel: string,
-  targetKind: 'local' | 'staging',
+  targetKind: LocalDeskLoadTarget,
   dir: string,
   undoPath: string,
   write: boolean,
+  expectCardsRaw: string | undefined,
 ): Promise<void> {
   const bundle = loadBundleFromDir(dir);
   let wroteUndoFile = false;
@@ -314,10 +486,21 @@ async function runLoad(
 
       if (!write) return;
 
+      // On production, --write requires --expect-cards <N> matching the exact dry-run card count.
+      assertExpectedCards({
+        target: targetKind,
+        write,
+        plannedCards: plan.preparedCards.length,
+        expectCardsRaw,
+      });
+
+      const [{ ts: loadedAt }] = await tx<Array<{ ts: string }>>`SELECT date_trunc('milliseconds', now())::text AS ts`;
+
       if (existsSync(undoPath)) {
         throw new Error(`Undo file already exists (${undoPath}); move it or run --back first`);
       }
-      writeFileSync(undoPath, JSON.stringify(plan.undo), { flag: 'wx' });
+      // Undo file written BEFORE commit, carrying the exact loadedAt stamp so --back touches only unchanged rows.
+      writeFileSync(undoPath, JSON.stringify({ ...plan.undo, loadedAt }), { flag: 'wx' });
       wroteUndoFile = true;
 
       for (let i = 0; i < plan.itemsToInsert.length; i += CHUNK_WRITE) {
@@ -351,16 +534,16 @@ async function runLoad(
         const part = allCheckRows.slice(i, i + CHUNK_WRITE);
         await tx`
           INSERT INTO harness.home_item_checks (
-            challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen
+            challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen, checked_at
           )
-          SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen
+          SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen, ${loadedAt}::timestamptz
             FROM jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (
               game text, question_id uuid, point text, market text, passed boolean,
               checked_by text, guess boolean, note text, url text, seen text
             )
           ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
             SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess,
-                note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, checked_at = now()
+                note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, checked_at = ${loadedAt}::timestamptz
         `;
       }
 
@@ -377,23 +560,25 @@ async function runLoad(
         const part = plan.readyUpdates.slice(i, i + CHUNK_WRITE);
         await tx`
           UPDATE daily_home_items h
-             SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END
+             SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, ${loadedAt}::timestamptz) END
             FROM jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid, ready boolean)
            WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
              AND (h.ready_at IS NOT NULL) <> r.ready
         `;
       }
 
-      // Write pre-built cards for <= 10 ms GET /local-desk
+      // Write pre-built cards for <= 10 ms GET /local-desk (stamped with loadedAt)
       for (let i = 0; i < plan.preparedCards.length; i += CHUNK_WRITE) {
         const part = plan.preparedCards.slice(i, i + CHUNK_WRITE);
         await tx`
           INSERT INTO harness.local_desk_cards (
             challenge_type, market, question_id, difficulty, sort_order, all_passed, has_failed,
-            blocked_reason, blocked_reason_ka, preview_en, preview_ka, proof, checks, live_for_all
+            blocked_reason, blocked_reason_ka, preview_en, preview_ka, proof, checks, live_for_all,
+            created_at, updated_at
           )
           SELECT r.challenge_type, r.market, r.question_id, r.difficulty, r.sort_order, r.all_passed, r.has_failed,
-                 r.blocked_reason, r.blocked_reason_ka, r.preview_en, r.preview_ka, r.proof, r.checks, r.live_for_all
+                 r.blocked_reason, r.blocked_reason_ka, r.preview_en, r.preview_ka, r.proof, r.checks, r.live_for_all,
+                 ${loadedAt}::timestamptz, ${loadedAt}::timestamptz
             FROM jsonb_to_recordset(${tx.json(part as never)}::jsonb) AS r (
               challenge_type text, market text, question_id uuid, difficulty text, sort_order integer,
               all_passed boolean, has_failed boolean, blocked_reason text, blocked_reason_ka text,
@@ -405,19 +590,19 @@ async function runLoad(
                 blocked_reason = EXCLUDED.blocked_reason, blocked_reason_ka = EXCLUDED.blocked_reason_ka,
                 preview_en = EXCLUDED.preview_en, preview_ka = EXCLUDED.preview_ka,
                 proof = EXCLUDED.proof, checks = EXCLUDED.checks, live_for_all = EXCLUDED.live_for_all,
-                updated_at = now()
+                updated_at = ${loadedAt}::timestamptz
         `;
       }
 
-      // Write pre-built per-country, per-game inventory summaries (shortages computed on read)
+      // Write pre-built per-country, per-game inventory summaries (shortages computed on read, stamped with loadedAt)
       if (plan.preparedSummaries.length > 0) {
         await tx`
           INSERT INTO harness.local_desk_summaries (
             market, game, places, items_total, items_ready, items_open, items_failed,
-            items_soft, items_hard, days_consecutive, days_stored, owner_live
+            items_soft, items_hard, days_consecutive, days_stored, owner_live, updated_at
           )
           SELECT r.market, r.game, r.places, r.items_total, r.items_ready, r.items_open, r.items_failed,
-                 r.items_soft, r.items_hard, r.days_consecutive, r.days_stored, r.owner_live
+                 r.items_soft, r.items_hard, r.days_consecutive, r.days_stored, r.owner_live, ${loadedAt}::timestamptz
             FROM jsonb_to_recordset(${tx.json(plan.preparedSummaries as never)}::jsonb) AS r (
               market text, game text, places integer, items_total integer, items_ready integer,
               items_open integer, items_failed integer, items_soft integer, items_hard integer,
@@ -428,12 +613,14 @@ async function runLoad(
                 items_open = EXCLUDED.items_open, items_failed = EXCLUDED.items_failed,
                 items_soft = EXCLUDED.items_soft, items_hard = EXCLUDED.items_hard,
                 days_consecutive = EXCLUDED.days_consecutive, days_stored = EXCLUDED.days_stored,
-                owner_live = EXCLUDED.owner_live, updated_at = now()
+                owner_live = EXCLUDED.owner_live, updated_at = ${loadedAt}::timestamptz
         `;
       }
     });
 
     if (!summary) throw new Error('Load produced no summary');
+    const openCards = summary.preparedCards.filter((c) => !c.has_failed).length;
+    const failedCards = summary.preparedCards.filter((c) => c.has_failed).length;
     console.log({
       target: targetLabel,
       mode: write ? 'WRITE' : 'DRY RUN',
@@ -447,13 +634,22 @@ async function runLoad(
       checksSkippedPerson: summary.checksSkippedPerson,
       codeChecksToSave: summary.codeChecksToUpsert.length,
       preparedCards: summary.preparedCards.length,
+      openCards,
+      failedCards,
       preparedSummaries: summary.preparedSummaries.length,
       readyAfter: summary.readyAfter,
       ...(write ? { undoFile: undoPath } : {}),
     });
     console.log(formatTable(summary.table));
-    if (!write) console.log('Dry run: add --write to load them.');
-    else console.log(`Written. Undo with: --back --undo ${undoPath} --write`);
+    if (!write) {
+      console.log(
+        targetKind === 'production'
+          ? `Dry run: add --write --expect-cards ${summary.preparedCards.length} to load them.`
+          : `Dry run: add --write [--expect-cards ${summary.preparedCards.length}] to load them.`,
+      );
+    } else {
+      console.log(`Written. Undo with: --target ${targetKind} --back --undo ${undoPath} --write`);
+    }
   } catch (error) {
     if (wroteUndoFile && existsSync(undoPath)) {
       renameSync(undoPath, `${undoPath}.not-written-${Date.now()}`);
@@ -465,11 +661,15 @@ async function runLoad(
 async function main(): Promise<void> {
   const dir = argValue('dir');
   const wanted = argValue('target');
+  const expectCardsRaw = argValue('expect-cards');
   const write = hasFlag('write');
   const back = hasFlag('back');
   const target = assertLoadTarget(process.env.DATABASE_URL, wanted);
 
   if (!back && !dir) throw new Error('--dir <local-dailies-dir> is required');
+  if (!back && write && target.kind === 'production' && expectCardsRaw === undefined) {
+    throw new Error('--target production --write requires --expect-cards <N> matching the dry-run card count');
+  }
   const undoPath = argValue('undo')
     ?? (dir ? path.join(dir, 'home', `undo-local-desk-${target.kind}.json`) : undefined);
   if (!undoPath) throw new Error('--undo <undo.json> or --dir <local-dailies-dir> is required with --back');
@@ -484,7 +684,7 @@ async function main(): Promise<void> {
 
   try {
     if (back) await runBack(sql, target.label, target.kind, undoPath, write);
-    else await runLoad(sql, target.label, target.kind, dir!, undoPath, write);
+    else await runLoad(sql, target.label, target.kind, dir!, undoPath, write, expectCardsRaw);
   } finally {
     await sql.end({ timeout: 5 });
   }

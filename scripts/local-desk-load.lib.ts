@@ -28,7 +28,7 @@ import {
   type PistasSeedTarget,
 } from '../src/modules/pistas/pistas.seed.js';
 
-export const ALLOWED_LOAD_TARGETS = ['local', 'staging'] as const;
+export const ALLOWED_LOAD_TARGETS = ['local', 'staging', 'production'] as const;
 export type LocalDeskLoadTarget = (typeof ALLOWED_LOAD_TARGETS)[number];
 
 export const LOCAL_DESK_LOAD_LOCK = 'local-desk-load';
@@ -123,6 +123,7 @@ export interface TableLine {
 export interface UndoRecord {
   version: 1;
   createdAt: string;
+  loadedAt?: string;
   target: LocalDeskLoadTarget;
   addedItems: Array<{ game: HomeGame; market: string; questionId: string }>;
   previousItems: Array<{ game: HomeGame; market: string; questionId: string; readyAt: string | null }>;
@@ -154,6 +155,7 @@ export interface LoadPlan {
 export const undoRecordSchema = z.object({
   version: z.literal(1),
   createdAt: z.string().min(1),
+  loadedAt: z.string().min(1).optional(),
   target: z.enum(ALLOWED_LOAD_TARGETS),
   addedItems: z.array(z.object({
     game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
@@ -197,8 +199,9 @@ export const undoRecordSchema = z.object({
 }).strict();
 
 /**
- * Validates target (`local` or `staging` ONLY — production is refused for now) and enforces
- * the 5432 session/direct pooler. Refuses port 6543 (transaction pooler) and PGOPTIONS.
+ * Validates target (`local`, `staging`, or `production`) via `resolvePistasSeedTarget`
+ * (checks exact Supabase project ref on pooler/direct host, refuses extra URL params)
+ * and enforces the 5432 session pooler. Refuses port 6543 (transaction pooler) and PGOPTIONS.
  */
 export function assertLoadTarget(
   databaseUrl: string | undefined,
@@ -208,11 +211,8 @@ export function assertLoadTarget(
   if (env.PGOPTIONS?.trim()) {
     throw new Error('PGOPTIONS must not be set: never alter database session settings');
   }
-  if (wantedTarget === 'production') {
-    throw new Error('Refusing --target production: local-desk-load is restricted to local and staging for now');
-  }
   if (!wantedTarget || !ALLOWED_LOAD_TARGETS.includes(wantedTarget as LocalDeskLoadTarget)) {
-    throw new Error('--target must be local or staging');
+    throw new Error('--target must be local, staging, or production');
   }
   const target = resolvePistasSeedTarget(databaseUrl, wantedTarget as PistasSeedTarget);
   const parsed = new URL(databaseUrl!);
@@ -225,6 +225,38 @@ export function assertLoadTarget(
     throw new Error(`--target ${target.kind} requires port 5432 (session pooler or direct), got port ${rawPort}`);
   }
   return { kind: target.kind as LocalDeskLoadTarget, label: target.label };
+}
+
+/**
+ * Guard for `--write`: on `production`, `--expect-cards <N>` is mandatory and must match the
+ * exact dry-run card count before any row or undo file is written. On `local` / `staging`,
+ * `--expect-cards` is optional but still strictly checked when provided.
+ */
+export function assertExpectedCards(params: {
+  target: LocalDeskLoadTarget;
+  write: boolean;
+  plannedCards: number;
+  expectCardsRaw: string | undefined;
+}): void {
+  const { target, write, plannedCards, expectCardsRaw } = params;
+  if (!write) return;
+  if (expectCardsRaw === undefined) {
+    if (target === 'production') {
+      throw new Error(
+        `--target production --write requires --expect-cards <N> matching the dry-run card count (planned ${plannedCards})`,
+      );
+    }
+    return;
+  }
+  if (!/^\d+$/.test(expectCardsRaw)) {
+    throw new Error(`--expect-cards must be a non-negative integer, got "${expectCardsRaw}"`);
+  }
+  const expected = Number.parseInt(expectCardsRaw, 10);
+  if (expected !== plannedCards) {
+    throw new Error(
+      `Refusing write: planned ${plannedCards} cards, but --expect-cards was ${expected}; re-run dry run first`,
+    );
+  }
 }
 
 /** RFC-4180 CSV parser supporting quoted fields, escaped quotes, and embedded newlines. */

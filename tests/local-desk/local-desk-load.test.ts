@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  assertExpectedCards,
   assertLoadTarget,
   formatTable,
   loadBundleFromDir,
@@ -66,7 +67,7 @@ afterEach(() => {
 });
 
 describe('local-desk-load.lib', () => {
-  it('enforces local/staging only, port 5432 on staging, and refuses production, port 6543, or PGOPTIONS', () => {
+  it('validates local, staging, and production on port 5432 with exact Supabase project ref, refusing port 6543, mismatched ref, or PGOPTIONS', () => {
     expect(
       assertLoadTarget('postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_localdesk_t', 'local', {}),
     ).toMatchObject({ kind: 'local' });
@@ -79,14 +80,24 @@ describe('local-desk-load.lib', () => {
       ),
     ).toMatchObject({ kind: 'staging' });
 
-    expect(() =>
+    expect(
       assertLoadTarget(
         'postgresql://postgres.lfbwhxvwubzeqkztghok:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres',
         'production',
         {},
       ),
-    ).toThrow(/production/i);
+    ).toMatchObject({ kind: 'production' });
 
+    // Mismatched project ref (staging URL passed with --target production) must be refused
+    expect(() =>
+      assertLoadTarget(
+        'postgresql://postgres.nsdfiprfmhdqhbfxfwpv:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres',
+        'production',
+        {},
+      ),
+    ).toThrow(/lfbwhxvwubzeqkztghok/);
+
+    // Port 6543 transaction pooler must be refused on both staging and production
     expect(() =>
       assertLoadTarget(
         'postgresql://postgres.nsdfiprfmhdqhbfxfwpv:pw@aws-1-eu-central-1.pooler.supabase.com:6543/postgres',
@@ -96,10 +107,40 @@ describe('local-desk-load.lib', () => {
     ).toThrow(/6543/);
 
     expect(() =>
+      assertLoadTarget(
+        'postgresql://postgres.lfbwhxvwubzeqkztghok:pw@aws-1-eu-central-1.pooler.supabase.com:6543/postgres',
+        'production',
+        {},
+      ),
+    ).toThrow(/6543/);
+
+    expect(() =>
       assertLoadTarget('postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_localdesk_t', 'local', {
         PGOPTIONS: '-c default_transaction_read_only=on',
       }),
     ).toThrow(/PGOPTIONS/);
+  });
+
+  it('requires exact --expect-cards on production --write and validates whenever provided', () => {
+    expect(() =>
+      assertExpectedCards({ target: 'production', write: false, plannedCards: 1707, expectCardsRaw: undefined }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertExpectedCards({ target: 'production', write: true, plannedCards: 1707, expectCardsRaw: undefined }),
+    ).toThrow(/--expect-cards/);
+
+    expect(() =>
+      assertExpectedCards({ target: 'production', write: true, plannedCards: 1707, expectCardsRaw: '1706' }),
+    ).toThrow(/planned 1707.*1706/);
+
+    expect(() =>
+      assertExpectedCards({ target: 'production', write: true, plannedCards: 1707, expectCardsRaw: '1707' }),
+    ).not.toThrow();
+
+    expect(() =>
+      assertExpectedCards({ target: 'local', write: true, plannedCards: 10, expectCardsRaw: '9' }),
+    ).toThrow(/planned 10.*9/);
   });
 
   it('parses RFC-4180 CSV with quoted commas and escaped quotes', () => {

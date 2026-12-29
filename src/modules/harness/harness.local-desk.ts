@@ -407,9 +407,10 @@ export const localDesk = {
    * Decision 4 (<= 10 ms): reads ONLY prepared tables (`harness.local_desk_cards` page of 20
    * + `harness.local_desk_summaries` + policies + orders). Zero heavy computation on the game server.
    */
-  async read(actorInput: LocalDeskActor | null | undefined, query: LocalDeskReadQuery = {}) {
+  async read(actorInput: LocalDeskActor | null | undefined, query: Partial<LocalDeskReadQuery> = {}) {
     await assertEnabled();
     const actor = assertActor(actorInput);
+    const filter = query.filter ?? 'open';
     const now = Date.now();
     const todayGe = georgiaDay(new Date(now));
 
@@ -421,8 +422,10 @@ export const localDesk = {
         SELECT market, game, places, items_total, items_ready, items_open, items_failed,
                items_soft, items_hard, days_consecutive, days_stored, owner_live
           FROM harness.local_desk_summaries`,
-      sql<Array<{ market: string; n: number }>>`
-        SELECT c.market, count(*)::int AS n
+      sql<Array<{ market: string; open_n: number; failed_n: number }>>`
+        SELECT c.market,
+               count(*) FILTER (WHERE NOT c.has_failed)::int AS open_n,
+               count(*) FILTER (WHERE c.has_failed)::int AS failed_n
           FROM harness.local_desk_cards c
          WHERE c.out_at IS NULL
            ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
@@ -461,9 +464,15 @@ export const localDesk = {
       ? Math.floor(policies.get('local-content.alarm') as number)
       : DEFAULT_ALARM;
 
-    const reviewCountsByCountry = buildReviewCountsMap(
-      summaries.map((s) => s.market),
-      countRows,
+    const knownMarkets = summaries.map((s) => s.market);
+    const activeCountRows = countRows.map((r) => ({
+      market: r.market,
+      n: filter === 'open' ? r.open_n : filter === 'failed' ? r.failed_n : r.open_n + r.failed_n,
+    }));
+    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, activeCountRows);
+    const failedCountsByCountry = buildReviewCountsMap(
+      knownMarkets,
+      countRows.map((r) => ({ market: r.market, n: r.failed_n })),
     );
     const reviewedToday = todayRow[0]?.n ?? 0;
 
@@ -472,6 +481,13 @@ export const localDesk = {
       ?? Object.keys(reviewCountsByCountry).sort()[0]
       ?? 'ge';
     const reviewTotal = reviewCountsByCountry[selectedCountry] ?? 0;
+    const failedTotal = failedCountsByCountry[selectedCountry] ?? 0;
+
+    // Default (`filter = 'open'`) serves ONLY the open/ready items first; failed items appear ONLY behind `?filter=failed` with their reason.
+    const failedClause =
+      filter === 'open' ? sql`AND c.has_failed = false`
+        : filter === 'failed' ? sql`AND c.has_failed = true`
+          : sql``;
 
     // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
     const [cards, agent] = await Promise.all([
@@ -482,6 +498,7 @@ export const localDesk = {
           FROM harness.local_desk_cards c
          WHERE c.market = ${selectedCountry}
            AND c.out_at IS NULL
+           ${failedClause}
            ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
            AND NOT EXISTS (
              SELECT 1 FROM harness.content_marks m
@@ -564,10 +581,13 @@ export const localDesk = {
       targetDays: floor,
       alarmDays: alarm,
       selectedCountry,
+      filter,
       pageSize: REVIEW_PAGE_SIZE,
       reviewTotal,
+      failedTotal,
       hasMore: reviewTotal > reviewQueue.length,
       reviewCountsByCountry,
+      failedCountsByCountry,
       reviewedToday,
       agent,
       countries,

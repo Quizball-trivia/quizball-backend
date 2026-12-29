@@ -21,6 +21,7 @@ export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
 export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
+  filter: z.enum(['open', 'failed', 'all']).default('open'),
 });
 export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
 

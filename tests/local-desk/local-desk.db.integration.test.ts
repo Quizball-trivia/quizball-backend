@@ -557,4 +557,43 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       SELECT items_total FROM harness.local_desk_summaries WHERE market = 'tr' AND game = 'moneyDrop'`;
     expect(sumRow?.items_total).toBe(0);
   });
+
+  it('Failed-items filter: default queue serves ONLY open/ready items first; failed items appear ONLY behind filter=failed with their reason', async () => {
+    await seedPreparedCard('ge', Q_GE_TR_ID, { sortOrder: 1 });
+    await sql`
+      INSERT INTO daily_home_items (challenge_type, market, question_id, why)
+      VALUES ('moneyDrop', 'ge', ${Q_OTHER_ID}::uuid, 'Failed local item')
+      ON CONFLICT (challenge_type, market, question_id) DO NOTHING`;
+    await sql`
+      INSERT INTO harness.local_desk_cards (
+        challenge_type, market, question_id, difficulty, sort_order, all_passed, has_failed,
+        blocked_reason, blocked_reason_ka, preview_en, preview_ka, proof, checks, live_for_all
+      )
+      VALUES (
+        'moneyDrop', 'ge', ${Q_OTHER_ID}::uuid, 'medium', 2, false, true,
+        'Failed automatic check (d): almost the same question',
+        'ავტომატური შემოწმება ჩავარდა (d)',
+        ${sql.json(SAMPLE_PREVIEW)}, ${sql.json(SAMPLE_PREVIEW)},
+        ${sql.json({ quote: 'Invented proof', sourceTitle: 'Local record', sourceUrl: '' })},
+        ${sql.json([{ key: 'd', state: 'failed', detail: 'almost the same question' }])},
+        true
+      )
+      ON CONFLICT (market, challenge_type, question_id) DO UPDATE SET has_failed = true`;
+
+    // Default read (`filter = 'open'`): returns ONLY the open card, exposes failedTotal = 1 behind filter
+    const openView = await localDesk.read(actor1, { country: 'ge' });
+    expect(openView.filter).toBe('open');
+    expect(openView.reviewTotal).toBe(1);
+    expect(openView.failedTotal).toBe(1);
+    expect(openView.failedCountsByCountry.ge).toBe(1);
+    expect(openView.reviewQueue.map((c) => c.id)).toEqual([Q_GE_TR_ID]);
+
+    // Behind the filter (`filter = 'failed'`): returns ONLY the failed card with its reason
+    const failedView = await localDesk.read(actor1, { country: 'ge', filter: 'failed' });
+    expect(failedView.filter).toBe('failed');
+    expect(failedView.reviewTotal).toBe(1);
+    expect(failedView.reviewQueue.map((c) => c.id)).toEqual([Q_OTHER_ID]);
+    expect(failedView.reviewQueue[0]?.blockedReason).toContain('almost the same question');
+    expect(failedView.reviewQueue[0]?.checks[0]).toMatchObject({ key: 'd', state: 'failed' });
+  });
 });

@@ -37,14 +37,14 @@ type Row = GameRow & { key: string };
  * Once a duty is genuinely done its id goes to CLOSED and is never reused; never add one without asking.
  */
 const CLOSED = [
-  'G02', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16', 'G17', 'G20', 'G25', 'G26', 'G29', 'G31', 'G33',
+  'G02', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16', 'G17', 'G20', 'G25', 'G26', 'G29', 'G31', 'G33', 'G34',
   'G38', 'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G49', 'G51', 'G53', 'G57', 'G59', 'G60', 'G63',
 ];
 const OPEN = Array.from({ length: 72 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */
 const NOT_A_GAME = new Set([
-  'card_pipeline_runs', 'content_check_runs', 'content_gap_days', 'football_grid_answer_runs', 'import_runs', 'llm_generation_runs', 'partner_quota_days', 'ranked_coin_days', 'reward_days', 'reward_freeze_days',
+  'card_pipeline_runs', 'content_check_runs', 'content_gap_days', 'daily_country_days', 'football_grid_answer_runs', 'import_runs', 'llm_generation_runs', 'partner_quota_days', 'ranked_coin_days', 'reward_days', 'reward_freeze_days',
   'season_award_runs', 'season_close_runs', 'streak_cover_days', 'streak_days', 'wl_question_runs',
 ]);
 

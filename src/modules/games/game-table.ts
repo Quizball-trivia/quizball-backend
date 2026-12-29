@@ -242,7 +242,7 @@ export const GAME_TABLE = {
     name: 'Odd One Out', ids: { hq: 'dato-falso', room: 'dato_falso', cards: ['dato-falso-futbolero'], reports: ['dato-falso'], tables: ['dato_falso_days', 'dato_falso_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.oddone.test.ts#says nothing false of somebody whose page could not be read in full', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
-      page: listed, reports: listed, typed: NOTHING_TYPED, undo: open('G34'), stuck: ROOM,
+      page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   minesweeper: {

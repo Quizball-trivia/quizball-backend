@@ -60,6 +60,16 @@ describe('several footballers of one name', () => {
     expect(JSON.stringify(index.search('quillinho', 'en'))).not.toContain('75000000');
   });
 
+  it('takes a name with and without its accent for one, wherever the famous one stands in the list', async () => {
+    for (const at of [0, 2, 4]) {
+      const list = Array.from({ length: 4 }, (_, i) => p(`o${i}`, 'Oxlo'));
+      list.splice(at, 0, p('star', 'Oxló'));
+      const index = await GridSuggestIndex.build(list, new Map(list.map((m, i) => [m.id, { born: 1980 + i }])), new Map([['star', 75_000_000]]));
+      expect(index.search('oxl', 'en')).toHaveLength(3);
+      expect(index.search('oxl', 'en')[0]!.id).toBe('star');
+    }
+  });
+
   it('counts a man from before the prices as well known, and one without price today as unknown', () => {
     expect([namesakeFame(null, 1966), namesakeFame(null, 2003), namesakeFame(null, null), namesakeFame(5, 1966)]).toEqual([20_000_000, 0, 0, 5]);
   });

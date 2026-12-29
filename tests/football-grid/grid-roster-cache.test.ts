@@ -148,3 +148,14 @@ it('keeps the names it has while a new answer list cannot be read, and reads it 
   await loadGridRoster();
   await vi.waitFor(async () => expect((await ask('quill')).names).toEqual(['Quill Known', 'Quill Newer']));
 });
+
+it('gives the search a new key when only a price changed, and keeps the key and the content of the download', async () => {
+  const men = (worth: number) => [{ ...rows('Quillinho')[0], born: 1999, peak_value_eur: worth }];
+  query.mockResolvedValueOnce(men(75_000_000)).mockResolvedValueOnce(men(5));
+  const before = (await loadGridRoster())!;
+  resetFootballGridTypeaheadCache();
+  const after = (await loadGridRoster())!;
+  expect(after.searchKey).not.toBe(before.searchKey);
+  expect(after.releaseKey).toBe(before.releaseKey);
+  expect(JSON.stringify([after.players, ...after.facts])).toBe(JSON.stringify([before.players, ...before.facts]));
+});

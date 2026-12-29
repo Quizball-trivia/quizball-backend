@@ -32,6 +32,8 @@ interface TypeaheadPayload {
   releaseId: string;
   /** Every published release that contributed players; the cache key, since any of them can change the roster. */
   releaseKey: string;
+  /** The key of the search index alone: the roster, and who is well known among men of one name. Never sent. */
+  searchKey: string;
   players: FootballGridTypeaheadPlayer[];
   facts: ReadonlyMap<string, FootballGridTypeaheadFacts>;
   /** Only for the order of men of one name; never sent. */
@@ -54,8 +56,8 @@ function factsOf(row: FactsRow): FootballGridTypeaheadFacts | null {
 }
 
 /** The search index of the roster in use. The one before it answers until the new one is built. */
-let search: { releaseKey: string; index: GridSuggestIndex } | null = null;
-let building: { releaseKey: string; index: Promise<GridSuggestIndex> } | null = null;
+let search: { searchKey: string; index: GridSuggestIndex } | null = null;
+let building: { searchKey: string; index: Promise<GridSuggestIndex> } | null = null;
 
 /** The little-known footballers of the answers in use. An answer list never changes, so each is read once per process. */
 const LITTLE_KNOWN_PAGE = 5_000;
@@ -177,7 +179,9 @@ async function loadTypeaheadPayload(): Promise<TypeaheadPayload | null> {
   // Names can be added to a release in place (Russian and Greek aliases), so the key also covers the roster itself,
   // and what the suggestions say about each footballer.
   const rosterHash = createHash('sha1').update(JSON.stringify(players)).update(JSON.stringify([...facts].sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 16);
-  return { releaseId: rows[0].release_id, releaseKey: `${rows[0].release_key}:${rosterHash}`, players, facts, fame };
+  const releaseKey = `${rows[0].release_key}:${rosterHash}`;
+  const fameHash = createHash('sha1').update(JSON.stringify([...fame].sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 16);
+  return { releaseId: rows[0].release_id, releaseKey, searchKey: `${releaseKey}:${fameHash}`, players, facts, fame };
 }
 
 // One query per replica, even when the first players arrive during warm-up.
@@ -213,11 +217,11 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
 
 /** Built for the roster in use only: a request that began before a rename must not bring the old names back. */
 function buildSearch(payload: TypeaheadPayload): Promise<GridSuggestIndex> {
-  if (search?.releaseKey === payload.releaseKey) return Promise.resolve(search.index);
-  if (building?.releaseKey === payload.releaseKey) return building.index;
-  const own = { releaseKey: payload.releaseKey, index: GridSuggestIndex.build(payload.players, payload.facts, payload.fame) };
+  if (search?.searchKey === payload.searchKey) return Promise.resolve(search.index);
+  if (building?.searchKey === payload.searchKey) return building.index;
+  const own = { searchKey: payload.searchKey, index: GridSuggestIndex.build(payload.players, payload.facts, payload.fame) };
   building = own;
-  void own.index.then((index) => { if (building === own) search = { releaseKey: own.releaseKey, index }; }, () => undefined)
+  void own.index.then((index) => { if (building === own) search = { searchKey: own.searchKey, index }; }, () => undefined)
     .finally(() => { if (building === own) building = null; });
   return own.index;
 }
@@ -249,7 +253,7 @@ async function gridSearch(): Promise<{ index: GridSuggestIndex; current: boolean
   const payload = cached?.payload ?? loaded;
   if (!payload) return null;
   const fresh = buildSearch(payload);
-  if (search) return { index: search.index, current: search.releaseKey === payload.releaseKey };
+  if (search) return { index: search.index, current: search.searchKey === payload.searchKey };
   return { index: await fresh, current: true };
 }
 

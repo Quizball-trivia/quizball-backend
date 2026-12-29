@@ -102,9 +102,17 @@ export class GridSuggestIndex {
     }
     await pause();
     // The roster arrives sorted by English name, so its position already is the alphabet.
-    // Men of one name stand together there: the best known of them comes first, so he is never the one left out.
-    const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length
-      || (players[a].nameEn === players[b].nameEn ? (fame.get(players[b].id) ?? 0) - (fame.get(players[a].id) ?? 0) : 0) || a - b);
+    // Men of one name (as the search reads it: Kaká is Kaka) stand together at the place of the first of them, the best
+    // known in front, so he is never the one left out.
+    const firstOf = new Map<string, number>();
+    const group = players.map((player, i) => {
+      const key = names[i][0] ?? player.nameEn;
+      if (!firstOf.has(key)) firstOf.set(key, i);
+      return firstOf.get(key)!;
+    });
+    const fameOf = players.map((player) => fame.get(player.id) ?? 0);
+    const sorted = players.map((_, i) => i).sort((a, b) => players[group[a]].nameEn.length - players[group[b]].nameEn.length
+      || group[a] - group[b] || fameOf[b] - fameOf[a] || a - b);
     const order = new Uint32Array(players.length);
     sorted.forEach((player, position) => { order[player] = position; });
     return new GridSuggestIndex(players, names, words, postings, order, facts);

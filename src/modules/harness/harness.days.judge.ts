@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { addDays } from '../buscaminas/buscaminas.days.js';
 import { rulesFor } from './harness.days.new.js';
 import type { DayMaker, JudgedItem, KeptDay, MadeDay } from './harness.days.facts.js';
 
@@ -28,8 +29,11 @@ const GIVE_UP_HOURS = 24;
 export const READINGS_A_DAY = 8;
 const REST_HOURS = 3;
 const SWITCHED_OFF = 'HQ stopped storing this game';
-/** Made this many times, a day may keep one weak puzzle rather than stay empty. One that looks untrue never passes. */
+/** Made this many times, a day may keep one weak puzzle rather than stay empty, once players are this near to it. One that looks untrue never passes. */
 const PATIENCE = 4;
+const NEAR_DAYS = 3;
+/** A day further away that was sent back that often is made again once a day: it must not use up the readings of the others. */
+const TIRED_HOURS = 20;
 /** What was found weak does not come back for this long. */
 const REMEMBER_DAYS = 180;
 /** What looked untrue rests only this long: the judge can be wrong, and the facts are read anew every night. */
@@ -60,6 +64,37 @@ export async function daysBeingRead(game: string): Promise<number> {
 export const judgeSays = (v: Pick<Verdict, 'verdict' | 'right' | 'why'>): string =>
   `Day Judge: ${v.verdict}${v.right === null ? '' : `, about ${v.right} of 100 would get it right`}.${v.why ? ` ${v.why}` : ''}`;
 
+/** The stored days of a game that hold a weak puzzle because they would have stayed empty. A day corrected since is not among them. Pass `days` to limit the lookup to the dates shown. */
+export async function daysWithWeak(game: string, table: string, days?: readonly string[]): Promise<Set<string>> {
+  if (days && days.length === 0) return new Set();
+  const rows = days
+    ? await sql.unsafe<Array<{ day: string }>>(`
+        SELECT DISTINCT d.day::text AS day
+          FROM harness.day_readings r
+          CROSS JOIN LATERAL jsonb_array_elements(r.result->'kept') AS k
+          CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m
+          JOIN public.${table} d ON d.day::text = k->>'day' AND d.content_version::text = m->>'version'
+         WHERE r.game = $1
+           AND r.status = 'done'
+           AND r.result ? 'kept'
+           AND jsonb_array_length(r.result->'kept') > 0
+           AND r.result->'stored' ?| $2::text[]
+           AND d.day = ANY($2::date[])
+           AND m->>'day' = k->>'day'`, [game, [...days]])
+    : await sql.unsafe<Array<{ day: string }>>(`
+        SELECT DISTINCT d.day::text AS day
+          FROM harness.day_readings r
+          CROSS JOIN LATERAL jsonb_array_elements(r.result->'kept') AS k
+          CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m
+          JOIN public.${table} d ON d.day::text = k->>'day' AND d.content_version::text = m->>'version'
+         WHERE r.game = $1
+           AND r.status = 'done'
+           AND r.result ? 'kept'
+           AND jsonb_array_length(r.result->'kept') > 0
+           AND m->>'day' = k->>'day'`, [game]);
+  return new Set(rows.map((r) => r.day));
+}
+
 /** Pure: a reading with the judge's answer written beside each puzzle. */
 export function withAnswer(made: Reading['made'], answer: readonly Verdict[], at: string = new Date().toISOString()): Reading['made'] {
   const by = new Map(answer.map((a) => [a.id, { ...a, at }]));
@@ -68,8 +103,10 @@ export function withAnswer(made: Reading['made'], answer: readonly Verdict[], at
 /** Nothing is wrong with the puzzle, so it stays when its day is made again. */
 const stays = (v: Verdict | undefined): boolean => !!v && v.verdict !== 'weak' && !v.doubt;
 
-/** Pure: which days may be stored, and what was wrong with the others. `tries`: how often each day was turned down before. */
-export function decideDays(made: Reading['made'], tries: ReadonlyMap<string, number>): { store: Reading['made']; let: Fault[]; again: Fault[] } {
+const isNear = (day: string, today: string): boolean => day <= addDays(today, NEAR_DAYS);
+
+/** Pure: which days may be stored, and what was wrong with the others. `tries`: how often each day was turned down before. `today`: null when the days are not empty, so none has to take a weak puzzle. */
+export function decideDays(made: Reading['made'], tries: Tries, today: string | null): { store: Reading['made']; let: Fault[]; again: Fault[] } {
   const out: ReturnType<typeof decideDays> = { store: [], let: [], again: [] };
   for (const m of made) {
     const faults = m.items.flatMap((item): Fault[] => {
@@ -77,7 +114,7 @@ export function decideDays(made: Reading['made'], tries: ReadonlyMap<string, num
       if (!v) return [{ day: m.day, key: item.key, text: item.text, reasons: [], doubt: NOT_READ, why: '' }];
       return stays(v) ? [] : [{ day: m.day, key: item.key, text: item.text, reasons: v.verdict === 'weak' ? v.reasons : [], doubt: v.doubt, why: v.why }];
     });
-    const lets = faults.length === 1 && !faults[0]!.doubt && (tries.get(m.day) ?? 0) + 1 >= PATIENCE;
+    const lets = today !== null && isNear(m.day, today) && faults.length === 1 && !faults[0]!.doubt && (tries.get(m.day)?.n ?? 0) + 1 >= PATIENCE;
     if (faults.length === 0 || lets) { out.store.push(m); out.let.push(...faults); } else out.again.push(...faults);
   }
   return out;
@@ -172,11 +209,11 @@ export async function abandon(tx: Db, game: string): Promise<void> {
             WHERE game = ${game} AND status = 'done' AND created_at > now() - make_interval(days => ${KEEP_DAYS}) AND jsonb_path_exists(made, '$[*].row')`;
 }
 
-/** The next step of a game whose days are read first: days that passed (`store`), or what to `make` (without the puzzles turned down, and with those that stay), or neither while the judge reads. */
-export interface NextStep { store: MadeDay[]; make: { avoid: Set<string>; kept: Map<string, StayedDay>; seen: string } | null }
+/** The next step of a game whose days are read first: days that passed (`store`), or which to `make` (without the puzzles turned down, and with those that stay), or neither while the judge reads. */
+export interface NextStep { store: MadeDay[]; make: { days: string[]; avoid: Set<string>; kept: Map<string, StayedDay>; seen: string } | null }
 
 /** Closes the reading that has its answer, or that never got one. Runs under the game's own lock. */
-export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[]): Promise<NextStep> {
+export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string): Promise<NextStep> {
   const open = await openReading(tx, game);
   if (!open) {
     const [lately] = await tx<Array<{ n: number; rests: boolean }>>`
@@ -185,7 +222,10 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
         FROM harness.day_readings WHERE game = ${game} AND created_at > now() - interval '48 hours'`;
     if (lately!.rests || lately!.n >= READINGS_A_DAY) return { store: [], make: null };
     const avoid = await turnedDown(tx, game, maker);
-    return { store: [], make: { avoid, kept: await stayed(tx, game, missing, avoid), seen: await seenNow(tx, maker) } };
+    const tries = await triesOf(tx, game);
+    const days = missing.filter((day) => { const t = tries.get(day); return !t || t.n < PATIENCE || !t.lately || isNear(day, today); });
+    if (days.length === 0) return { store: [], make: null };
+    return { store: [], make: { days, avoid, kept: await stayed(tx, game, missing, avoid), seen: await seenNow(tx, maker) } };
   }
   if (!open.answer || open.old) {
     const [dead] = await tx<Array<{ error: string | null }>>`SELECT error FROM harness.jobs WHERE kind = 'day_judge' AND input->>'reading' = ${open.id} AND status IN ('failed', 'cancelled') LIMIT 1`;
@@ -199,7 +239,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   // A day somebody loaded meanwhile is theirs, and yesterday is too late.
   open.made = withAnswer(open.made, open.answer);
   const wanted = open.made.filter((m) => missing.includes(m.day));
-  const said = decideDays(wanted, await triesOf(tx, game));
+  const said = decideDays(wanted, await triesOf(tx, game), today);
   // Somebody loaded a day or a room question meanwhile, so these could ask the same: they are put together again from what
   // was good, against what is there now.
   const changed = open.seen !== (await seenNow(tx, maker));
@@ -211,13 +251,15 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
   if (changed && wanted.length) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
+  for (const f of kept) await event(tx, 'warn', `${maker.label}: ${f.day} is stored with one weak puzzle, because it was sent back ${PATIENCE - 1} times or more and would have been empty. HQ shows it at the day`);
   return { store: store.map((s) => s.row), make: null };
 }
 
-/** How often each day was sent back lately. */
-const triesOf = async (tx: Db, game: string): Promise<Map<string, number>> => new Map((await tx<Array<{ day: string; n: number }>>`
-  SELECT a->>'day' AS day, count(DISTINCT r.id)::int AS n FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
-   WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - interval '45 days' GROUP BY 1`).map((r) => [r.day, r.n]));
+/** How often each day was sent back in the last weeks, and whether that happened just now. */
+export type Tries = ReadonlyMap<string, { n: number; lately: boolean }>;
+const triesOf = async (tx: Db, game: string): Promise<Tries> => new Map((await tx<Array<{ day: string; n: number; lately: boolean }>>`
+  SELECT a->>'day' AS day, count(DISTINCT r.id)::int AS n, bool_or(r.finished_at > now() - make_interval(hours => ${TIRED_HOURS})) AS lately FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'again') AS a
+   WHERE r.game = ${game} AND r.status = 'done' AND r.created_at > now() - interval '45 days' GROUP BY 1`).map(({ day, n, lately }) => [day, { n, lately }]));
 
 /** What days that are made again though they are stored may not hold, and what stays of those sent back (harness.days.remake.ts). */
 export async function toMake(tx: Db, game: string, maker: DayMaker, days: readonly string[]): Promise<{ avoid: Set<string>; kept: Map<string, StayedDay> }> {
@@ -250,7 +292,7 @@ export async function answerOn(tx: Db, game: string, id: string, days: Reading['
   }
   if (row.result && (row.result.stored.length || row.result.again.length)) return { good: row.result.stored, again: [...new Set(row.result.again.map((a) => a.day))] };
   const made = withAnswer(days, row.answer);
-  const { store, let: kept, again } = decideDays(made, await triesOf(tx, game));
+  const { store, let: kept, again } = decideDays(made, await triesOf(tx, game), null);
   const back = new Set(again.map((a) => a.day));
   await close(tx, { ...row, made }, 'done', { stored: store.map((s) => s.day), kept, again }, null, back);
   return { good: store.map((s) => s.day), again: [...back] };

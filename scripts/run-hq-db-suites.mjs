@@ -74,17 +74,6 @@ const SUITE_DIRS = ['tests/harness', 'tests/hq', 'tests/content-gaps', 'tests/ga
 // Already run by `db-suites` (`npm run test:hq-sql`).
 const SKIP_FILES = new Set(['tests/hq/hq.sql.integration.test.ts']);
 
-/**
- * Burn-down quarantine list (same rule as vitest.ci.config.ts): suites that were already red before this CI job was
- * added. Pass `--include-quarantined` to run them too; remove entries as they are fixed.
- *
- * - tests/hq/harness.days.minuto.integration.test.ts: builds its own partial-migration DB via regex filter and fails
- *   with `PostgresError: column "day_part" does not exist` because its filter misses the later migration adding `day_part`.
- */
-const QUARANTINE = new Set([
-  'tests/hq/harness.days.minuto.integration.test.ts',
-]);
-
 async function discoverSuites() {
   const suites = [];
   for (const dir of SUITE_DIRS) {
@@ -139,7 +128,6 @@ async function buildTemplate(admin) {
 }
 
 function dbForSuite(suite) {
-  if (suite.vars.includes('HQ_DAYS_TEST_DB_URL')) return { mode: 'admin', dbName: null };
   if (suite.vars.includes('OUTREACH_SQL_TEST_DB_URL')) return { mode: 'empty', dbName: OUTREACH_DB };
   if (suite.vars.includes('CONTENT_GAPS_TEST_DATABASE_URL')) return { mode: 'clone', dbName: GAPS_DB };
   if (suite.vars.some((v) => v.startsWith('CONTENT_FIXER_') || v === 'CONTENT_GAPS_RANKED_TEST_DATABASE_URL')) return { mode: 'clone', dbName: FIXER_DB };
@@ -166,13 +154,8 @@ function runVitest(rel, envExtra) {
 const totalStart = Date.now();
 const admin = postgres(ADMIN_URL_RAW, { max: 1, onnotice: () => undefined });
 const onlyArg = process.argv.find((a) => a.startsWith('--only='))?.slice('--only='.length);
-const includeQuarantined = process.argv.includes('--include-quarantined');
-const discovered = await discoverSuites();
-const quarantined = discovered.filter((s) => QUARANTINE.has(s.rel));
-const suites = discovered
-  .filter((s) => includeQuarantined || !QUARANTINE.has(s.rel))
-  .filter((s) => !onlyArg || onlyArg.split(',').some((k) => s.rel.includes(k)));
-console.log(`[hq-db] Running ${suites.length} database suites${!includeQuarantined && quarantined.length ? ` (${quarantined.length} quarantined: ${quarantined.map((q) => q.rel).join(', ')})` : ''}`);
+const suites = (await discoverSuites()).filter((s) => !onlyArg || onlyArg.split(',').some((k) => s.rel.includes(k)));
+console.log(`[hq-db] Running ${suites.length} database suites`);
 
 const results = [];
 try {

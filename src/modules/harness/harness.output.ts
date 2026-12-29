@@ -14,7 +14,7 @@ import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
-import { readBankRepeats, type RepeatsSummary } from './harness.repeats.js';
+import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
@@ -270,7 +270,17 @@ const readQuestionsWait = async (tx: Db, now: Date): Promise<QuestionsWait> => (
                AND finished_at > ${now}::timestamptz - interval '14 days') w) q`)[0];
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
-export interface RoomPoolStock { game: string; name: string; enabled: number; want: number; lastAt: string | null }
+export interface RoomPoolStock {
+  game: string;
+  name: string;
+  enabled: number;
+  want: number;
+  lastAt: string | null;
+  /** Per-difficulty counts for games that require every tier to deal a match (e.g. Darts 501). */
+  tiers?: Record<string, number>;
+  /** Minimum enabled items expected in each required tier. */
+  tierWant?: number;
+}
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
 export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; alarms: Alarm[] }
 
@@ -304,11 +314,20 @@ const HEAVY_MAKERS: ReadonlySet<string> = new Set(['football-copy', 'facts-gate'
 const HUNG_DEFAULT_MS = 2 * HOUR;
 const HUNG_HEAVY_MS = 4 * HOUR;
 
-/** Pure: an active maker still marked `running` far past a normal run duration (possible hung job). */
-export function makerHung(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' | 'startedAt'>, now: Date): Date | null {
-  if (m.host === 'hand' || !m.isOn || m.state !== 'running' || !m.startedAt || MAKER_LEFT_OUT.test(m.id)) return null;
+/**
+ * Pure: an active maker with an open unfinished run far past a normal run duration (possible hang).
+ * Stays active even after `makerStateOf` flips the stale open run from `running` to `failed` at 6h,
+ * preventing a silent alarm gap before `makerStands` takes over.
+ */
+export function makerHung(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' | 'startedAt' | 'finishedAt'>, now: Date): Date | null {
+  if (m.host === 'hand' || !m.isOn || !m.startedAt || MAKER_LEFT_OUT.test(m.id)) return null;
+  if (m.state !== 'running' && m.state !== 'failed') return null;
   const started = Date.parse(m.startedAt);
   if (!Number.isFinite(started)) return null;
+  if (m.finishedAt) {
+    const finished = Date.parse(m.finishedAt);
+    if (Number.isFinite(finished) && finished >= started) return null;
+  }
   const limit = HEAVY_MAKERS.has(m.id) ? HUNG_HEAVY_MS : HUNG_DEFAULT_MS;
   return now.getTime() - started > limit ? new Date(started) : null;
 }
@@ -329,10 +348,20 @@ const DATA_JOB_MAX_QUIET_DAYS: Readonly<Record<string, { days: number; transferW
   'football-copy': { days: 2 },
 };
 
-const isTransferWindow = (now: Date): boolean => {
-  const m = now.getUTCMonth() + 1; // 1 = Jan, 6..9 = Jun..Sep
-  return m === 1 || (m >= 6 && m <= 9);
-};
+const GEORGIA_OFFSET_MS = 4 * HOUR;
+/**
+ * Start timestamp of the active transfer window in Georgia time (Asia/Tbilisi, UTC+4 — no DST),
+ * or null outside Jan / Jun–Sep. Clamping quiet-time measurement to the window start avoids false
+ * alarms on Jan 1 or Jun 1 caused by preceding off-season silence.
+ */
+function transferWindowStartMs(now: Date): number | null {
+  const geNow = new Date(now.getTime() + GEORGIA_OFFSET_MS);
+  const y = geNow.getUTCFullYear();
+  const m = geNow.getUTCMonth() + 1; // 1 = Jan, 6..9 = Jun..Sep
+  if (m === 1) return Date.UTC(y, 0, 1, 0, 0, 0) - GEORGIA_OFFSET_MS;
+  if (m >= 6 && m <= 9) return Date.UTC(y, 5, 1, 0, 0, 0) - GEORGIA_OFFSET_MS;
+  return null;
+}
 
 /** Pure: a tracked production data job with no real `ok` output within its allowed quiet window. */
 export function makerOutputSilent(
@@ -342,46 +371,76 @@ export function makerOutputSilent(
   if (m.host === 'hand' || !m.isOn) return null;
   const rule = DATA_JOB_MAX_QUIET_DAYS[m.id];
   if (!rule) return null;
-  if (rule.transferWindowOnly && !isTransferWindow(now)) return null;
+  let windowStart: number | null = null;
+  if (rule.transferWindowOnly) {
+    windowStart = transferWindowStartMs(now);
+    if (windowStart === null) return null;
+  }
   const since = [m.lastOkAt, m.switchedAt].filter((t): t is string => t !== null).sort().at(-1) ?? m.firstRunAt;
   if (!since) return null;
   const sinceMs = Date.parse(since);
   if (!Number.isFinite(sinceMs)) return null;
-  return now.getTime() - sinceMs > rule.days * DAY ? { since: new Date(sinceMs), maxDays: rule.days } : null;
+  const effectiveMs = windowStart !== null ? Math.max(sinceMs, windowStart) : sinceMs;
+  return now.getTime() - effectiveMs > rule.days * DAY ? { since: new Date(effectiveMs), maxDays: rule.days } : null;
 }
 
 /** Minimum enabled items expected in multiplayer/friends room pools before HQ warns. */
-const ROOM_POOL_TARGETS: ReadonlyArray<{ game: string; name: string; want: number }> = [
+const ROOM_POOL_TARGETS: ReadonlyArray<{ game: string; name: string; want: number; requiredTiers?: readonly string[]; tierWant?: number }> = [
   { game: 'football_race', name: 'Horserace rooms', want: 30 },
   { game: 'conexiones', name: 'Connections rooms', want: 100 },
-  { game: 'darts501', name: 'Darts 501 rooms', want: 80 },
+  { game: 'darts501', name: 'Darts 501 rooms', want: 80, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 15 },
   { game: 'dato_falso', name: 'Odd One Out rooms', want: 150 },
   { game: 'tenable', name: 'Top 10 rooms', want: 150 },
 ];
 
 const readRoomPools = async (tx: Db): Promise<RoomPoolStock[]> => {
-  const rows = await tx<Array<{ game: string; enabled: number; last_at: Date | null }>>`
-    SELECT game, count(*) FILTER (WHERE enabled)::int AS enabled, max(created_at) AS last_at
+  const rows = await tx<Array<{ game: string; difficulty: string | null; enabled: number; last_at: Date | null }>>`
+    SELECT game, difficulty, count(*) FILTER (WHERE enabled)::int AS enabled, max(created_at) AS last_at
       FROM public.room_pool
      WHERE game = ANY(${ROOM_POOL_TARGETS.map((t) => t.game)}::text[])
-     GROUP BY game`;
-  const byGame = new Map(rows.map((r) => [r.game, r]));
+     GROUP BY game, difficulty`;
   return ROOM_POOL_TARGETS.map((t) => {
-    const r = byGame.get(t.game);
-    return { game: t.game, name: t.name, enabled: r?.enabled ?? 0, want: t.want, lastAt: r?.last_at ? new Date(r.last_at).toISOString() : null };
+    const mine = rows.filter((r) => r.game === t.game);
+    const enabled = mine.reduce((sum, r) => sum + (r.enabled ?? 0), 0);
+    const lastDate = mine.reduce<Date | null>((max, r) => (r.last_at && (!max || r.last_at > max) ? new Date(r.last_at) : max), null);
+    const base: RoomPoolStock = { game: t.game, name: t.name, enabled, want: t.want, lastAt: lastDate ? lastDate.toISOString() : null };
+    if (t.requiredTiers) {
+      const tiers: Record<string, number> = {};
+      for (const tier of t.requiredTiers) {
+        tiers[tier] = mine.find((r) => r.difficulty === tier)?.enabled ?? 0;
+      }
+      base.tiers = tiers;
+      base.tierWant = t.tierWant;
+    }
+    return base;
   });
 };
 
-/** Pure: low-stock alarms for multiplayer/friends room pools. Red when below half of target, orange below target. */
+/**
+ * Pure: low-stock alarms for multiplayer/friends room pools.
+ * Checks both aggregate enabled stock (red < half target, orange < target) and required difficulty
+ * tiers (e.g. Darts 501 needs easy/medium/hard: red if any tier is empty or below half tier target).
+ */
 export function roomPoolAlarms(pools: readonly RoomPoolStock[]): Alarm[] {
-  return pools
-    .filter((p) => p.enabled < p.want)
-    .map((p): Alarm => ({
-      key: `pool:${p.game}`,
-      name: p.name,
-      level: p.enabled * 2 < p.want ? 'red' : 'orange',
-      ...same(`${p.name}: only ${p.enabled} ready in pool (want at least ${p.want})`),
-    }));
+  const out: Alarm[] = [];
+  for (const p of pools) {
+    const tierEntries = p.tiers && p.tierWant ? Object.entries(p.tiers) : [];
+    const lowTiers = tierEntries.filter(([, count]) => count < p.tierWant!);
+    const totalLow = p.enabled < p.want;
+    if (!totalLow && !lowTiers.length) continue;
+
+    const emptyTier = lowTiers.some(([, count]) => count === 0);
+    const redTier = lowTiers.some(([, count]) => count * 2 < p.tierWant!);
+    const level: Alarm['level'] = (totalLow && p.enabled * 2 < p.want) || emptyTier || redTier ? 'red' : 'orange';
+    const tierNote = lowTiers.length
+      ? ` (low tiers: ${lowTiers.map(([k, v]) => `${k} ${v}/${p.tierWant}`).join(', ')})`
+      : '';
+    const msg = totalLow
+      ? `${p.name}: only ${p.enabled} ready in pool (want at least ${p.want})${tierNote}`
+      : `${p.name}: ${p.enabled} total ready, but missing difficulty balance${tierNote}`;
+    out.push({ key: `pool:${p.game}`, name: p.name, level, ...same(msg) });
+  }
+  return out;
 }
 
 /** Pure: what a person must hear of. Each has one key for as long as it lasts, so it is said once. */
@@ -450,22 +509,29 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
   return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats: RepeatsSummary; roomPools: RoomPoolStock[]; at: string }
+interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; at: string }
 /** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
   const dbNow = await databaseNow();
   const at = dbNow.toISOString();
   const types = [...(await bounded((tx) => dailyTypes.byKind(tx))).values()].reduce((n, k) => n + k.waiting, 0);
-  return {
-    types,
-    goals: await bounded((tx) => goalBoards.undrawnCount(tx)),
-    kickOff: await bounded(readShortage),
-    lists: await bounded((tx) => checkLists(today, tx)),
-    repeats: await bounded((tx) => readBankRepeats(tx, dbNow)),
-    roomPools: await bounded(readRoomPools),
-    at,
-  };
+  const goals = await bounded((tx) => goalBoards.undrawnCount(tx));
+  const kickOff = await bounded(readShortage);
+  const lists = await bounded((tx) => checkLists(today, tx));
+  // Optional supply metrics: isolated so a malformed payload or slow read never disables core output alarms,
+  // and repeat similarity runs cooperatively OUTSIDE the database transaction.
+  const repeats = await bounded(readBankQuestions)
+    .then((rows) => countRepeatsAsync(rows, dbNow))
+    .catch((err: unknown) => {
+      logger.warn({ err }, 'Bank repeat counter skipped after read error');
+      return undefined;
+    });
+  const roomPools = await bounded(readRoomPools).catch((err: unknown) => {
+    logger.warn({ err }, 'Room pool stock check skipped after read error');
+    return undefined;
+  });
+  return { types, goals, kickOff, lists, repeats, roomPools, at };
 };
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */

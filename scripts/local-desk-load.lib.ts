@@ -16,7 +16,6 @@ import {
   type Point,
 } from '../src/modules/harness/harness.home-checks.rules.js';
 import type { NewCheck, NewItem } from '../src/modules/harness/harness.home-checks.js';
-import { HARD_EVERY } from '../src/modules/daily-challenges/home-items.js';
 import {
   buildPlayerPreview,
   checkDetail,
@@ -99,10 +98,10 @@ export interface PreparedSummaryRow {
   items_ready: number;
   items_open: number;
   items_failed: number;
+  items_soft: number;
+  items_hard: number;
   days_consecutive: number;
   days_stored: number;
-  missing_items: number;
-  missing_soft: number;
   owner_live: boolean;
 }
 
@@ -454,14 +453,6 @@ function rankGame(g: HomeGame): number {
 function rankMarket(m: string): number {
   const idx = COUNTRY_ORDER.indexOf(m as (typeof COUNTRY_ORDER)[number]);
   return idx >= 0 ? idx : 99;
-}
-
-/** Pure: how many items `floor` days need beyond soft+hard items under the hard-every-3-days rule. */
-function missingFor(soft: number, hard: number, places: number, floor: number): { items: number; soft: number } {
-  const need = floor * places;
-  const hardUsed = Math.min(hard, Math.floor(floor / HARD_EVERY) * places);
-  const items = Math.max(0, need - soft - hardUsed);
-  return { items, soft: Math.max(0, items - Math.max(0, Math.floor(floor / HARD_EVERY) * places - hardUsed)) };
 }
 
 /** Pure: consecutive days starting from tomorrow (tomorrow missing -> 0 consecutive days). */
@@ -823,15 +814,12 @@ export function planLocalDeskLoad(params: {
     preparedCards.push({ ...card, sort_order: idx });
   }
 
-  // Build prepared per-(market, game) summaries for all core countries + any loaded markets
+  // Build prepared per-(market, game) inventory summaries (shortages are NEVER stored; computed on read)
   const allMarkets = new Set<string>([...CORE_COUNTRIES, ...[...summaryAcc.values()].map((a) => a.market)]);
   const preparedSummaries: PreparedSummaryRow[] = [];
   for (const market of allMarkets) {
     for (const game of GAME_ORDER) {
       const acc = summaryAcc.get(`${game}|${market}`);
-      const soft = acc?.soft ?? 0;
-      const hard = acc?.hard ?? 0;
-      const miss = missingFor(soft, hard, 1, floor);
       preparedSummaries.push({
         market,
         game,
@@ -840,10 +828,10 @@ export function planLocalDeskLoad(params: {
         items_ready: acc?.ready ?? 0,
         items_open: acc?.open ?? 0,
         items_failed: acc?.failed ?? 0,
+        items_soft: acc?.soft ?? 0,
+        items_hard: acc?.hard ?? 0,
         days_consecutive: 0,
         days_stored: 0,
-        missing_items: miss.items,
-        missing_soft: miss.soft,
         owner_live: false,
       });
     }
@@ -852,7 +840,6 @@ export function planLocalDeskLoad(params: {
       .filter((d) => d.game === 'grid-daily' && d.market === market)
       .map((d) => d.day);
     const consec = consecutiveDaysFromTomorrow(tttDays, todayIso);
-    const missingDays = Math.max(0, floor - Math.min(floor, consec));
     preparedSummaries.push({
       market,
       game: 'ticTacToe',
@@ -861,10 +848,10 @@ export function planLocalDeskLoad(params: {
       items_ready: tttDays.length,
       items_open: 0,
       items_failed: 0,
+      items_soft: tttDays.length,
+      items_hard: 0,
       days_consecutive: Math.min(floor, consec),
       days_stored: tttDays.length,
-      missing_items: missingDays,
-      missing_soft: 0,
       owner_live: false,
     });
   }

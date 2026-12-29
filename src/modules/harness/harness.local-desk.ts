@@ -42,6 +42,7 @@ const READ_MS = 10_000;
 export const REVIEW_PAGE_SIZE = 20;
 const DEFAULT_FLOOR = 30;
 const DEFAULT_ALARM = 10;
+const HARD_EVERY = 3;
 const ORDER_LOCK = 'local-desk-orders';
 const COUNTRY_ORDER = ['ge', 'tr', 'es', 'it', 'uk', 'fr', 'de', 'br'] as const;
 
@@ -201,11 +202,29 @@ interface StoredSummaryRow {
   items_ready: number;
   items_open: number;
   items_failed: number;
+  items_soft: number;
+  items_hard: number;
   days_consecutive: number;
   days_stored: number;
-  missing_items: number;
-  missing_soft: number;
   owner_live: boolean;
+}
+
+/**
+ * Decision 6D: Shortages are NEVER stored; always computed from the inventory counters
+ * in the one summary row (`missing = max(0, wanted - there)`), so every review and undo
+ * updates shortages automatically without drift.
+ */
+function shortageFromSummary(s: StoredSummaryRow, floor: number): { wanted: number; there: number; missing: number } {
+  if (s.game === 'ticTacToe') {
+    const wanted = floor;
+    const there = Math.min(floor, s.days_consecutive);
+    return { wanted, there, missing: Math.max(0, wanted - there) };
+  }
+  const wanted = floor * s.places;
+  const hardCap = Math.floor(floor / HARD_EVERY) * s.places;
+  const hardUsed = Math.min(s.items_hard, hardCap);
+  const there = s.items_soft + hardUsed;
+  return { wanted, there, missing: Math.max(0, wanted - there) };
 }
 
 interface StoredOrderRow {
@@ -224,8 +243,9 @@ interface StoredOrderRow {
 
 function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: number): LocalDeskNeed[] {
   const candidates = summaries
-    .filter((s) => s.missing_items > 0)
-    .map((s) => {
+    .map((s) => ({ s, ...shortageFromSummary(s, floor) }))
+    .filter((x) => x.missing > 0)
+    .map(({ s, wanted, there, missing }) => {
       const cMeta = COUNTRY_META[s.market] ?? {
         name: s.market.toUpperCase(),
         nameKa: s.market.toUpperCase(),
@@ -233,15 +253,15 @@ function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: 
         firstWave: false,
       };
       const gMeta = GAME_META[s.game];
-      const have = s.game === 'ticTacToe' ? s.days_consecutive : s.items_ready + s.items_open;
-      const target = floor * s.places;
+      const have = there;
+      const target = wanted;
       const why = s.game === 'ticTacToe'
-        ? `${cMeta.name} has ${s.days_consecutive} consecutive days from tomorrow (${s.days_stored} stored) — ${s.missing_items} needed for ${floor} days.`
+        ? `${cMeta.name} has ${s.days_consecutive} consecutive days from tomorrow (${s.days_stored} stored) — ${missing} needed for ${floor} days.`
         : `${cMeta.name} has ${have} ${have === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${target} are needed for ${floor} days.`;
       const whyKa = s.game === 'ticTacToe'
-        ? `${cMeta.nameKa}-ს ხვალიდან ${s.days_consecutive} უწყვეტი დღე აქვს (${s.days_stored} აწყობილი) — საჭიროა ${s.missing_items}.`
+        ? `${cMeta.nameKa}-ს ხვალიდან ${s.days_consecutive} უწყვეტი დღე აქვს (${s.days_stored} აწყობილი) — საჭიროა ${missing}.`
         : `${cMeta.nameKa}-ს ${have} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), ${floor} დღისთვის საჭიროა ${target}.`;
-      return { s, cMeta, gMeta, have, target, why, whyKa };
+      return { s, cMeta, gMeta, have, target, missing, why, whyKa };
     })
     .sort((a, b) => {
       const zeroDiff = Number(b.have === 0) - Number(a.have === 0);
@@ -255,14 +275,14 @@ function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: 
       return (ordA === -1 ? 99 : ordA) - (ordB === -1 ? 99 : ordB) || a.s.game.localeCompare(b.s.game);
     });
 
-  return candidates.map(({ s, cMeta, gMeta, have, target, why, whyKa }, idx) => ({
+  return candidates.map(({ s, cMeta, gMeta, have, target, missing, why, whyKa }, idx) => ({
     id: `need-${s.market}-${s.game}`,
     country: s.market,
     game: s.game,
     gameName: gMeta.name,
     gameNameKa: gMeta.nameKa,
-    count: s.missing_items,
-    orderBatchMax: Math.min(s.missing_items, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+    count: missing,
+    orderBatchMax: Math.min(missing, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
     unit: gMeta.unit,
     unitKa: gMeta.unitKa,
     have,
@@ -330,8 +350,21 @@ function buildMadeBatchesFromSummaries(summaries: readonly StoredSummaryRow[]) {
     });
 }
 
+function buildReviewCountsMap(
+  knownMarkets: Iterable<string>,
+  countRows: ReadonlyArray<{ market: string; n: number }>,
+): Record<string, number> {
+  // Decision 6B: always include EVERY country, also with 0, so the client never falls back to a stale badge.
+  const reviewCountsByCountry: Record<string, number> = {};
+  for (const c of COUNTRY_ORDER) reviewCountsByCountry[c] = 0;
+  for (const m of knownMarkets) reviewCountsByCountry[m] = 0;
+  for (const r of countRows) reviewCountsByCountry[r.market] = r.n;
+  return reviewCountsByCountry;
+}
+
 async function fetchLiveCounts(db: Db, actorId: string, selectedCountry: string, todayGe: string) {
-  const [countRows, todayRow] = await Promise.all([
+  const [marketRows, countRows, todayRow] = await Promise.all([
+    db<Array<{ market: string }>>`SELECT DISTINCT market FROM harness.local_desk_summaries`,
     db<Array<{ market: string; n: number }>>`
       SELECT c.market, count(*)::int AS n
         FROM harness.local_desk_cards c
@@ -352,8 +385,10 @@ async function fetchLiveCounts(db: Db, actorId: string, selectedCountry: string,
          AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
   ]);
 
-  const reviewCountsByCountry: Record<string, number> = {};
-  for (const r of countRows) reviewCountsByCountry[r.market] = r.n;
+  const reviewCountsByCountry = buildReviewCountsMap(
+    marketRows.map((r) => r.market),
+    countRows,
+  );
   return {
     reviewCountsByCountry,
     reviewTotal: reviewCountsByCountry[selectedCountry] ?? 0,
@@ -381,6 +416,7 @@ interface StoredMarkPreImage {
 
 interface StoredHomeItemPreImage {
   market: string;
+  difficulty: 'easy' | 'medium' | 'hard';
   ready_at: string | null;
   all_passed: boolean;
   has_failed: boolean;
@@ -417,7 +453,7 @@ export const localDesk = {
          WHERE key LIKE 'local_desk.%' OR key IN ('local-content.floor', 'local-content.alarm')`,
       sql<StoredSummaryRow[]>`
         SELECT market, game, places, items_total, items_ready, items_open, items_failed,
-               days_consecutive, days_stored, missing_items, missing_soft, owner_live
+               items_soft, items_hard, days_consecutive, days_stored, owner_live
           FROM harness.local_desk_summaries`,
       sql<Array<{ market: string; n: number }>>`
         SELECT c.market, count(*)::int AS n
@@ -459,8 +495,10 @@ export const localDesk = {
       ? Math.floor(policies.get('local-content.alarm') as number)
       : DEFAULT_ALARM;
 
-    const reviewCountsByCountry: Record<string, number> = {};
-    for (const r of countRows) reviewCountsByCountry[r.market] = r.n;
+    const reviewCountsByCountry = buildReviewCountsMap(
+      summaries.map((s) => s.market),
+      countRows,
+    );
     const reviewedToday = todayRow[0]?.n ?? 0;
 
     const selectedCountry = query.country
@@ -531,7 +569,7 @@ export const localDesk = {
         nameKa: meta.nameKa,
         flag: meta.flag,
         ownerLive: mine.some((s) => s.owner_live),
-        shortGames: mine.filter((s) => s.missing_items > 0).length,
+        shortGames: mine.filter((s) => shortageFromSummary(s, floor).missing > 0).length,
         firstWave: meta.firstWave,
         reviewCount: reviewCountsByCountry[code] ?? 0,
       };
@@ -642,21 +680,21 @@ export const localDesk = {
           FROM harness.content_marks
          WHERE game = ${markGame} AND shelf = ${markShelf} AND item_id = ${itemId} AND member_id = ${actor.id}
          FOR UPDATE`;
+      // Decision 6A: server refuses a second decision on an already-decided card so it can never count twice.
+      if (prevMark) {
+        throw new ConflictError('Already done.');
+      }
 
       // One millisecond-precision timestamp written to every row touched by this decision (avoids JS Date microsecond drift).
       const [{ ts: decisionTs }] = await db<Array<{ ts: string }>>`SELECT date_trunc('milliseconds', now())::text AS ts`;
 
       await db`
-        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id, marked_at)
+        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id, marked_at, settled_by, settled_at)
         VALUES (
           ${markGame}, ${markShelf}, ${itemId}, ${mapped.mark}, ${mapped.reasons}::text[], ${mapped.note},
           ${titleText}, ${db.json([])}, ${[body.market, card.difficulty]}::text[],
-          ${HOME_GAMES[body.game].name}, ${actor.name}, ${actor.id}, ${decisionTs}::timestamptz
-        )
-        ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE
-          SET member = excluded.member, mark = excluded.mark, reasons = excluded.reasons, note = excluded.note,
-              title = excluded.title, tags = excluded.tags, made_by = excluded.made_by,
-              marked_at = ${decisionTs}::timestamptz, settled_by = NULL, settled_at = NULL`;
+          ${HOME_GAMES[body.game].name}, ${actor.name}, ${actor.id}, ${decisionTs}::timestamptz, NULL, NULL
+        )`;
 
       const appliedMarkAt = decisionTs;
       let prevHomeItems: StoredHomeItemPreImage[] = [];
@@ -669,8 +707,8 @@ export const localDesk = {
         appliedOutAt = decisionTs;
 
         // Snapshot all active cards for this (game, question_id) across markets
-        const activeCards = await db<Array<{ market: string; all_passed: boolean; has_failed: boolean; ready_at: string | null }>>`
-          SELECT c.market, c.all_passed, c.has_failed, h.ready_at::text AS ready_at
+        const activeCards = await db<Array<{ market: string; difficulty: 'easy' | 'medium' | 'hard'; all_passed: boolean; has_failed: boolean; ready_at: string | null }>>`
+          SELECT c.market, c.difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at
             FROM harness.local_desk_cards c
             LEFT JOIN daily_home_items h
               ON h.challenge_type = c.challenge_type AND h.market = c.market AND h.question_id = c.question_id
@@ -681,6 +719,7 @@ export const localDesk = {
 
         prevHomeItems = activeCards.map((r) => ({
           market: r.market,
+          difficulty: r.difficulty,
           ready_at: r.ready_at,
           all_passed: r.all_passed,
           has_failed: r.has_failed,
@@ -700,17 +739,21 @@ export const localDesk = {
              AND question_id = ${itemId}::uuid
              AND out_at IS NULL`;
 
-        // Update ONLY affected per-country summary counters in O(1)
+        // Decision 6D: update ONLY inventory counters in O(1); shortages are computed on read from these counters.
         for (const r of activeCards) {
           const dReady = r.all_passed ? 1 : 0;
           const dFailed = !r.all_passed && r.has_failed ? 1 : 0;
           const dOpen = !r.all_passed && !r.has_failed ? 1 : 0;
+          const dHard = !r.has_failed && r.difficulty === 'hard' ? 1 : 0;
+          const dSoft = !r.has_failed && r.difficulty !== 'hard' ? 1 : 0;
           await db`
             UPDATE harness.local_desk_summaries
                SET items_total = greatest(0, items_total - 1),
                    items_ready = greatest(0, items_ready - ${dReady}),
                    items_open = greatest(0, items_open - ${dOpen}),
                    items_failed = greatest(0, items_failed - ${dFailed}),
+                   items_soft = greatest(0, items_soft - ${dSoft}),
+                   items_hard = greatest(0, items_hard - ${dHard}),
                    updated_at = now()
              WHERE market = ${r.market} AND game = ${body.game}`;
         }
@@ -858,9 +901,14 @@ export const localDesk = {
       const markShelf = contentMarkShelf(dec.market);
       const wasHardStop = dec.action === 'not_good' && dec.reason === 'fact_wrong';
 
-      // ── Decision 7: Verify EVERY affected row is still exactly as this decision left it (SQL timestamptz equality) ──
+      // ── Decision 7: Verify EVERY row touched by this decision is STILL present AND unchanged ──
+      // Also checks settled_by IS NULL AND settled_at IS NULL so an HQ settlement blocks Undo.
       const [curMark] = await db<Array<{ same: boolean }>>`
-        SELECT (${dec.applied_mark_at ? db`marked_at = ${dec.applied_mark_at}::timestamptz` : db`true`}) AS same
+        SELECT (
+          settled_by IS NULL
+          AND settled_at IS NULL
+          AND (${dec.applied_mark_at ? db`marked_at = ${dec.applied_mark_at}::timestamptz` : db`true`})
+        ) AS same
           FROM harness.content_marks
          WHERE game = ${markGame} AND shelf = ${markShelf}
            AND item_id = ${dec.question_id} AND member_id = ${actor.id}
@@ -874,7 +922,7 @@ export const localDesk = {
         if (dec.applied_check_at) {
           const expectedBy = `person:${actor.id}`.slice(0, 80);
           const [curCheck] = await db<Array<{ same: boolean }>>`
-            SELECT (checked_by = ${expectedBy} AND checked_at = ${dec.applied_check_at}::timestamptz) AS same
+            SELECT (checked_by = ${expectedBy} AND passed = false AND checked_at = ${dec.applied_check_at}::timestamptz) AS same
               FROM harness.home_item_checks
              WHERE challenge_type = ${dec.game} AND question_id = ${dec.question_id}::uuid
                AND point = 'b' AND market = ''
@@ -895,15 +943,32 @@ export const localDesk = {
           if (curCards.length !== markets.length || curCards.some((c) => !c.same)) {
             throw new ConflictError('Changed since, not undone.');
           }
+          // Every touched daily_home_items row MUST still exist and carry this decision's out_at.
           const curItems = await db<Array<{ same: boolean }>>`
             SELECT (out_at = ${dec.applied_out_at}::timestamptz) AS same
               FROM daily_home_items
              WHERE challenge_type = ${dec.game} AND question_id = ${dec.question_id}::uuid
                AND market = ANY(${db.array(markets)}::text[])
              FOR UPDATE`;
-          if (curItems.some((r) => !r.same)) {
+          if (curItems.length !== markets.length || curItems.some((r) => !r.same)) {
             throw new ConflictError('Changed since, not undone.');
           }
+          // Every touched summary row MUST still exist before incrementing.
+          const curSummaries = await db<Array<{ market: string }>>`
+            SELECT market FROM harness.local_desk_summaries
+             WHERE game = ${dec.game} AND market = ANY(${db.array(markets)}::text[])
+             FOR UPDATE`;
+          if (curSummaries.length !== markets.length) {
+            throw new ConflictError('Changed since, not undone.');
+          }
+        }
+
+        const [curFlag] = await db<Array<{ undone_at: Date | null }>>`
+          SELECT undone_at FROM harness.local_desk_fact_flags
+           WHERE decision_id = ${decisionId}::uuid
+           FOR UPDATE`;
+        if (!curFlag || curFlag.undone_at !== null) {
+          throw new ConflictError('Changed since, not undone.');
         }
 
         if (dec.report_id) {
@@ -981,12 +1046,16 @@ export const localDesk = {
           const dReady = h.all_passed ? 1 : 0;
           const dFailed = !h.all_passed && h.has_failed ? 1 : 0;
           const dOpen = !h.all_passed && !h.has_failed ? 1 : 0;
+          const dHard = !h.has_failed && h.difficulty === 'hard' ? 1 : 0;
+          const dSoft = !h.has_failed && h.difficulty !== 'hard' ? 1 : 0;
           await db`
             UPDATE harness.local_desk_summaries
                SET items_total = items_total + 1,
                    items_ready = items_ready + ${dReady},
                    items_open = items_open + ${dOpen},
                    items_failed = items_failed + ${dFailed},
+                   items_soft = items_soft + ${dSoft},
+                   items_hard = items_hard + ${dHard},
                    updated_at = now()
              WHERE market = ${h.market} AND game = ${dec.game}`;
         }
@@ -1013,6 +1082,7 @@ export const localDesk = {
         itemId: dec.question_id,
         game: dec.game,
         market: dec.market,
+        country: dec.market,
         undone: true,
         restoredMarkets: wasHardStop ? marketsToRestore.map((h) => h.market) : [],
         ...counts,

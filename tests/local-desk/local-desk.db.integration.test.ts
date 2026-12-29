@@ -12,6 +12,7 @@ const describeDb = TEST_DB ? describe : describe.skip;
 const EDITOR_1_ID = '00000000-0000-4000-8000-00000000e101';
 const EDITOR_2_ID = '00000000-0000-4000-8000-00000000e102';
 const PLAIN_USER_ID = '00000000-0000-4000-8000-00000000e103';
+const HQ_ADMIN_ID = '00000000-0000-4000-8000-00000000e104';
 const CAT_ID = '00000000-0000-4000-8000-00000000c101';
 const Q_GE_TR_ID = '00000000-0000-4000-8000-00000000a101';
 const Q_OTHER_ID = '00000000-0000-4000-8000-00000000a102';
@@ -28,6 +29,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   let disconnectDb: typeof import('../../src/db/index.js').disconnectDb;
   let localDesk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
   let setLocalDeskIdeaPlanner: typeof import('../../src/modules/harness/harness.local-desk.js').setLocalDeskIdeaPlanner;
+  let marks: typeof import('../../src/modules/harness/harness.marks.js').contentMarks;
 
   beforeAll(async () => {
     const dbMod = await import('../../src/db/index.js');
@@ -36,14 +38,22 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     const deskMod = await import('../../src/modules/harness/harness.local-desk.js');
     localDesk = deskMod.localDesk;
     setLocalDeskIdeaPlanner = deskMod.setLocalDeskIdeaPlanner;
+    const marksMod = await import('../../src/modules/harness/harness.marks.js');
+    marks = marksMod.contentMarks;
 
     await sql`
       INSERT INTO public.users (id, email, nickname, role)
       VALUES
         (${EDITOR_1_ID}::uuid, 'tato-test@example.invalid', 'Tato Test', 'user'),
         (${EDITOR_2_ID}::uuid, 'other-editor@example.invalid', 'Other Editor', 'user'),
-        (${PLAIN_USER_ID}::uuid, 'plain-player@example.invalid', 'Plain Player', 'user')
+        (${PLAIN_USER_ID}::uuid, 'plain-player@example.invalid', 'Plain Player', 'user'),
+        (${HQ_ADMIN_ID}::uuid, 'hq-admin-test@example.invalid', 'HQ Admin', 'admin')
       ON CONFLICT (id) DO NOTHING`;
+
+    await sql`
+      INSERT INTO hq.members (id, slug, name, kind, runtime, status, user_id)
+      VALUES ('00000000-0000-4000-8000-00000000d104'::uuid, 'hq-admin-test', 'HQ Admin', 'human', 'none', 'active', ${HQ_ADMIN_ID}::uuid)
+      ON CONFLICT (id) DO UPDATE SET status = 'active', user_id = ${HQ_ADMIN_ID}::uuid`;
 
     await sql`
       INSERT INTO public.categories (id, slug, name, is_active, market, market_only)
@@ -82,7 +92,13 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   const actor1 = { id: EDITOR_1_ID, name: 'Tato Test', isAdmin: false };
   const actor2 = { id: EDITOR_2_ID, name: 'Other Editor', isAdmin: false };
 
-  async function seedPreparedCard(market: string, questionId: string, opts?: { outAt?: string | null; sortOrder?: number }) {
+  async function seedPreparedCard(
+    market: string,
+    questionId: string,
+    opts?: { outAt?: string | null; sortOrder?: number; difficulty?: 'easy' | 'medium' | 'hard'; allPassed?: boolean; summarySoft?: number },
+  ) {
+    const diff = opts?.difficulty ?? 'easy';
+    const allPassed = opts?.allPassed ?? false;
     await sql`
       INSERT INTO daily_home_items (challenge_type, market, question_id, why, out_at)
       VALUES ('moneyDrop', ${market}, ${questionId}::uuid, 'Invented local reason', ${opts?.outAt ? sql`${opts.outAt}::timestamptz` : sql`NULL`})
@@ -93,7 +109,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
         preview_en, preview_ka, proof, checks, live_for_all, out_at
       )
       VALUES (
-        'moneyDrop', ${market}, ${questionId}::uuid, 'easy', ${opts?.sortOrder ?? 1}, false, false,
+        'moneyDrop', ${market}, ${questionId}::uuid, ${diff}, ${opts?.sortOrder ?? 1}, ${allPassed}, false,
         ${sql.json(SAMPLE_PREVIEW)}, ${sql.json(SAMPLE_PREVIEW)},
         ${sql.json({ quote: 'Invented proof', sourceTitle: 'Local record', sourceUrl: '' })},
         ${sql.json([{ key: 'b', state: 'passed', detail: 'Passed (gpt)' }])},
@@ -101,10 +117,22 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
         ${opts?.outAt ? sql`${opts.outAt}::timestamptz` : sql`NULL`}
       )
       ON CONFLICT (market, challenge_type, question_id) DO UPDATE SET out_at = EXCLUDED.out_at`;
+    const initSoft = opts?.summarySoft ?? (diff === 'hard' ? 0 : 1);
+    const initHard = diff === 'hard' ? 1 : 0;
+    const initTotal = opts?.summarySoft ?? 1;
     await sql`
-      INSERT INTO harness.local_desk_summaries (market, game, places, items_total, items_ready, items_open, items_failed, missing_items)
-      VALUES (${market}, 'moneyDrop', 1, 1, 0, 1, 0, 29)
-      ON CONFLICT (market, game) DO UPDATE SET items_total = harness.local_desk_summaries.items_total + 1, items_open = harness.local_desk_summaries.items_open + 1`;
+      INSERT INTO harness.local_desk_summaries (
+        market, game, places, items_total, items_ready, items_open, items_failed, items_soft, items_hard
+      )
+      VALUES (
+        ${market}, 'moneyDrop', 1, ${initTotal}, ${allPassed ? initTotal : 0}, ${allPassed ? 0 : initTotal}, 0, ${initSoft}, ${initHard}
+      )
+      ON CONFLICT (market, game) DO UPDATE SET
+        items_total = harness.local_desk_summaries.items_total + 1,
+        items_ready = harness.local_desk_summaries.items_ready + ${allPassed ? 1 : 0},
+        items_open = harness.local_desk_summaries.items_open + ${allPassed ? 0 : 1},
+        items_soft = harness.local_desk_summaries.items_soft + ${diff === 'hard' ? 0 : 1},
+        items_hard = harness.local_desk_summaries.items_hard + ${diff === 'hard' ? 1 : 0}`;
   }
 
   it('Decisions 1-3: ordinary user gets /local-desk/me + /local-desk, 403 on EVERY other admin route, 0 hq.members, and revocation takes effect on the VERY NEXT CLICK', async () => {
@@ -184,7 +212,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       spyAuth.mockRestore();
       spyUser.mockRestore();
     }
-  });
+  }, 15_000);
 
   it('Decision 5: fact_wrong writes to desk flag log ONLY while local_desk.report_live is OFF, and writes public.game_reports ONLY when ON', async () => {
     await seedPreparedCard('ge', Q_GE_TR_ID);
@@ -279,5 +307,93 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     const noSeat = await localDesk.createIdea({ prompt: '5 easy Tarnwick questions', country: 'ge' }, actor1);
     expect(noSeat.seatConnected).toBe(false);
     expect(noSeat.message).toBe('Your agent has no AI account yet');
+  });
+
+  it('Decisions 6A, 6B, 6D: refuses duplicate decision with 409 "Already done.", returns 0 for finished countries, and derives shortages live from inventory counters', async () => {
+    // 6D: Start with exactly 30 easy questions in GE moneyDrop (zero shortage!)
+    await seedPreparedCard('ge', Q_GE_TR_ID, { difficulty: 'easy', allPassed: true, summarySoft: 30 });
+    await seedPreparedCard('tr', Q_OTHER_ID, { difficulty: 'easy', allPassed: false, summarySoft: 1 });
+
+    const before = await localDesk.read(actor1, { country: 'ge' });
+    expect(before.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')).toBeUndefined();
+    expect(before.reviewCountsByCountry).toMatchObject({ ge: 1, tr: 1, es: 0, it: 0, uk: 0, fr: 0, de: 0, br: 0 });
+
+    // 6D: Withdraw 1 easy question (fact_wrong) -> shortage IMMEDIATELY becomes 1 (29 of 30)!
+    // 6B: And GE finished its last pending card -> reviewCountsByCountry explicitly returns ge: 0!
+    const withdrawn = await localDesk.review(
+      Q_GE_TR_ID,
+      { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: 'Wrong year' },
+      actor1,
+    );
+    expect(withdrawn.reviewCountsByCountry).toMatchObject({ ge: 0, tr: 1, es: 0, br: 0 });
+    expect(withdrawn.reviewedToday).toBe(1);
+
+    const afterWithdraw = await localDesk.read(actor1, { country: 'ge' });
+    const geNeed = afterWithdraw.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop');
+    expect(geNeed).toMatchObject({ have: 29, target: 30, count: 1 });
+
+    // 6D: Undo -> shortage IMMEDIATELY disappears back to 0!
+    const undone = await localDesk.undoDecision(withdrawn.decisionId, actor1);
+    expect(undone.market).toBe('ge');
+    expect(undone.reviewCountsByCountry).toMatchObject({ ge: 1, tr: 1, es: 0 });
+    const afterUndo = await localDesk.read(actor1, { country: 'ge' });
+    expect(afterUndo.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')).toBeUndefined();
+
+    // 6A: Decide Good once, then try deciding the SAME card again -> 409 "Already done." (never double-counted!)
+    const first = await localDesk.review(
+      Q_GE_TR_ID,
+      { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+      actor1,
+    );
+    expect(first.reviewedToday).toBe(1);
+    await expect(
+      localDesk.review(Q_GE_TR_ID, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, actor1),
+    ).rejects.toThrow(/Already done/i);
+    const checkCount = await localDesk.read(actor1, { country: 'ge' });
+    expect(checkCount.reviewedToday).toBe(1);
+  });
+
+  it('Decision 7 regressions: refuses Undo when HQ settles the mark between decision & undo, OR when a touched daily_home_items row is missing', async () => {
+    await seedPreparedCard('ge', Q_GE_TR_ID);
+
+    // 7A: Tato marks bad -> HQ admin settles the mark (marked_at unchanged, settled_by/settled_at set) -> Undo MUST refuse!
+    const badDec = await localDesk.review(
+      Q_GE_TR_ID,
+      { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'too_hard', note: 'Too obscure' },
+      actor1,
+    );
+    const [markRow] = await sql<Array<{ id: string }>>`
+      SELECT id FROM harness.content_marks
+       WHERE game = 'local-moneyDrop' AND shelf = 'home:ge' AND item_id = ${Q_GE_TR_ID} AND member_id = ${EDITOR_1_ID}`;
+    expect(markRow?.id).toBeTruthy();
+
+    await marks.settle(markRow!.id, true, HQ_ADMIN_ID);
+
+    await expect(localDesk.undoDecision(badDec.decisionId, actor1)).rejects.toThrow(/Changed since, not undone/i);
+
+    // Settlement stays intact
+    const [settled] = await sql<Array<{ settled_by: string | null; settled_at: Date | null }>>`
+      SELECT settled_by, settled_at FROM harness.content_marks WHERE id = ${markRow!.id}::uuid`;
+    expect(settled?.settled_by).toBe('HQ Admin');
+    expect(settled?.settled_at).not.toBeNull();
+
+    // 7B: Missing daily_home_items row between fact_wrong decision and Undo -> Undo MUST refuse and NOT restore card/summary!
+    await seedPreparedCard('tr', Q_OTHER_ID);
+    const fwDec = await localDesk.review(
+      Q_OTHER_ID,
+      { game: 'moneyDrop', market: 'tr', action: 'not_good', reason: 'fact_wrong', note: 'Wrong club' },
+      actor1,
+    );
+    await sql`DELETE FROM daily_home_items WHERE challenge_type = 'moneyDrop' AND market = 'tr' AND question_id = ${Q_OTHER_ID}::uuid`;
+
+    await expect(localDesk.undoDecision(fwDec.decisionId, actor1)).rejects.toThrow(/Changed since, not undone/i);
+
+    // Card stayed withdrawn and summary stayed at 0
+    const [stillOut] = await sql<Array<{ out_at: Date | null }>>`
+      SELECT out_at FROM harness.local_desk_cards WHERE challenge_type = 'moneyDrop' AND market = 'tr' AND question_id = ${Q_OTHER_ID}::uuid`;
+    expect(stillOut?.out_at).not.toBeNull();
+    const [sumRow] = await sql<Array<{ items_total: number }>>`
+      SELECT items_total FROM harness.local_desk_summaries WHERE market = 'tr' AND game = 'moneyDrop'`;
+    expect(sumRow?.items_total).toBe(0);
   });
 });

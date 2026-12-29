@@ -409,25 +409,25 @@ async function runLoad(
         `;
       }
 
-      // Write pre-built per-country, per-game summaries
+      // Write pre-built per-country, per-game inventory summaries (shortages computed on read)
       if (plan.preparedSummaries.length > 0) {
         await tx`
           INSERT INTO harness.local_desk_summaries (
             market, game, places, items_total, items_ready, items_open, items_failed,
-            days_consecutive, days_stored, missing_items, missing_soft, owner_live
+            items_soft, items_hard, days_consecutive, days_stored, owner_live
           )
           SELECT r.market, r.game, r.places, r.items_total, r.items_ready, r.items_open, r.items_failed,
-                 r.days_consecutive, r.days_stored, r.missing_items, r.missing_soft, r.owner_live
+                 r.items_soft, r.items_hard, r.days_consecutive, r.days_stored, r.owner_live
             FROM jsonb_to_recordset(${tx.json(plan.preparedSummaries as never)}::jsonb) AS r (
               market text, game text, places integer, items_total integer, items_ready integer,
-              items_open integer, items_failed integer, days_consecutive integer, days_stored integer,
-              missing_items integer, missing_soft integer, owner_live boolean
+              items_open integer, items_failed integer, items_soft integer, items_hard integer,
+              days_consecutive integer, days_stored integer, owner_live boolean
             )
           ON CONFLICT (market, game) DO UPDATE
             SET places = EXCLUDED.places, items_total = EXCLUDED.items_total, items_ready = EXCLUDED.items_ready,
                 items_open = EXCLUDED.items_open, items_failed = EXCLUDED.items_failed,
+                items_soft = EXCLUDED.items_soft, items_hard = EXCLUDED.items_hard,
                 days_consecutive = EXCLUDED.days_consecutive, days_stored = EXCLUDED.days_stored,
-                missing_items = EXCLUDED.missing_items, missing_soft = EXCLUDED.missing_soft,
                 owner_live = EXCLUDED.owner_live, updated_at = now()
         `;
       }

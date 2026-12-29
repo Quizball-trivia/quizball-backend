@@ -42,7 +42,8 @@ CREATE INDEX IF NOT EXISTS idx_local_desk_cards_queue
 CREATE INDEX IF NOT EXISTS idx_local_desk_cards_question
   ON harness.local_desk_cards (challenge_type, question_id);
 
--- Pre-built per-country, per-game summary rows written by scripts/local-desk-load.ts and updated in O(1) per review.
+-- Pre-built per-country, per-game inventory summary rows written by scripts/local-desk-load.ts
+-- and updated in O(1) per review. Shortages are NEVER stored: computed on read from inventory counters.
 CREATE TABLE IF NOT EXISTS harness.local_desk_summaries (
   market text NOT NULL CHECK (market ~ '^[a-z]{2,8}$'),
   game text NOT NULL CHECK (game IN ('moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe')),
@@ -51,10 +52,10 @@ CREATE TABLE IF NOT EXISTS harness.local_desk_summaries (
   items_ready integer NOT NULL DEFAULT 0 CHECK (items_ready >= 0),
   items_open integer NOT NULL DEFAULT 0 CHECK (items_open >= 0),
   items_failed integer NOT NULL DEFAULT 0 CHECK (items_failed >= 0),
+  items_soft integer NOT NULL DEFAULT 0 CHECK (items_soft >= 0),
+  items_hard integer NOT NULL DEFAULT 0 CHECK (items_hard >= 0),
   days_consecutive integer NOT NULL DEFAULT 0 CHECK (days_consecutive >= 0),
   days_stored integer NOT NULL DEFAULT 0 CHECK (days_stored >= 0),
-  missing_items integer NOT NULL DEFAULT 0 CHECK (missing_items >= 0),
-  missing_soft integer NOT NULL DEFAULT 0 CHECK (missing_soft >= 0),
   owner_live boolean NOT NULL DEFAULT false,
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (market, game)

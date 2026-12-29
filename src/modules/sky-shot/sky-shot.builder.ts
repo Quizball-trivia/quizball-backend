@@ -106,9 +106,17 @@ async function countUnused(db: Db): Promise<number> {
   return [...next.values()].filter(Boolean).length;
 }
 
-let counting: Promise<number> | null = null;
+const counting = new WeakMap<Db, { since: number; count: Promise<number> }>();
+/** A count that takes longer hangs on a query that stopped answering: the next page starts its own. */
+const SHARED_MS = 30_000;
 /** Several HQ pages ask at once, and the first count after a start takes a while: they share it. */
-export const unusedPlayable = (db: Db): Promise<number> => (counting ??= countUnused(db).finally(() => { counting = null; }));
+export function unusedPlayable(db: Db): Promise<number> {
+  const held = counting.get(db);
+  if (held && Date.now() - held.since < SHARED_MS) return held.count;
+  const mine = { since: Date.now(), count: countUnused(db).finally(() => { if (counting.get(db) === mine) counting.delete(db); }) };
+  counting.set(db, mine);
+  return mine.count;
+}
 
 export async function builderView(db: Db = sql, now: Date = new Date()): Promise<BuilderView> {
   const unused = await unusedPlayable(db);

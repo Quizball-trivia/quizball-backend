@@ -229,6 +229,8 @@ function visibleProductMetadata(
   return null;
 }
 
+/** Several times the catalogue: products taken out of it do not stay for ever. */
+const MAX_READ_PRODUCTS = 2_000;
 /** Products as last read, by id, each with the row it was read from: every visitor asks for the same few hundred. */
 const readProducts = new Map<string, { from: string; item: StoreProductResponse }>();
 
@@ -238,7 +240,12 @@ function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | 
   if (held?.from === from) return { ...held.item };
   const item = readProduct(row);
   // One that is skipped or refused is read again each time: it must keep saying so in the log.
-  if (item) readProducts.set(row.id, { from, item });
+  if (item) {
+    // Shared by everyone who asks: what is inside may not be changed, only replaced.
+    for (const part of [item.name, item.description, item.metadata]) Object.freeze(part);
+    if (readProducts.size >= MAX_READ_PRODUCTS) readProducts.clear();
+    readProducts.set(row.id, { from, item });
+  }
   return item && { ...item };
 }
 

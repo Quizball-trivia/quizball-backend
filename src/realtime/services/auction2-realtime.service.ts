@@ -14,6 +14,7 @@ import { AuctionEngineError } from '../../modules/auction/auction-engine.js';
 import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2MatchDeal, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import {
+  AUCTION2_PLAYER_LOCK_WAIT_MS,
   auction2PresenceKey,
   auction2StateStore,
   saveAuction2,
@@ -878,6 +879,7 @@ export async function handleAuction2Bid(
       }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'bid',
     });
@@ -963,15 +965,16 @@ export async function handleAuction2Formation(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
       const picked = applyFormation(back(current, seat, context), seat.seatId, input.formation, input.ready ?? false, context);
       return saveAuction2(openFirstLotEarly(current, picked, context.now().getTime()), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'formation',
-    });
+    }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
     emitError(socket, error, { action: 'formation', matchId: input.matchId });
@@ -986,14 +989,15 @@ export async function handleAuction2Lineup(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
       return saveAuction2(applyLineup(back(current, seat, context), seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'lineup',
-    });
+    }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
     emitError(socket, error, { action: 'lineup', matchId: input.matchId });
@@ -1014,6 +1018,7 @@ export async function handleAuction2Tactic(
       return saveAuction2(prepareTransferWindow(applyTactic(back(current, seat, context), seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'tactic',
     }));
@@ -1036,7 +1041,7 @@ function confirmChoice(socket: QuizballSocket, saved: Auction2MatchState, seatId
 
 const choicesUnderWay = new Map<string, Promise<void>>();
 
-/** A manager's choices are saved in the order he made them: the check before each takes its own time, and the last choice has to win. */
+/** A manager's choices are saved in the order he made them: the check and the wait for the table before each take their own time, and the last choice has to win. */
 function saveChoiceInOrder<T>(matchId: string, userId: string, check: Promise<void>, save: () => Promise<T>): Promise<T> {
   const key = `${matchId}:${userId}`;
   // Its refusal is handled in turn, by `run`.
@@ -1070,6 +1075,7 @@ export async function handleAuction2Transfer(
       return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'transfer',
     }));
@@ -1096,6 +1102,7 @@ export async function handleAuction2Out(
       }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'out',
     });
@@ -1408,7 +1415,8 @@ export async function forfeitAuction2Seat(
           : undefined
       );
     },
-    { now: context.now, onMissingState: () => null, op: reason === 'quit' ? 'quit_forfeit' : 'disconnect_forfeit' }
+    { now: context.now, onMissingState: () => null, op: reason === 'quit' ? 'quit_forfeit' : 'disconnect_forfeit',
+      lockWaitMs: reason === 'quit' ? AUCTION2_PLAYER_LOCK_WAIT_MS : undefined }
   );
   if (!result) return;
   if (typeof result === 'object' && 'rearmGraceAtMs' in result) {

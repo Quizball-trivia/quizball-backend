@@ -32,6 +32,7 @@ export const ALLOWED_LOAD_TARGETS = ['local', 'staging', 'production'] as const;
 export type LocalDeskLoadTarget = (typeof ALLOWED_LOAD_TARGETS)[number];
 
 export const LOCAL_DESK_LOAD_LOCK = 'local-desk-load';
+export const LOAD_TOTAL_TIMEOUT_MS = 90_000;
 const BY_CODE = 'code';
 const BY_PERSON = /^person:/;
 const IMPORTED_POINTS: readonly Point[] = ['a', 'b', 'c', 'd', 'e'];
@@ -120,17 +121,36 @@ export interface TableLine {
   failed: number;
 }
 
+export interface UndoAddedItem {
+  game: HomeGame;
+  market: string;
+  questionId: string;
+  why: string;
+  readyAt: string | null;
+}
+
+export interface UndoAddedCheck {
+  game: HomeGame;
+  questionId: string;
+  point: Point;
+  market: string;
+  passed: boolean;
+  by: string;
+  guess: boolean;
+  note: string | null;
+  url: string | null;
+  seen: string;
+}
+
 export interface UndoRecord {
-  version: 1;
+  version: 2;
   createdAt: string;
-  loadedAt?: string;
+  loadedAt: string;
   target: LocalDeskLoadTarget;
-  addedItems: Array<{ game: HomeGame; market: string; questionId: string }>;
-  previousItems: Array<{ game: HomeGame; market: string; questionId: string; readyAt: string | null }>;
-  addedChecks: Array<{ game: HomeGame; questionId: string; point: Point; market: string }>;
-  previousChecks: ExistingCheckRow[];
-  addedCardKeys: Array<{ game: HomeGame; market: string; questionId: string }>;
-  addedSummaryKeys: Array<{ market: string; game: LocalDeskGameOrDay }>;
+  addedItems: UndoAddedItem[];
+  addedChecks: UndoAddedCheck[];
+  addedCards: PreparedCardRow[];
+  addedSummaries: PreparedSummaryRow[];
 }
 
 export interface LoadPlan {
@@ -152,20 +172,56 @@ export interface LoadPlan {
   undo: UndoRecord;
 }
 
+const preparedCardSchema = z.object({
+  challenge_type: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
+  market: z.string().regex(/^[a-z]{2,8}$/),
+  question_id: z.string().uuid(),
+  difficulty: z.enum(['easy', 'medium', 'hard']),
+  sort_order: z.number().int(),
+  all_passed: z.boolean(),
+  has_failed: z.boolean(),
+  blocked_reason: z.string().nullable(),
+  blocked_reason_ka: z.string().nullable(),
+  preview_en: z.record(z.string(), z.unknown()),
+  preview_ka: z.record(z.string(), z.unknown()),
+  proof: z.object({
+    quote: z.string(),
+    sourceTitle: z.string(),
+    sourceUrl: z.string(),
+  }),
+  checks: z.array(z.object({
+    key: z.enum(POINTS),
+    state: z.enum(['passed', 'open', 'failed']),
+    detail: z.string(),
+  })),
+  live_for_all: z.boolean(),
+});
+
+const preparedSummarySchema = z.object({
+  market: z.string().regex(/^[a-z]{2,8}$/),
+  game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe']),
+  places: z.number().int().min(1),
+  items_total: z.number().int().min(0),
+  items_ready: z.number().int().min(0),
+  items_open: z.number().int().min(0),
+  items_failed: z.number().int().min(0),
+  items_soft: z.number().int().min(0),
+  items_hard: z.number().int().min(0),
+  days_consecutive: z.number().int().min(0),
+  days_stored: z.number().int().min(0),
+  owner_live: z.boolean(),
+});
+
 export const undoRecordSchema = z.object({
-  version: z.literal(1),
+  version: z.literal(2),
   createdAt: z.string().min(1),
-  loadedAt: z.string().min(1).optional(),
+  loadedAt: z.string().min(1),
   target: z.enum(ALLOWED_LOAD_TARGETS),
   addedItems: z.array(z.object({
     game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
     market: z.string().regex(/^[a-z]{2,8}$/),
     questionId: z.string().uuid(),
-  }).strict()),
-  previousItems: z.array(z.object({
-    game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
-    market: z.string().regex(/^[a-z]{2,8}$/),
-    questionId: z.string().uuid(),
+    why: z.string().max(500),
     readyAt: z.string().nullable(),
   }).strict()),
   addedChecks: z.array(z.object({
@@ -173,29 +229,15 @@ export const undoRecordSchema = z.object({
     questionId: z.string().uuid(),
     point: z.enum(POINTS),
     market: z.string().max(8),
-  }).strict()),
-  previousChecks: z.array(z.object({
-    challenge_type: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
-    question_id: z.string().uuid(),
-    point: z.enum(POINTS),
-    market: z.string().max(8),
     passed: z.boolean(),
-    checked_by: z.string().min(1).max(80),
+    by: z.string().min(1).max(80),
     guess: z.boolean(),
     note: z.string().nullable(),
     url: z.string().nullable(),
     seen: z.string().regex(/^[0-9a-f]{32}$/),
-    checked_at: z.string().min(1),
   }).strict()),
-  addedCardKeys: z.array(z.object({
-    game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
-    market: z.string().regex(/^[a-z]{2,8}$/),
-    questionId: z.string().uuid(),
-  }).strict()).default([]),
-  addedSummaryKeys: z.array(z.object({
-    market: z.string().regex(/^[a-z]{2,8}$/),
-    game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe']),
-  }).strict()).default([]),
+  addedCards: z.array(preparedCardSchema),
+  addedSummaries: z.array(preparedSummarySchema),
 }).strict();
 
 /**
@@ -720,7 +762,6 @@ export function planLocalDeskLoad(params: {
   }
 
   const readyUpdates: Array<{ game: HomeGame; market: string; questionId: string; ready: boolean }> = [];
-  const previousItems: UndoRecord['previousItems'] = [];
   const tableMap = new Map<string, TableLine>();
   const summaryAcc = new Map<string, { game: HomeGame; market: string; total: number; ready: number; open: number; failed: number; soft: number; hard: number }>();
   const preparedCards: PreparedCardRow[] = [];
@@ -741,14 +782,6 @@ export function planLocalDeskLoad(params: {
 
     if (item.readyBefore !== isReady) {
       readyUpdates.push({ game: item.game, market: item.market, questionId: item.questionId, ready: isReady });
-      if (item.existed) {
-        previousItems.push({
-          game: item.game,
-          market: item.market,
-          questionId: item.questionId,
-          readyAt: item.readyAtBefore,
-        });
-      }
     }
 
     const lineKey = `${item.game}|${item.market}`;
@@ -888,34 +921,41 @@ export function planLocalDeskLoad(params: {
     });
   }
 
-  const touchedCheckKeys = new Set<string>();
-  const addedChecks: UndoRecord['addedChecks'] = [];
-  const previousChecks: ExistingCheckRow[] = [];
-
+  const readySet = new Set(
+    readyUpdates.filter((r) => r.ready).map((r) => `${r.game}|${r.market}|${r.questionId}`),
+  );
+  // Final deduplicated check rows: codeChecksToUpsert override checksToUpsert on the same key.
+  const finalCheckMap = new Map<string, UndoRecord['addedChecks'][number]>();
   for (const c of [...checksToUpsert, ...codeChecksToUpsert]) {
     const market = c.point === 'c' ? (c.market ?? '') : '';
     const key = checkKeyOf(c.game, c.questionId, c.point, market);
-    if (touchedCheckKeys.has(key)) continue;
-    touchedCheckKeys.add(key);
-    const prev = existingCheckMap.get(key);
-    if (prev) previousChecks.push(prev);
-    else addedChecks.push({ game: c.game as HomeGame, questionId: c.questionId, point: c.point, market });
+    finalCheckMap.set(key, {
+      game: c.game as HomeGame,
+      questionId: c.questionId,
+      point: c.point,
+      market,
+      passed: c.passed,
+      by: c.by,
+      guess: c.guess ?? false,
+      note: c.note?.trim().slice(0, 600) || null,
+      url: c.url ?? null,
+      seen: c.seen,
+    });
   }
-  for (const d of codeChecksToDelete) {
-    const key = checkKeyOf(d.game, d.questionId, 'g', '');
-    if (touchedCheckKeys.has(key)) continue;
-    touchedCheckKeys.add(key);
-    const prev = existingCheckMap.get(key);
-    if (prev) previousChecks.push(prev);
+  for (const del of codeChecksToDelete) {
+    finalCheckMap.delete(checkKeyOf(del.game, del.questionId, 'g', ''));
+  }
+  const addedChecks: UndoRecord['addedChecks'] = [];
+  for (const [key, row] of finalCheckMap) {
+    if (!existingCheckMap.has(key)) addedChecks.push(row);
   }
 
-  const addedCardKeys = preparedCards
-    .filter((c) => !existingCardKeys.has(`${c.market}|${c.challenge_type}|${c.question_id}`))
-    .map((c) => ({ game: c.challenge_type, market: c.market, questionId: c.question_id }));
-
-  const addedSummaryKeys = preparedSummaries
-    .filter((s) => !existingSummaryKeys.has(`${s.market}|${s.game}`))
-    .map((s) => ({ market: s.market, game: s.game }));
+  const addedCards = preparedCards.filter(
+    (c) => !existingCardKeys.has(`${c.market}|${c.challenge_type}|${c.question_id}`),
+  );
+  const addedSummaries = preparedSummaries.filter(
+    (s) => !existingSummaryKeys.has(`${s.market}|${s.game}`),
+  );
 
   const table = [...tableMap.values()].sort(
     (a, b) => rankGame(a.game) - rankGame(b.game) || rankMarket(a.market) - rankMarket(b.market) || a.market.localeCompare(b.market),
@@ -938,15 +978,20 @@ export function planLocalDeskLoad(params: {
     readyAfter,
     table,
     undo: {
-      version: 1,
+      version: 2,
       createdAt: nowIso,
+      loadedAt: nowIso,
       target,
-      addedItems: itemsToInsert.map((i) => ({ game: i.game as HomeGame, market: i.market, questionId: i.questionId })),
-      previousItems,
+      addedItems: itemsToInsert.map((i) => ({
+        game: i.game as HomeGame,
+        market: i.market,
+        questionId: i.questionId,
+        why: i.why.slice(0, 500),
+        readyAt: readySet.has(`${i.game}|${i.market}|${i.questionId}`) ? nowIso : null,
+      })),
       addedChecks,
-      previousChecks,
-      addedCardKeys,
-      addedSummaryKeys,
+      addedCards,
+      addedSummaries,
     },
   };
 }

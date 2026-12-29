@@ -108,6 +108,13 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       INSERT INTO public.categories (id, slug, name, is_active, market, market_only)
       VALUES (${CAT_ID}::uuid, 'local-desk-test-ge', ${sql.json({ en: 'Test Georgia' })}, true, 'ge', false)
       ON CONFLICT (id) DO NOTHING`;
+
+    await sql`
+      INSERT INTO public.questions (id, category_id, type, difficulty, status, prompt)
+      VALUES
+        (${Q_GE_TR_ID}::uuid, ${CAT_ID}::uuid, 'mcq_single', 'easy', 'published', ${sql.json({ en: 'Which club won the 1998 Tarnwick Shield?' })}),
+        (${Q_OTHER_ID}::uuid, ${CAT_ID}::uuid, 'mcq_single', 'hard', 'published', ${sql.json({ en: 'Which town hosts FC Alazani?' })})
+      ON CONFLICT (id) DO NOTHING`;
   }, 45_000);
 
   beforeEach(async () => {
@@ -592,8 +599,29 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     const failedView = await localDesk.read(actor1, { country: 'ge', filter: 'failed' });
     expect(failedView.filter).toBe('failed');
     expect(failedView.reviewTotal).toBe(1);
+    expect(failedView.openTotal).toBe(1);
+    expect(failedView.failedTotal).toBe(1);
     expect(failedView.reviewQueue.map((c) => c.id)).toEqual([Q_OTHER_ID]);
     expect(failedView.reviewQueue[0]?.blockedReason).toContain('almost the same question');
     expect(failedView.reviewQueue[0]?.checks[0]).toMatchObject({ key: 'd', state: 'failed' });
+  });
+
+  it('Post-commit refresh failure: review stays saved and returns desk=null + refreshFailed=true (never throws 500)', async () => {
+    await seedPreparedCard('ge', Q_GE_TR_ID, { sortOrder: 1 });
+    const spyRead = vi.spyOn(localDesk, 'read').mockRejectedValueOnce(new Error('transient read error'));
+    try {
+      const res = await localDesk.review(
+        Q_GE_TR_ID,
+        { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+        actor1,
+      );
+      expect(res.decisionId).toBeTruthy();
+      expect(res.desk).toBeNull();
+      expect(res.refreshFailed).toBe(true);
+      // Decision is genuinely committed in DB
+      expect(await sql`SELECT id FROM harness.local_desk_decisions WHERE id = ${res.decisionId}::uuid`).toHaveLength(1);
+    } finally {
+      spyRead.mockRestore();
+    }
   });
 });

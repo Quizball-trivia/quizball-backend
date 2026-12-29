@@ -9,6 +9,7 @@ import {
   loadBundleFromDir,
   parseCsv,
   planLocalDeskLoad,
+  undoRecordSchema,
   type DbQuestionRow,
 } from '../../scripts/local-desk-load.lib.js';
 import { seenOf } from '../../src/modules/harness/harness.home-checks.rules.js';
@@ -238,6 +239,13 @@ describe('local-desk-load.lib', () => {
     ]);
     expect(plan.undo.addedItems).toHaveLength(2);
     expect(plan.undo.addedChecks).toHaveLength(10);
+    expect(plan.undo.addedCards).toHaveLength(2);
+    expect(plan.undo.loadedAt).toBeTruthy();
     expect(formatTable(plan.table)).toContain('| Money Drop | ge | 2 | 1 | 0 | 1 |');
+
+    // Undo schema requires loadedAt and version 2
+    const withoutLoadedAt = { ...plan.undo, loadedAt: undefined };
+    expect(() => undoRecordSchema.parse(withoutLoadedAt)).toThrow();
+    expect(() => undoRecordSchema.parse(plan.undo)).not.toThrow();
   });
 });

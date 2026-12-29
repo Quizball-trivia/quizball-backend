@@ -1,4 +1,5 @@
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
 import { TITLE } from './harness.marks.js';
@@ -465,22 +466,27 @@ export const localDesk = {
       : DEFAULT_ALARM;
 
     const knownMarkets = summaries.map((s) => s.market);
+    const openCountsByCountry = buildReviewCountsMap(
+      knownMarkets,
+      countRows.map((r) => ({ market: r.market, n: r.open_n })),
+    );
+    const failedCountsByCountry = buildReviewCountsMap(
+      knownMarkets,
+      countRows.map((r) => ({ market: r.market, n: r.failed_n })),
+    );
     const activeCountRows = countRows.map((r) => ({
       market: r.market,
       n: filter === 'open' ? r.open_n : filter === 'failed' ? r.failed_n : r.open_n + r.failed_n,
     }));
     const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, activeCountRows);
-    const failedCountsByCountry = buildReviewCountsMap(
-      knownMarkets,
-      countRows.map((r) => ({ market: r.market, n: r.failed_n })),
-    );
     const reviewedToday = todayRow[0]?.n ?? 0;
 
     const selectedCountry = query.country
-      ?? COUNTRY_ORDER.find((c) => (reviewCountsByCountry[c] ?? 0) > 0)
-      ?? Object.keys(reviewCountsByCountry).sort()[0]
+      ?? COUNTRY_ORDER.find((c) => (openCountsByCountry[c] ?? 0) > 0)
+      ?? Object.keys(openCountsByCountry).sort()[0]
       ?? 'ge';
     const reviewTotal = reviewCountsByCountry[selectedCountry] ?? 0;
+    const openTotal = openCountsByCountry[selectedCountry] ?? 0;
     const failedTotal = failedCountsByCountry[selectedCountry] ?? 0;
 
     // Default (`filter = 'open'`) serves ONLY the open/ready items first; failed items appear ONLY behind `?filter=failed` with their reason.
@@ -584,9 +590,11 @@ export const localDesk = {
       filter,
       pageSize: REVIEW_PAGE_SIZE,
       reviewTotal,
+      openTotal,
       failedTotal,
       hasMore: reviewTotal > reviewQueue.length,
       reviewCountsByCountry,
+      openCountsByCountry,
       failedCountsByCountry,
       reviewedToday,
       agent,
@@ -829,13 +837,19 @@ export const localDesk = {
       };
     }, READ_MS);
 
-    const desk = await this.read(actor, { country: body.market });
+    let desk: Awaited<ReturnType<typeof this.read>> | null = null;
+    try {
+      desk = await this.read(actor, { country: body.market });
+    } catch (err) {
+      logger.warn({ err, country: body.market, editorId: actor.id }, 'Local desk post-commit view refresh failed after review');
+    }
     return {
       ...committed,
-      reviewTotal: desk.reviewTotal,
-      reviewCountsByCountry: desk.reviewCountsByCountry,
-      reviewedToday: desk.reviewedToday,
+      reviewTotal: desk?.reviewTotal ?? null,
+      reviewCountsByCountry: desk?.reviewCountsByCountry ?? null,
+      reviewedToday: desk?.reviewedToday ?? null,
       desk,
+      refreshFailed: desk === null,
     };
   },
 
@@ -1076,13 +1090,19 @@ export const localDesk = {
       };
     }, READ_MS);
 
-    const desk = await this.read(actor, { country: committed.market });
+    let desk: Awaited<ReturnType<typeof this.read>> | null = null;
+    try {
+      desk = await this.read(actor, { country: committed.market });
+    } catch (err) {
+      logger.warn({ err, country: committed.market, editorId: actor.id }, 'Local desk post-commit view refresh failed after undo');
+    }
     return {
       ...committed,
-      reviewTotal: desk.reviewTotal,
-      reviewCountsByCountry: desk.reviewCountsByCountry,
-      reviewedToday: desk.reviewedToday,
+      reviewTotal: desk?.reviewTotal ?? null,
+      reviewCountsByCountry: desk?.reviewCountsByCountry ?? null,
+      reviewedToday: desk?.reviewedToday ?? null,
       desk,
+      refreshFailed: desk === null,
     };
   },
 
@@ -1147,8 +1167,13 @@ export const localDesk = {
       };
     }, READ_MS);
 
-    const desk = await this.read(actor, { country: body.market });
-    return { ...created, desk };
+    let desk: Awaited<ReturnType<typeof this.read>> | null = null;
+    try {
+      desk = await this.read(actor, { country: body.market });
+    } catch (err) {
+      logger.warn({ err, country: body.market, editorId: actor.id }, 'Local desk post-commit view refresh failed after createOrder');
+    }
+    return { ...created, desk, refreshFailed: desk === null };
   },
 
   async cancelOrder(orderId: string, actorInput: LocalDeskActor | null | undefined) {
@@ -1176,8 +1201,13 @@ export const localDesk = {
       return { id: orderId, state: 'cancelled' as const, market: existing.market };
     }, READ_MS);
 
-    const desk = await this.read(actor, { country: cancelled.market });
-    return { ...cancelled, desk };
+    let desk: Awaited<ReturnType<typeof this.read>> | null = null;
+    try {
+      desk = await this.read(actor, { country: cancelled.market });
+    } catch (err) {
+      logger.warn({ err, country: cancelled.market, editorId: actor.id }, 'Local desk post-commit view refresh failed after cancelOrder');
+    }
+    return { ...cancelled, desk, refreshFailed: desk === null };
   },
 
   /** Step 4: "My own idea" — without a connected AI seat, makes zero AI calls and returns honest message. */

@@ -55,8 +55,9 @@ describe('several footballers of one name', () => {
 
   it('never leaves out the best known: he stands first, also while the name is half typed', async () => {
     const index = await GridSuggestIndex.build(men, facts, new Map([['q6', 75_000_000], ['q1', 4_000_000]]));
-    expect(index.search('quill', 'en').map((x) => x.id)).toEqual(['q6', 'q1', 'q0', 'q2', 'q3', 'q4']);
-    expect(index.search('quillinho', 'en').map((x) => x.id)).toEqual(['q6', 'q1', 'q0', 'q2', 'q3', 'q4']);
+    expect(index.search('quill', 'en').map((x) => x.id)).toEqual(['q6', 'q1', 'q0']);
+    expect(index.search('quillinho', 'en').map((x) => x.id)).toEqual(['q6', 'q1', 'q0']);
+    expect(index.search('quillinho', 'en').every((x) => x.twin)).toBe(true);
     expect(JSON.stringify(index.search('quillinho', 'en'))).not.toContain('75000000');
   });
 
@@ -65,7 +66,7 @@ describe('several footballers of one name', () => {
       const list = Array.from({ length: 4 }, (_, i) => p(`o${i}`, 'Oxlo'));
       list.splice(at, 0, p('star', 'Oxló'));
       const index = await GridSuggestIndex.build(list, new Map(list.map((m, i) => [m.id, { born: 1980 + i }])), new Map([['star', 75_000_000]]));
-      expect(index.search('oxl', 'en')).toHaveLength(5);
+      expect(index.search('oxl', 'en')).toHaveLength(3);
       expect(index.search('oxl', 'en')[0]!.id).toBe('star');
     }
   });
@@ -74,7 +75,7 @@ describe('several footballers of one name', () => {
     const list = [0, 1, 2].map((i) => p(`o${i}`, 'Ivo Quarn', { nameRu: 'Кварн Иво' })).concat(p('star', 'Ivo Quarn', { nameRu: 'Иво Кварн' }));
     const index = await GridSuggestIndex.build(list, new Map(list.map((m, i) => [m.id, { born: 1980 + i }])), new Map([['star', 75_000_000]]));
     for (const typed of ['Квар', 'Кварн', 'Кварн Иво', 'Иво Кварн', 'Ivo Quarn', 'quarn']) expect(index.search(typed, 'ru')[0]!.id).toBe('star');
-    expect(index.search('Кварн Иво', 'ru')).toHaveLength(4);
+    expect(index.search('Кварн Иво', 'ru')).toHaveLength(3);
   });
 
   it('takes no line from anybody else: the others stand where they stood', async () => {
@@ -86,6 +87,20 @@ describe('several footballers of one name', () => {
     expect(before.indexOf('scott')).toBe(3);
     expect(after.map((id) => (id.startsWith('a') ? 'a' : id))).toEqual(before.map((id) => (id.startsWith('a') ? 'a' : id)));
     expect(after[0]).toBe('a5');
+  });
+
+  it('leaves two men who can be told apart alone when the famous record lacks the facts', async () => {
+    const list = [p('a', 'Ale'), p('b', 'Ale'), p('c', 'Ále')];
+    const index = await GridSuggestIndex.build(list, new Map([['a', { born: 1990 }], ['b', { born: 1995 }]]), new Map([['c', 75_000_000]]));
+    expect(index.search('ale', 'en')).toEqual([expect.objectContaining({ id: 'a', twin: true }), expect.objectContaining({ id: 'b', twin: true })]);
+  });
+
+  it('gives a record listed twice no second line, whatever his fame', async () => {
+    const list = [p('i1', 'Ivo Quarn'), p('i2', 'Ivo Quarn'), p('star', 'Ivo Quarn'), ...['Abo', 'Bebo', 'Cebo', 'Debo', 'Febo'].map((n) => p(n, `${n} Quarnova`))];
+    const facts = new Map([['i1', { born: 1990 }], ['i2', { born: 1990 }], ['star', { born: 1980 }]]);
+    const before = (await GridSuggestIndex.build(list, facts)).search('quarn', 'en'), after = (await GridSuggestIndex.build(list, facts, new Map([['star', 75_000_000]]))).search('quarn', 'en');
+    expect(after.map((x) => x.nameEn)).toEqual(before.map((x) => x.nameEn));
+    expect(after.find((x) => x.nameEn === 'Ivo Quarn')!.id).toBe('star');
   });
 
   it('counts a man from before the prices as well known, and one without price today as unknown', () => {

@@ -190,6 +190,10 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       expect(await gptSample(db.sql, 'bank')).toEqual([]);
     }
     await week({});
+    // train-5a OFF parity: with hurt.auto OFF, gptSample returns [] (no priority changes).
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    expect(await gptSample(db.sql, 'bank')).toEqual([]);
+    await db.sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'hurt.auto'`;
     expect(await gptSample(db.sql, 'bank')).toContain(id);
     // Asked again the moment it has room, however many new ones wait.
     await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day', finished_at = finished_at - interval '1 day'`;
@@ -229,6 +233,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '3 days'`;
     expect(await gptSample(db.sql, 'bank')).toContain(id);
     await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
   });
 
   it('a second Claude hands no question to a person, and does not take back what Codex said', async () => {

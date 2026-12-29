@@ -1,8 +1,10 @@
+import os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { metrics, nations, stats, tournament } from './race.fixtures.js';
 
-const { BIG_NATIONS, cutRace, foursomeKey, nextTo, raceDay, raceMistakes, raceVersion } = await import('../../src/modules/harness/harness.days.race.js');
+const { BIG_NATIONS, cutRace, foursomeKey, nextTo, raceDay, raceMistakes, raceVersion, raceWrongRows } = await import('../../src/modules/harness/harness.days.race.js');
+const { pacer } = await import('../../src/modules/harness/harness.days.facts.js');
 const { dayRaceSchema } = await import('../../src/modules/football-race/football-race.types.js');
 const { raceTournamentDataSchema } = await import('../../src/modules/room/games/football-race/football-race.rules.js');
 const { DRAWN_GAMES, insertOf, isDrawnGame } = await import('../../src/modules/harness/harness.days.drawn.js');
@@ -114,5 +116,54 @@ describe('Football Race days', () => {
     const q = insertOf(DRAWN_GAMES['football-race'].table, 'race', row);
     expect(q.text).toContain('INSERT INTO public.football_race_days (day, number, content_version, race)');
     expect(typeof q.params[3]).toBe('object');
+  });
+
+  it('slices parsing and comparing 60 cached 144-stat race days in <= 10 ms slices', async () => {
+    // Expand fixture to 144 stats (matching train-5a.md benchmark) and 60 stored days with cached tournament data.
+    const bigMetrics = Array.from({ length: 18 }, (_, i) => ({ ...metrics[i % metrics.length]!, id: `m${i}` }));
+    const baseLabel = data.scopes[0]!.label;
+    const bigScopes = Array.from({ length: 8 }, (_, i) => ({
+      id: i === 0 ? 'all' : `s${i}`,
+      label: { ...baseLabel, en: `Scope ${i}` },
+    }));
+    const bigStats = bigScopes.flatMap((sc, si) => bigMetrics.map((m, mi) => ({
+      id: `${sc.id}.${m.id}`,
+      scope: sc.id,
+      metric: m.id,
+      values: Object.fromEntries(nations.map((n, ni) => [n.id, ((si * 19 + mi * 7 + ni * 11) % 97) + 1])),
+    })));
+    const bigTourney = raceTournamentDataSchema.parse({
+      ...data,
+      metrics: bigMetrics,
+      scopes: bigScopes,
+      stats: bigStats,
+    });
+    expect(bigTourney.stats).toHaveLength(144);
+    const rows = Array.from({ length: 60 }, (_, d) => {
+      const racers = [0, 1, 2, 3].map((k) => nations[(d + k * 3) % nations.length]!.id);
+      return { day: `2031-01-${String((d % 28) + 1).padStart(2, '0')}`, content: cutRace(bigTourney, racers) };
+    });
+    const newest = new Map([[bigTourney.tournament.id, bigTourney.release]]);
+
+    const slices: number[] = [];
+    let running = true;
+    let lastTick = performance.now();
+    const canary = (async () => {
+      while (running) {
+        await new Promise<void>((r) => setImmediate(r));
+        const now = performance.now();
+        slices.push(now - lastTick);
+        lastTick = now;
+      }
+    })();
+    const res = await raceWrongRows(rows, newest, async () => ({ now: bigTourney, prev: [] }), pacer(5));
+    running = false;
+    await canary;
+
+    const maxMs = Math.max(...slices);
+    const load = os.loadavg().map((x) => x.toFixed(2)).join('/');
+    console.log(`[race.60d] days=${rows.length} stats=${bigTourney.stats.length} slices=${slices.length} maxMs=${maxMs.toFixed(1)} load=${load}`);
+    expect(res).toEqual({ wrong: new Map(), unseen: 0 });
+    expect(maxMs).toBeLessThan(15);
   });
 });

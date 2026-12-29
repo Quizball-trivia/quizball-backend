@@ -320,11 +320,22 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     } finally { await clear(); }
   });
 
-  it('looks once a night, one game a round; a look that failed is never "nothing found"', async () => {
+  it('looks once a night, one game a round; with hurt.auto OFF runs neither nightly scans nor queued remakes', async () => {
     const said = async () => (await hurtDays.board(NOW)).games.find((g) => g.game === GAME)!;
     const others = ['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable', 'minuto'];
     for (const g of others) await db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json({ [g]: { at: NIGHT.toISOString(), days: 1, failed: '' } })}, 'test') ON CONFLICT (key) DO UPDATE SET value = p.value || excluded.value`;
     await correct('2027-03-04');
+    // train-5a OFF parity: with hurt.auto OFF, runDue() runs neither nightly scans nor queued remakes.
+    await switchTo('hurt.auto', false);
+    await db.sql`INSERT INTO harness.hurt_days (game, day, version, what, state, asked_by, asked_at) VALUES (${GAME}, '2027-03-04', 1, '{x}', 'asked', 'Test', now())`;
+    await hurtDays.runDue(NIGHT);
+    expect(await said()).toMatchObject({ lookedAt: null, failed: false });
+    expect((await db.sql<Array<{ plan: unknown }>>`SELECT plan FROM harness.hurt_days WHERE game = ${GAME} AND day = '2027-03-04'`)[0]!.plan).toBeNull();
+    await db.sql`DELETE FROM harness.hurt_days`;
+
+    // With hurt.auto ON (and days.conexiones.store OFF so auto-remake does not trigger), nightly scan runs once a night.
+    await switchTo('hurt.auto', true);
+    await switchTo('days.conexiones.store', false);
     await hurtDays.runDue(NOW);
     expect(await said()).toMatchObject({ lookedAt: null, failed: false });
 
@@ -338,7 +349,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     const later = new Date(NIGHT.getTime() + 2.5 * 3_600_000);
     await hurtDays.runDue(later);
     expect(await said()).toMatchObject({ lookedAt: later.toISOString(), failed: false });
-    // Nobody asked and the switch is off: it is only shown.
+    // Store switch is off: it is only shown.
     expect(await only()).toMatchObject({ state: 'found' });
     // The mistake was none: the fact came back.
     await storeUniverse(db.sql, w, more);

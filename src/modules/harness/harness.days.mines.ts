@@ -160,10 +160,11 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   const out: Claim[] = [];
   const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = [], denied: Iterable<string> = [], told?: Iterable<string>) => {
     const all = new Set(yes);
-    const against = new Set([...denied].filter((id) => all.has(id)));
-    const right = new Set([...all].filter((id) => !against.has(id)));
+    // Preserve exact origin/main generator eligibility when every=false; only compute career-denied cards during hurt checks (every=true).
+    const against = every ? new Set([...denied].filter((id) => all.has(id))) : new Set<string>();
+    const right = against.size ? new Set([...all].filter((id) => !against.has(id))) : all;
     const wrong = new Set([...no].filter((id) => !all.has(id)));
-    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), against, ...(told && { told: new Set(told) }) });
+    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), ...(every && { against }), ...(told && { told: new Set(told) }) });
   };
   const cellsOf = (link: Link) => {
     const at: Record<string, string[]> = { yes: [], no: [], open: [], maybe: [] };

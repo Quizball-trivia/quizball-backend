@@ -266,6 +266,8 @@ export const hurtDays = {
   },
 
   async runDue(now?: Date): Promise<void> {
+    // OFF parity (train-5a): with hurt.auto OFF, run neither queued remakes nor nightly scans.
+    if ((await setting(sql, 'hurt.auto')) !== true) return;
     await work(now);
     const at = now ?? new Date();
     const hour = (at.getUTCHours() + 4) % 24;

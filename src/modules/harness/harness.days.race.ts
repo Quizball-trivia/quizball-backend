@@ -209,6 +209,31 @@ export const raceReleases = async (tx: typeof sql, races: readonly object[]): Pr
   return races.map((r) => newest.get(tournamentOf(r)) ?? '').join('|');
 };
 
+/** Cooperatively sliced race parsing & comparison so checking 60 cached days never stalls the game server. */
+export async function raceWrongRows(
+  rows: ReadonlyArray<{ day: string; content: object }>,
+  newest: ReadonlyMap<string, string>,
+  resolve: (release: string, tournament: string, race: DayRace) => Promise<{ now: RaceTournamentData; prev: RaceTournamentData['stats'] }>,
+  pace: () => Promise<void> = pacer(5),
+): Promise<Held> {
+  const out = new Map<string, string[]>();
+  let unseen = 0;
+  for (const { day, content } of rows) {
+    await pace();
+    const id = tournamentOf(content);
+    const release = newest.get(id);
+    if (!release) { unseen += 1; continue; }
+    const race = dayRaceSchema.parse(content);
+    await pace();
+    const { now, prev } = await resolve(release, id, race);
+    await pace();
+    const { wrong, whole } = raceMistakes(race, prev, now);
+    if (!whole) unseen += 1;
+    if (wrong.length) out.set(day, wrong);
+  }
+  return { wrong: out, unseen };
+}
+
 /** Races whose numbers were corrected since. */
 export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
   const newest = await newestOf(tx);
@@ -223,17 +248,9 @@ export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: st
     }
     return before.get(key)!;
   };
-  const out = new Map<string, string[]>();
-  let unseen = 0;
-  for (const { day, content } of rows) {
-    const id = tournamentOf(content);
-    const release = newest.get(id);
-    if (!release) { unseen += 1; continue; }
-    const race = dayRaceSchema.parse(content);
+  return raceWrongRows(rows, newest, async (release, id, race) => {
     const now = await loadRaceTournament(release, id, tx as never);
-    const { wrong, whole } = raceMistakes(race, now.cutoff === race.data.cutoff ? [] : await matchesIn(race.data.release, id), now);
-    if (!whole) unseen += 1;
-    if (wrong.length) out.set(day, wrong);
-  }
-  return { wrong: out, unseen };
+    const prev = now.cutoff === race.data.cutoff ? [] : await matchesIn(race.data.release, id);
+    return { now, prev };
+  });
 }

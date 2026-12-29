@@ -201,7 +201,7 @@ async function takenPlayers(db: Db): Promise<Answer[]> {
 const lastStoredDay = async (db: Db) => (await db<Array<{ day: string | null }>>`SELECT max(day)::text AS day FROM public.pistas_days`)[0]?.day ?? null;
 
 async function daysLeft(game: DayGame, db: Db = sql): Promise<number> {
-  const row = (await dailyRunway(new Date(), db)).find((r) => r.key === DAY_GAMES[game].runwayKey);
+  const row = (await dailyRunway(new Date(), db, { library: false })).find((r) => r.key === DAY_GAMES[game].runwayKey);
   return row?.daysLeft ?? 0;
 }
 

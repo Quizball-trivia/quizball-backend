@@ -242,6 +242,8 @@ function playFixture(input: {
   computeOdds?: boolean;
   /** Skip play-by-play commentary/ratings (independent RNG stream; never affects match outcome). */
   computeStory?: boolean;
+  /** Only who wins, by how much: no scorers and no kicks of a shoot-out (each on a stream of its own, drawn after the result). */
+  scoreOnly?: boolean;
 }): Auction2Fixture {
   const { seed, fixtureId, stage, matchday, home, away } = input;
   const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic, home.manager?.style);
@@ -270,7 +272,7 @@ function playFixture(input: {
   );
 
   const minutes = new Set<number>();
-  const goals = [
+  const goals = input.scoreOnly ? [] : [
     ...goalsFor(home, homeGoals, `${seed}|${fixtureId}`, minutes, { added, hot, sentOff: reds.find((card) => card.seatId === home.seatId) ?? null }),
     ...goalsFor(away, awayGoals, `${seed}|${fixtureId}`, minutes, { added, hot, sentOff: reds.find((card) => card.seatId === away.seatId) ?? null }),
   ].sort(byMinute);
@@ -284,11 +286,11 @@ function playFixture(input: {
     const [homePens, awayPens] = shootout(homeLines.gk, awayLines.gk, `${seed}|${fixtureId}`);
     penalties = { home: homePens, away: awayPens };
     winnerSeatId = homePens > awayPens ? home.seatId : away.seatId;
-    shootoutList = shootoutKicks({
+    if (!input.scoreOnly) shootoutList = shootoutKicks({
       seed: `${seed}|${fixtureId}`, home, away, homeGk: homeLines.gk, awayGk: awayLines.gk, score: penalties,
     });
     // The score is that of the kicks taken: it stops with them once the shootout is decided.
-    if (shootoutList.length > 0) {
+    if (shootoutList && shootoutList.length > 0) {
       const scoredBy = (seatId: string) => shootoutList!.filter((kick) => kick.seatId === seatId && kick.scored).length;
       penalties = { home: scoredBy(home.seatId), away: scoredBy(away.seatId) };
     }
@@ -409,11 +411,11 @@ export function playTournament(
   kept: readonly Auction2Fixture[] = [],
   /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
   calendarSeed: string = seed,
-  options?: { computeOdds?: boolean; computeStory?: boolean; format?: Partial<Auction2Format> | null }
+  options?: { computeOdds?: boolean; computeStory?: boolean; scoreOnly?: boolean; teams?: Auction2TeamStrength[]; format?: Partial<Auction2Format> | null }
 ): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const format = auction2FormatOf(seats.length, options?.format);
-  const teams = seats.map(teamStrengthOf);
+  const teams = options?.teams ?? seats.map(teamStrengthOf);
   const strengths = new Map(teams.map((team) => [team.seatId, team]));
   const bySeat = new Map(seats.map((seat) => [seat.seatId, seat]));
 
@@ -450,6 +452,7 @@ export function playTournament(
         grudge: Boolean(first && first.winnerSeatId !== null),
         computeOdds: options?.computeOdds,
         computeStory: options?.computeStory,
+        scoreOnly: options?.scoreOnly,
       });
     });
     // Every side plays once a round, so the round's scorers are exactly "scored last time out".
@@ -487,6 +490,7 @@ export function playTournament(
       hot,
       computeOdds: options?.computeOdds,
       computeStory: options?.computeStory,
+      scoreOnly: options?.scoreOnly,
     });
     let tie = play(seed);
     for (let replay = 1; walkover && tie.winnerSeatId !== walkover && replay <= 500; replay++) tie = play(`${seed}|replay-${replay}`);
@@ -524,6 +528,10 @@ export const AUCTION2_TITLE_CHANCE_RUNS = 400;
 /** The most matches all those tournaments may play together: they run inside the match lock, so a big friendly table gets fewer runs. */
 export const AUCTION2_TITLE_CHANCE_MATCH_BUDGET = 5_200;
 
+/** The longest the title chances may take where a match is being played. */
+export const AUCTION2_TITLE_CHANCE_BUDGET_MS = 80;
+const TITLE_CHANCE_LEAST_RUNS = 60;
+
 /** Runs for a table of this many squads: as many as the match budget allows, never more than for four, never under 40. */
 export function titleChanceRuns(seatCount: number, chosen?: Partial<Auction2Format> | null): number {
   const format = auction2FormatOf(seatCount, chosen);
@@ -534,12 +542,18 @@ export function titleChanceRuns(seatCount: number, chosen?: Partial<Auction2Form
 
 /**
  * Each seat's chance to win the title, in whole percent (they add up to 100): the same league and final played
- * `runs` times on seeds of their own, never the real one, so they say what is likely and nothing about what happens.
+ * up to `most` times (fewer when `budgetMs` runs out) on seeds of their own, never the real one, so they say what is likely and nothing about what happens.
  */
-export function titleChances(seats: readonly AuctionPlayer[], seed: string, runs = titleChanceRuns(seats.length), format?: Partial<Auction2Format> | null): Record<string, number> {
+export function titleChances(seats: readonly AuctionPlayer[], seed: string, most = titleChanceRuns(seats.length), format?: Partial<Auction2Format> | null, budgetMs = Infinity): Record<string, number> {
   const wins = new Map(seats.map((seat) => [seat.seatId, 0]));
-  for (let run = 0; run < runs; run++) {
-    const played = playTournament(seats, `${seed}|chances|${run}`, [], `${seed}|chances|${run}`, { computeOdds: false, computeStory: false, format });
+  // The squads are the same in every run. Rating them again each time, and drawing scorers nobody is shown, held a
+  // live server up for 1.5 s: this runs inside the match lock.
+  const teams = seats.map(teamStrengthOf);
+  const startedAt = performance.now();
+  let runs = 0;
+  // On a slow or busy server a rougher estimate, never a server that stands still.
+  for (; runs < most && (runs < TITLE_CHANCE_LEAST_RUNS || performance.now() - startedAt < budgetMs); runs++) {
+    const played = playTournament(seats, `${seed}|chances|${runs}`, [], `${seed}|chances|${runs}`, { computeOdds: false, computeStory: false, scoreOnly: true, teams, format });
     wins.set(played.championSeatId, (wins.get(played.championSeatId) ?? 0) + 1);
   }
   // Largest remainder, so the shown percentages add up to exactly 100.

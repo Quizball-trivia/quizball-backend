@@ -1,6 +1,13 @@
+import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
+// Another fingerprint each time unless a test says otherwise: the names are read again.
+const roster = vi.hoisted(() => { let reads = 0; return { fingerprint: async () => `f${reads += 1}` }; });
+vi.mock('../../src/modules/football-grid/football-grid-roster.repo.js', async () => {
+  const { sql } = await import('../../src/db/index.js');
+  return { footballGridRosterRepo: { published: () => (sql as unknown as () => unknown)(), fingerprint: () => roster.fingerprint() } };
+});
 vi.mock('../../src/modules/football-grid/football-grid-eligibility.repo.js', () => ({
   footballGridEligibilityRepo: { getUsableRosterPlayers: async () => [], getActiveVersion: vi.fn(async () => 'answers-1'), getLittleKnownPage: vi.fn(async () => []) },
 }));
@@ -147,4 +154,33 @@ it('keeps the names it has while a new answer list cannot be read, and reads it 
   resetFootballGridTypeaheadCache();
   await loadGridRoster();
   await vi.waitFor(async () => expect((await ask('quill')).names).toEqual(['Quill Known', 'Quill Newer']));
+});
+
+it('reads the names again only when something about them changed', async () => {
+  vi.useFakeTimers();
+  const each = roster.fingerprint;
+  roster.fingerprint = async () => 'same';
+  try {
+    query.mockResolvedValue(rows('Old'));
+    const first = await loadGridRoster();
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+    expect(await loadGridRoster()).toBe(first);
+    expect(query).toHaveBeenCalledTimes(1);
+    roster.fingerprint = async () => 'another';
+    query.mockResolvedValue(rows('New'));
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect((await loadGridRoster())?.players[0].nameEn).toBe('New');
+    expect(query).toHaveBeenCalledTimes(2);
+  } finally { roster.fingerprint = each; }
+});
+
+it('keeps the key and the order the whole list had when it was made in one go', async () => {
+  const many = Array.from({ length: 9_001 }, (_, i) => ({ release_id: 'a', release_key: 'v1', id: `p${(i * 7919) % 9_001}`, name_en: `${'zÉeäaZ'[i % 6]}name ${(i * 31) % 977}`, name_ka: null, name_ru: `r${i}`, name_el: null, name_ar: null, nationality: 'Nowhere', born: 1990 }));
+  query.mockResolvedValue(many);
+  const payload = (await loadGridRoster())!;
+  const byId = new Map(many.map((row) => [row.id, { id: row.id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar }]));
+  const players = [...byId.values()].sort((a, b) => a.nameEn.localeCompare(b.nameEn));
+  const facts = [...new Map(many.map((row) => [row.id, { born: 1990, nat: 'Nowhere' }]))].sort(([a], [b]) => (a < b ? -1 : 1));
+  expect(payload.players).toEqual(players);
+  expect(payload.releaseKey).toBe(`v1:${createHash('sha1').update(JSON.stringify(players)).update(JSON.stringify(facts)).digest('hex').slice(0, 16)}`);
 });

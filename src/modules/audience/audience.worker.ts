@@ -1,5 +1,6 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
+import { settledIn } from '../../core/sweep-interval.js';
 import { audienceRepo } from './audience.repo.js';
 import { COVERAGE_START, addDays, georgiaToday } from './audience.service.js';
 
@@ -29,7 +30,7 @@ function tick(): void {
 export function startAudienceWorker(): void {
   if (timer || (config.NODE_ENV !== 'prod' && config.NODE_ENV !== 'staging')) return;
   stopped = false;
-  firstTick = setTimeout(tick, 60_000);
+  firstTick = setTimeout(tick, settledIn(4, 9));
   firstTick.unref();
   timer = setInterval(tick, INTERVAL_MS);
   timer.unref();

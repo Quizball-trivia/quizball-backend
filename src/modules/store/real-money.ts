@@ -8,7 +8,7 @@ import { storeRepo } from './store.repo.js';
 import { avatarMetadataSchema, coinPackMetadataSchema } from './store.schemas.js';
 import { OWNED_SHIRTS_PAY_COINS, picksOf, shirtsOf, type FanKitStock } from './fan-kit.js';
 import { parseGameItemMetadata } from './game-items.js';
-import { itemMetaOf } from '../items/items.meta.js';
+import { coinBuyable, itemMetaOf } from '../items/items.meta.js';
 import { ROAD_LAUNCH_SLUGS } from '../season-road/road.definitions.js';
 import { roadItemsLive } from '../season-road/season-road.flags.js';
 import type { StoreProductRow } from './store.types.js';
@@ -561,12 +561,14 @@ export const nothingInside = (quote: Pick<RealMoneyQuote, 'kind' | 'items' | 'to
 
 /**
  * The coin value of a bundle at today's store prices: its coins, its fixed items and the dearest option on offer. One
- * that leaves out what the buyer owns is worth what it still gives (`quote`).
+ * that leaves out what the buyer owns is worth what it still gives (`quote`); null when coins don't buy what it gives.
  */
-export async function chestStoreValueInTx(tx: TransactionSql, product: StoreProductRow, available?: string[], quote?: RealMoneyQuote): Promise<number> {
+export async function chestStoreValueInTx(tx: TransactionSql, product: StoreProductRow, available?: string[], quote?: RealMoneyQuote): Promise<number | null> {
   const metadata = parseChest(product);
   if (metadata.skipOwned && quote) {
-    return (await storeRepo.getProductsBySlugsInTx(tx, quote.items.map((item) => item.slug))).reduce((sum, row) => sum + row.price_cents, 0);
+    const given = await storeRepo.getProductsBySlugsInTx(tx, quote.items.map((item) => item.slug));
+    if (given.some((row) => !coinBuyable(itemMetaOf(row.metadata)))) return null;
+    return given.reduce((sum, row) => sum + row.price_cents, 0);
   }
   const options = (metadata.choice?.options ?? []).filter((slug) => !available || available.includes(slug));
   const rows = await storeRepo.getProductsBySlugsInTx(tx, [...metadata.contents.map((line) => line.slug), ...options]);

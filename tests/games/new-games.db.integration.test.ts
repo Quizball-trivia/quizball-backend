@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
@@ -48,6 +50,10 @@ describe.skipIf(!url)('an invented daily game on real Postgres', { timeout: 60_0
   const at = (now: Date) => vi.useFakeTimers({ toFake: ['Date'], now });
 
   beforeAll(async () => {
+    const [hasRegistry] = await db.sql`SELECT to_regclass('harness.new_games') IS NOT NULL AS yes`;
+    if (!hasRegistry!.yes) {
+      await db.sql.unsafe(readFileSync(join(__dirname, '../../supabase/templates/new_daily_games.sql'), 'utf8'));
+    }
     const [there] = await db.sql`SELECT to_regclass('public.moon_ball_days') IS NOT NULL AS yes`;
     if (!there!.yes) await db.sql`SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30, '2027-01-04')`;
     await db.sql`TRUNCATE moon_ball_days, moon_ball_runs`;

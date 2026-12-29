@@ -73,9 +73,9 @@ async function settleAll(): Promise<void> {
 }
 
 /** Called once at boot; never blocks it. Without content every day answers 404. */
-export function startNewGamesReadinessCheck(): void {
-  if (NEW_GAME_SERVICES.some((s) => s.game.clocked)) (sweep ??= setInterval(() => void settleAll(), SETTLE_EVERY_MS)).unref();
-  for (const { game, content } of NEW_GAME_SERVICES) {
+export function startNewGamesReadinessCheck(services = NEW_GAME_SERVICES): void {
+  if (services.some((s) => s.game.clocked)) (sweep ??= setInterval(() => void settleAll(), SETTLE_EVERY_MS)).unref();
+  for (const { game, content } of services) {
     void content.get().then(
       (days) => (days.size ? logger.info({ game: game.key, days: days.size }, 'Days loaded') : logger.warn({ game: game.key }, 'No days are stored for this game')),
       (err: unknown) => logger.warn({ err, game: game.key }, 'The days of this game could not be loaded at boot'),

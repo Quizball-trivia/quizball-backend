@@ -32,11 +32,13 @@ export function checkLocalizedText(value: unknown, at: string): string[] {
 
 /**
  * Pure: checks every declared player-facing field returned by a game's `texts(part)`.
- * Each entry may be one localized text map or a non-empty array of localized text maps.
+ * Must declare at least one field; each entry may be one localized text map or a non-empty array of localized text maps.
  */
 export function lackingDeclaredTexts(fields: Readonly<Record<string, unknown>>, prefix = ''): string[] {
+  const entries = Object.entries(fields);
+  if (entries.length === 0) return [`${prefix || 'part'}: texts() must declare at least one localized text field`];
   const out: string[] = [];
-  for (const [name, value] of Object.entries(fields)) {
+  for (const [name, value] of entries) {
     const at = prefix ? `${prefix}.${name}` : name;
     if (Array.isArray(value)) {
       if (value.length === 0) out.push(`${at}: empty list of localized texts`);
@@ -45,6 +47,61 @@ export function lackingDeclaredTexts(fields: Readonly<Record<string, unknown>>, 
       out.push(...checkLocalizedText(value, at));
     }
   }
+  return out;
+}
+
+const TEXT_FIELD_NAMES = new Set([
+  'title', 'titles', 'prompt', 'prompts', 'question', 'questions', 'clue', 'clues', 'hint', 'hints',
+  'label', 'labels', 'text', 'texts', 'description', 'descriptions', 'explain', 'explanation', 'explanations',
+  'option', 'options', 'choice', 'choices', 'caption', 'captions', 'subtitle', 'subtitles', 'clubs',
+]);
+
+/**
+ * Pure: finds player-facing text fields or empty objects inside a part that escaped `code.texts(part)`.
+ * Prevents a game from returning a partial or empty `texts(part)` to bypass 12-language checks on standalone strings or `{}`.
+ */
+export function undeclaredTextFaults(part: unknown, declared: Readonly<Record<string, unknown>>, prefix = ''): string[] {
+  const declaredKeys = new Set(Object.keys(declared));
+  const covered = new Set<unknown>();
+  for (const v of Object.values(declared)) {
+    covered.add(v);
+    if (Array.isArray(v)) for (const item of v) covered.add(item);
+  }
+  const out: string[] = [];
+  const walk = (node: unknown, at: string, fieldName: string | null, depth: number) => {
+    const topUndeclaredText = depth === 1 && fieldName !== null && TEXT_FIELD_NAMES.has(fieldName.toLowerCase()) && !declaredKeys.has(fieldName);
+    if (!topUndeclaredText && covered.has(node)) return;
+    if (Array.isArray(node)) {
+      if (fieldName && TEXT_FIELD_NAMES.has(fieldName.toLowerCase()) && node.length === 0) {
+        out.push(`${at}: undeclared empty text list`);
+        return;
+      }
+      if (topUndeclaredText) {
+        out.push(`${at}: text field was not returned by texts()`);
+        return;
+      }
+      node.forEach((item, i) => walk(item, `${at}[${i}]`, fieldName, depth + 1));
+      return;
+    }
+    if (typeof node === 'string') {
+      if (fieldName && TEXT_FIELD_NAMES.has(fieldName.toLowerCase())) {
+        out.push(`${at}: standalone string in text field (must be a 12-language map returned by texts())`);
+      }
+      return;
+    }
+    if (!isPlainObject(node)) return;
+    const keys = Object.keys(node);
+    if (keys.length === 0) {
+      out.push(`${at || 'part'}: empty object (possible missing 12-language map)`);
+      return;
+    }
+    if (fieldName && TEXT_FIELD_NAMES.has(fieldName.toLowerCase())) {
+      out.push(`${at}: text field was not returned by texts()`);
+      return;
+    }
+    for (const [k, v] of Object.entries(node)) walk(v, at ? `${at}.${k}` : k, k, depth + 1);
+  };
+  walk(part, prefix, null, 0);
   return out;
 }
 

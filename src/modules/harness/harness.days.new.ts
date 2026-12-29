@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { newGames, type ListedGame, type NewGameKey } from '../games/new-games.js';
-import { lackingDeclaredTexts, lackingLanguages } from '../games/languages.js';
+import { lackingDeclaredTexts, lackingLanguages, undeclaredTextFaults } from '../games/languages.js';
 import { codeOf, type AnyNewGame, type Part } from '../new-games/new-games.code.js';
 import { createDailyCalendar } from '../daily/daily.calendar.js';
 import { contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
@@ -15,9 +15,15 @@ const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 const partsOf = (content: unknown): Part[] => (Array.isArray((content as { parts?: unknown } | null)?.parts) ? (content as { parts: Part[] }).parts : []);
 
-/** Pure: checks both explicitly declared player-facing texts and any translation map inside `parts`. */
+/** Pure: checks explicitly declared player-facing texts, undeclared text fields/empty objects, and any translation map inside `parts`. */
 export function dayLanguageFaults(code: Pick<AnyNewGame, 'texts'>, parts: readonly Part[]): string[] {
-  const declared = parts.flatMap((part, i) => lackingDeclaredTexts(code.texts(part), `parts[${i}]`));
+  const declared = parts.flatMap((part, i) => {
+    const fields = code.texts(part);
+    return [
+      ...lackingDeclaredTexts(fields, `parts[${i}]`),
+      ...undeclaredTextFaults(part, fields, `parts[${i}]`),
+    ];
+  });
   const scanned = lackingLanguages({ parts });
   return [...new Set([...declared, ...scanned])];
 }

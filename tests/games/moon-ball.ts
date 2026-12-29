@@ -17,7 +17,7 @@ export const MOON_BALL: NewGame = {
   content: 'Three questions, each with three clubs', how: 'Drawn from the moon records', from: 'answers', shares: [],
   reading: { about: 'Three moon players are shown. The player picks the club all of them played for.', good: 'at least one of the three is well known.', weak: { unknown: 'nobody knows any of the three' } },
   rules: ['A player played for a club when he played at least one match for it.'],
-  facts: { test: 'tests/games/new-games.test.ts#checks moon records: every puzzle names a club all three players played for and no wrong club does', source: 'the moon records' },
+  facts: { test: 'tests/games/moon-ball.facts.test.ts#checks moon records: every puzzle names a club all three players played for and no wrong club does', source: 'the moon records' },
 };
 
 const part = z.object({ key: z.string(), players: z.array(z.string()).length(3), clubs: z.array(localizedTextSchema).length(3), answer: z.number().int().min(0).max(2) });

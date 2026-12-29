@@ -1332,7 +1332,7 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
   await bumpPresenceSafe(matchId, userId);
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);
   // Read again: a change saved before the join was told to a room this socket was not in, and nothing may follow it.
-  const state = await auction2StateStore.load(matchId).catch(() => seen);
+  const state = await auction2StateStore.load(matchId).catch(() => auction2StateStore.load(matchId)).catch(() => seen);
   const seat = openSeat(state, userId);
   if (!state || !seat) {
     if (socket.data.matchId === matchId) socket.data.matchId = undefined;

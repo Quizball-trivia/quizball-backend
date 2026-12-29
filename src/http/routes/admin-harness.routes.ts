@@ -59,9 +59,6 @@ import {
   harnessController,
   itemActionBodySchema,
   itemParamSchema,
-  localDeskReviewBodySchema,
-  localDeskReviewParamSchema,
-  localDeskUndoQuerySchema,
   policyKeyParamSchema,
   setDirectionBodySchema,
   marksQuerySchema,
@@ -125,9 +122,6 @@ router.put('/content/marks/:id/settled', validate({ params: idParamSchema, body:
 router.get('/market-mix', harnessController.marketMix);
 router.put('/market-mix', validate({ body: setMarketMixBodySchema }), harnessController.setMarketMix);
 router.get('/countries', validate({ query: countryDaysQuerySchema }), harnessController.countries);
-router.get('/local-desk', harnessController.localDeskRead);
-router.post('/local-desk/review/:itemId', validate({ params: localDeskReviewParamSchema, body: localDeskReviewBodySchema }), harnessController.localDeskReview);
-router.delete('/local-desk/review/:itemId', validate({ params: localDeskReviewParamSchema, query: localDeskUndoQuerySchema }), harnessController.localDeskUndoReview);
 router.get('/countries/:market', validate({ params: countryParamSchema, query: countryDaysQuerySchema }), harnessController.country);
 router.get('/countries/:market/asked', validate({ params: countryParamSchema }), harnessController.countryAsked);
 router.get('/countries/:market/games/:game', validate({ params: countryGameParamSchema, query: countryDaysQuerySchema }), harnessController.countryGame);

@@ -7,7 +7,7 @@ SET LOCAL statement_timeout = '60s';
 
 CREATE TABLE IF NOT EXISTS harness.home_item_checks (
   challenge_type text NOT NULL,
-  question_id uuid NOT NULL REFERENCES public.questions(id) ON DELETE CASCADE,
+  question_id uuid NOT NULL,
   point text NOT NULL,
   -- Point c alone is about one country; the others are the same for all: ''.
   market text NOT NULL DEFAULT '',

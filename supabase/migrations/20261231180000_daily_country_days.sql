@@ -51,9 +51,6 @@ ALTER TABLE public.daily_country_days ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.daily_country_days FROM PUBLIC, anon, authenticated;
 GRANT ALL ON public.daily_country_days TO service_role;
 
--- Whose day the run is: '' the world's. Written once, at the start.
-ALTER TABLE public.grid_daily_runs ADD COLUMN IF NOT EXISTS market text NOT NULL DEFAULT '';
-
 INSERT INTO harness.policies (key, value, note) VALUES
   ('local-content.on', 'false', 'A country''s own day in the daily games. Off: everybody who starts a daily gets the world''s day. Each game and each country also has a switch of its own; all three must be on.'),
   ('local-content.game.grid-daily.on', 'false', 'The daily Tic Tac Toe can be a country''s own board. Works only while local-content.on is on.')

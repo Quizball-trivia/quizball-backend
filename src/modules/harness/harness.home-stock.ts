@@ -31,6 +31,8 @@ export interface HomeStockLine {
   light: Light;
   /** What is missing up to the floor, counting only what is ready: at most a third of it may be hard. */
   missing: { items: number; soft: number };
+  /** What is still missing up to the floor even if every open check passes (accounts for places > 1). */
+  missingIfOpenPass: { items: number; soft: number };
 }
 
 /** Pure. Of the next `ahead` days, how many have a home item when none may come twice in them: the rule that gives them out. */
@@ -87,7 +89,9 @@ export async function homeStock(today: string): Promise<{ floor: number; alarm: 
     const daysIfOpenPass = daysOf(l.readySoft + l.openSoft, l.ready + l.open - l.readySoft - l.openSoft, places, today, floor);
     return {
       game, name: HOME_GAMES[game as HomeGame].name, market, share: 'place', places, on, days, daysIfOpenPass,
-      ready: l.ready, open: l.open, failed: l.items - l.ready - l.open, light: lightOf({ on, days, daysIfOpenPass }, floor, alarm), missing: missingFor(l.readySoft, l.ready - l.readySoft, places, floor),
+      ready: l.ready, open: l.open, failed: l.items - l.ready - l.open, light: lightOf({ on, days, daysIfOpenPass }, floor, alarm),
+      missing: missingFor(l.readySoft, l.ready - l.readySoft, places, floor),
+      missingIfOpenPass: missingFor(l.readySoft + l.openSoft, l.ready + l.open - l.readySoft - l.openSoft, places, floor),
     };
   });
   const seen = new Set(whole.map((w) => `${w.game}|${w.market}`));
@@ -96,9 +100,11 @@ export async function homeStock(today: string): Promise<{ floor: number; alarm: 
   const days = whole.map((w): HomeStockLine => {
     const n = Math.min(floor, w.days);
     const on = switches.games.has(w.game) && switches.markets.has(w.market);
+    const missingDays = { items: Math.max(0, floor - w.stored), soft: 0 };
     return {
       game: w.game, name: DAY_NAMES[w.game] ?? w.game, market: w.market, share: 'day', places: 1, on, days: n, daysIfOpenPass: n,
-      ready: w.stored, open: 0, failed: 0, light: lightOf({ on, days: n, daysIfOpenPass: n }, floor, alarm), missing: { items: Math.max(0, floor - w.stored), soft: 0 },
+      ready: w.stored, open: 0, failed: 0, light: lightOf({ on, days: n, daysIfOpenPass: n }, floor, alarm),
+      missing: missingDays, missingIfOpenPass: missingDays,
     };
   });
   return { floor, alarm, lines: [...days, ...drawn].sort((a, b) => a.game.localeCompare(b.game) || a.market.localeCompare(b.market)), checks: table };

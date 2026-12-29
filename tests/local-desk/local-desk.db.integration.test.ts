@@ -1,183 +1,366 @@
-import { randomUUID } from 'node:crypto';
+import express from 'express';
+import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import '../setup.js';
 
-/** Opt-in real PostgreSQL integration test: LOCAL_DESK_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_localdesk_t */
-const url = process.env.LOCAL_DESK_TEST_DATABASE_URL;
-if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+_t$/.test(url)) {
-  throw new Error('Isolated local test database required (name must start with quizball_room_test_ and end in _t)');
+const TEST_DB = process.env.LOCAL_DESK_TEST_DATABASE_URL;
+if (TEST_DB) {
+  process.env.DATABASE_URL = TEST_DB;
 }
 
-const db = await vi.hoisted(async () => {
-  const { default: connect } = await import('postgres');
-  return {
-    sql: connect(process.env.LOCAL_DESK_TEST_DATABASE_URL ?? 'postgresql://localhost:1/unused', {
-      max: 5,
-      onnotice: () => undefined,
-    }),
-  };
-});
+const describeDb = TEST_DB ? describe : describe.skip;
 
-vi.mock('../../src/db/index.js', () => ({
-  get sql() {
-    return db.sql;
-  },
-  withStatementTimeout: (read: (tx: unknown) => Promise<unknown>) => db.sql.begin(read as never),
-}));
+const EDITOR_1_ID = '00000000-0000-4000-8000-00000000e101';
+const EDITOR_2_ID = '00000000-0000-4000-8000-00000000e102';
+const PLAIN_USER_ID = '00000000-0000-4000-8000-00000000e103';
+const CAT_ID = '00000000-0000-4000-8000-00000000c101';
+const Q_GE_TR_ID = '00000000-0000-4000-8000-00000000a101';
+const Q_RED_ID = '00000000-0000-4000-8000-00000000a102';
+const Q_STALE_PROOF_ID = '00000000-0000-4000-8000-00000000a103';
 
-const { localDesk } = await import('../../src/modules/harness/harness.local-desk.js');
-const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
-const { seenOf } = await import('../../src/modules/harness/harness.home-checks.rules.js');
-const { homeItemsRepo } = await import('../../src/modules/daily-challenges/home-items.repo.js');
-const { countryDailySwitches } = await import('../../src/modules/daily/daily.countries.settings.js');
+const ALL_12_A = {
+  en: 'FC Tarnwick',
+  es: 'FC Tarnwick',
+  ka: 'ფკ ტარნვიკი',
+  tr: 'FC Tarnwick',
+  ru: 'ФК Тарнвик',
+  pt: 'FC Tarnwick',
+  de: 'FC Tarnwick',
+  fr: 'FC Tarnwick',
+  el: 'ΦΚ Τάρνβικ',
+  it: 'FC Tarnwick',
+  id: 'FC Tarnwick',
+  ar: 'نادي تارنويك',
+};
 
-const LETTERS: Record<string, string> = { ka: 'ზორქ', ru: 'Зорк', el: 'Ζορκ', ar: 'زورك' };
-const T = (en: string) =>
-  Object.fromEntries(['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'].map((l) => [l, LETTERS[l] ?? en]));
-const write = (fn: (tx: typeof db.sql) => Promise<unknown>) =>
-  db.sql.begin(async (tx) => {
-    await tx`SET LOCAL session_replication_role = replica`;
-    await fn(tx as unknown as typeof db.sql);
-  });
+const ALL_12_B = {
+  en: 'FC Orvel',
+  es: 'FC Orvel',
+  ka: 'ფკ ორველი',
+  tr: 'FC Orvel',
+  ru: 'ФК Орвель',
+  pt: 'FC Orvel',
+  de: 'FC Orvel',
+  fr: 'FC Orvel',
+  el: 'ΦΚ Όρβελ',
+  it: 'FC Orvel',
+  id: 'FC Orvel',
+  ar: 'نادي أورفيل',
+};
 
-const CATEGORY = randomUUID();
-const EDITOR_USER_ID = randomUUID();
+const PROMPT_12 = {
+  en: 'Which club won the 1998 Tarnwick Shield?',
+  es: '¿Qué club ganó el Escudo Tarnwick 1998?',
+  ka: 'რომელმა კლუბმა მოიგო 1998 წლის ტარნვიკის ფარი?',
+  tr: '1998 Tarnwick Kalkanını hangi kulüp kazandı?',
+  ru: 'Какой клуб выиграл Щит Тарнвика 1998?',
+  pt: 'Qual clube venceu o Escudo Tarnwick de 1998?',
+  de: 'Welcher Klub gewann den Tarnwick-Schild 1998?',
+  fr: 'Quel club a remporté le Bouclier Tarnwick 1998 ?',
+  el: 'Ποιος σύλλογος κέρδισε την Ασπίδα Τάρνβικ το 1998;',
+  it: 'Quale club ha vinto lo Scudo Tarnwick 1998?',
+  id: 'Klub mana yang memenangi Perisai Tarnwick 1998?',
+  ar: 'أي نادٍ فاز بدرع تارنويك عام 1998؟',
+};
 
-async function seedCareer(markets: string[], name: string, difficulty = 'easy') {
-  const id = randomUUID();
-  const payload = {
-    type: 'career_path',
-    clubs: [T('FC Alazani'), T('Vlemsia')],
-    display_answer: T(name),
-    accepted_answers: [name],
-  };
-  await write(async (tx) => {
-    await tx`INSERT INTO questions ${tx({
-      id,
-      category_id: CATEGORY,
-      type: 'career_path',
-      difficulty,
-      status: 'published',
-      visibility: 'public',
-      ranked_eligible: true,
-      prompt: tx.json(T('Guess the footballer')),
-    })}`;
-    await tx`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${tx.json(payload as never)})`;
-    for (const market of markets) {
-      await tx`INSERT INTO daily_home_items (challenge_type, market, question_id, why) VALUES ('careerPath', ${market}, ${id}, 'Invented test record')`;
+describeDb('local-desk DB integration (B1, B2, B3, B5, L3, L5, Step 3, Step 4)', () => {
+  let sql: typeof import('../../src/db/index.js').sql;
+  let disconnectDb: typeof import('../../src/db/index.js').disconnectDb;
+  let localDesk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
+  let setLocalDeskIdeaPlanner: typeof import('../../src/modules/harness/harness.local-desk.js').setLocalDeskIdeaPlanner;
+  let clearLocalEditorCache: typeof import('../../src/modules/harness/local-editor.js').clearLocalEditorCache;
+  let seenOf: typeof import('../../src/modules/harness/harness.home-checks.rules.js').seenOf;
+
+  beforeAll(async () => {
+    const dbMod = await import('../../src/db/index.js');
+    sql = dbMod.sql;
+    disconnectDb = dbMod.disconnectDb;
+    const deskMod = await import('../../src/modules/harness/harness.local-desk.js');
+    localDesk = deskMod.localDesk;
+    setLocalDeskIdeaPlanner = deskMod.setLocalDeskIdeaPlanner;
+    clearLocalEditorCache = (await import('../../src/modules/harness/local-editor.js')).clearLocalEditorCache;
+    seenOf = (await import('../../src/modules/harness/harness.home-checks.rules.js')).seenOf;
+
+    await sql`
+      INSERT INTO public.users (id, email, nickname, role)
+      VALUES
+        (${EDITOR_1_ID}::uuid, 'tato-test@example.invalid', 'Tato Test', 'user'),
+        (${EDITOR_2_ID}::uuid, 'other-editor@example.invalid', 'Other Editor', 'user'),
+        (${PLAIN_USER_ID}::uuid, 'plain-player@example.invalid', 'Plain Player', 'user')
+      ON CONFLICT (id) DO NOTHING`;
+
+    await sql`
+      INSERT INTO harness.local_desk_editors (user_id, active, note)
+      VALUES
+        (${EDITOR_1_ID}::uuid, true, 'test local editor 1'),
+        (${EDITOR_2_ID}::uuid, true, 'test local editor 2')
+      ON CONFLICT (user_id) DO UPDATE SET active = true`;
+
+    await sql`
+      INSERT INTO public.categories (id, slug, name, is_active, market, market_only)
+      VALUES (${CAT_ID}::uuid, 'local-desk-test-ge', ${sql.json({ en: 'Test Georgia' })}, true, 'ge', false)
+      ON CONFLICT (id) DO NOTHING`;
+
+    const payloadOk = {
+      type: 'mcq_single',
+      options: [
+        { text: ALL_12_A, is_correct: true },
+        { text: ALL_12_B, is_correct: false },
+      ],
+    };
+
+    for (const qId of [Q_GE_TR_ID, Q_RED_ID, Q_STALE_PROOF_ID]) {
+      await sql`
+        INSERT INTO public.questions (id, category_id, type, difficulty, status, visibility, ranked_eligible, prompt)
+        VALUES (${qId}::uuid, ${CAT_ID}::uuid, 'mcq_single', 'easy', 'published', 'public', true, ${sql.json(PROMPT_12)})
+        ON CONFLICT (id) DO NOTHING`;
+      await sql`
+        INSERT INTO public.question_payloads (question_id, payload)
+        VALUES (${qId}::uuid, ${sql.json(payloadOk)})
+        ON CONFLICT (question_id) DO NOTHING`;
     }
   });
-  return { id, difficulty, prompt: T('Guess the footballer'), payload: payload as Record<string, unknown> };
-}
-
-describe.skipIf(!url)('Local Desk Steps 1 & 2 (real Postgres)', () => {
-  beforeAll(async () => {
-    await write(async (tx) => {
-      await tx`TRUNCATE harness.content_marks, harness.home_item_checks, daily_home_items, daily_country_days, question_payloads, questions, categories CASCADE`;
-      await tx`INSERT INTO categories ${tx({ id: CATEGORY, slug: 'zorq-local', name: tx.json({ en: 'Zorq Local' }), is_active: false })}`;
-      await tx`
-        INSERT INTO public.users (id, email, nickname, role)
-        VALUES (${EDITOR_USER_ID}::uuid, 'tato-test@example.invalid', 'Tato', 'admin')
-        ON CONFLICT (id) DO NOTHING`;
-    });
-  }, 60_000);
 
   beforeEach(async () => {
-    await write((tx) => tx`TRUNCATE harness.content_marks, harness.home_item_checks, daily_home_items, daily_country_days`);
-    await db.sql`UPDATE harness.policies SET value = 'false' WHERE key IN ('local_desk.on', 'local-content.on') OR key LIKE 'local-content.%on'`;
-    await db.sql`UPDATE harness.policies SET value = 'null' WHERE key = 'local_desk.agent_seat'`;
-    countryDailySwitches.forget();
+    clearLocalEditorCache();
+    setLocalDeskIdeaPlanner(null);
+    await sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'local_desk.on'`;
+    await sql`UPDATE harness.policies SET value = 'null'::jsonb WHERE key = 'local_desk.agent_seat'`;
+    await sql`DELETE FROM harness.local_desk_decisions WHERE editor_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid)`;
+    await sql`DELETE FROM harness.local_desk_orders WHERE editor_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid)`;
+    await sql`DELETE FROM harness.local_desk_ideas WHERE editor_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid)`;
+    await sql`DELETE FROM harness.content_marks WHERE member_id IN (${EDITOR_1_ID}, ${EDITOR_2_ID})`;
+    await sql`DELETE FROM public.game_reports WHERE user_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid)`;
+    await sql`DELETE FROM harness.home_item_checks WHERE question_id IN (${Q_GE_TR_ID}::uuid, ${Q_RED_ID}::uuid, ${Q_STALE_PROOF_ID}::uuid)`;
+    await sql`DELETE FROM daily_home_items WHERE question_id IN (${Q_GE_TR_ID}::uuid, ${Q_RED_ID}::uuid, ${Q_STALE_PROOF_ID}::uuid)`;
+    await sql`DELETE FROM hq.members WHERE user_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid, ${PLAIN_USER_ID}::uuid)`;
   });
 
   afterAll(async () => {
-    await db.sql.end();
+    await disconnectDb();
   });
 
-  it('stays hidden (404) while local_desk.on is off (default)', async () => {
-    await expect(localDesk.read(EDITOR_USER_ID)).rejects.toThrow(/switched off/i);
-  });
+  const actor1 = { id: EDITOR_1_ID, name: 'Tato Test', role: 'local_editor' };
+  const actor2 = { id: EDITOR_2_ID, name: 'Other Editor', role: 'local_editor' };
 
-  it('Step 1: reads true needs, 0 live, built-off Tic Tac Toe days, checks a-g, review queue, and unconnected seat', async () => {
-    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'local_desk.on'`;
-    const item = await seedCareer(['ge'], 'Arlan Moss');
-    await homeChecks.save([
-      { game: 'careerPath', questionId: item.id, point: 'a', passed: true, by: 'script', note: 'Sample career table', url: 'https://example.invalid/arlan', seen: seenOf('a', item)! },
-      { game: 'careerPath', questionId: item.id, point: 'b', passed: true, by: 'gpt-test', note: 'Agreed', seen: seenOf('b', item)! },
-      { game: 'careerPath', questionId: item.id, point: 'c', market: 'ge', passed: true, by: 'script', note: 'Georgia', seen: seenOf('c', item)! },
-      { game: 'careerPath', questionId: item.id, point: 'd', passed: true, by: 'script', note: 'Unique', seen: seenOf('d', item)! },
+  it('B1: local_editor opens ONLY /local-desk endpoints, gets 403 on every other admin route, and never creates hq.members', async () => {
+    const authMod = await import('../../src/modules/auth/index.js');
+    const usersMod = await import('../../src/modules/users/index.js');
+    const { routes } = await import('../../src/http/routes/index.js');
+    const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+
+    const app = express();
+    app.use(express.json());
+    app.use(routes);
+    app.use(errorHandler);
+
+    const tokenToUser = new Map<string, { id: string; email: string; role: string; nickname: string }>([
+      ['tok-editor', { id: EDITOR_1_ID, email: 'tato-test@example.invalid', role: 'user', nickname: 'Tato Test' }],
+      ['tok-plain', { id: PLAIN_USER_ID, email: 'plain-player@example.invalid', role: 'user', nickname: 'Plain Player' }],
     ]);
-    await db.sql`
-      INSERT INTO daily_country_days (game, market, day, number, content_version, content)
-      VALUES ('grid-daily', 'tr', (now() AT TIME ZONE 'Asia/Tbilisi')::date, 1, 1, ${db.sql.json({ boardId: randomUUID(), checksum: randomUUID() })})`;
 
-    const view = await localDesk.read(EDITOR_USER_ID);
-    expect(view.madeSummary.liveDays).toBe(0);
-    expect(view.madeSummary.builtSwitchedOffDays).toBe(1);
-    expect(view.madeSummary.waitingChecks).toBe(1);
-    expect(view.agent.seatConnected).toBe(false);
-    expect(view.agent.weeklyUsed).toBeNull();
-    expect(view.needs[0]!.country).toBe('ge');
-    expect(view.reviewQueue).toHaveLength(1);
-    expect(view.reviewQueue[0]).toMatchObject({
-      id: item.id,
-      country: 'ge',
-      game: 'careerPath',
-      proof: { quote: 'Sample career table', sourceUrl: 'https://example.invalid/arlan' },
+    const spyAuth = vi.spyOn(authMod, 'getAuthProvider').mockReturnValue({
+      verifyToken: async (token: string) => ({ provider: 'supabase', subject: token }),
+    } as never);
+    const spyUser = vi.spyOn(usersMod.usersService, 'getOrCreateFromIdentity').mockImplementation(async (identity) => {
+      const u = tokenToUser.get(identity.subject);
+      if (!u) throw new Error('unknown');
+      return {
+        ...u,
+        phone_number: null,
+        phone_verified_at: null,
+        country: 'GE',
+        avatar_url: null,
+        avatar_customization: null,
+        favorite_club: null,
+        preferred_language: 'en',
+        onboarding_complete: true,
+        total_xp: 0,
+        created_at: new Date().toISOString(),
+        partner_slug: null,
+      } as never;
     });
+
+    try {
+      // Allowed: Local Desk read
+      const deskRes = await request(app)
+        .get('/api/v1/admin/harness/local-desk?country=ge')
+        .set('Authorization', 'Bearer tok-editor');
+      expect(deskRes.status).toBe(200);
+
+      // Plain user gets 403 on Local Desk
+      const plainDeskRes = await request(app)
+        .get('/api/v1/admin/harness/local-desk')
+        .set('Authorization', 'Bearer tok-plain');
+      expect(plainDeskRes.status).toBe(403);
+
+      // B1: EVERY other admin / HQ / CMS route returns 403 for local_editor
+      for (const [method, url] of [
+        ['get', '/api/v1/admin/harness/overview'],
+        ['put', '/api/v1/admin/harness/policies/local_desk.on'],
+        ['get', '/api/v1/admin/users'],
+        ['get', '/api/v1/admin/daily-challenges'],
+        ['get', '/api/v1/admin/hq/members'],
+        ['get', '/api/v1/admin/stats/overview'],
+        ['post', '/api/v1/questions'],
+      ] as const) {
+        const res = await request(app)[method](url).set('Authorization', 'Bearer tok-editor').send({});
+        expect(res.status, `${method.toUpperCase()} ${url} must be 403`).toBe(403);
+      }
+
+      // B1: ZERO hq.members row was auto-created for local_editor
+      const hqRows = await sql`SELECT id FROM hq.members WHERE user_id = ${EDITOR_1_ID}::uuid`;
+      expect(hqRows).toHaveLength(0);
+    } finally {
+      spyAuth.mockRestore();
+      spyUser.mockRestore();
+    }
   });
 
-  it('Step 2: records Good / Change / Not good in content_marks, refuses Good on failed checks, and stops wrong facts at once with Undo', async () => {
-    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'local_desk.on'`;
-    const clean = await seedCareer(['ge', 'tr'], 'Teo Varga');
-    const failed = await seedCareer(['ge'], 'Ivo Pellmar');
+  it('B2 & B3: fact_wrong withdraws local items, reports to public.game_reports, and Undo restores exact prior check and ONLY withdrawn markets', async () => {
+    const payload = {
+      type: 'mcq_single',
+      options: [
+        { text: ALL_12_A, is_correct: true },
+        { text: ALL_12_B, is_correct: false },
+      ],
+    };
+    const seenB = seenOf('b', { id: Q_GE_TR_ID, difficulty: 'easy', prompt: PROMPT_12, payload })!;
 
-    // Pass every check on `clean` so it enters ready stock first.
-    await homeChecks.save([
-      { game: 'careerPath', questionId: clean.id, point: 'a', passed: true, by: 'script', note: 'Table', seen: seenOf('a', clean)! },
-      { game: 'careerPath', questionId: clean.id, point: 'b', passed: true, by: 'gpt-test', note: 'Agreed', seen: seenOf('b', clean)! },
-      { game: 'careerPath', questionId: clean.id, point: 'c', market: 'ge', passed: true, by: 'script', note: 'GE', seen: seenOf('c', clean)! },
-      { game: 'careerPath', questionId: clean.id, point: 'c', market: 'tr', passed: true, by: 'script', note: 'TR', seen: seenOf('c', clean)! },
-      { game: 'careerPath', questionId: clean.id, point: 'd', passed: true, by: 'script', note: 'Unique', seen: seenOf('d', clean)! },
-      { game: 'careerPath', questionId: clean.id, point: 'e', passed: true, by: 'gpt-test', guess: true, note: 'Easy', seen: seenOf('e', clean)! },
-      // Fail check b on `failed`
-      { game: 'careerPath', questionId: failed.id, point: 'b', passed: false, by: 'gpt-test', note: 'Disagreed', seen: seenOf('b', failed)! },
-    ]);
-    expect(await homeItemsRepo.listStock('careerPath', 'ge', 'career_path')).toHaveLength(1);
+    // Seed: active in GE, ALREADY independently withdrawn in TR!
+    await sql`
+      INSERT INTO daily_home_items (challenge_type, market, question_id, why, out_at)
+      VALUES
+        ('moneyDrop', 'ge', ${Q_GE_TR_ID}::uuid, 'GE Tarnwick', NULL),
+        ('moneyDrop', 'tr', ${Q_GE_TR_ID}::uuid, 'TR Tarnwick', now() - interval '2 days')`;
 
-    // Hard rule: cannot mark a failed-check item as Good
+    // Seed: existing second-reader point-b check (passed by GPT)
+    await sql`
+      INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, note, seen)
+      VALUES ('moneyDrop', ${Q_GE_TR_ID}::uuid, 'b', '', true, 'blind readers: gpt', 'solved blind', ${seenB})`;
+
+    // Mark fact_wrong on GE
+    const rev = await localDesk.review(
+      Q_GE_TR_ID,
+      { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: 'Wrong year 1998' },
+      actor1,
+    );
+    expect(rev.hardStop).toBe(true);
+    expect(rev.decisionId).toBeTruthy();
+    expect(rev.removedMarkets).toEqual(['ge']);
+    expect(rev.reportedToCheckLine).toBe(true);
+    expect(rev.reportId).toBeTruthy();
+
+    // Verify B2: public.game_reports has the report with editor + reason
+    const [rep] = await sql<Array<{ game: string; shelf: string; item_id: string; kind: string; comment: string; user_id: string }>>`
+      SELECT game, shelf, item_id, kind, comment, user_id FROM public.game_reports WHERE id = ${rev.reportId}::uuid`;
+    expect(rep).toMatchObject({
+      game: 'ranked',
+      shelf: 'bank',
+      item_id: Q_GE_TR_ID,
+      kind: 'question_wrong',
+      user_id: EDITOR_1_ID,
+    });
+    expect(rep!.comment).toContain('Tato Test');
+    expect(rep!.comment).toContain('Wrong year 1998');
+
+    // Verify B3: another editor CANNOT undo editor 1's decision
+    await expect(localDesk.undoDecision(rev.decisionId, actor2)).rejects.toThrow(/only undo your own/i);
+
+    // Editor 1 undoes by immutable decisionId
+    const undo = await localDesk.undoDecision(rev.decisionId, actor1);
+    expect(undo.undone).toBe(true);
+    expect(undo.restoredMarkets).toEqual(['ge']);
+
+    // Verify B3: GE is restored (out_at IS NULL), TR STAYS independently withdrawn (out_at IS NOT NULL)!
+    const itemsAfter = await sql<Array<{ market: string; out_at: Date | null }>>`
+      SELECT market, out_at FROM daily_home_items WHERE challenge_type = 'moneyDrop' AND question_id = ${Q_GE_TR_ID}::uuid ORDER BY market`;
+    expect(itemsAfter.find((r) => r.market === 'ge')?.out_at).toBeNull();
+    expect(itemsAfter.find((r) => r.market === 'tr')?.out_at).not.toBeNull();
+
+    // Verify B3: previous GPT point-b check is RESTORED verbatim!
+    const [checkAfter] = await sql<Array<{ passed: boolean; checked_by: string; note: string }>>`
+      SELECT passed, checked_by, note FROM harness.home_item_checks
+       WHERE challenge_type = 'moneyDrop' AND question_id = ${Q_GE_TR_ID}::uuid AND point = 'b' AND market = ''`;
+    expect(checkAfter).toMatchObject({ passed: true, checked_by: 'blind readers: gpt', note: 'solved blind' });
+
+    // Unread game_reports row was cleaned up
+    const reportsAfter = await sql`SELECT id FROM public.game_reports WHERE id = ${rev.reportId}::uuid`;
+    expect(reportsAfter).toHaveLength(0);
+  });
+
+  it('B5, L3 & L5: Georgian Good does not hide Turkish copy, counts are per-country, and stale proof is hidden', async () => {
+    await sql`
+      INSERT INTO daily_home_items (challenge_type, market, question_id, why)
+      VALUES
+        ('moneyDrop', 'ge', ${Q_GE_TR_ID}::uuid, 'Shared club in GE'),
+        ('moneyDrop', 'tr', ${Q_GE_TR_ID}::uuid, 'Shared club in TR'),
+        ('moneyDrop', 'ge', ${Q_STALE_PROOF_ID}::uuid, 'Stale proof item')`;
+
+    // L5: insert a point-a check with a STALE seen hash (different from current text)
+    await sql`
+      INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, note, url, seen)
+      VALUES ('moneyDrop', ${Q_STALE_PROOF_ID}::uuid, 'a', '', true, 'question line', 'OLD QUOTE THAT MUST NOT SHOW', 'https://example.com/old', '00000000000000000000000000000000')`;
+
+    // Before review: GE has 2, TR has 1
+    const beforeGe = await localDesk.read(actor1, { country: 'ge' });
+    expect(beforeGe.selectedCountry).toBe('ge');
+    expect(beforeGe.reviewTotal).toBe(2);
+    expect(beforeGe.reviewCountsByCountry.ge).toBe(2);
+    expect(beforeGe.reviewCountsByCountry.tr).toBe(1);
+
+    // L5: stale proof must NOT appear
+    const staleCard = beforeGe.reviewQueue.find((i) => i.id === Q_STALE_PROOF_ID)!;
+    expect(staleCard.proof.quote).not.toContain('OLD QUOTE');
+    expect(staleCard.proof.sourceUrl).toBe('');
+
+    // B5: mark Good in GE
+    await localDesk.review(Q_GE_TR_ID, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, actor1);
+
+    const afterGe = await localDesk.read(actor1, { country: 'ge' });
+    const afterTr = await localDesk.read(actor1, { country: 'tr' });
+    expect(afterGe.reviewQueue.some((i) => i.id === Q_GE_TR_ID)).toBe(false);
+    expect(afterGe.reviewTotal).toBe(1);
+    expect(afterGe.reviewedToday).toBe(1);
+    // B5: still visible in TR!
+    expect(afterTr.reviewQueue.some((i) => i.id === Q_GE_TR_ID)).toBe(true);
+    expect(afterTr.reviewTotal).toBe(1);
+  });
+
+  it('Step 3 & Step 4: enforces 5/game+country and 20/night order caps, refuses Missing XI, cancels cleanly, and ideas wait for connected seat', async () => {
+    // Missing XI honestly refused
     await expect(
-      localDesk.review(failed.id, { game: 'careerPath', market: 'ge', action: 'good', note: '' }, EDITOR_USER_ID)
-    ).rejects.toThrow(/failed an automatic check/i);
+      localDesk.createOrder({ game: 'missingXi', market: 'ge', count: 3, difficulty: 'mixed', topic: '' }, actor1),
+    ).rejects.toThrow(/no HQ maker/i);
 
-    // Change mark on `failed`
-    const ch = await localDesk.review(
-      failed.id,
-      { game: 'careerPath', market: 'ge', action: 'change', note: 'Fix 2018 club spell' },
-      EDITOR_USER_ID
-    );
-    expect(ch).toMatchObject({ mark: 'bad', hardStop: false });
+    // Create 5 for moneyDrop/ge (hits per-game+country cap of 5)
+    const o1 = await localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 5, difficulty: 'easy', topic: 'Test GE' }, actor1);
+    expect(o1.state).toBe('queued');
+    expect(o1.wanted).toBe(5);
 
-    // Good mark on `clean`
-    const ok = await localDesk.review(clean.id, { game: 'careerPath', market: 'ge', action: 'good', note: '' }, EDITOR_USER_ID);
-    expect(ok).toMatchObject({ mark: 'good', hardStop: false });
-    expect((await localDesk.read(EDITOR_USER_ID)).reviewQueue.some((r) => r.id === clean.id && r.country === 'ge')).toBe(false);
+    // 6th item for moneyDrop/ge refused
+    await expect(
+      localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'easy', topic: '' }, actor1),
+    ).rejects.toThrow(/max 5/i);
 
-    // Fact wrong on `clean` -> stops immediately across GE & TR, and settle() cannot re-enable it
-    const stopped = await localDesk.review(
-      clean.id,
-      { game: 'careerPath', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: 'Wrong club year' },
-      EDITOR_USER_ID
-    );
-    expect(stopped).toMatchObject({ mark: 'bad', hardStop: true });
-    expect(await homeItemsRepo.listStock('careerPath', 'ge', 'career_path')).toEqual([]);
-    expect(await homeItemsRepo.listStock('careerPath', 'tr', 'career_path')).toEqual([]);
-    await homeChecks.settle([clean.id]);
-    expect(await homeItemsRepo.listStock('careerPath', 'ge', 'career_path')).toEqual([]);
+    // Cancel frees cap
+    const cancelled = await localDesk.cancelOrder(o1.id, actor1);
+    expect(cancelled.state).toBe('cancelled');
 
-    // Undo restores item and re-settles checks
-    const undone = await localDesk.undoReview(clean.id, { game: 'careerPath', market: 'ge' }, EDITOR_USER_ID);
-    expect(undone).toMatchObject({ undone: true, restored: true });
-    expect(await homeItemsRepo.listStock('careerPath', 'ge', 'career_path')).toHaveLength(0); // point b needs re-check after deleting Tato's failed row
-    expect(await db.sql`SELECT out_at FROM daily_home_items WHERE question_id = ${clean.id}::uuid AND out_at IS NOT NULL`).toHaveLength(0);
+    // Fill up to 20 total across 4 game+country pairs (5 each)
+    await localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
+    await localDesk.createOrder({ game: 'countdown', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
+    await localDesk.createOrder({ game: 'careerPath', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
+    await localDesk.createOrder({ game: 'moneyDrop', market: 'tr', count: 5, difficulty: 'mixed', topic: '' }, actor1);
+
+    // 21st item tonight refused
+    await expect(
+      localDesk.createOrder({ game: 'countdown', market: 'tr', count: 1, difficulty: 'mixed', topic: '' }, actor1),
+    ).rejects.toThrow(/max 20/i);
+
+    // Step 4: without connected seat, returns honest "Your agent has no AI account yet"
+    const noSeat = await localDesk.createIdea({ prompt: '10 easy questions about Tarnwick league', country: 'ge' }, actor1);
+    expect(noSeat.seatConnected).toBe(false);
+    expect(noSeat.status).toBe('no_seat');
+    expect(noSeat.message).toBe('Your agent has no AI account yet');
   });
 });

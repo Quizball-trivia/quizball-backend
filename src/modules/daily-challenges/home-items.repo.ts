@@ -1,11 +1,13 @@
 import { sql } from '../../db/index.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
 
-export interface HomeItem { id: string; difficulty: string }
-export interface HomeServed { question_id: string; day: string; times: number }
+export interface HomeItem {
+  id: string;
+  difficulty: string;
+}
 
 export const homeItemsRepo = {
-  /** The country's items of one daily that passed every check. A category made for one country is switched off for the open draws, not for these. */
+  /** The country's items of one daily that passed every check. */
   listStock(challengeType: string, market: string, questionType: string): Promise<HomeItem[]> {
     return sql<HomeItem[]>`
       SELECT q.id, q.difficulty
@@ -26,24 +28,6 @@ export const homeItemsRepo = {
       JOIN question_payloads qp ON qp.question_id = q.id
       JOIN categories c ON c.id = q.category_id
       WHERE q.id = ANY(${sql.array(ids)}::uuid[])
-    `;
-  },
-
-  listServed(userId: string, challengeType: string): Promise<HomeServed[]> {
-    return sql<HomeServed[]>`
-      SELECT question_id, day::text AS day, times FROM daily_home_served
-      WHERE user_id = ${userId} AND challenge_type = ${challengeType}
-    `;
-  },
-
-  /** A daily opened again on the same day counts once. */
-  async recordServed(userId: string, challengeType: string, ids: string[], day: string): Promise<void> {
-    await sql`
-      INSERT INTO daily_home_served (user_id, challenge_type, question_id, day)
-      SELECT ${userId}, ${challengeType}, id, ${day}::date FROM unnest(${sql.array(ids)}::uuid[]) AS id
-      ON CONFLICT (user_id, challenge_type, question_id) DO UPDATE
-        SET times = daily_home_served.times + 1, day = EXCLUDED.day
-        WHERE daily_home_served.day < EXCLUDED.day
     `;
   },
 };

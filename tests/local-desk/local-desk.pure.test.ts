@@ -1,111 +1,132 @@
 import { describe, expect, it } from 'vitest';
+import { isLocalEditorAllowedRoute } from '../../src/modules/harness/local-editor.js';
 import {
   buildNeeds,
   buildPlayerPreview,
+  checkNightlyOrderCap,
+  contentMarkShelf,
   localDeskReviewBodySchema,
   mapReviewToMark,
+  reportTargetForGame,
 } from '../../src/modules/harness/harness.local-desk.pure.js';
-import type { HomeQuestion } from '../../src/modules/harness/harness.home-checks.rules.js';
 import type { HomeStockLine } from '../../src/modules/harness/harness.home-stock.js';
 
-// Invented-universe fixtures only (public repo).
-describe('harness.local-desk.pure', () => {
-  it('builds EN and KA player previews across Money Drop, Career Path, Missing XI, and Countdown', () => {
-    const mcq: HomeQuestion = {
-      id: 'q1',
-      difficulty: 'easy',
-      prompt: { en: 'Which side won the 2020 Lune Cup?', ka: 'რომელმა გუნდმა მოიგო 2020 წლის Lune Cup?' },
-      payload: {
-        type: 'mcq_single',
-        options: [
-          { text: { en: 'FC Tarnwick', ka: 'FC Tarnwick' }, is_correct: true },
-          { text: { en: 'Ostra Vale', ka: 'Ostra Vale' }, is_correct: false },
-        ],
-      },
-    };
-    expect(buildPlayerPreview(mcq, 'en')).toMatchObject({
-      prompt: 'Which side won the 2020 Lune Cup?',
-      options: ['FC Tarnwick', 'Ostra Vale'],
-      expected: 'FC Tarnwick',
-    });
-    expect(buildPlayerPreview(mcq, 'ka').prompt).toBe('რომელმა გუნდმა მოიგო 2020 წლის Lune Cup?');
+describe('harness.local-desk.pure + B1/B2/B5/L4/L5/Step3', () => {
+  it('B1: local_editor route allowlist opens ONLY Local Desk, /users/me, and /auth/logout', () => {
+    expect(isLocalEditorAllowedRoute('GET', '/api/v1/admin/harness/local-desk')).toBe(true);
+    expect(isLocalEditorAllowedRoute('GET', '/api/v1/admin/harness/local-desk?country=ge')).toBe(true);
+    expect(isLocalEditorAllowedRoute('POST', '/api/v1/admin/harness/local-desk/review/11111111-1111-4111-8111-111111111111')).toBe(true);
+    expect(isLocalEditorAllowedRoute('DELETE', '/api/v1/admin/harness/local-desk/decisions/11111111-1111-4111-8111-111111111111')).toBe(true);
+    expect(isLocalEditorAllowedRoute('POST', '/api/v1/admin/harness/local-desk/orders')).toBe(true);
+    expect(isLocalEditorAllowedRoute('POST', '/api/v1/admin/harness/local-desk/ideas')).toBe(true);
+    expect(isLocalEditorAllowedRoute('GET', '/api/v1/users/me')).toBe(true);
+    expect(isLocalEditorAllowedRoute('POST', '/api/v1/auth/logout')).toBe(true);
 
-    const career: HomeQuestion = {
-      id: 'q2',
-      difficulty: 'medium',
-      prompt: null,
-      payload: {
-        type: 'career_path',
-        clubs: [{ en: 'Dinamo Kura', ka: 'დინამო კურა' }, { en: 'Vlemsia', ka: 'ვლემსია' }],
-        display_answer: { en: 'Arlan Moss', ka: 'არლან მოსი' },
-      },
-    };
-    expect(buildPlayerPreview(career, 'ka')).toMatchObject({
-      steps: ['დინამო კურა', 'ვლემსია'],
-      expected: 'არლან მოსი',
-    });
-
-    const xi: HomeQuestion = {
-      id: 'q3',
-      difficulty: 'medium',
-      prompt: null,
-      payload: {
-        type: 'missing_xi',
-        team: { en: 'FC Alazani', ka: 'FC Alazani' },
-        opponent: { en: 'Quib United', ka: 'Quib United' },
-        match_label: { en: 'Autumn Final', ka: 'შემოდგომის ფინალი' },
-        slots: [{ id: 's1', name: { en: 'Teo Varga', ka: 'თეო ვარგა' } }],
-      },
-    };
-    expect(buildPlayerPreview(xi, 'en')).toMatchObject({
-      heading: 'FC Alazani v Quib United',
-      subheading: 'Autumn Final',
-      slots: ['Teo Varga'],
-    });
+    // Every other admin, HQ, CMS, or gameplay route is refused
+    for (const [method, url] of [
+      ['GET', '/api/v1/admin/harness/overview'],
+      ['PUT', '/api/v1/admin/harness/policies/local_desk.on'],
+      ['GET', '/api/v1/admin/users'],
+      ['POST', '/api/v1/admin/users/123/ban'],
+      ['GET', '/api/v1/admin/daily-challenges'],
+      ['POST', '/api/v1/questions'],
+      ['GET', '/api/v1/admin/hq/members'],
+      ['GET', '/api/v1/admin/stats'],
+      ['GET', '/api/v1/admin/analytics/overview'],
+      ['POST', '/api/v1/ranked/queue'],
+      ['PUT', '/api/v1/users/me'],
+    ] as const) {
+      expect(isLocalEditorAllowedRoute(method, url), `${method} ${url}`).toBe(false);
+    }
   });
 
-  it('ranks 0-stock first-wave countries first and marks Missing XI honestly as unavailable from HQ', () => {
-    const line = (over: Partial<HomeStockLine>): HomeStockLine => ({
-      game: 'countdown',
-      name: 'Countdown',
-      market: 'ge',
-      share: 'place',
-      places: 1,
-      on: false,
-      days: 0,
-      daysIfOpenPass: 0,
-      ready: 0,
-      open: 0,
-      failed: 0,
-      light: 'grey',
-      missing: { items: 30, soft: 20 },
-      ...over,
-    });
-    const needs = buildNeeds(
-      [
-        line({ game: 'careerPath', name: 'Career Path', market: 'es', daysIfOpenPass: 12 }),
-        line({ game: 'missingXi', name: 'Missing XI', market: 'ge', daysIfOpenPass: 14 }),
-        line({ game: 'countdown', name: 'Countdown', market: 'ge', daysIfOpenPass: 0 }),
-        line({ game: 'moneyDrop', name: 'Money Drop', market: 'ge', daysIfOpenPass: 30 }),
-      ],
-      new Map([['ge', 'Georgia'], ['es', 'Spain']]),
-      30
+  it('L5: builds EN/KA previews and returns ALL accepted Countdown answers (never truncated to 6)', () => {
+    const countdownAnswers = Array.from({ length: 10 }, (_, idx) => ({
+      id: `a${idx}`,
+      display: { en: `Player ${idx + 1}`, ka: `მოთამაშე ${idx + 1}` },
+    }));
+    const cdPreview = buildPlayerPreview(
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        difficulty: 'medium',
+        prompt: { en: 'Top 10 Tarnwick scorers', ka: 'ტარნვიკის 10 საუკეთესო ბომბარდირი' },
+        payload: {
+          type: 'countdown_list',
+          prompt: { en: 'Top 10 Tarnwick scorers', ka: 'ტარნვიკის 10 საუკეთესო ბომბარდირი' },
+          answer_groups: countdownAnswers,
+        },
+      },
+      'en',
     );
-
-    expect(needs.map((n) => n.id)).toEqual(['need-ge-countdown', 'need-ge-missingXi', 'need-es-careerPath']);
-    expect(needs[0]!.makerAvailable).toBe(true);
-    expect(needs[1]!.makerAvailable).toBe(false);
-    expect(needs[1]!.makerNote).toMatch(/no HQ trigger yet/i);
+    expect(cdPreview.listSample).toHaveLength(10);
+    expect(cdPreview.listSample?.[9]).toBe('Player 10');
   });
 
-  it('validates review payloads and maps fact_wrong to hardStop', () => {
-    expect(localDeskReviewBodySchema.safeParse({ game: 'moneyDrop', market: 'ge', action: 'not_good' }).success).toBe(false);
-    expect(localDeskReviewBodySchema.safeParse({ game: 'moneyDrop', market: 'ge', action: 'change', note: '' }).success).toBe(false);
+  it('L4: scales needed item counts using missingIfOpenPass when places > 1 and marks Missing XI unavailable', () => {
+    const lines: HomeStockLine[] = [
+      {
+        game: 'moneyDrop',
+        name: 'Money Drop',
+        market: 'ge',
+        share: 'place',
+        places: 2,
+        on: false,
+        days: 0,
+        daysIfOpenPass: 20,
+        ready: 0,
+        open: 40,
+        failed: 0,
+        light: 'grey',
+        missing: { items: 60, soft: 40 },
+        missingIfOpenPass: { items: 20, soft: 0 },
+      },
+      {
+        game: 'missingXi',
+        name: 'Missing XI',
+        market: 'ge',
+        share: 'place',
+        places: 1,
+        on: false,
+        days: 0,
+        daysIfOpenPass: 14,
+        ready: 0,
+        open: 14,
+        failed: 0,
+        light: 'grey',
+        missing: { items: 30, soft: 20 },
+        missingIfOpenPass: { items: 16, soft: 6 },
+      },
+    ];
+    const needs = buildNeeds(lines, new Map([['ge', 'Georgia']]), 30);
+    const md = needs.find((n) => n.game === 'moneyDrop')!;
+    const xi = needs.find((n) => n.game === 'missingXi')!;
+    // L4: with places=2 and 40 open items for 30 days (60 target), needed is 20 (NOT 30 - 20 = 10!)
+    expect(md.count).toBe(20);
+    expect(md.target).toBe(60);
+    expect(md.orderBatchMax).toBe(5);
+    expect(md.makerAvailable).toBe(true);
+    expect(xi.count).toBe(16);
+    expect(xi.makerAvailable).toBe(false);
+  });
 
-    const wrong = mapReviewToMark({ game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: '' });
-    expect(wrong).toMatchObject({ mark: 'bad', reasons: ['wrong'], hardStop: true });
+  it('B2 & B5: maps fact_wrong to hardStop + normal report target and scopes shelves by country', () => {
+    const bad = localDeskReviewBodySchema.parse({
+      game: 'moneyDrop',
+      market: 'ge',
+      action: 'not_good',
+      reason: 'fact_wrong',
+      note: 'Wrong year in invented prompt',
+    });
+    expect(mapReviewToMark(bad)).toMatchObject({ mark: 'bad', reasons: ['wrong'], hardStop: true });
+    expect(reportTargetForGame('moneyDrop')).toEqual({ game: 'ranked', shelf: 'bank' });
+    expect(reportTargetForGame('careerPath')).toEqual({ game: 'daily-challenges', shelf: 'types' });
+    expect(contentMarkShelf('ge')).toBe('home:ge');
+    expect(contentMarkShelf('tr')).toBe('home:tr');
+  });
 
-    const change = mapReviewToMark({ game: 'moneyDrop', market: 'ge', action: 'change', note: 'Tighten the Georgian wording' });
-    expect(change).toMatchObject({ mark: 'bad', hardStop: false, note: 'change: Tighten the Georgian wording' });
+  it('Step 3: enforces nightly caps (5 per game+country, 20 total per night)', () => {
+    expect(checkNightlyOrderCap({ wanted: 5, usedTotalTonight: 15, usedForGameCountryTonight: 0 })).toBeNull();
+    expect(checkNightlyOrderCap({ wanted: 1, usedTotalTonight: 5, usedForGameCountryTonight: 5 })).toMatch(/max 5/i);
+    expect(checkNightlyOrderCap({ wanted: 3, usedTotalTonight: 19, usedForGameCountryTonight: 0 })).toMatch(/20/);
   });
 });

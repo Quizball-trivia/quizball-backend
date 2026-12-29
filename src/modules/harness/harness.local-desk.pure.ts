@@ -3,19 +3,46 @@ import type { HomeGame, HomeQuestion, Point, State } from './harness.home-checks
 import type { HomeStockLine } from './harness.home-stock.js';
 
 // Pure helpers and schemas for HQ -> Local content (Tato's desk): player-view extraction, weekly need ranking,
-// and mapping review decisions to harness.content_marks. Zero DB access.
+// review decision mapping, nightly order caps, and idea plan validation. Zero DB access.
 
 export const LOCAL_DESK_GAMES = ['moneyDrop', 'careerPath', 'missingXi', 'countdown'] as const;
 export type LocalDeskGame = (typeof LOCAL_DESK_GAMES)[number];
 export type LocalDeskGameOrDay = LocalDeskGame | 'ticTacToe';
 
+export const ORDERABLE_GAMES = ['moneyDrop', 'careerPath', 'countdown'] as const;
+export type OrderableGame = (typeof ORDERABLE_GAMES)[number];
+
+export const MAX_ITEMS_PER_NIGHT = 20;
+export const MAX_ITEMS_PER_GAME_COUNTRY_NIGHT = 5;
+
 export const REJECT_REASONS = ['fact_wrong', 'too_hard', 'too_obvious', 'weak_options', 'bad_wording', 'not_local'] as const;
 export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
+
+export const localDeskReadQuerySchema = z.object({
+  country: z.string().regex(/^[a-z]{2,8}$/).optional(),
+  game: z.enum(LOCAL_DESK_GAMES).optional(),
+});
+export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
 
 export const localDeskReviewParamSchema = z.object({
   itemId: z.string().uuid(),
 });
 export type LocalDeskReviewParam = z.infer<typeof localDeskReviewParamSchema>;
+
+export const localDeskDecisionParamSchema = z.object({
+  decisionId: z.string().uuid(),
+});
+export type LocalDeskDecisionParam = z.infer<typeof localDeskDecisionParamSchema>;
+
+export const localDeskOrderParamSchema = z.object({
+  orderId: z.string().uuid(),
+});
+export type LocalDeskOrderParam = z.infer<typeof localDeskOrderParamSchema>;
+
+export const localDeskIdeaParamSchema = z.object({
+  ideaId: z.string().uuid(),
+});
+export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
 
 export const localDeskReviewBodySchema = z
   .object({
@@ -35,11 +62,31 @@ export const localDeskReviewBodySchema = z
   });
 export type LocalDeskReviewBody = z.infer<typeof localDeskReviewBodySchema>;
 
-export const localDeskUndoQuerySchema = z.object({
-  game: z.enum(LOCAL_DESK_GAMES),
+export const localDeskCreateOrderBodySchema = z.object({
+  game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe']),
   market: z.string().regex(/^[a-z]{2,8}$/),
+  count: z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+  name: z.string().trim().min(2).max(160).optional(),
+  topic: z.string().trim().max(500).default(''),
 });
-export type LocalDeskUndoQuery = z.infer<typeof localDeskUndoQuerySchema>;
+export type LocalDeskCreateOrderBody = z.infer<typeof localDeskCreateOrderBodySchema>;
+
+export const localDeskCreateIdeaBodySchema = z.object({
+  prompt: z.string().trim().min(3).max(500),
+  country: z.string().regex(/^[a-z]{2,8}$/).optional(),
+});
+export type LocalDeskCreateIdeaBody = z.infer<typeof localDeskCreateIdeaBodySchema>;
+
+export const localDeskIdeaPlanSchema = z.object({
+  country: z.string().regex(/^[a-z]{2,8}$/),
+  game: z.enum(ORDERABLE_GAMES),
+  count: z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']),
+  examples: z.array(z.object({ en: z.string().min(3).max(300), ka: z.string().min(3).max(300) })).length(2),
+  question: z.string().max(300).nullable(),
+});
+export type LocalDeskIdeaPlan = z.infer<typeof localDeskIdeaPlanSchema>;
 
 export interface CountryMeta {
   name: string;
@@ -99,10 +146,10 @@ export const GAME_META: Readonly<
     unitKa: 'შემადგენლობა',
     whereEn: (c) => `1 of 3 matches in ${c}'s daily Missing XI.`,
     whereKa: (c) => `3 მატჩიდან 1 ${c}-ს ყოველდღიურ Missing XI-ში.`,
-    readyTime: 'Manual script only (cannot start from HQ yet)',
-    readyTimeKa: 'მხოლოდ ხელით გასაშვები სკრიპტი (HQ-დან ჯერ ვერ იწყება)',
+    readyTime: 'Cannot start from HQ yet',
+    readyTimeKa: 'HQ-დან ჯერ ვერ იწყება',
     makerAvailable: false,
-    makerNote: 'Missing XI has no HQ trigger yet.',
+    makerNote: 'Missing XI has no HQ maker yet.',
     makerNoteKa: 'Missing XI-ს HQ-დან გაშვება ჯერ არ აქვს.',
   },
   careerPath: {
@@ -112,8 +159,8 @@ export const GAME_META: Readonly<
     unitKa: 'კარიერა',
     whereEn: (c) => `1 of 3 footballers in ${c}'s daily Career Path.`,
     whereKa: (c) => `3 ფეხბურთელიდან 1 ${c}-ს ყოველდღიურ კარიერის გზაში.`,
-    readyTime: 'Ready in about 15 min (script)',
-    readyTimeKa: 'მზად იქნება ~15 წუთში (სკრიპტი)',
+    readyTime: 'Ready tomorrow morning',
+    readyTimeKa: 'მზად იქნება ხვალ დილით',
     makerAvailable: true,
     makerNote: null,
     makerNoteKa: null,
@@ -138,8 +185,8 @@ export const GAME_META: Readonly<
     unitKa: 'დაფა',
     whereEn: (c) => `Whole daily board for players in ${c}.`,
     whereKa: (c) => `მთელი ყოველდღიური დაფა ${c}-ს მოთამაშეებისთვის.`,
-    readyTime: 'Manual board run only (cannot start from HQ yet)',
-    readyTimeKa: 'დაფების გაშვება HQ-დან ჯერ არ არის',
+    readyTime: 'Cannot start from HQ yet',
+    readyTimeKa: 'HQ-დან ჯერ ვერ იწყება',
     makerAvailable: false,
     makerNote: 'Board maker cannot be started from HQ yet.',
     makerNoteKa: 'დაფების გენერატორი HQ-დან ჯერ ვერ იწყება.',
@@ -167,7 +214,10 @@ const localized = (v: unknown, lang: 'en' | 'ka'): string => {
   return typeof en === 'string' ? en.trim() : '';
 };
 
-/** Pure: extracts what a player sees in the game for EN or KA from questions + question_payloads. */
+/**
+ * Pure: extracts what a player sees in the game for EN or KA from questions + question_payloads.
+ * L5: returns ALL accepted Countdown answers (never truncated to 6) so editorial review sees the whole list.
+ */
 export function buildPlayerPreview(question: HomeQuestion, lang: 'en' | 'ka'): PlayerPreviewText {
   const { prompt, payload } = question;
   switch (payload.type) {
@@ -204,14 +254,10 @@ export function buildPlayerPreview(question: HomeQuestion, lang: 'en' | 'ka'): P
     }
     case 'countdown_list': {
       const groups = arr(payload.answer_groups).map((g) => localized(g.display, lang)).filter(Boolean);
-      const sample = groups.slice(0, 6);
-      if (groups.length > 6) {
-        sample.push(lang === 'ka' ? `+ კიდევ ${groups.length - 6} სწორი პასუხი` : `+ ${groups.length - 6} more accepted answers`);
-      }
       return {
         heading: localized(payload.prompt, lang) || localized(prompt, lang),
         subheading: lang === 'ka' ? `${groups.length} სწორი პასუხი` : `${groups.length} accepted answers`,
-        listSample: sample,
+        listSample: groups,
         expected: lang === 'ka' ? `${groups.length} სწორი პასუხი` : `${groups.length} accepted entries`,
       };
     }
@@ -230,10 +276,12 @@ export interface LocalDeskNeed {
   gameName: string;
   gameNameKa: string;
   count: number;
+  orderBatchMax: number;
   unit: string;
   unitKa: string;
   have: number;
   target: number;
+  places: number;
   level: string;
   levelKa: string;
   why: string;
@@ -242,14 +290,11 @@ export interface LocalDeskNeed {
   whereKa: string;
   readyTime: string;
   readyTimeKa: string;
-  afterNext: string;
-  afterNextKa: string;
   makerAvailable: boolean;
   makerNote: string | null;
   makerNoteKa: string | null;
   ownerLive: boolean;
   priority: number;
-  estPct: number;
 }
 
 const mapStockGame = (game: string): LocalDeskGameOrDay | null => {
@@ -260,20 +305,21 @@ const mapStockGame = (game: string): LocalDeskGameOrDay | null => {
 
 /**
  * Pure: computes weekly needs from real homeStock lines, most urgent first (first-wave countries GE/TR and 0-stock
- * prioritized). Returns all gaps under `floor` sorted by priority so the page can slice top 5 overall or per country.
+ * prioritized). L4: item counts come from `missingIfOpenPass.items` (respects `places > 1`), not `floor - days`.
  */
 export function buildNeeds(
   lines: readonly HomeStockLine[],
   marketNames: ReadonlyMap<string, string>,
-  floor: number
+  floor: number,
 ): LocalDeskNeed[] {
   const candidates = lines
     .flatMap((line) => {
       const game = mapStockGame(line.game);
       if (!game) return [];
-      const have = line.daysIfOpenPass;
-      const needed = Math.max(0, floor - have);
-      if (needed === 0) return [];
+      const neededItems = line.missingIfOpenPass?.items ?? Math.max(0, (floor - line.daysIfOpenPass) * line.places);
+      if (neededItems <= 0) return [];
+      const haveItems = line.share === 'day' ? line.ready : line.ready + line.open;
+      const targetItems = floor * line.places;
       const cMeta = COUNTRY_META[line.market] ?? {
         name: marketNames.get(line.market) ?? line.market.toUpperCase(),
         nameKa: marketNames.get(line.market) ?? line.market.toUpperCase(),
@@ -281,16 +327,17 @@ export function buildNeeds(
         firstWave: false,
       };
       const gMeta = GAME_META[game];
-      const softOnly = line.missing.soft > 0 && line.ready + line.open > 0 && line.daysIfOpenPass < floor && game === 'careerPath';
-      const why = softOnly && line.market === 'ge'
-        ? `${cMeta.name} has ${have} days of careers (mostly hard) — ${needed} easy or medium are needed.`
-        : `${cMeta.name} has ${have} ${have === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${floor} are needed.`;
-      const whyKa = `${cMeta.nameKa}-ს ${have} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), საჭიროა ${floor}.`;
+      const softNeeded = line.missingIfOpenPass?.soft ?? 0;
+      const why = softNeeded > 0 && game === 'careerPath' && haveItems >= targetItems
+        ? `${cMeta.name} needs ${softNeeded} easy or medium ${gMeta.unit} in ${gMeta.name} (${floor} days target).`
+        : `${cMeta.name} has ${haveItems} ${haveItems === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${targetItems} are needed for ${floor} days.`;
+      const whyKa = `${cMeta.nameKa}-ს ${haveItems} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), ${floor} დღისთვის საჭიროა ${targetItems}.`;
       return [{
         line,
         game,
-        needed,
-        have,
+        neededItems,
+        haveItems,
+        targetItems,
         cMeta,
         gMeta,
         why,
@@ -298,12 +345,11 @@ export function buildNeeds(
       }];
     })
     .sort((a, b) => {
-      // Zero stock first, then first-wave countries (Georgia & Turkey), then lowest daysIfOpenPass, then country order.
-      const zeroDiff = Number(b.have === 0) - Number(a.have === 0);
+      const zeroDiff = Number(b.haveItems === 0) - Number(a.haveItems === 0);
       if (zeroDiff !== 0) return zeroDiff;
       const waveDiff = Number(b.cMeta.firstWave) - Number(a.cMeta.firstWave);
       if (waveDiff !== 0) return waveDiff;
-      const haveDiff = a.have - b.have;
+      const haveDiff = a.haveItems - b.haveItems;
       if (haveDiff !== 0) return haveDiff;
       const ordA = COUNTRY_ORDER.indexOf(a.line.market as (typeof COUNTRY_ORDER)[number]);
       const ordB = COUNTRY_ORDER.indexOf(b.line.market as (typeof COUNTRY_ORDER)[number]);
@@ -316,11 +362,13 @@ export function buildNeeds(
     game: c.game,
     gameName: c.gMeta.name,
     gameNameKa: c.gMeta.nameKa,
-    count: c.needed,
+    count: c.neededItems,
+    orderBatchMax: Math.min(c.neededItems, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
     unit: c.gMeta.unit,
     unitKa: c.gMeta.unitKa,
-    have: c.have,
-    target: floor,
+    have: c.haveItems,
+    target: c.targetItems,
+    places: c.line.places,
     level: 'Easy & medium',
     levelKa: 'მარტივი და საშუალო',
     why: c.why,
@@ -329,14 +377,11 @@ export function buildNeeds(
     whereKa: c.gMeta.whereKa(c.cMeta.nameKa),
     readyTime: c.gMeta.readyTime,
     readyTimeKa: c.gMeta.readyTimeKa,
-    afterNext: `Ordered · checks a–g run automatically, then ready for you to look at (${c.gMeta.readyTime.toLowerCase()}).`,
-    afterNextKa: `შეკვეთილია · a–g შემოწმება ავტომატურად გაეშვება (${c.gMeta.readyTimeKa}).`,
     makerAvailable: c.gMeta.makerAvailable,
     makerNote: c.gMeta.makerNote,
     makerNoteKa: c.gMeta.makerNoteKa,
     ownerLive: c.line.on,
     priority: idx + 1,
-    estPct: Math.max(1, Math.min(25, Math.round(c.needed * (c.game === 'careerPath' || c.game === 'missingXi' ? 0.15 : 0.4)))),
   }));
 }
 
@@ -379,6 +424,28 @@ export function mapReviewToMark(body: LocalDeskReviewBody): {
   };
 }
 
+/** Pure: validates nightly order caps (max 5 per game+country, max 20 total per night). */
+export function checkNightlyOrderCap(params: {
+  wanted: number;
+  usedTotalTonight: number;
+  usedForGameCountryTonight: number;
+}): string | null {
+  const { wanted, usedTotalTonight, usedForGameCountryTonight } = params;
+  if (usedForGameCountryTonight + wanted > MAX_ITEMS_PER_GAME_COUNTRY_NIGHT) {
+    const left = Math.max(0, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT - usedForGameCountryTonight);
+    return left === 0
+      ? `Limit reached for this game and country tonight (max ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT}).`
+      : `At most ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT} items per game and country a night (${left} left tonight).`;
+  }
+  if (usedTotalTonight + wanted > MAX_ITEMS_PER_NIGHT) {
+    const left = Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight);
+    return left === 0
+      ? `Nightly limit reached across all games (max ${MAX_ITEMS_PER_NIGHT}).`
+      : `At most ${MAX_ITEMS_PER_NIGHT} items a night across all games (${left} left tonight).`;
+  }
+  return null;
+}
+
 /** Pure: converts home-checks state into Local Desk check state ('not done' -> 'open'). */
 export function toDeskCheckState(state: State): 'passed' | 'open' | 'failed' {
   return state === 'not done' ? 'open' : state;
@@ -398,4 +465,16 @@ export function checkDetail(point: Point, state: State, guess: boolean, note: st
 /** Maps a HomeGame key to the harness.content_marks game key used across HQ. */
 export function contentMarkGame(game: HomeGame): string {
   return `local-${game}`;
+}
+
+/** B5: country-scoped shelf key in harness.content_marks so a decision for one country never hides another. */
+export function contentMarkShelf(market: string): string {
+  return `home:${market}`;
+}
+
+/** B2: maps Local Desk game key to normal public.game_reports (game, shelf) so playerReports routes it to Question Checker. */
+export function reportTargetForGame(game: LocalDeskGame): { game: string; shelf: 'bank' | 'types' } {
+  return game === 'moneyDrop'
+    ? { game: 'ranked', shelf: 'bank' }
+    : { game: 'daily-challenges', shelf: 'types' };
 }

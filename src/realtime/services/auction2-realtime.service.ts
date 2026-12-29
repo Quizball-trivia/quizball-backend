@@ -14,6 +14,7 @@ import { AuctionEngineError } from '../../modules/auction/auction-engine.js';
 import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2MatchDeal, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import {
+  auction2PresenceKey,
   auction2StateStore,
   saveAuction2,
   skipAuction2,
@@ -187,7 +188,7 @@ function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction
   });
 }
 
-function emitError(socket: QuizballSocket, error: unknown): void {
+function emitError(socket: QuizballSocket, error: unknown, context?: { action?: string; matchId?: string }): void {
   if (error instanceof Auction2ActionError) {
     socket.emit('auction2:error', { code: error.code, message: error.message, ...(error.meta ? { meta: error.meta } : {}) });
     return;
@@ -196,7 +197,7 @@ function emitError(socket: QuizballSocket, error: unknown): void {
     socket.emit('auction2:error', { code: 'auction2_invalid_action', message: error.message });
     return;
   }
-  logger.error({ error, userId: socket.data.user?.id }, 'Auction 2.0 action failed');
+  logger.error({ err: error, error, action: context?.action, matchId: context?.matchId, userId: socket.data.user?.id }, 'Auction 2.0 action failed');
   socket.emit('auction2:error', { code: 'auction2_action_failed', message: 'Auction action failed' });
 }
 
@@ -470,7 +471,7 @@ export async function runAuction2ClockTimer(io: QuizballServer, payload: ClockTi
       if (lot.clockEndsAt && context.now().getTime() < Date.parse(lot.clockEndsAt) + BID_GRACE_MS) return skipAuction2(null);
       return saveAuction2(applyClockExpiry(current, context), (saved) => ({ before: current, saved }));
     },
-    { now: context.now, onMissingState: () => null }
+    { now: context.now, onMissingState: () => null, op: 'clock_timer' }
   );
   if (!result) {
     // This timer was stale or early. If it had replaced a newer one (a reconnect re-arming an older snapshot while a
@@ -526,7 +527,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
       return saveAuction2(finishAuction2Match(current, context), (saved) => ({ kind: 'saved' as const, before: current, saved }));
     }
     return skipAuction2(null);
-  }, { now: context.now, onMissingState: () => null });
+  }, { now: context.now, onMissingState: () => null, op: 'advance_timer' });
 
   if (!result) return;
   if (result.kind === 'early') {
@@ -536,11 +537,32 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
 }
 
+async function getPresenceStrict(matchId: string, userId: string): Promise<number | null> {
+  if (!auction2StateStore.getPresence) return null;
+  return auction2StateStore.getPresence(matchId, userId);
+}
+
+async function ensurePresenceStrict(matchId: string, userId: string): Promise<number | null> {
+  if (!auction2StateStore.ensurePresence) return null;
+  return auction2StateStore.ensurePresence(matchId, userId);
+}
+
+async function bumpPresenceSafe(matchId: string, userId: string): Promise<number | null> {
+  if (!auction2StateStore.bumpPresence) return null;
+  return auction2StateStore.bumpPresence(matchId, userId).catch((error) => {
+    logger.warn({ err: error, matchId, userId }, 'Auction 2.0: failed to bump presence generation');
+    return null;
+  });
+}
+
 export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer): Promise<void> {
   const context = engineContext();
-  const result = await auction2StateStore.mutate<
-    { before: Auction2MatchState; saved: Auction2MatchState; amount: number | null; back?: boolean } | null
-  >(payload.matchId, async (current) => {
+  type BotMutResult =
+    | { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState; amount: number | null; back?: boolean }
+    | { kind: 'check_presence'; userId: string }
+    | null;
+
+  let result = await auction2StateStore.mutate<BotMutResult>(payload.matchId, async (current) => {
     // Planned against an older state: whoever changed it re-planned every bot.
     if (current.version !== payload.stateVersion || current.currentLot?.lotId !== payload.lotId) return skipAuction2(null);
     // Past the deadline the lot is closed to everyone, a bot included, even if the clock timer has yet to run.
@@ -548,11 +570,19 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
     if (!closesAt || context.now().getTime() > Date.parse(closesAt)) return skipAuction2(null);
     const absent = current.seats.find((seat) => seat.seatId === payload.seatId && awayFolds(current, seat));
     if (absent) {
-      // Never for a manager who is in fact here (a mark that outlived his reconnect): his seat is given back instead.
-      if (absent.userId && await userIsPresent(io, current.matchId, absent.userId)) {
-        return saveAuction2(applyAway(current, absent.seatId, false, context), (saved) => ({ before: current, saved, amount: null, back: true }));
+      if (absent.userId) {
+        // Fast path: if Redis presence already advanced past awayPresenceGen, restore the reconnected manager immediately (<1ms).
+        if (absent.awayPresenceGen !== undefined) {
+          const currentGen = await getPresenceStrict(current.matchId, absent.userId);
+          if (currentGen !== null && currentGen !== absent.awayPresenceGen) {
+            return saveAuction2(applyAway(current, absent.seatId, false, context), (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null, back: true }));
+          }
+        }
+        // Before folding an away human seat, release the match lock first and verify live socket presence outside the lock
+        // (protects both mixed-version rolling deploys and missing/expired generations without ever holding the lock on fetchSockets()).
+        return skipAuction2({ kind: 'check_presence' as const, userId: absent.userId });
       }
-      return saveAuction2(applyOut(current, payload.seatId, context), (saved) => ({ before: current, saved, amount: null }));
+      return saveAuction2(applyOut(current, payload.seatId, context), (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null }));
     }
     const decision = decideAuction2Bot(current, payload.seatId, BOT_TIMING);
     if (decision.action === 'wait') return skipAuction2(null);
@@ -560,19 +590,52 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
       if (decision.action === 'out') {
         return saveAuction2(
           applyOut(current, payload.seatId, context),
-          (saved) => ({ before: current, saved, amount: null })
+          (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null })
         );
       }
       return saveAuction2(
         applyBid(current, payload.seatId, decision.amount, context),
-        (saved) => ({ before: current, saved, amount: decision.amount as number | null })
+        (saved) => ({ kind: 'saved' as const, before: current, saved, amount: decision.amount as number | null })
       );
     } catch (error) {
-      logger.warn({ error, matchId: payload.matchId, seatId: payload.seatId }, 'Auction 2.0 bot bid rejected');
+      logger.warn({ err: error, error, matchId: payload.matchId, seatId: payload.seatId }, 'Auction 2.0 bot bid rejected');
       return skipAuction2(null);
     }
-  }, { now: context.now, onMissingState: () => null });
-  if (!result) return;
+  }, { now: context.now, onMissingState: () => null, op: 'bot_timer' });
+
+  // Phase 2: check cross-replica presence OUTSIDE the match lock, fenced by an initialized presence generation before fetchSockets().
+  if (result?.kind === 'check_presence') {
+    const checkUserId = result.userId;
+    const genBeforeFetch = await ensurePresenceStrict(payload.matchId, checkUserId);
+    const present = await userIsPresent(io, payload.matchId, checkUserId);
+    if (!present && genBeforeFetch !== null) {
+      const genAfterFetch = await getPresenceStrict(payload.matchId, checkUserId);
+      // A reconnect occurred while fetchSockets() ran: let the reconnect win without folding.
+      if (genAfterFetch !== genBeforeFetch) return;
+    }
+    result = await auction2StateStore.mutate<BotMutResult>(payload.matchId, async (current) => {
+      if (current.version !== payload.stateVersion || current.currentLot?.lotId !== payload.lotId) return skipAuction2(null);
+      const closesAt = current.currentLot?.clockEndsAt;
+      if (!closesAt || context.now().getTime() > Date.parse(closesAt)) return skipAuction2(null);
+      const absent = current.seats.find((seat) => seat.seatId === payload.seatId && awayFolds(current, seat));
+      if (!absent || absent.userId !== checkUserId) return skipAuction2(null);
+      if (present) {
+        return saveAuction2(applyAway(current, absent.seatId, false, context), (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null, back: true }));
+      }
+      if (genBeforeFetch !== null) {
+        const latestGen = await getPresenceStrict(current.matchId, checkUserId);
+        if (latestGen !== genBeforeFetch) return skipAuction2(null);
+        return saveAuction2(
+          applyOut(current, payload.seatId, context),
+          (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null }),
+          { presenceFence: { matchId: current.matchId, userId: checkUserId, expected: genBeforeFetch }, onPresenceChanged: () => null }
+        );
+      }
+      return saveAuction2(applyOut(current, payload.seatId, context), (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null }));
+    }, { now: context.now, onMissingState: () => null, op: 'bot_timer_away' });
+  }
+
+  if (!result || result.kind !== 'saved') return;
   // In the silent auction the table is told that a manager has written, never what (nor that it was nothing).
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, result.back ? { type: 'back', seatId: payload.seatId } : result.before.currentLot?.silentFrom ? { type: 'sealed', seatId: payload.seatId } : result.amount === null
     ? { type: 'out', seatId: payload.seatId }
@@ -733,6 +796,7 @@ export async function startAuction2MatchForHumans(
   if (!friendly) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
+    await bumpPresenceSafe(saved.matchId, player.userId);
   }
   // A matched manager who is already gone starts his grace clock now, not at his first missed lot.
   await Promise.all(input.humanPlayers.map((player) => armDisconnectIfAbsent(io, saved.matchId, player.userId)));
@@ -743,7 +807,7 @@ export async function startAuction2MatchForHumans(
     saved = await auction2StateStore.mutate(saved.matchId, (current) => saveAuction2(
       { ...current, firstLotAt: new Date(prematch.countdownEndsAtMs + FORMATION_PICK_MS).toISOString() },
       (next) => next
-    ), { now: context.now });
+    ), { now: context.now, op: 'prematch_countdown' });
   }
 
   const startedAt = new Date().toISOString();
@@ -815,6 +879,7 @@ export async function handleAuction2Bid(
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'bid',
     });
     const sealed = Boolean(result.before.currentLot?.silentFrom);
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, sealed
@@ -822,7 +887,7 @@ export async function handleAuction2Bid(
       : { type: 'bid', seatId: result.seatId, amount: input.amount }));
     if (sealed) confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'bid', matchId: input.matchId });
   }
 }
 
@@ -900,15 +965,16 @@ export async function handleAuction2Formation(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      const picked = applyFormation(current, seat.seatId, input.formation, input.ready ?? false, context);
+      const picked = applyFormation(back(current, seat, context), seat.seatId, input.formation, input.ready ?? false, context);
       return saveAuction2(openFirstLotEarly(current, picked, context.now().getTime()), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'formation',
     });
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'formation', matchId: input.matchId });
   }
 }
 
@@ -922,14 +988,15 @@ export async function handleAuction2Lineup(
     const context = engineContext();
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyLineup(current, seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
+      return saveAuction2(applyLineup(back(current, seat, context), seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'lineup',
     });
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'lineup', matchId: input.matchId });
   }
 }
 
@@ -944,15 +1011,16 @@ export async function handleAuction2Tactic(
     const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_busy_elsewhere');
     const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(prepareTransferWindow(applyTactic(current, seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
+      return saveAuction2(prepareTransferWindow(applyTactic(back(current, seat, context), seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'tactic',
     }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
     if (result.saved.phase === 'tournament') confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'tactic', matchId: input.matchId });
   }
 }
 
@@ -994,7 +1062,7 @@ export async function handleAuction2Transfer(
       const seat = requireSeat(current, userId);
       let next: Auction2MatchState;
       try {
-        next = chooseTransfer(current, seat.seatId, input.choice, context.now().getTime());
+        next = chooseTransfer(back(current, seat, context), seat.seatId, input.choice, context.now().getTime());
       } catch (error) {
         if (error instanceof Auction2TransferError) throw new Auction2ActionError('auction2_transfer_refused', error.message);
         throw error;
@@ -1003,11 +1071,12 @@ export async function handleAuction2Transfer(
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'transfer',
     }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
     confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'transfer', matchId: input.matchId });
   }
 }
 
@@ -1028,12 +1097,13 @@ export async function handleAuction2Out(
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'out',
     });
     const sealed = Boolean(result.before.currentLot?.silentFrom);
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: sealed ? 'sealed' : 'out', seatId: result.seatId }));
     if (sealed) confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'out', matchId: input.matchId });
   }
 }
 
@@ -1072,7 +1142,7 @@ export async function handleAuction2React(io: QuizballServer, socket: QuizballSo
     if (!emotesOf(seat).includes(input.kind as Auction2Reaction)) return;
     io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: input.kind as Auction2Reaction, at: new Date(now).toISOString() });
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'react', matchId: input.matchId });
   }
 }
 
@@ -1088,10 +1158,11 @@ export async function handleAuction2Speed(io: QuizballServer, socket: QuizballSo
     }, {
       now: context.now,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'speed',
     });
     if (result) await afterSave(io, result.saved, { type: 'speed', speed: input.speed });
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'speed', matchId: input.matchId });
   }
 }
 
@@ -1115,7 +1186,8 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
 
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
-  socket.join(room(matchId));
+  await socket.join(room(matchId));
+  await bumpPresenceSafe(matchId, userId);
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);
   socket.emit('auction2:state', {
     matchId,
@@ -1132,28 +1204,49 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
   });
   // He was away and is back: the table is told, and his seat is his again.
   // (Asked of the saved state, not of the one read above: a disconnect may have marked him since.)
-  await markAway(io, matchId, userId, false);
+  await markAway(io, matchId, userId, false, null, async () => !socket.disconnected);
+  // Gone again meanwhile: the clock his disconnect started may be the one stopped above.
+  if (socket.disconnected) await armDisconnectIfAbsent(io, matchId, userId, socket.id);
   return true;
 }
 
 /**
  * Writes down that a manager's connection is gone (his seat then folds for him and no vote waits for him), or that
- * he is back, and tells the table. `stillSo` is asked once the match is locked: a mark that lost a race to a
- * reconnect is not written.
+ * he is back, and tells the table. Fenced by Redis presence generation (never cross-replica fetchSockets inside the
+ * match lock) so a mark that lost a race to a reconnect is skipped atomically.
  */
-async function markAway(io: QuizballServer, matchId: string, userId: string, away: boolean, stillSo?: () => Promise<boolean>): Promise<void> {
+async function markAway(
+  io: QuizballServer,
+  matchId: string,
+  userId: string,
+  away: boolean,
+  expectedPresenceGen?: number | null,
+  localCheck?: () => Promise<boolean>
+): Promise<void> {
   try {
     const context = engineContext();
     const result = await auction2StateStore.mutate<{ saved: Auction2MatchState; seatId: string } | null>(matchId, async (current) => {
       const seat = findAuction2SeatByUserId(current, userId);
       if (!seat || seat.forfeited || seat.leftReplay || current.phase === 'finished') return skipAuction2(null);
-      if (stillSo && !(await stillSo())) return skipAuction2(null);
-      const next = applyAway(current, seat.seatId, away, context);
-      return next === current ? skipAuction2(null) : saveAuction2(next, (saved) => ({ saved, seatId: seat.seatId }));
-    }, { now: context.now, onMissingState: () => null });
+      if (localCheck && !(await localCheck())) return skipAuction2(null);
+      if (away && expectedPresenceGen !== null && expectedPresenceGen !== undefined) {
+        const latestGen = await getPresenceStrict(matchId, userId);
+        if (latestGen !== expectedPresenceGen) return skipAuction2(null);
+      }
+      const awayGen = away && expectedPresenceGen !== null && expectedPresenceGen !== undefined ? expectedPresenceGen : undefined;
+      const next = applyAway(current, seat.seatId, away, context, awayGen);
+      if (next === current) return skipAuction2(null);
+      return saveAuction2(
+        next,
+        (saved) => ({ saved, seatId: seat.seatId }),
+        awayGen !== undefined
+          ? { presenceFence: { matchId, userId, expected: awayGen }, onPresenceChanged: () => null }
+          : undefined
+      );
+    }, { now: context.now, onMissingState: () => null, op: away ? 'mark_away' : 'mark_back' });
     if (result) await afterSave(io, result.saved, { type: away ? 'away' : 'back', seatId: result.seatId });
   } catch (error) {
-    logger.warn({ error, matchId, userId, away }, 'Auction 2.0: failed to mark a seat away or back');
+    logger.warn({ err: error, error, matchId, userId, away }, 'Auction 2.0: failed to mark a seat away or back');
   }
 }
 
@@ -1195,7 +1288,7 @@ export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSoc
     }
     await returnToAuction2(io, socket, matchId);
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'sync', matchId });
   }
 }
 
@@ -1214,16 +1307,37 @@ async function armDisconnectIfAbsent(
   exceptSocketId?: string
 ): Promise<void> {
   try {
+    // Initialize a positive presence generation before fetchSockets() so a concurrent reconnect cannot bypass the fence.
+    const genBefore = await ensurePresenceStrict(matchId, userId);
     if (await userIsPresent(io, matchId, userId, exceptSocketId)) return;
-    await scheduleRealtimeTimer(
-      'auction2_disconnect',
-      `${matchId}:${userId}`,
-      new Date(Date.now() + DISCONNECT_GRACE_MS),
-      { kind: 'auction2_disconnect', matchId, userId }
-    );
-    await markAway(io, matchId, userId, true, async () => !(await userIsPresent(io, matchId, userId, exceptSocketId)));
+    if (genBefore !== null) {
+      const genAfter = await getPresenceStrict(matchId, userId);
+      if (genAfter !== genBefore) return;
+    }
+    const expiresAtMs = Date.now() + DISCONNECT_GRACE_MS;
+    const payload: DisconnectTimer = {
+      kind: 'auction2_disconnect',
+      matchId,
+      userId,
+      expiresAtMs,
+      ...(genBefore !== null ? { presenceGen: genBefore } : {}),
+    };
+    if (genBefore !== null) {
+      const scheduled = await scheduleRealtimeTimer(
+        'auction2_disconnect',
+        `${matchId}:${userId}`,
+        new Date(expiresAtMs),
+        payload,
+        { fence: { key: auction2PresenceKey(matchId, userId), expected: String(genBefore) } }
+      );
+      // Atomic timer fence saw a reconnect before scheduling: do not overwrite a newer timer or mark away.
+      if (!scheduled) return;
+    } else {
+      await scheduleRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`, new Date(expiresAtMs), payload);
+    }
+    await markAway(io, matchId, userId, true, genBefore);
   } catch (error) {
-    logger.warn({ error, matchId, userId }, 'Auction 2.0: failed to arm disconnect grace');
+    logger.warn({ err: error, error, matchId, userId }, 'Auction 2.0: failed to arm disconnect grace');
   }
 }
 
@@ -1237,18 +1351,46 @@ export async function forfeitAuction2Seat(
   matchId: string,
   userId: string,
   reason: 'quit' | 'disconnect',
-  /** Asked again once the match lock is held: a manager who came back while this call waited keeps his seat. */
-  stillGone?: () => Promise<boolean>
+  /** Expected Redis presence generation for disconnect forfeits (checked atomically at save time, never via fetchSockets under lock). */
+  expectedPresenceGen?: number | null
 ): Promise<void> {
   const context = engineContext();
+  const fenceGen = reason === 'disconnect' && expectedPresenceGen !== null && expectedPresenceGen !== undefined ? expectedPresenceGen : undefined;
   const result = await auction2StateStore.mutate<
-    { before: Auction2MatchState; saved: Auction2MatchState; seatId: string } | 'watching_only' | null
+    | { before: Auction2MatchState; saved: Auction2MatchState; seatId: string }
+    | { recoveredAway: Auction2MatchState; seatId: string; rearmGraceAtMs: number }
+    | { rearmGraceAtMs: number }
+    | 'watching_only'
+    | null
   >(
     matchId,
     async (current) => {
       const seat = findAuction2SeatByUserId(current, userId);
       if (!seat || seat.forfeited || current.phase === 'finished') return skipAuction2(null);
-      if (stillGone && !(await stillGone())) return skipAuction2(null);
+      if (fenceGen !== undefined) {
+        const latestGen = await getPresenceStrict(matchId, userId);
+        if (latestGen !== fenceGen) return skipAuction2(null);
+      }
+      // Every disconnect forfeit must revalidate live away state and elapsed grace (protects mixed-version rolling deploys
+      // where an older replica may reconnect or set a fresh legacy away mark without bumping presenceGen).
+      if (reason === 'disconnect') {
+        if (!seat.awaySince) {
+          // If the initial away write failed (e.g., lock contention) while the player stayed absent under the same
+          // presence generation, recover the away mark atomically under the fence and re-arm full grace.
+          if (fenceGen === undefined) return skipAuction2(null);
+          const recovered = applyAway(current, seat.seatId, true, context, fenceGen);
+          const rearmGraceAtMs = context.now().getTime() + DISCONNECT_GRACE_MS;
+          return saveAuction2(
+            recovered,
+            (saved) => ({ recoveredAway: saved, seatId: seat.seatId, rearmGraceAtMs }),
+            { presenceFence: { matchId, userId, expected: fenceGen }, onPresenceChanged: () => null }
+          );
+        }
+        const expiresAtMs = Date.parse(seat.awaySince) + DISCONNECT_GRACE_MS;
+        if (Number.isFinite(expiresAtMs) && context.now().getTime() < expiresAtMs) {
+          return skipAuction2({ rearmGraceAtMs: expiresAtMs });
+        }
+      }
       // The squad is built and the league is only being shown: walking away
       // from the replay is not quitting the match, and costs nothing.
       if (current.phase === 'tournament') {
@@ -1258,13 +1400,41 @@ export async function forfeitAuction2Seat(
         return saveAuction2(markLeftReplay(current, seat.seatId, context), () => 'watching_only' as const);
       }
       // A manager who leaves while the others are ready is no longer anyone to wait for.
-      return saveAuction2(openFirstLotEarly(current, applyForfeit(current, seat.seatId, context, reason === 'quit'), context.now().getTime()), (saved) => ({
-        before: current, saved, seatId: seat.seatId,
-      }));
+      return saveAuction2(
+        openFirstLotEarly(current, applyForfeit(current, seat.seatId, context, reason === 'quit'), context.now().getTime()),
+        (saved) => ({ before: current, saved, seatId: seat.seatId }),
+        fenceGen !== undefined
+          ? { presenceFence: { matchId, userId, expected: fenceGen }, onPresenceChanged: () => null }
+          : undefined
+      );
     },
-    { now: context.now, onMissingState: () => null }
+    { now: context.now, onMissingState: () => null, op: reason === 'quit' ? 'quit_forfeit' : 'disconnect_forfeit' }
   );
   if (!result) return;
+  if (typeof result === 'object' && 'rearmGraceAtMs' in result) {
+    if ('recoveredAway' in result) {
+      await afterSave(io, result.recoveredAway, { type: 'away', seatId: result.seatId });
+    }
+    const rearmPayload: DisconnectTimer = {
+      kind: 'auction2_disconnect',
+      matchId,
+      userId,
+      expiresAtMs: result.rearmGraceAtMs,
+      ...(fenceGen !== undefined ? { presenceGen: fenceGen } : {}),
+    };
+    if (fenceGen !== undefined) {
+      await scheduleRealtimeTimer(
+        'auction2_disconnect',
+        `${matchId}:${userId}`,
+        new Date(result.rearmGraceAtMs),
+        rearmPayload,
+        { onlyIfAbsent: true, fence: { key: auction2PresenceKey(matchId, userId), expected: String(fenceGen) } }
+      );
+    } else {
+      await scheduleRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`, new Date(result.rearmGraceAtMs), rearmPayload, { onlyIfAbsent: true });
+    }
+    return;
+  }
   if (result === 'watching_only') {
     // A disconnect during the replay changes nothing: he can come back to it, and is paid at the end either way.
     if (reason === 'disconnect') return;
@@ -1329,13 +1499,47 @@ export async function handleAuction2Forfeit(io: QuizballServer, socket: Quizball
   try {
     await forfeitAuction2Seat(io, matchId, requireUserId(socket), 'quit');
   } catch (error) {
-    emitError(socket, error);
+    emitError(socket, error, { action: 'forfeit', matchId });
   }
 }
 
 export async function runAuction2DisconnectTimer(io: QuizballServer, payload: DisconnectTimer): Promise<void> {
+  // Reject early execution when an old ZSET pop read a newly overwritten payload for a fresh grace period.
+  if (payload.expiresAtMs !== undefined && Date.now() < payload.expiresAtMs) {
+    if (payload.presenceGen !== undefined) {
+      const currentGen = await getPresenceStrict(payload.matchId, payload.userId);
+      if (currentGen === payload.presenceGen) {
+        await scheduleRealtimeTimer(
+          'auction2_disconnect',
+          `${payload.matchId}:${payload.userId}`,
+          new Date(payload.expiresAtMs),
+          payload,
+          { onlyIfAbsent: true, fence: { key: auction2PresenceKey(payload.matchId, payload.userId), expected: String(payload.presenceGen) } }
+        );
+      }
+    }
+    return;
+  }
+
+  if (payload.presenceGen !== undefined) {
+    // Versioned disconnect timer: let transient Redis errors propagate so the scheduler retries rather than dropping the timer.
+    const genBefore = await getPresenceStrict(payload.matchId, payload.userId);
+    if (genBefore !== payload.presenceGen) return;
+    if (await userIsPresent(io, payload.matchId, payload.userId)) return;
+    const genAfter = await getPresenceStrict(payload.matchId, payload.userId);
+    if (genAfter !== payload.presenceGen) return;
+    await forfeitAuction2Seat(io, payload.matchId, payload.userId, 'disconnect', payload.presenceGen);
+    return;
+  }
+
+  // Legacy unversioned timer (rolling deploy): ensure a positive generation BEFORE fetchSockets() and enforce full grace inside the lock.
+  const genBefore = await ensurePresenceStrict(payload.matchId, payload.userId);
   if (await userIsPresent(io, payload.matchId, payload.userId)) return;
-  await forfeitAuction2Seat(io, payload.matchId, payload.userId, 'disconnect', async () => !(await userIsPresent(io, payload.matchId, payload.userId)));
+  if (genBefore !== null) {
+    const genAfter = await getPresenceStrict(payload.matchId, payload.userId);
+    if (genAfter !== genBefore) return;
+  }
+  await forfeitAuction2Seat(io, payload.matchId, payload.userId, 'disconnect', genBefore);
 }
 
 // ── Socket lifecycle ─────────────────────────────────────────────────────────

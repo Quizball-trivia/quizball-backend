@@ -625,7 +625,22 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     }
   });
 
-  it('Admin-only local desk editors API: editor gets 403 on all 3; refuses guest/bot/banned/deleted/ambiguous/unknown; add is idempotent, preserves role/coins, audits, and switch-off revokes on next request', async () => {
+  it('Admin-only local desk editors API: enforces authoritative Supabase ownership (rejects stale public email, unlinked auth owner, two auth matches, contradictions, guest/bot/banned/deleted/admin), preserves role/coins, audits, and revokes on next request', async () => {
+    // Ensure Supabase auth.users has email + last_sign_in_at columns in the test DB.
+    await sql`ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS email text`;
+    await sql`ALTER TABLE auth.users ADD COLUMN IF NOT EXISTS last_sign_in_at timestamptz`;
+
+    const linkSupabase = async (authId: string, userId: string, authEmail: string, identityEmail: string | null = authEmail) => {
+      await sql`
+        INSERT INTO auth.users (id, email, last_sign_in_at)
+        VALUES (${authId}::uuid, ${authEmail}, now())
+        ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email, last_sign_in_at = EXCLUDED.last_sign_in_at`;
+      await sql`
+        INSERT INTO public.user_identities (user_id, provider, subject, email)
+        VALUES (${userId}::uuid, 'supabase', ${authId}, ${identityEmail})
+        ON CONFLICT (provider, subject) DO UPDATE SET user_id = EXCLUDED.user_id, email = EXCLUDED.email`;
+    };
+
     // 1. Local editor MUST get 403 on all three admin-only endpoints
     const edGet = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk-editors', token: 'tok-editor' });
     expect(edGet.status).toBe(403);
@@ -645,7 +660,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     });
     expect(edDel.status).toBe(403);
 
-    // 2. Unknown email -> 404 "This person must sign in once first." (no user created, no invite sent)
+    // 2. Completely unknown email -> 404 "Ask this person to sign in to Quizball once, then try again."
     const unknownRes = await guarded.send({
       method: 'POST',
       path: '/api/v1/admin/harness/local-desk-editors',
@@ -653,15 +668,84 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       body: { email: 'never-signed-in@example.invalid' },
     });
     expect(unknownRes.status).toBe(404);
-    expect(JSON.stringify(unknownRes.body)).toMatch(/sign in once first/i);
+    expect(JSON.stringify(unknownRes.body)).toContain('Ask this person to sign in to Quizball once, then try again.');
 
-    // 3. Guest, bot, banned, deleted, pending-deletion, and admin accounts are ALL refused
+    // 3. Stale public.users.email / user_identities.email with NO current auth.users match -> MUST REFUSE (409)!
+    const staleUserId = '00000000-0000-4000-8000-00000000b301';
+    const staleAuthId = '00000000-0000-4000-8000-00000000a301';
+    await sql`
+      INSERT INTO public.users (id, email, nickname, role)
+      VALUES (${staleUserId}::uuid, 'old-email@example.invalid', 'Stale User', 'user')
+      ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`;
+    // User changed their Supabase email to new-email@example.invalid, leaving old-email stale in public tables:
+    await linkSupabase(staleAuthId, staleUserId, 'new-email@example.invalid', 'old-email@example.invalid');
+    const staleRes = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: 'old-email@example.invalid' },
+    });
+    expect(staleRes.status).toBe(409);
+
+    // 4. Email now owned by a NEW Supabase auth.users account WITHOUT a Quizball identity -> MUST REFUSE (404), NEVER grant to staleUserId!
+    const newOwnerAuthId = '00000000-0000-4000-8000-00000000a302';
+    await sql`
+      INSERT INTO auth.users (id, email, last_sign_in_at)
+      VALUES (${newOwnerAuthId}::uuid, 'old-email@example.invalid', now())
+      ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`;
+    const unlinkedRes = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: 'old-email@example.invalid' },
+    });
+    expect(unlinkedRes.status).toBe(404);
+    expect(JSON.stringify(unlinkedRes.body)).toContain('Ask this person to sign in to Quizball once, then try again.');
+    expect(await sql`SELECT 1 FROM harness.local_desk_editors WHERE user_id = ${staleUserId}::uuid`).toHaveLength(0);
+
+    // 5. Two auth.users matches for the same email -> MUST REFUSE (409)!
+    const twoAuth1 = '00000000-0000-4000-8000-00000000a303';
+    const twoAuth2 = '00000000-0000-4000-8000-00000000a304';
+    const twoAuthEmail = 'two-auth@example.invalid';
+    await sql`
+      INSERT INTO auth.users (id, email, last_sign_in_at)
+      VALUES (${twoAuth1}::uuid, ${twoAuthEmail}, now()), (${twoAuth2}::uuid, ${twoAuthEmail}, now())
+      ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`;
+    const twoAuthRes = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: twoAuthEmail },
+    });
+    expect(twoAuthRes.status).toBe(409);
+
+    // 6. Contradiction: auth.users -> targetUser, while ANOTHER Quizball account still holds that email in public.users -> MUST REFUSE (409)!
+    const contraUser1 = '00000000-0000-4000-8000-00000000b305';
+    const contraUser2 = '00000000-0000-4000-8000-00000000b306';
+    const contraAuth = '00000000-0000-4000-8000-00000000a305';
+    const contraEmail = 'contra@example.invalid';
+    await sql`
+      INSERT INTO public.users (id, email, nickname, role)
+      VALUES
+        (${contraUser1}::uuid, ${contraEmail}, 'Contra One', 'user'),
+        (${contraUser2}::uuid, ${contraEmail}, 'Contra Two', 'user')
+      ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`;
+    await linkSupabase(contraAuth, contraUser1, contraEmail);
+    const contraRes = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: contraEmail },
+    });
+    expect(contraRes.status).toBe(409);
+
+    // 7. Guest, bot, banned, deleted, pending-deletion, and admin accounts (even with valid Supabase auth!) are ALL refused (422)
     const badUsers = [
-      { id: '00000000-0000-4000-8000-00000000b101', email: 'guest-ed@example.invalid', extra: 'is_guest = true' },
-      { id: '00000000-0000-4000-8000-00000000b102', email: 'bot-ed@example.invalid', extra: "is_ai = true, ai_kind = 'persistent'" },
-      { id: '00000000-0000-4000-8000-00000000b103', email: 'banned-ed@example.invalid', extra: 'is_banned = true' },
-      { id: '00000000-0000-4000-8000-00000000b104', email: 'deleted-ed@example.invalid', extra: 'is_deleted = true' },
-      { id: '00000000-0000-4000-8000-00000000b105', email: 'pending-ed@example.invalid', extra: 'pending_deletion_at = now()' },
+      { id: '00000000-0000-4000-8000-00000000b101', authId: '00000000-0000-4000-8000-00000000a101', email: 'guest-ed@example.invalid', extra: 'is_guest = true' },
+      { id: '00000000-0000-4000-8000-00000000b102', authId: '00000000-0000-4000-8000-00000000a102', email: 'bot-ed@example.invalid', extra: "is_ai = true, ai_kind = 'persistent'" },
+      { id: '00000000-0000-4000-8000-00000000b103', authId: '00000000-0000-4000-8000-00000000a103', email: 'banned-ed@example.invalid', extra: 'is_banned = true' },
+      { id: '00000000-0000-4000-8000-00000000b104', authId: '00000000-0000-4000-8000-00000000a104', email: 'deleted-ed@example.invalid', extra: 'is_deleted = true' },
+      { id: '00000000-0000-4000-8000-00000000b105', authId: '00000000-0000-4000-8000-00000000a105', email: 'pending-ed@example.invalid', extra: 'pending_deletion_at = now()' },
     ];
     for (const u of badUsers) {
       await sql`
@@ -669,6 +753,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
         VALUES (${u.id}::uuid, ${u.email}, ${`Bad ${u.id.slice(-4)}`}, 'user')
         ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`;
       await sql.unsafe(`UPDATE public.users SET ${u.extra} WHERE id = '${u.id}'::uuid`);
+      await linkSupabase(u.authId, u.id, u.email);
       const res = await guarded.send({
         method: 'POST',
         path: '/api/v1/admin/harness/local-desk-editors',
@@ -678,7 +763,8 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       expect(res.status).toBe(422);
     }
 
-    // Admin account refused (already has access)
+    const adminAuthId = '00000000-0000-4000-8000-00000000a109';
+    await linkSupabase(adminAuthId, HQ_ADMIN_ID, 'hq-admin-test@example.invalid');
     const adminSelf = await guarded.send({
       method: 'POST',
       path: '/api/v1/admin/harness/local-desk-editors',
@@ -687,28 +773,13 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     });
     expect(adminSelf.status).toBe(422);
 
-    // 4. Two matching accounts -> 409 refused
-    const dup1 = '00000000-0000-4000-8000-00000000b201';
-    const dup2 = '00000000-0000-4000-8000-00000000b202';
-    const dupEmail = 'dup-ed@example.invalid';
-    await sql`
-      INSERT INTO public.users (id, email, nickname, role)
-      VALUES
-        (${dup1}::uuid, ${dupEmail}, 'Dup One', 'user'),
-        (${dup2}::uuid, ${dupEmail}, 'Dup Two', 'user')
-      ON CONFLICT (id) DO NOTHING`;
-    const dupRes = await guarded.send({
-      method: 'POST',
-      path: '/api/v1/admin/harness/local-desk-editors',
-      token: 'tok-admin',
-      body: { email: dupEmail },
-    });
-    expect(dupRes.status).toBe(409);
-
-    // 5. Valid player: set known coins, verify before=403, add -> 201, preserves role & coins & partner_operator_memberships, writes audit
+    // 8. Normal case: valid player with current verified Supabase auth email (even when public.users.email differs!)
+    const plainAuthId = '00000000-0000-4000-8000-00000000a110';
+    const verifiedPlainEmail = 'plain-verified@example.invalid';
     await sql`DELETE FROM harness.local_desk_editors WHERE user_id = ${PLAIN_USER_ID}::uuid`;
     await sql`DELETE FROM public.audit_logs WHERE entity_type = 'local_desk_editor' AND entity_id = ${PLAIN_USER_ID}::uuid`;
-    await sql`UPDATE public.users SET coins = 777, role = 'user' WHERE id = ${PLAIN_USER_ID}::uuid`;
+    await sql`UPDATE public.users SET coins = 777, role = 'user', email = 'plain-old-public@example.invalid' WHERE id = ${PLAIN_USER_ID}::uuid`;
+    await linkSupabase(plainAuthId, PLAIN_USER_ID, verifiedPlainEmail, null);
 
     const beforeMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
     expect(beforeMe.status).toBe(403);
@@ -717,12 +788,13 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       method: 'POST',
       path: '/api/v1/admin/harness/local-desk-editors',
       token: 'tok-admin',
-      body: { email: 'PLAIN-PLAYER@EXAMPLE.INVALID' },
+      body: { email: 'PLAIN-VERIFIED@EXAMPLE.INVALID' },
     });
     expect(add1.status).toBe(201);
-    const add1Body = add1.body as { alreadyActive: boolean; editor: { userId: string } };
+    const add1Body = add1.body as { alreadyActive: boolean; editor: { userId: string; email: string } };
     expect(add1Body.alreadyActive).toBe(false);
     expect(add1Body.editor.userId).toBe(PLAIN_USER_ID);
+    expect(add1Body.editor.email).toBe(verifiedPlainEmail);
 
     // Role, coins, and partner_operator_memberships untouched
     const [playerAfter] = await sql<Array<{ role: string; coins: number }>>`
@@ -736,23 +808,24 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     const afterAddMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
     expect(afterAddMe.status).toBe(200);
 
-    // List includes the newly added editor
+    // List displays the current verified Supabase email (NOT the stale public.users.email)
     const listRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk-editors', token: 'tok-admin' });
     expect(listRes.status).toBe(200);
-    const listBody = listRes.body as { items: Array<{ userId: string }> };
-    expect(listBody.items.some((i) => i.userId === PLAIN_USER_ID)).toBe(true);
+    const listBody = listRes.body as { items: Array<{ userId: string; email: string | null }> };
+    const listedPlain = listBody.items.find((i) => i.userId === PLAIN_USER_ID);
+    expect(listedPlain?.email).toBe(verifiedPlainEmail);
 
-    // 6. Second add is harmless (200, alreadyActive: true)
+    // 9. Second add is harmless (200, alreadyActive: true)
     const add2 = await guarded.send({
       method: 'POST',
       path: '/api/v1/admin/harness/local-desk-editors',
       token: 'tok-admin',
-      body: { email: 'plain-player@example.invalid' },
+      body: { email: verifiedPlainEmail },
     });
     expect(add2.status).toBe(200);
     expect((add2.body as { alreadyActive: boolean }).alreadyActive).toBe(true);
 
-    // 7. Switch off works immediately on the very next request + writes audit row
+    // 10. Switch off works immediately on the very next request + writes audit row
     const delRes = await guarded.send({
       method: 'DELETE',
       path: `/api/v1/admin/harness/local-desk-editors/${PLAIN_USER_ID}`,
@@ -773,7 +846,21 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       { action: 'local_desk_editor.disable', user_id: HQ_ADMIN_ID },
     ]);
 
-    // Cleanup extra test users
-    await sql`DELETE FROM public.users WHERE id = ANY(${sql.array([...badUsers.map((u) => u.id), dup1, dup2])}::uuid[])`;
+    // Cleanup extra test rows
+    const extraAuthIds = [
+      staleAuthId,
+      newOwnerAuthId,
+      twoAuth1,
+      twoAuth2,
+      contraAuth,
+      adminAuthId,
+      plainAuthId,
+      ...badUsers.map((u) => u.authId),
+    ];
+    const extraUserIds = [staleUserId, contraUser1, contraUser2, ...badUsers.map((u) => u.id)];
+    await sql`DELETE FROM public.user_identities WHERE subject = ANY(${sql.array(extraAuthIds)}::text[])`;
+    await sql`DELETE FROM auth.users WHERE id = ANY(${sql.array(extraAuthIds)}::uuid[])`;
+    await sql`DELETE FROM public.users WHERE id = ANY(${sql.array(extraUserIds)}::uuid[])`;
+    await sql`UPDATE public.users SET email = 'plain-player@example.invalid' WHERE id = ${PLAIN_USER_ID}::uuid`;
   });
 });

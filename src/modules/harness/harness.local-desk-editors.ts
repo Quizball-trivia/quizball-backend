@@ -5,6 +5,13 @@
  * and email masking from `partner-staff-invites.ts`, plus the shared `user_identity:supabase`
  * advisory lock. Never alters `public.users` (role, coins, tickets, or existing rights),
  * never creates partner staff memberships, and never sends an invite email without owner approval.
+ *
+ * Ownership rule (local-desk-10.md P1):
+ * - Requires EXACTLY ONE current Supabase account (`auth.users`) with the given email.
+ * - Re-checks `auth.users` inside the transaction AFTER taking the `user_identity:supabase` advisory lock.
+ * - Its `provider = 'supabase'` identity in `public.user_identities` must belong to EXACTLY ONE eligible Quizball account.
+ * - `public.users.email` / `public.user_identities.email` is NEVER sufficient on its own.
+ * - If any other Quizball account still holds that email in `public.users` or `public.user_identities`, refuses with a plain sentence.
  */
 import { z } from 'zod';
 import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
@@ -18,6 +25,9 @@ import {
 import { maskEmail } from '../partners/partner-staff-invites.js';
 
 type Db = typeof sql;
+
+const SIGN_IN_FIRST_MESSAGE = 'Ask this person to sign in to Quizball once, then try again.';
+const UUID_RE_SQL = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 
 export const localDeskEditorAddBodySchema = z
   .object({ email: z.string().trim().toLowerCase().max(254).email() })
@@ -42,7 +52,43 @@ interface EditorRow {
   created_at: Date;
 }
 
+async function authUsersHasEmailColumn(db: Db): Promise<boolean> {
+  const [hasCol] = await db<Array<{ present: boolean }>>`
+    SELECT EXISTS (
+      SELECT 1
+        FROM pg_attribute a
+        JOIN pg_class c ON c.oid = a.attrelid
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+       WHERE n.nspname = 'auth' AND c.relname = 'users' AND a.attname = 'email' AND NOT a.attisdropped
+    ) AS present`;
+  return hasCol?.present === true;
+}
+
 async function activeEditorRows(db: Db, userId?: string): Promise<EditorRow[]> {
+  const hasAuthEmail = await authUsersHasEmailColumn(db);
+  if (hasAuthEmail) {
+    return db<EditorRow[]>`
+      SELECT e.user_id,
+             COALESCE(au.email, u.email) AS email,
+             u.nickname,
+             e.created_at
+        FROM harness.local_desk_editors e
+        JOIN public.users u ON u.id = e.user_id
+        LEFT JOIN LATERAL (
+          SELECT a.email
+            FROM public.user_identities i
+            JOIN auth.users a
+              ON a.id = CASE WHEN i.subject ~* ${UUID_RE_SQL} THEN i.subject::uuid END
+           WHERE i.provider = 'supabase'
+             AND i.user_id = e.user_id
+             AND a.email IS NOT NULL
+           ORDER BY a.last_sign_in_at DESC NULLS LAST, a.id ASC
+           LIMIT 1
+        ) au ON true
+       WHERE e.active = true
+         ${userId ? db`AND e.user_id = ${userId}::uuid` : db``}
+       ORDER BY e.created_at ASC, e.user_id ASC`;
+  }
   return db<EditorRow[]>`
     SELECT e.user_id, u.email, u.nickname, e.created_at
       FROM harness.local_desk_editors e
@@ -63,34 +109,29 @@ async function withSignIns(rows: EditorRow[]): Promise<LocalDeskEditorItem[]> {
   }));
 }
 
-async function lookupAuthUserIds(tx: Db, email: string): Promise<string[]> {
-  // Check pg_catalog so local test DBs without Supabase auth.users.email stay supported cleanly.
-  const [hasCol] = await tx<Array<{ present: boolean }>>`
-    SELECT EXISTS (
-      SELECT 1
-        FROM pg_attribute a
-        JOIN pg_class c ON c.oid = a.attrelid
-        JOIN pg_namespace n ON n.oid = c.relnamespace
-       WHERE n.nspname = 'auth' AND c.relname = 'users' AND a.attname = 'email' AND NOT a.attisdropped
-    ) AS present`;
-  if (!hasCol?.present) return [];
-  const rows = await tx<Array<{ id: string }>>`
-    SELECT id::text AS id FROM auth.users WHERE lower(email) = ${email} ORDER BY id`;
-  return rows.map((r) => r.id);
+async function queryAuthUsersByEmail(tx: Db, email: string): Promise<Array<{ id: string; email: string }>> {
+  return tx<Array<{ id: string; email: string }>>`
+    SELECT id::text AS id, email
+      FROM auth.users
+     WHERE lower(email) = ${email}
+     ORDER BY id`;
 }
 
 export const localDeskEditorsService = {
-  /** Lists active people who can work on `/hq/local`. */
+  /** Lists active people who can work on `/hq/local`, displaying their current verified Supabase email when available. */
   async list(): Promise<{ items: LocalDeskEditorItem[] }> {
     const rows = await activeEditorRows(sql);
     return { items: await withSignIns(rows) };
   },
 
   /**
-   * Grants `/hq/local` access to one existing registered Quizball account by email.
+   * Grants `/hq/local` access to one existing registered Quizball account by verified Supabase email.
+   * - Requires EXACTLY ONE current `auth.users` account with this email (never grants from `public.users.email`
+   *   or `public.user_identities.email` alone).
+   * - Acquires the `user_identity:supabase` advisory lock and re-runs the `auth.users` lookup inside the transaction.
+   * - Requires its `provider = 'supabase'` identity to belong to EXACTLY ONE eligible Quizball account.
+   * - Refuses if another Quizball account holds this email in `public.users` or `public.user_identities`.
    * - Never touches `public.users` (role, coins, tickets) or `partner_operator_memberships`.
-   * - Refuses guest/bot/banned/deleted/pending-deletion/partner-player/admin accounts and ambiguous emails.
-   * - If no account exists yet, does NOT send an invite email; returns 404 "This person must sign in once first."
    * - Adding an already-active editor is harmless (idempotent, returns `alreadyActive: true`).
    */
   async add(
@@ -99,61 +140,86 @@ export const localDeskEditorsService = {
   ): Promise<{ editor: LocalDeskEditorItem; alreadyActive: boolean }> {
     const email = body.email;
 
-    const { userId, alreadyActive } = await sql.begin(
+    const { userId, alreadyActive, verifiedEmail } = await sql.begin(
       'ISOLATION LEVEL READ COMMITTED, READ WRITE',
       async (t) => {
         const tx = t as unknown as Db;
 
-        const authUserIds = await lookupAuthUserIds(tx, email);
-        // Same advisory lock as first sign-in (`users.repo.ts`) and partner staff (`partner-staff.service.ts`).
-        for (const authId of authUserIds) {
-          await tx`SELECT pg_advisory_xact_lock(hashtext(${'user_identity:supabase'}), hashtext(${authId}))`;
+        // 1. Authoritative Supabase lookup (fails loudly if auth.users is unavailable; never falls back to public email).
+        const initialAuthRows = await queryAuthUsersByEmail(tx, email);
+        if (initialAuthRows.length > 1) {
+          throw new ConflictError('More than one sign-in account uses this email; ask engineering to resolve it.');
+        }
+        if (initialAuthRows.length === 0) {
+          const [stalePublic] = await tx<Array<{ present: boolean }>>`
+            SELECT (
+              EXISTS (SELECT 1 FROM public.users WHERE lower(email) = ${email})
+              OR EXISTS (SELECT 1 FROM public.user_identities WHERE lower(email) = ${email})
+            ) AS present`;
+          if (stalePublic?.present) {
+            throw new ConflictError('This email no longer matches a current sign-in account.');
+          }
+          throw new NotFoundError(SIGN_IN_FIRST_MESSAGE);
         }
 
-        // Lock matching identity rows before resolving the account so ownership cannot shift mid-grant.
+        const authId = initialAuthRows[0]!.id;
+
+        // 2. Shared advisory lock with first sign-in (`users.repo.ts`) and partner staff (`partner-staff.service.ts`).
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${'user_identity:supabase'}), hashtext(${authId}))`;
+
+        // 3. Repeat authoritative auth.users lookup AFTER acquiring the advisory lock.
+        const lockedAuthRows = await queryAuthUsersByEmail(tx, email);
+        if (lockedAuthRows.length > 1) {
+          throw new ConflictError('More than one sign-in account uses this email; ask engineering to resolve it.');
+        }
+        if (lockedAuthRows.length === 0 || lockedAuthRows[0]!.id !== authId) {
+          throw new ConflictError('This sign-in email changed while adding; please try again.');
+        }
+        const verified = lockedAuthRows[0]!.email;
+
+        // 4. Lock matching public.user_identities rows before verifying ownership.
         await tx`
           SELECT id
             FROM public.user_identities
-           WHERE lower(email) = ${email}
-              OR (provider = 'supabase' AND subject = ANY(${tx.array(authUserIds)}::text[]))
-              OR user_id IN (SELECT id FROM public.users WHERE lower(email) = ${email})
+           WHERE (provider = 'supabase' AND subject = ${authId})
+              OR lower(email) = ${email}
            ORDER BY id
            FOR UPDATE`;
 
-        const [byUsers, byIdentityEmail, byAuthSubject] = await Promise.all([
-          tx<Array<{ id: string }>>`SELECT id FROM public.users WHERE lower(email) = ${email}`,
-          tx<Array<{ user_id: string }>>`SELECT user_id FROM public.user_identities WHERE lower(email) = ${email}`,
-          authUserIds.length > 0
-            ? tx<Array<{ user_id: string }>>`
-                SELECT user_id
-                  FROM public.user_identities
-                 WHERE provider = 'supabase' AND subject = ANY(${tx.array(authUserIds)}::text[])`
-            : Promise.resolve<Array<{ user_id: string }>>([]),
-        ]);
+        const supabaseOwners = await tx<Array<{ user_id: string }>>`
+          SELECT DISTINCT user_id
+            FROM public.user_identities
+           WHERE provider = 'supabase' AND subject = ${authId}`;
 
-        const candidateIds = [
-          ...new Set([
-            ...byUsers.map((r) => r.id),
-            ...byIdentityEmail.map((r) => r.user_id),
-            ...byAuthSubject.map((r) => r.user_id),
-          ]),
-        ];
-
-        if (candidateIds.length === 0) {
-          throw new NotFoundError('This person must sign in once first.');
+        if (supabaseOwners.length === 0) {
+          // A current Supabase account owns this email, but has never signed in to Quizball yet.
+          // Never fall back to a stale public.users row holding this email.
+          throw new NotFoundError(SIGN_IN_FIRST_MESSAGE);
         }
-        if (candidateIds.length > 1) {
-          throw new ConflictError('More than one Quizball account uses this email; ask engineering to resolve it.');
+        if (supabaseOwners.length > 1) {
+          throw new ConflictError('More than one Quizball account is linked to this sign-in; ask engineering to resolve it.');
         }
 
-        const targetId = candidateIds[0]!;
+        const targetId = supabaseOwners[0]!.user_id;
+
+        // 5. Refuse if another Quizball account contradicts this email in public.users or public.user_identities.
+        const [contradiction] = await tx<Array<{ present: boolean }>>`
+          SELECT (
+            EXISTS (SELECT 1 FROM public.users WHERE lower(email) = ${email} AND id <> ${targetId}::uuid)
+            OR EXISTS (SELECT 1 FROM public.user_identities WHERE lower(email) = ${email} AND user_id <> ${targetId}::uuid)
+          ) AS present`;
+        if (contradiction?.present) {
+          throw new ConflictError('Another Quizball account still holds this email; ask engineering to resolve it.');
+        }
+
+        // 6. Lock target user and verify eligibility (reuses partner-staff.service.ts accountIneligibility).
         const [user] = await tx<CandidateAccountRow[]>`
           SELECT id, email, role, partner_slug, is_guest, is_ai, is_banned, is_deleted, deleted_at, pending_deletion_at
             FROM public.users
            WHERE id = ${targetId}::uuid
            FOR UPDATE`;
         if (!user) {
-          throw new NotFoundError('This person must sign in once first.');
+          throw new NotFoundError(SIGN_IN_FIRST_MESSAGE);
         }
 
         const problem = accountIneligibility(user, {
@@ -165,11 +231,12 @@ export const localDeskEditorsService = {
           throw new ValidationError(problem);
         }
 
+        // 7. Grant (idempotent) + atomic audit log. Never alters public.users or partner_operator_memberships.
         const [existing] = await tx<Array<{ active: boolean }>>`
           SELECT active FROM harness.local_desk_editors WHERE user_id = ${user.id}::uuid FOR UPDATE`;
 
         if (existing?.active) {
-          return { userId: user.id, alreadyActive: true };
+          return { userId: user.id, alreadyActive: true, verifiedEmail: verified };
         }
 
         await tx`
@@ -184,17 +251,17 @@ export const localDeskEditorsService = {
             'local_desk_editor.add',
             'local_desk_editor',
             ${user.id}::uuid,
-            ${tx.json({ email: maskEmail(email), wasActive: existing?.active ?? null, active: true })}
+            ${tx.json({ email: maskEmail(verified), wasActive: existing?.active ?? null, active: true })}
           )`;
 
-        return { userId: user.id, alreadyActive: false };
+        return { userId: user.id, alreadyActive: false, verifiedEmail: verified };
       },
     );
 
-    logger.info({ actorUserId, targetUserId: userId, email: maskEmail(email), alreadyActive }, 'Local desk editor add');
+    logger.info({ actorUserId, targetUserId: userId, email: maskEmail(verifiedEmail), alreadyActive }, 'Local desk editor add');
     const [row] = await activeEditorRows(sql, userId);
     const [editor] = await withSignIns([row!]);
-    return { editor: editor!, alreadyActive };
+    return { editor: { ...editor!, email: verifiedEmail }, alreadyActive };
   },
 
   /**

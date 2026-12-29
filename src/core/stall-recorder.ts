@@ -1,6 +1,8 @@
 import { Worker } from 'node:worker_threads';
 import { logger } from './logger.js';
 
+const KEPT_STOPS = 16;
+
 export interface StallRecorderOptions { noticeMs?: number; stallMs?: number; maxReports?: number; onReport?: (report: Record<string, unknown>) => void }
 
 /**
@@ -9,13 +11,20 @@ export interface StallRecorderOptions { noticeMs?: number; stallMs?: number; max
  * itself off. Any failure of its own ends it and leaves the server alone.
  */
 export function startStallRecorder({ noticeMs = 250, stallMs = 600, maxReports = 25, onReport }: StallRecorderOptions = {}): () => Promise<void> {
-  // The time of the last beat, and the length of the last stop: measured here, since the watcher may itself wake up late.
-  const beat = new SharedArrayBuffer(16);
+  // [0] the time of the last beat; then the last stops, each as the beat it began at and its length. Measured here,
+  // since the watcher may itself wake up late, and kept by where they began, so it never takes one stop for another.
+  const beat = new SharedArrayBuffer(8 * (1 + 2 * KEPT_STOPS));
   const beats = new Float64Array(beat);
   beats[0] = Date.now();
+  let stops = 0;
   const beating = setInterval(() => {
     const now = Date.now();
-    if (now - beats[0] >= noticeMs) beats[1] = now - beats[0];
+    if (now - beats[0] >= noticeMs) {
+      const at = 1 + 2 * (stops % KEPT_STOPS);
+      beats[at + 1] = now - beats[0];
+      beats[at] = beats[0];
+      stops += 1;
+    }
     beats[0] = now;
   }, 50);
   beating.unref();

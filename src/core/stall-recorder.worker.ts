@@ -21,8 +21,12 @@ const WHERE = `(() => {
     return String(new Error().stack);
   } catch { return ''; } finally { Error.prepareStackTrace = hook; Error.stackTraceLimit = limit; }
 })()`;
-/** [0] the time of the last beat, [1] the length of the last stop. */
+/** Written by the main thread (stall-recorder.ts): the time of its last beat, then its last stops as pairs of beginning and length. */
 const beats = new Float64Array(beat);
+function stopFrom(beganAt: number): number | null {
+  for (let at = 1; at < beats.length; at += 2) if (beats[at] === beganAt) return Math.round(beats[at + 1]);
+  return null;
+}
 const session = new Session();
 const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const ask = () => new Promise<string | null>((resolve) => {
@@ -53,7 +57,8 @@ async function watch(): Promise<void> {
       await pause(LOOK_MS);
     }
     while (beats[0] === stuckAt) await pause(LOOK_MS);
-    const stoppedMs = Math.round(beats[1]);
+    // Not found: the beat came after all, and this thread was the one that was late.
+    const stoppedMs = stopFrom(stuckAt) ?? 0;
     if (stoppedMs < stallMs) continue;
     reports += 1;
     parentPort?.postMessage({ stoppedMs, noAnswerMs, ...describeStall(stacks) });

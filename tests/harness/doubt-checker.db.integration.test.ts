@@ -422,6 +422,15 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect(await live(id!)).toBe('published');
   });
 
+  it('listens also to a Good mark on the same question under another list', async () => {
+    const [id] = await list(31);
+    await s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) SELECT 'ranked', 'bank', ${id!}, 'good', 'doubt test', 'm1'`;
+    await read('daily-challenges', 'types', id!);
+    await run(); await both(WRONG, WRONG); await run();
+    expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('good as it reads') });
+    expect(await live(id!)).toBe('published');
+  });
+
   it('gives an item that cannot be read three times to a person, and says that no AI was asked', async () => {
     await read('daily-challenges', 'types', randomUUID());
     for (let n = 1; n <= 3; n += 1) {
@@ -489,18 +498,21 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       expect(h.remake.planDays).not.toHaveBeenCalled();
     });
 
-    it('hands a board of Darts 501 to its maker, and to a person when its day is near', async () => {
+    it('hands a board of Darts 501 to a person, also one an older version left to the maker', async () => {
       await wrongDay('darts501', inDays(9));
       await read('darts501', 'days', `${inDays(9)}:0`);
       await s()`UPDATE harness.doubt_checks c SET read_at = r.read_at FROM harness.quality_readings r WHERE r.item_id = c.item_id`;
-      await run(NOW);
-      expect(await only()).toMatchObject({ state: 'maker', note: expect.stringContaining('Darts maker') });
-      expect((await qualityReader.byGame()).get('darts501')).toMatchObject({ doubts: 1, checking: 0, person: 0, maker: 1 });
-      expect(await doubtChecker.status()).toMatchObject({ counts: { maker: 1, person: 0, waiting: 0 }, maker: [{ state: 'maker', canOut: false }], person: [] });
-      await run(NOW);
-      expect(await checks()).toHaveLength(1);
-      await run(new Date(NOW.getTime() + 7 * 86_400_000));
-      expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('its day is near') });
+      for (const before of ['wrong', 'maker']) {
+        await s()`UPDATE harness.doubt_checks SET state = ${before}, note = ''`;
+        await s()`DELETE FROM harness.events WHERE type = 'doubt_check'`;
+        await run(NOW);
+        await run(NOW);
+        expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('by hand') });
+        expect(await checks()).toHaveLength(1);
+        expect([...await s()`SELECT level FROM harness.events WHERE type = 'doubt_check'`]).toEqual([{ level: 'warn' }]);
+      }
+      expect((await qualityReader.byGame()).get('darts501')).toMatchObject({ doubts: 1, checking: 0, person: 1, maker: 0 });
+      expect(await doubtChecker.status()).toMatchObject({ counts: { maker: 0, person: 1, waiting: 0 }, maker: [], person: [{ state: 'person', canOut: false }] });
       await expect(doubtChecker.decide((await only()).id, { action: 'out' }, 'Tova')).rejects.toThrow(/by hand/);
     });
 
@@ -519,7 +531,7 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       const after = topDay(day, 'doubt-release', { key, list: LIST(500) });
       await s()`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${day}, ${old.number}, ${old.contentVersion}, ${s().json(old.content as never)})`;
       await s()`INSERT INTO harness.top_lists (topic_key, family, about, list) VALUES (${key}, 'doubt', '{}', ${s().json(LIST(500) as never)}) ON CONFLICT DO NOTHING`;
-      const plan = { id: `plan-${day}`, game: 'tenable', other: true, madeAt: '', rooms: '', left: [], days: [{ day, state: 'good', before: { number: old.number, version: String(old.contentVersion), content: old.content, apart: null }, after, items: { before: [], after: [] } }] };
+      const plan = { id: `plan-${day}`, game: 'tenable', other: true, madeAt: NOW.toISOString(), rooms: '', left: [], days: [{ day, state: 'good', before: { number: old.number, version: String(old.contentVersion), content: old.content, apart: null }, after, items: { before: [], after: [] } }] };
       const item = wholeText((await readWhole(s() as never, 'tenable', 'days', `${day}:0`))!);
       await s()`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, fix) VALUES ('tenable', 'days', ${`${day}:0`}, 't', 'd', now(), 'w', ${item}, 'wrong', ${s().json({ way: 'making', plan, tries: 0, since: NOW.toISOString() } as never)})`;
     }

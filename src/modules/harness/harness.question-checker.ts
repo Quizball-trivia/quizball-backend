@@ -5,6 +5,8 @@ import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
+import { gptSample } from './harness.gpt-sample.js';
+import { holdMarks } from './harness.marks.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -25,6 +27,9 @@ const NIGHT = { from: 23, hours: 12 };
 /** Rounds in a row with one objection after which a question waits for a person instead of being asked first again. */
 const DOUBTS = 3;
 const DOUBTED_PER_ROUND = 4;
+const REPORTED_PER_ROUND = 5;
+/** `asked_at` of a question players reported (harness.player-reports.ts): it goes before all others, until a round with it comes to nothing. */
+export const REPORTED = new Date(0);
 /** The most one night takes off; what is over is asked again. */
 export const BANK_OFF_PER_NIGHT = 20;
 const GIVE_UP_HOURS = 6;
@@ -40,7 +45,7 @@ const SHOWN = 200;
 const TESTS = { enough: 20, rounds: 20, least: 0.3 };
 const ACTOR = 'Question Checker';
 
-interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number }
+interface Row { id: string; category_id: string; category: string | null; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }>; updated_at: Date; doubts: number; again?: boolean; reported?: boolean; older?: boolean }
 /** What a round asked about one question: `test` marks a planted one (`id` is then the test's), `repair` a proposed text. */
 interface Given extends Asked { test?: boolean; seen?: string; repair?: string }
 interface Round { id: string; number: number; asked: Given[]; old: boolean }
@@ -89,23 +94,30 @@ export function nightsOf(rounds: readonly Told[]): Night[] {
 }
 
 /**
- * The next questions: those one checker objected to, then those never asked (the newest first), then those edited since
- * they were asked, then the ones asked longest ago. One that cannot be asked (a picture, no single right option), or that
- * was edited without changing anything a player reads, is noted as having had its turn and takes no place.
+ * The next questions: those players reported, those one checker objected to, then those never asked (the newest first),
+ * then those edited since they were asked, then the ones asked longest ago. One that cannot be asked (a picture, no single
+ * right option), or that was edited without changing anything a player reads, is noted as having had its turn and takes no place.
+ * Those a doubt stands on, however they come in turn, leave enough others to believe the checkers, and two more in case a checker
+ * leaves some out: without these nothing goes off. What finds no room keeps its turn, and one place is for an older doubt: reports
+ * that wait too long go to a person, a doubt would wait for as long as players report.
  */
 async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
   const out: Row[] = [];
+  let room = wanted > ENOUGH_TO_JUDGE ? Math.max(1, wanted - ENOUGH_TO_JUDGE - 2) : wanted;
+  let forOlder = 0;
   const looked = new Set<string>();
   // (A picture question is seen only here: looking into every payload to leave them out would read the whole bank.)
   for (let page = 0; page < PAGES && out.length < wanted; page += 1) {
     const rows = (await inTurn(db, (wanted - out.length) * 6 + looked.size)).filter((r) => !looked.has(r.id));
     if (rows.length === 0) break;
+    if (page === 0 && rows.some((r) => r.older && !r.picture && closedQuestion(r))) forOlder = 1;
     const hashes = new Map((await db<Array<{ item_id: string; hashes: string[]; n: number }>>`
       SELECT item_id, array_agg(DISTINCT content_hash) AS hashes, count(*)::int AS n FROM content_checks
        WHERE game = ${GAME} AND item_id = ANY(${rows.map((r) => r.id)}::text[]) GROUP BY 1`).map((r) => [r.item_id, r]));
     for (const row of rows) {
       if (out.length >= wanted) break;
       looked.add(row.id);
+      if (row.doubts > 0 && room <= (row.reported ? forOlder : 0)) continue;
       const q = closedQuestion(row);
       // A broken one waits for a person.
       if (row.picture || !q) { await noteTurn(db, row.id, row.updated_at, row.picture ? 0 : DOUBTS); continue; }
@@ -114,6 +126,7 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
         const edited = await db<Array<{ id: string }>>`UPDATE harness.question_watch SET seen_at = ${row.updated_at} WHERE question_id = ${row.id}::uuid AND seen_at < ${row.updated_at} RETURNING question_id AS id`;
         if (edited.length > 0) continue;
       }
+      if (row.doubts > 0) room -= 1;
       out.push(row);
     }
   }
@@ -125,6 +138,7 @@ export const changedAt = () => sql`date_trunc('milliseconds', greatest(q.updated
 
 async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boolean }>> {
   const changed = changedAt();
+  const again = await gptSample(db, GAME);
   return db<Array<Row & { picture: boolean }>>`
     WITH tried AS (
       -- Asked in a round that came to nothing: last in their turn for a while, so the next round is another eighteen.
@@ -132,13 +146,13 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
        WHERE game = ${GAME} AND status IN ('failed', 'held') AND created_at > now() - make_interval(days => ${TRIED_DAYS}) AND NOT a ? 'test' AND NOT a ? 'repair'
     ), pick AS (
       SELECT q.id, w.doubts, w.asked_at, ${changed} AS updated_at, q.created_at, t.id IS NOT NULL AS tried,
-             CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN 0 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
+             CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN CASE WHEN w.asked_at = ${REPORTED} AND t.id IS NULL THEN -1 ELSE 0 END WHEN q.id = ANY(${again}::uuid[]) THEN 0.5 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id LEFT JOIN tried t ON t.id = q.id::text
        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
-    ), chosen AS (SELECT * FROM ranked WHERE turn > 0 OR place <= ${DOUBTED_PER_ROUND} ORDER BY turn, place LIMIT ${limit})
-    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts
+    ), chosen AS (SELECT * FROM ranked WHERE place <= CASE turn WHEN -1 THEN ${REPORTED_PER_ROUND} WHEN 0 THEN ${DOUBTED_PER_ROUND} ELSE place END ORDER BY turn, place LIMIT ${limit})
+    SELECT q.id, q.category_id, c.name->>'en' AS category, q.prompt, qp.payload->'options' AS options, qp.payload ? 'image' AS picture, p.updated_at, coalesce(p.doubts, 0) AS doubts, q.id = ANY(${again}::uuid[]) AS again, p.turn = -1 AS reported, p.turn = 0 AS older
       FROM chosen p JOIN questions q ON q.id = p.id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY p.turn, p.place`;
 }
@@ -177,7 +191,7 @@ async function startRound(now: Date): Promise<boolean> {
       UPDATE harness.question_check_tests SET last_used_at = now() WHERE id IN (
         SELECT id FROM harness.question_check_tests ORDER BY last_used_at NULLS FIRST, random() LIMIT ${TESTS_PER_ROUND}) RETURNING id, category, payload`;
     const all = [
-      ...rows.map((r) => ({ id: r.id, category: r.category ?? '', q: closedQuestion(r)!, extra: { doubted: r.doubts > 0, seen: r.updated_at.toISOString() } })),
+      ...rows.map((r) => ({ id: r.id, category: r.category ?? '', q: closedQuestion(r)!, extra: { doubted: r.doubts > 0, seen: r.updated_at.toISOString(), ...(r.again ? { again: true } : {}) } })),
       ...tests.map((x) => ({ id: x.id, category: x.category, q: { ...x.payload, category: { id: '' } }, extra: { test: true } })),
     ];
     const asked: Given[] = [...all.map(({ id, q, extra }) => ({ id, hash: contentHash(q), order: order(id, salt, q.options.length), correctIndex: q.correctIndex, ...extra })), ...repairs.map((r) => r.asked)];
@@ -189,7 +203,7 @@ async function startRound(now: Date): Promise<boolean> {
     const [round] = await tx<Array<{ id: string; number: number }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${sql.json(asked as never)}) RETURNING id, number`;
     for (const c of CHECKERS) {
       await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, input)
-        VALUES ('content_check', ${c.slug}, ${round!.id}, 5, ${sql.json({ line: 'bank', checker: c.checker, today: new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), questions } as never)})`;
+        VALUES ('content_check', ${c.slug}, ${round!.id}, 5, ${sql.json({ line: 'bank', ...(rows.some((r) => r.doubts > 0) ? { doubts: true } : {}), checker: c.checker, today: new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), questions } as never)})`;
     }
     return true;
   });
@@ -265,6 +279,18 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
+/**
+ * Those of these questions a person marked Good, themselves or as Kick Off's copy: both checkers against one person is for a person to decide.
+ * The copy counts also when it says it in other words: it would go off with the question. No Good mark is written until this transaction ends.
+ */
+export async function calledFine(tx: Db, ids: readonly string[]): Promise<Set<string>> {
+  if (ids.length === 0) return new Set();
+  await holdMarks(tx);
+  const rows = await tx<Array<{ id: string }>>`
+    SELECT q.id::text AS id FROM questions q WHERE q.id = ANY(${ids as string[]}::uuid[]) AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.mark = 'good'
+       AND (m.shelf IN ('bank', 'types', 'partner') AND m.item_id = q.id::text OR m.shelf = 'kickoff' AND m.item_id IN (${kickOffPoolId(tx`q.id`)}, ${kickOffStatPoolId(tx`q.id`)})))`;
+  return new Set(rows.map((r) => r.id));
+}
 
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
 async function settle(round: Round): Promise<void> {
@@ -300,10 +326,12 @@ async function settle(round: Round): Promise<void> {
     const tests = { planted: planted.length, caught: planted.filter((c) => c.length > 0).length, ...Object.fromEntries(CHECKERS.map((c) => [c.checker, planted.filter((p) => p.includes(c.checker)).length])) };
 
     let skipped = 0;
+    const stays = new Set<string>();
     const results = live.flatMap((asked) => {
       const q = now.has(asked.id) ? closedQuestion(now.get(asked.id)!) : null;
       // Taken off or rewritten while it was being checked, or kept by a person as it reads: the answers do not count.
-      if (!q || contentHash(q) !== asked.hash || kept.has(asked.id + asked.hash)) return [];
+      if (!q || contentHash(q) !== asked.hash) return [];
+      if (kept.has(asked.id + asked.hash)) { stays.add(asked.id); return []; }
       if (by.some((b) => !b.of.has(asked.id))) { if (!asked.doubted) skipped += 1; return []; }
       const j = judged(asked);
       return [{ asked, judged: j, outcome: decide(j, { candidate: false }) as Outcome }];
@@ -343,16 +371,19 @@ async function settle(round: Round): Promise<void> {
       WHERE game = ${GAME} AND checker = 'codex' AND verdict NOT IN ('ok', 'unsure') AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key) : []);
     // Too few ordinary questions to tell a checker gone wrong from wrong questions: nothing goes off this round.
     const enough = results.filter((r) => !r.asked.doubted).length >= ENOUGH_TO_JUDGE;
+    const fine = await calledFine(tx, results.flatMap((r) => (r.outcome === 'switchedOff' ? [r.asked.id] : [])));
     for (const a of live) {
       const r = results.find((x) => x.asked === a);
-      // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same.
-      if (!r) { await noteTurn(tx, a.id, a.seen!, null); continue; }
+      // Rewritten meanwhile, kept by a person or left out by a checker: it had its turn all the same. What a person kept
+      // exactly as it reads is not asked again for an old doubt.
+      if (!r) { await noteTurn(tx, a.id, a.seen!, stays.has(a.id) ? 0 : null); continue; }
       const { doubts } = (await tx<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${a.id}::uuid`)[0] ?? { doubts: 0 };
       const held = against.has(a.id + a.hash);
-      if ((r.outcome === 'switchedOff' && (left === 0 || !enough || standing)) || (r.outcome === 'confirmed' && held)) r.outcome = 'secondLook';
+      const persons = r.outcome === 'switchedOff' && !standing && fine.has(a.id);
+      if ((r.outcome === 'switchedOff' && (left === 0 || !enough || standing || persons)) || (r.outcome === 'confirmed' && held)) r.outcome = 'secondLook';
       const doubt = r.outcome === 'secondLook' && r.judged.some((j) => j.verdict !== 'ok' && j.verdict !== 'unsure');
       // Left below the number that hands it to a person: Codex is asked first when it is back.
-      const next = !standing ? (doubt ? Math.min(doubts + 1, 100) : 0) : doubt ? Math.max(doubts, Math.min(doubts + 1, DOUBTS - 1)) : held ? doubts : 0;
+      const next = persons ? Math.max(doubts, DOUBTS) : !standing ? (doubt ? Math.min(doubts + 1, 100) : 0) : doubt ? Math.max(doubts, Math.min(doubts + 1, DOUBTS - 1)) : held ? doubts : 0;
       await noteTurn(tx, a.id, a.seen!, next);
       await keep(a, held ? r.judged.filter((j) => j.checker !== 'codex') : r.judged);
       if (r.outcome !== 'switchedOff') continue;

@@ -180,3 +180,12 @@ describe('adminSetProgressionBodySchema', () => {
     expect(adminSetProgressionBodySchema.safeParse({ xp: { mode: 'set', value: 250_000 }, reason: 'support grant' }).success).toBe(true);
   });
 });
+
+describe('updateProfileSchema favorite_club', () => {
+  it('takes a club, or null for none; an old client\'s empty text is refused and a missing field changes nothing', () => {
+    expect(updateProfileSchema.parse({ favorite_club: 'Northwick Rovers' })).toEqual({ favorite_club: 'Northwick Rovers' });
+    expect(updateProfileSchema.parse({ favorite_club: null })).toEqual({ favorite_club: null });
+    expect(updateProfileSchema.safeParse({ favorite_club: '' }).success).toBe(false);
+    expect(updateProfileSchema.parse({ nickname: 'Player' })).not.toHaveProperty('favorite_club');
+  });
+});

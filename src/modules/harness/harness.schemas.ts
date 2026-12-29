@@ -58,6 +58,16 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  // Football Race, Codenames and Football Draft (harness.days.readers.ts): whether each new day is checked, whether the days
+  // stored before that are too, whether a bad day may be changed at all, how many new boards a bad one gets, and the most calls to
+  // the two readers in a day.
+  'days.football-race.judge': z.boolean(),
+  'days.codenames.judge': z.boolean(),
+  'days.draft.judge': z.boolean(),
+  'days.readers.stored': z.boolean(),
+  'days.readers.replace': z.boolean(),
+  'days.readers.tries': z.number().int().min(0).max(5),
+  'days.readers.per_day': z.number().int().min(0).max(40),
   // The Answer Tester: whether it tries answers every day, whether what both agents find right goes in by itself, and the most a day.
   'answer_tester.on': z.boolean(),
   'answer_tester.add': z.boolean(),
@@ -336,6 +346,10 @@ export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[
 /** The content map: how many days to show, and one day of one game. */
 export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
 export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });
+
+/** A stored day as the person saw it: one that was changed since is left alone. */
+export const hurtDayBodySchema = z.object({ version: z.string().regex(/^\d{1,12}$/) });
+export const undoHurtDayBodySchema = hurtDayBodySchema.extend({ plan: z.string().min(1).max(100) });
 
 /** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
 export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });

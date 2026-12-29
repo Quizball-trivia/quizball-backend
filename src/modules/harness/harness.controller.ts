@@ -16,6 +16,9 @@ import { playerReports, type CloseReport, type ReportsQuery } from './harness.pl
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import { output } from './harness.output.js';
+import { hurtDays, type HurtDay } from './harness.days.hurt.js';
+import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
@@ -74,6 +77,8 @@ const said = async (game: string, shelf: string, page: ShelfPage, me: string | n
 
 /** How old an answer is by this server's clock: the browser's own may be wrong. */
 const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => ({ ...value, ageMs: Math.max(0, Date.now() - Date.parse(value.at)) });
+
+const hurtDayOf = (req: Request): HurtDay => ({ ...(req.validated.params as { game: string; day: string }), version: (req.validated.body as { version: string }).version });
 
 export const harnessController = {
   /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
@@ -306,6 +311,17 @@ export const harnessController = {
   async makers(_req: Request, res: Response): Promise<void> {
     res.json(await makersService.list());
   },
+  /** What really came out for every game, the AI accounts, and what somebody must hear of. */
+  async output(_req: Request, res: Response): Promise<void> {
+    res.json(await output.board());
+  },
+  /** How much of what players get was read by a checker. */
+  async reads(_req: Request, res: Response): Promise<void> {
+    res.json(await readsBoard.get());
+  },
+  async outputAlarms(_req: Request, res: Response): Promise<void> {
+    res.json(await output.alarms());
+  },
   async switchMaker(req: Request, res: Response): Promise<void> {
     res.json(await makersService.setOn((req.validated.params as { id: string }).id, (req.validated.body as { on: boolean }).on, req.user?.id));
   },
@@ -322,6 +338,16 @@ export const harnessController = {
   async contentDay(req: Request, res: Response): Promise<void> {
     const { game, day } = req.validated.params as { game: string; day: string };
     res.json(await contentMap.day(game, day));
+  },
+  /** Stored days that today's facts say are wrong. */
+  async hurtDays(_req: Request, res: Response): Promise<void> {
+    res.json(await hurtDays.board());
+  },
+  async remakeHurtDay(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.remakeHurtDay(hurtDayOf(req), userId(req)));
+  },
+  async undoHurtDay(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.undoHurtDay({ ...hurtDayOf(req), plan: (req.validated.body as { plan: string }).plan }, userId(req)));
   },
   /** The Day Builder: days ahead and rounds on their way, per daily game. */
   async days(_req: Request, res: Response): Promise<void> {

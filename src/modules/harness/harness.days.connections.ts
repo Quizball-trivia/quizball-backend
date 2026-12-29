@@ -7,7 +7,7 @@ import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxTier } from
 import { careerOver, careers, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, refName } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, foldText, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, foldText, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Held, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 import { TROPHIES } from './harness.days.oddone.js';
 
@@ -322,18 +322,25 @@ export const storedTexts = (tx: Db): Promise<Array<{ key: string; text: unknown 
 const READ_FIRST = 900;
 const READ_MORE = 60;
 
+/** Every link as the facts are today. `also`: footballers to know about whatever their fame. */
+async function linksNow(tx: Db, also: readonly Footballer[] = []) {
+  const texts = await storedTexts(tx);
+  const version = await answerSet(tx);
+  const known = await footballers(tx, version, await newestRelease(tx), MIN_FAME);
+  const have = new Set(known.map((p) => p.id));
+  const everyone = [...known, ...also.filter((p) => !have.has(p.id))];
+  const lists = await clues(tx, version, ['club', 'country', 'trophy_award', 'manager'], everyone);
+  const managers = await managerSpells(tx, lists.filter((c) => c.family === 'manager').map((c) => c.ref));
+  return { version, everyone, lists, links: linksOf(texts, lists, managers, new Map(everyone.map((p) => [p.id, p.fame]))) };
+}
+
 export async function conexionesRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
   const ledger = await tx<Array<{ side: string; day: string | null; board: string; group: string; link: string; pid: string; name: string }>>`
     SELECT side, day::text AS day, board_id AS board, group_id AS group, link_key AS link, player_id AS pid, player_name AS name FROM conexiones_ledger`;
   // What a day holds now does not stand in its own way when it is made again.
   const shown: Shown[] = ledger.filter((r) => r.side === 'daily' && !days.includes(r.day!));
   const rooms: Shown[] = ledger.filter((r) => r.side === 'room');
-  const texts = await storedTexts(tx);
-  const version = await answerSet(tx);
-  const everyone = await footballers(tx, version, await newestRelease(tx), MIN_FAME);
-  const lists = await clues(tx, version, ['club', 'country', 'trophy_award', 'manager'], everyone);
-  const managers = await managerSpells(tx, lists.filter((c) => c.family === 'manager').map((c) => c.ref));
-  const links = linksOf(texts, lists, managers, new Map(everyone.map((p) => [p.id, p.fame])));
+  const { version, everyone, lists, links } = await linksNow(tx);
   // A day between full ones finds many of the famous resting, so it needs more to choose from.
   const beside = new Set(shown.flatMap((r) => (r.day && days.some((d) => Math.abs(daysApart(r.day!, d)) < RESTS[0]!.player) ? [r.day] : []))).size;
   const random = seeded(seedOf());
@@ -366,7 +373,35 @@ const boardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Pr
   return [{ key: board.groups.flatMap((g) => g.members.map((m) => seatKey(g.key, player.get(m)!))).join('\n'), text: board.groups.map((g) => `${g.link.en}: ${g.members.map((m) => names.get(m)).join(', ')}`).join(' || ') }];
 });
 
+/** Whoever is under a link his career rules out today, and boards that can now be split in a second way. */
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, today: string): Promise<Held> {
+  const boards = rows.map((r) => ({ day: r.day, board: dayBoardSchema.parse(r.content).board }));
+  const seated = new Map(boards.flatMap((b) => b.board.tiles.map((t) => [t.player, t.name.en] as const)).filter(([id]) => isPlayerId(id)));
+  const { version, everyone, lists, links } = await linksNow(tx, [...seated].map(([id, name]) => ({ id, pid: id, name, fame: 0 })));
+  const careerOf = withoutNamesakes(await careers(tx, version, [...seated.keys()]), everyone, lists);
+  const linkOf = new Map(links.map((l) => [l.key, l]));
+  const out = new Map<string, string[]>();
+  let unseen = 0;
+  const turn = pacer();
+  for (const { day, board } of boards) {
+    await turn();
+    const tiles = new Map(board.tiles.map((t) => [t.id, t]));
+    const cell = (key: string, tile: string): Cell => {
+      const player = tiles.get(tile)!.player;
+      const career = careerOf.get(player);
+      return career ? linkOf.get(key)?.cell(player, career, today, day) ?? 'maybe' : 'maybe';
+    };
+    // "open" is a no as well, one that a transfer could still turn: under his own link it is wrong today.
+    const wrong = board.groups.flatMap((g) => g.members.filter((m) => ['no', 'open'].includes(cell(g.key, m))).map((m) => `${tiles.get(m)!.name.en} is under “${g.link.en}”, which the career page rules out`));
+    if (board.groups.some((g) => board.tiles.some((t) => cell(g.key, t.id) === 'maybe'))) unseen += 1;
+    const fits = Object.fromEntries(board.groups.flatMap((g) => g.members.map((m) => [m, [g.id, ...board.groups.filter((o) => o !== g && cell(o.key, m) === 'yes').map((o) => o.id)]] as const)));
+    if (countPartitions(Object.keys(fits), board.groups.map((g) => g.id), fits) !== 1) wrong.push('The sixteen can be split into the four groups in a second way too');
+    if (wrong.length) out.set(day, wrong);
+  }
+  return { wrong: out, unseen };
+}
+
 export const CONEXIONES: DayMaker = {
-  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems,
+  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems, wrongNow,
   stored: (tx, row) => writeConexionesLedger(tx as never, 'daily', [{ board: (row.content as DayBoard).board, day: row.day }]),
 };

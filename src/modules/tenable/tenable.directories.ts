@@ -152,7 +152,7 @@ async function load(kind: EntityKind, releaseId: string, offTheClock: OffTheCloc
     const names = await boundedLookup(careerSpellings).catch(() => []);
     directory = withCareerNames(directory, names);
   }
-  if (kind === 'club' || kind === 'nation') installTeamNames(kind, await timed('teams', () => loadTeamNames(directory)));
+  if (kind === 'club' || kind === 'nation') installTeamNames(kind, await timed('teams', () => loadTeamNames(directory)), releaseId);
   const done = Date.now();
   logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');
   return directory;

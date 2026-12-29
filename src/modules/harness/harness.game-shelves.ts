@@ -9,7 +9,8 @@ import { footballGridHqService } from '../football-grid/football-grid-hq.service
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, pageLines, type DayReader, type DaySection } from './harness.content-map.js';
-import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { daysWithWeak, judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { READ_GAMES, readerNotes } from './harness.days.readers.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { GOAL_MAKER } from './harness.goal-boards.rules.js';
@@ -502,15 +503,21 @@ const days: ShelfDef = {
     const rows = await sql.unsafe<Array<{ day: string; number: number; added: Date | null }>>(
       `SELECT day::text AS day, number, created_at AS added FROM public.${daily.table} WHERE day >= $1::date - 7${notPlayable(game)} ORDER BY day`, [today]);
     const fresh = Date.now() - 14 * 86_400_000;
-    return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: r.day === today ? 'Today' : r.day < today ? 'Played' : '' }));
+    // The calendar matters more than this note.
+    const weak = await daysWithWeak(game, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return null; });
+    const next = rows.find((r) => r.day >= today)?.day;
+    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak?.has(day) ? ['One weak puzzle'] : []), ...(!weak && day === next ? ['Which days hold a weak puzzle could not be looked up'] : [])].join(' · '));
+    return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: note(r.day) }));
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || releaseDay(new Date()));
     const daily = DAILY_GAMES.find((d) => d.key === game);
     // The day itself matters more than what the judge said of it.
-    const said = daily ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
+    const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return null; }) : new Map<number, never>();
+    const found = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return null; });
+    const unknown = !said ? 'What the Day Judge said could not be looked up' : !found ? 'What was found of this day could not be looked up' : '';
     // A board is judged as a whole; its word stands at the first group.
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); return v ? { ...item, note: judgeSays(v) } : item; }) };
+    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said?.get(i); const note = v ? judgeSays(v) : found?.get(i) ?? (i === 0 ? unknown : ''); return note ? { ...item, note } : item; }) };
   },
 };
 
@@ -575,7 +582,7 @@ export function whyFailed(error: string | null | undefined): string {
   if (/exit 137|\bkilled\b/i.test(e)) return 'The checking program was stopped because the server ran out of memory';
   if (/timed? ?out|timeout|exit 143/i.test(e)) return 'It took too long and was stopped';
   if (/did not match the schema|no JSON/i.test(e)) return 'The AI answered in a form the program could not read';
-  if (/waiting for an account/i.test(e)) return 'It waits for a free AI account';
+  if (/waiting for an account/i.test(e)) return /^waiting for an account \(busy\)/i.test(e) ? 'Its AI account is busy: it goes on in a minute' : 'It waits for a free AI account';
   if (/gave up:|exit \d+/i.test(e)) return 'The program stopped with an error';
   return e.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 300);
 }

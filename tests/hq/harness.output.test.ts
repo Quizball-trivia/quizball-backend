@@ -1,0 +1,277 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+
+const { alarmsOf, gapsOf, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { listUse } = await import('../../src/modules/harness/harness.lists.js');
+const NO_LISTS = { games: [], unfinished: null, lacks: null };
+const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
+type Evidence = Parameters<typeof outputOf>[0];
+type Seat = Parameters<typeof seatView>[0];
+
+const now = new Date('2099-03-10T12:00:00Z');
+const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000);
+const none = new Map<string, { text: string; plain: string }>();
+const line = (e: Partial<Evidence> = {}): Evidence => ({
+  key: 'moon-quiz', name: 'Moon Quiz', unit: ['question', 'questions'], on: true, quietHours: 36, lastAt: ago(100), have: null, want: null, wantedSince: ago(100),
+  waiting: 0, waitingSince: null, turnedDown: 0, jobsDone: 0, jobsFailed: 0, agents: ['fact-checker'], byHq: true, says: '', ...e,
+});
+const seat = (s: Partial<Seat> = {}): Seat => ({
+  id: 'moon-1', provider: 'codex', label: 'Moon', status: 'active', reserved_for_people: false, soft_pct: 90, state: 'ok', blocked_until: null, windows: {}, last_error: null, worked_at: ago(1), refused_at: null, ...s,
+});
+const checker = { slug: 'fact-checker', name: 'Fact Checker', status: 'active', provider: 'codex', alt_provider: null, alt_model: null, primary_account: 'moon-1', fallback_accounts: [], queued: 4, oldest: ago(30) };
+
+describe('when nothing comes out although it is wanted', () => {
+  it('names the empty account and when it is back', () => {
+    const empty = seat({ state: 'limit', worked_at: ago(100), refused_at: ago(99), last_error: 'You’ve hit your usage limit. … or try again at Mar 12th, 2099 10:02 PM.' });
+    const view = seatView(empty, 4, now);
+    expect(view).toMatchObject({ state: 'empty', since: ago(99).toISOString(), backAt: '2099-03-12T22:02:00.000Z', waiting: 4 });
+    const down = new Map([...seatsDown([checker], [empty], now)].map(([a]) => [a, seatWords([view])]));
+    const out = outputOf(line(), down, now);
+    expect(out).toMatchObject({ state: 'stopped', why: 'AI account Moon is empty until 13 Mar 02:02' });
+    const alarms = alarmsOf({ paused: false, outputs: [out], seats: [view], queues: [], lists: NO_LISTS }, [], now);
+    expect(alarms.map((a) => [a.key.replace(/^(seat:)[0-9a-f]{8}$/, '$1#'), a.level])).toEqual([['output:moon-quiz', 'red'], ['seat:#', 'red']]);
+    expect(alarms[1]!.text).toBe('AI account Moon is empty since 6 Mar 13:00. Back 13 Mar 02:02. 4 jobs wait.');
+    // What leaves HQ names no account.
+    expect(alarms.map((a) => a.plain)).toEqual(['Moon Quiz: nothing new since 6 Mar 12:00. Its GPT account is empty until 13 Mar 02:02', 'One GPT account is empty since 6 Mar 13:00. Back 13 Mar 02:02. 4 jobs wait.']);
+    expect(JSON.stringify(alarms.map(({ key, plain }) => [key, plain]))).not.toMatch(/moon-1|account Moon/);
+  });
+
+  it('says so when everything made was turned down', () => {
+    expect(outputOf(line({ turnedDown: 41, jobsDone: 160 }), none, now)).toMatchObject({ state: 'stopped', why: '41 were made and turned down, none passed' });
+  });
+
+  it('does not believe a job that says it worked and brought nothing', () => {
+    expect(outputOf(line({ jobsDone: 7 }), none, now)).toMatchObject({ state: 'stopped', why: '7 jobs ended well, but nothing came out' });
+    expect(whyStopped(line({ says: 'No new question is ready' }), none)).toEqual({ text: 'No new question is ready', plain: 'HQ shows why' });
+    expect(whyStopped(line({ jobsFailed: 3, jobsDone: 1 }), none).text).toBe('3 jobs failed');
+    expect(whyStopped(line(), none).text).toBe('Nothing works on it');
+    expect(whyStopped(line({ waiting: 7 }), none).text).toBe('7 questions wait, and nothing works on them');
+  });
+
+  it('says that the writer is at work when he is, and what he says when he is not', () => {
+    expect(whyStopped(line({ atWork: true, waiting: 7 }), none).text).toBe('Its writer is at work: 7 questions on the way, none finished yet');
+    expect(whyStopped(line({ atWork: true }), none).text).toBe('Its writer is at work, but nothing is finished yet');
+    expect(whyStopped(line({ atWork: true, waiting: 7, says: 'It stopped with an error' }), none).text).toBe('It stopped with an error');
+  });
+});
+
+describe('new questions while GPT is away', () => {
+  type Waits = Parameters<typeof gptWait>[0];
+  const gpt = (s: Partial<Waits['seats'][number]> = {}) => ({ id: 'moon-1', label: 'Moon', status: 'active', reserved_for_people: false, state: 'ok', read_at: ago(0.2).toISOString(), ...s });
+  const waits = (seats: Waits['seats'], over: Partial<Waits> = {}) => gptWait({ alone: 14, waiting: 0, oldest: ago(7), seats, ...over }, now);
+  const login = gpt({ state: 'auth' });
+  const say = (seats: Waits['seats'], board: Partial<Parameters<typeof alarmsOf>[0]> = {}, over: Partial<Waits> = {}) =>
+    alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, ...board }, [], now, waits(seats, over));
+
+  it('are one alarm in plain words: how many, since when, and what to do', () => {
+    expect(say([login])).toEqual([{ key: 'gpt-gone', name: 'New questions', level: 'red',
+      text: "GPT's account Moon has lost its login: 14 new questions were checked by Claude alone since 10 Mar 09:00. Somebody must log in again on the HQ server",
+      plain: "GPT's account has lost its login: 14 new questions were checked by Claude alone since 10 Mar 09:00. Somebody must log in again on the HQ server" }]);
+    const text = (seats: Waits['seats'], over?: Partial<Waits>) => say(seats, {}, over)[0]?.plain;
+    expect(text([gpt({ status: 'disabled' })], { alone: 1 })).toBe("GPT's account is switched off: 1 new question was checked by Claude alone since 10 Mar 09:00. Switch it on again");
+    // Claude has no room either.
+    expect(text([login], { waiting: 2 })).toContain(': 14 new questions were checked by Claude alone and 2 new questions wait for the fact check since 10 Mar 09:00.');
+    expect(text([login], { alone: 0, waiting: 1 })).toContain(': 1 new question waits for the fact check since');
+    expect(text([gpt({ reserved_for_people: true })])).toContain('is switched off');
+    for (const read_at of [null, ago(3).toISOString()]) expect(text([gpt({ read_at })])).toContain('does not say how much of it is used');
+    expect(text([])).toContain('is missing');
+    expect(text([gpt({ status: 'disabled' }), { ...login, id: 'moon-2' }])).toContain('has lost its login');
+  });
+  it('are none while GPT works, also when its week is used up, and for the first six hours', () => {
+    expect(waits([gpt()])).toBeNull();
+    expect(waits([gpt({ state: 'limit' })])).toBeNull();
+    expect(waits([login, gpt({ id: 'moon-2' })])).toBeNull();
+    expect(waits([login], { oldest: ago(5.9) })).toBeNull();
+    expect(waits([login], { alone: 0, oldest: null })).toBeNull();
+  });
+  it('take the place of what the account and the agent would say, and of nothing else', () => {
+    const refused = seatView(seat({ state: 'auth', refused_at: ago(9) }), 3, now);
+    const other = seatView(seat({ id: 'sun-1', label: 'Sun', provider: 'claude', state: 'auth', refused_at: ago(9) }), 3, now);
+    const queue = (agent: string) => ({ agent, name: agent, waiting: 3, since: ago(40).toISOString(), why: '', plain: '' });
+    const board = { seats: [refused, other], queues: [queue('fact-checker'), queue('localizer')] };
+    const said = say([login], board);
+    expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#'))).toEqual(['gpt-gone', 'seat:#', 'queue:localizer']);
+    expect(said[1]!.name).toBe('Sun');
+    expect(say([login], { ...board, paused: true }).map((a) => a.name)).toEqual(['Moon', 'Sun', 'HQ']);
+  });
+});
+
+describe('when it is quiet for a good reason', () => {
+  it('stays silent: full, switched off, wanted only since a moment ago, or one came lately', () => {
+    expect(outputOf(line({ wantedSince: null }), none, now).state).toBe('full');
+    expect(outputOf(line({ on: false }), none, now).state).toBe('off');
+    expect(outputOf(line({ lastAt: ago(900), wantedSince: ago(5) }), none, now).state).toBe('ok');
+    expect(outputOf(line({ lastAt: ago(2) }), none, now).state).toBe('ok');
+  });
+  it('knows the difference between a stop and a queue in front of a person', () => {
+    const out = outputOf(line({ unit: ['goal', 'goals'], forPerson: { n: 5, since: ago(80) } }), none, now);
+    expect(out).toMatchObject({ state: 'person', why: '5 goals wait for a person' });
+    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now)[0]).toMatchObject({ key: 'person:moon-quiz', level: 'orange' });
+    expect(outputOf(line({ forPerson: { n: 5, since: ago(80) }, lastAt: ago(3) }), none, now).state).toBe('ok');
+  });
+  it('says that a login does not work also when it never did', () => {
+    const view = seatView(seat({ state: 'auth', worked_at: null, refused_at: null }), 0, now);
+    expect(alarmsOf({ paused: false, outputs: [], seats: [view], queues: [], lists: NO_LISTS }, [], now).map((a) => a.text)).toEqual(['AI account Moon is refused: somebody must log in again.']);
+  });
+  it('a paused HQ hides what it stopped itself, and nothing else', () => {
+    const own = outputOf(line(), none, now);
+    const forPerson = outputOf(line({ key: 'goals', name: 'Goals', unit: ['goal', 'goals'], forPerson: { n: 2, since: ago(80) } }), none, now);
+    const outside = outputOf(line({ key: 'sky', name: 'Sky', byHq: false }), none, now);
+    const empty = outputOf(line({ key: 'dawn', name: 'Dawn' }), none, now, { today: true, holes: [] });
+    const login = seatView(seat({ state: 'auth', refused_at: ago(9) }), 0, now);
+    const lists = { games: [], unfinished: { id: 'moon-3', at: ago(50).toISOString() }, lacks: null };
+    const maker = { id: 'moon-lists', name: 'Moon lists', host: 'facts', isOn: true, live: false, state: 'failed', every: 1_440, startedAt: null, finishedAt: null, lastOkAt: ago(90).toISOString(), switchedAt: null, runs: [], says: 'could not log in as Zorb' } as never;
+    const queues = [{ agent: 'fact-checker', name: 'Fact Checker', waiting: 3, since: ago(40).toISOString(), why: '', plain: '' }];
+    const said = alarmsOf({ paused: true, outputs: [own, outside, empty, forPerson], seats: [login], queues, lists }, [maker], now);
+    expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#')).sort()).toEqual(['list:unfinished', 'maker:moon-lists', 'output:sky', 'paused', 'person:goals', 'seat:#', 'today:dawn']);
+    expect(said.find((a) => a.key === 'maker:moon-lists')).toMatchObject({ text: expect.stringContaining('Zorb'), plain: 'Moon lists: no good run since 6 Mar 22:00. HQ shows why' });
+    expect(alarmsOf({ paused: false, outputs: [own], seats: [], queues, lists: NO_LISTS }, [], now).map((a) => a.key)).toEqual(['output:moon-quiz', 'queue:fact-checker']);
+  });
+});
+
+describe('a game nobody set an aim for', () => {
+  it('shows when the last one came and is never an alarm', () => {
+    const out = outputOf(line({ noAim: true, wantedSince: null, lastAt: ago(900) }), none, now);
+    expect(out).toMatchObject({ state: 'seen', lastAt: ago(900).toISOString() });
+    expect(alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now)).toEqual([]);
+  });
+});
+
+describe('a day that is not there', () => {
+  const game = { lastAllowed: '9999-12-31' };
+  const at = (gaps: ReturnType<typeof gapsOf>, e: Partial<Evidence> = {}) => outputOf(line({ lastAt: ago(1), wantedSince: null, ...e }), none, now, gaps);
+  const say = (out: ReturnType<typeof at>) => alarmsOf({ paused: false, outputs: [out], seats: [], queues: [], lists: NO_LISTS }, [], now).map((a) => [a.key, a.level]);
+  it('is red at once when it is today, whatever came in for later days', () => {
+    const gaps = gapsOf(['2099-03-11', '2099-03-12'], '2099-03-10', false, game);
+    expect(gaps).toEqual({ today: true, holes: [] });
+    expect(at(gaps).state).toBe('missing');
+    expect(say(at(gaps))).toEqual([['today:moon-quiz', 'red']]);
+    // Also when nothing is wanted ahead, and when HQ makes no days for it.
+    expect(say(at(gaps, { want: 0, have: 0 }))).toHaveLength(1);
+    expect(say(at(gaps, { on: false }))).toHaveLength(1);
+  });
+  it('is red at once when later days are there', () => {
+    const gaps = gapsOf(['2099-03-10', '2099-03-11', '2099-03-14'], '2099-03-10', true, game);
+    expect(gaps).toEqual({ today: false, holes: ['2099-03-12', '2099-03-13'] });
+    expect(at(gaps).why).toBe('2 coming days have no round although later ones do, the first on 12 Mar');
+    expect(say(at(gaps))).toEqual([['hole:moon-quiz', 'red']]);
+  });
+  it('a board that is only reserved is no round for today, but no hole later', () => {
+    expect(gapsOf(['2099-03-10', '2099-03-11', '2099-03-12'], '2099-03-10', false, game)).toEqual({ today: true, holes: [] });
+  });
+  it('is nothing before the first day of a game or after its last', () => {
+    expect(gapsOf(['2099-03-20'], '2099-03-10', false, { ...game, startsOn: '2099-03-20' })).toEqual({ today: false, holes: [] });
+    expect(gapsOf(['2099-03-01'], '2099-03-10', false, { lastAllowed: '2099-03-05' })).toEqual({ today: false, holes: [] });
+    expect(gapsOf([], '2099-03-10', false, game)).toEqual({ today: true, holes: [] });
+  });
+});
+
+describe('days ahead', () => {
+  it('wants what the policy says, never past the end of the calendar', () => {
+    expect(wantedDays('pistas', { calendarEnds: null }, 30, '2099-03-10')).toBe(30);
+    expect(wantedDays('pistas', { calendarEnds: null }, undefined, '2099-03-10')).toBe(21);
+    expect(wantedDays('pistas', { calendarEnds: '2099-03-14' }, 30, '2099-03-10')).toBe(4);
+  });
+  it('knows since when a day is missing', () => {
+    expect(shortSince(30, 30, '2099-03-10')).toBeNull();
+    expect(shortSince(29, 30, '2099-03-10')?.toISOString()).toBe('2099-03-10T03:00:00.000Z');
+    expect(shortSince(27, 30, '2099-03-10')?.toISOString()).toBe('2099-03-08T03:00:00.000Z');
+    // More days wanted since this morning: before that none was missing.
+    expect(shortSince(1, 30, '2099-03-10', ago(2))).toEqual(ago(2));
+    expect(shortSince(29, 30, '2099-03-10', ago(500))?.toISOString()).toBe('2099-03-10T03:00:00.000Z');
+    expect(shortSince(30, 30, '2099-03-10', ago(2))).toBeNull();
+  });
+});
+
+describe('AI accounts', () => {
+  it('reads the time the maker names, with and without a date', () => {
+    expect(namedReturn('… try again at Dec 1st, 2099 12:05 AM.', now)?.toISOString()).toBe('2099-12-01T00:05:00.000Z');
+    expect(namedReturn('… try again at 3:45 PM.', now)?.toISOString()).toBe('2099-03-10T15:45:00.000Z');
+    expect(namedReturn('… try again at 3:45 AM.', now)?.toISOString()).toBe('2099-03-11T03:45:00.000Z');
+    expect(namedReturn('timeout', now)).toBeNull();
+  });
+  it('is as empty between two tries as during a block', () => {
+    expect(seatView(seat({ state: 'limit', blocked_until: ago(1), refused_at: ago(9) }), 0, now)).toMatchObject({ state: 'empty', since: ago(9).toISOString() });
+    expect(seatView(seat({ state: 'auth', refused_at: ago(2) }), 0, now)).toMatchObject({ state: 'refused', backAt: null });
+    expect(seatView(seat({ refused_at: ago(0.5) }), 3, now)).toMatchObject({ state: 'ok', since: null, waiting: 0 });
+  });
+  it('is no alarm while no job waits for it', () => {
+    const empty = seat({ state: 'limit', refused_at: ago(99) });
+    expect([0, 1].map((n) => seatIsAlarm(seatView(empty, n, now), now))).toEqual([false, true]);
+    // Nobody knows since when: the same rule.
+    const unknown = seat({ state: 'limit', worked_at: null, refused_at: null });
+    expect([0, 1].map((n) => seatIsAlarm(seatView(unknown, n, now), now))).toEqual([false, true]);
+  });
+  it('keeps quiet about a limit of a few hours, not about a week or a login', () => {
+    const week = seatView(seat({ provider: 'claude', windows: { seven_day: { status: 'allowed_warning', utilization: 0.99, seen_at: ago(1).toISOString(), resets_at: ago(-50).toISOString() } } }), 2, now);
+    expect([week.state, seatIsAlarm(week, now)]).toEqual(['empty', true]);
+    const hours = seatView(seat({ provider: 'claude', windows: { five_hour: { status: 'rejected', seen_at: ago(1).toISOString(), resets_at: ago(-3).toISOString() } } }), 2, now);
+    expect([hours.state, seatIsAlarm(hours, now)]).toEqual(['empty', false]);
+    expect(seatIsAlarm(seatView(seat({ state: 'auth', refused_at: ago(2) }), 0, now), now)).toBe(true);
+  });
+  it('an agent with a stand-in of the other maker is not stuck', () => {
+    const empty = seat({ state: 'limit', refused_at: ago(9) });
+    const other = seat({ id: 'sun-1', provider: 'claude' });
+    expect(seatsDown([{ ...checker, fallback_accounts: ['sun-1'] }], [empty, other], now).size).toBe(1);
+    expect(seatsDown([{ ...checker, fallback_accounts: ['sun-1'], alt_provider: 'claude', alt_model: 'claude-x' }], [empty, other], now).size).toBe(0);
+  });
+});
+
+describe('makers outside HQ', () => {
+  const maker = { id: 'moon-lists', host: 'facts' as const, isOn: true, state: 'failed' as const, every: 1_440, startedAt: null, finishedAt: null, lastOkAt: ago(20).toISOString(), firstRunAt: ago(900).toISOString(), switchedAt: null, runs: [] };
+  it('one bad night is not an alarm, two are', () => {
+    expect(makerStands(maker, now)).toBeNull();
+    expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString() }, now)).toEqual(ago(50));
+    expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), state: 'late' }, now)).toEqual(ago(50));
+    // "Nothing to add" is a good run too, and neither a switched off one nor Squad Spin's lists are missed.
+    expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), runs: [{ at: ago(4).toISOString(), result: 'nothing', says: '' }] }, now)).toBeNull();
+    expect(makerStands({ ...maker, lastOkAt: ago(50).toISOString(), isOn: false }, now)).toBeNull();
+    expect(makerStands({ ...maker, id: 'squad-spin-lists-prod', lastOkAt: ago(50).toISOString() }, now)).toBeNull();
+  });
+  it('a new one that never went well gets the same time, from its first bad run', () => {
+    // It tries every half hour: the last 26 runs do not reach back to the first.
+    const bad = (first: number, every = 1_440) => ({ ...maker, every, lastOkAt: null, firstRunAt: ago(first).toISOString(), runs: Array.from({ length: 26 }, (_, i) => ({ at: ago(Math.min(first, i / 2)).toISOString(), result: 'failed' as const, says: '' })) });
+    expect(makerStands(bad(0.2), now)).toBeNull();
+    expect(makerStands(bad(47), now)).toBeNull();
+    expect(makerStands(bad(49), now)).toEqual(ago(49));
+    // Once a month: two of its rounds are longer than its runs are kept.
+    expect(makerStands(bad(44 * 24, 31 * 1_440), now)).toBeNull();
+    expect(makerStands(bad(46 * 24, 31 * 1_440), now)).toEqual(ago(46 * 24));
+    expect(makerStands({ ...maker, lastOkAt: null, firstRunAt: null }, now)).toBeNull();
+  });
+});
+
+describe('which list of names a game uses', () => {
+  const at = (iso: string) => new Date(iso);
+  const newest = [{ key: 'name-chain', kind: 'player' as const, id: 'moon-2', since: at('2027-03-01T10:00:00Z') }];
+  const made = (list: string, last: string, place: 'day' | 'room' = 'day', n = 3) => ({ key: 'name-chain', kind: 'player' as const, place, list, n, last: at(last) });
+  const say = (rows: ReturnType<typeof made>[]) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: listUse(rows, newest), unfinished: null, lacks: null } }, [], at('2027-03-06T10:00:00Z'));
+
+  it('leaves days alone that were stored before the newest list, and rooms', () => {
+    const rows = [made('moon-1', '2027-02-27T03:00:00Z'), made('moon-1', '2027-03-05T03:00:00Z', 'room', 40), made('moon-2', '2027-03-05T03:00:00Z')];
+    expect(listUse(rows, newest)).toEqual([{ key: 'name-chain', name: 'Name Chain', kind: 'player', newest: 'moon-2', days: 3, rooms: 40, wrong: false, byHand: false }]);
+    expect(say(rows)).toEqual([]);
+  });
+
+  it('is red when a new day was made with an old one, but not for a job that ran while the list went in', () => {
+    expect(say([made('moon-1', '2027-03-02T09:00:00Z')])).toEqual([]);
+    expect(say([made('moon-1', '2027-03-05T03:00:00Z')])).toMatchObject([{ key: 'list:name-chain:player', level: 'red' }]);
+  });
+
+  it('says once that a list was loaded without all its names', () => {
+    const board = { paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-05T03:00:00Z' }, lacks: null } };
+    expect(alarmsOf(board, [], at('2027-03-05T20:00:00Z'))).toEqual([]);
+    expect(alarmsOf(board, [], at('2027-03-06T10:00:00Z')).map((a) => a.key)).toEqual(['list:unfinished']);
+  });
+
+  it('is red at once when not one list has all its names', () => {
+    const say2 = (list: string | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: { games: [], unfinished: { id: 'moon-3', at: '2027-03-06T09:00:00Z' }, lacks: { list, games: ['Name Chain'] } } }, [], at('2027-03-06T10:00:00Z'));
+    expect(say2('moon-1')).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('New days stay on moon-1 (Name Chain)') }]);
+    expect(say2(null)).toMatchObject([{ key: 'list:lacks', level: 'red', text: expect.stringContaining('no new days come (Name Chain)') }]);
+  });
+
+  it.each(['tenable', 'darts501'])('%s is moved by a person: an older list is told, not an alarm', (key) => {
+    const rows = [{ ...made('moon-1', '2027-03-05T03:00:00Z'), key }];
+    expect(listUse(rows, [{ ...newest[0]!, key }])).toMatchObject([{ wrong: false, byHand: true }]);
+  });
+});

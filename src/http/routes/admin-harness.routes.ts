@@ -46,6 +46,8 @@ import {
   categoryParamSchema,
   createRequestBodySchema,
   contentDayParamSchema,
+  hurtDayBodySchema,
+  undoHurtDayBodySchema,
   countryDaysQuerySchema,
   countryGameParamSchema,
   countryOrderParamSchema,
@@ -129,12 +131,17 @@ router.put('/countries/:market/games/:game/levels', validate({ params: countryGa
 router.post('/countries/:market/orders', validate({ params: countryParamSchema, body: createCountryOrderBodySchema }), harnessController.createCountryOrder);
 router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
+router.get('/output', harnessController.output);
+router.get('/reads', harnessController.reads);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);
 router.get('/agents/work', harnessController.agentsWork);
 router.get('/agents/:slug/work', validate({ params: agentSlugParamSchema }), harnessController.agentLatest);
 router.put('/agents/:slug/on', validate({ params: agentSlugParamSchema, body: switchMakerBodySchema }), harnessController.switchAgent);
 router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
+router.get('/hurt-days', harnessController.hurtDays);
+router.post('/hurt-days/:game/:day/remake', validate({ params: contentDayParamSchema, body: hurtDayBodySchema }), harnessController.remakeHurtDay);
+router.post('/hurt-days/:game/:day/undo', validate({ params: contentDayParamSchema, body: undoHurtDayBodySchema }), harnessController.undoHurtDay);
 router.get('/days', harnessController.days);
 router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
 router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);

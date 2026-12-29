@@ -8,11 +8,11 @@ import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Plan, type 
 import { namesOf, readWhole, wholeText } from './harness.doubts.items.js';
 import { changing, opening, putBackRows, untouched, type Kept, type RowKey } from './harness.doubts.record.js';
 import { BANK, dayOfItem, hasBegun, whyPerson, type Opinion } from './harness.doubts.words.js';
-import { copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
+import { calledFine, copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
 
 // What happens to an item two AIs call wrong (harness.doubts.ts), list by list: only the ways the games already had. A
 // question of the bank goes to the Question Repairer, one of a pool is switched off, a coming day is made again or gets another
-// list, and a board of Darts 501 goes on the list of its maker. Nothing is deleted.
+// list, and a board of Darts 501 goes to a person. Nothing is deleted.
 //
 // Four rules for all of them. One repair at a time over all servers (`lockRepairs`): what allows it is read under that lock,
 // in the transaction of the change (`mayRepair`). Every change is kept as harness.doubts.record.ts says, in that transaction.
@@ -28,7 +28,7 @@ export type Fix =
 /** `mark`: how `fix` stood when the row was read; a change written over another one would lose it. */
 export interface Check { id: string; game: string; shelf: string; item_id: string; item: string; words: string; round: number; round_at: Date; opinions: Opinion[]; fix: Fix | null; mark: string; decided_by: string | null }
 /** `fix`: as JSON. Left out: it stays. */
-export type Outcome = { state: 'fixed' | 'late' | 'person' | 'maker' | 'dropped' | 'wrong'; note: string; fix?: string | null };
+export type Outcome = { state: 'fixed' | 'late' | 'person' | 'dropped' | 'wrong'; note: string; fix?: string | null };
 export type Tell = (tx: Db, o: Outcome) => PromiseLike<unknown>;
 
 /** A pool that would be left with fewer than this is for a person: a game must not run dry. */
@@ -39,12 +39,7 @@ const MAKE_TRIES = 3;
 const MAKE_HOURS = 48;
 /** So long a puzzle that is on somebody's day today is waited for. */
 const PUZZLE_DAYS = 7;
-/** How many days before its own a board has to be right: after that a person looks at it. */
-export const MAKER_DAYS = 3;
 const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
-
-/** Pure: whether the program that makes a board corrects it: its numbers are counted outside HQ, from the football database. */
-export const hasMaker = (game: string, shelf: string): boolean => shelf === 'days' && game === 'darts501';
 
 /** Pure: names both of the last round gave, as the first of them wrote them. */
 export function agreed(opinions: readonly Opinion[], round: number, key: 'out' | 'add'): string[] {
@@ -61,8 +56,6 @@ export function dayTrouble(day: string, now: Date): Outcome | null {
   if (hasBegun(day, now)) return { state: 'late', note: day < today(now) ? 'Its day was played before it could be settled, so it stays as it was.' : 'Its day is being played, so it stays as it is.' };
   return day < firstOpenDay(now) ? { state: 'person', note: 'It is asked tomorrow, and no program changes the days of today and tomorrow. It can only be changed by hand before midnight.' } : null;
 }
-/** Pure. */
-export const tooLateForMaker = (day: string, now: Date): boolean => Date.parse(day) - Date.parse(today(now)) < MAKER_DAYS * 86_400_000;
 
 /** One repair at a time over all servers; what is put back takes its turn with them. Before every other lock. */
 export async function lockRepairs(tx: Db): Promise<void> {
@@ -98,11 +91,13 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
     const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.doubt_checks WHERE repaired_at > clock_timestamp() - interval '24 hours'`;
     if (n >= FIXED_PER_DAY) return 'not now';
     const day = dayOfItem(c.shelf, c.item_id);
+    // A bank question goes off with its copies, so a Good mark on any of them counts.
+    const fine = BANK.includes(c.shelf) && ID.test(c.item_id) && (await calledFine(tx, [c.item_id])).size > 0;
     // The days of all games are named alike; an item of a list has one id wherever it was marked.
     const [good] = await tx`
       SELECT 1 FROM harness.content_marks WHERE shelf = ${c.shelf} AND mark = 'good' AND CASE WHEN ${day} = '' THEN item_id = ${c.item_id} ELSE game = ${c.game} AND left(item_id, 10) = ${day} END
       UNION ALL SELECT 1 FROM harness.doubt_checks WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND state = 'fine' AND decided_by IS NOT NULL AND words = ${c.words} LIMIT 1`;
-    if (good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
+    if (fine || good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
   }
   const whole = await readWhole(tx, c.game, c.shelf, c.item_id);
   return whole && wholeText(whole) === c.item ? null : CHANGED;
@@ -306,7 +301,6 @@ export async function carryOut(c: Check, now: Date | undefined, tell: Tell): Pro
   const at = now ?? new Date();
   const person = whyPerson(c.game, c.shelf);
   const early: Outcome | null = (day ? dayTrouble(day, at) : null)
-    ?? (hasMaker(c.game, c.shelf) && !tooLateForMaker(day, at) ? { state: 'maker', note: 'On the list of the Darts maker: it corrects the numbers in the football database and makes the board again.' } : null)
     ?? (person ? { state: 'person', note: person } : null);
   if (early) return (await writeDown(sql, c, early, tell)) ? early : null;
   if (c.shelf === 'days' && (c.game !== 'shared-player' || c.fix?.way === 'making')) return makeAgain(c, day, now, tell);

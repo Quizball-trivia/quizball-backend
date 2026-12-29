@@ -2,6 +2,7 @@ import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
 import { sendAgain } from './harness.try-again.js';
+import { gptGap } from './harness.gpt-gap.js';
 
 type Db = typeof sql;
 
@@ -65,6 +66,8 @@ export const harnessRepo = {
         FROM open_answer_checks WHERE day > (now() AT TIME ZONE 'UTC')::date - 7
        GROUP BY 1, 2, 3 ORDER BY 1 DESC, 3`;
   },
+
+  gptGap: () => gptGap(sql),
 
   async setAccountEmail(id: string, email: string | null): Promise<{ id: string; email: string | null } | null> {
     const [row] = await sql<Array<{ id: string; email: string | null }>>`

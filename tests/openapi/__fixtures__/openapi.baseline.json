@@ -35442,7 +35442,8 @@
                   "favorite_club": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "nullable": true
                   },
                   "preferred_language": {
                     "type": "string",

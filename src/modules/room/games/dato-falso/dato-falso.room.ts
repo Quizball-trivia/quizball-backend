@@ -28,8 +28,9 @@ export const datoFalsoRoomEngine: RoomEngine<DatoFalsoContent, DatoFalsoState, D
     const wanted = Object.fromEntries(Object.entries(DF_PACK_WANTED).map(([d, n]) => [d, n * 2]));
     const byDifficulty = new Map<string, DfCard[]>();
     for (const item of await pick(wanted)) {
-      const card = dfCardSchema.safeParse(item.payload);
-      if (card.success && card.data.difficulty === item.difficulty) byDifficulty.set(item.difficulty, [...(byDifficulty.get(item.difficulty) ?? []), card.data]);
+      // The row's label is the one that gets corrected: the copy inside may be older and never keeps a card out.
+      const card = dfCardSchema.safeParse({ ...(item.payload as object), difficulty: item.difficulty });
+      if (card.success) byDifficulty.set(item.difficulty, [...(byDifficulty.get(item.difficulty) ?? []), card.data]);
     }
     const players = new Set<string>();
     const take = (difficulty: string, fresh: boolean) => {

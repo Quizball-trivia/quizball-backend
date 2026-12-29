@@ -71,7 +71,7 @@ export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersio
   if (!isSeason3ItemsEnabled() || (ctx?.maxVersion ?? 0) < itemsVersion || !ctx?.players || ctx.players.length !== 2) return null;
   // (A made-up one is nobody to look up.)
   const known = ctx.players.filter((p) => everyoneTests || !p.isBot || fromRoster(p));
-  const moments = await momentsService.forSeats(known.map((p) => ({ userId: p.userId, guest: p.isGuest, bot: p.isBot })), KICKOFF_MOMENTS);
+  const reading = momentsService.forSeats(known.map((p) => ({ userId: p.userId, guest: p.isGuest, bot: p.isBot })), KICKOFF_MOMENTS);
   const seat = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
     // A roster player wears what it owns and equipped, like anyone (its items unreadable: the free defaults, never
     // something it doesn't own); a per-match computer player gets a made-up locker.
@@ -84,8 +84,9 @@ export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersio
       return defaults();
     }
   };
-  const dressed = async (p: NonNullable<RoomDealContext['players']>[number]): Promise<ZoneSeatLoadout> => {
-    const loadout = await seat(p);
+  // Read beside the loadouts: the celebrations add no wait of their own.
+  const [moments, first, second] = await Promise.all([reading, seat(ctx.players[0]), seat(ctx.players[1])]);
+  const dressed = async (p: NonNullable<RoomDealContext['players']>[number], loadout: ZoneSeatLoadout): Promise<ZoneSeatLoadout> => {
     // Trying the pack out: whoever has nothing equipped scores with one of its celebrations.
     const free = loadout.celebration === ZONE_MATCH_FREE_DEFAULTS.celebration;
     const celebration = isDarkArtsTester(p.userId) && (free || (everyoneTests && p.isBot))
@@ -97,5 +98,5 @@ export async function dealLoadouts(ctx: RoomDealContext | undefined, itemsVersio
     const own = everyoneTests || !p.isBot || onSale ? moments.get(p.userId) : undefined;
     return { ...loadout, celebration: toxic ?? celebration, ...(own ? { moments: own } : {}) };
   };
-  return [await dressed(ctx.players[0]), await dressed(ctx.players[1])];
+  return [await dressed(ctx.players[0], first), await dressed(ctx.players[1], second)];
 }

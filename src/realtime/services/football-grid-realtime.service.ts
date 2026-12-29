@@ -594,7 +594,7 @@ async function publishServiceInterruptionIfNeeded(io: QuizballServer, matchId: s
   await emitState(io, state);
 }
 
-const PINNED_WAIT_MS = 1_000;
+const PINNED_WAIT_MS = 400;
 
 /** What each seat plays when it takes a square, the rival misses or it wins the board. (A guest has nothing: nothing is found for one. A computer player has the pack in the ranks only.) */
 async function gridMoments({ matchId, players }: Pick<FootballGridState, 'matchId' | 'players'>) {

@@ -721,7 +721,7 @@ export const realMoneyService = {
       type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; description: string };
       let prepared: Prepared | null = null;
       for (let attempt = 0; attempt < 16 && !prepared; attempt += 1) {
-        const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow } | { prepared: Prepared }> => {
+        const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow; otherKit?: boolean } | { prepared: Prepared }> => {
           const product = await storeRepo.getProductBySlugInTx(tx, productSlug);
           if (!product || !product.is_active || !(isSeason3CashOffer(product) || isAuctionPackRow(product))) throw new NotFoundError('Store product not found');
           if (isAuctionPackRow(product) && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
@@ -730,6 +730,7 @@ export const realMoneyService = {
 
           // Lock order as in fulfilment: the claim holder's purchase row, then the wallet row, then the claim row.
           const claimKey = isFanKitRow(product) ? (await fanKitOfUserInTx(tx, user.id)).claim : claimKeyOf(product);
+          const openKits = isFanKitRow(product) ? await realMoneyRepo.lockOpenFanKitsInTx(tx, user.id) : [];
           let holder: RealMoneyPurchaseRow | null = null;
           if (claimKey) {
             const seen = await realMoneyRepo.getChestClaimInTx(tx, user.id, claimKey);
@@ -804,6 +805,16 @@ export const realMoneyService = {
             if (expired.size > 0) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
             return { expire: claimFrom };
           }
+          // Two clubs' kits share the country's shirts, and each quote is for what the buyer has now: one can be open at a time.
+          const otherKits = openKits.filter((older) => older.id !== claimFrom?.id);
+          for (const older of otherKits) {
+            if (older.stripe_checkout_id && !expired.has(older.id)) return { expire: older, otherKit: true };
+            if (!older.stripe_checkout_id && !mayFreeReservation(older)) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
+          }
+          for (const older of otherKits) {
+            await realMoneyRepo.markFailedInTx(tx, older.id);
+            await realMoneyRepo.releaseChestClaimInTx(tx, older.id);
+          }
           if (claimFrom) await realMoneyRepo.markFailedInTx(tx, claimFrom.id);
           const purchase = await realMoneyRepo.createPendingPurchaseInTx(tx, {
             userId: user.id,
@@ -824,6 +835,8 @@ export const realMoneyService = {
             const product = productForLog as unknown as StoreProductRow;
             // The older pack checkout was paid meanwhile: its webhook grants those packs.
             if (isAuctionPackRow(product)) throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+            // Another club's kit was paid meanwhile: what this one gives has changed with it.
+            if (step.otherKit) throw new ConflictError('Checkout changed, try again', { reason: 'checkout_open', slug: product.slug });
             throw alreadyClaimed(product);
           }
           expired.add(step.expire.id);
@@ -1327,6 +1340,7 @@ export const realMoneyService = {
         const items = byProductId([...granted.items, ...keptForThis]);
         const held = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         const earned = await realMoneyRepo.earnedProductIdsInTx(tx, userId, items.map((item) => item.productId));
+        const bought = await realMoneyRepo.boughtLookIdsInTx(tx, userId, items.map((item) => item.productId));
         state.items = [];
         state.itemsShortfall = {};
         state.itemsRetained = [];
@@ -1334,8 +1348,8 @@ export const realMoneyService = {
         for (const item of items) {
           // Paid out as coins on an earlier restore (its coins are owed above), or also earned: the copy held stays.
           if (paidOut.has(item.productId)) continue;
-          // Another kit the member paid for has it too: it stays theirs.
-          if (earned.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
+          // Bought with coins, or another kit the member paid for has it too: it stays theirs.
+          if (earned.has(item.productId) || bought.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
             state.itemsRetained.push(item.slug);
             continue;
           }
@@ -1349,12 +1363,24 @@ export const realMoneyService = {
           }
           if (taken < item.quantity) state.itemsShortfall[item.slug] = item.quantity - taken;
         }
-      } else if (!full && itemsTaken && before.items.length > 0) {
-        const value = new Map(parseQuote(purchase.grant_quote).items.map((item) => [item.productId, item.value]));
-        const items = byProductId(before.items);
+      } else if (!full && itemsTaken && before.items.length + before.itemsRetained.length > 0) {
+        const quote = parseQuote(purchase.grant_quote);
+        const value = new Map(quote.items.map((item) => [item.productId, item.value]));
+        const kits = quote.kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
+        // (Shirts only: a celebration or an animation two kits both drew is paid out as coins.)
+        const shirts = new Set(quote.items.filter((item) => item.type === 'avatar').map((item) => item.productId));
+        const sharedByLiveKit = (item: { slug: string; productId: string }) => shirts.has(item.productId) && kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug)));
+        // What stayed for another kit went with that kit if it was refunded since: this one, paid again, gives it back.
+        const stayed = kits.length === 0 ? [] : quote.items.filter((item) => before.itemsRetained.includes(item.slug))
+          .map(({ slug, productId, quantity }) => ({ slug, productId, quantity }));
+        // (Taken with the other kit and held again: a copy they have bought since, which is not this kit's to take later.)
+        const retained = new Set(stayed.filter((item) => !kits.some((kit) => kit.took.has(item.productId))).map((item) => item.productId));
+        const items = byProductId([...before.items, ...stayed]);
         const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         let valueBackMinor = 0;
         for (const item of items) {
+          // Never taken from here, or theirs through another kit they have paid for: nothing to give, nothing to pay.
+          if (owned.has(item.productId) && (retained.has(item.productId) || sharedByLiveKit(item))) continue;
           // Held once (a game cosmetic or an avatar jersey): a copy owned again meanwhile is paid as coins, never doubled.
           const heldType = owned.has(item.productId) ? (await storeRepo.getProductByIdInTx(tx, item.productId))?.type : undefined;
           const cosmeticOwned = heldType === 'cosmetic' || heldType === 'avatar';
@@ -1597,7 +1623,7 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
     // out for, nor paid out twice when they were bought with coins meanwhile.
     const otherKits = quote.kit ? (await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id)).filter((kit) => kit.live) : [];
     for (const item of items) {
-      if (owned.has(item.productId) && (onlyNew || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId))))) {
+      if (owned.has(item.productId) && (onlyNew || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug))))) {
         // Earned by level or bought since the quote: never granted twice, and never paid as coins.
         result.skipped = [...(result.skipped ?? []), item.slug];
         continue;

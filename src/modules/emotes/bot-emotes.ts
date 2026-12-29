@@ -52,7 +52,7 @@ export function botMoments(toxic: BotToxic, which: readonly Moment[]): SeatMomen
 const SALE_MS = 60_000;
 /** A failed or slow read is asked again soon; until then nothing is on sale. */
 const SALE_RETRY_MS = 15_000;
-const SALE_WAIT_MS = 1_000;
+const SALE_WAIT_MS = 400;
 let sale: { until: number; on: Promise<boolean> } | null = null;
 /** What was last read, or that it could not be. Only the very first read is waited for. */
 let known: { at: number; on: boolean } | null = null;

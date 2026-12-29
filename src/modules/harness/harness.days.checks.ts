@@ -2,7 +2,7 @@ import { sayable, fold } from '../room/games/codenames/codenames.rules.js';
 import type { WordBoard, WordBoards } from '../codenames/codenames.word-days.js';
 import { newDraft } from '../draft/draft.engine.js';
 import { FORMATIONS, fitPenalty, rateSeason, XI, type ClubSeason, type Pos, type Slot, type Variant } from '../draft/draft.rules.js';
-import type { DraftPack, ServerUniverse } from '../draft/draft.universe.js';
+import { clubSeasonRecordProblems, type DraftClubRecord, type DraftPack, type ServerUniverse } from '../draft/draft.universe.js';
 import type { DraftDaySetup } from '../draft/draft.content.js';
 import { SOLO_TARGET } from '../football-race/football-race.constants.js';
 import type { DayRace } from '../football-race/football-race.types.js';
@@ -134,8 +134,17 @@ export const DRAFT_KNOWN = { lines: { GK: 1, DEF: 2, MID: 2, FWD: 2 } satisfies 
 /** So many of eleven squads may be ones the same league's last day had. */
 const DRAFT_SAME_SQUADS = 3;
 
-export interface DraftAround { release: string; known: ReadonlySet<string>; /** The day before. */ before?: DraftDaySetup; /** The last day with the same league. */ lastSame?: DraftDaySetup }
-export function draftFaults(u: ServerUniverse, setup: DraftDaySetup, { release, known, before, lastSame }: DraftAround): string[] {
+export interface DraftAround {
+  release: string;
+  known: ReadonlySet<string>;
+  /** The day before. */
+  before?: DraftDaySetup;
+  /** The last day with the same league. */
+  lastSame?: DraftDaySetup;
+  /** Authoritative club-season records (keyed by `${clubId}-${year}`), when available to verify dealt squads. */
+  records?: ReadonlyMap<string, DraftClubRecord>;
+}
+export function draftFaults(u: ServerUniverse, setup: DraftDaySetup, { release, known, before, lastSame, records }: DraftAround): string[] {
   const out: string[] = [];
   if (setup.release !== release) out.push(`Its squads are of an older release (${setup.release})`);
   if (!u.leagues.some((l) => l.id === setup.leagueId) || !u.hasEra(setup.leagueId, setup.era)) return [...out, 'Its league has no squads in these years'];
@@ -155,6 +164,9 @@ export function draftFaults(u: ServerUniverse, setup: DraftDaySetup, { release, 
       const seen = new Set(dealOf(u, lastSame, variant).map((c) => c.id));
       const same = deal.filter((c) => seen.has(c.id)).length;
       if (same > DRAFT_SAME_SQUADS) say(`${same} of 11 squads are those of the last day with this league`);
+    }
+    if (records) {
+      for (const issue of clubSeasonRecordProblems(deal, records)) say(issue);
     }
   }
   return out;

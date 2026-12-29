@@ -12,7 +12,7 @@ import { CHECK_LIFE_MS, type SkyShotPrompt, type Verdict } from './sky-shot.rule
  * on; a verdict that is stored already is only handed out.
  */
 export interface Lookup { questionId: string; key: string; typed: string; day: string; runId: string; ranked: boolean }
-interface Row { question_id: string; key: string; typed: string; day: string; ranked: boolean; tries: number; age_ms: number }
+interface Row { question_id: string; key: string; typed: string; day: string; ranked: boolean; tries: number; born: string; age_ms: number }
 
 /** Looked up at once, over all servers. The checker takes 8 in all, and players waiting for its memory come first. */
 const AT_ONCE = 4;
@@ -50,25 +50,33 @@ export function createLookups(deps: LookupDeps) {
         WHERE due_at <= now() AND (busy_until IS NULL OR busy_until <= now())
           AND (SELECT count(*) FROM sky_shot_lookups b WHERE b.busy_until > now()) < ${AT_ONCE}
         ORDER BY ranked DESC, created_at LIMIT 1)
-      RETURNING l.question_id, l.key, l.typed, l.day::text AS day, l.ranked, l.tries, (extract(epoch FROM now() - l.created_at) * 1000)::float8 AS age_ms`;
+      RETURNING l.question_id, l.key, l.typed, l.day::text AS day, l.ranked, l.tries, l.created_at::text AS born, (extract(epoch FROM now() - l.created_at) * 1000)::float8 AS age_ms`;
     return row ?? null;
   }) as Promise<Row | null>;
 
+  /** The row while it is still this server's: every claim counts a try, so one taken over after its lease no longer matches. */
+  const mine = (row: Row) => sql`question_id = ${row.question_id} AND key = ${row.key} AND tries = ${row.tries} AND created_at = ${row.born}::text::timestamptz`;
   const free = (row: Row, seconds: number) => sql`
-    UPDATE sky_shot_lookups SET busy_until = NULL, due_at = now() + make_interval(secs => ${seconds}) WHERE question_id = ${row.question_id} AND key = ${row.key}`;
+    UPDATE sky_shot_lookups SET busy_until = NULL, due_at = now() + make_interval(secs => ${seconds}) WHERE ${mine(row)}`;
 
-  /** Every waiting run gets the verdict, then the row goes; a run that came meanwhile (the row changed) gets it too. */
+  /** Every waiting run gets the verdict, then the row goes; a run that came meanwhile (the row changed) gets it too, without the others hearing it again. */
   async function handOut(row: Row, verdict: Verdict | null): Promise<void> {
+    const held = new Set<string>();
+    let told = 0;
     for (;;) {
-      const [now] = await sql<Array<{ runs: string[] }>>`SELECT runs FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key}`;
+      const [now] = await sql<Array<{ runs: string[] }>>`SELECT runs FROM sky_shot_lookups WHERE ${mine(row)}`;
       if (!now) return;
-      const held: string[] = [];
-      for (const run of new Set(now.runs)) if ((await deps.give(run, row.question_id, row.key, verdict)) === 'held') held.push(run);
-      const written = held.length === 0
-        ? await sql`DELETE FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key} AND runs = ${now.runs}::uuid[]`
+      // Only `add` writes to a row somebody has, and it appends.
+      for (const run of new Set(now.runs.slice(told))) {
+        if ((await deps.give(run, row.question_id, row.key, verdict)) === 'held') held.add(run);
+        else held.delete(run);
+      }
+      told = now.runs.length;
+      const written = held.size === 0
+        ? await sql`DELETE FROM sky_shot_lookups WHERE ${mine(row)} AND runs = ${now.runs}::uuid[]`
         : await sql`
-          UPDATE sky_shot_lookups SET runs = ${held}::uuid[], busy_until = NULL, due_at = now() + interval '1 second'
-          WHERE question_id = ${row.question_id} AND key = ${row.key} AND runs = ${now.runs}::uuid[]`;
+          UPDATE sky_shot_lookups SET runs = ${[...held]}::uuid[], busy_until = NULL, due_at = now() + interval '1 second'
+          WHERE ${mine(row)} AND runs = ${now.runs}::uuid[]`;
       if (written.count > 0) return;
     }
   }
@@ -98,7 +106,7 @@ export function createLookups(deps: LookupDeps) {
           // The verdict may be there already and only did not reach every run: never handed out as "nobody knows". Past
           // the life of a check the runs say so themselves.
           if (row.age_ms < CHECK_LIFE_MS) await free(row, RETRY_S * Math.min(row.tries, 6));
-          else await sql`DELETE FROM sky_shot_lookups WHERE question_id = ${row.question_id} AND key = ${row.key}`;
+          else await sql`DELETE FROM sky_shot_lookups WHERE ${mine(row)}`;
         }
       }
     } finally { running -= 1; }

@@ -3,6 +3,7 @@ import postgres from 'postgres';
 import { config } from '../core/config.js';
 import { logger } from '../core/logger.js';
 import { DRIVER_SAFETY } from './driver-safety.js';
+import { createReadOnlyHealer } from './read-only-heal.js';
 import {
   DbAdmissionController,
   DbOverloadedError,
@@ -54,10 +55,24 @@ const rawSql = postgres(config.DATABASE_URL ?? '', {
   ...DRIVER_SAFETY,
 });
 
+const healReadOnly = createReadOnlyHealer({
+  resetOne: () => admission.run(() => rawSql.begin(async (tx) => {
+    const [row] = await tx.unsafe<{ stuck: boolean }[]>(
+      "SELECT current_setting('default_transaction_read_only') = 'on' AS stuck, pg_sleep(0.05)");
+    await tx.unsafe('RESET default_transaction_read_only');
+    // Still on after the reset: the database itself is read-only, and nothing was repaired.
+    const [after] = await tx.unsafe<{ on: boolean }[]>("SELECT current_setting('default_transaction_read_only') = 'on' AS on");
+    return row.stuck && !after.on;
+  }) as Promise<boolean>),
+  onHealed: (repaired) => logger.error({ repaired }, 'Read-only database connections repaired; find who ran SET on the pooler'),
+  onFailed: (error) => logger.warn({ err: error }, 'Read-only connection repair failed'),
+});
+
 async function runWithAdmission<T>(operation: () => PromiseLike<T> | T): Promise<T> {
   try {
     return await admission.run(operation);
   } catch (error) {
+    healReadOnly(error);
     if (error instanceof DbOverloadedError) {
       const stats = admission.stats();
       if (stats.rejections % 50 === 1) {

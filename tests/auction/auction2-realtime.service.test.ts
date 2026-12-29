@@ -22,6 +22,7 @@ const store = vi.hoisted(() => {
   const states = new Map<string, unknown>();
   const userIndex = new Map<string, string>();
   const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const replaced = new WeakMap<object, object>();
   const api = {
     states,
     userIndex,
@@ -51,8 +52,10 @@ const store = vi.hoisted(() => {
       const mutation = await mutator(clone(current));
       if (mutation.kind === 'skip') return mutation.result;
       const saved = await api.save({ ...mutation.state, version: (current as any).version + 1 }, { now: options.now?.() });
+      replaced.set(saved, current as object);
       return mutation.map(saved);
     },
+    before: (saved: object): any => replaced.get(saved),
     async delete(matchId: string) { states.delete(matchId); },
     async clearIndexes() {},
     async clearUserMatchIndex(userId: string, expected?: string) {
@@ -118,7 +121,9 @@ vi.mock('../../src/realtime/services/auction2-deal-memory.js', () => dealMemory)
 vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   AuctionPracticeStartAbandonedError: class extends Error {},
   anonymizeAuctionBots: (_matchId: string, bots: unknown[]) => bots,
-  attachUserSocketsToAuctionMatch: vi.fn(async () => undefined),
+  attachUserSocketsToAuctionMatch: vi.fn(async (io: any, userId: string, matchId: string) => {
+    for (const socket of await io.in(`user:${userId}`).fetchSockets()) socket.rooms?.add(`match:${matchId}`);
+  }),
   generateAuctionBotProfiles: vi.fn(async (count: number) => Array.from({ length: count }, (_, i) => ({
     userId: null, displayName: `Rival ${i + 1}`, avatarUrl: null, botProfile: null, tier: 'gold', rp: 1500 + i,
   }))),
@@ -150,6 +155,7 @@ vi.mock('../../src/core/analytics/game-events.js', async (importOriginal) => {
 });
 
 const service = await import('../../src/realtime/services/auction2-realtime.service.js');
+const { AUCTION2_PLAYER_LOCK_WAIT_MS } = await import('../../src/modules/auction/v2/auction2-state.store.js');
 
 const REQUIRED: Record<PositionGroup, number> = { GK: 1, DEF: 4, MID: 3, FWD: 3 };
 
@@ -172,12 +178,15 @@ function makePool(perSeatMultiple = 2): Auction2CardPool {
   return out;
 }
 
-interface Emitted { target: string; event: string; payload: any }
+interface Emitted { target: string; event: string; payload: any; except?: string }
 
 function makeIo(connected: Map<string, { id: string; data: Record<string, unknown>; leave: () => void }[]>) {
   const emitted: Emitted[] = [];
   const io = {
-    to: (target: string) => ({ emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload }); } }),
+    to: (target: string) => ({
+      emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload }); },
+      except: (except: string) => ({ emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload, except }); } }),
+    }),
     in: (target: string) => ({
       fetchSockets: async () => (target.startsWith('user:') ? connected.get(target.slice(5)) ?? [] : []),
       socketsLeave: () => undefined,
@@ -193,8 +202,10 @@ function makeSocket(userId: string) {
     id: `socket-${userId}`,
     data: { user: { id: userId } } as Record<string, unknown>,
     emit: (event: string, payload: unknown) => { sent.push({ event, payload }); },
-    join: () => undefined,
-    leave: () => undefined,
+    rooms: new Set<string>(),
+    disconnected: false,
+    join: (name: string) => { socket.rooms.add(name); },
+    leave: (name: string) => { socket.rooms.delete(name); },
   };
   return { socket: socket as unknown as QuizballSocket, raw: socket, sent };
 }
@@ -354,6 +365,145 @@ describe('auction 2.0 realtime', () => {
     expect(final!.completedLots.filter((lot) => lot.winnerSeatId === human.seatId)).toHaveLength(11);
   });
 
+  it('tells a page that reads patches only what changed, and from those it rebuilds every state the others get', async () => {
+    const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
+    const { io, emitted } = makeIo(connected);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    connected.get('u1')![0].data.matchId = started.matchId;
+    timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+
+    const table = emitted.filter((e) => e.target === `match:${started.matchId}` && (e.event === 'auction2:state' || e.event === 'auction2:patch'));
+    // The start goes whole to everybody: nobody holds the match yet.
+    expect(table[0]).toMatchObject({ event: 'auction2:state', payload: { event: { type: 'match_started' } } });
+    expect(table[0].except).toBeUndefined();
+    let held = structuredClone(table[0].payload.state);
+    let patched = 0;
+    let whole = 0;
+    for (const { event, payload, except } of table.slice(1)) {
+      if (event === 'auction2:patch') {
+        const wire = JSON.parse(JSON.stringify(payload));
+        expect(wire.fromVersion).toBe(held.version);
+        for (const { path, ...op } of wire.ops) {
+          const parent = path.slice(0, -1).reduce((node: any, key: string | number) => node[key], held);
+          if ('value' in op) parent[path.at(-1)] = op.value;
+          else delete parent[path.at(-1)];
+        }
+        patched += JSON.stringify(wire).length;
+        continue;
+      }
+      expect(except).toBe('auction2:patch-readers');
+      expect(held).toEqual(JSON.parse(JSON.stringify(payload.state)));
+      whole += JSON.stringify(payload).length;
+    }
+    expect(held.phase).toBe('finished');
+    expect(patched).toBeLessThan(whole / 8);
+  });
+
+  it('spares the whole table only to a socket that says it reads patches', async () => {
+    const { io } = makeIo(new Map());
+    const page = makeSocket('u1');
+    const readsPatches = () => page.raw.rooms.has('auction2:patch-readers');
+    await service.handleAuction2Sync(io, page.socket);
+    expect(readsPatches()).toBe(false);
+    await service.handleAuction2Sync(io, page.socket, undefined, true);
+    expect(readsPatches()).toBe(true);
+    // Another page on the same connection that does not read them.
+    await service.handleAuction2Sync(io, page.socket);
+    expect(readsPatches()).toBe(false);
+  });
+
+  it('sends a returning page the state as it is once the page is in the room, not as it was before', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+    const page = makeSocket('u1');
+    const join = page.raw.join;
+    const saved = store.states.get(started.matchId) as Auction2MatchState;
+    // The other server saves, and tells the room, just before this page is in it.
+    page.raw.join = (name: string) => { store.states.set(started.matchId, { ...saved, version: saved.version + 1 }); join(name); };
+    await service.handleAuction2Sync(io, page.socket, started.matchId);
+    expect(page.sent[0]).toMatchObject({ event: 'auction2:state', payload: { stateVersion: saved.version + 1 } });
+
+    const late = makeSocket('u1');
+    late.raw.join = (name: string) => { store.states.set(started.matchId, { ...saved, version: saved.version + 2, phase: 'finished' }); join(name); late.raw.rooms.add(name); };
+    await service.handleAuction2Sync(io, late.socket, started.matchId);
+    expect(late.sent[0]).toMatchObject({ event: 'auction2:state', payload: { state: { phase: 'finished' } } });
+    expect(late.raw.rooms.size).toBe(0);
+    expect(late.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a connection lost while it is being seated leaves its grace clock running, and its match to come back to', async () => {
+    const { io } = makeIo(new Map<string, any[]>());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+    const clock = `auction2_disconnect:${started.matchId}:u1`;
+    const away = () => (store.states.get(started.matchId) as Auction2MatchState).seats[0].awaySince;
+    const { cancelRealtimeTimer } = await import('../../src/realtime/realtime-timer-scheduler.js');
+    const load = store.load;
+    for (const when of ['joining', 'the clock is stopped', 'the second read']) {
+      timers.pending.set(clock, { kind: 'auction2_disconnect', dueAt: Date.now() + 60_000, payload: {} });
+      const page = makeSocket('u1');
+      const { join } = page.raw;
+      const drop = () => { page.raw.disconnected = true; page.raw.rooms.clear(); };
+      if (when === 'joining') page.raw.join = (name: string) => { join(name); drop(); };
+      if (when === 'the clock is stopped') vi.mocked(cancelRealtimeTimer).mockImplementationOnce(async () => { drop(); timers.pending.delete(clock); });
+      if (when === 'the second read') page.raw.join = (name: string) => { join(name); store.load = async (id) => { store.load = load; drop(); return load(id); }; };
+      await service.auction2LifecycleService.rejoinOnConnect(io, page.socket);
+      expect(timers.pending.has(clock), when).toBe(true);
+      expect(away(), when).toBeTruthy();
+      expect(store.userIndex.get('u1'), when).toBe(started.matchId);
+    }
+  });
+
+  it('a second read that fails is tried again: a replay left in another tab meanwhile stays left', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const page = makeSocket('u1');
+    const { join } = page.raw;
+    const load = store.load;
+    const saved = store.states.get(started.matchId) as Auction2MatchState;
+    page.raw.join = (name: string) => {
+      join(name);
+      store.states.set(started.matchId, { ...saved, seats: saved.seats.map((seat) => (seat.userId === 'u1' ? { ...seat, leftReplay: true } : seat)) });
+      store.load = async () => { store.load = load; throw new Error('redis blip'); };
+    };
+    await service.handleAuction2Sync(io, page.socket, started.matchId);
+    expect(page.sent.filter(({ event }) => event === 'auction2:state')).toEqual([]);
+    expect(page.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a second read that fails twice seats him with the first', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const page = makeSocket('u1');
+    const { join } = page.raw;
+    const load = store.load;
+    let failures = 0;
+    page.raw.join = (name: string) => { join(name); store.load = async () => { if (++failures === 2) store.load = load; throw new Error('redis away'); }; };
+    await service.handleAuction2Sync(io, page.socket, started.matchId);
+    expect(page.sent[0]).toMatchObject({ event: 'auction2:state', payload: { matchId: started.matchId } });
+    expect(page.raw.rooms.has(`match:${started.matchId}`)).toBe(true);
+  });
+
+  it('a manager who leaves the replay leaves no gap in what the others follow', async () => {
+    const connected = new Map<string, any[]>();
+    const { io, emitted } = makeIo(connected);
+    const a = makeSocket('u1');
+    connected.set('u1', [a.raw]);
+    connected.set('u2', [makeSocket('u2').raw]);
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1', 'u2'), locale: 'en' });
+    a.raw.data.matchId = started.matchId;
+    for (const user of ['u1', 'u2']) timers.pending.delete(`auction2_disconnect:${started.matchId}:${user}`);
+    await runUntil(io, started.matchId, (state) => state?.phase === 'tournament');
+    await service.handleAuction2Forfeit(io, a.socket, started.matchId);
+    const told = emitted.at(-2)!;
+    expect(told).toMatchObject({ event: 'auction2:patch', except: 'user:u1', payload: { event: { type: 'sync' } } });
+    await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+    const patches = emitted.filter((e) => e.event === 'auction2:patch').map((e) => e.payload);
+    for (let index = 1; index < patches.length; index++) expect(patches[index].fromVersion).toBe(patches[index - 1].stateVersion);
+  });
+
   it('never tells a client a rating before the sale, or which seats are bots', async () => {
     const connected = new Map([['u1', [{ id: 's1', data: {} as Record<string, unknown>, leave: () => undefined }]]]);
     const { io, emitted } = makeIo(connected);
@@ -425,6 +575,35 @@ describe('auction 2.0 realtime', () => {
     const stranger = makeSocket('intruder');
     await service.handleAuction2Bid(io, stranger.socket, { matchId: started.matchId, lotId: lot.lotId, amount: 9_000_000 });
     expect(stranger.sent.map((s) => s.payload.code)).toEqual(['auction2_not_in_match']);
+  });
+
+  it('waits longer for a busy table for what a player does than for a timer', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = matchId;
+    const mutate = vi.spyOn(store, 'mutate');
+    const waits = async (run: () => Promise<unknown>) => { mutate.mockClear(); await run(); return mutate.mock.calls.map(([, , options]) => options.lockWaitMs); };
+    try {
+      const lotId = 'any';
+      for (const run of [
+        () => service.runAuction2AdvanceTimer(io, { kind: 'auction2_advance', matchId }),
+        () => service.runAuction2ClockTimer(io, { kind: 'auction2_clock', matchId, lotId, clockEndsAt: '' }),
+        () => service.runAuction2BotTimer(io, { kind: 'auction2_bot', matchId, lotId, seatId: 'seat-human-1', stateVersion: 0 }),
+        () => service.runAuction2DisconnectTimer(makeIo(new Map()).io, { kind: 'auction2_disconnect', matchId, userId: 'nobody' }),
+      ]) expect(await waits(run)).toEqual([undefined]);
+      for (const act of [
+        () => service.handleAuction2Bid(io, socket, { matchId, lotId, amount: 1 }),
+        () => service.handleAuction2Out(io, socket, { matchId, lotId }),
+        () => service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never),
+        () => service.handleAuction2Lineup(io, socket, { matchId, formation: '4-3-3', order: [] } as never),
+        () => service.handleAuction2Tactic(io, socket, { matchId, tactic: 'balanced' } as never),
+        () => service.handleAuction2Transfer(io, socket, { matchId, choice: null } as never),
+        () => service.handleAuction2Forfeit(io, socket, matchId),
+      ]) expect(await waits(act)).toEqual([AUCTION2_PLAYER_LOCK_WAIT_MS]);
+    } finally { mutate.mockRestore(); }
   });
 
   it('refuses a bid that arrives after the clock (plus grace) ran out', async () => {
@@ -740,6 +919,61 @@ describe('auction 2.0 realtime', () => {
     a.sent.length = 0;
     await service.handleAuction2Sync(io, a.socket, started.matchId);
     expect(a.sent.map(({ event }) => event)).toEqual(['auction2:state']);
+  });
+
+  it.each(['same', 'another', 'unknown'] as const)('a formation that waited while its connection went, and he came back on the %s one', async (where) => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const target = store as unknown as { getPresence?: unknown };
+    const original = target.getPresence;
+    let generation = 1;
+    target.getPresence = async () => { if (where === 'unknown') throw new Error('Redis went away'); return generation; };
+    const real = store.mutate;
+    const before = (await store.load(matchId))!.version;
+    const mutate = vi.spyOn(store, 'mutate').mockImplementationOnce(async (...args: Parameters<typeof real>) => {
+      await Promise.resolve();
+      (socket as unknown as { disconnected: boolean }).disconnected = true;
+      await real(matchId, (state) => ({
+        kind: 'save', map: () => null,
+        state: { ...state, seats: state.seats.map((seat) => (seat.userId === 'u1' ? { ...seat, awaySince: new Date().toISOString() } : seat)) },
+      }) as never);
+      if (where === 'another') generation = 2;
+      return real(...args);
+    });
+    try {
+      await service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never);
+      const after = (await store.load(matchId))!;
+      expect(after.version - before).toBe(where === 'same' ? 2 : 1);
+      expect(after.seats.find((seat) => seat.userId === 'u1')!.awaySince).toBeTruthy();
+    } finally { mutate.mockRestore(); target.getPresence = original; }
+  });
+
+  it.each(['formation', 'lineup'] as const)('two quick %s taps are saved in the order they were made, however long the first waits for the table', async (choice) => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const saved: string[] = [];
+    let free!: () => void;
+    const busy = new Promise<void>((resolve) => { free = resolve; });
+    const mutate = vi.spyOn(store, 'mutate')
+      .mockImplementation(async () => { saved.push('second'); throw new Error('enough'); })
+      .mockImplementationOnce(async () => { await busy; saved.push('first'); throw new Error('enough'); });
+    const tap = () => (choice === 'formation'
+      ? service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never)
+      : service.handleAuction2Lineup(io, socket, { matchId, formation: '4-3-3', order: [] } as never));
+    try {
+      const both = [tap(), tap()];
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(saved).toEqual([]);
+      free();
+      await Promise.all(both);
+      expect(saved).toEqual(['first', 'second']);
+    } finally { mutate.mockRestore(); }
   });
 
   it('two quick changes of tactic end on the last one, however long the first is checked', async () => {

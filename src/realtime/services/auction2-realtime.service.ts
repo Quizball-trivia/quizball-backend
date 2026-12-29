@@ -14,6 +14,7 @@ import { AuctionEngineError } from '../../modules/auction/auction-engine.js';
 import { Auction2NoPlayableCategoryError, auction2ContentService, type Auction2MatchDeal, type Auction2ResolvedPool } from '../../modules/auction/v2/auction2-content.service.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import {
+  AUCTION2_PLAYER_LOCK_WAIT_MS,
   auction2PresenceKey,
   auction2StateStore,
   saveAuction2,
@@ -61,6 +62,7 @@ import {
   findAuction2SeatByUserId,
   toPublicAuction2MatchState,
 } from '../../modules/auction/v2/auction2.public.js';
+import { diffState } from '../../modules/auction/v2/auction2.patch.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
 import { emotesOf, ownedAuctionEmotes } from '../../modules/auction/v2/auction2.emotes.js';
@@ -178,13 +180,30 @@ const tacticsEndAtMs = (state: Auction2MatchState): number => (
   FAST ? 0 : Date.parse(state.tacticsEndsAt ?? state.updatedAt)
 );
 
+/** Sockets whose page applies `auction2:patch`: they are spared the whole table (tens of kilobytes, a hundred in the league) after every bid. */
+const PATCH_READERS = 'auction2:patch-readers';
+
 function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction2StateEvent): void {
-  io.to(room(state.matchId)).emit('auction2:state', {
-    matchId: state.matchId,
-    state: toPublicAuction2MatchState(state),
-    stateVersion: state.version,
-    serverNow: new Date().toISOString(),
-    event,
+  const next = toPublicAuction2MatchState(state);
+  const meta = { matchId: state.matchId, stateVersion: state.version, serverNow: new Date().toISOString(), event };
+  // At the start nobody holds a state to change.
+  const before = event.type === 'match_started' ? undefined : auction2StateStore.before(state);
+  if (before) {
+    // To the whole table: a page that does not know the message ignores it, and it is small.
+    io.to(room(state.matchId)).emit('auction2:patch', { ...meta, fromVersion: before.version, ops: diffState(toPublicAuction2MatchState(before), next) });
+    io.to(room(state.matchId)).except(PATCH_READERS).emit('auction2:state', { ...meta, state: next });
+    return;
+  }
+  io.to(room(state.matchId)).emit('auction2:state', { ...meta, state: next });
+}
+
+/** Keeps the pages that follow patches in step with a save the table is not told about; `exceptUserId` is no longer at it. */
+function emitQuietChange(io: QuizballServer, state: Auction2MatchState, exceptUserId: string): void {
+  const before = auction2StateStore.before(state);
+  if (!before) return;
+  io.to(room(state.matchId)).except(`user:${exceptUserId}`).emit('auction2:patch', {
+    matchId: state.matchId, fromVersion: before.version, stateVersion: state.version, serverNow: new Date().toISOString(), event: { type: 'sync' },
+    ops: diffState(toPublicAuction2MatchState(before), toPublicAuction2MatchState(state)),
   });
 }
 
@@ -873,11 +892,12 @@ export async function handleAuction2Bid(
       // A page from before the silent auction shows it as any lot: its opening bid must not become his one number.
       if (current.currentLot?.silentFrom && !input.sealed) throw new Auction2ActionError('auction2_bid_failed', 'Reload the page to take part in the silent auction');
       refuseBidWithReason(current, seat, input.amount);
-      return saveAuction2(applyBid(back(current, seat, context), seat.seatId, input.amount, context), (saved) => ({
+      return saveAuction2(applyBid(back(current, seat, context, socket), seat.seatId, input.amount, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'bid',
     });
@@ -913,8 +933,9 @@ function refuseBidWithReason(state: Auction2MatchState, seat: AuctionPlayer, amo
 }
 
 /** Anything a manager does himself shows he is here: a seat still marked away (a reconnect the mark lost a race to) is his again. */
-const back = (state: Auction2MatchState, seat: AuctionPlayer, context: ResolvedAuctionEngineContext): Auction2MatchState => (
-  seat.awaySince ? applyAway(state, seat.seatId, false, context) : state
+const back = (state: Auction2MatchState, seat: AuctionPlayer, context: ResolvedAuctionEngineContext, socket: QuizballSocket): Auction2MatchState => (
+  // Not when his connection went while this waited for the table: then the mark is right.
+  seat.awaySince && !socket.disconnected ? applyAway(state, seat.seatId, false, context) : state
 );
 
 function requireSeat(state: Auction2MatchState, userId: string) {
@@ -963,15 +984,18 @@ export async function handleAuction2Formation(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
+    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
-      const picked = applyFormation(back(current, seat, context), seat.seatId, input.formation, input.ready ?? false, context);
+      await refuseSuperseded();
+      const picked = applyFormation(back(current, seat, context, socket), seat.seatId, input.formation, input.ready ?? false, context);
       return saveAuction2(openFirstLotEarly(current, picked, context.now().getTime()), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'formation',
-    });
+    }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
     emitError(socket, error, { action: 'formation', matchId: input.matchId });
@@ -986,14 +1010,17 @@ export async function handleAuction2Lineup(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
+    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyLineup(back(current, seat, context), seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
+      await refuseSuperseded();
+      return saveAuction2(applyLineup(back(current, seat, context, socket), seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'lineup',
-    });
+    }));
     await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
   } catch (error) {
     emitError(socket, error, { action: 'lineup', matchId: input.matchId });
@@ -1008,12 +1035,15 @@ export async function handleAuction2Tactic(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
     const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_busy_elsewhere');
-    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(prepareTransferWindow(applyTactic(back(current, seat, context), seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
+      await refuseSuperseded();
+      return saveAuction2(prepareTransferWindow(applyTactic(back(current, seat, context, socket), seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'tactic',
     }));
@@ -1034,9 +1064,24 @@ function confirmChoice(socket: QuizballSocket, saved: Auction2MatchState, seatId
   });
 }
 
+/**
+ * A choice that waited for the table while its connection went and the manager came back on another one (maybe on the
+ * other server) must not replace what he chose there. Call it when the choice arrives, and the result under the lock.
+ */
+function supersededCheck(socket: QuizballSocket, matchId: string, userId: string): () => Promise<void> {
+  const presence = () => getPresenceStrict(matchId, userId).catch(() => null);
+  const arrived = presence();
+  return async () => {
+    if (!socket.disconnected) return;
+    const [then, now] = await Promise.all([arrived, presence()]);
+    // Unknown counts as superseded: he is not here to miss it, and a newer choice may be saved.
+    if (then === null || then !== now) throw new Auction2ActionError('auction2_choice_superseded', 'You have since come back on another connection');
+  };
+}
+
 const choicesUnderWay = new Map<string, Promise<void>>();
 
-/** A manager's choices are saved in the order he made them: the check before each takes its own time, and the last choice has to win. */
+/** A manager's choices are saved in the order he made them: the check and the wait for the table before each take their own time, and the last choice has to win. */
 function saveChoiceInOrder<T>(matchId: string, userId: string, check: Promise<void>, save: () => Promise<T>): Promise<T> {
   const key = `${matchId}:${userId}`;
   // Its refusal is handled in turn, by `run`.
@@ -1057,12 +1102,14 @@ export async function handleAuction2Transfer(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
     const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_transfer_refused');
-    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
+      await refuseSuperseded();
       let next: Auction2MatchState;
       try {
-        next = chooseTransfer(back(current, seat, context), seat.seatId, input.choice, context.now().getTime());
+        next = chooseTransfer(back(current, seat, context, socket), seat.seatId, input.choice, context.now().getTime());
       } catch (error) {
         if (error instanceof Auction2TransferError) throw new Auction2ActionError('auction2_transfer_refused', error.message);
         throw error;
@@ -1070,6 +1117,7 @@ export async function handleAuction2Transfer(
       return saveAuction2(next, (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'transfer',
     }));
@@ -1091,11 +1139,12 @@ export async function handleAuction2Out(
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
       if (current.currentLot?.highestBidderSeatId === seat.seatId) throw new Auction2ActionError('auction2_fold_leader', 'The highest bidder cannot fold');
-      return saveAuction2(applyOut(back(current, seat, context), seat.seatId, context), (saved) => ({
+      return saveAuction2(applyOut(back(current, seat, context, socket), seat.seatId, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     }, {
       now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
       onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
       op: 'out',
     });
@@ -1178,17 +1227,29 @@ export async function syncAuction2Socket(
   return state ? seatSocket(io, socket, userId, state) : false;
 }
 
-async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: string, state: Auction2MatchState): Promise<boolean> {
-  const { matchId } = state;
-  if (state.phase === 'finished') return false;
-  const seat = findAuction2SeatByUserId(state, userId);
-  if (!seat || seat.forfeited || seat.leftReplay) return false;
+/** The seat he may still play or watch from. */
+function openSeat(state: Auction2MatchState | null, userId: string) {
+  const seat = state && state.phase !== 'finished' ? findAuction2SeatByUserId(state, userId) : null;
+  return seat && !seat.forfeited && !seat.leftReplay ? seat : null;
+}
+
+async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: string, seen: Auction2MatchState): Promise<boolean> {
+  const { matchId } = seen;
+  if (!openSeat(seen, userId)) return false;
 
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
   await socket.join(room(matchId));
   await bumpPresenceSafe(matchId, userId);
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);
+  // Read again: a change saved before the join was told to a room this socket was not in, and nothing may follow it.
+  const state = await auction2StateStore.load(matchId).catch(() => auction2StateStore.load(matchId)).catch(() => seen);
+  const seat = openSeat(state, userId);
+  if (!state || !seat) {
+    if (socket.data.matchId === matchId) socket.data.matchId = undefined;
+    await socket.leave(room(matchId));
+    return false;
+  }
   socket.emit('auction2:state', {
     matchId,
     state: toPublicAuction2MatchState(state),
@@ -1256,8 +1317,10 @@ async function markAway(
  */
 export async function returnToAuction2(io: QuizballServer, socket: QuizballSocket, matchId: string, options: { quietIfUnknown?: boolean } = {}): Promise<boolean> {
   const userId = requireUserId(socket);
-  const state = await auction2StateStore.load(matchId);
+  let state = await auction2StateStore.load(matchId);
   if (state && await seatSocket(io, socket, userId, state)) return true;
+  // It may have ended while he was being seated.
+  if (openSeat(state, userId)) state = await auction2StateStore.load(matchId);
   const seat = state && findAuction2SeatByUserId(state, userId);
   if (!state && options.quietIfUnknown) return false;
   if (!state || !seat || seat.forfeited || seat.leftReplay || state.phase !== 'finished') {
@@ -1277,9 +1340,12 @@ export async function returnToAuction2(io: QuizballServer, socket: QuizballSocke
   return true;
 }
 
-export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSocket, matchId?: string): Promise<void> {
+export async function handleAuction2Sync(io: QuizballServer, socket: QuizballSocket, matchId?: string, patches = false): Promise<void> {
   try {
     const userId = requireUserId(socket);
+    // Before the state is read: nothing saved after it may miss this page.
+    if (patches) await socket.join(PATCH_READERS);
+    else await socket.leave(PATCH_READERS);
     if (!matchId) {
       // A screen that just mounted asking "am I in a match?": no match is an answer, not an error.
       const active = await auction2StateStore.getActiveMatchIdForUser(userId).catch(() => null);
@@ -1358,6 +1424,7 @@ export async function forfeitAuction2Seat(
   const fenceGen = reason === 'disconnect' && expectedPresenceGen !== null && expectedPresenceGen !== undefined ? expectedPresenceGen : undefined;
   const result = await auction2StateStore.mutate<
     | { before: Auction2MatchState; saved: Auction2MatchState; seatId: string }
+    | { leftReplay: Auction2MatchState }
     | { recoveredAway: Auction2MatchState; seatId: string; rearmGraceAtMs: number }
     | { rearmGraceAtMs: number }
     | 'watching_only'
@@ -1397,7 +1464,7 @@ export async function forfeitAuction2Seat(
         // A disconnect changes nothing. Leaving on purpose is recorded, so that the saves still to come
         // (the team talk, the revised league) do not point him back to a match he has left.
         if (reason === 'disconnect' || seat.leftReplay) return skipAuction2('watching_only' as const);
-        return saveAuction2(markLeftReplay(current, seat.seatId, context), () => 'watching_only' as const);
+        return saveAuction2(markLeftReplay(current, seat.seatId, context), (saved) => ({ leftReplay: saved }));
       }
       // A manager who leaves while the others are ready is no longer anyone to wait for.
       return saveAuction2(
@@ -1408,7 +1475,8 @@ export async function forfeitAuction2Seat(
           : undefined
       );
     },
-    { now: context.now, onMissingState: () => null, op: reason === 'quit' ? 'quit_forfeit' : 'disconnect_forfeit' }
+    { now: context.now, onMissingState: () => null, op: reason === 'quit' ? 'quit_forfeit' : 'disconnect_forfeit',
+      lockWaitMs: reason === 'quit' ? AUCTION2_PLAYER_LOCK_WAIT_MS : undefined }
   );
   if (!result) return;
   if (typeof result === 'object' && 'rearmGraceAtMs' in result) {
@@ -1435,7 +1503,8 @@ export async function forfeitAuction2Seat(
     }
     return;
   }
-  if (result === 'watching_only') {
+  if (result === 'watching_only' || 'leftReplay' in result) {
+    if (result !== 'watching_only') emitQuietChange(io, result.leftReplay, userId);
     // A disconnect during the replay changes nothing: he can come back to it, and is paid at the end either way.
     if (reason === 'disconnect') return;
     await auction2StateStore.clearUserMatchIndex(userId, matchId).catch(() => undefined);

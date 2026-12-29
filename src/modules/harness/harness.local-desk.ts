@@ -1,60 +1,54 @@
-import { AuthorizationError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
-import { releaseDay } from '../daily/daily.calendar.js';
-import { marketsService } from '../markets/index.js';
-import { homeChecks } from './harness.home-checks.js';
-import { HOME_GAMES, seenOf, shownOf, statesOf, type CheckRow, type HomeQuestion } from './harness.home-checks.rules.js';
-import { homeStock, type HomeStockLine } from './harness.home-stock.js';
+import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
 import { TITLE } from './harness.marks.js';
 import {
   COUNTRY_META,
   GAME_META,
-  LOCAL_DESK_GAMES,
   MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
   MAX_ITEMS_PER_NIGHT,
   ORDERABLE_GAMES,
-  buildNeeds,
-  buildPlayerPreview,
-  checkDetail,
   checkNightlyOrderCap,
   contentMarkGame,
   contentMarkShelf,
   localDeskIdeaPlanSchema,
   mapReviewToMark,
   reportTargetForGame,
-  toDeskCheckState,
   type LocalDeskCreateIdeaBody,
   type LocalDeskCreateOrderBody,
   type LocalDeskGame,
   type LocalDeskGameOrDay,
   type LocalDeskIdeaPlan,
+  type LocalDeskNeed,
   type LocalDeskReadQuery,
   type LocalDeskReviewBody,
   type OrderableGame,
+  type PlayerPreviewText,
 } from './harness.local-desk.pure.js';
 
 // HQ -> Local content (Tato's desk):
-// - B1: Scoped `local_editor` or `admin` actor directly from req.user — NEVER creates or requires hq.members.
-// - B2: "This fact is wrong" withdraws all local rows for that challenge AND files a report into public.game_reports
-//       if the question is live for everybody.
-// - B3: Every decision stores full pre-images in harness.local_desk_decisions and undoes by immutable (decisionId, editorId).
-// - B5: Country-scoped shelf (`home:<market>`) in harness.content_marks so one country never hides another.
-// - L3: Server-side country filtering + true total counts + reviewedToday count.
-// - L4: Accurate item counts via missingIfOpenPass and real stored days for builtSwitchedOffDays.
-// - L5: Proof matches current `seenOf('a', row)` only; full Countdown answers returned.
-// - Step 3: Orders ("Make these") with nightly caps (5 per game+country, 20 total/night) + cancel.
-// - Step 4: "My own idea" endpoint; returns honest "Your agent has no AI account yet" while seat is unconnected.
+// - Decisions 1-3: Zero changes to shared sign-in; authorization runs ONLY on local-desk.routes.ts via fresh PK lookup.
+// - Decision 4 (<= 10 ms): Computes NOTHING on read. Reads pre-built harness.local_desk_cards (page of 20)
+//   and harness.local_desk_summaries (1 row per market+game) populated by scripts/local-desk-load.ts.
+//   Each press mutates only its own rows & summary counters in O(1).
+// - Decision 5: "This fact is wrong" logs into harness.local_desk_fact_flags. It writes public.game_reports
+//   ONLY when harness.policies key `local_desk.report_live` is true (starts OFF).
+// - Decision 6: Page size 20; server returns exact counts on read, review, and undo (browser never adds).
+// - Decision 7: Undo verifies exact applied_mark_at / applied_check_at / applied_out_at; if any row changed
+//   since, refuses with 409 "Changed since, not undone."
 
 type Db = typeof sql;
-const READ_MS = 15_000;
-const REVIEW_LIMIT = 40;
+const READ_MS = 10_000;
+export const REVIEW_PAGE_SIZE = 20;
+const DEFAULT_FLOOR = 30;
+const DEFAULT_ALARM = 10;
 const ORDER_LOCK = 'local-desk-orders';
 const COUNTRY_ORDER = ['ge', 'tr', 'es', 'it', 'uk', 'fr', 'de', 'br'] as const;
 
 export interface LocalDeskActor {
   id: string;
   name: string;
-  role: string;
+  isAdmin: boolean;
 }
 
 export type IdeaPlanner = (input: {
@@ -64,17 +58,15 @@ export type IdeaPlanner = (input: {
 }) => Promise<LocalDeskIdeaPlan>;
 
 let registeredIdeaPlanner: IdeaPlanner | null = null;
-/** Optional runtime hook for Step 5 once a Claude seat is connected; tests may inject a mock planner. */
 export function setLocalDeskIdeaPlanner(planner: IdeaPlanner | null): void {
   registeredIdeaPlanner = planner;
 }
 
 function assertActor(actor: LocalDeskActor | null | undefined): LocalDeskActor {
-  if (!actor || !actor.id || (actor.role !== 'admin' && actor.role !== 'local_editor')) {
-    throw new AuthorizationError('Only Local Desk editors and admins can use Local Desk.');
+  if (!actor || !actor.id) {
+    throw new AuthorizationError('Authentication required.');
   }
-  const name = actor.name.trim() || actor.id;
-  return { id: actor.id, name, role: actor.role };
+  return { id: actor.id, name: actor.name.trim() || actor.id, isAdmin: actor.isAdmin };
 }
 
 /** Current Georgia calendar day (UTC+4) for nightly order caps and "reviewed today" counter. */
@@ -161,9 +153,12 @@ async function loadAgent(policies: ReadonlyMap<string, unknown>) {
   }
 
   const sevenDay = seat.windows?.seven_day;
-  const used = typeof sevenDay?.utilization === 'number' ? Math.round(sevenDay.utilization * 100) : 0;
+  // Unknown utilization stays null (displayed as "not known", NEVER invented 0%)
+  const used = typeof sevenDay?.utilization === 'number' && Number.isFinite(sevenDay.utilization)
+    ? Math.round(sevenDay.utilization * 100)
+    : null;
   const reset = formatReset(sevenDay?.resets_at);
-  const full = seat.state === 'limit' || used >= seat.soft_pct;
+  const full = seat.state === 'limit' || (used !== null && used >= seat.soft_pct);
   const active = seat.status === 'active';
 
   return {
@@ -180,159 +175,37 @@ async function loadAgent(policies: ReadonlyMap<string, unknown>) {
   };
 }
 
-interface RawReviewRow extends HomeQuestion {
-  game: LocalDeskGame;
+interface StoredCardRow {
+  challenge_type: LocalDeskGame;
   market: string;
-  why: string;
+  question_id: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  all_passed: boolean;
+  has_failed: boolean;
+  blocked_reason: string | null;
+  blocked_reason_ka: string | null;
+  preview_en: PlayerPreviewText;
+  preview_ka: PlayerPreviewText;
+  proof: { quote: string; sourceTitle: string; sourceUrl: string };
+  checks: Array<{ key: Point; state: 'passed' | 'open' | 'failed'; detail: string }>;
+  live_for_all: boolean;
+  out_at: Date | null;
   created_at: Date;
 }
 
-async function loadReviewState(actorId: string, query: LocalDeskReadQuery, now: number) {
-  const todayGe = georgiaDay(new Date(now));
-
-  return withStatementTimeout(async (tx) => {
-    const db = tx as unknown as Db;
-
-    // L3: true per-country pending counts from DB (never truncated by REVIEW_LIMIT)
-    const countRows = await db<Array<{ market: string; n: number }>>`
-      SELECT h.market, count(*)::int AS n
-        FROM daily_home_items h
-        JOIN questions q ON q.id = h.question_id
-        JOIN question_payloads qp ON qp.question_id = q.id
-       WHERE h.out_at IS NULL
-         AND h.challenge_type = ANY(${db.array([...LOCAL_DESK_GAMES])}::text[])
-         ${query.game ? db`AND h.challenge_type = ${query.game}` : db``}
-         AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
-         AND NOT EXISTS (
-           SELECT 1 FROM harness.content_marks m
-            WHERE m.game = 'local-' || h.challenge_type
-              AND m.shelf = 'home:' || h.market
-              AND m.item_id = h.question_id::text
-              AND m.member_id = ${actorId}
-         )
-       GROUP BY h.market`;
-
-    const reviewCountsByCountry: Record<string, number> = {};
-    for (const r of countRows) reviewCountsByCountry[r.market] = r.n;
-
-    const [todayRow] = await db<Array<{ n: number }>>`
-      SELECT count(*)::int AS n
-        FROM harness.local_desk_decisions
-       WHERE editor_id = ${actorId}::uuid
-         AND undone_at IS NULL
-         AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`;
-    const reviewedToday = todayRow?.n ?? 0;
-
-    // Selected country defaults to requested country, or first country with items (GE -> TR -> others), or 'ge'
-    const selectedCountry = query.country
-      ?? COUNTRY_ORDER.find((c) => (reviewCountsByCountry[c] ?? 0) > 0)
-      ?? Object.keys(reviewCountsByCountry).sort()[0]
-      ?? 'ge';
-
-    const reviewTotal = reviewCountsByCountry[selectedCountry] ?? 0;
-
-    const candidates = await db<RawReviewRow[]>`
-      SELECT h.challenge_type AS game, h.market, h.why, h.created_at,
-             q.id, q.difficulty, q.prompt, qp.payload
-        FROM daily_home_items h
-        JOIN questions q ON q.id = h.question_id
-        JOIN question_payloads qp ON qp.question_id = q.id
-       WHERE h.out_at IS NULL
-         AND h.market = ${selectedCountry}
-         AND h.challenge_type = ANY(${db.array([...LOCAL_DESK_GAMES])}::text[])
-         ${query.game ? db`AND h.challenge_type = ${query.game}` : db``}
-         AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
-         AND NOT EXISTS (
-           SELECT 1 FROM harness.content_marks m
-            WHERE m.game = 'local-' || h.challenge_type
-              AND m.shelf = 'home:' || h.market
-              AND m.item_id = h.question_id::text
-              AND m.member_id = ${actorId}
-         )
-       ORDER BY
-         h.ready_at NULLS FIRST,
-         h.created_at DESC,
-         h.question_id
-       LIMIT ${REVIEW_LIMIT}`;
-
-    if (candidates.length === 0) {
-      return { selectedCountry, reviewTotal, reviewCountsByCountry, reviewedToday, reviewQueue: [] };
-    }
-
-    const ids = [...new Set(candidates.map((c) => c.id))];
-    const checks = await db<Array<CheckRow & { game: string; id: string; url: string | null }>>`
-      SELECT challenge_type AS game, question_id AS id, point, market, passed, guess, seen, note, checked_by, url
-        FROM harness.home_item_checks
-       WHERE question_id = ANY(${db.array(ids)}::uuid[])`;
-
-    const checksByKey = new Map<string, Array<CheckRow & { url: string | null }>>();
-    for (const { game, id, ...rest } of checks) {
-      const k = `${game}|${id}`;
-      checksByKey.set(k, [...(checksByKey.get(k) ?? []), rest]);
-    }
-
-    const reviewQueue = candidates.map((row) => {
-      const itemChecks = checksByKey.get(`${row.game}|${row.id}`) ?? [];
-      const states = statesOf(row.game, row.market, row, itemChecks);
-      // L5: only display proof matching the current question fingerprint
-      const currentSourceSeen = seenOf('a', row);
-      const sourceRow = currentSourceSeen
-        ? itemChecks.find((c) => c.point === 'a' && c.passed && c.seen === currentSourceSeen)
-        : undefined;
-      const failedPoints = states.filter((s) => s.state === 'failed');
-      const gMeta = GAME_META[row.game];
-      const cMeta = COUNTRY_META[row.market];
-      const rel = relativeTime(new Date(row.created_at), now);
-      const level = row.difficulty === 'easy' || row.difficulty === 'hard' ? row.difficulty : 'medium';
-
-      let sourceHost = 'Local check record';
-      if (sourceRow?.url) {
-        try {
-          sourceHost = new URL(sourceRow.url).hostname;
-        } catch {
-          sourceHost = 'Source page';
-        }
-      }
-
-      return {
-        id: row.id,
-        country: row.market,
-        game: row.game,
-        gameName: gMeta.name,
-        gameNameKa: gMeta.nameKa,
-        level,
-        where: gMeta.whereEn(cMeta?.name ?? row.market.toUpperCase()),
-        whereKa: gMeta.whereKa(cMeta?.nameKa ?? row.market.toUpperCase()),
-        madeBy: 'HQ local pipeline',
-        madeAt: rel.en,
-        madeAtKa: rel.ka,
-        ...(failedPoints.length > 0 && {
-          blockedReason: `Failed automatic check (${failedPoints.map((p) => p.point).join(', ')}): ${failedPoints.map((p) => p.note || 'failed').join('; ')}`,
-          blockedReasonKa: `ავტომატური შემოწმება ჩავარდა (${failedPoints.map((p) => p.point).join(', ')})`,
-        }),
-        previewEn: buildPlayerPreview(row, 'en'),
-        previewKa: buildPlayerPreview(row, 'ka'),
-        proof: sourceRow
-          ? {
-              quote: sourceRow.note?.trim() || row.why,
-              sourceTitle: sourceHost,
-              sourceUrl: sourceRow.url ?? '',
-            }
-          : {
-              quote: row.why,
-              sourceTitle: 'Local tag (source check not done yet)',
-              sourceUrl: '',
-            },
-        checks: states.map((s) => ({
-          key: s.point,
-          state: toDeskCheckState(s.state),
-          detail: checkDetail(s.point, s.state, s.guess, s.note, s.by),
-        })),
-      };
-    });
-
-    return { selectedCountry, reviewTotal, reviewCountsByCountry, reviewedToday, reviewQueue };
-  }, READ_MS);
+interface StoredSummaryRow {
+  market: string;
+  game: LocalDeskGameOrDay;
+  places: number;
+  items_total: number;
+  items_ready: number;
+  items_open: number;
+  items_failed: number;
+  days_consecutive: number;
+  days_stored: number;
+  missing_items: number;
+  missing_soft: number;
+  owner_live: boolean;
 }
 
 interface StoredOrderRow {
@@ -349,88 +222,103 @@ interface StoredOrderRow {
   created_at: Date;
 }
 
-async function loadOrdersAndCap(nightDay: string) {
-  const [rows, capRows] = await Promise.all([
-    sql<StoredOrderRow[]>`
-      SELECT id, name, game, market, wanted, difficulty, topic, state, night_day::text AS night_day, editor_name, created_at
-        FROM harness.local_desk_orders
-       WHERE created_at > now() - interval '14 days'
-       ORDER BY created_at DESC
-       LIMIT 40`,
-    sql<Array<{ game: string; market: string; total: number }>>`
-      SELECT game, market, coalesce(sum(wanted), 0)::int AS total
-        FROM harness.local_desk_orders
-       WHERE night_day = ${nightDay}::date AND state <> 'cancelled'
-       GROUP BY game, market`,
-  ]);
+function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: number): LocalDeskNeed[] {
+  const candidates = summaries
+    .filter((s) => s.missing_items > 0)
+    .map((s) => {
+      const cMeta = COUNTRY_META[s.market] ?? {
+        name: s.market.toUpperCase(),
+        nameKa: s.market.toUpperCase(),
+        flag: '🏳️',
+        firstWave: false,
+      };
+      const gMeta = GAME_META[s.game];
+      const have = s.game === 'ticTacToe' ? s.days_consecutive : s.items_ready + s.items_open;
+      const target = floor * s.places;
+      const why = s.game === 'ticTacToe'
+        ? `${cMeta.name} has ${s.days_consecutive} consecutive days from tomorrow (${s.days_stored} stored) — ${s.missing_items} needed for ${floor} days.`
+        : `${cMeta.name} has ${have} ${have === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${target} are needed for ${floor} days.`;
+      const whyKa = s.game === 'ticTacToe'
+        ? `${cMeta.nameKa}-ს ხვალიდან ${s.days_consecutive} უწყვეტი დღე აქვს (${s.days_stored} აწყობილი) — საჭიროა ${s.missing_items}.`
+        : `${cMeta.nameKa}-ს ${have} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), ${floor} დღისთვის საჭიროა ${target}.`;
+      return { s, cMeta, gMeta, have, target, why, whyKa };
+    })
+    .sort((a, b) => {
+      const zeroDiff = Number(b.have === 0) - Number(a.have === 0);
+      if (zeroDiff !== 0) return zeroDiff;
+      const waveDiff = Number(b.cMeta.firstWave) - Number(a.cMeta.firstWave);
+      if (waveDiff !== 0) return waveDiff;
+      const haveDiff = a.have - b.have;
+      if (haveDiff !== 0) return haveDiff;
+      const ordA = COUNTRY_ORDER.indexOf(a.s.market as (typeof COUNTRY_ORDER)[number]);
+      const ordB = COUNTRY_ORDER.indexOf(b.s.market as (typeof COUNTRY_ORDER)[number]);
+      return (ordA === -1 ? 99 : ordA) - (ordB === -1 ? 99 : ordB) || a.s.game.localeCompare(b.s.game);
+    });
 
-  const usedTotalTonight = capRows.reduce((s, r) => s + r.total, 0);
-  const usedByGameCountry: Record<string, number> = {};
-  for (const r of capRows) usedByGameCountry[`${r.game}:${r.market}`] = r.total;
-
-  return {
-    orders: rows.map((r) => ({
-      id: r.id,
-      name: r.name,
-      game: r.game,
-      gameName: GAME_META[r.game].name,
-      gameNameKa: GAME_META[r.game].nameKa,
-      market: r.market,
-      wanted: r.wanted,
-      difficulty: r.difficulty,
-      topic: r.topic,
-      state: r.state,
-      nightDay: r.night_day,
-      by: r.editor_name,
-      createdAt: r.created_at.toISOString(),
-    })),
-    nightlyCap: {
-      nightDay,
-      maxTotal: MAX_ITEMS_PER_NIGHT,
-      usedTotal: usedTotalTonight,
-      remainingTotal: Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight),
-      maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
-      usedByGameCountry,
-    },
-  };
+  return candidates.map(({ s, cMeta, gMeta, have, target, why, whyKa }, idx) => ({
+    id: `need-${s.market}-${s.game}`,
+    country: s.market,
+    game: s.game,
+    gameName: gMeta.name,
+    gameNameKa: gMeta.nameKa,
+    count: s.missing_items,
+    orderBatchMax: Math.min(s.missing_items, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+    unit: gMeta.unit,
+    unitKa: gMeta.unitKa,
+    have,
+    target,
+    places: s.places,
+    level: 'Easy & medium',
+    levelKa: 'მარტივი და საშუალო',
+    why,
+    whyKa,
+    where: gMeta.whereEn(cMeta.name),
+    whereKa: gMeta.whereKa(cMeta.nameKa),
+    readyTime: gMeta.readyTime,
+    readyTimeKa: gMeta.readyTimeKa,
+    makerAvailable: gMeta.makerAvailable,
+    makerNote: gMeta.makerNote,
+    makerNoteKa: gMeta.makerNoteKa,
+    ownerLive: s.owner_live,
+    priority: idx + 1,
+  }));
 }
 
-function buildMadeBatches(lines: readonly HomeStockLine[], marketNames: ReadonlyMap<string, string>) {
-  return lines
-    .filter((l) => l.ready > 0 || l.open > 0 || l.failed > 0)
-    .map((l) => {
-      const gameKey: LocalDeskGameOrDay = l.game === 'grid-daily' ? 'ticTacToe' : (l.game as LocalDeskGame);
-      const gMeta = GAME_META[gameKey];
-      const cMeta = COUNTRY_META[l.market];
-      const nameEn = cMeta?.name ?? marketNames.get(l.market) ?? l.market.toUpperCase();
+function buildMadeBatchesFromSummaries(summaries: readonly StoredSummaryRow[]) {
+  return summaries
+    .filter((s) => s.items_total > 0 || s.days_stored > 0)
+    .map((s) => {
+      const gMeta = GAME_META[s.game];
+      const cMeta = COUNTRY_META[s.market];
+      const nameEn = cMeta?.name ?? s.market.toUpperCase();
       const nameKa = cMeta?.nameKa ?? nameEn;
-      const isWholeDay = l.share === 'day';
-      const status = l.on ? ('live' as const) : isWholeDay ? ('ready_off' as const) : ('waiting_checks' as const);
+      const isWholeDay = s.game === 'ticTacToe';
+      const status = s.owner_live ? ('live' as const) : isWholeDay ? ('ready_off' as const) : ('waiting_checks' as const);
 
-      const daysLabel = l.on
-        ? `${l.days} days live`
+      const daysLabel = s.owner_live
+        ? `${s.days_consecutive} days live`
         : isWholeDay
-          ? `${l.ready} days built · switched off (0 live)`
-          : `${l.ready} all checks passed · ${l.open} open${l.failed > 0 ? ` · ${l.failed} failed` : ''}`;
-      const daysLabelKa = l.on
-        ? `${l.days} დღე ლაივში`
+          ? `${s.days_stored} days built (${s.days_consecutive} from tomorrow) · switched off (0 live)`
+          : `${s.items_ready} ready · ${s.items_open} open questions${s.items_failed > 0 ? ` · ${s.items_failed} failed` : ''}`;
+      const daysLabelKa = s.owner_live
+        ? `${s.days_consecutive} დღე ლაივში`
         : isWholeDay
-          ? `${l.ready} დღე აწყობილია · გამორთულია (0 ლაივში)`
-          : `${l.ready} ყველა შემოწმება გავლილი · ${l.open} ღია${l.failed > 0 ? ` · ${l.failed} ჩავარდა` : ''}`;
+          ? `${s.days_stored} დღე აწყობილია (ხვალიდან ${s.days_consecutive}) · გამორთულია`
+          : `${s.items_ready} მზადაა · ${s.items_open} ღია კითხვა${s.items_failed > 0 ? ` · ${s.items_failed} ჩავარდა` : ''}`;
 
       return {
-        id: `batch-${l.market}-${gameKey}`,
-        country: l.market,
-        game: gameKey,
-        gameName: gMeta?.name ?? l.name,
-        gameNameKa: gMeta?.nameKa ?? l.name,
-        title: `${nameEn} · ${gMeta?.name ?? l.name}`,
-        titleKa: `${nameKa} · ${gMeta?.nameKa ?? l.name}`,
+        id: `batch-${s.market}-${s.game}`,
+        country: s.market,
+        game: s.game,
+        gameName: gMeta.name,
+        gameNameKa: gMeta.nameKa,
+        title: `${nameEn} · ${gMeta.name}`,
+        titleKa: `${nameKa} · ${gMeta.nameKa}`,
         status,
-        ownerLive: l.on,
-        waitingChecks: l.open,
-        builtOff: !l.on && isWholeDay ? l.ready : 0,
-        live: l.on ? l.days : 0,
+        ownerLive: s.owner_live,
+        waitingChecks: s.items_open,
+        builtOff: !s.owner_live && isWholeDay ? s.days_stored : 0,
+        live: s.owner_live ? s.days_consecutive : 0,
         daysLabel,
         daysLabelKa,
       };
@@ -440,6 +328,37 @@ function buildMadeBatches(lines: readonly HomeStockLine[], marketNames: Readonly
       const ordB = COUNTRY_ORDER.indexOf(b.country as (typeof COUNTRY_ORDER)[number]);
       return (ordA === -1 ? 99 : ordA) - (ordB === -1 ? 99 : ordB) || a.game.localeCompare(b.game);
     });
+}
+
+async function fetchLiveCounts(db: Db, actorId: string, selectedCountry: string, todayGe: string) {
+  const [countRows, todayRow] = await Promise.all([
+    db<Array<{ market: string; n: number }>>`
+      SELECT c.market, count(*)::int AS n
+        FROM harness.local_desk_cards c
+       WHERE c.out_at IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM harness.content_marks m
+            WHERE m.game = 'local-' || c.challenge_type
+              AND m.shelf = 'home:' || c.market
+              AND m.item_id = c.question_id::text
+              AND m.member_id = ${actorId}
+         )
+       GROUP BY c.market`,
+    db<Array<{ n: number }>>`
+      SELECT count(*)::int AS n
+        FROM harness.local_desk_decisions
+       WHERE editor_id = ${actorId}::uuid
+         AND undone_at IS NULL
+         AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
+  ]);
+
+  const reviewCountsByCountry: Record<string, number> = {};
+  for (const r of countRows) reviewCountsByCountry[r.market] = r.n;
+  return {
+    reviewCountsByCountry,
+    reviewTotal: reviewCountsByCountry[selectedCountry] ?? 0,
+    reviewedToday: todayRow[0]?.n ?? 0,
+  };
 }
 
 interface StoredMarkPreImage {
@@ -463,6 +382,8 @@ interface StoredMarkPreImage {
 interface StoredHomeItemPreImage {
   market: string;
   ready_at: string | null;
+  all_passed: boolean;
+  has_failed: boolean;
 }
 
 interface StoredCheckPreImage {
@@ -480,225 +401,392 @@ interface StoredCheckPreImage {
 }
 
 export const localDesk = {
-  /** Step 1: full truthful snapshot of stock, needs, checks a-g, single-country review queue, orders, and agent state. */
+  /**
+   * Decision 4 (<= 10 ms): reads ONLY prepared tables (`harness.local_desk_cards` page of 20
+   * + `harness.local_desk_summaries` + policies + orders). Zero heavy computation on the game server.
+   */
   async read(actorInput: LocalDeskActor | null | undefined, query: LocalDeskReadQuery = {}) {
     await assertEnabled();
     const actor = assertActor(actorInput);
     const now = Date.now();
-    const today = releaseDay(new Date(now));
-    const nightDay = georgiaDay(new Date(now));
+    const todayGe = georgiaDay(new Date(now));
 
-    const [stock, markets, policyRows, reviewState, orderState] = await Promise.all([
-      homeStock(today),
-      marketsService.list(),
-      sql<PolicyRow[]>`SELECT key, value FROM harness.policies WHERE key LIKE 'local_desk.%'`,
-      loadReviewState(actor.id, query, now),
-      loadOrdersAndCap(nightDay),
+    const [policyRows, summaries, countRows, todayRow, orderRows, capRows] = await Promise.all([
+      sql<PolicyRow[]>`
+        SELECT key, value FROM harness.policies
+         WHERE key LIKE 'local_desk.%' OR key IN ('local-content.floor', 'local-content.alarm')`,
+      sql<StoredSummaryRow[]>`
+        SELECT market, game, places, items_total, items_ready, items_open, items_failed,
+               days_consecutive, days_stored, missing_items, missing_soft, owner_live
+          FROM harness.local_desk_summaries`,
+      sql<Array<{ market: string; n: number }>>`
+        SELECT c.market, count(*)::int AS n
+          FROM harness.local_desk_cards c
+         WHERE c.out_at IS NULL
+           ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
+           AND NOT EXISTS (
+             SELECT 1 FROM harness.content_marks m
+              WHERE m.game = 'local-' || c.challenge_type
+                AND m.shelf = 'home:' || c.market
+                AND m.item_id = c.question_id::text
+                AND m.member_id = ${actor.id}
+           )
+         GROUP BY c.market`,
+      sql<Array<{ n: number }>>`
+        SELECT count(*)::int AS n
+          FROM harness.local_desk_decisions
+         WHERE editor_id = ${actor.id}::uuid
+           AND undone_at IS NULL
+           AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
+      sql<StoredOrderRow[]>`
+        SELECT id, name, game, market, wanted, difficulty, topic, state, night_day::text AS night_day, editor_name, created_at
+          FROM harness.local_desk_orders
+         WHERE created_at > now() - interval '14 days'
+         ORDER BY created_at DESC
+         LIMIT 40`,
+      sql<Array<{ game: string; market: string; total: number }>>`
+        SELECT game, market, coalesce(sum(wanted), 0)::int AS total
+          FROM harness.local_desk_orders
+         WHERE night_day = ${todayGe}::date AND state <> 'cancelled'
+         GROUP BY game, market`,
     ]);
 
     const policies = new Map(policyRows.map((r) => [r.key, r.value]));
-    const agent = await loadAgent(policies);
-    const marketNames = new Map(markets.map((m) => [m.code, m.name]));
+    const floor = typeof policies.get('local-content.floor') === 'number'
+      ? Math.floor(policies.get('local-content.floor') as number)
+      : DEFAULT_FLOOR;
+    const alarm = typeof policies.get('local-content.alarm') === 'number'
+      ? Math.floor(policies.get('local-content.alarm') as number)
+      : DEFAULT_ALARM;
 
-    const codes = [...new Set([...COUNTRY_ORDER, ...stock.lines.map((l) => l.market)])];
+    const reviewCountsByCountry: Record<string, number> = {};
+    for (const r of countRows) reviewCountsByCountry[r.market] = r.n;
+    const reviewedToday = todayRow[0]?.n ?? 0;
+
+    const selectedCountry = query.country
+      ?? COUNTRY_ORDER.find((c) => (reviewCountsByCountry[c] ?? 0) > 0)
+      ?? Object.keys(reviewCountsByCountry).sort()[0]
+      ?? 'ge';
+    const reviewTotal = reviewCountsByCountry[selectedCountry] ?? 0;
+
+    // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
+    const [cards, agent] = await Promise.all([
+      sql<StoredCardRow[]>`
+        SELECT c.challenge_type, c.market, c.question_id, c.difficulty, c.all_passed, c.has_failed,
+               c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
+               c.live_for_all, c.out_at, c.created_at
+          FROM harness.local_desk_cards c
+         WHERE c.market = ${selectedCountry}
+           AND c.out_at IS NULL
+           ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
+           AND NOT EXISTS (
+             SELECT 1 FROM harness.content_marks m
+              WHERE m.game = 'local-' || c.challenge_type
+                AND m.shelf = 'home:' || c.market
+                AND m.item_id = c.question_id::text
+                AND m.member_id = ${actor.id}
+           )
+         ORDER BY c.sort_order, c.question_id
+         LIMIT ${REVIEW_PAGE_SIZE}`,
+      loadAgent(policies),
+    ]);
+
+    const reviewQueue = cards.map((card) => {
+      const gMeta = GAME_META[card.challenge_type];
+      const cMeta = COUNTRY_META[card.market];
+      const rel = relativeTime(new Date(card.created_at), now);
+      return {
+        id: card.question_id,
+        country: card.market,
+        game: card.challenge_type,
+        gameName: gMeta.name,
+        gameNameKa: gMeta.nameKa,
+        level: card.difficulty,
+        where: gMeta.whereEn(cMeta?.name ?? card.market.toUpperCase()),
+        whereKa: gMeta.whereKa(cMeta?.nameKa ?? card.market.toUpperCase()),
+        madeBy: 'HQ local pipeline',
+        madeAt: rel.en,
+        madeAtKa: rel.ka,
+        ...(card.blocked_reason ? { blockedReason: card.blocked_reason } : {}),
+        ...(card.blocked_reason_ka ? { blockedReasonKa: card.blocked_reason_ka } : {}),
+        previewEn: card.preview_en,
+        previewKa: card.preview_ka,
+        proof: card.proof,
+        checks: card.checks,
+      };
+    });
+
+    const codes = [...new Set([...COUNTRY_ORDER, ...summaries.map((s) => s.market)])];
     const countries = codes.map((code) => {
       const meta = COUNTRY_META[code] ?? {
-        name: marketNames.get(code) ?? code.toUpperCase(),
-        nameKa: marketNames.get(code) ?? code.toUpperCase(),
+        name: code.toUpperCase(),
+        nameKa: code.toUpperCase(),
         flag: '🏳️',
         firstWave: false,
       };
-      const mine = stock.lines.filter((l) => l.market === code);
-      const ownerLive = mine.some((l) => l.on);
-      const shortGames = mine.filter((l) => l.missingIfOpenPass.items > 0).length;
+      const mine = summaries.filter((s) => s.market === code);
       return {
         code,
         name: meta.name,
         nameKa: meta.nameKa,
         flag: meta.flag,
-        ownerLive,
-        shortGames,
+        ownerLive: mine.some((s) => s.owner_live),
+        shortGames: mine.filter((s) => s.missing_items > 0).length,
         firstWave: meta.firstWave,
-        reviewCount: reviewState.reviewCountsByCountry[code] ?? 0,
+        reviewCount: reviewCountsByCountry[code] ?? 0,
       };
     });
 
-    const needs = buildNeeds(stock.lines, marketNames, stock.floor);
-    const madeBatches = buildMadeBatches(stock.lines, marketNames);
+    const needs = buildNeedsFromSummaries(summaries, floor);
+    const madeBatches = buildMadeBatchesFromSummaries(summaries);
 
-    const liveDays = stock.lines.filter((l) => l.on).reduce((sum, l) => sum + l.days, 0);
-    // L4: report real stored future days (l.ready), not consecutive days capped at floor
-    const builtSwitchedOffDays = stock.lines
-      .filter((l) => !l.on && l.share === 'day')
-      .reduce((sum, l) => sum + l.ready, 0);
-    const waitingChecks = stock.lines
-      .filter((l) => l.share === 'place')
-      .reduce((sum, l) => sum + l.open, 0);
-    const failedChecks = stock.lines
-      .filter((l) => l.share === 'place')
-      .reduce((sum, l) => sum + l.failed, 0);
+    const liveDays = summaries.filter((s) => s.owner_live).reduce((sum, s) => sum + s.days_consecutive, 0);
+    const builtSwitchedOffDays = summaries
+      .filter((s) => !s.owner_live && s.game === 'ticTacToe')
+      .reduce((sum, s) => sum + s.days_stored, 0);
+    const openQuestions = summaries
+      .filter((s) => s.game !== 'ticTacToe')
+      .reduce((sum, s) => sum + s.items_open, 0);
+    const failedQuestions = summaries
+      .filter((s) => s.game !== 'ticTacToe')
+      .reduce((sum, s) => sum + s.items_failed, 0);
+
+    const usedTotalTonight = capRows.reduce((s, r) => s + r.total, 0);
+    const usedByGameCountry: Record<string, number> = {};
+    for (const r of capRows) usedByGameCountry[`${r.game}:${r.market}`] = r.total;
 
     return {
       takenAt: new Date(now).toISOString(),
-      targetDays: stock.floor,
-      alarmDays: stock.alarm,
-      selectedCountry: reviewState.selectedCountry,
-      reviewTotal: reviewState.reviewTotal,
-      reviewCountsByCountry: reviewState.reviewCountsByCountry,
-      reviewedToday: reviewState.reviewedToday,
+      targetDays: floor,
+      alarmDays: alarm,
+      selectedCountry,
+      pageSize: REVIEW_PAGE_SIZE,
+      reviewTotal,
+      hasMore: reviewTotal > reviewQueue.length,
+      reviewCountsByCountry,
+      reviewedToday,
       agent,
       countries,
       needs,
-      reviewQueue: reviewState.reviewQueue,
-      orders: orderState.orders,
-      nightlyCap: orderState.nightlyCap,
+      reviewQueue,
+      orders: orderRows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        game: r.game,
+        gameName: GAME_META[r.game].name,
+        gameNameKa: GAME_META[r.game].nameKa,
+        market: r.market,
+        wanted: r.wanted,
+        difficulty: r.difficulty,
+        topic: r.topic,
+        state: r.state,
+        nightDay: r.night_day,
+        by: r.editor_name,
+        createdAt: r.created_at.toISOString(),
+      })),
+      nightlyCap: {
+        nightDay: todayGe,
+        maxTotal: MAX_ITEMS_PER_NIGHT,
+        usedTotal: usedTotalTonight,
+        remainingTotal: Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight),
+        maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
+        usedByGameCountry,
+      },
       madeSummary: {
         liveDays,
         builtSwitchedOffDays,
-        waitingChecks,
-        failedChecks,
+        openQuestions,
+        failedQuestions,
       },
       madeBatches,
     };
   },
 
   /**
-   * Step 2: Good / Change / Not good on a home item.
-   * - B2: "fact_wrong" removes the item from all active local lists AND files a public.game_reports row if live.
-   * - B3: Stores exact pre-images in harness.local_desk_decisions and returns immutable decisionId.
-   * - B5: Uses country-scoped shelf `home:<market>` in harness.content_marks.
+   * Step 2 review press: touches ONLY this card's own rows & counters (O(1)).
+   * - Decision 5: "This fact is wrong" logs to harness.local_desk_fact_flags; writes public.game_reports
+   *   ONLY when `local_desk.report_live` policy is true (starts OFF).
+   * - Decision 7: records exact applied_mark_at / applied_check_at / applied_out_at for safe Undo.
    */
   async review(itemId: string, body: LocalDeskReviewBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
     const mapped = mapReviewToMark(body);
+    const todayGe = georgiaDay();
 
     return withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
-      const [item] = await db<Array<HomeQuestion & { why: string; live_for_all: boolean }>>`
-        SELECT q.id, q.difficulty, q.prompt, qp.payload, h.why,
-               (q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true) AS live_for_all
-          FROM daily_home_items h
-          JOIN questions q ON q.id = h.question_id
-          JOIN question_payloads qp ON qp.question_id = q.id
-         WHERE h.challenge_type = ${body.game}
-           AND h.market = ${body.market}
-           AND h.question_id = ${itemId}::uuid
-           AND h.out_at IS NULL`;
-      if (!item) throw new NotFoundError('Item not found.');
+      const [card] = await db<StoredCardRow[]>`
+        SELECT challenge_type, market, question_id, difficulty, all_passed, has_failed,
+               blocked_reason, blocked_reason_ka, preview_en, preview_ka, proof, checks,
+               live_for_all, out_at, created_at
+          FROM harness.local_desk_cards
+         WHERE market = ${body.market}
+           AND challenge_type = ${body.game}
+           AND question_id = ${itemId}::uuid
+           AND out_at IS NULL
+         FOR UPDATE`;
+      if (!card) throw new NotFoundError('Item not found.');
 
-      const checks = await db<CheckRow[]>`
-        SELECT point, market, passed, guess, seen, note, checked_by
-          FROM harness.home_item_checks
-         WHERE challenge_type = ${body.game} AND question_id = ${itemId}::uuid`;
-      const points = statesOf(body.game, body.market, item, checks);
-
-      if (body.action === 'good' && points.some((p) => p.state === 'failed')) {
+      if (body.action === 'good' && card.has_failed) {
         throw new ValidationError('This item failed an automatic check and cannot be marked good.');
       }
 
-      const shown = shownOf(item);
       const markGame = contentMarkGame(body.game);
       const markShelf = contentMarkShelf(body.market);
+      const titleText = (card.preview_en.prompt || card.preview_en.heading || itemId).trim().slice(0, TITLE);
 
-      // Snapshot previous mark for B3 undo
       const [prevMark] = await db<StoredMarkPreImage[]>`
         SELECT game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id,
                marked_at::text AS marked_at, settled_by, settled_at::text AS settled_at
           FROM harness.content_marks
-         WHERE game = ${markGame} AND shelf = ${markShelf} AND item_id = ${itemId} AND member_id = ${actor.id}`;
+         WHERE game = ${markGame} AND shelf = ${markShelf} AND item_id = ${itemId} AND member_id = ${actor.id}
+         FOR UPDATE`;
+
+      // One millisecond-precision timestamp written to every row touched by this decision (avoids JS Date microsecond drift).
+      const [{ ts: decisionTs }] = await db<Array<{ ts: string }>>`SELECT date_trunc('milliseconds', now())::text AS ts`;
 
       await db`
-        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)
+        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id, marked_at)
         VALUES (
           ${markGame}, ${markShelf}, ${itemId}, ${mapped.mark}, ${mapped.reasons}::text[], ${mapped.note},
-          ${shown.title.trim().slice(0, TITLE)}, ${db.json(shown.lines)}, ${[body.market, item.difficulty]}::text[],
-          ${HOME_GAMES[body.game].name}, ${actor.name}, ${actor.id}
+          ${titleText}, ${db.json([])}, ${[body.market, card.difficulty]}::text[],
+          ${HOME_GAMES[body.game].name}, ${actor.name}, ${actor.id}, ${decisionTs}::timestamptz
         )
         ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE
           SET member = excluded.member, mark = excluded.mark, reasons = excluded.reasons, note = excluded.note,
-              title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
-              marked_at = now(), settled_by = NULL, settled_at = NULL`;
+              title = excluded.title, tags = excluded.tags, made_by = excluded.made_by,
+              marked_at = ${decisionTs}::timestamptz, settled_by = NULL, settled_at = NULL`;
 
+      const appliedMarkAt = decisionTs;
       let prevHomeItems: StoredHomeItemPreImage[] = [];
       let prevCheck: StoredCheckPreImage | null = null;
+      let appliedCheckAt: string | null = null;
+      let appliedOutAt: string | null = null;
       let reportId: string | null = null;
 
-      // B2 + B3: snapshot previous state before removing from all active local lists + reporting to normal check line
       if (mapped.hardStop) {
-        prevHomeItems = await db<StoredHomeItemPreImage[]>`
-          SELECT market, ready_at::text AS ready_at
-            FROM daily_home_items
-           WHERE challenge_type = ${body.game}
-             AND question_id = ${itemId}::uuid
-             AND out_at IS NULL
-           FOR UPDATE`;
+        appliedOutAt = decisionTs;
+
+        // Snapshot all active cards for this (game, question_id) across markets
+        const activeCards = await db<Array<{ market: string; all_passed: boolean; has_failed: boolean; ready_at: string | null }>>`
+          SELECT c.market, c.all_passed, c.has_failed, h.ready_at::text AS ready_at
+            FROM harness.local_desk_cards c
+            LEFT JOIN daily_home_items h
+              ON h.challenge_type = c.challenge_type AND h.market = c.market AND h.question_id = c.question_id
+           WHERE c.challenge_type = ${body.game}
+             AND c.question_id = ${itemId}::uuid
+             AND c.out_at IS NULL
+           FOR UPDATE OF c`;
+
+        prevHomeItems = activeCards.map((r) => ({
+          market: r.market,
+          ready_at: r.ready_at,
+          all_passed: r.all_passed,
+          has_failed: r.has_failed,
+        }));
 
         await db`
-          UPDATE daily_home_items
-             SET out_at = now(), ready_at = NULL
+          UPDATE harness.local_desk_cards
+             SET out_at = ${appliedOutAt}::timestamptz, updated_at = ${appliedOutAt}::timestamptz
            WHERE challenge_type = ${body.game}
              AND question_id = ${itemId}::uuid
              AND out_at IS NULL`;
 
-        const seen = seenOf('b', item);
-        if (seen) {
-          const [existingCheck] = await db<StoredCheckPreImage[]>`
-            SELECT challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen,
-                   checked_at::text AS checked_at
-              FROM harness.home_item_checks
-             WHERE challenge_type = ${body.game} AND question_id = ${itemId}::uuid AND point = 'b' AND market = ''
-             FOR UPDATE`;
-          prevCheck = existingCheck ?? null;
+        await db`
+          UPDATE daily_home_items
+             SET out_at = ${appliedOutAt}::timestamptz, ready_at = NULL
+           WHERE challenge_type = ${body.game}
+             AND question_id = ${itemId}::uuid
+             AND out_at IS NULL`;
 
+        // Update ONLY affected per-country summary counters in O(1)
+        for (const r of activeCards) {
+          const dReady = r.all_passed ? 1 : 0;
+          const dFailed = !r.all_passed && r.has_failed ? 1 : 0;
+          const dOpen = !r.all_passed && !r.has_failed ? 1 : 0;
           await db`
-            INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, seen)
-            VALUES (${body.game}, ${itemId}::uuid, 'b', '', false, ${`person:${actor.id}`.slice(0, 80)}, false, ${mapped.note.slice(0, 600)}, ${seen})
-            ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
-              SET passed = false, checked_by = excluded.checked_by, guess = false, note = excluded.note, url = NULL, seen = excluded.seen, checked_at = now()`;
+            UPDATE harness.local_desk_summaries
+               SET items_total = greatest(0, items_total - 1),
+                   items_ready = greatest(0, items_ready - ${dReady}),
+                   items_open = greatest(0, items_open - ${dOpen}),
+                   items_failed = greatest(0, items_failed - ${dFailed}),
+                   updated_at = now()
+             WHERE market = ${r.market} AND game = ${body.game}`;
         }
+
+        // Snapshot existing point-b check (if any) and record editor stop
+        const [existingCheck] = await db<StoredCheckPreImage[]>`
+          SELECT challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen,
+                 checked_at::text AS checked_at
+            FROM harness.home_item_checks
+           WHERE challenge_type = ${body.game} AND question_id = ${itemId}::uuid AND point = 'b' AND market = ''
+           FOR UPDATE`;
+        prevCheck = existingCheck ?? null;
+
+        const seenHash = existingCheck?.seen ?? '00000000000000000000000000000000';
+        await db`
+          INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, seen, checked_at)
+          VALUES (${body.game}, ${itemId}::uuid, 'b', '', false, ${`person:${actor.id}`.slice(0, 80)}, false, ${mapped.note.slice(0, 600)}, ${seenHash}, ${decisionTs}::timestamptz)
+          ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
+            SET passed = false, checked_by = excluded.checked_by, guess = false, note = excluded.note, url = NULL, checked_at = ${decisionTs}::timestamptz`;
+        appliedCheckAt = decisionTs;
       }
 
-      // Insert decision row first so we have an immutable decisionId (also used as source_ref for game_reports)
       const [decision] = await db<Array<{ id: string }>>`
         INSERT INTO harness.local_desk_decisions (
           editor_id, editor_name, game, market, question_id, action, reason, note,
-          prev_mark, prev_home_items, prev_check
+          prev_mark, prev_home_items, prev_check, applied_mark_at, applied_check_at, applied_out_at
         )
         VALUES (
           ${actor.id}::uuid, ${actor.name}, ${body.game}, ${body.market}, ${itemId}::uuid,
           ${body.action}, ${body.reason ?? null}, ${mapped.note},
           ${prevMark ? db.json(prevMark as never) : null},
           ${db.json(prevHomeItems as never)},
-          ${prevCheck ? db.json(prevCheck as never) : null}
+          ${prevCheck ? db.json(prevCheck as never) : null},
+          ${appliedMarkAt}::timestamptz,
+          ${appliedCheckAt ? db`${appliedCheckAt}::timestamptz` : db`NULL`},
+          ${appliedOutAt ? db`${appliedOutAt}::timestamptz` : db`NULL`}
         )
         RETURNING id`;
       const decisionId = decision!.id;
 
-      // B2: if live for everybody, send a report to the normal player-reports check line with who and why
-      if (mapped.hardStop && item.live_for_all) {
-        const target = reportTargetForGame(body.game);
-        const comment = `[Local Desk · ${actor.name} (${body.market})] ${mapped.note}`.slice(0, 300);
-        const [rep] = await db<Array<{ id: string }>>`
-          INSERT INTO public.game_reports (
-            game, place, context, shelf, item_id, kind, comment, locale, user_id, source_ref
+      // Decision 5: always record in desk's own flag table; write public.game_reports ONLY when local_desk.report_live = true
+      if (mapped.hardStop) {
+        const [liveSwitch] = await db<Array<{ value: unknown }>>`
+          SELECT value FROM harness.policies WHERE key = 'local_desk.report_live'`;
+        const reportLiveOn = liveSwitch?.value === true;
+
+        if (reportLiveOn && card.live_for_all) {
+          const target = reportTargetForGame(body.game);
+          const comment = `[Local Desk · ${actor.name} (${body.market})] ${mapped.note}`.slice(0, 300);
+          const [rep] = await db<Array<{ id: string }>>`
+            INSERT INTO public.game_reports (
+              game, place, context, shelf, item_id, kind, comment, locale, user_id, source_ref
+            )
+            VALUES (
+              ${target.game}, 'daily', 'local-desk', ${target.shelf}, ${itemId},
+              'question_wrong', ${comment}, 'en', ${actor.id}::uuid, ${`local-desk:${decisionId}`}
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id`;
+          if (rep?.id) {
+            reportId = rep.id;
+            await db`UPDATE harness.local_desk_decisions SET report_id = ${reportId}::uuid WHERE id = ${decisionId}::uuid`;
+          }
+        }
+
+        await db`
+          INSERT INTO harness.local_desk_fact_flags (
+            decision_id, game, market, question_id, editor_id, editor_name, note, live_for_all, sent_to_live_report_id
           )
           VALUES (
-            ${target.game}, 'daily', 'local-desk', ${target.shelf}, ${itemId},
-            'question_wrong', ${comment}, 'en', ${actor.id}::uuid, ${`local-desk:${decisionId}`}
-          )
-          ON CONFLICT DO NOTHING
-          RETURNING id`;
-        if (rep?.id) {
-          reportId = rep.id;
-          await db`UPDATE harness.local_desk_decisions SET report_id = ${reportId}::uuid WHERE id = ${decisionId}::uuid`;
-        }
+            ${decisionId}::uuid, ${body.game}, ${body.market}, ${itemId}::uuid,
+            ${actor.id}::uuid, ${actor.name}, ${mapped.note}, ${card.live_for_all}, ${reportId}
+          )`;
       }
 
-      const eventMsg = mapped.hardStop
-        ? `${actor.name} removed ${body.game} item ${itemId} from local lists (${body.market})${reportId ? ' and reported to check line' : ''}: fact marked wrong`
-        : `${actor.name} marked ${body.game} item ${itemId} (${body.market}) as ${body.action}${mapped.note ? `: ${mapped.note}` : ''}`;
-      await db`INSERT INTO harness.events (type, level, message) VALUES ('steering', 'info', ${eventMsg.slice(0, 1000)})`.catch(() => undefined);
+      const counts = await fetchLiveCounts(db, actor.id, body.market, todayGe);
 
       return {
         decisionId,
@@ -712,20 +800,22 @@ export const localDesk = {
         reportedToCheckLine: reportId !== null,
         reportId,
         by: actor.name,
+        ...counts,
       };
     }, READ_MS);
   },
 
   /**
-   * B3 Undo: identifies exact decision by immutable (decisionId, editorId), restores exact previous mark,
-   * previous point-b check (without destroying an earlier second-reader check!), and ONLY the local markets
-   * withdrawn by this decision. Also removes the unread game_reports row if not yet picked up.
+   * Decision 7 Undo: verifies that EVERY row touched by this decision is STILL exactly as this
+   * decision left it (`applied_mark_at`, `applied_check_at`, `applied_out_at`, unread report).
+   * If anything changed since, refuses with 409 "Changed since, not undone." and modifies nothing.
    */
   async undoDecision(decisionId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
+    const todayGe = georgiaDay();
 
-    const out = await withStatementTimeout(async (tx) => {
+    return withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
       const [dec] = await db<
         Array<{
@@ -739,12 +829,19 @@ export const localDesk = {
           prev_mark: StoredMarkPreImage | null;
           prev_home_items: StoredHomeItemPreImage[];
           prev_check: StoredCheckPreImage | null;
+          applied_mark_at: string | null;
+          applied_check_at: string | null;
+          applied_out_at: string | null;
           report_id: string | null;
           undone_at: Date | null;
         }>
       >`
         SELECT id, editor_id, game, market, question_id, action, reason,
-               prev_mark, prev_home_items, prev_check, report_id, undone_at
+               prev_mark, prev_home_items, prev_check,
+               applied_mark_at::text AS applied_mark_at,
+               applied_check_at::text AS applied_check_at,
+               applied_out_at::text AS applied_out_at,
+               report_id, undone_at
           FROM harness.local_desk_decisions
          WHERE id = ${decisionId}::uuid
          FOR UPDATE`;
@@ -759,8 +856,66 @@ export const localDesk = {
 
       const markGame = contentMarkGame(dec.game);
       const markShelf = contentMarkShelf(dec.market);
+      const wasHardStop = dec.action === 'not_good' && dec.reason === 'fact_wrong';
 
-      // 1. Restore or remove content_marks row for this (game, shelf, item, editor)
+      // ── Decision 7: Verify EVERY affected row is still exactly as this decision left it (SQL timestamptz equality) ──
+      const [curMark] = await db<Array<{ same: boolean }>>`
+        SELECT (${dec.applied_mark_at ? db`marked_at = ${dec.applied_mark_at}::timestamptz` : db`true`}) AS same
+          FROM harness.content_marks
+         WHERE game = ${markGame} AND shelf = ${markShelf}
+           AND item_id = ${dec.question_id} AND member_id = ${actor.id}
+         FOR UPDATE`;
+      if (!curMark || !curMark.same) {
+        throw new ConflictError('Changed since, not undone.');
+      }
+
+      const marketsToRestore = Array.isArray(dec.prev_home_items) ? dec.prev_home_items : [];
+      if (wasHardStop) {
+        if (dec.applied_check_at) {
+          const expectedBy = `person:${actor.id}`.slice(0, 80);
+          const [curCheck] = await db<Array<{ same: boolean }>>`
+            SELECT (checked_by = ${expectedBy} AND checked_at = ${dec.applied_check_at}::timestamptz) AS same
+              FROM harness.home_item_checks
+             WHERE challenge_type = ${dec.game} AND question_id = ${dec.question_id}::uuid
+               AND point = 'b' AND market = ''
+             FOR UPDATE`;
+          if (!curCheck || !curCheck.same) {
+            throw new ConflictError('Changed since, not undone.');
+          }
+        }
+
+        if (dec.applied_out_at && marketsToRestore.length > 0) {
+          const markets = marketsToRestore.map((m) => m.market);
+          const curCards = await db<Array<{ same: boolean }>>`
+            SELECT (out_at = ${dec.applied_out_at}::timestamptz) AS same
+              FROM harness.local_desk_cards
+             WHERE challenge_type = ${dec.game} AND question_id = ${dec.question_id}::uuid
+               AND market = ANY(${db.array(markets)}::text[])
+             FOR UPDATE`;
+          if (curCards.length !== markets.length || curCards.some((c) => !c.same)) {
+            throw new ConflictError('Changed since, not undone.');
+          }
+          const curItems = await db<Array<{ same: boolean }>>`
+            SELECT (out_at = ${dec.applied_out_at}::timestamptz) AS same
+              FROM daily_home_items
+             WHERE challenge_type = ${dec.game} AND question_id = ${dec.question_id}::uuid
+               AND market = ANY(${db.array(markets)}::text[])
+             FOR UPDATE`;
+          if (curItems.some((r) => !r.same)) {
+            throw new ConflictError('Changed since, not undone.');
+          }
+        }
+
+        if (dec.report_id) {
+          const [curRep] = await db<Array<{ read_at: Date | null }>>`
+            SELECT read_at FROM public.game_reports WHERE id = ${dec.report_id}::uuid FOR UPDATE`;
+          if (!curRep || curRep.read_at !== null) {
+            throw new ConflictError('Changed since, not undone.');
+          }
+        }
+      }
+
+      // ── All rows still match: safe to restore exact pre-images ──
       if (dec.prev_mark) {
         const pm = dec.prev_mark;
         await db`
@@ -784,8 +939,6 @@ export const localDesk = {
              AND item_id = ${dec.question_id} AND member_id = ${actor.id}`;
       }
 
-      // 2. Restore exact previous point-b check (or remove only this editor's person:<id> check)
-      const wasHardStop = dec.action === 'not_good' && dec.reason === 'fact_wrong';
       if (wasHardStop) {
         if (dec.prev_check) {
           const pc = dec.prev_check;
@@ -809,8 +962,6 @@ export const localDesk = {
                AND checked_by = ${`person:${actor.id}`.slice(0, 80)}`;
         }
 
-        // 3. Restore ONLY the exact markets this decision withdrew (never touching independently withdrawn markets!)
-        const marketsToRestore = Array.isArray(dec.prev_home_items) ? dec.prev_home_items : [];
         for (const h of marketsToRestore) {
           await db`
             UPDATE daily_home_items
@@ -819,13 +970,34 @@ export const localDesk = {
              WHERE challenge_type = ${dec.game}
                AND market = ${h.market}
                AND question_id = ${dec.question_id}::uuid`;
+
+          await db`
+            UPDATE harness.local_desk_cards
+               SET out_at = NULL, updated_at = now()
+             WHERE challenge_type = ${dec.game}
+               AND market = ${h.market}
+               AND question_id = ${dec.question_id}::uuid`;
+
+          const dReady = h.all_passed ? 1 : 0;
+          const dFailed = !h.all_passed && h.has_failed ? 1 : 0;
+          const dOpen = !h.all_passed && !h.has_failed ? 1 : 0;
+          await db`
+            UPDATE harness.local_desk_summaries
+               SET items_total = items_total + 1,
+                   items_ready = items_ready + ${dReady},
+                   items_open = items_open + ${dOpen},
+                   items_failed = items_failed + ${dFailed},
+                   updated_at = now()
+             WHERE market = ${h.market} AND game = ${dec.game}`;
         }
 
-        // 4. Remove unread game_reports row filed by this decision (if not yet consumed by nightly reader)
+        await db`
+          UPDATE harness.local_desk_fact_flags
+             SET undone_at = now()
+           WHERE decision_id = ${decisionId}::uuid`;
+
         if (dec.report_id) {
-          await db`
-            DELETE FROM public.game_reports
-             WHERE id = ${dec.report_id}::uuid AND read_at IS NULL`;
+          await db`DELETE FROM public.game_reports WHERE id = ${dec.report_id}::uuid AND read_at IS NULL`;
         }
       }
 
@@ -834,27 +1006,21 @@ export const localDesk = {
            SET undone_at = now()
          WHERE id = ${decisionId}::uuid`;
 
+      const counts = await fetchLiveCounts(db, actor.id, dec.market, todayGe);
+
       return {
         decisionId,
         itemId: dec.question_id,
         game: dec.game,
         market: dec.market,
         undone: true,
-        restoredMarkets: wasHardStop ? (dec.prev_home_items ?? []).map((h) => h.market) : [],
-        wasHardStop,
+        restoredMarkets: wasHardStop ? marketsToRestore.map((h) => h.market) : [],
+        ...counts,
       };
     }, READ_MS);
-
-    if (out.wasHardStop) {
-      await homeChecks.settle([out.itemId]);
-    }
-    return out;
   },
 
-  /**
-   * Step 3: "Make these" order creation with strict nightly caps (5 per game+country, 20 total/night).
-   * Refuses games without an HQ maker (Missing XI, Tic Tac Toe) honestly.
-   */
+  /** Step 3: "Make these" order creation with strict nightly caps (5/game+country, 20/night). */
   async createOrder(body: LocalDeskCreateOrderBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
@@ -886,17 +1052,13 @@ export const localDesk = {
       });
       if (capErr) throw new ValidationError(capErr);
 
-      // Orders stay queued in harness.local_desk_orders (brief_id stays null until Step 5 connects Tato's seat)
-      // so nothing spends a global HQ AI seat or publishes into live games prematurely.
-      const briefId: string | null = null;
-
       const [order] = await db<StoredOrderRow[]>`
         INSERT INTO harness.local_desk_orders (
           name, game, market, wanted, difficulty, topic, state, night_day, brief_id, editor_id, editor_name
         )
         VALUES (
           ${orderName.slice(0, 160)}, ${game}, ${body.market}, ${body.count}, ${body.difficulty},
-          ${body.topic.slice(0, 500)}, 'queued', ${nightDay}::date, ${briefId}, ${actor.id}::uuid, ${actor.name}
+          ${body.topic.slice(0, 500)}, 'queued', ${nightDay}::date, NULL, ${actor.id}::uuid, ${actor.name}
         )
         RETURNING id, name, game, market, wanted, difficulty, topic, state, night_day::text AS night_day, editor_name, created_at`;
 
@@ -913,14 +1075,13 @@ export const localDesk = {
         topic: row.topic,
         state: row.state,
         nightDay: row.night_day,
-        briefId,
+        briefId: null,
         by: row.editor_name,
         createdAt: row.created_at.toISOString(),
       };
     }, READ_MS);
   },
 
-  /** Step 3: cancels a queued/running Local Desk order (and cancels its linked brief if queued). */
   async cancelOrder(orderId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
@@ -929,10 +1090,10 @@ export const localDesk = {
       const db = tx as unknown as Db;
       await db`SELECT pg_advisory_xact_lock(hashtext(${ORDER_LOCK}))`;
 
-      const [existing] = await db<Array<{ id: string; state: string; brief_id: string | null; editor_id: string }>>`
-        SELECT id, state, brief_id, editor_id FROM harness.local_desk_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+      const [existing] = await db<Array<{ id: string; state: string; editor_id: string }>>`
+        SELECT id, state, editor_id FROM harness.local_desk_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
       if (!existing) throw new NotFoundError('Order not found.');
-      if (actor.role !== 'admin' && existing.editor_id !== actor.id) {
+      if (!actor.isAdmin && existing.editor_id !== actor.id) {
         throw new AuthorizationError('You can only cancel your own orders.');
       }
       if (existing.state === 'cancelled') return { id: orderId, state: 'cancelled' as const };
@@ -943,22 +1104,11 @@ export const localDesk = {
            SET state = 'cancelled', cancelled_at = now()
          WHERE id = ${orderId}::uuid`;
 
-      if (existing.brief_id) {
-        await db`
-          UPDATE harness.briefs
-             SET status = 'cancelled'
-           WHERE id = ${existing.brief_id}::uuid AND status = 'queued'`;
-      }
-
       return { id: orderId, state: 'cancelled' as const };
     }, READ_MS);
   },
 
-  /**
-   * Step 4: "My own idea" — waits for a connected AI seat (`local_desk.agent_seat`).
-   * Without a connected seat, makes NO AI call and returns `seatConnected: false` with
-   * "Your agent has no AI account yet".
-   */
+  /** Step 4: "My own idea" — without a connected AI seat, makes zero AI calls and returns honest message. */
   async createIdea(body: LocalDeskCreateIdeaBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
@@ -983,11 +1133,7 @@ export const localDesk = {
       };
     }
 
-    const rawPlan = await registeredIdeaPlanner({
-      prompt: body.prompt,
-      country: body.country,
-      seatId,
-    });
+    const rawPlan = await registeredIdeaPlanner({ prompt: body.prompt, country: body.country, seatId });
     const plan = localDeskIdeaPlanSchema.parse(rawPlan);
 
     const [row] = await sql<Array<{ id: string; created_at: Date }>>`
@@ -1006,7 +1152,6 @@ export const localDesk = {
     };
   },
 
-  /** Step 4: turns a planned idea into a real nightly order (respecting the 5/20 nightly caps). */
   async confirmIdea(ideaId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
@@ -1014,7 +1159,7 @@ export const localDesk = {
     const [idea] = await sql<Array<{ id: string; editor_id: string; prompt: string; status: string; plan: LocalDeskIdeaPlan | null }>>`
       SELECT id, editor_id, prompt, status, plan FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid`;
     if (!idea) throw new NotFoundError('Idea not found.');
-    if (actor.role !== 'admin' && idea.editor_id !== actor.id) {
+    if (!actor.isAdmin && idea.editor_id !== actor.id) {
       throw new AuthorizationError('You can only confirm your own ideas.');
     }
     if (idea.status !== 'planned' || !idea.plan) {
@@ -1023,13 +1168,7 @@ export const localDesk = {
 
     const plan = localDeskIdeaPlanSchema.parse(idea.plan);
     const order = await this.createOrder(
-      {
-        game: plan.game,
-        market: plan.country,
-        count: plan.count,
-        difficulty: plan.difficulty,
-        topic: idea.prompt,
-      },
+      { game: plan.game, market: plan.country, count: plan.count, difficulty: plan.difficulty, topic: idea.prompt },
       actor,
     );
 
@@ -1048,7 +1187,7 @@ export const localDesk = {
     const [idea] = await sql<Array<{ id: string; editor_id: string }>>`
       SELECT id, editor_id FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid`;
     if (!idea) throw new NotFoundError('Idea not found.');
-    if (actor.role !== 'admin' && idea.editor_id !== actor.id) {
+    if (!actor.isAdmin && idea.editor_id !== actor.id) {
       throw new AuthorizationError('You can only cancel your own ideas.');
     }
 

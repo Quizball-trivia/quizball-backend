@@ -1,11 +1,12 @@
 /**
- * Loads existing local-content stock and checks (points a to g) from check-table.csv and
- * build/local-dailies/home into daily_home_items and harness.home_item_checks.
+ * Loads existing local-content stock, checks (points a to g), AND pre-built Local Desk cards
+ * & per-country summaries (`harness.local_desk_cards`, `harness.local_desk_summaries`) from
+ * check-table.csv and build/local-dailies/home so GET /local-desk runs in <= 10 ms.
  *
- * Dry run by default (READ ONLY transaction). Writes only with --write, keeping an undo file
- * in the private directory; reverses cleanly with --back [--write].
- * Uses BEGIN + SET LOCAL timeouts only on the 5432 pooler (never port 6543, never plain SET).
- * Prints counts and the per-(game, country) table only — never a question or answer.
+ * Dry run by default (BEGIN READ ONLY). Writes only with --write, keeping an undo file in the
+ * private store; reverses cleanly with --back [--write].
+ * Restricted to --target local|staging for now (refuses production, port 6543, and PGOPTIONS).
+ * Uses BEGIN + SET LOCAL timeouts only on the 5432 pooler (never plain SET).
  *
  *   DATABASE_URL="<5432-url>" npx tsx scripts/local-desk-load.ts \
  *     --dir /Users/user/dev/quizball-private/whole-audit-20261226/build/local-dailies \
@@ -23,6 +24,7 @@ import {
   LOCAL_DESK_LOAD_LOCK,
   planLocalDeskLoad,
   undoRecordSchema,
+  type CountryDayFutureRow,
   type DbQuestionRow,
   type ExistingCheckRow,
   type ExistingItemRow,
@@ -30,7 +32,7 @@ import {
 } from './local-desk-load.lib.js';
 
 const CHUNK_READ = 200;
-const CHUNK_WRITE = 500;
+const CHUNK_WRITE = 250;
 const GAMES = Object.keys(HOME_GAMES);
 
 function argValue(name: string): string | undefined {
@@ -66,9 +68,7 @@ async function runBack(
   undoPath: string,
   write: boolean,
 ): Promise<void> {
-  if (!existsSync(undoPath)) {
-    throw new Error(`Undo file not found: ${undoPath}`);
-  }
+  if (!existsSync(undoPath)) throw new Error(`Undo file not found: ${undoPath}`);
   const undo: UndoRecord = undoRecordSchema.parse(JSON.parse(readFileSync(undoPath, 'utf8')));
   if (undo.target !== targetKind) {
     throw new Error(`Undo file was recorded for --target ${undo.target}, refusing on --target ${targetKind}`);
@@ -80,20 +80,17 @@ async function runBack(
     checksPresent: number;
     checksSkippedPerson: number;
     checksRestored: number;
+    cardsRemoved: number;
+    summariesRemoved: number;
   } | undefined;
 
   await sql.begin(write ? 'READ WRITE' : 'READ ONLY', async (t) => {
     const tx = t as unknown as postgres.Sql;
     await tx`SET LOCAL lock_timeout = '5s'`;
-    if (write) {
-      await tx`SET LOCAL statement_timeout = '120s'`;
-    } else {
-      await tx`SET LOCAL statement_timeout = '30s'`;
-    }
+    if (write) await tx`SET LOCAL statement_timeout = '120s'`;
+    else await tx`SET LOCAL statement_timeout = '30s'`;
     await tx`SET LOCAL idle_in_transaction_session_timeout = '30s'`;
-    if (write) {
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
-    }
+    if (write) await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
 
     let itemsPresent = 0;
     for (let i = 0; i < undo.addedItems.length; i += CHUNK_WRITE) {
@@ -185,7 +182,48 @@ async function runBack(
       }
     }
 
-    result = { itemsPresent, itemsRestored, checksPresent, checksSkippedPerson, checksRestored };
+    let cardsRemoved = 0;
+    for (let i = 0; i < undo.addedCardKeys.length; i += CHUNK_WRITE) {
+      const part = undo.addedCardKeys.slice(i, i + CHUNK_WRITE);
+      if (write) {
+        const res = await tx`
+          DELETE FROM harness.local_desk_cards c
+           USING jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
+           WHERE c.challenge_type = r.game AND c.market = r.market AND c.question_id = r."questionId"
+        `;
+        cardsRemoved += res.count;
+      } else {
+        const [row] = await tx<Array<{ n: number }>>`
+          SELECT count(*)::int AS n
+            FROM harness.local_desk_cards c
+            JOIN jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid)
+              ON c.challenge_type = r.game AND c.market = r.market AND c.question_id = r."questionId"
+        `;
+        cardsRemoved += row?.n ?? 0;
+      }
+    }
+
+    let summariesRemoved = 0;
+    if (undo.addedSummaryKeys.length > 0) {
+      if (write) {
+        const res = await tx`
+          DELETE FROM harness.local_desk_summaries s
+           USING jsonb_to_recordset(${tx.json(undo.addedSummaryKeys)}::jsonb) AS r (market text, game text)
+           WHERE s.market = r.market AND s.game = r.game
+        `;
+        summariesRemoved = res.count;
+      } else {
+        const [row] = await tx<Array<{ n: number }>>`
+          SELECT count(*)::int AS n
+            FROM harness.local_desk_summaries s
+            JOIN jsonb_to_recordset(${tx.json(undo.addedSummaryKeys)}::jsonb) AS r (market text, game text)
+              ON s.market = r.market AND s.game = r.game
+        `;
+        summariesRemoved = row?.n ?? 0;
+      }
+    }
+
+    result = { itemsPresent, itemsRestored, checksPresent, checksSkippedPerson, checksRestored, cardsRemoved, summariesRemoved };
   });
 
   if (write) {
@@ -215,18 +253,13 @@ async function runLoad(
     await sql.begin(write ? 'READ WRITE' : 'READ ONLY', async (t) => {
       const tx = t as unknown as postgres.Sql;
       await tx`SET LOCAL lock_timeout = '5s'`;
-      if (write) {
-        await tx`SET LOCAL statement_timeout = '120s'`;
-      } else {
-        await tx`SET LOCAL statement_timeout = '30s'`;
-      }
+      if (write) await tx`SET LOCAL statement_timeout = '120s'`;
+      else await tx`SET LOCAL statement_timeout = '30s'`;
       await tx`SET LOCAL idle_in_transaction_session_timeout = '30s'`;
-      if (write) {
-        await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
-      }
+      if (write) await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
 
       const existingItems = await tx<ExistingItemRow[]>`
-        SELECT challenge_type, market, question_id, ready_at::text AS ready_at, out_at::text AS out_at
+        SELECT challenge_type, market, question_id, why, ready_at::text AS ready_at, out_at::text AS out_at
           FROM daily_home_items
          WHERE challenge_type = ANY(${tx.array(GAMES)}::text[])
       `;
@@ -238,7 +271,22 @@ async function runLoad(
         ]),
       ];
 
-      const dbQuestions = await fetchDbQuestions(tx, allIds);
+      const [dbQuestions, futureCountryDays, existingCards, existingSummaries] = await Promise.all([
+        fetchDbQuestions(tx, allIds),
+        tx<CountryDayFutureRow[]>`
+          SELECT game, market, day::text AS day
+            FROM daily_country_days
+           WHERE out_at IS NULL AND day > current_date
+           ORDER BY game, market, day
+        `,
+        tx<Array<{ market: string; challenge_type: string; question_id: string }>>`
+          SELECT market, challenge_type, question_id FROM harness.local_desk_cards
+        `,
+        tx<Array<{ market: string; game: string }>>`
+          SELECT market, game FROM harness.local_desk_summaries
+        `,
+      ]);
+
       const existingChecks: ExistingCheckRow[] = [];
       for (let i = 0; i < allIds.length; i += CHUNK_WRITE) {
         const chunk = allIds.slice(i, i + CHUNK_WRITE);
@@ -258,6 +306,9 @@ async function runLoad(
         dbQuestions,
         existingItems,
         existingChecks,
+        futureCountryDays,
+        existingCardKeys: new Set(existingCards.map((c) => `${c.market}|${c.challenge_type}|${c.question_id}`)),
+        existingSummaryKeys: new Set(existingSummaries.map((s) => `${s.market}|${s.game}`)),
       });
       summary = plan;
 
@@ -322,17 +373,63 @@ async function runLoad(
         `;
       }
 
-      if (plan.readyUpdates.length > 0) {
-        for (let i = 0; i < plan.readyUpdates.length; i += CHUNK_WRITE) {
-          const part = plan.readyUpdates.slice(i, i + CHUNK_WRITE);
-          await tx`
-            UPDATE daily_home_items h
-               SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END
-              FROM jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid, ready boolean)
-             WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
-               AND (h.ready_at IS NOT NULL) <> r.ready
-          `;
-        }
+      for (let i = 0; i < plan.readyUpdates.length; i += CHUNK_WRITE) {
+        const part = plan.readyUpdates.slice(i, i + CHUNK_WRITE);
+        await tx`
+          UPDATE daily_home_items h
+             SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END
+            FROM jsonb_to_recordset(${tx.json(part)}::jsonb) AS r (game text, market text, "questionId" uuid, ready boolean)
+           WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r."questionId"
+             AND (h.ready_at IS NOT NULL) <> r.ready
+        `;
+      }
+
+      // Write pre-built cards for <= 10 ms GET /local-desk
+      for (let i = 0; i < plan.preparedCards.length; i += CHUNK_WRITE) {
+        const part = plan.preparedCards.slice(i, i + CHUNK_WRITE);
+        await tx`
+          INSERT INTO harness.local_desk_cards (
+            challenge_type, market, question_id, difficulty, sort_order, all_passed, has_failed,
+            blocked_reason, blocked_reason_ka, preview_en, preview_ka, proof, checks, live_for_all
+          )
+          SELECT r.challenge_type, r.market, r.question_id, r.difficulty, r.sort_order, r.all_passed, r.has_failed,
+                 r.blocked_reason, r.blocked_reason_ka, r.preview_en, r.preview_ka, r.proof, r.checks, r.live_for_all
+            FROM jsonb_to_recordset(${tx.json(part as never)}::jsonb) AS r (
+              challenge_type text, market text, question_id uuid, difficulty text, sort_order integer,
+              all_passed boolean, has_failed boolean, blocked_reason text, blocked_reason_ka text,
+              preview_en jsonb, preview_ka jsonb, proof jsonb, checks jsonb, live_for_all boolean
+            )
+          ON CONFLICT (market, challenge_type, question_id) DO UPDATE
+            SET difficulty = EXCLUDED.difficulty, sort_order = EXCLUDED.sort_order,
+                all_passed = EXCLUDED.all_passed, has_failed = EXCLUDED.has_failed,
+                blocked_reason = EXCLUDED.blocked_reason, blocked_reason_ka = EXCLUDED.blocked_reason_ka,
+                preview_en = EXCLUDED.preview_en, preview_ka = EXCLUDED.preview_ka,
+                proof = EXCLUDED.proof, checks = EXCLUDED.checks, live_for_all = EXCLUDED.live_for_all,
+                updated_at = now()
+        `;
+      }
+
+      // Write pre-built per-country, per-game summaries
+      if (plan.preparedSummaries.length > 0) {
+        await tx`
+          INSERT INTO harness.local_desk_summaries (
+            market, game, places, items_total, items_ready, items_open, items_failed,
+            days_consecutive, days_stored, missing_items, missing_soft, owner_live
+          )
+          SELECT r.market, r.game, r.places, r.items_total, r.items_ready, r.items_open, r.items_failed,
+                 r.days_consecutive, r.days_stored, r.missing_items, r.missing_soft, r.owner_live
+            FROM jsonb_to_recordset(${tx.json(plan.preparedSummaries as never)}::jsonb) AS r (
+              market text, game text, places integer, items_total integer, items_ready integer,
+              items_open integer, items_failed integer, days_consecutive integer, days_stored integer,
+              missing_items integer, missing_soft integer, owner_live boolean
+            )
+          ON CONFLICT (market, game) DO UPDATE
+            SET places = EXCLUDED.places, items_total = EXCLUDED.items_total, items_ready = EXCLUDED.items_ready,
+                items_open = EXCLUDED.items_open, items_failed = EXCLUDED.items_failed,
+                days_consecutive = EXCLUDED.days_consecutive, days_stored = EXCLUDED.days_stored,
+                missing_items = EXCLUDED.missing_items, missing_soft = EXCLUDED.missing_soft,
+                owner_live = EXCLUDED.owner_live, updated_at = now()
+        `;
       }
     });
 
@@ -349,15 +446,14 @@ async function runLoad(
       checksSkippedUnknown: summary.checksSkippedUnknown,
       checksSkippedPerson: summary.checksSkippedPerson,
       codeChecksToSave: summary.codeChecksToUpsert.length,
+      preparedCards: summary.preparedCards.length,
+      preparedSummaries: summary.preparedSummaries.length,
       readyAfter: summary.readyAfter,
       ...(write ? { undoFile: undoPath } : {}),
     });
     console.log(formatTable(summary.table));
-    if (!write) {
-      console.log('Dry run: add --write to load them.');
-    } else {
-      console.log(`Written. Undo with: --back --undo ${undoPath} --write`);
-    }
+    if (!write) console.log('Dry run: add --write to load them.');
+    else console.log(`Written. Undo with: --back --undo ${undoPath} --write`);
   } catch (error) {
     if (wroteUndoFile && existsSync(undoPath)) {
       renameSync(undoPath, `${undoPath}.not-written-${Date.now()}`);
@@ -373,14 +469,10 @@ async function main(): Promise<void> {
   const back = hasFlag('back');
   const target = assertLoadTarget(process.env.DATABASE_URL, wanted);
 
-  if (!back && !dir) {
-    throw new Error('--dir <local-dailies-dir> is required');
-  }
+  if (!back && !dir) throw new Error('--dir <local-dailies-dir> is required');
   const undoPath = argValue('undo')
     ?? (dir ? path.join(dir, 'home', `undo-local-desk-${target.kind}.json`) : undefined);
-  if (!undoPath) {
-    throw new Error('--undo <undo.json> or --dir <local-dailies-dir> is required with --back');
-  }
+  if (!undoPath) throw new Error('--undo <undo.json> or --dir <local-dailies-dir> is required with --back');
 
   const sql = postgres(process.env.DATABASE_URL!, {
     max: 1,
@@ -391,11 +483,8 @@ async function main(): Promise<void> {
   });
 
   try {
-    if (back) {
-      await runBack(sql, target.label, target.kind, undoPath, write);
-    } else {
-      await runLoad(sql, target.label, target.kind, dir!, undoPath, write);
-    }
+    if (back) await runBack(sql, target.label, target.kind, undoPath, write);
+    else await runLoad(sql, target.label, target.kind, dir!, undoPath, write);
   } finally {
     await sql.end({ timeout: 5 });
   }

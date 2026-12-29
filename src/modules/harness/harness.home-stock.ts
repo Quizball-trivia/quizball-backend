@@ -60,16 +60,17 @@ async function limits(): Promise<{ floor: number; alarm: number; countries: stri
   return { floor: of(KEYS.floor, DEFAULTS.floor), alarm: of(KEYS.alarm, DEFAULTS.alarm), countries: Array.isArray(countries) ? countries.filter((c): c is string => typeof c === 'string') : [] };
 }
 
-/** Whole days of a country: consecutive ones from today, for a gap is a day with the world's. */
+/** Whole days of a country: consecutive ones starting from tomorrow (tomorrow missing = 0 consecutive days). */
 async function wholeDays(today: string): Promise<Array<{ game: string; market: string; days: number; stored: number }>> {
+  const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   const rows = await sql<Array<{ game: string; market: string; day: string }>>`
-    SELECT game, market, day::text AS day FROM daily_country_days WHERE out_at IS NULL AND day >= ${today}::date ORDER BY game, market, day`;
+    SELECT game, market, day::text AS day FROM daily_country_days WHERE out_at IS NULL AND day >= ${tomorrow}::date ORDER BY game, market, day`;
   const by = new Map<string, { game: string; market: string; days: number; stored: number }>();
   for (const { game, market, day } of rows) {
     const line = by.get(`${game}|${market}`) ?? { game, market, days: 0, stored: 0 };
     by.set(`${game}|${market}`, line);
     line.stored += 1;
-    if (day === new Date(Date.parse(`${today}T00:00:00Z`) + line.days * 86_400_000).toISOString().slice(0, 10)) line.days += 1;
+    if (day === new Date(Date.parse(`${tomorrow}T00:00:00Z`) + line.days * 86_400_000).toISOString().slice(0, 10)) line.days += 1;
   }
   return [...by.values()];
 }
@@ -100,7 +101,7 @@ export async function homeStock(today: string): Promise<{ floor: number; alarm: 
   const days = whole.map((w): HomeStockLine => {
     const n = Math.min(floor, w.days);
     const on = switches.games.has(w.game) && switches.markets.has(w.market);
-    const missingDays = { items: Math.max(0, floor - w.stored), soft: 0 };
+    const missingDays = { items: Math.max(0, floor - n), soft: 0 };
     return {
       game: w.game, name: DAY_NAMES[w.game] ?? w.game, market: w.market, share: 'day', places: 1, on, days: n, daysIfOpenPass: n,
       ready: w.stored, open: 0, failed: 0, light: lightOf({ on, days: n, daysIfOpenPass: n }, floor, alarm),

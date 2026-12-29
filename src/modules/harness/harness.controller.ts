@@ -499,7 +499,13 @@ export const harnessController = {
   async dismissAsk(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.dismissAsk((req.validated.params as IdParam).id, userId(req)));
   },
-  /** HQ -> Local content (Tato's desk): reading, review/undo, nightly orders, and custom ideas. */
+  /** HQ -> Local content (Tato's desk): access probe, fast prepared read, review/undo, orders, and ideas. */
+  async localDeskMe(req: Request, res: Response): Promise<void> {
+    res.json({
+      localEditor: true,
+      role: req.user?.role === 'admin' ? 'admin' : 'local_editor',
+    });
+  },
   async localDeskRead(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.read(localDeskActor(req), (req.validated?.query ?? {}) as LocalDeskReadQuery));
   },
@@ -527,10 +533,10 @@ export const harnessController = {
 };
 
 function localDeskActor(req: Request): LocalDeskActor | null {
-  if (!req.user?.id || !req.user.role) return null;
+  if (!req.user?.id) return null;
   return {
     id: req.user.id,
     name: req.user.nickname?.trim() || req.user.email?.trim() || req.user.id,
-    role: req.user.role,
+    isAdmin: req.user.role === 'admin',
   };
 }

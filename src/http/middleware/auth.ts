@@ -7,7 +7,6 @@ import { getAuthProvider } from '../../modules/auth/index.js';
 import { usersService } from '../../modules/users/index.js';
 import { markGameplay } from '../../core/request-context.js';
 import { isPartnerToken } from '../../modules/partners/partner-token.js';
-import { isLocalEditor, isLocalEditorAllowedRoute } from '../../modules/harness/local-editor.js';
 import {
   CAMPAIGN_ATTRIBUTION_HEADER,
   parseCampaignAttribution,
@@ -134,16 +133,8 @@ export async function authMiddleware(
     await authenticateRequest(req, token);
     assertExpectedUser(req);
 
-    if (req.user?.role === 'user' && (await isLocalEditor(req.user.id))) {
-      req.user = { ...req.user, role: 'local_editor' };
-    }
-
     if (req.user?.role === 'partner_staff' && !isStaffAllowedRoute(req.method, req.originalUrl)) {
       throw new AuthorizationError('Partner staff accounts cannot use this endpoint');
-    }
-
-    if (req.user?.role === 'local_editor' && !isLocalEditorAllowedRoute(req.method, req.originalUrl)) {
-      throw new AuthorizationError('Local editor accounts can only use Local Desk');
     }
 
     authenticatedRequests.add(req);

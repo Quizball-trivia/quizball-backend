@@ -16,6 +16,14 @@ import {
   type Point,
 } from '../src/modules/harness/harness.home-checks.rules.js';
 import type { NewCheck, NewItem } from '../src/modules/harness/harness.home-checks.js';
+import { HARD_EVERY } from '../src/modules/daily-challenges/home-items.js';
+import {
+  buildPlayerPreview,
+  checkDetail,
+  toDeskCheckState,
+  type LocalDeskGameOrDay,
+  type PlayerPreviewText,
+} from '../src/modules/harness/harness.local-desk.pure.js';
 import {
   resolvePistasSeedTarget,
   type PistasSeedTarget,
@@ -29,7 +37,9 @@ const BY_CODE = 'code';
 const BY_PERSON = /^person:/;
 const IMPORTED_POINTS: readonly Point[] = ['a', 'b', 'c', 'd', 'e'];
 const COUNTRY_ORDER = ['uk', 'es', 'it', 'fr', 'de', 'br', 'tr', 'ge', 'ar', 'pt', 'nl'] as const;
+const CORE_COUNTRIES = ['uk', 'es', 'it', 'fr', 'de', 'br', 'tr', 'ge'] as const;
 const GAME_ORDER: readonly HomeGame[] = ['moneyDrop', 'careerPath', 'missingXi', 'countdown'];
+const DEFAULT_FLOOR = 30;
 
 export interface LoadBundle {
   items: NewItem[];
@@ -45,6 +55,7 @@ export interface ExistingItemRow {
   challenge_type: string;
   market: string;
   question_id: string;
+  why?: string;
   ready_at: string | null;
   out_at: string | null;
 }
@@ -61,6 +72,44 @@ export interface ExistingCheckRow {
   url: string | null;
   seen: string;
   checked_at: string;
+}
+
+export interface PreparedCardRow {
+  challenge_type: HomeGame;
+  market: string;
+  question_id: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  sort_order: number;
+  all_passed: boolean;
+  has_failed: boolean;
+  blocked_reason: string | null;
+  blocked_reason_ka: string | null;
+  preview_en: PlayerPreviewText;
+  preview_ka: PlayerPreviewText;
+  proof: { quote: string; sourceTitle: string; sourceUrl: string };
+  checks: Array<{ key: Point; state: 'passed' | 'open' | 'failed'; detail: string }>;
+  live_for_all: boolean;
+}
+
+export interface PreparedSummaryRow {
+  market: string;
+  game: LocalDeskGameOrDay;
+  places: number;
+  items_total: number;
+  items_ready: number;
+  items_open: number;
+  items_failed: number;
+  days_consecutive: number;
+  days_stored: number;
+  missing_items: number;
+  missing_soft: number;
+  owner_live: boolean;
+}
+
+export interface CountryDayFutureRow {
+  game: string;
+  market: string;
+  day: string;
 }
 
 export interface TableLine {
@@ -80,6 +129,8 @@ export interface UndoRecord {
   previousItems: Array<{ game: HomeGame; market: string; questionId: string; readyAt: string | null }>;
   addedChecks: Array<{ game: HomeGame; questionId: string; point: Point; market: string }>;
   previousChecks: ExistingCheckRow[];
+  addedCardKeys: Array<{ game: HomeGame; market: string; questionId: string }>;
+  addedSummaryKeys: Array<{ market: string; game: LocalDeskGameOrDay }>;
 }
 
 export interface LoadPlan {
@@ -94,6 +145,8 @@ export interface LoadPlan {
   codeChecksToUpsert: NewCheck[];
   codeChecksToDelete: Array<{ game: HomeGame; questionId: string }>;
   readyUpdates: Array<{ game: HomeGame; market: string; questionId: string; ready: boolean }>;
+  preparedCards: PreparedCardRow[];
+  preparedSummaries: PreparedSummaryRow[];
   readyAfter: number;
   table: TableLine[];
   undo: UndoRecord;
@@ -133,6 +186,15 @@ export const undoRecordSchema = z.object({
     seen: z.string().regex(/^[0-9a-f]{32}$/),
     checked_at: z.string().min(1),
   }).strict()),
+  addedCardKeys: z.array(z.object({
+    game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
+    market: z.string().regex(/^[a-z]{2,8}$/),
+    questionId: z.string().uuid(),
+  }).strict()).default([]),
+  addedSummaryKeys: z.array(z.object({
+    market: z.string().regex(/^[a-z]{2,8}$/),
+    game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe']),
+  }).strict()).default([]),
 }).strict();
 
 /**
@@ -268,9 +330,8 @@ function attributionFor(
 }
 
 /**
- * Builds the validated load bundle directly from `<dir>/check-table.csv` and the private
- * files under `<dir>/home/` (`home.json`, `check.json`, `stamps.json`, `gpt/second.json`,
- * `rows*.json`, `part*.json`). Never logs question text.
+ * Builds the validated load bundle directly from `<dir>/check-table.csv` and `<dir>/home/`.
+ * Never logs question text.
  */
 export function loadBundleFromDir(dir: string): LoadBundle {
   const csvPath = path.join(dir, 'check-table.csv');
@@ -280,9 +341,7 @@ export function loadBundleFromDir(dir: string): LoadBundle {
 
   const homeRaw = readJsonFile<HomeEntryRaw[]>(path.join(homeDir, 'home.json'));
   const homeByKey = new Map<string, HomeEntryRaw>();
-  for (const h of homeRaw) {
-    homeByKey.set(`${h.type}|${h.market}|${h.id}`, h);
-  }
+  for (const h of homeRaw) homeByKey.set(`${h.type}|${h.market}|${h.id}`, h);
 
   const checkRaw = readJsonFile<CheckEntryRaw[]>(path.join(homeDir, 'check.json'));
   const whyByKey = new Map<string, Record<string, string>>();
@@ -397,9 +456,31 @@ function rankMarket(m: string): number {
   return idx >= 0 ? idx : 99;
 }
 
+/** Pure: how many items `floor` days need beyond soft+hard items under the hard-every-3-days rule. */
+function missingFor(soft: number, hard: number, places: number, floor: number): { items: number; soft: number } {
+  const need = floor * places;
+  const hardUsed = Math.min(hard, Math.floor(floor / HARD_EVERY) * places);
+  const items = Math.max(0, need - soft - hardUsed);
+  return { items, soft: Math.max(0, items - Math.max(0, Math.floor(floor / HARD_EVERY) * places - hardUsed)) };
+}
+
+/** Pure: consecutive days starting from tomorrow (tomorrow missing -> 0 consecutive days). */
+export function consecutiveDaysFromTomorrow(days: readonly string[], todayIso: string): number {
+  const tomorrowMs = Date.parse(`${todayIso}T00:00:00Z`) + 86_400_000;
+  const set = new Set(days);
+  let count = 0;
+  while (true) {
+    const expected = new Date(tomorrowMs + count * 86_400_000).toISOString().slice(0, 10);
+    if (!set.has(expected)) break;
+    count += 1;
+  }
+  return count;
+}
+
 /**
  * Pure planner shared by dry-run (READ ONLY) and --write so printed numbers always match
- * what --write commits and what --back rolls back.
+ * what --write commits and what --back rolls back. Also builds prepared `local_desk_cards`
+ * and `local_desk_summaries` so GET /local-desk runs in <= 10 ms without heavy computation.
  */
 export function planLocalDeskLoad(params: {
   target: LocalDeskLoadTarget;
@@ -407,10 +488,18 @@ export function planLocalDeskLoad(params: {
   dbQuestions: ReadonlyMap<string, DbQuestionRow>;
   existingItems: readonly ExistingItemRow[];
   existingChecks: readonly ExistingCheckRow[];
+  futureCountryDays?: readonly CountryDayFutureRow[];
+  existingCardKeys?: ReadonlySet<string>;
+  existingSummaryKeys?: ReadonlySet<string>;
+  floor?: number;
   nowIso?: string;
 }): LoadPlan {
   const { target, bundle, dbQuestions, existingItems, existingChecks } = params;
   const nowIso = params.nowIso ?? new Date().toISOString();
+  const todayIso = nowIso.slice(0, 10);
+  const floor = params.floor ?? DEFAULT_FLOOR;
+  const existingCardKeys = params.existingCardKeys ?? new Set<string>();
+  const existingSummaryKeys = params.existingSummaryKeys ?? new Set<string>();
 
   const existingItemMap = new Map<string, ExistingItemRow>();
   for (const row of existingItems) {
@@ -422,7 +511,6 @@ export function planLocalDeskLoad(params: {
     existingCheckMap.set(checkKeyOf(row.challenge_type, row.question_id, row.point, row.market), row);
   }
 
-  // 1. Items to insert into daily_home_items (ON CONFLICT DO NOTHING)
   const itemsToInsert: NewItem[] = [];
   let matchedItems = 0;
   let missingItems = 0;
@@ -442,7 +530,6 @@ export function planLocalDeskLoad(params: {
     itemsToInsert.push(item);
   }
 
-  // 2. Imported checks (a-e) matching live eligible questions + current seen hash
   const importedDedup = new Map<string, NewCheck>();
   let checksSkippedOld = 0;
   let checksSkippedUnknown = 0;
@@ -470,8 +557,15 @@ export function planLocalDeskLoad(params: {
   }
   const checksToUpsert = [...importedDedup.values()];
 
-  // Build merged active items + merged checks map to simulate byCode() and settle()
-  const activeItems: Array<{ game: HomeGame; market: string; questionId: string; readyBefore: boolean; existed: boolean; readyAtBefore: string | null }> = [];
+  const activeItems: Array<{
+    game: HomeGame;
+    market: string;
+    questionId: string;
+    why: string;
+    readyBefore: boolean;
+    existed: boolean;
+    readyAtBefore: string | null;
+  }> = [];
   for (const row of existingItems) {
     if (row.out_at !== null || !isHomeGame(row.challenge_type)) continue;
     const q = dbQuestions.get(row.question_id);
@@ -480,6 +574,7 @@ export function planLocalDeskLoad(params: {
       game: row.challenge_type,
       market: row.market,
       questionId: row.question_id,
+      why: row.why ?? '',
       readyBefore: row.ready_at !== null,
       existed: true,
       readyAtBefore: row.ready_at,
@@ -493,13 +588,14 @@ export function planLocalDeskLoad(params: {
       game,
       market: item.market,
       questionId: item.questionId,
+      why: item.why,
       readyBefore: false,
       existed: false,
       readyAtBefore: null,
     });
   }
 
-  const mergedChecks = new Map<string, CheckRow>();
+  const mergedChecks = new Map<string, CheckRow & { url: string | null }>();
   for (const [k, row] of existingCheckMap) {
     mergedChecks.set(k, {
       point: row.point,
@@ -509,6 +605,7 @@ export function planLocalDeskLoad(params: {
       seen: row.seen,
       note: row.note,
       checked_by: row.checked_by,
+      url: row.url,
     });
   }
   for (const [k, c] of importedDedup) {
@@ -520,10 +617,10 @@ export function planLocalDeskLoad(params: {
       seen: c.seen,
       note: c.note?.trim().slice(0, 600) || null,
       checked_by: c.by,
+      url: c.url ?? null,
     });
   }
 
-  // 3. Points f and g by code (identical to harness.home-checks.ts byCode)
   const codeChecksToUpsert: NewCheck[] = [];
   const codeChecksToDelete: Array<{ game: HomeGame; questionId: string }> = [];
   const oncePairs = new Map<string, { game: HomeGame; question: HomeQuestion }>();
@@ -564,6 +661,7 @@ export function planLocalDeskLoad(params: {
           seen,
           note: nc.note ?? null,
           checked_by: BY_CODE,
+          url: null,
         });
       } else if (point === 'g' && NEEDS_SEARCH.has(game)) {
         if (!kept || kept.seen !== seen) {
@@ -583,13 +681,13 @@ export function planLocalDeskLoad(params: {
           seen,
           note: null,
           checked_by: BY_CODE,
+          url: null,
         });
       }
     }
   }
 
-  // 4. Compute ready_at updates and per-(game, market) table
-  const checksByPair = new Map<string, CheckRow[]>();
+  const checksByPair = new Map<string, Array<CheckRow & { url: string | null }>>();
   for (const [key, row] of mergedChecks) {
     const [game, questionId] = key.split('|');
     const pairKey = `${game}|${questionId}`;
@@ -601,13 +699,21 @@ export function planLocalDeskLoad(params: {
   const readyUpdates: Array<{ game: HomeGame; market: string; questionId: string; ready: boolean }> = [];
   const previousItems: UndoRecord['previousItems'] = [];
   const tableMap = new Map<string, TableLine>();
+  const summaryAcc = new Map<string, { game: HomeGame; market: string; total: number; ready: number; open: number; failed: number; soft: number; hard: number }>();
+  const preparedCards: PreparedCardRow[] = [];
   let readyAfter = 0;
 
+  // Deterministic order: open first (no failed checks), then failed, then ready; by game & questionId
+  const cardSortRank = (allPassed: boolean, hasFailed: boolean) => (allPassed ? 2 : hasFailed ? 1 : 0);
+
+  const rawCards: Array<PreparedCardRow & { _rank: number }> = [];
   for (const item of activeItems) {
     const q = dbQuestions.get(item.questionId)!;
-    const states = statesOf(item.game, item.market, q, checksByPair.get(`${item.game}|${item.questionId}`) ?? []);
+    const itemChecks = checksByPair.get(`${item.game}|${item.questionId}`) ?? [];
+    const states = statesOf(item.game, item.market, q, itemChecks);
     const isReady = states.every((s) => s.state === 'passed');
-    const hasFailed = states.some((s) => s.state === 'failed');
+    const failedPoints = states.filter((s) => s.state === 'failed');
+    const hasFailed = failedPoints.length > 0;
     if (isReady) readyAfter += 1;
 
     if (item.readyBefore !== isReady) {
@@ -636,9 +742,133 @@ export function planLocalDeskLoad(params: {
     else if (hasFailed) line.failed += 1;
     else line.open += 1;
     tableMap.set(lineKey, line);
+
+    const acc = summaryAcc.get(lineKey) ?? {
+      game: item.game,
+      market: item.market,
+      total: 0,
+      ready: 0,
+      open: 0,
+      failed: 0,
+      soft: 0,
+      hard: 0,
+    };
+    acc.total += 1;
+    if (isReady) acc.ready += 1;
+    else if (hasFailed) acc.failed += 1;
+    else acc.open += 1;
+    if (!hasFailed) {
+      if (q.difficulty === 'hard') acc.hard += 1;
+      else acc.soft += 1;
+    }
+    summaryAcc.set(lineKey, acc);
+
+    // L5: only attach proof matching current seenOf('a', q)
+    const currentSourceSeen = seenOf('a', q);
+    const sourceRow = currentSourceSeen
+      ? itemChecks.find((c) => c.point === 'a' && c.passed && c.seen === currentSourceSeen)
+      : undefined;
+    let sourceHost = 'Local check record';
+    if (sourceRow?.url) {
+      try {
+        sourceHost = new URL(sourceRow.url).hostname;
+      } catch {
+        sourceHost = 'Source page';
+      }
+    }
+
+    const level: 'easy' | 'medium' | 'hard' =
+      q.difficulty === 'easy' || q.difficulty === 'hard' ? q.difficulty : 'medium';
+
+    rawCards.push({
+      challenge_type: item.game,
+      market: item.market,
+      question_id: item.questionId,
+      difficulty: level,
+      sort_order: 0,
+      all_passed: isReady,
+      has_failed: hasFailed,
+      blocked_reason: hasFailed
+        ? `Failed automatic check (${failedPoints.map((p) => p.point).join(', ')}): ${failedPoints.map((p) => p.note || 'failed').join('; ')}`
+        : null,
+      blocked_reason_ka: hasFailed
+        ? `ავტომატური შემოწმება ჩავარდა (${failedPoints.map((p) => p.point).join(', ')})`
+        : null,
+      preview_en: buildPlayerPreview(q, 'en'),
+      preview_ka: buildPlayerPreview(q, 'ka'),
+      proof: sourceRow
+        ? { quote: sourceRow.note?.trim() || item.why, sourceTitle: sourceHost, sourceUrl: sourceRow.url ?? '' }
+        : { quote: item.why, sourceTitle: 'Local tag (source check not done yet)', sourceUrl: '' },
+      checks: states.map((s) => ({
+        key: s.point,
+        state: toDeskCheckState(s.state),
+        detail: checkDetail(s.point, s.state, s.guess, s.note, s.by),
+      })),
+      live_for_all: q.eligible,
+      _rank: cardSortRank(isReady, hasFailed),
+    });
   }
 
-  // 5. Build exact undo pre-images for checks
+  rawCards.sort(
+    (a, b) =>
+      a.market.localeCompare(b.market) ||
+      a._rank - b._rank ||
+      rankGame(a.challenge_type) - rankGame(b.challenge_type) ||
+      a.question_id.localeCompare(b.question_id),
+  );
+  const perMarketIdx = new Map<string, number>();
+  for (const { _rank: _, ...card } of rawCards) {
+    const idx = (perMarketIdx.get(card.market) ?? 0) + 1;
+    perMarketIdx.set(card.market, idx);
+    preparedCards.push({ ...card, sort_order: idx });
+  }
+
+  // Build prepared per-(market, game) summaries for all core countries + any loaded markets
+  const allMarkets = new Set<string>([...CORE_COUNTRIES, ...[...summaryAcc.values()].map((a) => a.market)]);
+  const preparedSummaries: PreparedSummaryRow[] = [];
+  for (const market of allMarkets) {
+    for (const game of GAME_ORDER) {
+      const acc = summaryAcc.get(`${game}|${market}`);
+      const soft = acc?.soft ?? 0;
+      const hard = acc?.hard ?? 0;
+      const miss = missingFor(soft, hard, 1, floor);
+      preparedSummaries.push({
+        market,
+        game,
+        places: 1,
+        items_total: acc?.total ?? 0,
+        items_ready: acc?.ready ?? 0,
+        items_open: acc?.open ?? 0,
+        items_failed: acc?.failed ?? 0,
+        days_consecutive: 0,
+        days_stored: 0,
+        missing_items: miss.items,
+        missing_soft: miss.soft,
+        owner_live: false,
+      });
+    }
+    // Tic Tac Toe whole-day coverage: tomorrow missing = missing!
+    const tttDays = (params.futureCountryDays ?? [])
+      .filter((d) => d.game === 'grid-daily' && d.market === market)
+      .map((d) => d.day);
+    const consec = consecutiveDaysFromTomorrow(tttDays, todayIso);
+    const missingDays = Math.max(0, floor - Math.min(floor, consec));
+    preparedSummaries.push({
+      market,
+      game: 'ticTacToe',
+      places: 1,
+      items_total: tttDays.length,
+      items_ready: tttDays.length,
+      items_open: 0,
+      items_failed: 0,
+      days_consecutive: Math.min(floor, consec),
+      days_stored: tttDays.length,
+      missing_items: missingDays,
+      missing_soft: 0,
+      owner_live: false,
+    });
+  }
+
   const touchedCheckKeys = new Set<string>();
   const addedChecks: UndoRecord['addedChecks'] = [];
   const previousChecks: ExistingCheckRow[] = [];
@@ -660,6 +890,14 @@ export function planLocalDeskLoad(params: {
     if (prev) previousChecks.push(prev);
   }
 
+  const addedCardKeys = preparedCards
+    .filter((c) => !existingCardKeys.has(`${c.market}|${c.challenge_type}|${c.question_id}`))
+    .map((c) => ({ game: c.challenge_type, market: c.market, questionId: c.question_id }));
+
+  const addedSummaryKeys = preparedSummaries
+    .filter((s) => !existingSummaryKeys.has(`${s.market}|${s.game}`))
+    .map((s) => ({ market: s.market, game: s.game }));
+
   const table = [...tableMap.values()].sort(
     (a, b) => rankGame(a.game) - rankGame(b.game) || rankMarket(a.market) - rankMarket(b.market) || a.market.localeCompare(b.market),
   );
@@ -676,6 +914,8 @@ export function planLocalDeskLoad(params: {
     codeChecksToUpsert,
     codeChecksToDelete,
     readyUpdates,
+    preparedCards,
+    preparedSummaries,
     readyAfter,
     table,
     undo: {
@@ -686,6 +926,8 @@ export function planLocalDeskLoad(params: {
       previousItems,
       addedChecks,
       previousChecks,
+      addedCardKeys,
+      addedSummaryKeys,
     },
   };
 }

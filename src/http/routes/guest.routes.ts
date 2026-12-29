@@ -17,6 +17,8 @@ import { publicStandingsService } from '../../modules/public/public-standings.se
 import { playPopularityService } from '../../modules/public/play-popularity.service.js';
 import { zoneCategoryCatalog } from '../../modules/room/games/zone-match/zone-match.categories.js';
 import { rankService } from '../../modules/rank/rank.service.js';
+import { guestTokenHash } from '../../modules/guest/guest-journey.repo.js';
+import { claimPracticeLongshot } from '../../modules/sky-shot/sky-shot.claim.js';
 
 /**
  * Public play without an account. Budgets, in order: an aggregate per-address
@@ -88,6 +90,16 @@ router.post('/rank-progress/skip', guestIpLimiter, requireTokenShape, guestAuthM
 router.post('/journey/activity', guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter, validate({ body: journeyActivitySchema }), guestJourneyController.activity);
 router.post('/journey/link', guestIpLimiter, requireTokenShape, authMiddleware, guestJourneyController.link);
 router.post('/journey/member-activity', guestIpLimiter, authMiddleware, validate({ body: journeyActivitySchema }), guestJourneyController.memberActivity);
+// A visitor's practice Longshot (its own per-tab session, never the linked one) starts the new account's streak: the
+// day they already played counts as the account's, once. The score never moves (see sky-shot.claim). Same guard as the
+// link: the token's shape, the member's session, and the account the browser believes it is signed in as.
+router.post('/practice/sky-shot/claim', guestIpLimiter, requireTokenShape, authMiddleware, async (req, res) => {
+  const hash = guestTokenHash(req.headers[GUEST_TOKEN_HEADER]);
+  if (!hash || req.user!.is_guest || req.headers['x-journey-member-id'] !== req.user!.id) throw new AuthenticationError('Invalid practice claim');
+  res.setHeader('Cache-Control', 'private, no-store');
+  const ref = await claimPracticeLongshot(req.user!.id, hash);
+  res.json({ claimed: ref !== null, ref });
+});
 const daily = Router();
 daily.use(guestIpLimiter, requireTokenShape, guestAuthMiddleware, guestTokenLimiter);
 daily.post('/pass-chain/link', validate({ body: passChainLinkBodySchema }), guestController.passChainLink);

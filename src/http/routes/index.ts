@@ -71,6 +71,7 @@ import { sharedPlayerDailyRoutes } from './shared-player-daily.routes.js';
 import { skyShotRoutes } from './sky-shot.routes.js';
 import { datoFalsoRoutes } from './dato-falso.routes.js';
 import { conexionesRoutes } from './conexiones.routes.js';
+import { newGamesRoutes } from './new-games.routes.js';
 import { nameChainDailyRoutes } from './name-chain-daily.routes.js';
 import { tenableDailyRoutes } from './tenable-daily.routes.js';
 import { darts501Routes } from './darts501.routes.js';
@@ -193,6 +194,7 @@ router.use('/api/v1/football-race', footballRaceRoutes);
 router.use('/api/v1/codenames', codenamesRoutes);
 router.use('/api/v1/practice-questions', practiceQuestionsRoutes);
 router.use('/api/v1/grid-daily', gridDailyRoutes);
+router.use('/api/v1', newGamesRoutes());
 
 router.use('/api/v1/squad-spin', squadSpinRoutes);
 

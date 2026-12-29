@@ -391,6 +391,8 @@ async function tick(): Promise<void> {
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.
     await feedbackInbox.importDue().catch((err: unknown) => logger.warn({ err }, 'Past feedback emails not brought in'));
     await feedbackInbox.runDue().catch((err: unknown) => logger.warn({ err }, 'Feedback read not started'));
+    // Second reader 48-hour hard-deadline sweep: sets aside waiting items/rounds past 48 hours even when worker cannot claim.
+    await (await import('./harness.second-reader.js')).secondReaderRepo.sweepTimeouts().catch((err: unknown) => logger.warn({ err }, 'Second reader timeout sweep skipped'));
     // The Answer Tester: answers of its own tried in every game where players type. Last: it can take minutes.
     await (await import('./harness.answer-tester.js')).answerTester.runDue().catch((err: unknown) => logger.warn({ err }, 'Answer Tester not started'));
   } catch (err) {

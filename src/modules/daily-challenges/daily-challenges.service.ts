@@ -1,6 +1,7 @@
 import { portraitBalls } from '../badges/badges.flair.js';
 import { createHash } from 'node:crypto';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
+import { pacer } from '../harness/harness.days.facts.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { safeGap } from '../content-gaps/content-gaps.buffer.js';
 import type { Json } from '../../db/types.js';
@@ -977,6 +978,53 @@ const passChainPlayerMeant = ({ byId, oneMan }: PassChainUniverse, row: PassChai
 function sharedClub(universe: PassChainUniverse, a: PassChainPlayerRow, b: PassChainPlayerRow): PassChainClub | null {
   const keys = new Set(linksOf(universe, b).map((link) => link.key));
   return linksOf(universe, a).find((link) => keys.has(link.key)) ?? null;
+}
+
+/**
+ * Cooperatively sliced three-pass bridge check: returns true iff some footballer in `universe.players` (other than
+ * `from` and `target`) shares a club or coach with `from` and another with `target`. Precomputes `from`/`target`
+ * link-key sets once and yields via `pacer()` so scanning 20,000+ players never stalls the game server.
+ */
+export async function hasPassChainBetween(
+  universe: Pick<PassChainUniverse, 'players' | 'byId' | 'records' | 'oneMan'>,
+  from: PassChainPlayerRow,
+  target: PassChainPlayerRow,
+  pace: () => Promise<void> = pacer(5),
+): Promise<boolean> {
+  const full = universe as PassChainUniverse;
+  const fromKeys = new Set(linksOf(full, from).map((link) => link.key));
+  const targetKeys = new Set(linksOf(full, target).map((link) => link.key));
+  if (fromKeys.size === 0 || targetKeys.size === 0) return false;
+  for (let i = 0; i < universe.players.length; i += 1) {
+    const x = universe.players[i]!;
+    if (!universe.oneMan(x.id, from.id) && !universe.oneMan(x.id, target.id)) {
+      let hitFrom = false;
+      let hitTarget = false;
+      for (const link of linksOf(full, x)) {
+        if (!hitFrom && fromKeys.has(link.key)) hitFrom = true;
+        if (!hitTarget && targetKeys.has(link.key)) hitTarget = true;
+        if (hitFrom && hitTarget) return true;
+      }
+    }
+    if ((i & 63) === 63) await pace();
+  }
+  return false;
+}
+
+/**
+ * The footballers of a puzzle as the game knows them now, each with the clubs and coaches of all his records, and whether
+ * a third man fits right between its two ends (asked only for a longer way). A minute old at most.
+ */
+export async function passChainNow(puzzle: { start_tm_id: number; target_tm_id: number; solution: ReadonlyArray<{ tm_id: number }> }): Promise<{ men: Array<{ tm_id: number; name: Json; clubs: PassChainClub[]; coaches: string[] }>; between: boolean }> {
+  const universe = await loadPassChainUniverse(60_000);
+  const ids = [puzzle.start_tm_id, ...puzzle.solution.map((s) => s.tm_id)];
+  const rows = ids.flatMap((id) => universe.byTm.get(id) ?? []);
+  const [from, target] = [puzzle.start_tm_id, puzzle.target_tm_id].map((id) => universe.byTm.get(id));
+  const between = puzzle.solution.length > 2 && !!from && !!target && await hasPassChainBetween(universe, from, target);
+  return {
+    men: rows.map((row) => { const links = linksOf(universe, row); return { tm_id: row.tm_id, name: row.name, clubs: links.filter((l) => l.kind === 'club'), coaches: links.filter((l) => l.kind === 'manager').map((l) => l.key) }; }),
+    between,
+  };
 }
 
 function toPassChainSessionPlayer(row: PassChainPlayerRow, locale?: string) {

@@ -38,6 +38,8 @@ export interface DayMaker {
   calendar: { LAST_DAY: string };
   /** The day players are on, when it does not turn with the other daily games. */
   today?(now: Date): string;
+  /** The first day of a game that is made before it opens. */
+  starts?: string;
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
   /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. `leans`: days the team asked to be about one country. */

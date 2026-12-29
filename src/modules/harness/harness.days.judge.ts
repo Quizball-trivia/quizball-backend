@@ -1,5 +1,6 @@
 import { sql } from '../../db/index.js';
 import { addDays } from '../buscaminas/buscaminas.days.js';
+import { rulesFor } from './harness.days.new.js';
 import type { DayMaker, JudgedItem, KeptDay, MadeDay } from './harness.days.facts.js';
 
 // The Day Judge: an AI editor reads every day a script made before it is stored (agent `day-judge`, job `day_judge`;
@@ -313,7 +314,7 @@ export async function handToJudge(tx: Db, game: string, today: string, rows: rea
   }
   const [reading] = await tx<Array<{ id: string }>>`INSERT INTO harness.day_readings (game, made, seen) VALUES (${game}, ${tx.json(made as never)}, ${seen}) RETURNING id`;
   await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('day_judge', ${by.agent ?? AGENT}, 4, ${by.tries ?? 3}, ${tx.json({
-    reading: reading!.id, game, today, items: made.flatMap((m) => m.items.flatMap((item, i) => (item.said ? [] : [{ id: itemId(m.day, i), text: item.text }]))), ...by.input,
+    reading: reading!.id, game, today, items: made.flatMap((m) => m.items.flatMap((item, i) => (item.said ? [] : [{ id: itemId(m.day, i), text: item.text }]))), ...rulesFor(game), ...by.input,
   } as never)})`;
   return [];
 }

@@ -79,6 +79,10 @@ jobs:
           mkdir -p .cache/tsc
           # The project needs just over 2 GB, which is where Node stops by itself.
           node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/tsconfig.tsbuildinfo
+      - name: game completeness (types and registry checks)
+        run: |
+          npm run lint:games
+          npm run test:games
 
   db-suites:
     permissions:
@@ -115,6 +119,9 @@ jobs:
       # HQ SQL functions on a throwaway database of the same disposable server (it creates hq_sql_test itself). Last, because
       # it also creates cluster-wide roles the suites above do not expect.
       - run: npm run test:hq-sql
+        env:
+          HQ_SQL_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres
+      - run: npm run test:games:db
         env:
           HQ_SQL_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres
 

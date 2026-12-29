@@ -1,3 +1,5 @@
+import { byNewGame } from '../games/new-games.js';
+
 /**
  * The canonical game manifest (docs/season3/PROGRESSION-SYSTEM.md §3.6, R22): every reward-finish producer's
  * (source, game key) → the canonical game, its mode, its length class and its participation rule. Season XP reads a
@@ -61,6 +63,7 @@ export const DAILY_GAME_KEYS: Readonly<Record<string, string>> = {
   codenames_daily: 'codenames',
   dato_falso: 'dato_falso',
   name_chain: 'name_chain',
+  ...byNewGame((g) => g.id, (g) => g.id),
 };
 
 export const DRAFT_DAILY_SOURCES: ReadonlySet<string> = new Set(['draft_classic', 'draft_knowledge', 'draft_budget']);

@@ -8,6 +8,7 @@ import { datoFalsoCalendar } from '../dato-falso/dato-falso.days.js';
 import { draftCalendar } from '../draft/draft-daily.days.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { gridDailyCalendar } from '../grid-daily/grid-daily.days.js';
+import { newGames } from '../games/new-games.js';
 import { minutoCalendar } from '../minuto/minuto.days.js';
 import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
 import { pistasCalendar } from '../pistas/pistas.days.js';
@@ -43,6 +44,7 @@ export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: str
   { key: 'sky-shot', label: 'Sky Shot', table: 'sky_shot_days', lastAllowed: skyShotCalendar.LAST_DAY, startsOn: SKY_SHOT_START },
   { key: 'tenable', label: 'Tenable', table: 'tenable_days', lastAllowed: tenableCalendar.LAST_DAY },
   { key: 'ultimo', label: 'Último', table: 'ultimo_days', lastAllowed: ultimoCalendar.LAST_DAY },
+  ...newGames.map((g) => ({ key: g.key, label: g.name, table: g.days, lastAllowed: OPEN, startsOn: g.starts })),
 ];
 
 /** SQL for a days table's rows that are not a day yet: a Tic Tac Toe board that is only reserved is not played (the game leaves it out). */

@@ -120,6 +120,7 @@ describe('the product list for many visitors', () => {
     (storeRepo.listActiveProducts as Mock).mockResolvedValue([row]);
     const first = (await storeService.listProducts()).items[0]!;
     first.priceCents = -1;
+    expect(() => { first.name.en = 'Broken'; }).toThrow();
     expect((await storeService.listProducts()).items[0]!.priceCents).toBe(row.price_cents);
     (storeRepo.listActiveProducts as Mock).mockResolvedValue([{ ...row, price_cents: 777, name: { en: 'Renamed' } }]);
     expect((await storeService.listProducts()).items[0]).toMatchObject({ priceCents: 777, name: { en: 'Renamed' } });

@@ -3,7 +3,7 @@ import '../setup.js';
 
 const checked = vi.hoisted(() => [] as string[]);
 vi.mock('../../src/modules/sky-shot/sky-shot.seed.js', () => ({ *playableSteps({ id, content }: { id: string; content: { ok: boolean } }) { checked.push(id); yield; return content.ok; } }));
-const { builderView } = await import('../../src/modules/sky-shot/sky-shot.builder.js');
+const { builderView, unusedPlayable } = await import('../../src/modules/sky-shot/sky-shot.builder.js');
 
 let library = new Map<string, { ok: boolean; v: number }>();
 const hashOf = (id: string) => `${id}-${library.get(id)!.v}`;
@@ -41,4 +41,17 @@ it('two counts at the same time share what they checked', async () => {
   const views = await Promise.all([builderView(db), builderView(db)]);
   expect(views.map((v) => v.unused)).toEqual([12, 12]);
   expect(checked).toHaveLength(12);
+});
+
+it('another connection gets its own count, and a count that hangs is not waited for by the next page', async () => {
+  library = new Map([['h', { ok: true, v: 1 }]]);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  let hang = true;
+  const stuck = ((...args: unknown[]) => (hang ? new Promise(() => undefined) : (db as (...a: unknown[]) => unknown)(...args))) as never;
+  void unusedPlayable(stuck);
+  expect(await unusedPlayable(db)).toBe(1);
+  hang = false;
+  vi.advanceTimersByTime(31_000);
+  expect(await unusedPlayable(stuck)).toBe(1);
+  vi.useRealTimers();
 });

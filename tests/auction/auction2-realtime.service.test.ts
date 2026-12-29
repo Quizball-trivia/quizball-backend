@@ -903,6 +903,36 @@ describe('auction 2.0 realtime', () => {
     expect(a.sent.map(({ event }) => event)).toEqual(['auction2:state']);
   });
 
+  it.each(['same', 'another'] as const)('a formation that waited while its connection went, and he came back on the %s one', async (where) => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const target = store as unknown as { getPresence?: unknown };
+    const original = target.getPresence;
+    let generation = 1;
+    target.getPresence = async () => generation;
+    const real = store.mutate;
+    const before = (await store.load(matchId))!.version;
+    const mutate = vi.spyOn(store, 'mutate').mockImplementationOnce(async (...args: Parameters<typeof real>) => {
+      await Promise.resolve();
+      (socket as unknown as { disconnected: boolean }).disconnected = true;
+      await real(matchId, (state) => ({
+        kind: 'save', map: () => null,
+        state: { ...state, seats: state.seats.map((seat) => (seat.userId === 'u1' ? { ...seat, awaySince: new Date().toISOString() } : seat)) },
+      }) as never);
+      if (where === 'another') generation = 2;
+      return real(...args);
+    });
+    try {
+      await service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never);
+      const after = (await store.load(matchId))!;
+      expect(after.version - before).toBe(where === 'another' ? 1 : 2);
+      expect(after.seats.find((seat) => seat.userId === 'u1')!.awaySince).toBeTruthy();
+    } finally { mutate.mockRestore(); target.getPresence = original; }
+  });
+
   it.each(['formation', 'lineup'] as const)('two quick %s taps are saved in the order they were made, however long the first waits for the table', async (choice) => {
     const connected = new Map<string, any[]>();
     const { io } = makeIo(connected);

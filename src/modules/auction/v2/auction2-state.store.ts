@@ -218,8 +218,15 @@ async function save(
   // Listed before the match counts as over: a crash right after must not leave a finished match nobody saves.
   if (saved.phase === 'finished') await requireRedis().zAdd(AUCTION2_UNSAVED_MATCHES_KEY, { score: Date.now() + UNSAVED_FIRST_RETRY_MS, value: saved.matchId });
   await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, saved.phase === 'finished' ? AUCTION2_UNSAVED_STATE_TTL_SECONDS : AUCTION2_MATCH_STATE_TTL_SECONDS, options);
-  if (saved.phase === 'finished') await clearIndexes(saved);
-  else await index(saved);
+  try {
+    if (saved.phase === 'finished') await clearIndexes(saved);
+    else await index(saved);
+  } catch (error) {
+    // The change itself is saved: failing now would hide it from the table and leave its timers unplanned.
+    // The next save writes the lists again.
+    if (!options.heldLock) throw error;
+    logger.warn({ err: error, matchId: saved.matchId }, 'Auction 2.0: match lists not updated');
+  }
   return saved;
 }
 

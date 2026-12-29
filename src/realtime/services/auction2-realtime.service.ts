@@ -978,7 +978,7 @@ export async function handleAuction2Bid(
       // A page from before the silent auction shows it as any lot: its opening bid must not become his one number.
       if (current.currentLot?.silentFrom && !input.sealed) throw new Auction2ActionError('auction2_bid_failed', 'Reload the page to take part in the silent auction');
       refuseBidWithReason(current, seat, input.amount);
-      return saveAuction2(applyBid(back(current, seat, context), seat.seatId, input.amount, context), (saved) => ({
+      return saveAuction2(applyBid(back(current, seat, context, socket), seat.seatId, input.amount, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     }, {
@@ -1019,8 +1019,9 @@ function refuseBidWithReason(state: Auction2MatchState, seat: AuctionPlayer, amo
 }
 
 /** Anything a manager does himself shows he is here: a seat still marked away (a reconnect the mark lost a race to) is his again. */
-const back = (state: Auction2MatchState, seat: AuctionPlayer, context: ResolvedAuctionEngineContext): Auction2MatchState => (
-  seat.awaySince ? applyAway(state, seat.seatId, false, context) : state
+const back = (state: Auction2MatchState, seat: AuctionPlayer, context: ResolvedAuctionEngineContext, socket: QuizballSocket): Auction2MatchState => (
+  // Not when his connection went while this waited for the table: then the mark is right.
+  seat.awaySince && !socket.disconnected ? applyAway(state, seat.seatId, false, context) : state
 );
 
 function requireSeat(state: Auction2MatchState, userId: string) {
@@ -1069,9 +1070,11 @@ export async function handleAuction2Formation(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, (current) => {
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
+    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
-      const picked = applyFormation(back(current, seat, context), seat.seatId, input.formation, input.ready ?? false, context);
+      await refuseSuperseded();
+      const picked = applyFormation(back(current, seat, context, socket), seat.seatId, input.formation, input.ready ?? false, context);
       return saveAuction2(openFirstLotEarly(current, picked, context.now().getTime()), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
@@ -1093,9 +1096,11 @@ export async function handleAuction2Lineup(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
-    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, (current) => {
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
+    const result = await saveChoiceInOrder(input.matchId, userId, Promise.resolve(), () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(applyLineup(back(current, seat, context), seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
+      await refuseSuperseded();
+      return saveAuction2(applyLineup(back(current, seat, context, socket), seat.seatId, input.formation, input.order, context), (saved) => ({ before: current, saved }));
     }, {
       now: context.now,
       lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
@@ -1116,10 +1121,12 @@ export async function handleAuction2Tactic(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
     const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_busy_elsewhere');
-    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
-      return saveAuction2(prepareTransferWindow(applyTactic(back(current, seat, context), seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
+      await refuseSuperseded();
+      return saveAuction2(prepareTransferWindow(applyTactic(back(current, seat, context, socket), seat.seatId, input.tactic, input.ready, context), context), (saved) => ({ before: current, saved, seatId: seat.seatId }));
     }, {
       now: context.now,
       lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
@@ -1141,6 +1148,20 @@ function confirmChoice(socket: QuizballSocket, saved: Auction2MatchState, seatId
     matchId: saved.matchId, state: toPublicAuction2MatchState(saved), stateVersion: saved.version,
     serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(saved, seat),
   });
+}
+
+/**
+ * A choice that waited for the table while its connection went and the manager came back on another one (maybe on the
+ * other server) must not replace what he chose there. Call it when the choice arrives, and the result under the lock.
+ */
+function supersededCheck(socket: QuizballSocket, matchId: string, userId: string): () => Promise<void> {
+  const presence = () => getPresenceStrict(matchId, userId).catch(() => null);
+  const arrived = presence();
+  return async () => {
+    if (!socket.disconnected) return;
+    const [then, now] = await Promise.all([arrived, presence()]);
+    if (then !== null && now !== null && then !== now) throw new Auction2ActionError('auction2_choice_superseded', 'You have since come back on another connection');
+  };
 }
 
 const choicesUnderWay = new Map<string, Promise<void>>();
@@ -1166,12 +1187,14 @@ export async function handleAuction2Transfer(
   try {
     const userId = requireUserId(socket);
     const context = engineContext();
+    const refuseSuperseded = supersededCheck(socket, input.matchId, userId);
     const check = refuseChoiceFromElsewhere(input.matchId, userId, 'auction2_transfer_refused');
-    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, (current) => {
+    const result = await saveChoiceInOrder(input.matchId, userId, check, () => auction2StateStore.mutate(input.matchId, async (current) => {
       const seat = requireSeat(current, userId);
+      await refuseSuperseded();
       let next: Auction2MatchState;
       try {
-        next = chooseTransfer(back(current, seat, context), seat.seatId, input.choice, context.now().getTime());
+        next = chooseTransfer(back(current, seat, context, socket), seat.seatId, input.choice, context.now().getTime());
       } catch (error) {
         if (error instanceof Auction2TransferError) throw new Auction2ActionError('auction2_transfer_refused', error.message);
         throw error;
@@ -1201,7 +1224,7 @@ export async function handleAuction2Out(
     const result = await auction2StateStore.mutate(input.matchId, (current) => {
       const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
       if (current.currentLot?.highestBidderSeatId === seat.seatId) throw new Auction2ActionError('auction2_fold_leader', 'The highest bidder cannot fold');
-      return saveAuction2(applyOut(back(current, seat, context), seat.seatId, context), (saved) => ({
+      return saveAuction2(applyOut(back(current, seat, context, socket), seat.seatId, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
       }));
     }, {

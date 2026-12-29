@@ -65,3 +65,12 @@ it('a player is told no in the end when the lock is never let go', async () => {
   await vi.advanceTimersByTimeAsync(AUCTION2_PLAYER_LOCK_WAIT_MS + 100);
   expect(await player).toEqual({ refused: 'AuctionMatchLockUnavailableError' });
 });
+
+it('a saved change still counts when the match lists cannot be written', async () => {
+  redis.freeAt = 0;
+  const sAdd = vi.spyOn(redis, 'sAdd').mockRejectedValueOnce(new Error('Redis went away'));
+  const done = bid();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await done).toEqual({ version: 2 });
+  sAdd.mockRestore();
+});

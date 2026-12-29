@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, storeCareers, storeUniverse, universe } from './daily-makers.fixtures.js';
+import { honoursOf, inventedPlaces, landsOf, linkTexts, managersOf, RELEASE, storeCareers, storeUniverse, universe } from './daily-makers.fixtures.js';
 
 /** Opt-in, like harness.days.makers.integration.test.ts: DAILY_MAKERS_TEST_DATABASE_URL, every migration applied. Run the two one after the other. */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
@@ -56,6 +56,9 @@ describe.skipIf(!url)('stored days made again, on real Postgres', { timeout: 60_
     const more = [...honoursOf(w), ...landsOf(w), ...managersOf(w)];
     await storeUniverse(db.sql, w, more);
     await storeCareers(db.sql, w, more);
+    // The list of footballers in use is the one a stored word game day was made with.
+    await db.sql`DELETE FROM name_chain_days`;
+    await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })})`;
     await db.sql`DELETE FROM room_pool WHERE game = 'conexiones'`;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('conexiones', 'cx-r1', 'easy', 'cx-r1', ${db.sql.json({ groups: linkTexts(w).map((l) => ({ key: l.key, link: l.text })) } as never)})`;
   });
@@ -71,7 +74,7 @@ describe.skipIf(!url)('stored days made again, on real Postgres', { timeout: 60_
   });
   afterAll(async () => {
     if (!db.sql) return;
-    for (const t of ['conexiones_days', 'conexiones_ledger', 'tenable_days', 'tenable_content_ledger', 'harness.replaced_days', 'harness.day_readings', 'harness.quality_readings']) await db.sql.unsafe(`DELETE FROM ${t}`);
+    for (const t of ['name_chain_days', 'conexiones_days', 'conexiones_ledger', 'tenable_days', 'tenable_content_ledger', 'harness.replaced_days', 'harness.day_readings', 'harness.quality_readings']) await db.sql.unsafe(`DELETE FROM ${t}`);
     for (const s of switches) await switchTo(s.key, s.value);
     await db.sql.end();
   });

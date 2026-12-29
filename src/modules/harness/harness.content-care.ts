@@ -590,6 +590,14 @@ async function currentHashes(db: Db): Promise<Map<string, string>> {
   return new Map(rows.map((r) => [r.item_id, hashCache.get(r.item_id)?.hash ?? '']));
 }
 
+/** When a daily checker last read each live question as it reads now, in all its languages. */
+export async function kickOffChecked(db: Db): Promise<Map<string, Date>> {
+  const hashes = await currentHashes(db);
+  const rows = await db<Array<{ item_id: string; content_hash: string; at: Date }>>`
+    SELECT item_id, content_hash, max(checked_at) AS at FROM content_checks WHERE game = ${GAME} AND checker = ANY(${DAILY}::text[]) GROUP BY 1, 2`;
+  return new Map(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).sort((a, b) => a.at.getTime() - b.at.getTime()).map((r) => [r.item_id, r.at]));
+}
+
 /**
  * The live questions of the next round: those a daily checker objected to as they read now, then those nobody or only
  * one has checked as they read now, then the longest since. A person's keep counts only for the version they kept.

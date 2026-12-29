@@ -12,10 +12,12 @@ import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.fact
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
+import { CARD_DETECTIVE } from './harness.days.cards.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { TOP_TEN } from './harness.days.top10.js';
+import { listOf, noteLists, playersList } from './harness.lists.js';
 import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, RACE_DAYS_PER_ROUND, raceRows } from './harness.days.race.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
@@ -38,6 +40,7 @@ import { bringForward, codeOf, markPlain, withWishes, type Leans } from './harne
 //   conexiones     sixteen footballers in four groups, with one way to sort them (harness.days.connections.ts)
 //   buscaminas     twenty claims, each with twelve footballers it is true of and four mines (harness.days.mines.ts)
 //   tenable        one list of ten, chosen from those worked out from match records (harness.days.top10.ts)
+//   card-detective ten cards of the stored pool, which cannot grow (harness.days.cards.ts)
 //
 // Before a day made from the facts is stored, an AI editor reads it (harness.days.judge.ts).
 //
@@ -51,6 +54,7 @@ const MAKERS = {
   conexiones: CONEXIONES,
   buscaminas: BUSCAMINAS,
   tenable: TOP_TEN,
+  'card-detective': CARD_DETECTIVE,
 } satisfies Record<string, DayMaker>;
 export const makerOf = (game: string): DayMaker | undefined => (Object.hasOwn(MAKERS, game) ? MAKERS[game as keyof typeof MAKERS] : undefined);
 
@@ -67,6 +71,9 @@ export const isDrawnGame = (game: string): game is DrawnGame => Object.hasOwn(DR
 
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+
+/** Pure: the day the players of a game are on. */
+export const todayOf = (game: DrawnGame, now: Date): string => makerOf(game)?.today?.(now) ?? releaseDay(now);
 
 /** Pure: the days from today to `ahead` days after it that have no row yet and that the game's calendar allows. */
 export function missingDays(today: string, ahead: number, stored: ReadonlySet<string>, lastAllowed: string): string[] {
@@ -114,19 +121,38 @@ export async function policy(db: Db, key: string): Promise<unknown> {
 
 const SCHEDULE = 'schedule';
 
+const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
+  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'football-race': ['football_race_runs'],
+  codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'],
+};
+/** The days from `from` on that somebody has played. */
+export async function playedDays(tx: Db, game: DrawnGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
+  const tables = RUNS[game] ?? [];
+  if (tables.length === 0) return new Set();
+  return new Set((await tx.unsafe<Array<{ day: string }>>(tables.map((t) => `SELECT day::text AS day FROM public.${t} WHERE day BETWEEN $1::date AND $2::date`).join(' UNION '), [from, to])).map((r) => r.day));
+}
+/** Asked while the day's row is held FOR UPDATE: a start takes that row FOR SHARE before it writes its run (daily.service.ts), so none slips in between. */
+export const PLAYED = 'somebody has played it already';
+export const played = async (tx: Db, game: DrawnGame, day: string): Promise<string | undefined> => ((await playedDays(tx, game, day, day)).size ? PLAYED : undefined);
+
+/** The lock of the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave. */
+export const lockOf = (game: DrawnGame): string => makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft');
+/** How long one statement under that lock may take: the checks of these three games wait for it too (harness.days.readers.ts). */
+export const longestOf = (game: DrawnGame): string => (['football-race', 'codenames', 'draft'].includes(game) ? '10s' : '30s');
+
 /** The switches and the missing days with the country some lean towards, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
 async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: string[]; leans: Leans } | null> {
   const def = DRAWN_GAMES[game];
   await tx`SET LOCAL lock_timeout = '5s'`;
-  await tx`SET LOCAL statement_timeout = '30s'`;
-  // The same lock as the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave.
-  await tx`SELECT pg_advisory_xact_lock(hashtext(${makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft')}))`;
+  await tx`SELECT set_config('statement_timeout', ${longestOf(game)}, true)`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${lockOf(game)}))`;
   // The switch is read under a lock held to the end: once it reads "off" to an owner, nothing is stored after it.
   if ((await policy(tx, `days.${game}.store`)) !== true) return null;
+  await makerOf(game)?.before?.(tx);
   const wanted = Number(await policy(tx, `days.${game}.ahead`));
   const ahead = Number.isFinite(wanted) && wanted >= 0 ? Math.min(90, Math.trunc(wanted)) : def.ahead;
   // Codenames starts on its word boards' first day, so HQ can fill them before it.
-  const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : releaseDay(now);
+  const today = game === 'codenames' && releaseDay(now) < CODENAMES_WORDS_START ? CODENAMES_WORDS_START : todayOf(game, now);
   const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${def.table} WHERE day >= $1::date`, [today])).map((r) => r.day));
   return withWishes(tx, game, def.table, today, missingDays(today, ahead, stored, def.calendar.LAST_DAY), stored, def.calendar.LAST_DAY);
 }
@@ -143,7 +169,7 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
     await makerOf(game)?.stored?.(tx, r);
   }
   const maker = makerOf(game);
-  const today = releaseDay(now);
+  const today = todayOf(game, now);
   await markPlain(tx, game, rows.filter((r) => r.plain && added.includes(r.day)).map((r) => r.day));
   await bringForward(tx, game, def.table, today, added, { ...(maker?.unfit && { unfit: () => maker.unfit!(tx, today) }), ...(maker?.moved && { moved: (from: string, to: string) => maker.moved!(tx, from, to) }) });
   if (added.length) {
@@ -176,7 +202,7 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
   }) as { added: string[]; make: ({ days: string[]; leans: Leans } & NonNullable<NextStep['make']>) | null };
   if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;
 
-  const today = releaseDay(now);
+  const today = todayOf(game, now);
   const round = plan.make.days.slice(0, DAYS_PER_ROUND);
   making.add(game);
   try {
@@ -185,8 +211,8 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const kept = new Map([...plan.make.kept].filter(([day, k]) => (k.row.lean ?? '') === leanOf(day)));
     const made = (await maker.rows(sql, round, today, undefined, plan.make.avoid, kept, plan.make.leans)).map((r) => (leanOf(r.day) ? { ...r, lean: leanOf(r.day) } : r));
     if (made.length < round.length) {
-      // Until the game's next day begins: 00:00 in Buenos Aires.
-      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
+      // Until the game's next day begins: 00:00 in Buenos Aires, or by the game's own clock.
+      restsUntil.set(game, Date.parse(`${addDays(today, 1)}T${maker.today ? '00' : '03'}:00:00Z`));
       logger.warn({ game, made: made.length, wanted: round.length }, 'Not enough good content left to make every missing day');
     }
     if (made.length === 0) return [];
@@ -234,17 +260,10 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     let payload: string;
     if (game === 'name-chain') {
       payload = 'chain';
-      // New days are judged by the footballers the newest stored day uses, if that release is still here; a game
-      // with no day yet starts on the newest release. With no release at all there is nothing to draw from: no day.
-      const [last] = await tx<Array<{ release: string | null }>>`SELECT chain->>'release' AS release FROM name_chain_days ORDER BY day DESC LIMIT 1`;
-      const [known] = last?.release
-        ? await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE id = ${last.release}`
-        : await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
-      if (!known) {
-        if (last?.release) throw new Error('The footballer release Name Chain plays on is no longer here');
-        return [];
-      }
-      rows = days.map((day) => nameChainDay(day, known.id, randomInt(0, 0x1_0000_0000)));
+      // With no list of footballers at all there is nothing to draw from: no day.
+      const release = await playersList(tx, await listOf(tx, 'name-chain'));
+      if (!release) return [];
+      rows = days.map((day) => nameChainDay(day, release, randomInt(0, 0x1_0000_0000)));
     } else if (game === 'football-race') {
       payload = 'race';
       rows = await raceRows(tx, days.slice(0, RACE_DAYS_PER_ROUND), () => randomInt(0, 0x1_0000_0000), new Map([...leans].map(([day, place]) => [day, place.nations])));
@@ -278,10 +297,13 @@ const CODENAMES_DAYS_PER_ROUND = 10;
 
 /** A language whose word list arrived later joins the days nobody can have opened yet (from the day after tomorrow). */
 async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
+  const from = addDays(releaseDay(now), 2);
+  // Left out before the limit: days that never get the language would take the turn of those that do.
+  const gone = [...(await playedDays(tx, 'codenames', from))];
   // Only days that lack a language are read: a day's boards are about 70 KB and this runs every round.
-  const rows = await tx<Array<{ day: string; boards: unknown }>>`
-    SELECT day::text AS day, boards FROM codenames_word_days
-    WHERE day > ${addDays(releaseDay(now), 1)}::date AND NOT boards ?& ARRAY(
+  const rows = await tx<Array<{ day: string; version: string; boards: unknown }>>`
+    SELECT day::text AS day, content_version::text AS version, boards FROM codenames_word_days
+    WHERE day >= ${from}::date AND day <> ALL(${tx.array(gone)}::date[]) AND NOT boards ?& ARRAY(
       SELECT substr(t, 6) FROM room_pool, unnest(tags) AS t WHERE game = 'codenames' AND enabled AND t LIKE 'word-%'
       GROUP BY 1 HAVING count(*) >= ${WORDS_BOARD.size})
     ORDER BY day LIMIT ${CODENAMES_DAYS_PER_ROUND}`;
@@ -294,8 +316,15 @@ async function addCodenamesLanguages(tx: Db, now: Date): Promise<void> {
     const boards = wordBoardsSchema.safeParse(row.boards);
     if (!boards.success) continue;
     const next = await addLanguages(boards.data, decks, recent);
+    if (next === boards.data) { recent.unshift(next); continue; }
+    // Dealing takes a while: what is true of the day is asked again once its row is held.
+    const [held] = await tx`SELECT 1 FROM codenames_word_days WHERE day = ${row.day} AND content_version = ${row.version}::bigint FOR UPDATE`;
+    if (!held || (await played(tx, 'codenames', row.day))) { recent.unshift(boards.data); continue; }
     recent.unshift(next);
-    if (next !== boards.data) await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${boardsVersion(next)} WHERE day = ${row.day}`;
+    const version = boardsVersion(next);
+    await tx`UPDATE codenames_word_days SET boards = ${tx.json(next as never)}, content_version = ${version} WHERE day = ${row.day}`;
+    // Its other boards are as old as before, so it stays behind days.readers.stored (harness.days.readers.ts).
+    await tx`UPDATE harness.day_reads SET stored_as = ${version} WHERE game = 'codenames' AND day = ${row.day} AND stored_as = ${row.version}::bigint`;
   }
 }
 
@@ -312,5 +341,7 @@ export const drawnDays = {
         logger.warn({ err, game }, 'Drawn days round skipped');
       }
     }
+    // Last: a day waits half an hour for a new list anyway, and no game waits for this note.
+    await noteLists().catch((err: unknown) => logger.warn({ err }, 'The lists of footballers could not be looked at'));
   },
 };

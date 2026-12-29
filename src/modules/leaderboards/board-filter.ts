@@ -94,8 +94,9 @@ export async function resolveBoardFilter(req: Request, query: BoardQuery): Promi
   }
 
   if (query.club) {
-    if (!(await leaderboardClubs.exists(query.club))) throw new NotFoundError('Unknown club board');
-    return { kind: 'club', club: query.club };
+    const club = await leaderboardClubs.board(query.club);
+    if (!club) throw new NotFoundError('Unknown club board');
+    return { kind: 'club', club };
   }
   if (!req.user) throw new AuthenticationError('Sign in to see your club board');
   const user = await usersRepo.getById(req.user.id);

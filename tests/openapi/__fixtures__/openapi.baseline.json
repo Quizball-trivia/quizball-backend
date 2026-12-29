@@ -12330,6 +12330,12 @@
                     "club": {
                       "type": "string"
                     },
+                    "leagueName": {
+                      "type": "string"
+                    },
+                    "clubName": {
+                      "type": "string"
+                    },
                     "stats": {
                       "type": "object",
                       "properties": {
@@ -12542,6 +12548,12 @@
                       "type": "string"
                     },
                     "club": {
+                      "type": "string"
+                    },
+                    "leagueName": {
+                      "type": "string"
+                    },
+                    "clubName": {
                       "type": "string"
                     },
                     "stats": {
@@ -35442,7 +35454,8 @@
                   "favorite_club": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "nullable": true
                   },
                   "preferred_language": {
                     "type": "string",
@@ -41444,6 +41457,12 @@
                               "club": {
                                 "type": "string"
                               },
+                              "leagueName": {
+                                "type": "string"
+                              },
+                              "clubName": {
+                                "type": "string"
+                              },
                               "stats": {
                                 "type": "object",
                                 "properties": {
@@ -41656,6 +41675,12 @@
                                 "type": "string"
                               },
                               "club": {
+                                "type": "string"
+                              },
+                              "leagueName": {
+                                "type": "string"
+                              },
+                              "clubName": {
                                 "type": "string"
                               },
                               "stats": {

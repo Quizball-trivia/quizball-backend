@@ -81,7 +81,8 @@ export const updateProfileSchema = z.object({
   country: countryCodeSchema.optional(),
   avatar_url: z.string().url().nullable().optional(),
   avatar_customization: avatarCustomizationSchema.nullable().optional(),
-  favorite_club: z.string().min(1).max(100).optional(),
+  // Null: no club any more. An empty text stays refused, so an old app's empty field never clears a club.
+  favorite_club: z.string().min(1).max(100).nullable().optional(),
   preferred_language: z.string().min(2).max(10).optional(),
 });
 

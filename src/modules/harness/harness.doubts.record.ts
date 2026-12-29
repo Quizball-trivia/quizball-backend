@@ -19,6 +19,7 @@ const TABLES = {
   conexiones_days: { key: [['day', 'date']], write: [] },
   buscaminas_days: { key: [['day', 'date']], write: [] },
   tenable_days: { key: [['day', 'date']], write: [] },
+  card_detective_days: { key: [['day', 'date']], write: [] },
 } as const satisfies Record<string, { key: ReadonlyArray<readonly [string, string]>; write: readonly string[] }>;
 
 export interface RowKey { table: keyof typeof TABLES; key: string[] }

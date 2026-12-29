@@ -15,7 +15,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 7;
+export const TENABLE_JUDGE_VERSION = 8;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -993,6 +993,8 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
     return slot === null ? own : { kind: 'right', slot, eid: slots[slot] };
   }
   if (own.kind === 'repeat') return own;
+  const again = saidAgain(directory, list, found, text);
+  if (again) return again;
   const eid = readOnBoard(directory, list, () => slots, text);
   const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
   if (slot >= 0 && !found.has(slot)) return { kind: 'right', slot, eid: slots[slot] };
@@ -1000,14 +1002,32 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
 }
 
 /**
- * The slot this very name found already. A footballer with two records is as well known as the better-known one, so a
- * name may mean him now that found his namesake when a saved game was played: saying it again costs nothing.
+ * The slot this very name found already, when nobody still open on the list has the name: the player says the same man
+ * again, and that costs nothing, however many namesakes the release holds. A typo only when the man it is read as has
+ * two records.
  */
 function foundByName(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, eid: string): Verdict | null {
-  if (directory.entity(eid)?.records === undefined) return null;
+  if (isTypoReading(directory, text) && directory.entity(eid)?.records === undefined) return null;
   const slots = eidsOf(list);
-  const slot = sharedReadings(directory, text).map((other) => slots.indexOf(slotReader(directory, list, found)(other))).find((i) => found.has(i));
-  return slot === undefined ? null : { kind: 'repeat', slot, eid: slots[slot]! };
+  const listed = sharedReadings(directory, text).map((other) => slots.indexOf(slotReader(directory, list, found)(other))).filter((i) => i >= 0);
+  const slot = listed.find((i) => found.has(i));
+  return slot === undefined || (!isTypoReading(directory, text) && listed.some((i) => !found.has(i))) ? null : { kind: 'repeat', slot, eid: slots[slot]! };
+}
+
+/**
+ * The slot the very same name was right for on the list as it was before anybody was found, when it is found now and nobody
+ * still open has the name. For the names `foundByName` leaves out: one that asks "which one?" now, or that is spelt alike
+ * for two Latin surnames. `found` holds slots of the list only (wrong answers are `paid`), so a wrong is never what it repeats.
+ */
+function saidAgain(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string): Verdict | null {
+  if (found.size === 0 || isTypoReading(directory, text)) return null;
+  const first = judgeByDirectory(directory, list, new Set(), text);
+  if (first.kind !== 'right' || !found.has(first.slot)) return null;
+  const slots = eidsOf(list);
+  const own = slotReader(directory, list, found);
+  const holders = directory.namesakes(text).map((eid) => slots.indexOf(own(eid))).filter((slot) => slot >= 0);
+  // (A star a letter away from somebody nobody knows is a typo: he does not hold the name.)
+  return holders.includes(first.slot) && holders.every((slot) => found.has(slot)) ? { ...first, kind: 'repeat' } : null;
 }
 
 const eidsOf = (list: readonly ListedSlot[]): string[] => list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));

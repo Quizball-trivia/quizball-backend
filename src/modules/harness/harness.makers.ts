@@ -41,7 +41,7 @@ const RUN_MAX_MS = 6 * 60 * 60_000;
 
 interface Row {
   id: string; on_switch: boolean; switched_by: string | null; switched_at: Date | null; run_asked_at: Date | null;
-  connected_at: Date | null; seen_at: Date | null; started_at: Date | null; finished_at: Date | null; result: 'ok' | 'failed' | 'nothing' | null; last_ok_at: Date | null; says: string;
+  connected_at: Date | null; seen_at: Date | null; started_at: Date | null; finished_at: Date | null; result: 'ok' | 'failed' | 'nothing' | null; last_ok_at: Date | null; says: string; first_run_at: Date | null;
 }
 interface RunRow { maker_id: string; finished_at: Date; result: 'ok' | 'failed' | 'nothing'; says: string }
 
@@ -93,6 +93,8 @@ export interface MakerView extends MakerInfo {
   startedAt: string | null;
   finishedAt: string | null;
   lastOkAt: string | null;
+  /** The oldest run still kept. `runs` holds only the last ones. */
+  firstRunAt: string | null;
   says: string;
   runs: Array<{ at: string; result: 'ok' | 'failed' | 'nothing'; says: string }>;
 }
@@ -101,7 +103,7 @@ const iso = (d: Date | null | undefined): string | null => (d ? d.toISOString() 
 export function makerViewOf(info: MakerInfo, row: Row | undefined, runs: readonly RunRow[], now: Date): MakerView {
   return {
     ...info, isOn: row?.on_switch ?? true, connected: isConnected(info, row), state: makerStateOf(info, row, now), switchedBy: row?.switched_by ?? null, switchedAt: iso(row?.switched_at),
-    seenAt: iso(row?.seen_at), startedAt: iso(row?.started_at), finishedAt: iso(row?.finished_at), lastOkAt: iso(row?.last_ok_at), says: row?.says ?? '',
+    seenAt: iso(row?.seen_at), startedAt: iso(row?.started_at), finishedAt: iso(row?.finished_at), lastOkAt: iso(row?.last_ok_at), firstRunAt: iso(row?.first_run_at), says: row?.says ?? '',
     runs: runs.filter((r) => r.maker_id === info.id).map((r) => ({ at: r.finished_at.toISOString(), result: r.result, says: r.says })),
   };
 }
@@ -118,7 +120,7 @@ export const makersService = {
   async list(now: Date = new Date()): Promise<{ at: string; makers: MakerView[] }> {
     // Something that works every hour reports from every server, so a day of it is more than the last 26 lines.
     const [rows, runs] = await boundedAll([
-      () => sql<Row[]>`SELECT * FROM harness.makers`,
+      () => sql<Row[]>`SELECT m.*, (SELECT min(finished_at) FROM harness.maker_runs r WHERE r.maker_id = m.id) AS first_run_at FROM harness.makers m`,
       () => sql<RunRow[]>`
         SELECT r.maker_id, r.finished_at, r.result, r.says FROM harness.makers m
         CROSS JOIN LATERAL (

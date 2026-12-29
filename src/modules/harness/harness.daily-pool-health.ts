@@ -1,16 +1,24 @@
 import type { sql } from '../../db/index.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
+import { pacer } from './harness.days.facts.js';
 
 // 12-language checks and low-stock alarms for Missing XI and Pass Chain (daily-challenges pools that do not use the
 // daily-types draft line). Pure checks inspect ONLY the exact player-facing i18n fields rendered by gameplay
-// (daily-challenges.service.ts); DB reads apply the exact gameplay eligibility, category, config, and payload filters.
+// (daily-challenges.service.ts); DB reads fetch lightweight IDs first, then read payloads in small pages and yield
+// with `pacer()` so a game server never runs this work for more than 10 ms at a stretch.
 
 type Db = typeof sql;
+type Runner = <T>(fn: (tx: Db) => Promise<T>) => Promise<T>;
 type J = Record<string, unknown>;
 const obj = (v: unknown): J => (v && typeof v === 'object' && !Array.isArray(v) ? (v as J) : {});
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
 const hasText = (v: unknown): boolean => typeof v === 'string' && v.trim() !== '';
+
+/** Payloads read per page; keeps each query and JSONB parse batch tiny on game servers. */
+export const DAILY_POOL_PAGE_SIZE = 25;
+/** Cooperative yield threshold (ms); strictly below 10 ms so the event loop is never held up. */
+export const DAILY_POOL_SLICE_MS = 6;
 
 /** Pure: languages missing from a single localized text object. Empty object -> all 12 missing unless `optional` is true. */
 export function missingLocales(text: unknown, optional = false): string[] {
@@ -64,7 +72,8 @@ export const DAILY_POOL_TARGETS = {
   'pass-chain': { type: 'pass_chain', challengeType: 'passChain', name: 'Pass Chain', unit: ['puzzle', 'puzzles'] as [string, string], want: 30 },
 } as const;
 
-interface PoolQuestionRow { id: string; type: string; category_id: string; payload: unknown; created_at: Date }
+interface PoolIdRow { id: string; type: string; category_id: string; created_at: Date }
+interface PoolPayloadRow { id: string; payload: unknown }
 interface ConfigRow { challenge_type: string; settings: unknown }
 
 function configuredCategoryIds(settings: unknown): Set<string> | null {
@@ -74,58 +83,134 @@ function configuredCategoryIds(settings: unknown): Set<string> | null {
   return ids.length > 0 ? new Set(ids) : null;
 }
 
+/** Pure: returns every Transfermarkt player id a Pass Chain puzzle needs in `pass_chain_players` to be served. */
+export function passChainRequiredTmIds(payload: { start_tm_id: number; target_tm_id: number; solution: ReadonlyArray<{ tm_id: number }> }): number[] {
+  return [...new Set([payload.start_tm_id, payload.target_tm_id, ...payload.solution.map((s) => s.tm_id)])];
+}
+
+/**
+ * Pure/paced evaluator over one page of raw payloads: validates schemas, verifies Missing XI `verified` and Pass Chain
+ * player existence, checks displayed 12-language completeness, and yields via `pace` so no synchronous slice exceeds 10 ms.
+ */
+export async function evaluatePoolPage(
+  key: keyof typeof DAILY_POOL_TARGETS,
+  rows: ReadonlyArray<{ id: string; payload: unknown; created_at: Date }>,
+  existingPassChainTmIds: ReadonlySet<number>,
+  pace: () => Promise<void> = pacer(DAILY_POOL_SLICE_MS),
+): Promise<{ live: number; last: Date | null; lacks: DailyPoolLack[] }> {
+  const def = DAILY_POOL_TARGETS[key];
+  const check = key === 'missing-xi' ? missingXiLacks : passChainLacks;
+  let live = 0;
+  let last: Date | null = null;
+  const lacks: DailyPoolLack[] = [];
+
+  for (const r of rows) {
+    await pace();
+    const parsed = questionPayloadSchema.safeParse(r.payload);
+    if (!parsed.success || parsed.data.type !== def.type) continue;
+    if (parsed.data.type === 'missing_xi' && !parsed.data.verified) continue;
+    if (parsed.data.type === 'pass_chain') {
+      const needed = passChainRequiredTmIds(parsed.data);
+      if (needed.some((tmId) => !existingPassChainTmIds.has(tmId))) continue;
+    }
+    live += 1;
+    if (!last || r.created_at > last) last = r.created_at;
+    const missing = check(parsed.data);
+    if (missing.length) lacks.push({ item: r.id, languages: missing });
+  }
+  return { live, last, lacks };
+}
+
 /**
  * Reads live playable Missing XI and Pass Chain puzzles using the exact gameplay filters:
- * published + public + ranked_eligible + active non-market-only non-featured categories + configured categoryIds +
- * strict `questionPayloadSchema` validation + non-null `verified` object for Missing XI.
+ * 1) Fetches lightweight eligible IDs first (published + public + ranked_eligible + active/non-market/non-featured + configured categoryIds).
+ * 2) Pages through payloads in small batches (`DAILY_POOL_PAGE_SIZE`), verifies Pass Chain players exist in `pass_chain_players`,
+ *    and yields via `pacer(DAILY_POOL_SLICE_MS)` so no single synchronous slice exceeds 10 ms on game servers.
+ * Accepts either a per-query runner `(fn) => bounded(fn)` (releases DB connection between pages) or a direct `Db` handle.
  */
-export async function readDailyPoolHealth(tx: Db): Promise<DailyPoolHealth[]> {
-  const configs = await tx<ConfigRow[]>`
-    SELECT challenge_type, settings
-      FROM public.daily_challenge_configs
-     WHERE challenge_type IN ('missingXi', 'passChain')`;
+export async function readDailyPoolHealth(
+  source: Db | Runner,
+  pageSize = DAILY_POOL_PAGE_SIZE,
+): Promise<DailyPoolHealth[]> {
+  const run: Runner = typeof source === 'function' && !('unsafe' in source)
+    ? (source as Runner)
+    : <T>(fn: (tx: Db) => Promise<T>) => fn(source as Db);
+
+  const [configs, idRows] = await run(async (tx) => {
+    const cfg = await tx<ConfigRow[]>`
+      SELECT challenge_type, settings
+        FROM public.daily_challenge_configs
+       WHERE challenge_type IN ('missingXi', 'passChain')`;
+    const ids = await tx<PoolIdRow[]>`
+      SELECT q.id::text AS id, q.type, q.category_id::text AS category_id, q.created_at
+        FROM public.questions q
+        JOIN public.categories c ON c.id = q.category_id
+       WHERE q.status = 'published'
+         AND q.visibility = 'public'
+         AND q.ranked_eligible = true
+         AND c.is_active = true
+         AND c.market_only = false
+         AND NOT EXISTS (SELECT 1 FROM public.featured_categories fc WHERE fc.category_id = c.id)
+         AND q.type IN ('missing_xi', 'pass_chain')
+       ORDER BY q.created_at DESC, q.id`;
+    return [cfg, ids] as const;
+  });
+
   const configCats = new Map(configs.map((c) => [c.challenge_type, configuredCategoryIds(c.settings)]));
+  const pace = pacer(DAILY_POOL_SLICE_MS);
 
-  const rows = await tx<PoolQuestionRow[]>`
-    SELECT q.id::text AS id, q.type, q.category_id::text AS category_id, qp.payload, q.created_at
-      FROM public.questions q
-      JOIN public.question_payloads qp ON qp.question_id = q.id
-      JOIN public.categories c ON c.id = q.category_id
-     WHERE q.status = 'published'
-       AND q.visibility = 'public'
-       AND q.ranked_eligible = true
-       AND c.is_active = true
-       AND c.market_only = false
-       AND NOT EXISTS (SELECT 1 FROM public.featured_categories fc WHERE fc.category_id = c.id)
-       AND q.type IN ('missing_xi', 'pass_chain')
-     ORDER BY q.created_at DESC, q.id`;
-
-  const build = (key: keyof typeof DAILY_POOL_TARGETS): DailyPoolHealth => {
+  const scan = async (key: keyof typeof DAILY_POOL_TARGETS): Promise<DailyPoolHealth> => {
     const def = DAILY_POOL_TARGETS[key];
     const allowedCats = configCats.get(def.challengeType) ?? null;
-    const playable: Array<{ id: string; payload: unknown; created_at: Date }> = [];
-    for (const r of rows) {
-      if (r.type !== def.type) continue;
-      if (allowedCats && !allowedCats.has(r.category_id)) continue;
-      const parsed = questionPayloadSchema.safeParse(r.payload);
-      if (!parsed.success || parsed.data.type !== def.type) continue;
-      // Rejects BOTH missing `verified` and explicit JSON `null` (`verified: null`).
-      if (parsed.data.type === 'missing_xi' && !parsed.data.verified) continue;
-      playable.push({ id: r.id, payload: parsed.data, created_at: r.created_at });
+    const mine = idRows.filter((r) => r.type === def.type && (!allowedCats || allowedCats.has(r.category_id)));
+    const metaById = new Map(mine.map((r) => [r.id, r]));
+
+    let live = 0;
+    let last: Date | null = null;
+    const lacks: DailyPoolLack[] = [];
+
+    for (let offset = 0; offset < mine.length; offset += pageSize) {
+      await pace();
+      const slice = mine.slice(offset, offset + pageSize);
+      const pageIds = slice.map((r) => r.id);
+      const payloadRows = await run((tx) => tx<PoolPayloadRow[]>`
+        SELECT question_id::text AS id, payload
+          FROM public.question_payloads
+         WHERE question_id = ANY(${pageIds}::uuid[])`);
+
+      // For Pass Chain, check existence of every referenced player (start, target, and all solution steps) in pass_chain_players.
+      const existingTmIds = new Set<number>();
+      if (key === 'pass-chain' && payloadRows.length > 0) {
+        const tmIds = new Set<number>();
+        for (const r of payloadRows) {
+          await pace();
+          const p = obj(r.payload);
+          if (typeof p.start_tm_id === 'number' && Number.isInteger(p.start_tm_id)) tmIds.add(p.start_tm_id);
+          if (typeof p.target_tm_id === 'number' && Number.isInteger(p.target_tm_id)) tmIds.add(p.target_tm_id);
+          for (const step of arr(p.solution).map(obj)) {
+            if (typeof step.tm_id === 'number' && Number.isInteger(step.tm_id)) tmIds.add(step.tm_id);
+          }
+        }
+        if (tmIds.size > 0) {
+          const found = await run((tx) => tx<Array<{ tm_id: number }>>`
+            SELECT tm_id FROM public.pass_chain_players WHERE tm_id = ANY(${[...tmIds]}::int[])`);
+          for (const row of found) existingTmIds.add(row.tm_id);
+        }
+      }
+
+      const pageItems = payloadRows
+        .map((r) => ({ id: r.id, payload: r.payload, created_at: metaById.get(r.id)!.created_at }));
+      const res = await evaluatePoolPage(key, pageItems, existingTmIds, pace);
+      live += res.live;
+      if (res.last && (!last || res.last > last)) last = res.last;
+      lacks.push(...res.lacks);
     }
 
-    const last = playable.reduce<Date | null>((max, r) => (!max || r.created_at > max ? r.created_at : max), null);
-    const check = key === 'missing-xi' ? missingXiLacks : passChainLacks;
-    const lacks: DailyPoolLack[] = [];
-    for (const r of playable) {
-      const missing = check(r.payload);
-      if (missing.length) lacks.push({ item: r.id, languages: missing });
-    }
     lacks.sort((a, b) => a.item.localeCompare(b.item));
-    return { key, name: def.name, unit: [...def.unit], live: playable.length, want: def.want, lastAt: last ? last.toISOString() : null, lacks };
+    return { key, name: def.name, unit: [...def.unit], live, want: def.want, lastAt: last ? last.toISOString() : null, lacks };
   };
 
-  return [build('missing-xi'), build('pass-chain')];
+  return [await scan('missing-xi'), await scan('pass-chain')];
 }
 
 const LANGUAGE = new Intl.DisplayNames(['en'], { type: 'language' });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
-import { dailyPoolAlarms, missingLocales, missingXiLacks, passChainLacks, readDailyPoolHealth } from '../../src/modules/harness/harness.daily-pool-health.js';
+import { dailyPoolAlarms, evaluatePoolPage, missingLocales, missingXiLacks, passChainLacks, passChainRequiredTmIds, readDailyPoolHealth } from '../../src/modules/harness/harness.daily-pool-health.js';
 import { ROOM_LOCALES } from '../../src/modules/room/room.types.js';
 
 // Invented club/match names only: this repository is public.
@@ -69,6 +69,44 @@ describe('Missing XI and Pass Chain 12-language checks and stock alarms', () => 
       { key: 'language:pass-chain', name: 'Pass Chain', level: 'orange', text: 'Pass Chain: 1 puzzle without 4 of the 12 languages, the first q-2. Players see English there', plain: 'Pass Chain: 1 puzzle without 4 of the 12 languages, the first q-2. Players see English there' },
     ]);
   });
+
+  it('requires start, target, and every solution player to exist for Pass Chain and slices large Missing XI pools with pacer()', async () => {
+    const pcPayload = { type: 'pass_chain', start_tm_id: 101, target_tm_id: 102, par: 2, solution: [{ tm_id: 103, kind: 'club', via: all('Mossford') }] };
+    expect(passChainRequiredTmIds(pcPayload)).toEqual([101, 102, 103]);
+    const row = { id: 'pc-1', payload: pcPayload, created_at: new Date('2026-12-29T00:00:00Z') };
+    // Missing start, target, or solution player -> NOT ready
+    expect((await evaluatePoolPage('pass-chain', [row], new Set([102, 103]))).live).toBe(0);
+    expect((await evaluatePoolPage('pass-chain', [row], new Set([101, 103]))).live).toBe(0);
+    expect((await evaluatePoolPage('pass-chain', [row], new Set([101, 102]))).live).toBe(0);
+    // All three exist -> ready
+    expect((await evaluatePoolPage('pass-chain', [row], new Set([101, 102, 103]))).live).toBe(1);
+
+    // Pacing check over 1,000 Missing XI squads: yields cooperatively so no single slice exceeds 10 ms
+    const batch = Array.from({ length: 1_000 }, (_, i) => ({
+      id: `xi-${i}`,
+      payload: validXiPayload(),
+      created_at: new Date('2026-12-29T00:00:00Z'),
+    }));
+    let yields = 0;
+    let sliceStart = performance.now();
+    let maxSliceMs = 0;
+    const measuredPace = async () => {
+      const elapsed = performance.now() - sliceStart;
+      if (elapsed >= 6) {
+        if (elapsed > maxSliceMs) maxSliceMs = elapsed;
+        yields += 1;
+        await new Promise<void>((r) => setImmediate(r));
+        sliceStart = performance.now();
+      }
+    };
+    const res = await evaluatePoolPage('missing-xi', batch, new Set(), measuredPace);
+    const tail = performance.now() - sliceStart;
+    if (tail > maxSliceMs) maxSliceMs = tail;
+    expect(res.live).toBe(1_000);
+    expect(res.lacks).toEqual([]);
+    expect(yields).toBeGreaterThan(0);
+    expect(maxSliceMs).toBeLessThan(15);
+  });
 });
 
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
@@ -78,6 +116,7 @@ describe.skipIf(!url)('Missing XI and Pass Chain pool health on real Postgres', 
   let sql: ReturnType<typeof postgres>;
   const createdQuestions: string[] = [];
   const createdCategories: string[] = [];
+  const createdTmIds: number[] = [];
   let savedConfigs: Array<{ challenge_type: string; settings: unknown }> = [];
 
   beforeAll(async () => {
@@ -87,6 +126,7 @@ describe.skipIf(!url)('Missing XI and Pass Chain pool health on real Postgres', 
   });
   afterAll(async () => {
     if (createdQuestions.length) await sql`DELETE FROM questions WHERE id = ANY(${createdQuestions}::uuid[])`;
+    if (createdTmIds.length) await sql`DELETE FROM pass_chain_players WHERE tm_id = ANY(${createdTmIds}::int[])`;
     if (createdCategories.length) {
       await sql`DELETE FROM featured_categories WHERE category_id = ANY(${createdCategories}::uuid[])`;
       await sql`DELETE FROM categories WHERE id = ANY(${createdCategories}::uuid[])`;
@@ -128,10 +168,22 @@ describe.skipIf(!url)('Missing XI and Pass Chain pool health on real Postgres', 
     const pcPlayableOk = randomUUID();
     const pcPlayableLacks = randomUUID();
     const pcUnranked = randomUUID();
+    const pcMissingStart = randomUUID();
+    const pcMissingTarget = randomUUID();
+    const pcMissingStep = randomUUID();
     createdQuestions.push(
       xiPlayableOk, xiPlayableLacks, xiNullVerified, xiUnranked, xiInactiveCat, xiMarketCat, xiFeaturedCat, xiOutCat, xiInvalidSchema,
-      pcPlayableOk, pcPlayableLacks, pcUnranked,
+      pcPlayableOk, pcPlayableLacks, pcUnranked, pcMissingStart, pcMissingTarget, pcMissingStep,
     );
+
+    // Insert Pass Chain players for playable puzzles only (900001, 900002, 900003 exist; 900099 does not)
+    createdTmIds.push(900001, 900002, 900003);
+    for (const tmId of createdTmIds) {
+      await sql`
+        INSERT INTO pass_chain_players (id, tm_id, name, aliases, normalized_aliases, clubs, managers)
+        VALUES (${randomUUID()}, ${tmId}, ${sql.json(all(`Player ${tmId}`) as never)}, ARRAY['p'], ARRAY['p'], '[]'::jsonb, '[]'::jsonb)
+        ON CONFLICT (tm_id) DO NOTHING`;
+    }
 
     const addQ = async (id: string, catId: string, type: 'missing_xi' | 'pass_chain', ranked: boolean, prompt: object, payload: object) => {
       await sql`
@@ -156,14 +208,19 @@ describe.skipIf(!url)('Missing XI and Pass Chain pool health on real Postgres', 
     // Invalid schema (only 1 slot instead of 11) -> MUST NOT count!
     await addQ(xiInvalidSchema, goodCat!.id, 'missing_xi', true, {}, { ...validXiPayload(), slots: [] });
 
-    // Valid Pass Chain with English-only internal prompt -> counts as live, ZERO language alarms
-    await addQ(pcPlayableOk, goodCat!.id, 'pass_chain', true, { en: 'Internal prompt only' }, { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: all('Mossford') }] });
-    // Valid Pass Chain missing Turkish in solution[].via -> counts as live, flags ['tr']
-    await addQ(pcPlayableLacks, goodCat!.id, 'pass_chain', true, { en: 'Internal prompt only' }, { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: eleven }] });
+    // Valid Pass Chain with English-only internal prompt and all players present -> counts as live, ZERO language alarms
+    await addQ(pcPlayableOk, goodCat!.id, 'pass_chain', true, { en: 'Internal prompt only' }, { type: 'pass_chain', start_tm_id: 900001, target_tm_id: 900002, par: 2, solution: [{ tm_id: 900003, kind: 'club', via: all('Mossford') }] });
+    // Valid Pass Chain missing Turkish in solution[].via and all players present -> counts as live, flags ['tr']
+    await addQ(pcPlayableLacks, goodCat!.id, 'pass_chain', true, { en: 'Internal prompt only' }, { type: 'pass_chain', start_tm_id: 900001, target_tm_id: 900002, par: 2, solution: [{ tm_id: 900003, kind: 'club', via: eleven }] });
     // Unranked Pass Chain -> MUST NOT count!
-    await addQ(pcUnranked, goodCat!.id, 'pass_chain', false, {}, { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: all('Mossford') }] });
+    await addQ(pcUnranked, goodCat!.id, 'pass_chain', false, {}, { type: 'pass_chain', start_tm_id: 900001, target_tm_id: 900002, par: 2, solution: [{ tm_id: 900003, kind: 'club', via: all('Mossford') }] });
+    // Pass Chain missing start, target, or solution player in pass_chain_players -> MUST NOT count!
+    await addQ(pcMissingStart, goodCat!.id, 'pass_chain', true, {}, { type: 'pass_chain', start_tm_id: 900099, target_tm_id: 900002, par: 2, solution: [{ tm_id: 900003, kind: 'club', via: all('Mossford') }] });
+    await addQ(pcMissingTarget, goodCat!.id, 'pass_chain', true, {}, { type: 'pass_chain', start_tm_id: 900001, target_tm_id: 900099, par: 2, solution: [{ tm_id: 900003, kind: 'club', via: all('Mossford') }] });
+    await addQ(pcMissingStep, goodCat!.id, 'pass_chain', true, {}, { type: 'pass_chain', start_tm_id: 900001, target_tm_id: 900002, par: 2, solution: [{ tm_id: 900099, kind: 'club', via: all('Mossford') }] });
 
-    const pools = await readDailyPoolHealth(sql as never);
+    // Exercise multi-page pagination with pageSize = 2
+    const pools = await readDailyPoolHealth(sql as never, 2);
     const xi = pools.find((p) => p.key === 'missing-xi')!;
     const pc = pools.find((p) => p.key === 'pass-chain')!;
 

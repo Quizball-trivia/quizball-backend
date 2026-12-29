@@ -564,7 +564,7 @@ const readSupply = async (today: string): Promise<Supply> => {
         return undefined;
       })
     : undefined;
-  const dailyPools = await bounded(readDailyPoolHealth).catch((err: unknown) => {
+  const dailyPools = await readDailyPoolHealth((fn) => bounded(fn)).catch((err: unknown) => {
     logger.warn({ err }, 'Missing XI / Pass Chain pool health check skipped after read error');
     return undefined;
   });

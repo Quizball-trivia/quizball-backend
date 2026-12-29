@@ -34,7 +34,7 @@ describe('replica monitor telemetry', () => {
   });
 
   it('emits every 15s window locally even when Redis is unavailable or hung on hSet', async () => {
-    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     process.env.RAILWAY_REPLICA_ID = 'rep-12345678';
     process.env.RAILWAY_DEPLOYMENT_ID = 'dep-1';
 
@@ -49,8 +49,10 @@ describe('replica monitor telemetry', () => {
 
     for (let i = 0; i < 3; i += 1) {
       await vi.advanceTimersByTimeAsync(15_000);
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      // On Linux, /proc and /sys/fs/cgroup reads complete asynchronously on libuv; wait for each sample to finish.
+      await vi.waitFor(() => {
+        expect(loggerInfo.mock.calls.length).toBeGreaterThanOrEqual(i + 1);
+      }, { timeout: 2_000, interval: 10 });
     }
 
     expect(loggerInfo.mock.calls.length).toBeGreaterThanOrEqual(3);

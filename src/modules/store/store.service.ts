@@ -229,6 +229,12 @@ function visibleProductMetadata(
   return null;
 }
 
+function freezeAll(value: unknown): void {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  Object.values(value).forEach(freezeAll);
+}
+
 /** Several times the catalogue: products taken out of it do not stay for ever. */
 const MAX_READ_PRODUCTS = 2_000;
 /** Products as last read, by id, each with the row it was read from: every visitor asks for the same few hundred. */
@@ -242,7 +248,7 @@ function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | 
   // One that is skipped or refused is read again each time: it must keep saying so in the log.
   if (item) {
     // Shared by everyone who asks: what is inside may not be changed, only replaced.
-    for (const part of [item.name, item.description, item.metadata]) Object.freeze(part);
+    for (const part of [item.name, item.description, item.metadata]) freezeAll(part);
     if (readProducts.size >= MAX_READ_PRODUCTS) readProducts.clear();
     readProducts.set(row.id, { from, item });
   }

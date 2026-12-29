@@ -301,6 +301,18 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, reading);
 }
 
+/**
+ * Whether one text can be a slip in both names, and count for either. (A slip away from each of two names that lie no
+ * further apart than the two slips together.)
+ */
+export function shareSlip(a: Slippery, b: Slippery): boolean {
+  const slips = a.slips + b.slips;
+  return a.text.length > 3 && b.text.length > 3 && Math.abs(a.text.length - b.text.length) <= slips && editDistance(a.text, b.text) <= slips;
+}
+/** A name as a slip in it is measured, and how many letters of it may be wrong. */
+export interface Slippery { text: string; slips: number }
+export const slippery = (name: string): Slippery => { const text = joined(normalizeName(name)); return { text, slips: maxTypoDistance(text) }; };
+
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */
 export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null): boolean =>
   fuzzyMatchesAnswer(input, accepted, { normalize: normalizeName, ...(names === undefined ? {} : { names }) });

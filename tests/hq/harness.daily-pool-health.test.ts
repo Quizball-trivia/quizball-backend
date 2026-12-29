@@ -8,28 +8,45 @@ import { ROOM_LOCALES } from '../../src/modules/room/room.types.js';
 // Invented club/match names only: this repository is public.
 const all = (s: string) => Object.fromEntries(ROOM_LOCALES.map((l) => [l, `${s} (${l})`]));
 
+const validXiPayload = (overrides: Record<string, unknown> = {}) => ({
+  type: 'missing_xi',
+  team: all('Mossford FC'),
+  opponent: all('Velmar United'),
+  match_label: all('Moon Cup Final 2027'),
+  formation: '4-3-3',
+  slots: Array.from({ length: 11 }, (_, i) => ({
+    id: `s${i + 1}`,
+    position: i === 0 ? 'GK' : 'MF',
+    number: i + 1,
+    x: 50,
+    y: 50,
+    name: all(`Vento ${i + 1}`),
+    accepted_answers: [`Vento ${i + 1}`],
+  })),
+  verified: { source: 'test', checkedAt: '2026-12-29' },
+  ...overrides,
+});
+
 describe('Missing XI and Pass Chain 12-language checks and stock alarms', () => {
-  it('checks all twelve languages on Missing XI player-facing texts (team, opponent, match_label, optional prompt)', () => {
-    const valid = { team: all('Mossford FC'), opponent: all('Velmar United'), match_label: all('Moon Cup Final 2027') };
-    expect(missingXiLacks({}, valid)).toEqual([]);
-    expect(missingXiLacks(all('Name the starting eleven'), valid)).toEqual([]);
+  it('checks all twelve languages on Missing XI displayed fields only (team, opponent, match_label — never undisplayed prompt)', () => {
+    const valid = validXiPayload();
+    expect(missingXiLacks(valid)).toEqual([]);
     const { ka: _ka, de: _de, ...shortLabel } = all('Moon Cup Final 2027');
-    expect(missingXiLacks({}, { ...valid, match_label: shortLabel })).toEqual(['ka', 'de']);
+    expect(missingXiLacks({ ...valid, match_label: shortLabel })).toEqual(['ka', 'de']);
     // Missing team translation is caught
-    expect(missingXiLacks({}, { ...valid, team: { ...all('Mossford FC'), ar: '   ' } })).toEqual(['ar']);
+    expect(missingXiLacks({ ...valid, team: { ...all('Mossford FC'), ar: '   ' } })).toEqual(['ar']);
     // Empty required field flags all 12 languages
-    expect(missingXiLacks({}, { ...valid, opponent: {} })).toHaveLength(12);
-    // Optional prompt is skipped when empty, checked when populated
-    expect(missingXiLacks({ en: 'Fill the eleven' }, valid)).toEqual(ROOM_LOCALES.filter((l) => l !== 'en'));
+    expect(missingXiLacks({ ...valid, opponent: {} })).toHaveLength(12);
+    // Undisplayed prompt is not checked and never raises a false alarm
+    expect(missingXiLacks({ ...valid, prompt: { en: 'Internal prompt only' } })).toEqual([]);
   });
 
-  it('checks all twelve languages on Pass Chain player-facing texts (optional prompt and solution[].via bridges)', () => {
+  it('checks all twelve languages on Pass Chain displayed fields only (solution[].via — never undisplayed prompt)', () => {
     const valid = { solution: [{ tm_id: 1, kind: 'club', via: all('Mossford FC') }, { tm_id: 2, kind: 'manager', via: all('Coach Orro') }] };
-    expect(passChainLacks({}, valid)).toEqual([]);
-    expect(passChainLacks(all('Connect both players'), valid)).toEqual([]);
+    expect(passChainLacks(valid)).toEqual([]);
     const { el: _el, ...shortVia } = all('Mossford FC');
-    expect(passChainLacks({}, { solution: [{ tm_id: 1, kind: 'club', via: shortVia }] })).toEqual(['el']);
-    expect(passChainLacks({ en: 'Find the shortest chain' }, valid)).toEqual(ROOM_LOCALES.filter((l) => l !== 'en'));
+    expect(passChainLacks({ solution: [{ tm_id: 1, kind: 'club', via: shortVia }] })).toEqual(['el']);
+    expect(passChainLacks({ ...valid, prompt: { en: 'Internal prompt only' } })).toEqual([]);
     expect(missingLocales({}, true)).toEqual([]);
     expect(missingLocales({}, false)).toHaveLength(12);
   });
@@ -59,38 +76,100 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 
 describe.skipIf(!url)('Missing XI and Pass Chain pool health on real Postgres', () => {
   let sql: ReturnType<typeof postgres>;
-  const createdIds: string[] = [];
+  const createdQuestions: string[] = [];
+  const createdCategories: string[] = [];
+  let savedConfigs: Array<{ challenge_type: string; settings: unknown }> = [];
 
-  beforeAll(() => { sql = postgres(url!, { max: 2, onnotice: () => undefined }); });
+  beforeAll(async () => {
+    sql = postgres(url!, { max: 2, onnotice: () => undefined });
+    savedConfigs = await sql<Array<{ challenge_type: string; settings: unknown }>>`
+      SELECT challenge_type, settings FROM public.daily_challenge_configs WHERE challenge_type IN ('missingXi', 'passChain')`;
+  });
   afterAll(async () => {
-    if (createdIds.length) await sql`DELETE FROM questions WHERE id = ANY(${createdIds}::uuid[])`;
+    if (createdQuestions.length) await sql`DELETE FROM questions WHERE id = ANY(${createdQuestions}::uuid[])`;
+    if (createdCategories.length) {
+      await sql`DELETE FROM featured_categories WHERE category_id = ANY(${createdCategories}::uuid[])`;
+      await sql`DELETE FROM categories WHERE id = ANY(${createdCategories}::uuid[])`;
+    }
+    for (const c of savedConfigs) {
+      await sql`UPDATE public.daily_challenge_configs SET settings = ${sql.json(c.settings as never)} WHERE challenge_type = ${c.challenge_type}`;
+    }
     await sql.end();
   });
 
-  it('counts only verified published Missing XI squads and published Pass Chain puzzles and detects missing languages', async () => {
-    const [cat] = await sql<Array<{ id: string }>>`SELECT id FROM categories LIMIT 1`;
-    const xiVerifiedId = randomUUID();
-    const xiUnverifiedId = randomUUID();
-    const pcId = randomUUID();
-    createdIds.push(xiVerifiedId, xiUnverifiedId, pcId);
+  it('matches gameplay eligibility strictly (ranked_eligible, active/non-market/non-featured categories, valid schema, non-null verified) and ignores undisplayed prompt', async () => {
+    const [goodCat] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name, is_active, market_only) VALUES (${`it-dph-good-${randomUUID().slice(0, 6)}`}, '{"en":"Good"}'::jsonb, true, false) RETURNING id`;
+    const [outCat] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name, is_active, market_only) VALUES (${`it-dph-out-${randomUUID().slice(0, 6)}`}, '{"en":"Out"}'::jsonb, true, false) RETURNING id`;
+    const [inactiveCat] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name, is_active, market_only) VALUES (${`it-dph-off-${randomUUID().slice(0, 6)}`}, '{"en":"Off"}'::jsonb, false, false) RETURNING id`;
+    const [marketCat] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name, is_active, market_only, market) VALUES (${`it-dph-mkt-${randomUUID().slice(0, 6)}`}, '{"en":"Mkt"}'::jsonb, true, true, 'ar') RETURNING id`;
+    const [featuredCat] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name, is_active, market_only) VALUES (${`it-dph-feat-${randomUUID().slice(0, 6)}`}, '{"en":"Feat"}'::jsonb, true, false) RETURNING id`;
+    createdCategories.push(goodCat!.id, outCat!.id, inactiveCat!.id, marketCat!.id, featuredCat!.id);
+    await sql`INSERT INTO featured_categories (category_id) VALUES (${featuredCat!.id})`;
+
+    // Include goodCat + inactiveCat + marketCat + featuredCat in config (leaving outCat unconfigured) so each filter is proven independently.
+    const cfgCats = [goodCat!.id, inactiveCat!.id, marketCat!.id, featuredCat!.id];
+    await sql`
+      INSERT INTO daily_challenge_configs (challenge_type, is_active, settings)
+      VALUES
+        ('missingXi', true, ${sql.json({ categoryIds: cfgCats } as never)}),
+        ('passChain', true, ${sql.json({ categoryIds: cfgCats } as never)})
+      ON CONFLICT (challenge_type) DO UPDATE SET settings = EXCLUDED.settings`;
 
     const { tr: _tr, ...eleven } = all('Moon Final 2027');
-    await sql`
-      INSERT INTO questions (id, category_id, type, difficulty, status, visibility, prompt) VALUES
-        (${xiVerifiedId}, ${cat!.id}, 'missing_xi', 'medium', 'published', 'public', '{}'::jsonb),
-        (${xiUnverifiedId}, ${cat!.id}, 'missing_xi', 'medium', 'published', 'public', '{}'::jsonb),
-        (${pcId}, ${cat!.id}, 'pass_chain', 'medium', 'published', 'public', '{}'::jsonb)`;
-    await sql`
-      INSERT INTO question_payloads (question_id, payload) VALUES
-        (${xiVerifiedId}, ${sql.json({ type: 'missing_xi', team: all('Mossford'), opponent: all('Velmar'), match_label: eleven, verified: { source: 'test', checkedAt: '2026-12-29' } } as never)}),
-        (${xiUnverifiedId}, ${sql.json({ type: 'missing_xi', team: { en: 'Unverified' }, opponent: { en: 'Club' }, match_label: { en: 'Ignored' } } as never)}),
-        (${pcId}, ${sql.json({ type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: eleven }] } as never)})`;
+    const xiPlayableOk = randomUUID();
+    const xiPlayableLacks = randomUUID();
+    const xiNullVerified = randomUUID();
+    const xiUnranked = randomUUID();
+    const xiInactiveCat = randomUUID();
+    const xiMarketCat = randomUUID();
+    const xiFeaturedCat = randomUUID();
+    const xiOutCat = randomUUID();
+    const xiInvalidSchema = randomUUID();
+    const pcPlayableOk = randomUUID();
+    const pcPlayableLacks = randomUUID();
+    const pcUnranked = randomUUID();
+    createdQuestions.push(
+      xiPlayableOk, xiPlayableLacks, xiNullVerified, xiUnranked, xiInactiveCat, xiMarketCat, xiFeaturedCat, xiOutCat, xiInvalidSchema,
+      pcPlayableOk, pcPlayableLacks, pcUnranked,
+    );
+
+    const addQ = async (id: string, catId: string, type: 'missing_xi' | 'pass_chain', ranked: boolean, prompt: object, payload: object) => {
+      await sql`
+        INSERT INTO questions (id, category_id, type, difficulty, status, visibility, ranked_eligible, prompt)
+        VALUES (${id}, ${catId}, ${type}, 'medium', 'published', 'public', ${ranked}, ${sql.json(prompt as never)})`;
+      await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json(payload as never)})`;
+    };
+
+    // Valid Missing XI with English-only internal prompt -> MUST count as live AND cause ZERO language alarms!
+    await addQ(xiPlayableOk, goodCat!.id, 'missing_xi', true, { en: 'Internal prompt only' }, validXiPayload());
+    // Valid Missing XI lacking Turkish in match_label -> counts as live AND flags ['tr']
+    await addQ(xiPlayableLacks, goodCat!.id, 'missing_xi', true, { en: 'Internal prompt only' }, validXiPayload({ match_label: eleven }));
+    // Explicit JSON null verified -> MUST NOT count!
+    await addQ(xiNullVerified, goodCat!.id, 'missing_xi', true, {}, validXiPayload({ verified: null }));
+    // Unranked -> MUST NOT count!
+    await addQ(xiUnranked, goodCat!.id, 'missing_xi', false, {}, validXiPayload());
+    // Inactive / market-only / featured / out-of-config categories -> MUST NOT count!
+    await addQ(xiInactiveCat, inactiveCat!.id, 'missing_xi', true, {}, validXiPayload());
+    await addQ(xiMarketCat, marketCat!.id, 'missing_xi', true, {}, validXiPayload());
+    await addQ(xiFeaturedCat, featuredCat!.id, 'missing_xi', true, {}, validXiPayload());
+    await addQ(xiOutCat, outCat!.id, 'missing_xi', true, {}, validXiPayload());
+    // Invalid schema (only 1 slot instead of 11) -> MUST NOT count!
+    await addQ(xiInvalidSchema, goodCat!.id, 'missing_xi', true, {}, { ...validXiPayload(), slots: [] });
+
+    // Valid Pass Chain with English-only internal prompt -> counts as live, ZERO language alarms
+    await addQ(pcPlayableOk, goodCat!.id, 'pass_chain', true, { en: 'Internal prompt only' }, { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: all('Mossford') }] });
+    // Valid Pass Chain missing Turkish in solution[].via -> counts as live, flags ['tr']
+    await addQ(pcPlayableLacks, goodCat!.id, 'pass_chain', true, { en: 'Internal prompt only' }, { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: eleven }] });
+    // Unranked Pass Chain -> MUST NOT count!
+    await addQ(pcUnranked, goodCat!.id, 'pass_chain', false, {}, { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, kind: 'club', via: all('Mossford') }] });
 
     const pools = await readDailyPoolHealth(sql as never);
     const xi = pools.find((p) => p.key === 'missing-xi')!;
     const pc = pools.find((p) => p.key === 'pass-chain')!;
-    expect(xi.lacks.find((l) => l.item === xiVerifiedId)).toEqual({ item: xiVerifiedId, languages: ['tr'] });
-    expect(xi.lacks.find((l) => l.item === xiUnverifiedId)).toBeUndefined();
-    expect(pc.lacks.find((l) => l.item === pcId)).toEqual({ item: pcId, languages: ['tr'] });
+
+    expect(xi.live).toBe(2);
+    expect(xi.lacks).toEqual([{ item: xiPlayableLacks, languages: ['tr'] }]);
+    expect(pc.live).toBe(2);
+    expect(pc.lacks).toEqual([{ item: pcPlayableLacks, languages: ['tr'] }]);
   });
 });

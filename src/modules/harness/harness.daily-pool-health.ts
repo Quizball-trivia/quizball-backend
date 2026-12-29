@@ -1,9 +1,10 @@
 import type { sql } from '../../db/index.js';
+import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 
 // 12-language checks and low-stock alarms for Missing XI and Pass Chain (daily-challenges pools that do not use the
-// daily-types draft line). Pure checks run over the exact player-facing i18n fields of each schema; DB reads count only
-// the playable public pool (verified squads for Missing XI; published public puzzles for Pass Chain).
+// daily-types draft line). Pure checks inspect ONLY the exact player-facing i18n fields rendered by gameplay
+// (daily-challenges.service.ts); DB reads apply the exact gameplay eligibility, category, config, and payload filters.
 
 type Db = typeof sql;
 type J = Record<string, unknown>;
@@ -19,11 +20,13 @@ export function missingLocales(text: unknown, optional = false): string[] {
   return ROOM_LOCALES.filter((l) => !hasText(map[l]));
 }
 
-/** Pure: languages missing from player-facing text fields of a Missing XI puzzle (`team`, `opponent`, `match_label`, and optional `prompt`). */
-export function missingXiLacks(prompt: unknown, payload: unknown): string[] {
+/**
+ * Pure: languages missing from the player-facing text fields rendered by Missing XI gameplay (`team`, `opponent`,
+ * `match_label` — daily-challenges.service.ts:1632-1645). Does NOT inspect undisplayed internal `questions.prompt`.
+ */
+export function missingXiLacks(payload: unknown): string[] {
   const p = obj(payload);
   const lacking = new Set<string>([
-    ...missingLocales(prompt, true),
     ...missingLocales(p.team, false),
     ...missingLocales(p.opponent, false),
     ...missingLocales(p.match_label, false),
@@ -31,10 +34,13 @@ export function missingXiLacks(prompt: unknown, payload: unknown): string[] {
   return ROOM_LOCALES.filter((l) => lacking.has(l));
 }
 
-/** Pure: languages missing from player-facing text fields of a Pass Chain puzzle (`prompt` if present, and every `solution[].via` bridge label). */
-export function passChainLacks(prompt: unknown, payload: unknown): string[] {
+/**
+ * Pure: languages missing from the player-facing text fields rendered by Pass Chain gameplay (`solution[].via` bridge
+ * labels — daily-challenges.service.ts:1964-1971). Does NOT inspect undisplayed internal `questions.prompt`.
+ */
+export function passChainLacks(payload: unknown): string[] {
   const p = obj(payload);
-  const lacking = new Set<string>(missingLocales(prompt, true));
+  const lacking = new Set<string>();
   const steps = arr(p.solution).map(obj);
   for (const step of steps) {
     for (const l of missingLocales(step.via, false)) lacking.add(l);
@@ -54,38 +60,69 @@ export interface DailyPoolHealth {
 }
 
 export const DAILY_POOL_TARGETS = {
-  'missing-xi': { type: 'missing_xi', name: 'Missing XI', unit: ['squad', 'squads'] as [string, string], want: 30 },
-  'pass-chain': { type: 'pass_chain', name: 'Pass Chain', unit: ['puzzle', 'puzzles'] as [string, string], want: 30 },
+  'missing-xi': { type: 'missing_xi', challengeType: 'missingXi', name: 'Missing XI', unit: ['squad', 'squads'] as [string, string], want: 30 },
+  'pass-chain': { type: 'pass_chain', challengeType: 'passChain', name: 'Pass Chain', unit: ['puzzle', 'puzzles'] as [string, string], want: 30 },
 } as const;
 
-interface PoolQuestionRow { id: string; type: string; prompt: unknown; payload: unknown; created_at: Date }
+interface PoolQuestionRow { id: string; type: string; category_id: string; payload: unknown; created_at: Date }
+interface ConfigRow { challenge_type: string; settings: unknown }
 
-/** Reads live playable Missing XI (verified) and Pass Chain puzzles and computes stock + 12-language gaps. */
+function configuredCategoryIds(settings: unknown): Set<string> | null {
+  const raw = obj(settings).categoryIds;
+  if (!Array.isArray(raw)) return null;
+  const ids = raw.filter((v): v is string => typeof v === 'string' && v.trim() !== '');
+  return ids.length > 0 ? new Set(ids) : null;
+}
+
+/**
+ * Reads live playable Missing XI and Pass Chain puzzles using the exact gameplay filters:
+ * published + public + ranked_eligible + active non-market-only non-featured categories + configured categoryIds +
+ * strict `questionPayloadSchema` validation + non-null `verified` object for Missing XI.
+ */
 export async function readDailyPoolHealth(tx: Db): Promise<DailyPoolHealth[]> {
+  const configs = await tx<ConfigRow[]>`
+    SELECT challenge_type, settings
+      FROM public.daily_challenge_configs
+     WHERE challenge_type IN ('missingXi', 'passChain')`;
+  const configCats = new Map(configs.map((c) => [c.challenge_type, configuredCategoryIds(c.settings)]));
+
   const rows = await tx<PoolQuestionRow[]>`
-    SELECT q.id::text AS id, q.type, q.prompt, qp.payload, q.created_at
+    SELECT q.id::text AS id, q.type, q.category_id::text AS category_id, qp.payload, q.created_at
       FROM public.questions q
       JOIN public.question_payloads qp ON qp.question_id = q.id
+      JOIN public.categories c ON c.id = q.category_id
      WHERE q.status = 'published'
        AND q.visibility = 'public'
-       AND (
-         (q.type = 'missing_xi' AND qp.payload -> 'verified' IS NOT NULL)
-         OR q.type = 'pass_chain'
-       )
+       AND q.ranked_eligible = true
+       AND c.is_active = true
+       AND c.market_only = false
+       AND NOT EXISTS (SELECT 1 FROM public.featured_categories fc WHERE fc.category_id = c.id)
+       AND q.type IN ('missing_xi', 'pass_chain')
      ORDER BY q.created_at DESC, q.id`;
 
   const build = (key: keyof typeof DAILY_POOL_TARGETS): DailyPoolHealth => {
     const def = DAILY_POOL_TARGETS[key];
-    const mine = rows.filter((r) => r.type === def.type);
-    const last = mine.reduce<Date | null>((max, r) => (!max || r.created_at > max ? r.created_at : max), null);
+    const allowedCats = configCats.get(def.challengeType) ?? null;
+    const playable: Array<{ id: string; payload: unknown; created_at: Date }> = [];
+    for (const r of rows) {
+      if (r.type !== def.type) continue;
+      if (allowedCats && !allowedCats.has(r.category_id)) continue;
+      const parsed = questionPayloadSchema.safeParse(r.payload);
+      if (!parsed.success || parsed.data.type !== def.type) continue;
+      // Rejects BOTH missing `verified` and explicit JSON `null` (`verified: null`).
+      if (parsed.data.type === 'missing_xi' && !parsed.data.verified) continue;
+      playable.push({ id: r.id, payload: parsed.data, created_at: r.created_at });
+    }
+
+    const last = playable.reduce<Date | null>((max, r) => (!max || r.created_at > max ? r.created_at : max), null);
     const check = key === 'missing-xi' ? missingXiLacks : passChainLacks;
     const lacks: DailyPoolLack[] = [];
-    for (const r of mine) {
-      const missing = check(r.prompt, r.payload);
+    for (const r of playable) {
+      const missing = check(r.payload);
       if (missing.length) lacks.push({ item: r.id, languages: missing });
     }
     lacks.sort((a, b) => a.item.localeCompare(b.item));
-    return { key, name: def.name, unit: [...def.unit], live: mine.length, want: def.want, lastAt: last ? last.toISOString() : null, lacks };
+    return { key, name: def.name, unit: [...def.unit], live: playable.length, want: def.want, lastAt: last ? last.toISOString() : null, lacks };
   };
 
   return [build('missing-xi'), build('pass-chain')];

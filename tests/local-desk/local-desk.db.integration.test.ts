@@ -624,4 +624,156 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       spyRead.mockRestore();
     }
   });
+
+  it('Admin-only local desk editors API: editor gets 403 on all 3; refuses guest/bot/banned/deleted/ambiguous/unknown; add is idempotent, preserves role/coins, audits, and switch-off revokes on next request', async () => {
+    // 1. Local editor MUST get 403 on all three admin-only endpoints
+    const edGet = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk-editors', token: 'tok-editor' });
+    expect(edGet.status).toBe(403);
+
+    const edPost = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-editor',
+      body: { email: 'plain-player@example.invalid' },
+    });
+    expect(edPost.status).toBe(403);
+
+    const edDel = await guarded.send({
+      method: 'DELETE',
+      path: `/api/v1/admin/harness/local-desk-editors/${EDITOR_2_ID}`,
+      token: 'tok-editor',
+    });
+    expect(edDel.status).toBe(403);
+
+    // 2. Unknown email -> 404 "This person must sign in once first." (no user created, no invite sent)
+    const unknownRes = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: 'never-signed-in@example.invalid' },
+    });
+    expect(unknownRes.status).toBe(404);
+    expect(JSON.stringify(unknownRes.body)).toMatch(/sign in once first/i);
+
+    // 3. Guest, bot, banned, deleted, pending-deletion, and admin accounts are ALL refused
+    const badUsers = [
+      { id: '00000000-0000-4000-8000-00000000b101', email: 'guest-ed@example.invalid', extra: 'is_guest = true' },
+      { id: '00000000-0000-4000-8000-00000000b102', email: 'bot-ed@example.invalid', extra: "is_ai = true, ai_kind = 'persistent'" },
+      { id: '00000000-0000-4000-8000-00000000b103', email: 'banned-ed@example.invalid', extra: 'is_banned = true' },
+      { id: '00000000-0000-4000-8000-00000000b104', email: 'deleted-ed@example.invalid', extra: 'is_deleted = true' },
+      { id: '00000000-0000-4000-8000-00000000b105', email: 'pending-ed@example.invalid', extra: 'pending_deletion_at = now()' },
+    ];
+    for (const u of badUsers) {
+      await sql`
+        INSERT INTO public.users (id, email, nickname, role)
+        VALUES (${u.id}::uuid, ${u.email}, ${`Bad ${u.id.slice(-4)}`}, 'user')
+        ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`;
+      await sql.unsafe(`UPDATE public.users SET ${u.extra} WHERE id = '${u.id}'::uuid`);
+      const res = await guarded.send({
+        method: 'POST',
+        path: '/api/v1/admin/harness/local-desk-editors',
+        token: 'tok-admin',
+        body: { email: u.email },
+      });
+      expect(res.status).toBe(422);
+    }
+
+    // Admin account refused (already has access)
+    const adminSelf = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: 'hq-admin-test@example.invalid' },
+    });
+    expect(adminSelf.status).toBe(422);
+
+    // 4. Two matching accounts -> 409 refused
+    const dup1 = '00000000-0000-4000-8000-00000000b201';
+    const dup2 = '00000000-0000-4000-8000-00000000b202';
+    const dupEmail = 'dup-ed@example.invalid';
+    await sql`
+      INSERT INTO public.users (id, email, nickname, role)
+      VALUES
+        (${dup1}::uuid, ${dupEmail}, 'Dup One', 'user'),
+        (${dup2}::uuid, ${dupEmail}, 'Dup Two', 'user')
+      ON CONFLICT (id) DO NOTHING`;
+    const dupRes = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: dupEmail },
+    });
+    expect(dupRes.status).toBe(409);
+
+    // 5. Valid player: set known coins, verify before=403, add -> 201, preserves role & coins & partner_operator_memberships, writes audit
+    await sql`DELETE FROM harness.local_desk_editors WHERE user_id = ${PLAIN_USER_ID}::uuid`;
+    await sql`DELETE FROM public.audit_logs WHERE entity_type = 'local_desk_editor' AND entity_id = ${PLAIN_USER_ID}::uuid`;
+    await sql`UPDATE public.users SET coins = 777, role = 'user' WHERE id = ${PLAIN_USER_ID}::uuid`;
+
+    const beforeMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
+    expect(beforeMe.status).toBe(403);
+
+    const add1 = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: 'PLAIN-PLAYER@EXAMPLE.INVALID' },
+    });
+    expect(add1.status).toBe(201);
+    const add1Body = add1.body as { alreadyActive: boolean; editor: { userId: string } };
+    expect(add1Body.alreadyActive).toBe(false);
+    expect(add1Body.editor.userId).toBe(PLAIN_USER_ID);
+
+    // Role, coins, and partner_operator_memberships untouched
+    const [playerAfter] = await sql<Array<{ role: string; coins: number }>>`
+      SELECT role, coins FROM public.users WHERE id = ${PLAIN_USER_ID}::uuid`;
+    expect(playerAfter).toEqual({ role: 'user', coins: 777 });
+    const [partnerMem] = await sql<Array<{ cnt: number }>>`
+      SELECT count(*)::int AS cnt FROM partner_operator_memberships WHERE user_id = ${PLAIN_USER_ID}::uuid`;
+    expect(partnerMem?.cnt).toBe(0);
+
+    // Immediately gains access on next request
+    const afterAddMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
+    expect(afterAddMe.status).toBe(200);
+
+    // List includes the newly added editor
+    const listRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk-editors', token: 'tok-admin' });
+    expect(listRes.status).toBe(200);
+    const listBody = listRes.body as { items: Array<{ userId: string }> };
+    expect(listBody.items.some((i) => i.userId === PLAIN_USER_ID)).toBe(true);
+
+    // 6. Second add is harmless (200, alreadyActive: true)
+    const add2 = await guarded.send({
+      method: 'POST',
+      path: '/api/v1/admin/harness/local-desk-editors',
+      token: 'tok-admin',
+      body: { email: 'plain-player@example.invalid' },
+    });
+    expect(add2.status).toBe(200);
+    expect((add2.body as { alreadyActive: boolean }).alreadyActive).toBe(true);
+
+    // 7. Switch off works immediately on the very next request + writes audit row
+    const delRes = await guarded.send({
+      method: 'DELETE',
+      path: `/api/v1/admin/harness/local-desk-editors/${PLAIN_USER_ID}`,
+      token: 'tok-admin',
+    });
+    expect(delRes.status).toBe(200);
+    expect(delRes.body).toEqual({ userId: PLAIN_USER_ID, active: false, changed: true });
+
+    const afterOffMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
+    expect(afterOffMe.status).toBe(403);
+
+    const audits = await sql<Array<{ action: string; user_id: string }>>`
+      SELECT action, user_id FROM public.audit_logs
+       WHERE entity_type = 'local_desk_editor' AND entity_id = ${PLAIN_USER_ID}::uuid
+       ORDER BY created_at ASC`;
+    expect(audits).toEqual([
+      { action: 'local_desk_editor.add', user_id: HQ_ADMIN_ID },
+      { action: 'local_desk_editor.disable', user_id: HQ_ADMIN_ID },
+    ]);
+
+    // Cleanup extra test users
+    await sql`DELETE FROM public.users WHERE id = ANY(${sql.array([...badUsers.map((u) => u.id), dup1, dup2])}::uuid[])`;
+  });
 });

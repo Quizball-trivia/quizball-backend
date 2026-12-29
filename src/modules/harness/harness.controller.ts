@@ -30,6 +30,11 @@ import { transfers, type TransfersQuery, type TransfersReport } from './harness.
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { countries } from './harness.countries.js';
 import { localDesk, type LocalDeskActor } from './harness.local-desk.js';
+import {
+  localDeskEditorsService,
+  type LocalDeskEditorAddBody,
+  type LocalDeskEditorParam,
+} from './harness.local-desk-editors.js';
 import type {
   LocalDeskCreateIdeaBody,
   LocalDeskCreateOrderBody,
@@ -556,6 +561,22 @@ export const harnessController = {
   },
   async localDeskCancelIdea(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.cancelIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+  },
+  /** Admin-only management of people who can open /hq/local. */
+  async localDeskEditorsList(_req: Request, res: Response): Promise<void> {
+    res.json(await localDeskEditorsService.list());
+  },
+  async localDeskEditorsAdd(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    const result = await localDeskEditorsService.add(req.validated.body as LocalDeskEditorAddBody, actorId);
+    res.status(result.alreadyActive ? 200 : 201).json(result);
+  },
+  async localDeskEditorsDisable(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    const { userId: targetId } = req.validated.params as LocalDeskEditorParam;
+    res.json(await localDeskEditorsService.disable(targetId, actorId));
   },
 };
 

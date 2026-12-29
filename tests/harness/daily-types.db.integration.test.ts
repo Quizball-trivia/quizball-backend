@@ -2,7 +2,7 @@ import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 import { ONE_OF_EACH, career, chain, clues, countdown, inAll, lineUp, statement } from './daily-types.fixtures.js';
-import type { Step, TypeDraft } from '../../src/modules/harness/harness.daily-types.rules.js';
+import { wordsOf, type Step, type TypeDraft } from '../../src/modules/harness/harness.daily-types.rules.js';
 
 /**
  * The Daily questions maker on real Postgres: a day's drafts go through every step, answered through the function the
@@ -675,5 +675,101 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await dailyTypes.byKind()).get('true_false')).toMatchObject({ waiting: 1, checking: 0, live: 0 });
     await through();
     expect((await dailyTypes.byKind()).get('true_false')).toMatchObject({ waiting: 0, live: 1, lastLive: expect.any(Date) });
+  });
+
+  it('publishes a remapped countdown into said.import_origin.target_category_id and native undo restores the original category and content', async () => {
+    const d = countdown();
+    const id = await add(d, { category: CLOSED });
+    await s()`UPDATE questions SET explanation = ${s().json({ en: 'Original moon note' })} WHERE id = ${id}`;
+    const orig = await question(id);
+    const localizedPrompt = inAll((d.prompt as J).en);
+    const localizedPayload = {
+      ...(d.payload as J),
+      prompt: localizedPrompt,
+      answer_groups: ((d.payload as J).answer_groups as J[]).map((g) => ({ ...g, display: inAll(g.display.en) })),
+    };
+    await s()`
+      INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, said)
+      VALUES (
+        ${id}, 'countdown_list', 'judge', ${wordsOf(d)},
+        ${s().json({ prompt: orig.prompt, payload: orig.payload, explanation: orig.explanation, category_id: CLOSED, difficulty: d.difficulty })},
+        ${s().json({ prompt: localizedPrompt, payload: localizedPayload })},
+        ${s().json({ wrote: ['model-external'], import_origin: { source: 'moon-archive', original_category_id: CLOSED, target_category_id: OPEN } })}
+      )`;
+
+    const steps = await through();
+    expect(steps).toEqual(['judge', 'answer', 'facts', 'read']);
+
+    const live = await question(id);
+    expect(live.status).toBe('published');
+    expect(live.category_id).toBe(OPEN);
+    expect(live.explanation).toBeNull();
+    expect(Object.keys(live.prompt)).toHaveLength(12);
+    expect(await line(id)).toMatchObject({
+      state: 'published',
+      before: { category_id: CLOSED, explanation: { en: 'Original moon note' } },
+      after: { category_id: OPEN },
+    });
+
+    expect(await dailyTypes.undo({ ids: [id] }, 'Nino')).toMatchObject({ undone: 1 });
+    expect(await question(id)).toEqual(orig);
+    expect(await line(id)).toMatchObject({ state: 'undone', undone_by: 'Nino' });
+  });
+
+  it('refuses invalid, inactive, market-only, featured, or non-drawn import target_category_id instead of publishing elsewhere', async () => {
+    const MARKET_ONLY = '7a7a7a7a-7777-4777-8777-7777777a7a04';
+    const FEATURED = '7a7a7a7a-7777-4777-8777-7777777a7a05';
+    const MISSING = '7a7a7a7a-7777-4777-8777-7777777a7a99';
+    await s()`INSERT INTO categories (id, slug, name, is_active, market, market_only) VALUES (${MARKET_ONLY}, 'moon-local', ${s().json({ en: 'moon-local' })}, true, 'ge', true) ON CONFLICT (id) DO NOTHING`;
+    await s()`INSERT INTO categories (id, slug, name, is_active) VALUES (${FEATURED}, 'moon-featured', ${s().json({ en: 'moon-featured' })}, true) ON CONFLICT (id) DO NOTHING`;
+    await s()`INSERT INTO featured_categories (category_id, sort_order) VALUES (${FEATURED}, 1) ON CONFLICT (category_id) DO NOTHING`;
+
+    const seedReady = async (d: TypeDraft, origCat: string, target: unknown) => {
+      const id = await add(d, { category: origCat });
+      const orig = await question(id);
+      const p = d.payload as J;
+      const localizedPrompt = inAll((d.prompt as J).en);
+      const localizedPayload = d.kind === 'career_path'
+        ? { ...p, clubs: (p.clubs as J[]).map((c) => inAll(c.en)), display_answer: inAll(p.display_answer.en) }
+        : { ...p, prompt: localizedPrompt, answer_groups: (p.answer_groups as J[]).map((g) => ({ ...g, display: inAll(g.display.en) })) };
+      await s()`
+        INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, said)
+        VALUES (
+          ${id}, ${d.kind}, 'ready', ${wordsOf(d)},
+          ${s().json({ prompt: orig.prompt, payload: orig.payload, explanation: orig.explanation, category_id: origCat, difficulty: d.difficulty })},
+          ${s().json({ prompt: localizedPrompt, payload: localizedPayload })},
+          ${s().json({ import_origin: { source: 'moon-archive', target_category_id: target } })}
+        )`;
+      return id;
+    };
+
+    try {
+      const badId = await seedReady(countdown(['Crater A', 'Crater B', 'Crater C', 'Crater D', 'Crater E', 'Crater F'], 'Which clubs won Crater Shield 2041?'), CLOSED, 'not-a-uuid');
+      const missingId = await seedReady(countdown(['Dust A', 'Dust B', 'Dust C', 'Dust D', 'Dust E', 'Dust F'], 'Which clubs won Dust Shield 2042?'), CLOSED, MISSING);
+      const closedId = await seedReady(countdown(['Orbit A', 'Orbit B', 'Orbit C', 'Orbit D', 'Orbit E', 'Orbit F'], 'Which clubs won Orbit Shield 2043?'), OPEN, CLOSED);
+      const marketId = await seedReady(countdown(['Comet A', 'Comet B', 'Comet C', 'Comet D', 'Comet E', 'Comet F'], 'Which clubs won Comet Shield 2044?'), CLOSED, MARKET_ONLY);
+      const featuredId = await seedReady(countdown(['Vega A', 'Vega B', 'Vega C', 'Vega D', 'Vega E', 'Vega F'], 'Which clubs won Vega Shield 2045?'), CLOSED, FEATURED);
+      // careerPath only draws from [HOME], so targeting OPEN must be refused instead of silently re-homing to HOME.
+      const wrongGameId = await seedReady(career('Luma Solari'), CLOSED, OPEN);
+
+      expect(await dailyTypes.publish()).toEqual([]);
+
+      const cases: Array<[string, string, RegExp]> = [
+        [badId, CLOSED, /not a valid category ID/i],
+        [missingId, CLOSED, /does not exist/i],
+        [closedId, OPEN, /not live for daily games/i],
+        [marketId, CLOSED, /not live for daily games/i],
+        [featuredId, CLOSED, /not live for daily games/i],
+        [wrongGameId, CLOSED, /not drawn by Career Path/i],
+      ];
+      for (const [id, origCat, rx] of cases) {
+        expect(await line(id)).toMatchObject({ state: 'refused', reason: expect.stringMatching(rx) });
+        expect(await question(id)).toMatchObject({ status: 'draft', category_id: origCat });
+      }
+    } finally {
+      await s()`DELETE FROM featured_categories WHERE category_id = ${FEATURED}`;
+      await s()`DELETE FROM questions WHERE category_id = ANY(${[MARKET_ONLY, FEATURED]}::uuid[])`;
+      await s()`DELETE FROM categories WHERE id = ANY(${[MARKET_ONLY, FEATURED]}::uuid[])`;
+    }
   });
 });

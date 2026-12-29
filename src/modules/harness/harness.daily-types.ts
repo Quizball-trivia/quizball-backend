@@ -213,6 +213,21 @@ export function stillFits(now: { status: string; visibility: string; ranked_elig
 }
 
 const model = (step: unknown) => String((step as J | undefined)?.model ?? '').slice(0, 80);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Validates `said.import_origin.target_category_id`: must exist, be live (`drawn`), and be drawn by this game. */
+async function targetCategory(tx: Db, kind: TypeKind, raw: unknown): Promise<{ category: string | null; why: { state: 'refused'; reason: string } | null }> {
+  if (typeof raw !== 'string' || !UUID.test(raw)) return { category: null, why: { state: 'refused', reason: 'Import target category is not a valid category ID' } };
+  const [cat] = await tx<Array<{ id: string; open: boolean }>>`SELECT c.id::text AS id, ${drawn(tx)} AS open FROM categories c WHERE c.id = ${raw}::uuid`;
+  if (!cat) return { category: null, why: { state: 'refused', reason: 'Import target category does not exist' } };
+  if (!cat.open) return { category: null, why: { state: 'refused', reason: 'Import target category is not live for daily games' } };
+  const [cfg] = await tx<Array<{ ids: string[] }>>`
+    SELECT ARRAY(SELECT lower(x) FROM jsonb_array_elements_text(CASE jsonb_typeof(settings -> 'categoryIds') WHEN 'array' THEN settings -> 'categoryIds' ELSE '[]'::jsonb END) x) AS ids
+      FROM daily_challenge_configs WHERE challenge_type = ${TYPE_KINDS[kind].daily}`;
+  if (cfg && cfg.ids.length > 0 && !cfg.ids.includes(cat.id.toLowerCase())) {
+    return { category: null, why: { state: 'refused', reason: `Import target category is not drawn by ${TYPE_KINDS[kind].name}` } };
+  }
+  return { category: cat.id, why: null };
+}
 /** A chain walked once more as the game walks it, on what it knows at this moment. */
 async function chainFault(next: TypeDraft): Promise<ReturnType<typeof chainNow>> {
   const { men, between } = await passChainNow(next.payload as Parameters<typeof passChainNow>[0]);
@@ -232,10 +247,21 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const before = await beforeOf(tx, tx`q.type = ${row.kind} AND q.status = 'published' AND q.updated_at > (SELECT created_at - interval '1 hour' FROM harness.type_drafts WHERE id = ${id})`);
   const twin = await findTwin(asBefore(row.question_id, next), before);
   const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, twin ? [twin] : [], row.question_id) ?? (row.kind === 'pass_chain' ? await chainFault(next) : null);
-  const home = (await homes(tx)).get(row.kind);
-  const category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
-  const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
-  const why = no ?? (open!.yes ? null : { state: 'dropped' as const, reason: 'No daily asks questions of its category now' });
+  const origin = row.said && typeof row.said.import_origin === 'object' && row.said.import_origin !== null ? row.said.import_origin as J : null;
+  const hasTarget = origin !== null && origin.target_category_id !== undefined && origin.target_category_id !== null;
+  let category: string | null = null;
+  let categoryWhy: { state: 'refused' | 'dropped'; reason: string } | null = null;
+  if (hasTarget) {
+    const checked = await targetCategory(tx, row.kind, origin.target_category_id);
+    category = checked.category;
+    categoryWhy = checked.why;
+  } else {
+    const home = (await homes(tx)).get(row.kind);
+    category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
+    const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
+    if (!open!.yes) categoryWhy = { state: 'dropped', reason: 'No daily asks questions of its category now' };
+  }
+  const why = no ?? categoryWhy;
   // Read again and locked right before anything is written: switched off, the draft stays as it is, neither in the game nor refused.
   const barrier = await rulesNow(tx, true);
   if (!barrier.on || barrier.off.includes(row.kind)) return null;

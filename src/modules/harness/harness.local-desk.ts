@@ -362,40 +362,6 @@ function buildReviewCountsMap(
   return reviewCountsByCountry;
 }
 
-async function fetchLiveCounts(db: Db, actorId: string, selectedCountry: string, todayGe: string) {
-  const [marketRows, countRows, todayRow] = await Promise.all([
-    db<Array<{ market: string }>>`SELECT DISTINCT market FROM harness.local_desk_summaries`,
-    db<Array<{ market: string; n: number }>>`
-      SELECT c.market, count(*)::int AS n
-        FROM harness.local_desk_cards c
-       WHERE c.out_at IS NULL
-         AND NOT EXISTS (
-           SELECT 1 FROM harness.content_marks m
-            WHERE m.game = 'local-' || c.challenge_type
-              AND m.shelf = 'home:' || c.market
-              AND m.item_id = c.question_id::text
-              AND m.member_id = ${actorId}
-         )
-       GROUP BY c.market`,
-    db<Array<{ n: number }>>`
-      SELECT count(*)::int AS n
-        FROM harness.local_desk_decisions
-       WHERE editor_id = ${actorId}::uuid
-         AND undone_at IS NULL
-         AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
-  ]);
-
-  const reviewCountsByCountry = buildReviewCountsMap(
-    marketRows.map((r) => r.market),
-    countRows,
-  );
-  return {
-    reviewCountsByCountry,
-    reviewTotal: reviewCountsByCountry[selectedCountry] ?? 0,
-    reviewedToday: todayRow[0]?.n ?? 0,
-  };
-}
-
 interface StoredMarkPreImage {
   game: string;
   shelf: string;
@@ -650,9 +616,8 @@ export const localDesk = {
     await assertEnabled();
     const actor = assertActor(actorInput);
     const mapped = mapReviewToMark(body);
-    const todayGe = georgiaDay();
 
-    return withStatementTimeout(async (tx) => {
+    const committed = await withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
       const [card] = await db<StoredCardRow[]>`
         SELECT challenge_type, market, question_id, difficulty, all_passed, has_failed,
@@ -829,8 +794,6 @@ export const localDesk = {
           )`;
       }
 
-      const counts = await fetchLiveCounts(db, actor.id, body.market, todayGe);
-
       return {
         decisionId,
         itemId,
@@ -843,9 +806,17 @@ export const localDesk = {
         reportedToCheckLine: reportId !== null,
         reportId,
         by: actor.name,
-        ...counts,
       };
     }, READ_MS);
+
+    const desk = await this.read(actor, { country: body.market });
+    return {
+      ...committed,
+      reviewTotal: desk.reviewTotal,
+      reviewCountsByCountry: desk.reviewCountsByCountry,
+      reviewedToday: desk.reviewedToday,
+      desk,
+    };
   },
 
   /**
@@ -856,9 +827,8 @@ export const localDesk = {
   async undoDecision(decisionId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
-    const todayGe = georgiaDay();
 
-    return withStatementTimeout(async (tx) => {
+    const committed = await withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
       const [dec] = await db<
         Array<{
@@ -1075,8 +1045,6 @@ export const localDesk = {
            SET undone_at = now()
          WHERE id = ${decisionId}::uuid`;
 
-      const counts = await fetchLiveCounts(db, actor.id, dec.market, todayGe);
-
       return {
         decisionId,
         itemId: dec.question_id,
@@ -1085,9 +1053,17 @@ export const localDesk = {
         country: dec.market,
         undone: true,
         restoredMarkets: wasHardStop ? marketsToRestore.map((h) => h.market) : [],
-        ...counts,
       };
     }, READ_MS);
+
+    const desk = await this.read(actor, { country: committed.market });
+    return {
+      ...committed,
+      reviewTotal: desk.reviewTotal,
+      reviewCountsByCountry: desk.reviewCountsByCountry,
+      reviewedToday: desk.reviewedToday,
+      desk,
+    };
   },
 
   /** Step 3: "Make these" order creation with strict nightly caps (5/game+country, 20/night). */
@@ -1105,7 +1081,7 @@ export const localDesk = {
     const gMeta = GAME_META[game];
     const orderName = body.name?.trim() || `${cMeta?.name ?? body.market.toUpperCase()} · ${body.count} ${gMeta.unit}`;
 
-    return withStatementTimeout(async (tx) => {
+    const created = await withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
       await db`SELECT pg_advisory_xact_lock(hashtext(${ORDER_LOCK}))`;
 
@@ -1150,23 +1126,26 @@ export const localDesk = {
         createdAt: row.created_at.toISOString(),
       };
     }, READ_MS);
+
+    const desk = await this.read(actor, { country: body.market });
+    return { ...created, desk };
   },
 
   async cancelOrder(orderId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
 
-    return withStatementTimeout(async (tx) => {
+    const cancelled = await withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
       await db`SELECT pg_advisory_xact_lock(hashtext(${ORDER_LOCK}))`;
 
-      const [existing] = await db<Array<{ id: string; state: string; editor_id: string }>>`
-        SELECT id, state, editor_id FROM harness.local_desk_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
+      const [existing] = await db<Array<{ id: string; market: string; state: string; editor_id: string }>>`
+        SELECT id, market, state, editor_id FROM harness.local_desk_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
       if (!existing) throw new NotFoundError('Order not found.');
       if (!actor.isAdmin && existing.editor_id !== actor.id) {
         throw new AuthorizationError('You can only cancel your own orders.');
       }
-      if (existing.state === 'cancelled') return { id: orderId, state: 'cancelled' as const };
+      if (existing.state === 'cancelled') return { id: orderId, state: 'cancelled' as const, market: existing.market };
       if (existing.state === 'done') throw new ValidationError('Completed orders cannot be cancelled.');
 
       await db`
@@ -1174,8 +1153,11 @@ export const localDesk = {
            SET state = 'cancelled', cancelled_at = now()
          WHERE id = ${orderId}::uuid`;
 
-      return { id: orderId, state: 'cancelled' as const };
+      return { id: orderId, state: 'cancelled' as const, market: existing.market };
     }, READ_MS);
+
+    const desk = await this.read(actor, { country: cancelled.market });
+    return { ...cancelled, desk };
   },
 
   /** Step 4: "My own idea" — without a connected AI seat, makes zero AI calls and returns honest message. */
@@ -1237,17 +1219,17 @@ export const localDesk = {
     }
 
     const plan = localDeskIdeaPlanSchema.parse(idea.plan);
-    const order = await this.createOrder(
+    const orderResult = await this.createOrder(
       { game: plan.game, market: plan.country, count: plan.count, difficulty: plan.difficulty, topic: idea.prompt },
       actor,
     );
 
     await sql`
       UPDATE harness.local_desk_ideas
-         SET status = 'ordered', order_id = ${order.id}::uuid
+         SET status = 'ordered', order_id = ${orderResult.id}::uuid
        WHERE id = ${ideaId}::uuid`;
 
-    return { ideaId, status: 'ordered' as const, order };
+    return { ideaId, status: 'ordered' as const, order: orderResult, desk: orderResult.desk };
   },
 
   async cancelIdea(ideaId: string, actorInput: LocalDeskActor | null | undefined) {

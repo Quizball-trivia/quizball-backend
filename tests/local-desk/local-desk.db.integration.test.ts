@@ -327,17 +327,22 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     );
     expect(withdrawn.reviewCountsByCountry).toMatchObject({ ge: 0, tr: 1, es: 0, br: 0 });
     expect(withdrawn.reviewedToday).toBe(1);
+    // Rule 2: review returns the complete fresh desk view for its country (needs already updated to count: 1!)
+    expect(withdrawn.desk.selectedCountry).toBe('ge');
+    expect(withdrawn.desk.reviewQueue).toHaveLength(0);
+    expect(withdrawn.desk.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')).toMatchObject({
+      have: 29,
+      target: 30,
+      count: 1,
+    });
 
-    const afterWithdraw = await localDesk.read(actor1, { country: 'ge' });
-    const geNeed = afterWithdraw.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop');
-    expect(geNeed).toMatchObject({ have: 29, target: 30, count: 1 });
-
-    // 6D: Undo -> shortage IMMEDIATELY disappears back to 0!
+    // 6D: Undo -> complete fresh desk view immediately removes the shortage back to 0 and restores the card!
     const undone = await localDesk.undoDecision(withdrawn.decisionId, actor1);
     expect(undone.market).toBe('ge');
     expect(undone.reviewCountsByCountry).toMatchObject({ ge: 1, tr: 1, es: 0 });
-    const afterUndo = await localDesk.read(actor1, { country: 'ge' });
-    expect(afterUndo.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')).toBeUndefined();
+    expect(undone.desk.selectedCountry).toBe('ge');
+    expect(undone.desk.reviewQueue).toHaveLength(1);
+    expect(undone.desk.needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')).toBeUndefined();
 
     // 6A: Decide Good once, then try deciding the SAME card again -> 409 "Already done." (never double-counted!)
     const first = await localDesk.review(

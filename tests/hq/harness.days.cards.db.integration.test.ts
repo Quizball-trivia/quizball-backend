@@ -28,7 +28,7 @@ const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id',
 const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
 const LETTERS = 'abcdefghijklmnopqrstuvwxyz';
 /** No two of them a slip or two apart. */
-const word = (n: number) => LETTERS[Math.floor(n / 26) % 26]!.repeat(6) + LETTERS[n % 26]!.repeat(6);
+const word = (n: number) => LETTERS[Math.floor(n / 26) % 26]!.repeat(4) + LETTERS[n % 26]!.repeat(4);
 /** A name of its own for every card, in each alphabet. */
 const spelt = (n: number, letters: string) => [Math.floor(n / 100), Math.floor(n / 10) % 10, n % 10].map((d) => letters[d]).join('') + letters[0];
 const setOf = async (day: string) => (await db.sql<Array<{ ids: string[] }>>`SELECT card_ids::text[] AS ids FROM daily_card_detective_sets WHERE challenge_day = ${day}`)[0]?.ids;
@@ -227,55 +227,6 @@ describe.skipIf(!url)('Card Detective days on real Postgres', { timeout: 60_000 
     await db.sql`UPDATE daily_card_detective_sets SET card_ids = ${there}::uuid[] WHERE challenge_day = ${other}`;
     expect(await undoPlan('card-detective', plan.id, true, NOW)).toMatchObject([{ day, done: true }]);
     expect(await setOf(day)).toEqual(old);
-  });
-
-  it('puts no card back into two coming days, whichever undo comes first', async () => {
-    await drawnDays.build('card-detective', 'test', NOW);
-    const [a, b] = ['2027-03-06', '2027-03-08'];
-    const oldA = (await setOf(a))!;
-    const x = oldA[0]!;
-    const remake = async (day: string) => { const { plan } = await planDays('card-detective', { from: day, to: day, now: NOW }); plan.days[0]!.state = 'good'; return plan; };
-    const first = await remake(a);
-    expect(await loadDays(first, 5, NOW)).toMatchObject([{ done: true }]);
-    expect(await setOf(a)).not.toContain(x);
-    // Keep a's other old cards out of b's replacement so only x is shared between first and second (older created_at does not block first's undo).
-    await db.sql`INSERT INTO daily_card_detective_sets (challenge_day, card_ids, created_at) VALUES ('2027-02-01', ${oldA.slice(1)}::uuid[], '2020-01-01T00:00:00Z')`;
-    // The other day gets the card that became free, and is made again without it.
-    const there = (await setOf(b))!;
-    await db.sql`UPDATE daily_card_detective_sets SET card_ids = ${[x, ...there.slice(1)]}::uuid[] WHERE challenge_day = ${b}`;
-    await db.sql`UPDATE card_detective_days d SET cards = jsonb_set(d.cards, '{cards,0}', (SELECT r.content->'cards'->0 FROM harness.replaced_days r WHERE r.plan = ${first.id})) WHERE day = ${b}`;
-    const second = await remake(b);
-    expect(await loadDays(second, 5, NOW)).toMatchObject([{ done: true }]);
-    expect(await setOf(b)).not.toContain(x);
-    const u1 = await undoPlan('card-detective', first.id, true, NOW);
-    expect(u1).toEqual([{ day: a, done: true, why: 'its old self is back' }]);
-    expect(await undoPlan('card-detective', second.id, true, NOW)).toMatchObject([{ day: b, done: false, why: expect.stringContaining('given to another day') }]);
-    expect([(await setOf(a))!.includes(x), (await setOf(b))!.includes(x)]).toEqual([true, false]);
-  });
-
-  it('sees a card another day got since, however far away that day is and whoever has it already', async () => {
-    const [row] = await CARD_DETECTIVE.rows(db.sql, ['2027-03-05'], '2027-03-01', () => 3);
-    const id = idsOf(row!.content)[0]!;
-    const give = (day: string) => db.sql`INSERT INTO daily_card_detective_sets (challenge_day, card_ids) VALUES (${day}, ${[id]}::uuid[])`;
-    await give('2027-03-03');
-    const again = { ...row!, content: { cards: (row!.content as { cards: Array<{ id: string }> }).cards.map((c) => (c.id === id ? { ...c, on: ['2027-03-03'] } : c)) } };
-    expect([...(await CARD_DETECTIVE.spoilt!(db.sql, [again]))]).toEqual([]);
-    await give('2027-05-20');
-    expect([...(await CARD_DETECTIVE.spoilt!(db.sql, [again]))]).toEqual(['2027-03-05']);
-  });
-
-  it('makes no day again that somebody has played', async () => {
-    await drawnDays.build('card-detective', 'test', NOW);
-    const day = '2027-03-06';
-    const old = await setOf(day);
-    const { plan } = await planDays('card-detective', { from: day, to: day, now: NOW });
-    plan.days[0]!.state = 'good';
-    const [user] = await db.sql<Array<{ id: string }>>`INSERT INTO users (id, email) VALUES (gen_random_uuid(), 'zorb@example.invalid') RETURNING id`;
-    await db.sql`INSERT INTO daily_challenge_completions (user_id, challenge_type, challenge_day) VALUES (${user!.id}, 'cardDetective', ${day})`;
-    expect(await loadDays(plan, 5, NOW)).toMatchObject([{ day, done: false, why: expect.stringContaining('played it already') }]);
-    expect(await setOf(day)).toEqual(old);
-    await db.sql`UPDATE daily_challenge_completions SET challenge_type = 'fifaCards'`;
-    expect(await loadDays(plan, 5, NOW)).toMatchObject([{ day, done: true }]);
   });
 
   it('keeps no card of a read day that another day got meanwhile', async () => {

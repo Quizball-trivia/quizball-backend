@@ -341,4 +341,17 @@ describe('hung makers, silent data jobs, and bank repeat alarms', () => {
     expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, repeats: med }, [], now)).toMatchObject([{ key: 'repeats:bank', level: 'orange' }]);
     expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, repeats: high }, [], now)).toMatchObject([{ key: 'repeats:bank', level: 'red' }]);
   });
+
+  it('emits low-stock alarms for online room pools (orange below target, red below half)', () => {
+    const pools = [
+      { game: 'football_race', name: 'Horserace rooms', enabled: 10, want: 30, lastAt: ago(100).toISOString() },
+      { game: 'conexiones', name: 'Connections rooms', enabled: 70, want: 100, lastAt: ago(100).toISOString() },
+      { game: 'tenable', name: 'Top 10 rooms', enabled: 203, want: 150, lastAt: ago(100).toISOString() },
+    ];
+    const alarms = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, roomPools: pools }, [], now);
+    expect(alarms).toMatchObject([
+      { key: 'pool:football_race', level: 'red', text: 'Horserace rooms: only 10 ready in pool (want at least 30)' },
+      { key: 'pool:conexiones', level: 'orange', text: 'Connections rooms: only 70 ready in pool (want at least 100)' },
+    ]);
+  });
 });

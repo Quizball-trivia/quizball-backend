@@ -270,8 +270,9 @@ const readQuestionsWait = async (tx: Db, now: Date): Promise<QuestionsWait> => (
                AND finished_at > ${now}::timestamptz - interval '14 days') w) q`)[0];
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
+export interface RoomPoolStock { game: string; name: string; enabled: number; want: number; lastAt: string | null }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; alarms: Alarm[] }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -349,6 +350,40 @@ export function makerOutputSilent(
   return now.getTime() - sinceMs > rule.days * DAY ? { since: new Date(sinceMs), maxDays: rule.days } : null;
 }
 
+/** Minimum enabled items expected in multiplayer/friends room pools before HQ warns. */
+const ROOM_POOL_TARGETS: ReadonlyArray<{ game: string; name: string; want: number }> = [
+  { game: 'football_race', name: 'Horserace rooms', want: 30 },
+  { game: 'conexiones', name: 'Connections rooms', want: 100 },
+  { game: 'darts501', name: 'Darts 501 rooms', want: 80 },
+  { game: 'dato_falso', name: 'Odd One Out rooms', want: 150 },
+  { game: 'tenable', name: 'Top 10 rooms', want: 150 },
+];
+
+const readRoomPools = async (tx: Db): Promise<RoomPoolStock[]> => {
+  const rows = await tx<Array<{ game: string; enabled: number; last_at: Date | null }>>`
+    SELECT game, count(*) FILTER (WHERE enabled)::int AS enabled, max(created_at) AS last_at
+      FROM public.room_pool
+     WHERE game = ANY(${ROOM_POOL_TARGETS.map((t) => t.game)}::text[])
+     GROUP BY game`;
+  const byGame = new Map(rows.map((r) => [r.game, r]));
+  return ROOM_POOL_TARGETS.map((t) => {
+    const r = byGame.get(t.game);
+    return { game: t.game, name: t.name, enabled: r?.enabled ?? 0, want: t.want, lastAt: r?.last_at ? new Date(r.last_at).toISOString() : null };
+  });
+};
+
+/** Pure: low-stock alarms for multiplayer/friends room pools. Red when below half of target, orange below target. */
+export function roomPoolAlarms(pools: readonly RoomPoolStock[]): Alarm[] {
+  return pools
+    .filter((p) => p.enabled < p.want)
+    .map((p): Alarm => ({
+      key: `pool:${p.game}`,
+      name: p.name,
+      level: p.enabled * 2 < p.want ? 'red' : 'orange',
+      ...same(`${p.name}: only ${p.enabled} ready in pool (want at least ${p.want})`),
+    }));
+}
+
 /** Pure: what a person must hear of. Each has one key for as long as it lasts, so it is said once. */
 export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, makers: readonly MakerView[], now: Date, gpt: GptWait | null = null): Alarm[] {
   const outputs = b.outputs.flatMap((o): Alarm[] => {
@@ -410,11 +445,12 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
           ...same(`${b.repeats.ratePct}% of new questions in ${b.repeats.windowDays} days (${b.repeats.likelyRepeats} of ${b.repeats.checked}) look like repeats of the bank (goal under 1%)`),
         }]
       : [];
+  const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats: RepeatsSummary; at: string }
+interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats: RepeatsSummary; roomPools: RoomPoolStock[]; at: string }
 /** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
@@ -427,6 +463,7 @@ const readSupply = async (today: string): Promise<Supply> => {
     kickOff: await bounded(readShortage),
     lists: await bounded((tx) => checkLists(today, tx)),
     repeats: await bounded((tx) => readBankRepeats(tx, dbNow)),
+    roomPools: await bounded(readRoomPools),
     at,
   };
 };
@@ -520,7 +557,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
     : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
-  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists, repeats: stock.repeats };
+  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists, repeats: stock.repeats, roomPools: stock.roomPools };
   return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now, gptWait(questionsWait, now)) };
 }
 

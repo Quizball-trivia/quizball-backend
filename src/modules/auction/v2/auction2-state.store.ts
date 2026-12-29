@@ -24,6 +24,12 @@ const LOCK_TTL_MS = 5_000;
 // Bot bids, clock expiry and human bids for one match land together; a short
 // bounded wait serialises them instead of failing the losers.
 const LOCK_ACQUIRE_WAIT_MS = 3_000;
+/**
+ * For what a player does. Nobody repeats it for him, and a busy server can go seconds without letting the lock go;
+ * past the lock's own life, so one left by a dead server is outlived too. Timers keep the short wait: they are tried
+ * again by themselves, and a waiting one holds up the timers of every other table on its server.
+ */
+export const AUCTION2_PLAYER_LOCK_WAIT_MS = 6_000;
 const LOCK_ACQUIRE_STEP_MS = 40;
 const SLOW_LOCK_LOG_MS = 500;
 export const AUCTION2_ACTIVE_MATCHES_KEY = 'auction2:matches:active';
@@ -212,21 +218,29 @@ async function save(
   // Listed before the match counts as over: a crash right after must not leave a finished match nobody saves.
   if (saved.phase === 'finished') await requireRedis().zAdd(AUCTION2_UNSAVED_MATCHES_KEY, { score: Date.now() + UNSAVED_FIRST_RETRY_MS, value: saved.matchId });
   await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, saved.phase === 'finished' ? AUCTION2_UNSAVED_STATE_TTL_SECONDS : AUCTION2_MATCH_STATE_TTL_SECONDS, options);
-  if (saved.phase === 'finished') await clearIndexes(saved);
-  else await index(saved);
+  try {
+    if (saved.phase === 'finished') await clearIndexes(saved);
+    else await index(saved);
+  } catch (error) {
+    // The change itself is saved: failing now would hide it from the table and leave its timers unplanned.
+    // The next save writes the lists again; `markSaved` clears those of a finished match.
+    if (!options.heldLock) throw error;
+    logger.warn({ err: error, matchId: saved.matchId }, 'Auction 2.0: match lists not updated');
+  }
   return saved;
 }
 
 async function withLock<T>(
   matchId: string,
   fn: (lock: { key: string; token: string }) => Promise<T>,
-  op?: string
+  op?: string,
+  lockWaitMs = LOCK_ACQUIRE_WAIT_MS
 ): Promise<T> {
   const lockKey = auction2MatchLockKey(matchId);
   const startedAt = performance.now();
   let lock: Awaited<ReturnType<typeof acquireLockWithin>>;
   try {
-    lock = await acquireLockWithin(lockKey, LOCK_TTL_MS, LOCK_ACQUIRE_WAIT_MS, LOCK_ACQUIRE_STEP_MS);
+    lock = await acquireLockWithin(lockKey, LOCK_TTL_MS, lockWaitMs, LOCK_ACQUIRE_STEP_MS);
   } catch (error) {
     const waitMs = Math.round(performance.now() - startedAt);
     logger.warn({ err: error, matchId, op, waitMs }, 'Auction 2.0 lock acquisition errored');
@@ -262,7 +276,7 @@ async function withLock<T>(
 async function mutate<T>(
   matchId: string,
   mutator: (state: Auction2MatchState) => Auction2Mutation<T> | Promise<Auction2Mutation<T>>,
-  options: { now?: () => Date; onMissingState?: () => T | Promise<T>; op?: string } = {}
+  options: { now?: () => Date; onMissingState?: () => T | Promise<T>; op?: string; lockWaitMs?: number } = {}
 ): Promise<T> {
   return withLock(matchId, async (lock) => {
     const loaded = await loadRaw(matchId);
@@ -292,7 +306,7 @@ async function mutate<T>(
     }
     replacedRaw.set(saved, raw);
     return mutation.map(saved);
-  }, options.op);
+  }, options.op, options.lockWaitMs);
 }
 
 function before(saved: Auction2MatchState): Auction2MatchState | undefined {
@@ -327,6 +341,8 @@ export const auction2StateStore = {
   },
   async markSaved(matchId: string): Promise<void> {
     const redis = requireRedis();
+    // First, so that the sweep comes back for lists the finish itself could not clear.
+    await clearIndexes(matchId);
     await redis.zRem(AUCTION2_UNSAVED_MATCHES_KEY, matchId);
     await redis.expire(auction2MatchStateKey(matchId), AUCTION2_MATCH_STATE_TTL_SECONDS);
   },

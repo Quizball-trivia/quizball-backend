@@ -50,6 +50,8 @@ const ideasMock = vi.hoisted(() => ({
 type ActingMember = { is_founder: boolean; kind?: string; status?: string; name?: string };
 const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', status: 'active', name: 'Nika' } as ActingMember }));
 
+const reader = vi.hoisted(() => ({ waiting: vi.fn(async () => [] as unknown[]), setAside: vi.fn(async () => [] as unknown[]), notReady: vi.fn(async () => null as string | null) }));
+vi.mock('../../src/modules/harness/harness.second-reader.js', async (orig) => ({ ...(await orig<object>()), secondReaderRepo: reader }));
 vi.mock('../../src/modules/harness/harness.repo.js', async (orig) => ({ ...(await orig<object>()), harnessRepo: repo }));
 vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
 const engMock = vi.hoisted(() => ({ list: vi.fn(async () => ({ tasks: [] as unknown[] })), create: vi.fn(async () => ({ id: 't1', number: 1 })) }));
@@ -160,6 +162,30 @@ describe('harness service (CMS Content tab)', () => {
     await harnessService.setPolicy('classic.brief_size', 10, 'u1').catch(() => undefined);
     const o = await harnessService.overview();
     expect(o.classic).toMatchObject({ totalShortage: 70, categories: [{ shortage: 70 }] });
+  });
+
+  it('shows who waits for the second reader, since when, and what it set aside', async () => {
+    const calm = await harnessService.overview();
+    expect(calm.secondReader).toMatchObject({ on: false, waiting: 0, since: null, red: false, setAside: [], setAsideTotal: 0 });
+    repo.classicCap.mockResolvedValue(99); // its own cache entry: the stock is kept per cap
+    reader.waiting.mockResolvedValueOnce([{ category_id: 'c1', n: 3, since: new Date(Date.now() - 3_600_000) }]);
+    reader.setAside.mockResolvedValueOnce([
+      { id: 'i5', category_id: 'c1', difficulty: 'easy', version: 9, updated_at: NOW, total: 1, payload: { prompt: { en: 'Q?' }, options: [] },
+        last_issues: [{ code: 'second-reader', field: 'ka', problem: 'ka, refused by the second reader: another year' }, { field: 'tr', problem: 'clumsy' }] },
+    ]);
+    const o = await harnessService.overview();
+    // c1 has 19 questions and needs 123 for 30 days.
+    expect(o.secondReader).toMatchObject({ waiting: 3, red: true, late: false, short: ['Manchester United'], setAsideTotal: 1, setAside: [{ id: 'i5', version: 9, languages: ['ka', 'tr'], issues: [expect.stringContaining('another year'), 'clumsy'] }] });
+  });
+
+  it('the second reader is turned on only when nothing is in the way, and always off', async () => {
+    repo.setPolicy.mockResolvedValue(true);
+    reader.notReady.mockResolvedValueOnce('The Fact Checker has no model of Claude.');
+    await expect(harnessService.setPolicy('classic.second_reader.on', true, 'u1')).rejects.toThrow(/no model of Claude/);
+    await harnessService.setPolicy('classic.second_reader.on', true, 'u1');
+    expect(repo.setPolicy).toHaveBeenCalledTimes(1);
+    await harnessService.setPolicy('classic.second_reader.on', false, 'u1');
+    expect(repo.setPolicy).toHaveBeenCalledTimes(2);
   });
 
   describe('steering', () => {

@@ -1803,7 +1803,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(Object.values(EMOTE_SETS).flat().sort()).toEqual([...EMOTES].sort());
       const me = await user(500);
       const pack = await offer(me.id, PACK);
-      expect(pack).toMatchObject({ limit: 'account', claimed: false, storeValue: 139_000, quote: { priceCents: 599, coins: 0, totalCoins: 0, converted: [] } });
+      expect(pack).toMatchObject({ limit: 'account', claimed: false, storeValue: null, storeValueCents: null, quote: { priceCents: 599, coins: 0, totalCoins: 0, converted: [] } });
       expect(pack.contents).toHaveLength(21);
       expect((await offer(me.id, PACK, GE)).quote.priceCents).toBe(349);
       const { sessionId } = await checkout(me, PACK);
@@ -1827,7 +1827,6 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const me = await user();
       await grant(me.id, 'zm_cel_funeral');
       const pack = await offer(me.id, PACK);
-      expect(pack.storeValue).toBe(131_000);
       expect(pack.quote.items.map((item) => item.slug)).not.toContain('zm_cel_funeral');
       expect(pack.quote.converted).toEqual([]);
       const { sessionId } = await checkout(me, PACK);
@@ -1852,13 +1851,18 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(quoteHash).not.toBe(all.quoteHash);
     });
 
-    it('sells its items one by one for coins', async () => {
-      const me = await user(13_000);
-      for (const [slug, price] of [['zm_cel_binday', 8_000], ['toxic_emotes_match', 5_000]] as const) {
-        const before = await coins(me.id);
-        await storeService.purchaseWithCoins(me.id, slug, { requestId: randomUUID() });
-        expect(before - (await coins(me.id))).toBe(price);
+    it('never sells one of its items for coins, nor lists it (owner 12-30: money only)', async () => {
+      const me = await user(200_000);
+      const slugs = await packed();
+      expect(slugs).toHaveLength(21);
+      const listed = new Set((await storeService.listProducts()).items.map((item) => item.slug));
+      expect(listed.has(PACK)).toBe(true);
+      for (const slug of slugs) {
+        expect(listed.has(slug), slug).toBe(false);
+        await expect(storeService.purchaseWithCoins(me.id, slug, { requestId: randomUUID() }), slug).rejects.toMatchObject({ statusCode: 409, code: 'earn_only' });
+        expect(await qty(me.id, slug)).toBe(0);
       }
+      expect(await coins(me.id)).toBe(200_000);
     });
   });
 

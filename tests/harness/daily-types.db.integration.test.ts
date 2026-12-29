@@ -482,7 +482,8 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     for (let i = 0; i < 5; i += 1) { await dailyTypes.runDue(late()); await work(); }
     await set('types.on', false);
     await dailyTypes.runDue(late());
-    expect((await line(kept)).state).toBe('ready');
+    // OFF freezes drafts where they are: completed jobs are NOT settled while types.on is OFF.
+    expect((await line(kept)).state).toBe('read');
     expect((await question(kept)).status).toBe('draft');
     await s()`UPDATE questions SET prompt = '{"en": "Somebody wrote this anew."}' WHERE id = ${changed}`;
     await set('types.on', true);
@@ -490,6 +491,44 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await question(kept)).status).toBe('published');
     expect((await question(changed)).status).toBe('draft');
     expect(await line(changed)).toMatchObject({ state: 'dropped', reason: expect.stringContaining('Somebody changed it') });
+  });
+
+  it('freezes completed jobs during settle() when a kind or types.on is OFF, and stops draft intake when switched OFF mid-round', async () => {
+    const [xi, pc, tf] = [await add(lineUp()), await add(chain(), { age: 1 }), await add(statement(), { age: 2 })];
+    await dailyTypes.runDue(late());
+    // Finish the judge job while switches were ON (answer stored on draft, job status = done).
+    await work();
+    // Switch OFF missing_xi and pass_chain BEFORE settle(): their drafts must freeze where they stand while true_false settles.
+    await set('types.missing_xi', false);
+    await set('types.pass_chain', false);
+    expect(await dailyTypes.settle()).toBe(1);
+    expect((await line(tf)).state).toBe('answer');
+    expect((await line(xi)).state).toBe('judge');
+    expect((await line(xi)).job_id).not.toBeNull();
+    expect((await line(pc)).state).toBe('judge');
+    expect((await line(pc)).job_id).not.toBeNull();
+
+    // Turning types.on OFF freezes everything (even true_false).
+    await set('types.missing_xi', true);
+    await set('types.pass_chain', true);
+    await set('types.on', false);
+    expect(await dailyTypes.settle()).toBe(0);
+    expect((await line(xi)).state).toBe('judge');
+    expect((await line(pc)).state).toBe('judge');
+
+    // Turning back ON resumes settlement cleanly.
+    await set('types.on', true);
+    expect(await dailyTypes.settle()).toBe(2);
+    expect((await line(xi)).state).toBe('answer');
+    expect((await line(pc)).state).toBe('answer');
+
+    // Mid-intake switch OFF barrier: first inserted draft flips types.missing_xi OFF -> second missing_xi draft is NOT inserted.
+    const [m1, m2] = [await add(lineUp(undefined, { date: '2042-07-01' }), { age: 3 }), await add(lineUp(undefined, { date: '2042-07-02' }), { age: 4 })];
+    await s().unsafe(`CREATE OR REPLACE FUNCTION test_intake_off() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN UPDATE harness.policies SET value = 'false' WHERE key = 'types.missing_xi'; RETURN NEW; END $$;
+      CREATE TRIGGER test_intake_off AFTER INSERT ON harness.type_drafts FOR EACH ROW WHEN (NEW.kind = 'missing_xi') EXECUTE FUNCTION test_intake_off()`);
+    try { await dailyTypes.runDue(late(10)); } finally { await s().unsafe('DROP TRIGGER test_intake_off ON harness.type_drafts; DROP FUNCTION test_intake_off()'); }
+    const inserted = await s()<Array<{ question_id: string }>>`SELECT question_id FROM harness.type_drafts WHERE question_id = ANY(${[m1, m2]}::uuid[])`;
+    expect(inserted).toHaveLength(1);
   });
 
   const bad = (id: string, shelf = 'types') => s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES ('daily-challenges', ${shelf}, ${id}, 'bad', 'Lena', 'm1')`;

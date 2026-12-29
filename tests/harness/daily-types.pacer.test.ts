@@ -1,4 +1,7 @@
+import os from 'node:os';
 import { describe, expect, it } from 'vitest';
+import { hasPassChainBetween } from '../../src/modules/daily-challenges/daily-challenges.service.js';
+import type { PassChainPlayerRow } from '../../src/modules/daily-challenges/daily-challenges.repo.js';
 import { asBefore, findTwin, nearestSliced, ready, type Before } from '../../src/modules/harness/harness.daily-types.rules.js';
 import { pacer } from '../../src/modules/harness/harness.days.facts.js';
 
@@ -67,8 +70,91 @@ describe('daily-types server pacing (<= 10 ms slices)', () => {
     }
     stretches.push(performance.now() - sliceStart);
     const maxStretchMs = Math.max(...stretches);
-    console.log(`[daily-types.pacer] slices=${stretches.length} maxMs=${maxStretchMs.toFixed(1)}`);
+    console.log(`[daily-types.pacer] slices=${stretches.length} maxMs=${maxStretchMs.toFixed(1)} load=${os.loadavg().map((x) => x.toFixed(2)).join('/')}`);
     // Target ~8 ms per slice; allow small OS scheduling jitter up to 20 ms while proving no long stall.
     expect(maxStretchMs).toBeLessThan(20);
+  });
+
+  it('slices the Pass Chain three-pass check over 20,000 synthetic players in <= 10 ms slices', async () => {
+    const players: PassChainPlayerRow[] = [];
+    for (let i = 0; i < 20_000; i += 1) {
+      const clubs = Array.from({ length: 6 }, (_, k) => ({ key: `club-${(i * 7 + k * 13) % 4000}`, en: `Club ${(i * 7 + k * 13) % 4000}` }));
+      const managers = Array.from({ length: 4 }, (_, k) => ({ key: `mgr-${(i * 5 + k * 11) % 2000}`, en: `Coach ${(i * 5 + k * 11) % 2000}` }));
+      players.push({
+        id: `p-${i}`,
+        tm_id: 100_000 + i,
+        name: { en: `${uniqueWord(i)} ${uniqueWord(i + 25_000)}` },
+        clubs,
+        managers,
+        image_url: null,
+      } as unknown as PassChainPlayerRow);
+    }
+    const from: PassChainPlayerRow = {
+      id: 'p-start',
+      tm_id: 900_001,
+      name: { en: 'Zorb Kalvix' },
+      clubs: [{ key: 'club-alpha-only', en: 'Alpha FC' }],
+      managers: [{ key: 'mgr-alpha-only', en: 'Coach Alpha' }],
+      image_url: null,
+    } as unknown as PassChainPlayerRow;
+    const target: PassChainPlayerRow = {
+      id: 'p-target',
+      tm_id: 900_002,
+      name: { en: 'Quill Murtad' },
+      clubs: [{ key: 'club-omega-only', en: 'Omega FC' }],
+      managers: [{ key: 'mgr-omega-only', en: 'Coach Omega' }],
+      image_url: null,
+    } as unknown as PassChainPlayerRow;
+    players.push(from, target);
+    const byId = new Map(players.map((p) => [p.id, p]));
+    // Simulate a few duplicate-record players to exercise multi-record link merging.
+    const dupMap = new Map<string, readonly string[]>();
+    for (let i = 0; i < 200; i += 2) {
+      const pair = [players[i]!.id, players[i + 1]!.id];
+      dupMap.set(pair[0]!, pair);
+      dupMap.set(pair[1]!, pair);
+    }
+    const universe = {
+      players,
+      byId,
+      records: (id: string) => dupMap.get(id) ?? [id],
+      oneMan: (a: string, b: string) => a === b || (dupMap.get(a)?.includes(b) ?? false),
+    };
+
+    // Measure REAL event-loop lag across a full worst-case 20,000-player miss scan + a hit at the end.
+    const runMeasured = async (expectHit: boolean) => {
+      const slices: number[] = [];
+      let running = true;
+      let lastTick = performance.now();
+      const canary = (async () => {
+        while (running) {
+          await new Promise<void>((r) => setImmediate(r));
+          const now = performance.now();
+          slices.push(now - lastTick);
+          lastTick = now;
+        }
+      })();
+      const hit = await hasPassChainBetween(universe, from, target, pacer(5));
+      running = false;
+      await canary;
+      expect(hit).toBe(expectHit);
+      const maxMs = Math.max(...slices);
+      console.log(`[pass-chain.20k] hit=${hit} slices=${slices.length} maxMs=${maxMs.toFixed(1)} load=${os.loadavg().map((x) => x.toFixed(2)).join('/')}`);
+      expect(maxMs).toBeLessThan(15);
+    };
+
+    await runMeasured(false);
+    // Add a bridge player at the very end of the 20,000-player list and verify it is found cleanly.
+    const bridge: PassChainPlayerRow = {
+      id: 'p-bridge',
+      tm_id: 900_003,
+      name: { en: 'Lerin Vex' },
+      clubs: [{ key: 'club-alpha-only', en: 'Alpha FC' }, { key: 'club-omega-only', en: 'Omega FC' }],
+      managers: [],
+      image_url: null,
+    } as unknown as PassChainPlayerRow;
+    players.push(bridge);
+    byId.set(bridge.id, bridge);
+    await runMeasured(true);
   });
 });

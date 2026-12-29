@@ -184,6 +184,9 @@ async function takeKind(tx: Db, kind: TypeKind, want: number, home: ReadonlyMap<
       const me = asBefore(id, clean);
       const twin = await findTwin(me, before, pace);
       const fault = shapeFaults(clean)[0] ?? (twin ? `The game has it already: “${twin.title.slice(0, 160)}”` : null);
+      // Re-read and lock the policy switches right before inserting a draft so turning OFF stops intake atomically.
+      const barrier = await rulesNow(tx, true);
+      if (!barrier.on || barrier.off.includes(kind)) return { taken, stopped };
       await tx`
         INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, reason, said)
         VALUES (${id}, ${kind}, ${fault ? 'refused' : 'judge'}, ${wordsOf(draft)}, ${json(tx, stored)}, ${json(tx, { prompt: clean.prompt, payload: clean.payload })}, ${fault ?? ''}, ${json(tx, fault ? { code: true } : {})})`;
@@ -335,10 +338,12 @@ export const dailyTypes = {
     return shared;
   },
 
-  /** What the finished jobs brought, one question at a time: one that cannot be read must not hold the others. */
+  /** What the finished jobs brought, one question at a time: OFF freezes drafts where they are (never advances or rejects disabled kinds). */
   async settle(): Promise<number> {
+    const on = await kindsOn();
+    if (on.length === 0) return 0;
     const rows = await sql<Row[]>`
-      SELECT d.* FROM harness.type_drafts d JOIN harness.jobs j ON j.id = d.job_id WHERE d.state = ANY(${[...STEPS]}::text[]) AND d.kind = ANY(${KINDS}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY d.updated_at LIMIT 200`;
+      SELECT d.* FROM harness.type_drafts d JOIN harness.jobs j ON j.id = d.job_id WHERE d.state = ANY(${[...STEPS]}::text[]) AND d.kind = ANY(${on}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY d.updated_at LIMIT 200`;
     let settled = 0;
     const pace = pacer(8);
     for (const row of rows) {
@@ -350,10 +355,16 @@ export const dailyTypes = {
         logger.warn({ err: error, id: row.id, step: row.state }, 'Daily questions: an answer could not be read');
         move = moved(onItsWay(row), null);
       }
-      // Only if nobody else was first: another server, or a person who called it bad.
-      settled += (await sql`
-        UPDATE harness.type_drafts SET state = ${move.state}, after = ${json(sql, { prompt: move.draft.prompt, payload: move.draft.payload })}, said = ${json(sql, move.said)}, tries = ${move.tries}, lost = ${move.lost},
-               reason = ${move.reason}, answer = NULL, job_id = NULL, updated_at = now() WHERE id = ${row.id} AND job_id = ${row.job_id} AND state = ${row.state}`).count;
+      // Re-read and lock the policy switches right before advancing/rejecting a draft so OFF freezes it atomically.
+      settled += await sql.begin(async (t) => {
+        const tx = t as unknown as Db;
+        const barrier = await rulesNow(tx, true);
+        if (!barrier.on || barrier.off.includes(row.kind)) return 0;
+        const res = await tx`
+          UPDATE harness.type_drafts SET state = ${move.state}, after = ${json(tx, { prompt: move.draft.prompt, payload: move.draft.payload })}, said = ${json(tx, move.said)}, tries = ${move.tries}, lost = ${move.lost},
+                 reason = ${move.reason}, answer = NULL, job_id = NULL, updated_at = now() WHERE id = ${row.id} AND job_id = ${row.job_id} AND state = ${row.state}`;
+        return res.count;
+      }) as number;
     }
     return settled;
   },
@@ -432,11 +443,11 @@ export const dailyTypes = {
     })) ?? 0;
   },
 
-  /** The loop's round. Off, it takes in what was already on its way and does nothing with it. */
+  /** The loop's round. Off, freezes all drafts where they are without settling, taking, or publishing. */
   async runDue(now: Date = new Date()): Promise<{ settled: number; live: number; taken: number; jobs: number } | null> {
-    const settled = await dailyTypes.settle();
     const rules = await rulesNow();
     if (!rules.on) return null;
+    const settled = await dailyTypes.settle();
     const live = (await dailyTypes.publish()).length;
     // A day that cannot be taken must not hold what is already on its way.
     const taken = await dailyTypes.takeDay(rules, now).catch((error: unknown) => { logger.warn({ err: error }, 'Daily questions: the drafts of the day could not be taken'); return 0; });

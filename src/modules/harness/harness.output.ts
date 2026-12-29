@@ -559,7 +559,7 @@ const readSupply = async (today: string): Promise<Supply> => {
     return undefined;
   });
   const trebleStale = isRoomGameEnabled('football_treble')
-    ? await bounded((tx) => trebleMen.staleClubs(tx)).catch((err: unknown) => {
+    ? await bounded((tx) => trebleMen.staleClubs(tx, today)).catch((err: unknown) => {
         logger.warn({ err }, 'Football Treble stale-club check skipped after read error');
         return undefined;
       })

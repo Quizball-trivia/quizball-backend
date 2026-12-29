@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
+import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { rosterFits, rosterSchema, ROSTER_TAG } from '../room/games/football-treble/football-treble.room.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { menChangeSchema, menState, menTroubles, movedPlayers, rosterLookupNames, sameList, type LeagueWord, type MenChange, type MenState, type MovedMan, type Roster, type TrebleMenBody } from './harness.treble-men.rules.js';
@@ -146,8 +147,8 @@ export const trebleMen = {
     return ids.filter((i) => !read.has(i)).slice(0, limit);
   },
 
-  /** Checks whether any active footballer on Football Treble's live list changed club (bounded to active roster candidates). */
-  async staleClubs(db: Db = sql): Promise<{ listId: string | null; moved: MovedMan[] }> {
+  /** Checks whether any active footballer on Football Treble's live list changed club (bounded to active roster candidates, no future or news-only transfers). */
+  async staleClubs(db: Db = sql, today: string = releaseDay(new Date())): Promise<{ listId: string | null; moved: MovedMan[] }> {
     const active = (await listsOf(db)).find((l) => l.on);
     if (!active) return { listId: null, moved: [] };
     const names = rosterLookupNames(active.roster);
@@ -158,6 +159,9 @@ export const trebleMen = {
         FROM harness.transfers
        WHERE season = (SELECT max(season) FROM harness.transfers)
          AND state IN ('counted', 'missing', 'waits')
+         AND day_kind = 'moved'
+         AND day IS NOT NULL
+         AND day <= ${today}::date
          AND lower(btrim(name)) = ANY(${names}::text[])`;
     const clubs = await db<Array<{ name: string; current_club: string | null; active_status: string }>>`
       SELECT name, current_club, active_status
@@ -171,6 +175,7 @@ export const trebleMen = {
         transfers.map((t) => ({ name: t.name, fromClub: t.from_club, toClub: t.to_club, day: t.day, dayKind: t.day_kind, state: t.state, sentAt: t.sent_at.toISOString() })),
         clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status })),
         rosterDay,
+        today,
       ),
     };
   },

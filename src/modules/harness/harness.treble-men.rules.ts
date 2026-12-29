@@ -28,7 +28,8 @@ export const MOST_OF_A_CLUB = 3;
 
 const sorted = (points: number[]): string => [...points].sort((a, b) => a - b).join(',');
 const nameOf = (r: Roster, league: string): string => r.leagues.find((l) => l.id === league)?.name.en ?? league;
-const sameMan = (a: Man | undefined, b: Man): boolean => !!a && searchName(a.name) === searchName(b.name);
+/** Same footballer at the same club in the same league; a club or league change goes through the same checks as a newcomer. */
+const sameMan = (a: Man | undefined, b: Man): boolean => !!a && searchName(a.name) === searchName(b.name) && sameClub(a.club, b.club) && a.league === b.league;
 
 /** Pure: whether two lists sell the same men, at the same clubs and points, in the same leagues. */
 export function sameList(a: Roster, b: Roster): boolean {
@@ -139,30 +140,32 @@ export function sameClub(a: string, b: string): boolean {
  * Pure: footballers on Football Treble's live list whose club no longer matches confirmed transfer records or unique
  * current-club records.
  * - Legends (`league === 'LEG'`) are skipped because they are intentionally listed at the club they are remembered for.
- * - Transfers require confirmed state (`counted`/`missing`/`waits`) AND `fromClub` matching the listed club so a
- *   namesake moving between two unrelated clubs never triggers a false alarm.
- * - `dayKind === 'news'` is never treated as an actual transfer date; a confirmed `'moved'` date strictly before
- *   `rosterDay` is ignored as predating the roster.
+ * - Transfers require confirmed state (`counted`/`missing`/`waits`), `dayKind === 'moved'` with a real `day` on or
+ *   before `today` (future transfers are not alarms before their date, and news-only records never overrule the list),
+ *   and `fromClub` matching the listed club (so namesakes moving between unrelated clubs never trigger a false alarm).
  */
 export function movedPlayers(
   roster: Roster,
   transfers: readonly TransferMove[],
   clubs: readonly PlayerClub[] = [],
   rosterDay?: string,
+  today?: string,
 ): MovedMan[] {
   const byTransfer = new Map<string, TransferMove[]>();
   for (const t of transfers) {
     if (t.state && !CONFIRMED_TRANSFER_STATES.has(t.state)) continue;
+    // News-only or undated transfer records never overrule our roster; future transfers are no alarm before their date.
+    if (t.dayKind !== 'moved' || !t.day) continue;
+    if (today && t.day > today) continue;
     const key = searchName(t.name);
     if (!key) continue;
     const list = byTransfer.get(key) ?? [];
     list.push(t);
     byTransfer.set(key, list);
   }
-  // Newest confirmed move date (ignoring news dates) or sentAt first per player.
-  const moveDate = (t: TransferMove) => (t.dayKind === 'moved' && t.day ? t.day : '');
+  // Newest confirmed move date (then sentAt) first per player.
   for (const list of byTransfer.values()) {
-    list.sort((a, b) => moveDate(b).localeCompare(moveDate(a)) || (b.sentAt ?? '').localeCompare(a.sentAt ?? ''));
+    list.sort((a, b) => (b.day ?? '').localeCompare(a.day ?? '') || (b.sentAt ?? '').localeCompare(a.sentAt ?? ''));
   }
 
   // Only trust football_players rows whose normalized name is unique (avoids false alarms on namesakes).
@@ -188,12 +191,12 @@ export function movedPlayers(
     if (latest && latest.toClub.trim()) {
       // Latest confirmed transfer shows he arrived at p.club already: do not override with a potentially older football_players row.
       if (sameClub(latest.toClub, p.club)) continue;
-      const movedDay = latest.dayKind === 'moved' ? latest.day : null;
-      const predatesRoster = !!rosterDay && !!movedDay && movedDay < rosterDay;
+      const movedDay = latest.day!;
+      const predatesRoster = !!rosterDay && movedDay < rosterDay;
       if (!predatesRoster && latest.fromClub.trim() && sameClub(latest.fromClub, p.club)) {
         moved.push({
           id: p.id, name: p.name, league: p.league, club: p.club, nowClub: latest.toClub.trim(), day: movedDay,
-          why: `joined ${latest.toClub.trim()}${movedDay ? ` on ${movedDay}` : ''}`,
+          why: `joined ${latest.toClub.trim()} on ${movedDay}`,
         });
         continue;
       }

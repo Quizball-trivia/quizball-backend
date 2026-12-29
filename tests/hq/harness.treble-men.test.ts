@@ -78,43 +78,65 @@ describe('a new list of footballers', () => {
     expect(listOf({ ...row, payload: { ...now, players: [] } })).toBeNull();
   });
 
+  it('refuses an existing footballer who changes club without explanation, breaks club concentration, or exceeds MOST_NEW (BEFORE-ON)', () => {
+    const movedOne = { ...now, players: now.players.map((p) => (p.id === 'ENG-0' ? { ...p, club: 'Velmar City' } : p)) };
+    // Club change without explanation in changes is rejected just like a newcomer
+    expect(menTroubles(movedOne, now, [])).toContain('Nobody says why Vento ENG 0 is new');
+    // Club change WITH valid explanation passes
+    expect(menTroubles(movedOne, now, [{ id: 'ENG-0', was: 'Vento ENG 0', why: 'Joined Velmar City' }])).toEqual([]);
+    // Club change creating >3 of one club in one league is rejected
+    const fourSameClub = {
+      ...now,
+      players: now.players.map((p) => (['ENG-0', 'ENG-1', 'ENG-2', 'ENG-3'].includes(p.id) ? { ...p, club: 'Mossford ENG 0' } : p)),
+    };
+    const explain = ['ENG-0', 'ENG-1', 'ENG-2', 'ENG-3'].map((id) => ({ id, was: now.players.find((p) => p.id === id)!.name, why: 'Moved club' }));
+    expect(menTroubles(fourSameClub, now, explain).some((t) => t.includes('more than 3 of Mossford ENG 0'))).toBe(true);
+    // >MOST_NEW existing men changing clubs at once is rejected
+    const tooMany = {
+      ...now,
+      players: now.players.map((p, i) => (i < MOST_NEW + 1 ? { ...p, club: `NewClub ${i}` } : p)),
+    };
+    const manyExplain = now.players.slice(0, MOST_NEW + 1).map((p) => ({ id: p.id, was: p.name, why: 'Moved club' }));
+    expect(menTroubles(tooMany, now, manyExplain)).toContain(`${MOST_NEW + 1} men would be new at once, ${MOST_NEW} are the most`);
+  });
+
   it('detects footballers on sale who changed club in January transfers and skips legends', () => {
     expect(sameClub('Mossford ENG 0', 'FC Mossford ENG 0')).toBe(true);
     expect(sameClub('Mossford ENG 0', 'Velmar City')).toBe(false);
-    const moved = movedPlayers(
-      now,
-      [
-        // Active player leaves Mossford ENG 0 in January (confirmed state + moved date + matching fromClub)
-        { name: 'Vento ENG 0', fromClub: 'Mossford ENG 0', toClub: 'Velmar City', day: '2027-01-10', dayKind: 'moved', state: 'counted', sentAt: '2027-01-11T08:00:00Z' },
-        // Namesake moving between two UNRELATED clubs after rosterDay -> MUST NOT flag!
-        { name: 'Vento ENG 1', fromClub: 'Unrelated FC', toClub: 'Another Unrelated FC', day: '2027-01-12', dayKind: 'moved', state: 'counted', sentAt: '2027-01-12T08:00:00Z' },
-        // Uncertain transfer state ('unsure' / 'unknown') -> MUST NOT flag!
-        { name: 'Vento ENG 2', fromClub: 'Mossford ENG 2', toClub: 'Rumour FC', day: '2027-01-12', dayKind: 'moved', state: 'unsure', sentAt: '2027-01-12T08:00:00Z' },
-        // Move strictly before rosterDay -> predates roster, MUST NOT flag!
-        { name: 'Vento ENG 3', fromClub: 'Mossford ENG 0', toClub: 'Old Move FC', day: '2026-08-01', dayKind: 'moved', state: 'counted', sentAt: '2026-08-02T08:00:00Z' },
-        // News date (dayKind: 'news') with matching fromClub flags without treating the news date as move day
-        { name: 'Vento BRA 0', fromClub: 'Mossford BRA 0', toClub: 'Solana SC', day: '2027-01-15', dayKind: 'news', state: 'waits', sentAt: '2027-01-15T08:00:00Z' },
-        // Active player transferred earlier and later confirmed at his listed club -> NOT stale
-        { name: 'Vento ESP 0', fromClub: 'Old Club', toClub: 'Mossford ESP 0', day: '2027-01-05', dayKind: 'moved', state: 'counted', sentAt: '2027-01-06T08:00:00Z' },
-        // Legend moved clubs historically -> legends square is skipped
-        { name: 'Vento LEG 0', fromClub: 'Mossford LEG 0', toClub: 'Another Club', day: '2027-01-10', dayKind: 'moved', state: 'counted', sentAt: '2027-01-11T08:00:00Z' },
-      ],
-      [
-        // Active player retired in football_players
-        { name: 'Vento ITA 0', currentClub: null, activeStatus: 'retired' },
-        // Active player at another club in football_players
-        { name: 'Vento GER 0', currentClub: 'Nordheim SC', activeStatus: 'active' },
-        // Namesake (two rows with same name) -> ignored to avoid false positives
-        { name: 'Vento FRA 0', currentClub: 'Other One', activeStatus: 'active' },
-        { name: 'Vento FRA 0', currentClub: 'Other Two', activeStatus: 'active' },
-      ],
-      '2026-12-28',
-    );
-    expect(moved).toEqual([
+    const transfers = [
+      // Confirmed move on 2027-01-10: NOT stale on 2026-12-29, stale on 2027-01-10
+      { name: 'Vento ENG 0', fromClub: 'Mossford ENG 0', toClub: 'Velmar City', day: '2027-01-10', dayKind: 'moved' as const, state: 'counted' as const, sentAt: '2026-12-29T08:00:00Z' },
+      // Namesake moving between two UNRELATED clubs -> MUST NOT flag
+      { name: 'Vento ENG 1', fromClub: 'Unrelated FC', toClub: 'Another Unrelated FC', day: '2027-01-10', dayKind: 'moved' as const, state: 'counted' as const, sentAt: '2027-01-10T08:00:00Z' },
+      // Uncertain transfer state ('unsure') -> MUST NOT flag
+      { name: 'Vento ENG 2', fromClub: 'Mossford ENG 2', toClub: 'Rumour FC', day: '2027-01-10', dayKind: 'moved' as const, state: 'unsure' as const, sentAt: '2027-01-10T08:00:00Z' },
+      // Move strictly before rosterDay -> predates roster, MUST NOT flag
+      { name: 'Vento ENG 3', fromClub: 'Mossford ENG 3', toClub: 'Old Move FC', day: '2026-08-01', dayKind: 'moved' as const, state: 'counted' as const, sentAt: '2026-08-02T08:00:00Z' },
+      // News-only record (dayKind: 'news') -> NEVER overrules our list
+      { name: 'Vento BRA 0', fromClub: 'Mossford BRA 0', toClub: 'Solana SC', day: '2027-01-05', dayKind: 'news' as const, state: 'waits' as const, sentAt: '2027-01-05T08:00:00Z' },
+      // Active player transferred earlier and later confirmed at his listed club -> NOT stale
+      { name: 'Vento ESP 0', fromClub: 'Old Club', toClub: 'Mossford ESP 0', day: '2027-01-05', dayKind: 'moved' as const, state: 'counted' as const, sentAt: '2027-01-06T08:00:00Z' },
+      // Legend moved clubs historically -> legends square is skipped
+      { name: 'Vento LEG 0', fromClub: 'Mossford LEG 0', toClub: 'Another Club', day: '2027-01-10', dayKind: 'moved' as const, state: 'counted' as const, sentAt: '2027-01-11T08:00:00Z' },
+    ];
+    const clubs = [
+      // Active player retired in football_players
+      { name: 'Vento ITA 0', currentClub: null, activeStatus: 'retired' },
+      // Active player at another club in football_players
+      { name: 'Vento GER 0', currentClub: 'Nordheim SC', activeStatus: 'active' },
+      // Namesake (two rows with same name) -> ignored to avoid false positives
+      { name: 'Vento FRA 0', currentClub: 'Other One', activeStatus: 'active' },
+      { name: 'Vento FRA 0', currentClub: 'Other Two', activeStatus: 'active' },
+    ];
+    // On 2026-12-29, the 2027-01-10 move is in the future -> must NOT flag ENG-0 yet!
+    const dec29 = movedPlayers(now, transfers, clubs, '2026-12-28', '2026-12-29');
+    expect(dec29.map((m) => m.id)).toEqual(['ITA-0', 'GER-0']);
+    // On 2027-01-10, the confirmed move takes effect -> ENG-0 is flagged; BRA-0 (news-only) still NOT flagged!
+    const jan10 = movedPlayers(now, transfers, clubs, '2026-12-28', '2027-01-10');
+    expect(jan10).toEqual([
       { id: 'ENG-0', name: 'Vento ENG 0', league: 'ENG', club: 'Mossford ENG 0', nowClub: 'Velmar City', day: '2027-01-10', why: 'joined Velmar City on 2027-01-10' },
       { id: 'ITA-0', name: 'Vento ITA 0', league: 'ITA', club: 'Mossford ITA 0', nowClub: 'retired', day: null, why: 'retired' },
       { id: 'GER-0', name: 'Vento GER 0', league: 'GER', club: 'Mossford GER 0', nowClub: 'Nordheim SC', day: null, why: 'now at Nordheim SC' },
-      { id: 'BRA-0', name: 'Vento BRA 0', league: 'BRA', club: 'Mossford BRA 0', nowClub: 'Solana SC', day: null, why: 'joined Solana SC' },
     ]);
   });
 });
@@ -214,22 +236,26 @@ describe.skipIf(!url)('the lists, on real Postgres', () => {
     expect(items[0]!.lines[0]).toEqual({ text: 'Vento ENG 0, Mossford ENG 0: 10 points', mark: null });
   });
 
-  it('flags footballers on the live list who transferred in harness.transfers and ignores unsure/namesake rows', async () => {
-    await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3')`;
+  it('flags footballers on the live list who transferred in harness.transfers and ignores future/news/unsake rows', async () => {
+    await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3', 'test-treble-jan-4')`;
     try {
-      expect(await trebleMen.staleClubs(db.sql as never)).toEqual({ listId: 'roster-2026-12-28', moved: [] });
+      expect(await trebleMen.staleClubs(db.sql as never, '2027-01-15')).toEqual({ listId: 'roster-2026-12-28', moved: [] });
       await db.sql`
         INSERT INTO harness.transfers (season, id, name, from_club, to_club, league, kind, day, day_kind, games, state, sent_at) VALUES
           (2026, 'test-treble-jan-1', 'Vento ENG 0', 'Mossford ENG 0', 'Velmar City', 'eng', 'move', '2027-01-12', 'moved', 1, 'counted', now()),
           (2026, 'test-treble-jan-2', 'Vento ENG 1', 'Unrelated Club', 'Another Club', 'eng', 'move', '2027-01-12', 'moved', 1, 'counted', now()),
-          (2026, 'test-treble-jan-3', 'Vento ENG 2', 'Mossford ENG 2', 'Rumour Club', 'eng', 'move', '2027-01-12', 'moved', 0, 'unsure', now())`;
-      const res = await trebleMen.staleClubs(db.sql as never);
+          (2026, 'test-treble-jan-3', 'Vento ENG 2', 'Mossford ENG 2', 'Rumour Club', 'eng', 'move', '2027-01-12', 'moved', 0, 'unsure', now()),
+          (2026, 'test-treble-jan-4', 'Vento ENG 3', 'Mossford ENG 3', 'News FC', 'eng', 'move', '2027-01-12', 'news', 0, 'waits', now())`;
+      // Before transfer date (2026-12-29): future transfer is NO alarm
+      expect(await trebleMen.staleClubs(db.sql as never, '2026-12-29')).toEqual({ listId: 'roster-2026-12-28', moved: [] });
+      // On/after transfer date (2027-01-12): confirmed moved transfer fires; news-only, unsure, and namesake do not
+      const res = await trebleMen.staleClubs(db.sql as never, '2027-01-12');
       expect(res.listId).toBe('roster-2026-12-28');
       expect(res.moved).toEqual([
         expect.objectContaining({ id: 'ENG-0', name: 'Vento ENG 0', club: 'Mossford ENG 0', nowClub: 'Velmar City', day: '2027-01-12' }),
       ]);
     } finally {
-      await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3')`;
+      await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3', 'test-treble-jan-4')`;
     }
   });
 

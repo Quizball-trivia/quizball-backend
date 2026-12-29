@@ -141,6 +141,30 @@ describe('a new list of footballers', () => {
       players: withId.players.map((p) => (p.id === 'ENG-0' ? { ...p, club: 'Mossford Sporting', clubId: 'club-7' } : p)),
     };
     expect(menTroubles(sameIdRenamed, withId, [])).toEqual([]);
+
+    // One club in a league with two different clubIds is refused (even with now === null)
+    const twoIdsOneClub = {
+      ...now,
+      players: now.players.map((p) => (
+        p.id === 'ENG-0' ? { ...p, club: 'Mossford', clubId: 'club-1' }
+          : p.id === 'ENG-1' ? { ...p, club: 'Mossford FC', clubId: 'club-2' }
+            : p
+      )),
+    };
+    expect(menTroubles(twoIdsOneClub, null, [])).toContain('League ENG en: Mossford has more than one club id (club-1, club-2)');
+
+    // GPT review reproduction: 4 newcomers at the same normalized club carrying 4 different clubIds are refused
+    const fourDiffIds = {
+      ...now,
+      players: now.players.map((p) => (
+        p.id === 'ENG-0' ? { ...p, name: 'New One', club: 'Mossford', clubId: 'id-a' }
+          : p.id === 'ENG-1' ? { ...p, name: 'New Two', club: 'Mossford', clubId: 'id-b' }
+            : p.id === 'ENG-2' ? { ...p, name: 'New Three', club: 'Mossford', clubId: 'id-c' }
+              : p.id === 'ENG-3' ? { ...p, name: 'New Four', club: 'Mossford FC', clubId: 'id-d' }
+                : p
+      )),
+    };
+    expect(menTroubles(fourDiffIds, now, fourExplain)).toContain('League ENG en: Mossford has more than one club id (id-a, id-b, id-c, id-d)');
   });
 
   it('detects footballers on sale who changed club in January transfers and skips legends', () => {

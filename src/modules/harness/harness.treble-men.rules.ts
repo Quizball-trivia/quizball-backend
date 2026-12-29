@@ -51,6 +51,22 @@ export function menTroubles(next: Roster, now: Roster | null, changes: readonly 
   const names = next.players.map((p) => searchName(p.name));
   for (const p of next.players.filter((_, i) => names.indexOf(names[i]!) !== i)) out.push(`${p.name} is in the list twice`);
   for (const p of next.players) if (!p.club.trim()) out.push(`${p.name} has no club`);
+  // One club in a league may never carry two different clubIds (prevents stale/inherited ids splitting one club).
+  const clubIds = new Map<string, { label: string; league: string; ids: Set<string> }>();
+  for (const p of next.players) {
+    const id = (p.clubId ?? '').trim().toLowerCase();
+    const core = clubCore(p.club);
+    if (!id || !core) continue;
+    const key = `${p.league}:${core}`;
+    const entry = clubIds.get(key) ?? { label: p.club.trim(), league: p.league, ids: new Set<string>() };
+    entry.ids.add(id);
+    clubIds.set(key, entry);
+  }
+  for (const entry of clubIds.values()) {
+    if (entry.ids.size > 1) {
+      out.push(`${nameOf(next, entry.league)}: ${entry.label} has more than one club id (${[...entry.ids].sort().join(', ')})`);
+    }
+  }
   if (!now) return out;
 
   if (next.leagues.map((l) => l.id).sort().join() !== now.leagues.map((l) => l.id).sort().join()) out.push('It has other leagues than the list in the game');

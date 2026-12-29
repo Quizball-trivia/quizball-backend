@@ -1,3 +1,4 @@
+import { setImmediate as yieldToGames } from 'node:timers/promises';
 import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
 import { addDays, dayNumber } from '../minuto/minuto.days.js';
@@ -737,6 +738,9 @@ export interface InventoryCandidate {
   clashesOpen: boolean;
 }
 
+/** Candidates checked between two pauses, so games on the server go on. */
+const GOALS_AT_ONCE = 20;
+
 /**
  * Where Minuto stands, read in ONE statement (one snapshot): the goals on their way by difficulty, the easy ones still
  * before "ready", and the candidates still to choose from, most famous first (not planned yet, or dropped only because
@@ -768,9 +772,11 @@ export async function minutoInventory(db: Db): Promise<{ open: Record<Difficulty
     if (g) busy.add(`m:${matchOf(g)}`).add(`s:${scorerOf(g)}`);
   }
   const free = rows.filter((r) => r.key && r.tier && (!r.status || (r.status === 'dropped' && (r.note?.includes(' gave up: ') || r.note?.startsWith(RELEASED)))));
-  const published = free.length ? await publishedGoals(db) : { ids: new Set<string>(), prints: new Set<string>() };
+  // Asked for these goals only: reading every goal ever published held a server up for 2 s.
+  const published = await publishedAmong(db, free.map((r) => ({ id: r.goal_id!, fingerprint: r.fingerprint! })));
   const candidates: InventoryCandidate[] = [];
-  for (const r of free) {
+  for (const [at, r] of free.entries()) {
+    if (at % GOALS_AT_ONCE === GOALS_AT_ONCE - 1) await yieldToGames();
     const g = valid(r.goal);
     if (!g || g.tier !== r.tier || published.ids.has(r.goal_id!) || published.prints.has(r.fingerprint!)) continue;
     if ([g.home.name, g.away.name, g.scorer.name].flatMap((n) => Object.values(n)).some((t) => typeof t === 'string' && (nameProblem(t) || namesMinuteValue(t, g.minute)))) continue;

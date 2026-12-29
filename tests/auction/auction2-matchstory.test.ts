@@ -119,15 +119,33 @@ describe('auction 2.0 match story', () => {
 
   it('replays a shootout kick by kick to the stored score', () => {
     let shootouts = 0;
+    let early = 0;
+    let sudden = 0;
     for (const seed of Array.from({ length: 400 }, (_, index) => `pens-${index}`)) {
       const final = playTournament(seats, seed, [], seed, { computeOdds: false }).final;
       if (!final.penalties) { expect(final.shootout).toBeUndefined(); continue; }
       shootouts++;
       expect(final.shootout!.filter((kick) => kick.seatId === final.homeSeatId && kick.scored)).toHaveLength(final.penalties.home);
       expect(final.shootout!.filter((kick) => kick.seatId === final.awaySeatId && kick.scored)).toHaveLength(final.penalties.away);
-      expect(final.shootout!.length).toBeGreaterThanOrEqual(10);
+      expect(final.penalties.home > final.penalties.away ? final.homeSeatId : final.awaySeatId).toBe(final.winnerSeatId);
+      // Decided at the last kick taken, and never before it.
+      const decidedAfter = (count: number): boolean => {
+        const taken = final.shootout!.slice(0, count);
+        const of = (seatId: string) => taken.filter((kick) => kick.seatId === seatId);
+        const [home, away] = [of(final.homeSeatId), of(final.awaySeatId)];
+        const lead = home.filter((kick) => kick.scored).length - away.filter((kick) => kick.scored).length;
+        const rounds = Math.max(5, home.length);
+        return lead > rounds - away.length || -lead > rounds - home.length;
+      };
+      const count = final.shootout!.length;
+      expect(decidedAfter(count)).toBe(true);
+      for (let before = 1; before < count; before++) expect(decidedAfter(before), `${seed} after ${before}`).toBe(false);
+      if (count < 10) early++;
+      if (count > 10) sudden++;
     }
     expect(shootouts).toBeGreaterThan(20);
+    expect(early).toBeGreaterThan(0);
+    expect(sudden).toBeGreaterThan(0);
   });
 
   it('hands out the prizes from what happened on the pitch', () => {

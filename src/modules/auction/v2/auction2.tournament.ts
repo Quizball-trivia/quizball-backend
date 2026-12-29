@@ -289,6 +289,11 @@ function playFixture(input: {
     if (!input.scoreOnly) shootoutList = shootoutKicks({
       seed: `${seed}|${fixtureId}`, home, away, homeGk: homeLines.gk, awayGk: awayLines.gk, score: penalties,
     });
+    // The score is that of the kicks taken: it stops with them once the shootout is decided.
+    if (shootoutList && shootoutList.length > 0) {
+      const scoredBy = (seatId: string) => shootoutList!.filter((kick) => kick.seatId === seatId && kick.scored).length;
+      penalties = { home: scoredBy(home.seatId), away: scoredBy(away.seatId) };
+    }
   }
 
   const result = {

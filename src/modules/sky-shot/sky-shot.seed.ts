@@ -3,7 +3,8 @@ import type { Sql } from 'postgres';
 import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { canonical } from '../pistas/pistas.seed.js';
 import { CONTENT_START, RANKED_START, skyShotCalendar } from './sky-shot.days.js';
-import { problemsOf, type QuestionContent } from './sky-shot.library.js';
+import { finishIndex } from '../../core/index-build.js';
+import { problemSteps, type QuestionContent } from './sky-shot.library.js';
 import { everApproved, originOf } from './sky-shot.origin.js';
 import { KICKS_PER_DAY, skyShotPackSchema, skyShotPromptSchema, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 
@@ -27,8 +28,11 @@ export function promptOf(question: LibraryQuestion): SkyShotPrompt | null {
 }
 
 /** Pure: a question HQ would let be Ready as it stands (one check for days, swaps, imports and HQ). Only these go into a day. */
-export function isPlayable(question: LibraryQuestion): boolean {
-  return promptOf(question) !== null && problemsOf(question.id, question.content as QuestionContent).length === 0;
+export const isPlayable = (question: LibraryQuestion): boolean => finishIndex(playableSteps(question));
+
+/** isPlayable in steps, for a server that has games running. A question not in the shape promptOf expects has a problem too. */
+export function* playableSteps(question: LibraryQuestion): Generator<void, boolean> {
+  return (yield* problemSteps(question.id, question.content as QuestionContent)).length === 0;
 }
 
 /** A question the builder made goes into a day only once both reviewers approved it. */

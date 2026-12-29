@@ -13,7 +13,8 @@ import { approvedAsItStands, editDetail, logChange, originOf, reviewsOf, type Ac
 import { buildMatcher } from './sky-shot.match.js';
 import { isPeople, KICKS_PER_DAY, TIERS, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 import { RANKED_START } from './sky-shot.days.js';
-import { buildDays, contentHash, isPlayable, lockContent, packOf, promptOf, reviewedEnough, type LibraryQuestion } from './sky-shot.seed.js';
+import { buildDays, contentHash, isPlayable, lockContent, packOf, promptOf, reviewedEnough } from './sky-shot.seed.js';
+import { unusedPlayable } from './sky-shot.builder.js';
 import { skyShotContent } from './sky-shot.service.js';
 
 /**
@@ -198,11 +199,9 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
       const rows = await db<Array<{ day: string; number: number; prompts: { prompts?: Array<Partial<SkyShotPrompt>> } }>>`
         SELECT day::text AS day, number, prompts FROM sky_shot_days WHERE day >= ${today} ORDER BY day LIMIT 120`;
       // Counted as the build counts: a question that lacks a language is left out of every day.
-      const waiting = await db<LibraryQuestion[]>`
-        SELECT q.id, q.content FROM sky_shot_questions q WHERE q.status = 'ready'
-          AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
+      const waiting = await unusedPlayable(db);
       return {
-        today, startsOn: RANKED_START, perDay: KICKS_PER_DAY, waiting: waiting.filter(isPlayable).length, liveCheck: checksEnabled(),
+        today, startsOn: RANKED_START, perDay: KICKS_PER_DAY, waiting, liveCheck: checksEnabled(),
         days: rows.map((row) => ({
           day: row.day, number: row.number, locked: row.day <= today,
           kicks: (row.prompts.prompts ?? []).map((p) => ({ id: p.id ?? '', question: p.question ?? { en: '' }, answers: p.answers?.length ?? 0, open: p.open === true })),

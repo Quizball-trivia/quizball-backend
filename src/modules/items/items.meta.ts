@@ -23,8 +23,11 @@ export const earnPathSchema = z.discriminatedUnion('source', [
 ]);
 export type EarnPath = z.infer<typeof earnPathSchema>;
 
-/** Cash products that may carry an item no one can buy for coins (the season's Legendary: owner 12-01). */
-export const BUY_VIA = ['season_set'] as const;
+/**
+ * Cash products (by chestId) that may carry an item no one can buy for coins: the season's Legendary (owner 12-01) and
+ * everything in the Toxic Cards (owner 12-30: money only).
+ */
+export const BUY_VIA = ['season_set', 'toxic_cards'] as const;
 export type BuyVia = (typeof BUY_VIA)[number];
 
 export interface ItemMeta {

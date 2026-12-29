@@ -69,6 +69,25 @@ describe('buildAnalytics', () => {
     expect(a.retention).toEqual([{ cohortStart: '2026-10-26', size: 4, d1: 0.25, d7: null, d30: null }]);
     expect(a.generatedAt).toBe('2026-11-04T08:00:00.000Z');
   });
+
+  it('counts Freecroco and Table Derby players in the totals and the breakdown', () => {
+    const period = (quizball: number, members: number, guests: number, freecroco: number) => ({ quizball, members, guests, freecroco });
+    const breakdown = { dau: period(9, 5, 4, 2), wau: period(25, 9, 16, 5), mau: period(60, 20, 40, 10) };
+    const a = buildAnalytics({
+      days: 3, games, retention: [],
+      snapshot: { ...snapshot, freecroco_users: 30, actives_breakdown: breakdown } as never,
+      partner: { day: TODAY, updatedAt: NOW.toISOString(), totalUsers: 7, newUsers: 1, matches: 4, dau: 2, wau: 3, mau: 6, days: [] },
+    });
+    expect(a.totals).toEqual({ registeredUsers: 120, freecrocoUsers: 30, tableDerbyUsers: 7, usersInclPartners: 157 });
+    expect(a.actives).toEqual({
+      dau: 13, wau: 33, mau: 76,
+      breakdown: {
+        dau: { ...breakdown.dau, tableDerby: 2 },
+        wau: { ...breakdown.wau, tableDerby: 3 },
+        mau: { ...breakdown.mau, tableDerby: 6 },
+      },
+    });
+  });
 });
 
 describe('PostHog client', () => {

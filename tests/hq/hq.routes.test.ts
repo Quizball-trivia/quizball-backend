@@ -71,9 +71,12 @@ describe('admin HQ routes', () => {
     expect((await request(app).get('/api/v1/admin/hq/money/purchases?filter=x')).status).toBe(422);
   });
 
-  it('the old agent board is gone', async () => {
+  it('the old agent board has no routes left', async () => {
     for (const path of ['overview', 'tasks', 'members', 'director', 'goals', 'standup', 'builds', 'settings']) {
       expect((await request(app).get(`/api/v1/admin/hq/${path}`)).status).toBe(404);
     }
+    expect((await request(app).post('/api/v1/admin/hq/tasks').send({})).status).toBe(404);
+    expect((await request(app).patch('/api/v1/admin/hq/tasks/x').send({})).status).toBe(404);
+    expect((await request(app).delete('/api/v1/admin/hq/members/x')).status).toBe(404);
   });
 });

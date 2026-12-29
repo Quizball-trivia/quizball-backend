@@ -282,14 +282,14 @@ export const GAME_TABLE = {
   'missing-xi': {
     name: 'Missing XI', ids: { kind: 'missing_xi', daily: 'missingXi', cards: ['lab-missing-xi'], reports: ['daily-challenges'], typed: ['missing-xi'] },
     duties: {
-      writer: person('runs a script over the line-ups of real matches'), facts: open('G50'), sense: listed, languages: open('G51'), refill: open('G52'), alarm: open('G53'), page: listed, reports: listed, typed: open('G54'),
+      writer: person('runs a script over the line-ups of real matches'), facts: open('G50'), sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function missingXiLacks'), refill: open('G52'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'missing-xi'"), page: listed, reports: listed, typed: open('G54'),
       undo: open('G55'), stuck: ATTEMPT,
     },
   },
   'pass-chain': {
     name: 'Pass Chain', ids: { kind: 'pass_chain', daily: 'passChain', cards: ['daily-passChain'], reports: ['daily-challenges'], typed: ['pass-chain'] },
     duties: {
-      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: open('G57'), refill: open('G58'), alarm: open('G59'), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
+      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function passChainLacks'), refill: open('G58'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'pass-chain'"), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
       stuck: ATTEMPT,
     },
   },

@@ -389,4 +389,17 @@ describe('hung makers, silent data jobs, and bank repeat alarms', () => {
     expect(four).toMatchObject([{ key: 'treble-stale-men', name: 'Football Treble', level: 'red', text: expect.stringContaining('4 footballers on sale changed club') }]);
     expect(four[0]!.text).toContain('and 1 more');
   });
+
+  it('emits Missing XI and Pass Chain stock and 12-language alarms from dailyPools', () => {
+    const dailyPools = [
+      { key: 'missing-xi' as const, name: 'Missing XI', unit: ['squad', 'squads'] as [string, string], live: 6, want: 30, lastAt: null, lacks: [{ item: 'sq-1', languages: ['ka', 'tr'] }] },
+      { key: 'pass-chain' as const, name: 'Pass Chain', unit: ['puzzle', 'puzzles'] as [string, string], live: 25, want: 30, lastAt: null, lacks: [] },
+    ];
+    const alarms = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, dailyPools }, [], now);
+    expect(alarms).toMatchObject([
+      { key: 'pool:missing-xi', level: 'red', text: expect.stringContaining('only 6 squads ready in pool') },
+      { key: 'language:missing-xi', level: 'orange', text: expect.stringContaining('1 squad without Georgian, Turkish') },
+      { key: 'pool:pass-chain', level: 'orange', text: expect.stringContaining('only 25 puzzles ready in pool') },
+    ]);
+  });
 });

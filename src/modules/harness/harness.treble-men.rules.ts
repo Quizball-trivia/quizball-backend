@@ -29,13 +29,13 @@ export const MOST_OF_A_CLUB = 3;
 const sorted = (points: number[]): string => [...points].sort((a, b) => a - b).join(',');
 const nameOf = (r: Roster, league: string): string => r.leagues.find((l) => l.id === league)?.name.en ?? league;
 /** Same footballer at the same club in the same league; a club or league change goes through the same checks as a newcomer. */
-const sameMan = (a: Man | undefined, b: Man): boolean => !!a && searchName(a.name) === searchName(b.name) && sameClub(a.club, b.club) && a.league === b.league;
+const sameMan = (a: Man | undefined, b: Man): boolean => !!a && searchName(a.name) === searchName(b.name) && sameClub(a, b) && a.league === b.league;
 
 /** Pure: whether two lists sell the same men, at the same clubs and points, in the same leagues. */
 export function sameList(a: Roster, b: Roster): boolean {
   const words = (r: Roster) => JSON.stringify([
     r.leagues.map((l) => [l.id, l.short, ...ROOM_LOCALES.map((lang) => l.name[lang] ?? '')]).sort((x, y) => x[0]!.localeCompare(y[0]!)),
-    r.players.map((p) => [p.id, p.name, p.club, p.league, p.points]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    r.players.map((p) => [p.id, p.name, p.club, p.clubId ?? '', p.league, p.points]).sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
   ]);
   return words(a) === words(b);
 }
@@ -61,7 +61,7 @@ export function menTroubles(next: Roster, now: Roster | null, changes: readonly 
     if (a !== b) out.push(`${nameOf(next, league)} would have other points than now (${a || 'none'} instead of ${b || 'none'})`);
   }
   for (const p of fresh) {
-    if (next.players.filter((x) => x.league === p.league && searchName(x.club) === searchName(p.club)).length > MOST_OF_A_CLUB) out.push(`${p.name} would be one of more than ${MOST_OF_A_CLUB} of ${p.club} in ${nameOf(next, p.league)}`);
+    if (next.players.filter((x) => x.league === p.league && sameClub(x, p)).length > MOST_OF_A_CLUB) out.push(`${p.name} would be one of more than ${MOST_OF_A_CLUB} of ${p.club} in ${nameOf(next, p.league)}`);
     const said = changes.find((c) => c.id === p.id);
     const old = before.get(p.id);
     if (!said) out.push(`Nobody says why ${p.name} is new`);
@@ -91,14 +91,16 @@ export function menState(roster: Roster, said: readonly LeagueWord[], marked: re
 export interface TransferMove {
   name: string;
   fromClub: string;
+  fromClubId?: string | null;
   toClub: string;
+  toClubId?: string | null;
   day: string | null;
   dayKind?: 'moved' | 'news' | null;
   state?: 'counted' | 'missing' | 'waits' | 'unsure' | 'unknown';
   sentAt?: string | null;
 }
 /** A player row from public.football_players. */
-export interface PlayerClub { name: string; currentClub: string | null; activeStatus: string }
+export interface PlayerClub { name: string; currentClub: string | null; currentClubId?: string | null; activeStatus: string }
 /** A footballer on Football Treble's active board whose club is out of date. */
 export interface MovedMan { id: string; name: string; league: string; club: string; nowClub: string; day: string | null; why: string }
 
@@ -117,23 +119,35 @@ export function rosterLookupNames(roster: Roster): string[] {
   return [...out];
 }
 
+export type ClubRef = string | { club: string; clubId?: string | null };
+
 const CLUB_NOISE = new Set(['fc', 'cf', 'sc', 'ac', 'afc', 'cd', 'rc', 'sv', 'as', 'ss', 'ud', 'us', 'sk', 'fk', 'nk', 'bk', 'ca', 'ec', 'se', 'cr', 'club', 'de', 'football', 'futbol']);
 const clubCore = (club: string): string => {
   const words = searchName(club).split(' ').filter((w) => w && !CLUB_NOISE.has(w));
   return words.length ? words.join(' ') : searchName(club);
 };
 
-/** Pure: whether two club labels name the same club (tolerant of common prefixes/suffixes like FC/CF). */
-export function sameClub(a: string, b: string): boolean {
-  const [na, nb] = [searchName(a), searchName(b)];
-  if (!na || !nb) return false;
-  if (na === nb) return true;
-  const [ca, cb] = [clubCore(a), clubCore(b)];
-  if (!ca || !cb) return false;
-  if (ca === cb) return true;
-  // Handle short forms such as "Mossford" vs "Mossford City" without matching unrelated clubs.
-  const [short, long] = ca.length <= cb.length ? [ca, cb] : [cb, ca];
-  return short.length >= 4 && (` ${long} `.includes(` ${short} `));
+/**
+ * One canonical club identity for change detection, concentration and transfer matching:
+ * uses `clubId` when present, otherwise the noise-stripped normalized club name (never substring containment).
+ */
+export function clubIdentity(ref: ClubRef): string {
+  const id = typeof ref === 'string' ? '' : (ref.clubId ?? '').trim().toLowerCase();
+  if (id) return `id:${id}`;
+  const core = clubCore(typeof ref === 'string' ? ref : ref.club);
+  return core ? `name:${core}` : '';
+}
+
+/**
+ * Pure: whether two club references name the same club, used uniformly across change detection, club concentration,
+ * and transfer matching. Compares by `clubId` when both sides provide one, otherwise by the single normalized `clubCore`.
+ */
+export function sameClub(a: ClubRef, b: ClubRef): boolean {
+  const idA = typeof a === 'string' ? '' : (a.clubId ?? '').trim().toLowerCase();
+  const idB = typeof b === 'string' ? '' : (b.clubId ?? '').trim().toLowerCase();
+  if (idA && idB) return idA === idB;
+  const [ca, cb] = [clubCore(typeof a === 'string' ? a : a.club), clubCore(typeof b === 'string' ? b : b.club)];
+  return !!ca && !!cb && ca === cb;
 }
 
 /**
@@ -185,15 +199,16 @@ export function movedPlayers(
     const playerTransfers = byTransfer.get(key) ?? [];
     // Only consider transfers tied to this player's listed club (either leaving it or arriving at it).
     const relevant = playerTransfers.filter(
-      (t) => (t.fromClub.trim() && sameClub(t.fromClub, p.club)) || (t.toClub.trim() && sameClub(t.toClub, p.club)),
+      (t) => ((t.fromClub.trim() || t.fromClubId?.trim()) && sameClub({ club: t.fromClub, clubId: t.fromClubId }, p))
+        || ((t.toClub.trim() || t.toClubId?.trim()) && sameClub({ club: t.toClub, clubId: t.toClubId }, p)),
     );
     const latest = relevant[0];
     if (latest && latest.toClub.trim()) {
       // Latest confirmed transfer shows he arrived at p.club already: do not override with a potentially older football_players row.
-      if (sameClub(latest.toClub, p.club)) continue;
+      if (sameClub({ club: latest.toClub, clubId: latest.toClubId }, p)) continue;
       const movedDay = latest.day!;
       const predatesRoster = !!rosterDay && movedDay < rosterDay;
-      if (!predatesRoster && latest.fromClub.trim() && sameClub(latest.fromClub, p.club)) {
+      if (!predatesRoster && (latest.fromClub.trim() || latest.fromClubId?.trim()) && sameClub({ club: latest.fromClub, clubId: latest.fromClubId }, p)) {
         moved.push({
           id: p.id, name: p.name, league: p.league, club: p.club, nowClub: latest.toClub.trim(), day: movedDay,
           why: `joined ${latest.toClub.trim()} on ${movedDay}`,
@@ -207,7 +222,7 @@ export function movedPlayers(
       const fp = candidates[0]!;
       if (fp.activeStatus === 'retired') {
         moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: 'retired', day: null, why: 'retired' });
-      } else if (fp.currentClub?.trim() && !sameClub(fp.currentClub, p.club)) {
+      } else if (fp.currentClub?.trim() && !sameClub({ club: fp.currentClub, clubId: fp.currentClubId }, p)) {
         moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: fp.currentClub.trim(), day: null, why: `now at ${fp.currentClub.trim()}` });
       }
     }

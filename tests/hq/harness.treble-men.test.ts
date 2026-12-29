@@ -98,10 +98,56 @@ describe('a new list of footballers', () => {
     };
     const manyExplain = now.players.slice(0, MOST_NEW + 1).map((p) => ({ id: p.id, was: p.name, why: 'Moved club' }));
     expect(menTroubles(tooMany, now, manyExplain)).toContain(`${MOST_NEW + 1} men would be new at once, ${MOST_NEW} are the most`);
+
+    // Review example 1: 11 existing players changing from "Mossford" to "Mossford United" without explanations are rejected
+    const baseMossford = {
+      ...now,
+      players: now.players.map((p, i) => (i < 11 ? { ...p, club: 'Mossford' } : p)),
+    };
+    const shiftedUnited = {
+      ...baseMossford,
+      players: baseMossford.players.map((p, i) => (i < 11 ? { ...p, club: 'Mossford United' } : p)),
+    };
+    const unitedTroubles = menTroubles(shiftedUnited, baseMossford, []);
+    expect(unitedTroubles).toContain('11 men would be new at once, 10 are the most');
+    expect(unitedTroubles.filter((t) => t.startsWith('Nobody says why '))).toHaveLength(11);
+
+    // Review example 2: 4 newcomers joining one club under three "Mossford" labels and one "Mossford FC" label are rejected
+    const fourMixedLabels = {
+      ...now,
+      players: now.players.map((p) => (
+        p.id === 'ENG-0' ? { ...p, name: 'New One', club: 'Mossford' }
+          : p.id === 'ENG-1' ? { ...p, name: 'New Two', club: 'Mossford' }
+            : p.id === 'ENG-2' ? { ...p, name: 'New Three', club: 'Mossford' }
+              : p.id === 'ENG-3' ? { ...p, name: 'New Four', club: 'Mossford FC' }
+                : p
+      )),
+    };
+    const fourExplain = ['ENG-0', 'ENG-1', 'ENG-2', 'ENG-3'].map((id) => ({ id, was: now.players.find((p) => p.id === id)!.name, why: 'Signed' }));
+    expect(menTroubles(fourMixedLabels, now, fourExplain).some((t) => t.includes('more than 3 of Mossford'))).toBe(true);
+
+    // Club id takes precedence when both sides provide it (catches same-name different-id change, and unites aliased labels under one id)
+    const withId = {
+      ...now,
+      players: now.players.map((p) => (p.id === 'ENG-0' ? { ...p, club: 'Mossford', clubId: 'club-7' } : p)),
+    };
+    const diffIdSameName = {
+      ...withId,
+      players: withId.players.map((p) => (p.id === 'ENG-0' ? { ...p, club: 'Mossford', clubId: 'club-99' } : p)),
+    };
+    expect(menTroubles(diffIdSameName, withId, [])).toContain('Nobody says why Vento ENG 0 is new');
+    const sameIdRenamed = {
+      ...withId,
+      players: withId.players.map((p) => (p.id === 'ENG-0' ? { ...p, club: 'Mossford Sporting', clubId: 'club-7' } : p)),
+    };
+    expect(menTroubles(sameIdRenamed, withId, [])).toEqual([]);
   });
 
   it('detects footballers on sale who changed club in January transfers and skips legends', () => {
     expect(sameClub('Mossford ENG 0', 'FC Mossford ENG 0')).toBe(true);
+    expect(sameClub('Mossford', 'Mossford United')).toBe(false);
+    expect(sameClub({ club: 'Mossford', clubId: 'c1' }, { club: 'Mossford Sporting', clubId: 'c1' })).toBe(true);
+    expect(sameClub({ club: 'Mossford', clubId: 'c1' }, { club: 'Mossford', clubId: 'c2' })).toBe(false);
     expect(sameClub('Mossford ENG 0', 'Velmar City')).toBe(false);
     const transfers = [
       // Confirmed move on 2027-01-10: NOT stale on 2026-12-29, stale on 2027-01-10

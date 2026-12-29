@@ -64,7 +64,7 @@ const optionsSchema = z.object({ length: z.enum(GAME_LENGTHS as unknown as [Game
 const l10n = z.record(z.string(), z.string());
 export const rosterSchema = z.object({
   leagues: z.array(z.object({ id: z.string().min(1), name: l10n, short: z.string().min(1) })).min(1),
-  players: z.array(z.object({ id: z.string().min(1).max(80), name: z.string().min(1), club: z.string(), league: z.string().min(1), points: z.number().int().min(1).max(40) })).min(1),
+  players: z.array(z.object({ id: z.string().min(1).max(80), name: z.string().min(1), club: z.string(), clubId: z.string().min(1).max(80).optional(), league: z.string().min(1), points: z.number().int().min(1).max(40) })).min(1),
 });
 const cardSchema = z.object({ id: z.string().min(1), kind: z.literal('choice'), prompt: l10n, options: z.array(l10n).length(4), answer: z.number().int().min(0).max(3) });
 const contentSchema = z.object({

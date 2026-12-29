@@ -79,6 +79,10 @@ jobs:
           mkdir -p .cache/tsc
           # The project needs just over 2 GB, which is where Node stops by itself.
           node --max-old-space-size=4096 node_modules/typescript/bin/tsc --noEmit --incremental --tsBuildInfoFile .cache/tsc/tsconfig.tsbuildinfo
+      - name: game completeness (types and registry checks)
+        run: |
+          npm run lint:games
+          npm run test:games
 
   db-suites:
     permissions:

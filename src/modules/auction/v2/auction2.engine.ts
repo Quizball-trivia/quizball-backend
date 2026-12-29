@@ -60,7 +60,7 @@ import {
 } from './auction2.rules.js';
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
 import { fieldLineup } from './auction2.positions.js';
-import { playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
+import { AUCTION2_TITLE_CHANCE_BUDGET_MS, playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
 import { openTransferWindow } from './auction2.transfers.js';
 import type {
   Auction2CardPool,
@@ -1041,7 +1041,7 @@ function startTournament(
     // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
     tournament: {
       ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format }),
-      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format),
+      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format, AUCTION2_TITLE_CHANCE_BUDGET_MS),
     },
     tournamentStartedAt: context.nowIso(),
     timeline: AUCTION2_TOURNAMENT_TIMELINE,

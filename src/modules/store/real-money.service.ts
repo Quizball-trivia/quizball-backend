@@ -721,7 +721,7 @@ export const realMoneyService = {
       type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; description: string };
       let prepared: Prepared | null = null;
       for (let attempt = 0; attempt < 16 && !prepared; attempt += 1) {
-        const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow } | { prepared: Prepared }> => {
+        const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow; otherKit?: boolean } | { prepared: Prepared }> => {
           const product = await storeRepo.getProductBySlugInTx(tx, productSlug);
           if (!product || !product.is_active || !(isSeason3CashOffer(product) || isAuctionPackRow(product))) throw new NotFoundError('Store product not found');
           if (isAuctionPackRow(product) && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
@@ -730,6 +730,7 @@ export const realMoneyService = {
 
           // Lock order as in fulfilment: the claim holder's purchase row, then the wallet row, then the claim row.
           const claimKey = isFanKitRow(product) ? (await fanKitOfUserInTx(tx, user.id)).claim : claimKeyOf(product);
+          const openKits = isFanKitRow(product) ? await realMoneyRepo.lockOpenFanKitsInTx(tx, user.id) : [];
           let holder: RealMoneyPurchaseRow | null = null;
           if (claimKey) {
             const seen = await realMoneyRepo.getChestClaimInTx(tx, user.id, claimKey);
@@ -804,6 +805,16 @@ export const realMoneyService = {
             if (expired.size > 0) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
             return { expire: claimFrom };
           }
+          // Two clubs' kits share the country's shirts, and each quote is for what the buyer has now: one can be open at a time.
+          const otherKits = openKits.filter((older) => older.id !== claimFrom?.id);
+          for (const older of otherKits) {
+            if (older.stripe_checkout_id && !expired.has(older.id)) return { expire: older, otherKit: true };
+            if (!older.stripe_checkout_id && !mayFreeReservation(older)) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
+          }
+          for (const older of otherKits) {
+            await realMoneyRepo.markFailedInTx(tx, older.id);
+            await realMoneyRepo.releaseChestClaimInTx(tx, older.id);
+          }
           if (claimFrom) await realMoneyRepo.markFailedInTx(tx, claimFrom.id);
           const purchase = await realMoneyRepo.createPendingPurchaseInTx(tx, {
             userId: user.id,
@@ -824,6 +835,8 @@ export const realMoneyService = {
             const product = productForLog as unknown as StoreProductRow;
             // The older pack checkout was paid meanwhile: its webhook grants those packs.
             if (isAuctionPackRow(product)) throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+            // Another club's kit was paid meanwhile: what this one gives has changed with it.
+            if (step.otherKit) throw new ConflictError('Checkout changed, try again', { reason: 'checkout_open', slug: product.slug });
             throw alreadyClaimed(product);
           }
           expired.add(step.expire.id);

@@ -1,4 +1,4 @@
--- Puts the Fan Kit with its 56 shirts and the Toxic Cards on sale, and takes the Starter Kit and the Season Set off.
+-- Puts the Fan Kit and the Toxic Cards on sale (its 56 shirts already are; checked here), and takes the Starter Kit and the Season Set off.
 -- Run it only when every server of the release before is gone (they drain for up to 30 minutes), and the website that shows
 -- the packs is live. To take them off sale again: scripts/release/packs-off-sale.sql.
 BEGIN;

@@ -1475,6 +1475,32 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await coins(me.id)).toBe(17_500);
     });
 
+    // The four home nations' shirts, in every UK kit.
+    const HOME = ['avatar_jersey_england_home', 'avatar_jersey_scotland', 'avatar_jersey_wales', 'avatar_jersey_northern_ireland'];
+
+    /** Another kit's checkout with the ones before still open: the Store closes those, so they are put out of its sight meanwhile. */
+    const buyBeside = async (me: Buyer) => {
+      const open = await db.sql<Array<{ id: string }>>`UPDATE store_purchases SET status = 'failed' WHERE user_id = ${me.id} AND status = 'pending' RETURNING id`;
+      const next = await buy(me);
+      await db.sql`UPDATE store_purchases SET status = 'pending' WHERE id = ANY(${open.map((row) => row.id)}::uuid[])`;
+      return next;
+    };
+
+    it('one kit can be open at a time: another club\'s closes the one before, which can no longer be paid and frees its club', async () => {
+      const me = await fan('Celtic', 'GB');
+      const first = await buy(me);
+      await db.sql`UPDATE users SET favorite_club = 'Arsenal' WHERE id = ${me.id}`;
+      const second = await buy(me);
+      expect((await purchase(first.sessionId)).status).toBe('failed');
+      expect(await claimRow(me.id, 'fan_kit_club_celtic')).toBeNull();
+      await fulfil(stripe.paid(second.sessionId));
+      expect(await claimRow(me.id, 'fan_kit_club_arsenal')).toMatchObject({ status: 'granted' });
+      await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
+      const kit = await offer(me.id, KIT);
+      expect(kit.claimed).toBe(false);
+      expect(kit.quote.items.some((item) => HOME.includes(item.slug))).toBe(false);
+    });
+
     /** Two kits may draw the same celebration or animation: the second one's is paid as coins. */
     const extrasPaid = async (sessionId: string) =>
       ((await purchase(sessionId)).grant_result as { converted: { slug: string; coins: number }[] }).converted.filter((c) => !c.slug.startsWith('avatar_')).reduce((sum, c) => sum + c.coins, 0);
@@ -1483,7 +1509,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       const me = await fan(null, 'GB');
       const nations = await buy(me);
       await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
-      const club = await buy(me);
+      const club = await buyBeside(me);
       await fulfil(stripe.paid(nations.sessionId));
       await fulfil(stripe.paid(club.sessionId));
       expect(await coins(me.id)).toBe(20_000 + (await extrasPaid(club.sessionId)));
@@ -1492,12 +1518,11 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     });
 
     /** A UK player's two kits, open at once: the country's alone and Celtic's, both holding the four home nations' shirts. */
-    const HOME = ['avatar_jersey_england_home', 'avatar_jersey_scotland', 'avatar_jersey_wales', 'avatar_jersey_northern_ireland'];
     const twoKits = async (startCoins = 0) => {
       const me = await fan(null, 'GB', startCoins);
       const nations = await buy(me);
       await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
-      return { me, nations, club: await buy(me) };
+      return { me, nations, club: await buyBeside(me) };
     };
     const refund = async (session: ReturnType<typeof stripe.paid>) => {
       const pi = session.payment_intent as string;
@@ -1578,7 +1603,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
         const kits: { session: ReturnType<typeof stripe.paid>; paid: boolean; lost: boolean; dispute: ((status: 'lost' | 'won') => Promise<void>) | null }[] = [];
         for (const club of CLUBS) {
           await db.sql`UPDATE users SET favorite_club = ${club} WHERE id = ${me.id}`;
-          kits.push({ session: stripe.paid((await buy(me)).sessionId), paid: false, lost: false, dispute: null });
+          kits.push({ session: stripe.paid((await buyBeside(me)).sessionId), paid: false, lost: false, dispute: null });
         }
         const mine = new Set<string>();
         const log: string[] = [];
@@ -1626,7 +1651,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
           WHERE type = 'cosmetic' AND is_active AND metadata->>'slot' IN ('celebration', 'card_animation') AND slug NOT IN ('zm_cel_aeroplane', 'card_anim_flex')`;
         const a = await buy(me);
         await db.sql`UPDATE users SET favorite_club = 'Celtic' WHERE id = ${me.id}`;
-        const b = await buy(me);
+        const b = await buyBeside(me);
         const [first, second] = [stripe.paid(a.sessionId), stripe.paid(b.sessionId)];
         await fulfil(first);
         const dispute = disputeOf(first);

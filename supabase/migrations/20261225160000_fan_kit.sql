@@ -9,7 +9,7 @@
 -- 3. The Starter Kit and the Season Set go off sale when the kit goes on (they did not sell). Their rows stay for receipts, refunds and
 --    checkouts already open. The Season 3 Ball, sold only inside the Season Set, is no longer sold anywhere.
 --
--- Everything here is added off sale: servers of the release before cannot fulfil it, and for up to half an hour after a
+-- The kit is added off sale (the shirts are ordinary coin items, which every server can sell): servers of the release before cannot fulfil it, and for up to half an hour after a
 -- deploy both run side by side. scripts/release/packs-on-sale.sql puts it on sale.
 --
 -- Rollback: supabase/rollbacks/20261225160000_fan_kit_rollback.sql
@@ -22,7 +22,7 @@ BEGIN
     '{"ar":"عنصر لتخصيص الأفاتار","de":"Avatar-Anpassungsgegenstand","el":"Αντικείμενο προσαρμογής avatar","en":"Avatar customization item","es":"Artículo de personalización del avatar","fr":"Objet de personnalisation d’avatar","id":"Item kustomisasi avatar","it":"Oggetto di personalizzazione dell’avatar","ka":"ავატარის მოსარგები ნივთი","pt":"Item de personalização do avatar","ru":"Предмет для настройки аватара","tr":"Avatar özelleştirme öğesi"}'::jsonb,
     10000, 'coins',
     jsonb_build_object('avatarPartId', j.part, 'slot', 'jersey', 'assetUrl', '/assets/store/collection/' || j.part || '.webp', 'rarity', 'legendary', 'acquire', 'buy'),
-    false, j.sort_order
+    true, j.sort_order
   FROM (VALUES
     ('jersey_barcelona_retro', '{"ar":"برشلونة أزرق وأحمر كلاسيكي","de":"Barcelona Blau & Rot Retro","el":"Μπλε και κόκκινο της Βαρκελώνης Ρετρό","en":"Barcelona Blue & Red Retro","es":"Barcelona Azul y Rojo Retro","fr":"Barcelone bleu & rouge rétro","id":"Barcelona Biru & Merah Retro","it":"Barcellona blu e rosso retrò","ka":"ბარსელონას ლურჯ-წითელი რეტრო","pt":"Barcelona Azul e Vermelho Retrô","ru":"Барселона: синий и красный, ретро","tr":"Barselona Mavi-Kırmızı Retro"}'::jsonb, 700),
     ('jersey_real_retro', '{"ar":"أبيض مدريد كلاسيكي","de":"Madrid Weiß Retro","el":"Λευκό της Μαδρίτης Ρετρό","en":"Madrid White Retro","es":"Madrid Blanco Retro","fr":"Madrid blanc rétro","id":"Putih Madrid Retro","it":"Bianco Madrid retrò","ka":"მადრიდის თეთრი რეტრო","pt":"Madrid Branco Retrô","ru":"Мадрид: белый, ретро","tr":"Madrid Beyaz Retro"}'::jsonb, 701),

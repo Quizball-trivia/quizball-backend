@@ -172,7 +172,9 @@ export const realMoneyRepo = {
          SELECT 1 FROM store_purchases p
          WHERE p.user_id = $1 AND p.status = 'completed' AND p.currency = 'coins'
            AND (p.product_id = look.id OR EXISTS (
-             SELECT 1 FROM store_transaction_logs log WHERE log.purchase_id = p.id AND log.inventory_delta ? look.slug)))`,
+             -- (Written as a JSON string inside the jsonb by the older writer: see store.repo's receipts.)
+             SELECT 1 FROM store_transaction_logs log WHERE log.purchase_id = p.id
+               AND (CASE WHEN jsonb_typeof(log.inventory_delta) = 'string' THEN (log.inventory_delta #>> '{}')::jsonb ELSE log.inventory_delta END) ? look.slug)))`,
       [userId, productIds]
     );
     return new Set(rows.map((row) => row.id));
@@ -464,6 +466,14 @@ export const realMoneyRepo = {
       [userId, exceptPurchaseId]
     );
     return rows.map((row) => ({ live: row.status === 'completed', gave: new Set(row.gave), paid: new Set(row.paid), skipped: new Set(row.skipped), took: new Set(row.took) }));
+  },
+
+  /** This member's Fan Kit checkouts that can still be paid, oldest first, locked. */
+  async lockOpenFanKitsInTx(tx: TransactionSql, userId: string): Promise<RealMoneyPurchaseRow[]> {
+    return tx.unsafe<RealMoneyPurchaseRow[]>(
+      `SELECT * FROM store_purchases WHERE user_id = $1 AND status = 'pending' AND grant_quote ? 'kit' ORDER BY id FOR UPDATE`,
+      [userId]
+    );
   },
 
   /** Inventory rows of these products, locked, in product-id order (the order every inventory writer uses). */

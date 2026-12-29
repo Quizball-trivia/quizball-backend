@@ -1057,6 +1057,7 @@ describe('auction 2.0 realtime', () => {
     connected.set('u2', [makeSocket('u2').raw]);
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1', 'u2'), locale: 'en' });
     await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 1);
+    vi.advanceTimersByTime(60_000);
     await service.runAuction2DisconnectTimer(io, { kind: 'auction2_disconnect', matchId: started.matchId, userId: 'u1' });
     const back = makeSocket('u1');
     await service.handleAuction2Sync(io, back.socket, started.matchId);

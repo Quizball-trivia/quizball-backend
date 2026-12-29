@@ -72,6 +72,37 @@ export function schedulerDelta(a: Scheduler, b: Scheduler) {
   };
 }
 
+export function parseCgroupCpuStat(raw: string) {
+  let nrThrottled: number | null = null;
+  let throttledUsec: number | null = null;
+  for (const line of raw.split('\n')) {
+    const [key, val] = line.trim().split(/\s+/);
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) continue;
+    if (key === 'nr_throttled') nrThrottled = num;
+    else if (key === 'throttled_usec') throttledUsec = num;
+  }
+  if (nrThrottled === null || throttledUsec === null) return null;
+  return { nrThrottled, throttledUsec };
+}
+
+type CgroupCpuStat = ReturnType<typeof parseCgroupCpuStat>;
+export function cgroupThrottleDelta(a: CgroupCpuStat, b: CgroupCpuStat) {
+  if (!a || !b || b.nrThrottled < a.nrThrottled || b.throttledUsec < a.throttledUsec) return null;
+  return {
+    nrThrottled: b.nrThrottled - a.nrThrottled,
+    throttledMs: Math.round((b.throttledUsec - a.throttledUsec) / 1000),
+  };
+}
+
+async function readCgroupCpuStat() {
+  try {
+    return parseCgroupCpuStat(await readFile('/sys/fs/cgroup/cpu.stat', 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 export function monitorReplicas(client: () => Client | null, pool: () => Pool): RequestHandler {
   const id = process.env.RAILWAY_REPLICA_ID;
   const deploy = process.env.RAILWAY_DEPLOYMENT_ID;
@@ -81,38 +112,60 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
   const loop = monitorEventLoopDelay({ resolution: 20 });
   loop.enable();
   let majorCollections = 0, gcMs = 0;
+  let heapAfterMajorGcMiB: number | null = null;
   let gc = 0,
     startup = 0,
     lastTimeouts = 0,
-    busy = false;
+    sampling = false,
+    publishingRedis = false;
   const observer = new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       gc = Math.max(gc, Math.round(entry.duration));
       gcMs += entry.duration;
-      if ((entry as { detail?: { kind: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) majorCollections++;
+      if ((entry as { detail?: { kind: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) {
+        majorCollections++;
+        heapAfterMajorGcMiB = Math.round(getHeapStatistics().used_heap_size / 1048576);
+      }
     }
   });
   observer.observe({ entryTypes: ['gc'] });
   let previous = readCpu();
   let scheduler = readScheduler();
+  let cgroupPrev = readCgroupCpuStat();
   let lastSample = performance.now();
-  let lastLog = -Infinity;
+  const publishToRedis = async (db: Client, sample: Sample) => {
+    try {
+      await db.hSet(key, id, JSON.stringify(sample));
+      await db.expire(key, 180);
+      const rows = await db.hGetAll(key);
+      snapshot = Object.values(rows)
+        .map((s) => JSON.parse(s) as Sample)
+        .filter((r) => Date.now() - r.at < 180000);
+    } catch {
+      /* Stale timestamps are detected independently. Never interrupt gameplay. */
+    } finally {
+      publishingRedis = false;
+    }
+  };
   const publish = async () => {
-    const db = client();
-    if (!db?.isReady || busy) return;
-    busy = true;
+    if (sampling) return;
+    sampling = true;
+    let sample: Sample | null = null;
     try {
       const cpu = readCpu();
       const current = readScheduler();
+      const cgroupCurrent = readCgroupCpuStat();
       const thread = schedulerDelta(await scheduler, await current);
       scheduler = current;
       const steal = stealPercent(await previous, await cpu);
       previous = cpu;
+      const cgroup = cgroupThrottleDelta(await cgroupPrev, await cgroupCurrent);
+      cgroupPrev = cgroupCurrent;
       const uptime = Math.floor(process.uptime());
       const max = Math.round(loop.max / 1e6);
       if (uptime <= 60) startup = Math.max(startup, max);
       const p = pool();
-      const sample: Sample = {
+      sample = {
         id,
         at: Date.now(),
         uptime,
@@ -127,34 +180,33 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
         timeouts: Math.max(0, p.timeouts - lastTimeouts),
       };
       const now = performance.now();
-      if (sample.http >= 1500 || max >= 250 || now - lastLog >= 60_000) {
-        const heap = getHeapStatistics();
-        logger.info({
-          replica: id.slice(0, 8), windowMs: Math.round(now - lastSample),
-          httpP99Ms: sample.http, requests: sample.n, loopMaxMs: max, steal,
-          thread, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
-          heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
-          heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
-          queue: sample.queue, timeouts: sample.timeouts,
-        }, 'Replica latency sample');
-        lastLog = now;
-      }
+      const heap = getHeapStatistics();
+      // Emit every 15s window locally regardless of Redis availability or hung Redis publishes.
+      logger.info({
+        replica: id.slice(0, 8), windowMs: Math.round(now - lastSample),
+        httpP99Ms: sample.http, requests: sample.n, loopMaxMs: max, steal,
+        thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
+        heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
+        heapAfterMajorGcMiB,
+        heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
+        queue: sample.queue, timeouts: sample.timeouts,
+      }, 'Replica latency sample');
       lastSample = now;
       gcMs = majorCollections = 0;
+      heapAfterMajorGcMiB = null;
       lastTimeouts = p.timeouts;
       loop.reset();
       http.reset();
       gc = 0;
-      await db.hSet(key, id, JSON.stringify(sample));
-      await db.expire(key, 180);
-      const rows = await db.hGetAll(key);
-      snapshot = Object.values(rows)
-        .map((s) => JSON.parse(s) as Sample)
-        .filter((r) => Date.now() - r.at < 180000);
     } catch {
-      /* Stale timestamps are detected independently. Never interrupt gameplay. */
+      /* Never interrupt gameplay. */
     } finally {
-      busy = false;
+      sampling = false;
+    }
+    const db = client();
+    if (sample && db?.isReady && !publishingRedis) {
+      publishingRedis = true;
+      void publishToRedis(db, sample);
     }
   };
   setInterval(() => void publish(), 15000).unref();

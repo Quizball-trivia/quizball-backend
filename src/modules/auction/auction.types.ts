@@ -145,6 +145,8 @@ export interface AuctionPlayer {
   quit?: boolean;
   /** Auction 2.0: his connection is gone since then (ISO). His seat folds for him until he is back; cleared when he returns. */
   awaySince?: string;
+  /** Auction 2.0: presence generation observed when the seat was marked away (fences stale away marks against reconnects). */
+  awayPresenceGen?: number;
   /** Auction 2.0: this match auctions managers and the seat has yet to get one unless `manager` is set. */
   needsManager?: boolean;
   /** Auction 2.0: the manager the seat bought. `style` is a key of AUCTION2_MANAGER_STYLES. */

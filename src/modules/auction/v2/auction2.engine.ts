@@ -610,17 +610,24 @@ export function applyAway(
   state: Auction2MatchState,
   seatId: string,
   away: boolean,
-  contextInput?: AuctionEngineContext
+  contextInput?: AuctionEngineContext,
+  awayPresenceGen?: number
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
   const seat = state.seats.find((entry) => entry.seatId === seatId);
-  if (!seat || seat.isBot || seat.forfeited || Boolean(seat.awaySince) === away) return state;
+  if (!seat || seat.isBot || seat.forfeited) return state;
+  if (Boolean(seat.awaySince) === away) {
+    // A reconnect whose back mutation failed, followed by another disconnect, must refresh the away generation and timestamp.
+    if (!away || awayPresenceGen === undefined || seat.awayPresenceGen === awayPresenceGen) return state;
+  }
   return touch({
     ...state,
     seats: state.seats.map((entry) => {
       if (entry.seatId !== seatId) return entry;
-      const { awaySince: _was, ...rest } = entry;
-      return away ? { ...rest, awaySince: context.nowIso() } : rest;
+      const { awaySince: _was, awayPresenceGen: _wasGen, ...rest } = entry;
+      return away
+        ? { ...rest, awaySince: context.nowIso(), ...(awayPresenceGen !== undefined ? { awayPresenceGen } : {}) }
+        : rest;
     }),
   }, context);
 }

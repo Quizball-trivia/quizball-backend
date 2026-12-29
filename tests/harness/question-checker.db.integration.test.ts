@@ -353,7 +353,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       const first = await asked();
       expect(first).toHaveLength(6);
       expect(first).toEqual(expect.arrayContaining(reported));
-      await db.sql`UPDATE harness.content_rounds SET status = 'failed', created_at = created_at - interval '1 day' WHERE game = 'bank'`;
+      await db.sql`UPDATE harness.content_rounds SET status = 'failed', created_at = ${MIDNIGHT} WHERE game = 'bank'`;
       await db.sql`UPDATE harness.jobs SET status = 'cancelled' WHERE status = 'queued'`;
       await questionChecker.runDue(new Date(MIDNIGHT.getTime() + 86_400_000));
       const next = await asked();
@@ -414,7 +414,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       await watch(ids[0]!, REPORTED);
       await questionChecker.runDue(MIDNIGHT);
       expect(await doubted()).toEqual([older]);
-      await db.sql`UPDATE harness.content_rounds SET status = 'done', created_at = created_at - interval '1 day' WHERE game = 'bank'`;
+      await db.sql`UPDATE harness.content_rounds SET status = 'done', created_at = ${MIDNIGHT} WHERE game = 'bank'`;
       await db.sql`UPDATE harness.jobs SET status = 'cancelled' WHERE status = 'queued'`;
       await db.sql`UPDATE question_payloads SET payload = payload || '{"image": {"url": "x"}}' WHERE question_id = ${older}::uuid`;
       await questionChecker.runDue(new Date(MIDNIGHT.getTime() + 86_400_000));

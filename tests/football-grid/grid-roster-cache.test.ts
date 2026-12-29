@@ -184,3 +184,15 @@ it('keeps the key and the order the whole list had when it was made in one go', 
   expect(payload.players).toEqual(players);
   expect(payload.releaseKey).toBe(`v1:${createHash('sha1').update(JSON.stringify(players)).update(JSON.stringify(facts)).digest('hex').slice(0, 16)}`);
 });
+
+it('gives the search a new key when only a price changed, and keeps the key and the content of the download', async () => {
+  vi.useFakeTimers();
+  const men = (worth: number) => [{ ...rows('Quillinho')[0], born: 1999, peak_value_eur: worth }];
+  query.mockResolvedValueOnce(men(75_000_000)).mockResolvedValueOnce(men(5));
+  const before = (await loadGridRoster())!;
+  await vi.advanceTimersByTimeAsync(301_000);
+  const after = (await loadGridRoster())!;
+  expect(after.searchKey).not.toBe(before.searchKey);
+  expect(after.releaseKey).toBe(before.releaseKey);
+  expect(JSON.stringify([after.players, ...after.facts])).toBe(JSON.stringify([before.players, ...before.facts]));
+});

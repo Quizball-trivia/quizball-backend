@@ -227,12 +227,12 @@ export const footballGridEligibilityRepo = {
   /** `facts`: what the name suggestions show beside each of them, read from the players table by its key. */
   async getUsableRosterPlayers(): Promise<Array<{
     id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null;
-    facts: { nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null };
+    facts: { nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null; peak_value_eur: number | string | null };
   }>> {
     const rows = await footballGridRosterRepo.usable();
     return rows.map((row) => ({
       id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar,
-      facts: { nationality: row.nationality, nationality_code: row.nationality_code, position_group: row.position_group, born: row.born, image_url: row.image_url },
+      facts: { nationality: row.nationality, nationality_code: row.nationality_code, position_group: row.position_group, born: row.born, image_url: row.image_url, peak_value_eur: row.peak_value_eur },
     }));
   },
 

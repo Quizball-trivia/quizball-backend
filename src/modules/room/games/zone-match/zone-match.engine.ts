@@ -121,8 +121,10 @@ const seatLoadoutSchema = z.object({
   helplines: z.array(z.string().max(16)).max(3).optional(),
   celebration: cosmeticId,
   tifo: cosmeticId,
+  /** What it plays at the other moments of a match (a penalty saved, the match won), when it owns something for them. */
+  moments: z.object({ kickoffSave: z.array(cosmeticId).min(1).max(64), kickoffWon: z.array(cosmeticId).min(1).max(64) }).partial().strict().optional(),
 }).strict();
-export type ZoneSeatLoadout = { celebration: string; tifo: string };
+export type ZoneSeatLoadout = { celebration: string; tifo: string; moments?: { kickoffSave?: string[]; kickoffWon?: string[] } };
 
 export const zoneMatchPackSchema = z.object({
   seed: z.number().int().min(0).max(0xffffffff),
@@ -696,7 +698,7 @@ export interface ZoneMatchView {
 
 const text = (field: Record<string, string>, locale: RoomLocale) => field[locale] ?? field.en ?? Object.values(field)[0] ?? '';
 
-const shown = (l: ZoneSeatLoadout): ZoneSeatLoadout => ({ celebration: l.celebration, tifo: l.tifo });
+const shown = (l: ZoneSeatLoadout): ZoneSeatLoadout => ({ celebration: l.celebration, tifo: l.tifo, ...(l.moments ? { moments: l.moments } : {}) });
 
 export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: number, locale: RoomLocale): ZoneMatchView {
   s = withoutRetiredHands(s);

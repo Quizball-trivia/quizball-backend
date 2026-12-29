@@ -1709,6 +1709,27 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "kit": {
+                "type": "object",
+                "properties": {
+                  "claim": {
+                    "type": "string"
+                  },
+                  "club": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "country": {
+                    "type": "string",
+                    "nullable": true
+                  }
+                },
+                "required": [
+                  "claim",
+                  "club",
+                  "country"
+                ]
               }
             },
             "required": [
@@ -3777,6 +3798,50 @@
           "worth",
           "owned",
           "grants"
+        ]
+      },
+      "MomentSlotsResponse": {
+        "type": "object",
+        "properties": {
+          "moments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "moment": {
+                  "type": "string",
+                  "enum": [
+                    "kickoffSave",
+                    "kickoffWon",
+                    "auctionWon",
+                    "auctionGoal",
+                    "auctionTitle",
+                    "gridSquare",
+                    "gridMiss",
+                    "gridWon"
+                  ]
+                },
+                "owned": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "pick": {
+                  "type": "string",
+                  "nullable": true
+                }
+              },
+              "required": [
+                "moment",
+                "owned",
+                "pick"
+              ]
+            }
+          }
+        },
+        "required": [
+          "moments"
         ]
       },
       "CardAnimationLockerResponse": {
@@ -25679,7 +25744,7 @@
                   "choice": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 120
+                    "maxLength": 160
                   },
                   "locale": {
                     "type": "string",
@@ -25854,6 +25919,27 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "kit": {
+                          "type": "object",
+                          "properties": {
+                            "claim": {
+                              "type": "string"
+                            },
+                            "club": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "country": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "claim",
+                            "club",
+                            "country"
+                          ]
                         }
                       },
                       "required": [
@@ -26120,6 +26206,27 @@
                                 "items": {
                                   "type": "string"
                                 }
+                              },
+                              "kit": {
+                                "type": "object",
+                                "properties": {
+                                  "claim": {
+                                    "type": "string"
+                                  },
+                                  "club": {
+                                    "type": "string",
+                                    "nullable": true
+                                  },
+                                  "country": {
+                                    "type": "string",
+                                    "nullable": true
+                                  }
+                                },
+                                "required": [
+                                  "claim",
+                                  "club",
+                                  "country"
+                                ]
                               }
                             },
                             "required": [
@@ -26160,7 +26267,8 @@
                             "nullable": true,
                             "enum": [
                               "account",
-                              "season"
+                              "season",
+                              "club"
                             ]
                           },
                           "claimed": {
@@ -26303,6 +26411,27 @@
                                       "items": {
                                         "type": "string"
                                       }
+                                    },
+                                    "kit": {
+                                      "type": "object",
+                                      "properties": {
+                                        "claim": {
+                                          "type": "string"
+                                        },
+                                        "club": {
+                                          "type": "string",
+                                          "nullable": true
+                                        },
+                                        "country": {
+                                          "type": "string",
+                                          "nullable": true
+                                        }
+                                      },
+                                      "required": [
+                                        "claim",
+                                        "club",
+                                        "country"
+                                      ]
                                     }
                                   },
                                   "required": [
@@ -26384,6 +26513,108 @@
                                 "rarity"
                               ]
                             }
+                          },
+                          "launch": {
+                            "type": "object",
+                            "properties": {
+                              "until": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "thenPriceCents": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "exclusiveMinimum": true
+                              }
+                            },
+                            "required": [
+                              "until",
+                              "thenPriceCents"
+                            ]
+                          },
+                          "fanKit": {
+                            "type": "object",
+                            "properties": {
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "full",
+                                  "club",
+                                  "nation",
+                                  "classics"
+                                ]
+                              },
+                              "club": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "country": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "slots": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "key": {
+                                      "type": "string"
+                                    },
+                                    "kind": {
+                                      "type": "string",
+                                      "enum": [
+                                        "club",
+                                        "nation",
+                                        "classic"
+                                      ]
+                                    },
+                                    "code": {
+                                      "type": "string",
+                                      "nullable": true
+                                    },
+                                    "options": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "era": {
+                                            "type": "string",
+                                            "enum": [
+                                              "current",
+                                              "alt",
+                                              "retro"
+                                            ]
+                                          },
+                                          "slug": {
+                                            "type": "string"
+                                          },
+                                          "owned": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "required": [
+                                          "era",
+                                          "slug",
+                                          "owned"
+                                        ]
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "key",
+                                    "kind",
+                                    "code",
+                                    "options"
+                                  ]
+                                }
+                              }
+                            },
+                            "required": [
+                              "kind",
+                              "club",
+                              "country",
+                              "slots"
+                            ]
                           }
                         },
                         "required": [
@@ -26625,6 +26856,27 @@
                           "items": {
                             "type": "string"
                           }
+                        },
+                        "kit": {
+                          "type": "object",
+                          "properties": {
+                            "claim": {
+                              "type": "string"
+                            },
+                            "club": {
+                              "type": "string",
+                              "nullable": true
+                            },
+                            "country": {
+                              "type": "string",
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "claim",
+                            "club",
+                            "country"
+                          ]
                         }
                       },
                       "required": [
@@ -31200,6 +31452,222 @@
         }
       }
     },
+    "/api/v1/moments": {
+      "get": {
+        "summary": "The caller's celebrations for the moments of the ranked games: owned and equipped, per moment",
+        "tags": [
+          "Moments"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every moment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "moments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "moment": {
+                            "type": "string",
+                            "enum": [
+                              "kickoffSave",
+                              "kickoffWon",
+                              "auctionWon",
+                              "auctionGoal",
+                              "auctionTitle",
+                              "gridSquare",
+                              "gridMiss",
+                              "gridWon"
+                            ]
+                          },
+                          "owned": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "pick": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "moment",
+                          "owned",
+                          "pick"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "moments"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member account (CAPABILITY_REQUIRED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Equip a celebration for one moment (null: everything owned for it takes turns)",
+        "tags": [
+          "Moments"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "moment": {
+                    "type": "string",
+                    "enum": [
+                      "kickoffSave",
+                      "kickoffWon",
+                      "auctionWon",
+                      "auctionGoal",
+                      "auctionTitle",
+                      "gridSquare",
+                      "gridMiss",
+                      "gridWon"
+                    ]
+                  },
+                  "pick": {
+                    "type": "string",
+                    "nullable": true,
+                    "minLength": 1,
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "moment",
+                  "pick"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Every moment after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "moments": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "moment": {
+                            "type": "string",
+                            "enum": [
+                              "kickoffSave",
+                              "kickoffWon",
+                              "auctionWon",
+                              "auctionGoal",
+                              "auctionTitle",
+                              "gridSquare",
+                              "gridMiss",
+                              "gridWon"
+                            ]
+                          },
+                          "owned": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "pick": {
+                            "type": "string",
+                            "nullable": true
+                          }
+                        },
+                        "required": [
+                          "moment",
+                          "owned",
+                          "pick"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "moments"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not owned (not_owned) or invalid body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member account (CAPABILITY_REQUIRED)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/profile-items/card-animations": {
       "get": {
         "summary": "The caller's card animations: owned, picked, and the Animate-my-card switch",
@@ -35453,9 +35921,9 @@
                   },
                   "favorite_club": {
                     "type": "string",
+                    "nullable": true,
                     "minLength": 1,
-                    "maxLength": 100,
-                    "nullable": true
+                    "maxLength": 100
                   },
                   "preferred_language": {
                     "type": "string",

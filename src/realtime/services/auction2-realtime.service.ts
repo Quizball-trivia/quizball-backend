@@ -20,12 +20,13 @@ import {
   saveAuction2,
   skipAuction2,
 } from '../../modules/auction/v2/auction2-state.store.js';
-import { AUCTION2_BOT_TIMING, botReaction, decideAuction2Bot } from '../../modules/auction/v2/auction2.bot.js';
+import { AUCTION2_BOT_TIMING, botAnswer, botLeagueEmote, botReaction, decideAuction2Bot, finalStartsMs, leagueSeen } from '../../modules/auction/v2/auction2.bot.js';
 import {
   AUCTION2_AWAY_FOLD_MS,
   AUCTION2_BID_CLOCK_MS,
   AUCTION2_DUEL_CLOCK_MS,
   AUCTION2_RAISE_CLOCK_MS,
+  AUCTION2_FREE_REACTIONS,
   AUCTION2_REACTION_EVERY_MS,
   auction2TimelineOf,
   type Auction2Reaction,
@@ -65,7 +66,13 @@ import {
 import { diffState } from '../../modules/auction/v2/auction2.patch.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
+import { botToxicOf, claimBotMoment, claimBotWord, toxicOnSale } from '../../modules/emotes/bot-emotes.js';
+import type { Emote } from '../../modules/emotes/emotes.constants.js';
+import { firstTimeSaid } from '../../modules/emotes/emotes.service.js';
 import { emotesOf, ownedAuctionEmotes } from '../../modules/auction/v2/auction2.emotes.js';
+import { everyoneTests } from '../../modules/moments/dark-arts-testers.js';
+import { AUCTION_MOMENTS } from '../../modules/moments/moments.constants.js';
+import { momentsService } from '../../modules/moments/moments.service.js';
 import { isRewardsEnabled } from '../../modules/rewards/rewards.service.js';
 import {
   cancelRealtimeTimer,
@@ -343,7 +350,9 @@ async function afterSave(
   event: Auction2StateEvent
 ): Promise<void> {
   emitState(io, saved, event);
-  if (event.type === 'lot_settled') planBotReactions(io, saved);
+  if (event.type === 'lot_settled') void planBotReactions(io, saved).catch((error) => botSilent(saved.matchId, error));
+  // (At every step of the league: the server that began it may have gone since.)
+  if (saved.phase === 'tournament') planLeagueEmotes(io, saved);
   if (saved.phase === 'finished') {
     await onFinished(io, saved);
     return;
@@ -397,24 +406,90 @@ const finishedPayload = (state: Auction2MatchState, rank: number, userId: string
 const botReactedAt = new Map<string, number>();
 
 /** Bot seats react when something worth it has happened, a moment after the hammer. Cosmetic: nothing is saved, a lost timer loses nothing. */
-function planBotReactions(io: QuizballServer, state: Auction2MatchState): void {
+const botSilent = (matchId: string, error: unknown) => logger.warn({ err: error, matchId }, 'A computer seat could not react');
+/** The Toxic Cards a computer seat has at this table: none outside the ranks, as for everybody. */
+const botEmotesAt = (state: Auction2MatchState, onSale: boolean) => (seat: AuctionPlayer): readonly Emote[] =>
+  state.rated && seat.userId ? botToxicOf(seat.userId, onSale).emotes : [];
+/** Bought emotes from one computer seat in a match (the longest of the three games). */
+const BOT_EMOTES_PER_AUCTION = 10;
+/** How far into the final one of its managers speaks. */
+const FINAL_WORD_MS = 18_000;
+const LEAGUE_WORD_LATE_MS = 3_000;
+/** The leagues whose words wait on this server. Another may have them too: only one speaks (claimBotMoment). */
+const leaguesPlanned = new Set<string>();
+
+async function planBotReactions(io: QuizballServer, state: Auction2MatchState): Promise<void> {
   if (FAST) return;
+  const emotes = botEmotesAt(state, await toxicOnSale());
   const lotIndex = state.currentLot?.lotIndex ?? 0;
   const quietFor = lotIndex - (botReactedAt.get(state.matchId) ?? -99);
   const wanted = state.seats.flatMap((seat) => {
-    const reaction = botReaction(state, seat, quietFor);
+    const reaction = botReaction(state, seat, quietFor, emotes(seat));
     return reaction ? [{ seat, ...reaction }] : [];
   }).sort((a, b) => a.delayMs - b.delayMs);
   // One, or two at a moment the whole room would laugh at.
   const sent = wanted.slice(0, wanted[0]?.big ? 2 : 1);
-  if (sent.length === 0) return;
-  botReactedAt.set(state.matchId, lotIndex);
-  if (botReactedAt.size > 2_000) for (const key of [...botReactedAt.keys()].slice(0, 1_000)) botReactedAt.delete(key);
-  for (const { seat, kind, delayMs } of sent) {
-    const timer = setTimeout(() => {
-      io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind, at: new Date().toISOString() });
-    }, delayMs);
-    timer.unref?.();
+  for (const says of sent) showBotReaction(io, state, says, lotIndex);
+}
+
+function showBotReaction(io: QuizballServer, state: Auction2MatchState, { seat, kind, or = [], delayMs }: { seat: AuctionPlayer; kind: Auction2Reaction; or?: readonly Emote[]; delayMs: number }, aboutLot?: number): void {
+  const { matchId, phase } = state;
+  const free = AUCTION2_FREE_REACTIONS.includes(kind);
+  const show = async () => {
+    // The table may have moved on meanwhile.
+    const now = await auction2StateStore.load(matchId);
+    if (now?.phase !== phase || (aboutLot !== undefined && now.currentLot?.lotIndex !== aboutLot)) return;
+    const said = free
+      // (Two may laugh at one sale; two with the same word, or both shocked, is a give-away.)
+      ? await claimBotWord(matchId, seat.seatId, [kind], { free: `lot-${aboutLot ?? 'none'}`, table: kind !== 'laugh' && kind !== 'applause' })
+      : (await toxicOnSale()) && await claimBotWord(matchId, seat.seatId, [kind, ...or], { most: BOT_EMOTES_PER_AUCTION, table: true });
+    if (!said) return;
+    if (aboutLot !== undefined) {
+      botReactedAt.set(matchId, aboutLot);
+      if (botReactedAt.size > 2_000) for (const key of [...botReactedAt.keys()].slice(0, 1_000)) botReactedAt.delete(key);
+    }
+    // Under the name a page that knows the kind listens to, as for a player's own (handleAuction2React).
+    io.to(room(matchId)).emit(free ? 'auction2:reaction' : 'auction2:emote', { matchId, seatId: seat.seatId, kind: said, at: new Date().toISOString() });
+  };
+  setTimeout(() => void show().catch((error: unknown) => botSilent(matchId, error)), delayMs).unref?.();
+}
+
+/** The league's words: as each matchday's table comes up, and once in the final. What is said is chosen then, from the league as it stands (a team talk changes the matches still to come). */
+function planLeagueEmotes(io: QuizballServer, state: Auction2MatchState): void {
+  if (FAST || !state.rated || !state.tournament || leaguesPlanned.has(state.matchId)) return;
+  leaguesPlanned.add(state.matchId);
+  if (leaguesPlanned.size > 2_000) for (const key of [...leaguesPlanned].slice(0, 1_000)) leaguesPlanned.delete(key);
+  const emotesOf = botEmotesAt(state, true);
+  if (!state.seats.some((seat) => seat.isBot && emotesOf(seat).length > 0)) return;
+  const { matchId } = state;
+  const timeline = auction2TimelineOf(state);
+  const at = (matchday: number | null, elapsedMs: number) => {
+    const dueInMs = Date.parse(state.tournamentStartedAt ?? state.updatedAt) + elapsedMs - Date.now();
+    // Planned again by a server that has just started: what is past stays unsaid.
+    if (dueInMs < -LEAGUE_WORD_LATE_MS) return;
+    const speak = async () => {
+      const now = await auction2StateStore.load(matchId);
+      if (now?.phase !== 'tournament' || !leagueSeen(now, matchday, nextChangeMatchday(now)) || !(await claimBotMoment(matchId, `league-${matchday ?? 'final'}`))) return;
+      await sayAsBot(io, now, (emotes) => botLeagueEmote(now, matchday, emotes));
+    };
+    setTimeout(() => void speak().catch((error: unknown) => botSilent(matchId, error)), Math.max(0, dueInMs)).unref?.();
+  };
+  for (const matchday of new Set(state.tournament.league.map((fixture) => fixture.matchday))) {
+    at(matchday, auction2ChangeWindowMs(matchday, state.transferWindow?.matchday ?? null, timeline).opensMs - timeline.tableMs + 700);
+  }
+  // Which of the last matches go to penalties can still change with a team talk: asked at both of the times the final can start.
+  if (state.tournament.semis?.length) at(null, finalStartsMs(state, true) + FINAL_WORD_MS);
+  at(null, finalStartsMs(state, false) + FINAL_WORD_MS);
+}
+
+/** A computer seat's emote outside the hammer's moments. Cosmetic, like the reactions: it never fails. */
+async function sayAsBot(io: QuizballServer, state: Auction2MatchState, choose: (emotesOf: (seat: AuctionPlayer) => readonly Emote[]) => Parameters<typeof showBotReaction>[2] | null): Promise<void> {
+  if (FAST || !state.rated) return;
+  try {
+    const says = choose(botEmotesAt(state, await toxicOnSale()));
+    if (says) showBotReaction(io, state, says);
+  } catch (error) {
+    botSilent(state.matchId, error);
   }
 }
 
@@ -783,8 +858,19 @@ export async function startAuction2MatchForHumans(
       context,
     });
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
-    const emotes = await ownedAuctionEmotes(input.humanPlayers.filter((player) => !player.isGuest).map((player) => player.userId));
-    const seated = emotes.size === 0 ? dealt : { ...dealt, seats: dealt.seats.map((seat) => (!seat.isBot && seat.userId && emotes.get(seat.userId)?.length ? { ...seat, emotes: emotes.get(seat.userId) } : seat)) };
+    const guests = new Set(input.humanPlayers.filter((player) => player.isGuest).map((player) => player.userId));
+    const [emotes, moments] = await Promise.all([
+      ownedAuctionEmotes(input.humanPlayers.filter((player) => everyoneTests || !player.isGuest).map((player) => player.userId)),
+      momentsService.forSeats(dealt.seats.filter((seat) => rated || everyoneTests || !seat.isBot).map((seat) => ({ userId: seat.userId ?? seat.seatId, bot: seat.isBot, guest: guests.has(seat.userId ?? '') })), AUCTION_MOMENTS),
+    ]);
+    const seated = {
+      ...dealt,
+      seats: dealt.seats.map((seat) => {
+        const own = seat.isBot || !seat.userId ? undefined : emotes.get(seat.userId);
+        const plays = moments.get(seat.userId ?? seat.seatId);
+        return own?.length || plays ? { ...seat, ...(own?.length ? { emotes: own } : {}), ...(plays ? { moments: plays } : {}) } : seat;
+      }),
+    };
     const initial: Auction2MatchState = rated ? { ...seated, rated: true } : seated;
     if (options.stillWanted && !await options.stillWanted()) throw new AuctionPracticeStartAbandonedError();
     if (options.claimSeating && !options.claimSeating()) throw new AuctionPracticeStartAbandonedError();
@@ -1188,8 +1274,11 @@ export async function handleAuction2React(io: QuizballServer, socket: QuizballSo
     if (state.phase === 'finished') return;
     const seat = requireSeat(state, userId);
     // An emote he has not got: the screen shows it locked, so nothing is said.
-    if (!emotesOf(seat).includes(input.kind as Auction2Reaction)) return;
-    io.to(room(state.matchId)).emit('auction2:reaction', { matchId: state.matchId, seatId: seat.seatId, kind: input.kind as Auction2Reaction, at: new Date(now).toISOString() });
+    if (!emotesOf(seat).includes(input.kind as Auction2Reaction) || !firstTimeSaid(state.matchId, userId, input.kind, now)) return;
+    const kind = input.kind as Auction2Reaction;
+    // A page loaded before the emotes existed breaks on a kind it does not know: they come under a name of their own, which it does not listen to.
+    io.to(room(state.matchId)).emit(AUCTION2_FREE_REACTIONS.includes(kind) ? 'auction2:reaction' : 'auction2:emote', { matchId: state.matchId, seatId: seat.seatId, kind, at: new Date(now).toISOString() });
+    if (!AUCTION2_FREE_REACTIONS.includes(kind)) void sayAsBot(io, state, (emotes) => botAnswer(state, seat.seatId, emotes));
   } catch (error) {
     emitError(socket, error, { action: 'react', matchId: input.matchId });
   }
@@ -1655,7 +1744,7 @@ export const auction2LifecycleService = {
   },
 
   /** After a deploy: make sure every live match still has its timers. */
-  async rearmOnBoot(): Promise<{ scanned: number; rearmed: number }> {
+  async rearmOnBoot(io: QuizballServer): Promise<{ scanned: number; rearmed: number }> {
     const matchIds = await auction2StateStore.listActiveMatchIds().catch(() => [] as string[]);
     let rearmed = 0;
     for (const matchId of matchIds) {
@@ -1666,6 +1755,8 @@ export const auction2LifecycleService = {
           continue;
         }
         await scheduleAuction2Timers(state);
+        // Its words were waiting on the server that has gone; if that one is still here, only one of the two speaks.
+        if (state.phase === 'tournament') planLeagueEmotes(io, state);
         rearmed++;
       } catch (error) {
         logger.warn({ error, matchId }, 'Auction 2.0: boot timer re-arm failed');

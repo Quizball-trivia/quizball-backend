@@ -118,3 +118,58 @@ export function examplesOn(universe: Universe, played: ReadonlySet<string>, lett
   }
   return shown;
 }
+
+export interface FootballerFactRecord {
+  pid: string;
+  /** Durable identity of the real person; two pids with the same personId are twin records of one footballer. */
+  personId: string;
+  name: string;
+  game: string;
+  aliases: readonly string[];
+}
+
+/**
+ * Compares every footballer indexed in a Name Chain release against our football records: every pid must exist in the
+ * records, its full name and game name (which governs the chain's letters) must match, every accepted alias must belong
+ * to that footballer, and twin records of the same real person must be linked so a player cannot be accepted twice.
+ */
+export function universeRecordProblems(
+  universe: Universe,
+  records: ReadonlyMap<string, FootballerFactRecord>,
+): string[] {
+  const problems: string[] = [];
+  const indexed = new Set<string>();
+  for (const letter of universe.alphabet) {
+    for (const pid of universe.starting(letter)) indexed.add(pid);
+  }
+  const byPerson = new Map<string, string[]>();
+  for (const pid of [...indexed].sort()) {
+    const player = universe.player(pid);
+    if (!player) continue;
+    const rec = records.get(pid);
+    if (!rec) {
+      problems.push(`${pid} (${player.name}): not in our football records`);
+      continue;
+    }
+    if (player.name !== rec.name) problems.push(`${pid}: claims name “${player.name}”, records say “${rec.name}”`);
+    if (player.game !== rec.game) problems.push(`${pid}: claims game name “${player.game}”, records say “${rec.game}”`);
+    const allowed = new Set(rec.aliases);
+    for (const alias of player.aliases) {
+      if (!allowed.has(alias)) problems.push(`${pid}: alias “${alias}” is not in our records`);
+    }
+    const list = byPerson.get(rec.personId);
+    if (list) list.push(pid);
+    else byPerson.set(rec.personId, [pid]);
+  }
+  for (const [personId, pids] of byPerson) {
+    if (pids.length < 2) continue;
+    for (const pid of pids) {
+      const linked = new Set(universe.player(pid)?.records ?? [pid]);
+      const missing = pids.filter((other) => !linked.has(other));
+      if (missing.length) {
+        problems.push(`${pid} (${personId}): unlinked twin record ${missing.join(', ')}`);
+      }
+    }
+  }
+  return problems;
+}

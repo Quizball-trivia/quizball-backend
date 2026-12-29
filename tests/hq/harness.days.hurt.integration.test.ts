@@ -140,6 +140,14 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await db.sql`DELETE FROM conexiones_runs`;
     // A game whose table of players is not known would look like one nobody has played.
     for (const game of REMADE_GAMES) {
+      if (game === 'card-detective') {
+        const [guest] = await db.sql<Array<{ id: string }>>`INSERT INTO guest_sessions (token_hash) VALUES (${`hurt-${Date.now()}-${Math.random()}`}) RETURNING id`;
+        await db.sql`INSERT INTO daily_challenge_attempts (guest_id, challenge_type, challenge_day, locale, header, items, item_states) VALUES (${guest!.id}, 'cardDetective', '2027-03-04', 'en', '{}', '[]', '[]')`;
+        expect([game, await played(db.sql as never, game, '2027-03-04')]).toEqual([game, 'somebody has played it already']);
+        await db.sql`DELETE FROM daily_challenge_attempts WHERE guest_id = ${guest!.id}`;
+        await db.sql`DELETE FROM guest_sessions WHERE id = ${guest!.id}`;
+        continue;
+      }
       const table = `${game.replaceAll('-', '_')}_runs`;
       const [ends] = await db.sql`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table} AND column_name = 'closes_at'`;
       await db.sql.unsafe(`INSERT INTO ${table} (user_id, day, content_version, state${ends ? ', closes_at' : ''}) VALUES (gen_random_uuid(), '2027-03-04', 1, '{}'${ends ? ", '2027-03-05T12:00:00Z'" : ''})`);

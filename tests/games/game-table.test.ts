@@ -228,8 +228,8 @@ describe('the table of games', () => {
   it('counts everything that is played', () => {
     expect(gameRows().flatMap(uncounted)).toEqual([]);
     const row = moonBall();
-    expect(uncounted({ ...row, ids: { ...row.ids, room: 'moon_ball', tables: ['moon_ball_days', 'moon_ball_runs'] } })).toEqual([
-      'Moon Ball: “moon_ball_runs” is not in DUAL_IDENTITY_RUN_TABLES, so nobody counts it there.', 'Moon Ball: “room_moon_ball” is not in GAMES (modes), so nobody counts it there.',
+    expect(uncounted({ ...row, ids: { ...row.ids, room: 'comet_ball', tables: ['comet_ball_days', 'comet_ball_runs'] } })).toEqual([
+      'Moon Ball: “comet_ball_runs” is not in DUAL_IDENTITY_RUN_TABLES, so nobody counts it there.', 'Moon Ball: “room_comet_ball” is not in GAMES (modes), so nobody counts it there.',
     ]);
   });
 

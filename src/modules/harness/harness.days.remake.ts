@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
+import { codeOf } from '../new-games/new-games.code.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { givenAway } from './harness.days.cards.js';
@@ -24,8 +26,8 @@ import { changePlaces } from './harness.wishes.days.js';
 // Friend rooms and duels keep their own copies of what they ask, so nothing of theirs changes with a day.
 
 type Db = typeof sql;
-export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'dato-falso' | 'tenable' | 'football-race' | 'card-detective' | 'codenames' | 'draft';
-export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'tenable', 'football-race', 'card-detective'];
+export type RemadeGame = 'shared-player' | 'conexiones' | 'buscaminas' | 'dato-falso' | 'tenable' | 'football-race' | 'card-detective' | 'codenames' | 'draft' | NewGameKey;
+export const REMADE_GAMES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'tenable', 'football-race', 'card-detective', ...newGameKeys];
 
 interface Stored { number: number; version: string; content: object; apart: Record<string, object> | null }
 type Item = JudgedItem & { said?: Said };
@@ -238,7 +240,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       if (d.beside && d.beside !== besidesOf(await versionsOf(tx, plan.game), d.day)) return say(d.day, 'other days changed since: plan it again');
-      if (plan.other && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'its list was changed or given to another day since: plan it again');
+      if ((plan.other || codeOf(plan.game)) && (await maker?.spoilt?.(tx, [d.after]))?.has(d.day)) return say(d.day, `${plan.other ? 'its list was changed or given' : 'something of it was given'} to another day since: plan it again`);
       if (plan.game === 'card-detective' && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'one of its cards was switched off or given to another day since: plan it again');
       if (plan.game === 'card-detective' && (await policy(tx, `days.${plan.game}.store`)) !== true) return say(d.day, 'HQ is switched off for this game');
       if (await maker?.strays?.(tx, d.day)) return say(d.day, STRAYED);
@@ -341,6 +343,8 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         await takeOut(tx, game, o.day);
         await put(tx, game, { day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content, ...(o.apart && { apart: o.apart }) });
         for (const { table: other } of besides(game)) await tx.unsafe(`INSERT INTO ${other} SELECT x.* FROM harness.replaced_days r, jsonb_populate_recordset(NULL::${other}, r.kept->'${other}') AS x WHERE r.id = $1`, [o.id]);
+        // Its cards are given out again from now on: the undo of another day asks since when.
+        if (game === 'card-detective') await tx`UPDATE daily_card_detective_sets SET created_at = now() WHERE challenge_day = ${o.day}::date`;
         await tx`UPDATE harness.replaced_days SET undone_at = now() WHERE id = ${o.id}`;
         await hooks.done?.(tx);
         stillFar(o.day, now);

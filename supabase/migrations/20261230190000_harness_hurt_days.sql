@@ -1,7 +1,7 @@
 -- Stored days still to come that today's facts say are wrong (harness.days.hurt.ts): found at night, made again when a person asks. Private: it says what is wrong, so it holds answers.
 SET LOCAL lock_timeout = '3s';
 
-CREATE TABLE harness.hurt_days (
+CREATE TABLE IF NOT EXISTS harness.hurt_days (
   game       text NOT NULL,
   day        date NOT NULL,
   -- the version of the day the mistake is in

@@ -228,9 +228,10 @@ export const hurtDays = {
     }, 5_000);
   },
 
-  /** A person asks for the day to be made again. */
+  /** A person asks for the day to be made again. Refused while hurt.auto is OFF so requests never queue silently. */
   async ask({ game, day, version }: HurtDay, by: string, now?: Date): Promise<{ asked: boolean }> {
     if (!canRemake(game)) throw new ConflictError('Days of this game are not made again by HQ.');
+    if ((await setting(sql, 'hurt.auto')) !== true) throw new ConflictError('Remakes are switched off (hurt.auto is off). Switch it on before asking to remake a day.');
     if (day < firstOpenDay(now ?? new Date())) throw new ConflictError('Too near: today and tomorrow stay as they are.');
     const done = await sql`
       UPDATE harness.hurt_days SET state = 'asked', asked_at = now(), asked_by = ${by}, tries = 0, plan = NULL, hash = NULL, claim = NULL, note = '', busy_until = NULL, changed_at = now()

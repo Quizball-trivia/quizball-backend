@@ -156,7 +156,7 @@ describe('Football Race days', () => {
         lastTick = now;
       }
     })();
-    const res = await raceWrongRows(rows, newest, async () => ({ now: bigTourney, prev: [] }), pacer(5));
+    const res = await raceWrongRows(rows, newest, async () => ({ now: bigTourney, prev: [] }), pacer(4));
     running = false;
     await canary;
 

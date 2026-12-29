@@ -151,8 +151,8 @@ function yearsOf(en: string): [number, number] | null {
   return before ? [0, Number(before) - 1] : later ? [Number(later), 9999] : decade ? [Number(decade), Number(decade) + 9] : null;
 }
 
-/** Pure: the claims that can be dealt on a day, each with the cards that fit it and those it is false of. `every`: also those with too few cards for a round. */
-export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[], every = false): Promise<Claim[]> {
+/** Pure: the claims that can be dealt on a day, each with the cards that fit it and those it is false of. `every`: also those with too few cards for a round. `filterDenied`: skip career-denied cards (only when hurt.auto is ON or hurt-checking). */
+export async function claimsOf(made: string, day: string, cards: readonly Card[], asked: readonly Asked[], lists: readonly Clue[], links: readonly Link[], every = false, filterDenied = every): Promise<Claim[]> {
   const turn = pacer();
   const byPid = new Map(cards.flatMap((c) => (c.pid ? [[c.pid, c] as const] : [])));
   const byId = new Map(cards.map((c) => [c.id, c]));
@@ -160,11 +160,11 @@ export async function claimsOf(made: string, day: string, cards: readonly Card[]
   const out: Claim[] = [];
   const add = (kind: Kind, text: Text12, about: readonly string[], yes: Iterable<string>, no: Iterable<string>, near: Iterable<string> = [], denied: Iterable<string> = [], told?: Iterable<string>) => {
     const all = new Set(yes);
-    // Preserve exact origin/main generator eligibility when every=false; only compute career-denied cards during hurt checks (every=true).
-    const against = every ? new Set([...denied].filter((id) => all.has(id))) : new Set<string>();
+    // Preserve exact origin/main generator eligibility when hurt.auto is OFF (filterDenied=false).
+    const against = filterDenied ? new Set([...denied].filter((id) => all.has(id))) : new Set<string>();
     const right = against.size ? new Set([...all].filter((id) => !against.has(id))) : all;
     const wrong = new Set([...no].filter((id) => !all.has(id)));
-    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), ...(every && { against }), ...(told && { told: new Set(told) }) });
+    if (every || (right.size >= TARGETS_PER_ROUND && wrong.size >= CARDS_PER_ROUND - TARGETS_PER_ROUND)) out.push({ key: text.en, kind, text, about, yes: right, no: wrong, near: new Set([...near].filter((id) => wrong.has(id))), ...(filterDenied && { against }), ...(told && { told: new Set(told) }) });
   };
   const cellsOf = (link: Link) => {
     const at: Record<string, string[]> = { yes: [], no: [], open: [], maybe: [] };
@@ -527,6 +527,8 @@ async function facts(tx: Db, days: readonly string[], today: string, again: Read
 const windowOf = (today: string, day: string): string => [TRANSFERS, LATE_TRANSFERS, FINALS].map((times) => mayChange(today, day, times)).join('|');
 
 export async function buscaminasRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+  const [hurtOn] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'hurt.auto'`;
+  const filterDenied = hurtOn?.on === true;
   const { asked, shown, duels, cards, lists, links } = await facts(tx, days, today, new Set(days));
 
   // Rounds that stay in their day. Known before any day is made: another day must not ask them.
@@ -544,7 +546,7 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
   for (const day of days) {
     // What can change until the day decides which claims are certain; most days share the answer.
     const window = windowOf(today, day);
-    const claims = certain.get(window) ?? (await claimsOf(today, day, cards, asked, lists, links)).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
+    const claims = certain.get(window) ?? (await claimsOf(today, day, cards, asked, lists, links, false, filterDenied)).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
     certain.set(window, claims);
     const made = await minesweeperDay(day, claims, cards, shown, seedOf(), stay.get(day));
     if (!made) continue;

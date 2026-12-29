@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { cardDetectiveCalendar, cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { normalizeAnswerString } from '../daily-challenges/answer-normalize.js';
-import { matchesName } from '../daily-challenges/verified/answer-matching.js';
+import { prepareCardName, preparedNamesSlipClash, type PreparedCardName } from '../daily-challenges/verified/answer-matching.js';
 import { cardWords, CARD_LOCALES, nameIn, type CardWords } from '../daily-challenges/card-detective.words.js';
 import { contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
 import { daysApart, foldText, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
@@ -37,11 +37,32 @@ const PER_EDITION = 2;
 const TRIES = 8;
 /** Steps of the search for one card of each level that go together. */
 const STEPS = 300;
-/** Pure: how many days lie between a day and the nearest other one with a card; null when no other has it. */
-function nearestUse(uses: readonly CardUse[], day: string): (id: string) => number | null {
-  const out = new Map<string, number>();
-  for (const u of uses) if (u.day !== day) for (const id of u.ids) out.set(id, Math.min(out.get(id) ?? Infinity, Math.abs(daysApart(u.day, day))));
-  return (id) => out.get(id) ?? null;
+/** With no more new cards than this it is worked out which of them go together, when dealing one by one did not find ten. */
+const LAST_ONES = 60;
+/** Pure: the other days that have a card, oldest first. */
+function otherDays(uses: readonly CardUse[], day: string): (id: string) => string[] {
+  const out = new Map<string, string[]>();
+  for (const u of uses) if (u.day !== day) for (const id of u.ids) out.set(id, [...(out.get(id) ?? []), u.day]);
+  return (id) => (out.get(id) ?? []).sort();
+}
+
+/** Pure: the largest part of these cards that all go together, with a card of as many of the `levels` as can be: `room` is how many a day takes. */
+export function together(cards: readonly PoolCard[], levels: readonly CardLevel[], room: number, apart: (a: PoolCard, b: PoolCard) => boolean, steps = 1_000): PoolCard[] {
+  const against = new Map(cards.map((c) => [c.id, new Set(cards.filter((x) => x !== c && apart(c, x)).map((x) => x.id))]));
+  // A level that none of them has needs a place for a card that was played.
+  const worth = (of: readonly PoolCard[]) => Math.min(of.length, room - levels.filter((l) => !of.some((c) => c.level === l)).length);
+  let best: readonly PoolCard[] = [];
+  const look = (left: readonly PoolCard[]): void => {
+    if (steps <= 0 || worth(best) >= worth(cards) || (best.length > 0 && worth(left) <= worth(best))) return;
+    steps -= 1;
+    const rivals = (c: PoolCard) => left.reduce((n, x) => n + (against.get(c.id)!.has(x.id) ? 1 : 0), 0);
+    const [most] = left.map((c) => ({ c, n: rivals(c) })).sort((a, b) => b.n - a.n);
+    if (!most || most.n === 0) { best = left; return; }
+    look(left.filter((x) => x !== most.c));
+    look(left.filter((x) => !against.get(most.c.id)!.has(x.id)));
+  };
+  look(cards);
+  return [...best];
 }
 
 /** Pure: how hard a card is. */
@@ -83,17 +104,24 @@ export function dealCards(d: Dealing): string[] | null {
   return ids;
 }
 /** The best deal so far, after each try. The first cards of a deal can shut out others by a shared name: another order can still find every level, or ten new ones. */
-function* tries(d: Dealing): Generator<string[] | null> {
+export function* tries(d: Dealing): Generator<string[] | null> {
   let best: Dealt | null = null;
   for (let n = 0; n < TRIES && !(best && best.lacks <= best.least.lacks && best.back <= best.least.back); n += 1) {
-    const now = dealOnce(d, n);
+    // The second time over the largest part of the last new cards that goes together, then in other orders.
+    const now = dealOnce(d, n, n === 1);
     if (now && (!best || now.lacks < best.lacks || (now.lacks === best.lacks && now.back < best.back))) best = now;
     yield best?.ids ?? null;
   }
 }
+/** Pure: the cards that may still come on the day. */
+const openCards = ({ day, cards, uses, keep = [], not = new Set(), answered = new Set() }: Dealing): PoolCard[] => {
+  const today = new Set(uses.flatMap((u) => (u.day === day ? u.ids : [])));
+  return cards.filter((c) => !not.has(c.id) && !keep.includes(c.id) && ![...c.answers].some((a) => answered.has(a)) && !today.has(c.id));
+};
 /** `lacks`: levels no card of the day has. `back`: cards that were played before. `least`: what no other order can better. */
 interface Dealt { ids: string[]; lacks: number; back: number; least: { lacks: number; back: number } }
-function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answered = new Set(), mixed = () => false }: Dealing, again: number): Dealt | null {
+function dealOnce(d: Dealing, again: number, chosen = false): Dealt | null {
+  const { day, cards, uses, random, keep = [], mixed = () => false } = d;
   const byId = new Map(cards.map((c) => [c.id, c]));
   const near = <K>(keyOf: (id: string) => K | undefined) => {
     const out = new Map<K, number>();
@@ -108,9 +136,13 @@ function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answer
   const picked: PoolCard[] = keep.flatMap((id) => byId.get(id) ?? []);
   const fits = (c: PoolCard) => !picked.some((p) => p.man === c.man || [...c.answers].some((a) => p.answers.has(a)));
   const clash = (c: PoolCard) => picked.some((p) => mixed(p.id, c.id));
-  const open = cards.filter((c) => !not.has(c.id) && !keep.includes(c.id) && ![...c.answers].some((a) => answered.has(a)) && rested.get(c.id) !== 0);
+  const open = openCards(d);
 
-  const fresh = open.filter((c) => !rested.has(c.id));
+  const unplayed = open.filter((c) => !rested.has(c.id));
+  const levels = CARD_LEVELS.filter((l) => !picked.some((p) => p.level === l));
+  const fresh = chosen && unplayed.length <= LAST_ONES
+    ? together(unplayed.filter((c) => fits(c) && !clash(c)), levels, CARDS_A_DAY - picked.length, (a, b) => a.man === b.man || [...a.answers].some((x) => b.answers.has(x)) || mixed(a.id, b.id))
+    : unplayed;
   const oldest = open.filter((c) => rested.has(c.id)).sort((a, b) => rested.get(b.id)! - rested.get(a.id)!);
   const rests = oldest.slice(0, restedOf(cards.length));
   const place = new Map(oldest.map((c, i) => [c.id, i]));
@@ -160,7 +192,8 @@ function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answer
     take(pool, CARDS_A_DAY);
   };
   const missing = CARD_LEVELS.filter((l) => !has(l));
-  if (!oneOfEach(missing, fresh) && !oneOfEach(missing, open)) for (const l of missing) take(of(open, l), 1);
+  const any = fresh === unplayed ? open : [...fresh, ...oldest];
+  if (!oneOfEach(missing, fresh) && !oneOfEach(missing, any)) for (const l of missing) take(of(any, l), 1);
   fill(fresh);
   fill(rests);
   // The last footballers of a small pool can all be in the day already: then whoever rested longest.
@@ -173,7 +206,7 @@ function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answer
     ids: [...keep, ...(keep.length ? dealt : dealt.sort((a, b) => order.get(a)! - order.get(b)!))],
     lacks: CARD_LEVELS.filter((l) => !has(l)).length,
     back: dealt.filter((id) => rested.has(id)).length,
-    least: { lacks: missing.filter((l) => of(open, l).length === 0).length, back: Math.max(CARDS_A_DAY - keep.length - fresh.length, missing.filter((l) => of(fresh, l).length === 0 && of(open, l).length > 0).length) },
+    least: { lacks: missing.filter((l) => of(open, l).length === 0).length, back: Math.max(CARDS_A_DAY - keep.length - unplayed.length, missing.filter((l) => of(unplayed, l).length === 0 && of(open, l).length > 0).length) },
   };
 }
 
@@ -193,7 +226,7 @@ interface CardRow {
   id: string; source_key: string; edition: string; edition_label: string; name: string; name_ka: string | null; accepted: string[]; overall: number; position: string;
   nation: string; nation_code: string; league: string; club: string; photo_id: number | null; difficulty: string; pac: number; sho: number; pas: number; dri: number; def: number; phy: number;
 }
-type Shown = { id: string; name: string; edition: string; position: string; overall: number; nation: string; league: string; club: string; stats: Record<string, number>; level: CardLevel; /** The languages it can be shown in. */ languages: readonly string[]; /** Days to the nearest other day with this card, as it was when the day was dealt. */ rests?: number | null };
+type Shown = { id: string; name: string; edition: string; position: string; overall: number; nation: string; league: string; club: string; stats: Record<string, number>; level: CardLevel; /** The languages it can be shown in. */ languages: readonly string[]; /** The other days that had this card when the day was dealt. */ on?: readonly string[] };
 
 /** Pure: which cards are of one footballer: the same photograph, the same number in the source, or the same name. */
 export function menOf(rows: ReadonlyArray<Pick<CardRow, 'id' | 'source_key' | 'name' | 'photo_id'>>): Map<string, string> {
@@ -214,38 +247,110 @@ export const answersOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted'>): Se
 }));
 
 type Named = Pick<CardRow, 'id' | 'name' | 'name_ka' | 'accepted'>;
-/** Pure: whether the game takes a name of one card, or his surname alone, for the other. By its own check: it forgives a slip. */
-export function mixing(cards: ReadonlyMap<string, Named>): (a: string, b: string) => boolean {
-  const names = new Map<string, { all: string[]; typed: string[] }>();
-  const of = (id: string) => {
-    const had = names.get(id);
-    if (had) return had;
-    const c = cards.get(id)!;
-    const all = [c.name, c.name_ka ?? '', ...c.accepted].filter(Boolean);
-    const surnames = all.map((n) => n.trim().split(/\s+/).at(-1)!).filter((n) => !all.includes(n) && matchesName(n, all, null));
-    const made = { all, typed: [...new Set([...all, ...surnames])] };
-    names.set(id, made);
-    return made;
+const cardAccepted = (c: Named): string[] => [c.name, c.name_ka ?? '', ...c.accepted].filter(Boolean);
+
+/**
+ * Precomputes all conflicting card pairs in `pacer()` slices BEFORE dealing so that NO search step ever compares names.
+ * Returns an O(1) lookup function `(a, b) => boolean`.
+ */
+export async function precomputeMixing(
+  cards: ReadonlyMap<string, Named>,
+  ids: readonly string[] = [...cards.keys()],
+  pace: () => Promise<void> = pacer(5),
+): Promise<(a: string, b: string) => boolean> {
+  const uniqueIds = [...new Set(ids)].filter((id) => cards.has(id));
+  const prepared: Array<{ id: string; info: PreparedCardName }> = [];
+  const exactIndex = new Map<string, string[]>();
+  const phraseIndex = new Map<string, string[]>();
+  const addIndex = (map: Map<string, string[]>, key: string, id: string) => {
+    let list = map.get(key);
+    if (!list) { list = []; map.set(key, list); }
+    list.push(id);
   };
-  const known = new Map<string, boolean>();
-  return (a, b) => {
-    const key = a < b ? `${a} ${b}` : `${b} ${a}`;
-    let same = known.get(key);
-    if (same === undefined) {
-      const [x, y] = [of(a), of(b)];
-      same = x.typed.some((n) => matchesName(n, y.all, null)) || y.typed.some((n) => matchesName(n, x.all, null));
-      known.set(key, same);
+  for (let i = 0; i < uniqueIds.length; i += 1) {
+    const id = uniqueIds[i]!;
+    const info = prepareCardName(cardAccepted(cards.get(id)!));
+    prepared.push({ id, info });
+    for (const t of info.exact) addIndex(exactIndex, t, id);
+    for (const p of info.phrases) addIndex(phraseIndex, p, id);
+    if ((i & 7) === 7) await pace();
+  }
+  const conflicts = new Map<string, Set<string>>();
+  const mark = (a: string, b: string) => {
+    let sa = conflicts.get(a);
+    if (!sa) { sa = new Set(); conflicts.set(a, sa); }
+    sa.add(b);
+    let sb = conflicts.get(b);
+    if (!sb) { sb = new Set(); conflicts.set(b, sb); }
+    sb.add(a);
+  };
+  let seenKeys = 0;
+  for (const map of [exactIndex, phraseIndex]) {
+    for (const list of map.values()) {
+      if (list.length > 1) {
+        for (let i = 0; i < list.length; i += 1) {
+          for (let j = i + 1; j < list.length; j += 1) mark(list[i]!, list[j]!);
+        }
+      }
+      seenKeys += 1;
+      if ((seenKeys & 255) === 255) await pace();
     }
-    return same;
-  };
+  }
+  for (let i = 0; i < prepared.length; i += 1) {
+    const x = prepared[i]!;
+    const xSet = conflicts.get(x.id);
+    for (let j = i + 1; j < prepared.length; j += 1) {
+      const y = prepared[j]!;
+      if (!xSet?.has(y.id) && preparedNamesSlipClash(x.info, y.info)) mark(x.id, y.id);
+      if ((j & 15) === 15) await pace();
+    }
+    await pace();
+  }
+  return (a, b) => conflicts.get(a)?.has(b) ?? false;
 }
 
 /** The languages a card can be shown in: his name in their letters, and his country, league and club. */
 export const languagesOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted' | 'nation' | 'league' | 'club'>, words: CardWords): string[] =>
   CARD_LOCALES.filter((l) => nameIn(r, l) !== null && words.has('nation', r.nation, l) && words.has('league', r.league, l) && words.has('club', r.club, l));
 
+/**
+ * Prepares playable PoolCards from raw card rows in cooperative `pacer()` slices so normalizing hundreds of multilingual
+ * cards never blocks the game server (used during both dealing and publication spoilt checks).
+ */
+export async function preparePoolCards<R extends Pick<CardRow, 'id' | 'source_key' | 'edition' | 'name' | 'name_ka' | 'accepted' | 'difficulty' | 'nation' | 'league' | 'club' | 'photo_id'>>(
+  rows: readonly R[],
+  played: ReadonlyMap<string, { plays: number; solved: number }>,
+  words: CardWords | null,
+  pace: () => Promise<void> = pacer(5),
+): Promise<{ cards: PoolCard[]; levels: Map<string, CardLevel>; rows: Map<string, R> }> {
+  const up = new Map<string, string>();
+  const root = (k: string): string => { const p = up.get(k); if (p === undefined || p === k) return k; const r = root(p); up.set(k, r); return r; };
+  const rowMap = new Map<string, R>();
+  const levels = new Map<string, CardLevel>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!;
+    rowMap.set(r.id, r);
+    const stat = played.get(r.id);
+    levels.set(r.id, levelOf(r.difficulty, stat?.plays ?? 0, stat?.solved ?? 0));
+    const number = r.source_key.split(':')[2];
+    for (const k of [`name:${foldText(r.name)}`, ...(r.photo_id ? [`man:${r.photo_id}`] : []), ...(number && /^\d+$/.test(number) ? [`man:${number}`] : [])]) {
+      up.set(root(k), root(`card:${r.id}`));
+    }
+    if ((i & 7) === 7) await pace();
+  }
+  const cards: PoolCard[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!;
+    if (!words || languagesOf(r, words).length === CARD_LOCALES.length) {
+      cards.push({ id: r.id, edition: r.edition, level: levels.get(r.id)!, man: root(`card:${r.id}`), answers: answersOf(r) });
+    }
+    if ((i & 3) === 3) await pace();
+  }
+  return { cards, levels, rows: rowMap };
+}
+
 interface Facts { cards: PoolCard[]; rows: Map<string, CardRow>; levels: Map<string, CardLevel>; uses: CardUse[]; words: CardWords; sibling: Map<string, Set<string>> }
-async function cardFacts(tx: Db, days: readonly string[]): Promise<Facts> {
+async function cardFacts(tx: Db, days: readonly string[], pace: () => Promise<void> = pacer(5)): Promise<Facts> {
   const rows = await tx<CardRow[]>`SELECT id::text AS id, source_key, edition, edition_label, name, name_ka, accepted, overall, position, nation, nation_code, league, club, photo_id, difficulty, pac, sho, pas, dri, def, phy FROM fifa_cards WHERE is_active`;
   const played = new Map((await tx<Array<{ id: string; plays: number; solved: number }>>`
     SELECT card_id::text AS id, count(*)::int AS plays, (count(*) FILTER (WHERE solved))::int AS solved FROM daily_challenge_card_outcomes WHERE coins_left IS NOT NULL GROUP BY 1`).map((r) => [r.id, r]));
@@ -253,15 +358,14 @@ async function cardFacts(tx: Db, days: readonly string[]): Promise<Facts> {
   const others = await tx<Array<{ day: string; name: string; name_ka: string | null; accepted: string[] }>>`
     SELECT s.challenge_day::text AS day, c.name, c.name_ka, c.accepted FROM daily_fifa_card_sets s JOIN fifa_cards c ON c.id = ANY(s.card_ids) WHERE s.challenge_day = ANY(${[...days]}::date[])`;
   const words = await cardWords(tx);
-  const men = menOf(rows);
-  const levels = new Map(rows.map((r) => [r.id, levelOf(r.difficulty, played.get(r.id)?.plays ?? 0, played.get(r.id)?.solved ?? 0)]));
+  const { cards, levels, rows: rowMap } = await preparePoolCards(rows, played, words, pace);
   const sibling = new Map<string, Set<string>>();
-  for (const o of others) sibling.set(o.day, new Set([...(sibling.get(o.day) ?? []), ...answersOf(o)]));
-  return {
-    rows: new Map(rows.map((r) => [r.id, r])), levels, uses: [...uses], words, sibling,
-    // A card that some language cannot show is not dealt.
-    cards: rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length).map((r) => ({ id: r.id, edition: r.edition, level: levels.get(r.id)!, man: men.get(r.id)!, answers: answersOf(r) })),
-  };
+  for (let i = 0; i < others.length; i += 1) {
+    const o = others[i]!;
+    sibling.set(o.day, new Set([...(sibling.get(o.day) ?? []), ...answersOf(o)]));
+    if ((i & 3) === 3) await pace();
+  }
+  return { rows: rowMap, levels, uses: [...uses], words, sibling, cards };
 }
 
 const shown = (r: CardRow, f: Pick<Facts, 'levels' | 'words'>): Shown => ({
@@ -284,12 +388,15 @@ const rowOf = (day: string, cards: Shown[]): MadeDay => {
 
 /** The days, nearest first. A day that is stored already keeps the cards nobody turned down, when somebody turned one down; otherwise all ten are new. */
 async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
-  const f = await cardFacts(tx, days);
+  const breathe = pacer(5);
+  const f = await cardFacts(tx, days, breathe);
   const playable = new Set(f.cards.map((c) => c.id));
   const uses = [...f.uses];
-  const breathe = pacer();
-  const mixed = mixing(f.rows);
-  const keeps = new Map(days.map((day) => {
+  // Precompute all name-clash pairs in <= 10 ms slices BEFORE dealing so no search step compares names.
+  const mixed = await precomputeMixing(f.rows, f.cards.map((c) => c.id), breathe);
+  const keeps = new Map<string, string[]>();
+  for (const day of days) {
+    await breathe();
     const now = f.uses.find((u) => u.day === day)?.ids ?? [];
     const fine = (id: string) => playable.has(id) && !avoid.has(id);
     const good = now.filter(fine);
@@ -297,8 +404,8 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
     const there = stays && givenSince(stays.row, f.uses);
     const ids = stays ? idsOf(stays.row.content).filter((id) => stays.keys.has(id) && fine(id) && !there!.has(id)) : good.length < now.length ? good : [];
     // Two cards the game takes for one another are not asked on one day: the second one waits for another.
-    return [day, ids.reduce<string[]>((all, id) => (all.some((x) => mixed(x, id)) ? all : [...all, id]), [])];
-  }));
+    keeps.set(day, ids.reduce<string[]>((all, id) => (all.some((x) => mixed(x, id)) ? all : [...all, id]), []));
+  }
   const dealt: CardUse[] = [];
   for (const day of days) {
     await breathe();
@@ -310,16 +417,19 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
     uses.push({ day, ids });
     dealt.push({ day, ids });
   }
-  return dealt.map(({ day, ids }) => {
-    const rests = nearestUse(uses, day);
-    return rowOf(day, ids.map((id) => ({ ...shown(f.rows.get(id)!, f), rests: rests(id) })));
-  });
+  const out: MadeDay[] = [];
+  for (const { day, ids } of dealt) {
+    await breathe();
+    const others = otherDays(uses, day);
+    out.push(rowOf(day, ids.map((id) => ({ ...shown(f.rows.get(id)!, f), on: others(id) }))));
+  }
+  return out;
 }
 
-/** Pure: the cards of a dealt day that another day got since: one nearer than any was then. */
+/** Pure: the cards of a dealt day that another day got since. */
 function givenSince({ day, content }: Pick<MadeDay, 'day' | 'content'>, uses: readonly CardUse[]): Set<string> {
-  const nearest = nearestUse(uses, day);
-  return new Set(cardsIn(content).filter((c) => (nearest(c.id) ?? Infinity) < (c.rests ?? Infinity)).map((c) => c.id));
+  const others = otherDays(uses, day);
+  return new Set(cardsIn(content).filter((c) => others(c.id).some((d) => !c.on?.includes(d))).map((c) => c.id));
 }
 
 export const CARD_DETECTIVE: DayMaker = {
@@ -349,11 +459,13 @@ export const CARD_DETECTIVE: DayMaker = {
 
   /** A card that was switched off, that a language lost, or that another day got, while the day was read. */
   async spoilt(tx, rows) {
-    const { cards, uses } = await cardFacts(tx, rows.map((r) => r.day));
+    const breathe = pacer(5);
+    const { cards, uses } = await cardFacts(tx, rows.map((r) => r.day), breathe);
     const playable = new Set(cards.map((c) => c.id));
     const dealt = uses.filter((u) => !rows.some((r) => r.day === u.day));
     const out = new Set<string>();
     for (const row of rows) {
+      await breathe();
       const ids = idsOf(row.content);
       if (ids.some((id) => !playable.has(id)) || givenSince(row, dealt).size) out.add(row.day);
       else dealt.push({ day: row.day, ids });

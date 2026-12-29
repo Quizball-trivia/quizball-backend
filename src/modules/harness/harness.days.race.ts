@@ -214,7 +214,7 @@ export async function raceWrongRows(
   rows: ReadonlyArray<{ day: string; content: object }>,
   newest: ReadonlyMap<string, string>,
   resolve: (release: string, tournament: string, race: DayRace) => Promise<{ now: RaceTournamentData; prev: RaceTournamentData['stats'] }>,
-  pace: () => Promise<void> = pacer(5),
+  pace: () => Promise<void> = pacer(4),
 ): Promise<Held> {
   const out = new Map<string, string[]>();
   let unseen = 0;

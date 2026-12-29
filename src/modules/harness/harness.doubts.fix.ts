@@ -93,8 +93,10 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
     const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.doubt_checks WHERE repaired_at > clock_timestamp() - interval '24 hours'`;
     if (n >= FIXED_PER_DAY) return 'not now';
     const day = dayOfItem(c.shelf, c.item_id);
-    // A bank question goes off with its copies, so a Good mark on any of them counts.
-    const fine = BANK.includes(c.shelf) && ID.test(c.item_id) && (await calledFine(tx, [c.item_id])).size > 0;
+    // Good marks from other shelves are honoured only while hurt.auto is ON (OFF preserves exact main behavior).
+    const [hurtOn] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'hurt.auto' FOR SHARE`;
+    // A bank question goes off with its copies, so a Good mark on any of them counts when hurt.auto is ON.
+    const fine = hurtOn?.on === true && BANK.includes(c.shelf) && ID.test(c.item_id) && (await calledFine(tx, [c.item_id])).size > 0;
     // The days of all games are named alike; an item of a list has one id wherever it was marked.
     const [good] = await tx`
       SELECT 1 FROM harness.content_marks WHERE shelf = ${c.shelf} AND mark = 'good' AND CASE WHEN ${day} = '' THEN item_id = ${c.item_id} ELSE game = ${c.game} AND left(item_id, 10) = ${day} END

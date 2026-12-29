@@ -82,7 +82,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await db.sql.end();
   });
 
-  it('finds the day, makes only that one again once somebody asks and the judge has read it, and puts it back', async () => {
+  it('finds the day, refuses manual remake while hurt.auto is OFF, makes only that one again once ON and judged, and puts it back', async () => {
     expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 0 });
     const name = await correct('2027-03-04');
     expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 1 });
@@ -90,7 +90,11 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     expect(found).toMatchObject({ game: GAME, day: '2027-03-04', state: 'found', canRemake: true, canUndo: false });
     expect(found.what.join()).toContain(name);
     expect(await work(NOW)).toBe(0);
+    // train-5b blocker 2: with hurt.auto OFF, manual remake is refused with a clear sentence and row stays found.
+    await expect(hurtDays.ask(found, 'Test', NOW)).rejects.toThrow('Remakes are switched off');
+    expect((await only()).state).toBe('found');
 
+    await switchTo('hurt.auto', true);
     await db.sql`INSERT INTO harness.quality_readings (game, shelf, item_id, title, lines, tags, verdict, reasons, model) VALUES (${GAME}, 'days', '2027-03-04:0', 'Invented', '[]', '{}', 'good', '{}', 'invented')`;
     const [before, all] = [await versions(), await everything()];
     await hurtDays.ask(found, 'Test', NOW);
@@ -121,6 +125,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   });
 
   it('gives a day to a person when the judge likes none of three, and leaves a day alone that is held, too near or changed', async () => {
+    await switchTo('hurt.auto', true);
     await correct('2027-03-04');
     await look(GAME, NOW);
     const before = await versions();
@@ -141,11 +146,9 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     // A game whose table of players is not known would look like one nobody has played.
     for (const game of REMADE_GAMES) {
       if (game === 'card-detective') {
-        const [u] = await db.sql<Array<{ id: string }>>`INSERT INTO auth.users (email) VALUES ('cd-hurt-played@test.invalid') RETURNING id`;
-        await db.sql`INSERT INTO daily_challenge_completions (user_id, challenge_type, challenge_day) VALUES (${u!.id}, 'cardDetective', '2027-03-04')`;
+        const [{ user_id }] = await db.sql<Array<{ user_id: string }>>`INSERT INTO daily_challenge_completions (user_id, challenge_type, challenge_day) VALUES (gen_random_uuid(), 'cardDetective', '2027-03-04') RETURNING user_id`;
         expect([game, await played(db.sql as never, game, '2027-03-04')]).toEqual([game, 'somebody has played it already']);
-        await db.sql`DELETE FROM daily_challenge_completions WHERE user_id = ${u!.id}`;
-        await db.sql`DELETE FROM auth.users WHERE id = ${u!.id}`;
+        await db.sql`DELETE FROM daily_challenge_completions WHERE user_id = ${user_id}`;
         continue;
       }
       const table = `${game.replaceAll('-', '_')}_runs`;
@@ -168,6 +171,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   });
 
   it('changes nothing when the facts, the words or the server moved on while the judge read', async () => {
+    await switchTo('hurt.auto', true);
     const put = (state: object) => db.sql`UPDATE harness.hurt_days SET ${db.sql({ busy_until: null, ...state } as never)}`;
     await correct('2027-03-04');
     await look(GAME, NOW);
@@ -216,6 +220,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   });
 
   it('finds a race with a corrected number and makes it again from the newest ones, with no judge', async () => {
+    await switchTo('hurt.auto', true);
     const cup = tournament('INV');
     const metrics = [...cup.metrics, { ...cup.metrics[0]!, id: 'matches', dir: 'high' }];
     /** Every nation has played as many, so no race asks it: only the release knows. */
@@ -390,7 +395,9 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await work(NOW);
     late.mockRestore();
     await stopped();
-    // A person asks while it is off.
+    // With hurt.auto OFF, manual remake is refused; once switched back ON, a person may ask.
+    await expect(hurtDays.ask(await only(), 'Test', NOW)).rejects.toThrow('Remakes are switched off');
+    await switchTo('hurt.auto', true);
     await db.sql`DELETE FROM harness.day_readings`;
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
     await hurtDays.ask(await only(), 'Test', NOW);
@@ -401,6 +408,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   });
 
   it('plans again when a fact changed after the new day was held against them', async () => {
+    await switchTo('hurt.auto', true);
     await correct('2027-03-04');
     await look(GAME, NOW);
     const before = await everything();
@@ -424,6 +432,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   });
 
   it('says "undone" only when the old day is there', async () => {
+    await switchTo('hurt.auto', true);
     const name = await correct('2027-03-04');
     const remade = async () => {
       await db.sql`DELETE FROM harness.day_readings`;

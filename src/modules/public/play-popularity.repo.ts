@@ -1,3 +1,4 @@
+import { newGames } from '../games/new-games.js';
 import { withStatementTimeout } from '../../db/index.js';
 
 /** Well above what the read takes (under half a second on production data), well below a held connection. */
@@ -37,6 +38,7 @@ export const playPopularityRepo = {
           UNION ALL SELECT 'buscaminas', user_id, guest_id, created_at FROM buscaminas_runs WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'pistas', user_id, guest_id, created_at FROM pistas_runs WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'ultimo', user_id, guest_id, created_at FROM ultimo_runs WHERE created_at > now() - interval '7 days'
+          ${newGames.map((g) => `UNION ALL SELECT '${g.key}', user_id, guest_id, created_at FROM ${g.runs} WHERE created_at > now() - interval '7 days'`).join('\n          ')}
           UNION ALL SELECT 'guess-the-goal', user_id, guest_id, created_at FROM guess_the_goal_sessions WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'trivia-mines', user_id, NULL, created_at FROM trivia_mines_rounds WHERE created_at > now() - interval '7 days'
           UNION ALL SELECT 'free-kicks', user_id, NULL, created_at FROM free_kicks_rounds WHERE created_at > now() - interval '7 days'

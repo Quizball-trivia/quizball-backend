@@ -861,24 +861,29 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
     });
 
     it('sees a card that counts as right though it never was, and deals it no more', async () => {
-      const rows = await BUSCAMINAS.rows(db.sql as never, ['2027-03-03', '2027-03-04'], '2027-03-01');
-      expect(await wrongIn(BUSCAMINAS, rows)).toEqual([]);
-      type Rounds = { rounds: Array<{ id: string; prompt: { en: string }; cards: Array<{ id: string; name: string }> }> };
-      const round = (rows[0]!.content as Rounds).rounds.find((r) => /^Played for \S+ FC$/.test(r.prompt.en))!;
-      const right = (rows[0]!.apart!.answers as Record<string, string[]>)[round.id]![0]!;
-      const club = w.clubs.find((c) => round.prompt.en === `Played for ${c.name}`)!;
-      await neverPlayedFor(db.sql, people[Number(right) - 5_000_000]!.id, club);
-      // A question none of today's claims answers is counted, never taken for right.
-      const odd = structuredClone(rows) as unknown as Array<{ content: Rounds }>;
-      const { unseen } = await held(BUSCAMINAS, rows);
-      const sure = odd[1]!.content.rounds.find((r) => /^Played for \S+ FC$/.test(r.prompt.en))!;
-      sure.prompt.en = 'Played for Nobody Knows FC';
-      expect((await held(BUSCAMINAS, odd)).unseen).toBe(unseen + 1);
-      const [[day, what]] = await wrongIn(BUSCAMINAS, rows) as [[string, string[]]];
-      expect(day).toBe('2027-03-03');
-      expect(what).toContainEqual(expect.stringContaining(`“${round.prompt.en}”`));
-      const again = await BUSCAMINAS.rows(db.sql as never, ['2027-03-03', '2027-03-04'], '2027-03-01');
-      expect(await wrongIn(BUSCAMINAS, again)).toEqual([]);
+      await db.sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'hurt.auto'`;
+      try {
+        const rows = await BUSCAMINAS.rows(db.sql as never, ['2027-03-03', '2027-03-04'], '2027-03-01');
+        expect(await wrongIn(BUSCAMINAS, rows)).toEqual([]);
+        type Rounds = { rounds: Array<{ id: string; prompt: { en: string }; cards: Array<{ id: string; name: string }> }> };
+        const round = (rows[0]!.content as Rounds).rounds.find((r) => /^Played for \S+ FC$/.test(r.prompt.en))!;
+        const right = (rows[0]!.apart!.answers as Record<string, string[]>)[round.id]![0]!;
+        const club = w.clubs.find((c) => round.prompt.en === `Played for ${c.name}`)!;
+        await neverPlayedFor(db.sql, people[Number(right) - 5_000_000]!.id, club);
+        // A question none of today's claims answers is counted, never taken for right.
+        const odd = structuredClone(rows) as unknown as Array<{ content: Rounds }>;
+        const { unseen } = await held(BUSCAMINAS, rows);
+        const sure = odd[1]!.content.rounds.find((r) => /^Played for \S+ FC$/.test(r.prompt.en))!;
+        sure.prompt.en = 'Played for Nobody Knows FC';
+        expect((await held(BUSCAMINAS, odd)).unseen).toBe(unseen + 1);
+        const [[day, what]] = await wrongIn(BUSCAMINAS, rows) as [[string, string[]]];
+        expect(day).toBe('2027-03-03');
+        expect(what).toContainEqual(expect.stringContaining(`“${round.prompt.en}”`));
+        const again = await BUSCAMINAS.rows(db.sql as never, ['2027-03-03', '2027-03-04'], '2027-03-01');
+        expect(await wrongIn(BUSCAMINAS, again)).toEqual([]);
+      } finally {
+        await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+      }
     });
   });
 

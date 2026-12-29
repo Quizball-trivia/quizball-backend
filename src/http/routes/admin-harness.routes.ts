@@ -158,6 +158,7 @@ router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: 
 router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);
 router.patch('/settings', validate({ body: updateHarnessSettingsBodySchema }), harnessController.updateSettings);
 router.put('/accounts/:id/email', validate({ params: seatParamSchema, body: setSeatEmailBodySchema }), harnessController.setSeatEmail);
+router.post('/accounts/refresh', harnessController.refreshAccounts);
 router.put('/policies/:key', validate({ params: policyKeyParamSchema, body: setPolicyBodySchema }), harnessController.setPolicy);
 
 router.put('/steering/:categoryId', validate({ params: categoryParamSchema, body: setSteeringBodySchema }), harnessController.setSteering);

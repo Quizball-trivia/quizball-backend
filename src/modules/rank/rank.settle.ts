@@ -1,5 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { acquireLock, releaseLock, startLockHeartbeat } from '../../realtime/locks.js';
+import { getRedisClient } from '../../realtime/redis.js';
 import type { RoomResult } from '../room/room.types.js';
 import { applyStake, canSettle, eloScaleOf, FORMULA_VERSION, shownStakes, stakeOf, stakesFor } from './rank.formula.js';
 import { coinsFor, rankedGame } from './rank.games.js';
@@ -148,8 +151,51 @@ const OUTCOME_RETRY_MS = 60_000;
  */
 const RECENT_MINUTES = 10;
 const LOST_EVERY = 12;
+const RECONCILE_LOCK_KEY = 'lock:rank:reconcile';
+const RECONCILE_LOCK_TTL_MS = 25_000;
+const LOST_CADENCE_KEY = 'lock:rank:reconcile:lost';
+const LOST_CADENCE_MS = 55_000;
 let passes = 0;
 let recoverLost: (() => Promise<void>) | null = null;
+
+/** Claims the cluster-wide heavy ("lost") pass cadence gate; retained until expiry so staggered replicas don't repeat it. */
+async function claimLostCadence(localDue: boolean): Promise<boolean> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return localDue;
+  try {
+    const ok = await redis.set(LOST_CADENCE_KEY, randomUUID(), { NX: true, PX: LOST_CADENCE_MS });
+    return ok === 'OK';
+  } catch (error) {
+    logger.warn({ err: error }, 'Rank reconcile cadence gate failed; falling back to local cadence');
+    return localDue;
+  }
+}
+
+async function runScheduledPass(): Promise<void> {
+  passes += 1;
+  const localLostDue = passes % LOST_EVERY === 0;
+  let lock: { acquired: boolean; token?: string };
+  try {
+    lock = await acquireLock(RECONCILE_LOCK_KEY, RECONCILE_LOCK_TTL_MS);
+  } catch (error) {
+    logger.warn({ err: error }, 'Rank reconcile lock failed; falling back to local pass');
+    await rankSettleService.reconcile(25, localLostDue);
+    return;
+  }
+  if (!lock.acquired) return;
+  const heartbeat = lock.token ? startLockHeartbeat(RECONCILE_LOCK_KEY, lock.token, RECONCILE_LOCK_TTL_MS) : null;
+  try {
+    const lost = await claimLostCadence(localLostDue);
+    await rankSettleService.reconcile(25, lost);
+  } finally {
+    heartbeat?.stop();
+    if (lock.token) {
+      await releaseLock(RECONCILE_LOCK_KEY, lock.token).catch((error) => {
+        logger.warn({ err: error }, 'Rank reconcile lock release failed');
+      });
+    }
+  }
+}
 
 export const rankSettleService = {
   /** Realtime subscribes here to tell the players once a result is in. */
@@ -217,8 +263,9 @@ export const rankSettleService = {
     reconcileTimer = setInterval(() => {
       if (reconciling) return;
       reconciling = true;
-      passes += 1;
-      void this.reconcile(25, passes % LOST_EVERY === 0).catch((error) => logger.warn({ err: error }, 'Rank reconcile pass failed')).finally(() => { reconciling = false; });
+      void runScheduledPass()
+        .catch((error) => logger.warn({ err: error }, 'Rank reconcile pass failed'))
+        .finally(() => { reconciling = false; });
     }, RECONCILE_MS);
     reconcileTimer.unref?.();
   },

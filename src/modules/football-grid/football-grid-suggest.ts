@@ -14,8 +14,13 @@ const OWN_NAME: Record<string, LanguageField | undefined> = { ka: 'nameKa', ru: 
  */
 export type GridSuggestion = { id: string; nameEn: string } & Partial<Record<LanguageField, string>> & FootballGridTypeaheadFacts & { twin?: true };
 
-/** Of several footballers of one name, how many get a line of their own. */
+/** Of several footballers of one name, how many get a line of their own; once the whole name is typed they may fill the list. */
 const NAMESAKE_LINES = 3;
+/** Nobody wrote prices down for those who played before this: a man without one counts as this well known among his namesakes. */
+const BEFORE_PRICES = { born: 1979, fame: 20_000_000 };
+/** Pure: how well known he is, only to put the men of one name in order. `worth`: his highest price in euros. */
+export const namesakeFame = (worth: number | null | undefined, born: number | null | undefined): number =>
+  worth ? worth : born && born <= BEFORE_PRICES.born ? BEFORE_PRICES.fame : 0;
 const NO_FACTS: ReadonlyMap<string, FootballGridTypeaheadFacts> = new Map();
 
 /**
@@ -65,7 +70,7 @@ export class GridSuggestIndex {
   ) {}
 
   /** Built in slices, so a roster of tens of thousands never holds up the games on this process. */
-  static async build(players: readonly FootballGridTypeaheadPlayer[], facts: ReadonlyMap<string, FootballGridTypeaheadFacts> = NO_FACTS): Promise<GridSuggestIndex> {
+  static async build(players: readonly FootballGridTypeaheadPlayer[], facts: ReadonlyMap<string, FootballGridTypeaheadFacts> = NO_FACTS, fame: ReadonlyMap<string, number> = new Map()): Promise<GridSuggestIndex> {
     const pause = () => new Promise<void>((resolve) => { setImmediate(resolve); });
     const names: string[][] = [];
     const holders = new Map<string, number[]>();
@@ -97,7 +102,9 @@ export class GridSuggestIndex {
     }
     await pause();
     // The roster arrives sorted by English name, so its position already is the alphabet.
-    const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length || a - b);
+    // Men of one name stand together there: the best known of them comes first, so he is never the one left out.
+    const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length
+      || (players[a].nameEn === players[b].nameEn ? (fame.get(players[b].id) ?? 0) - (fame.get(players[a].id) ?? 0) : 0) || a - b);
     const order = new Uint32Array(players.length);
     sorted.forEach((player, position) => { order[player] = position; });
     return new GridSuggestIndex(players, names, words, postings, order, facts);
@@ -162,7 +169,7 @@ export class GridSuggestIndex {
       const key = this.names[player][0] ?? normalizeGridSearchText(nameEn);
       const facts = this.facts.get(id);
       const same = shown.get(key);
-      if (same && (same.length >= NAMESAKE_LINES || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
+      if (same && (same.length >= (this.names[player].includes(typed.join(' ')) ? limit : NAMESAKE_LINES) || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
       if (result.length >= limit) {
         // The list is full: only whether a line shown has a namesake left out still matters.
         if (same) for (const line of same) line.twin = true;

@@ -5,7 +5,7 @@ import { sql } from '../../db/index.js';
 import { AppError } from '../../core/errors.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { setFootballGridRosterNames } from './football-grid-roster-names.js';
-import { fillSuggestions, GRID_SUGGEST_LIMIT, GridSuggestIndex } from './football-grid-suggest.js';
+import { fillSuggestions, GRID_SUGGEST_LIMIT, GridSuggestIndex, namesakeFame } from './football-grid-suggest.js';
 
 export interface FootballGridTypeaheadPlayer {
   id: string;
@@ -34,9 +34,11 @@ interface TypeaheadPayload {
   releaseKey: string;
   players: FootballGridTypeaheadPlayer[];
   facts: ReadonlyMap<string, FootballGridTypeaheadFacts>;
+  /** Only for the order of men of one name; never sent. */
+  fame: ReadonlyMap<string, number>;
 }
 
-type FactsRow = { nationality?: string | null; nationality_code?: string | null; position_group?: string | null; born?: number | string | null; image_url?: string | null };
+type FactsRow = { nationality?: string | null; nationality_code?: string | null; position_group?: string | null; born?: number | string | null; image_url?: string | null; peak_value_eur?: number | string | null };
 
 function factsOf(row: FactsRow): FootballGridTypeaheadFacts | null {
   const born = Number(row.born);
@@ -135,7 +137,7 @@ async function loadTypeaheadPayload(): Promise<TypeaheadPayload | null> {
       russian_names.name_ru,
       greek_names.name_el, arabic_names.name_ar,
       players.nationality, players.nationality_code, players.position_group,
-      extract(year FROM players.date_of_birth)::int AS born, players.image_url
+      extract(year FROM players.date_of_birth)::int AS born, players.image_url, players.peak_value_eur
     FROM names
     JOIN football_players players ON players.id = names.football_player_id
     LEFT JOIN russian_names ON russian_names.football_player_id = names.football_player_id
@@ -156,9 +158,12 @@ async function loadTypeaheadPayload(): Promise<TypeaheadPayload | null> {
   // Footballers a shared judge version can credit, whether or not any release lists them (a player added by a fact,
   // or one the generator dropped for lacking a Georgian name). Still a general roster: nothing per cell.
   const facts = new Map<string, FootballGridTypeaheadFacts>();
+  const fame = new Map<string, number>();
+  const remember = (id: string, row: FactsRow) => { const n = namesakeFame(Number(row.peak_value_eur) || null, Number(row.born) || null); if (n > 0) fame.set(id, n); };
   for (const row of rows) {
     const known = factsOf(row);
     if (known) facts.set(row.id, known);
+    remember(row.id, row);
   }
   for (const { facts: known, ...player } of await footballGridEligibilityRepo.getUsableRosterPlayers()) {
     const listed = byId.get(player.id);
@@ -166,12 +171,13 @@ async function loadTypeaheadPayload(): Promise<TypeaheadPayload | null> {
     else byId.set(player.id, { ...listed, nameKa: listed.nameKa ?? player.nameKa, nameRu: listed.nameRu ?? player.nameRu, nameEl: listed.nameEl ?? player.nameEl, nameAr: listed.nameAr ?? player.nameAr });
     const own = factsOf(known);
     if (own && !facts.has(player.id)) facts.set(player.id, own);
+    if (!fame.has(player.id)) remember(player.id, known);
   }
   const players = [...byId.values()].sort((a, b) => a.nameEn.localeCompare(b.nameEn));
   // Names can be added to a release in place (Russian and Greek aliases), so the key also covers the roster itself,
   // and what the suggestions say about each footballer.
   const rosterHash = createHash('sha1').update(JSON.stringify(players)).update(JSON.stringify([...facts].sort(([a], [b]) => (a < b ? -1 : 1)))).digest('hex').slice(0, 16);
-  return { releaseId: rows[0].release_id, releaseKey: `${rows[0].release_key}:${rosterHash}`, players, facts };
+  return { releaseId: rows[0].release_id, releaseKey: `${rows[0].release_key}:${rosterHash}`, players, facts, fame };
 }
 
 // One query per replica, even when the first players arrive during warm-up.
@@ -209,7 +215,7 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
 function buildSearch(payload: TypeaheadPayload): Promise<GridSuggestIndex> {
   if (search?.releaseKey === payload.releaseKey) return Promise.resolve(search.index);
   if (building?.releaseKey === payload.releaseKey) return building.index;
-  const own = { releaseKey: payload.releaseKey, index: GridSuggestIndex.build(payload.players, payload.facts) };
+  const own = { releaseKey: payload.releaseKey, index: GridSuggestIndex.build(payload.players, payload.facts, payload.fame) };
   building = own;
   void own.index.then((index) => { if (building === own) search = { releaseKey: own.releaseKey, index }; }, () => undefined)
     .finally(() => { if (building === own) building = null; });

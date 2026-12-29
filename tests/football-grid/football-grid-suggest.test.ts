@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { fillSuggestions, GridSuggestIndex } from '../../src/modules/football-grid/football-grid-suggest.js';
+import { fillSuggestions, GridSuggestIndex, namesakeFame } from '../../src/modules/football-grid/football-grid-suggest.js';
 import { footballGridSuggestQuerySchema } from '../../src/modules/football-grid/football-grid-solo.schemas.js';
 
 const p = (id: string, nameEn: string, rest: object = {}) => ({ id, nameEn, nameKa: null, nameRu: null, nameEl: null, nameAr: null, ...rest });
@@ -46,5 +46,21 @@ describe('Tic Tac Toe name search', () => {
     expect(fillSuggestions([{ id: '1', nameEn: 'Ivo Quill' }], [{ id: '1', nameEn: 'Ivo Anders Quill' }])).toEqual([{ id: '1', nameEn: 'Ivo Quill' }]);
     expect(names(fillSuggestions(rows('A', 'B', 'C', 'D', 'E'), rows('F', 'G')))).toEqual(['A', 'B', 'C', 'D', 'E', 'F']);
     expect(names(fillSuggestions(rows('A', 'B', 'C', 'D', 'E', 'F'), rows('G')))).toHaveLength(6);
+  });
+});
+
+describe('several footballers of one name', () => {
+  const men = Array.from({ length: 8 }, (_, i) => p(`q${i}`, 'Quillinho'));
+  const facts = new Map(men.map((m, i) => [m.id, { born: 1990 + i }]));
+
+  it('never leaves out the best known: he stands first, also while the name is half typed', async () => {
+    const index = await GridSuggestIndex.build(men, facts, new Map([['q6', 75_000_000], ['q1', 4_000_000]]));
+    expect(index.search('quill', 'en').map((x) => x.id)).toEqual(['q6', 'q1', 'q0']);
+    expect(index.search('quillinho', 'en').map((x) => x.id)).toEqual(['q6', 'q1', 'q0', 'q2', 'q3', 'q4']);
+    expect(JSON.stringify(index.search('quillinho', 'en'))).not.toContain('75000000');
+  });
+
+  it('counts a man from before the prices as well known, and one without price today as unknown', () => {
+    expect([namesakeFame(null, 1966), namesakeFame(null, 2003), namesakeFame(null, null), namesakeFame(5, 1966)]).toEqual([20_000_000, 0, 0, 5]);
   });
 });

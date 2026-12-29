@@ -226,14 +226,14 @@ export const footballGridEligibilityRepo = {
   /** `facts`: what the name suggestions show beside each of them, read from the players table by its key. */
   async getUsableRosterPlayers(): Promise<Array<{
     id: string; nameEn: string; nameKa: string | null; nameRu: string | null; nameEl: string | null; nameAr?: string | null;
-    facts: { nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null };
+    facts: { nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null; peak_value_eur: number | string | null };
   }>> {
     const rows = await sql<Array<{
       football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar?: string | null;
-      nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null;
+      nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null; peak_value_eur: number | string | null;
     }>>`
       SELECT usable.*, fp.nationality, fp.nationality_code, fp.position_group,
-             extract(year FROM fp.date_of_birth)::int AS born, fp.image_url
+             extract(year FROM fp.date_of_birth)::int AS born, fp.image_url, fp.peak_value_eur
         FROM (
           SELECT DISTINCT ON (jp.football_player_id) jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar
             FROM football_grid_judge_players jp
@@ -246,7 +246,7 @@ export const footballGridEligibilityRepo = {
     `;
     return rows.map((row) => ({
       id: row.football_player_id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar,
-      facts: { nationality: row.nationality, nationality_code: row.nationality_code, position_group: row.position_group, born: row.born, image_url: row.image_url },
+      facts: { nationality: row.nationality, nationality_code: row.nationality_code, position_group: row.position_group, born: row.born, image_url: row.image_url, peak_value_eur: row.peak_value_eur },
     }));
   },
 

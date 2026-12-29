@@ -32,7 +32,7 @@ const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-
 type Row = GameRow & { key: string };
 
 /** What is still open. Only the ids stand here, because this repository is public. Once a duty is done its id goes to CLOSED and is never used again; never add one without asking. */
-const CLOSED = ['G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G18', 'G19', 'G20', 'G22', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39', 'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G47', 'G49', 'G61', 'G62', 'G63', 'G64', 'G65'];
+const CLOSED = ['G01', 'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G16', 'G18', 'G19', 'G20', 'G22', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39', 'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G47', 'G49', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65'];
 const OPEN = Array.from({ length: 65 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */
@@ -259,9 +259,11 @@ describe('what it says about a game that was forgotten', () => {
 
   it('that a duty is not filled, or waits under an id nobody allowed', () => {
     expect(troubles(moonBall())).toEqual([]);
-    const lacks = ['Moon Ball has no second checker of its facts. Name an agent with another AI than the writer’s, or the test and the records it is drawn from.'];
-    expect(troubles(moonBall({ facts: undefined }))).toEqual(lacks);
-    expect(troubles(moonBall({ facts: { by: 'open', id: 'G99' } }))).toEqual(lacks);
+    for (const key of KEYS) {
+      const expected = [`Moon Ball has ${DUTIES[key].lacks}. ${DUTIES[key].how}.`];
+      expect(troubles(moonBall({ [key]: undefined })), `missing ${key}`).toEqual(expected);
+      expect(troubles(moonBall({ [key]: { by: 'open', id: 'G99' } })), `unlisted open ${key}`).toEqual(expected);
+    }
   });
 
   it('that a filled duty points at nothing', () => {

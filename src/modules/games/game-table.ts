@@ -150,7 +150,7 @@ export const GAME_TABLE = {
   'football-treble': {
     name: 'Football Treble', ids: { room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
     duties: {
-      writer: open('G08'), facts: open('G09'), sense: open('G10'), languages: open('G11'), refill: open('G12'), alarm: open('G13'), page: open('G14'), reports: open('G15'), typed: open('G16'), undo: open('G17'),
+      writer: open('G08'), facts: open('G09'), sense: open('G10'), languages: open('G11'), refill: open('G12'), alarm: open('G13'), page: open('G14'), reports: open('G15'), typed: notNeeded('the game deals only cards with choices'), undo: open('G17'),
       stuck: ROOM,
     },
   },
@@ -288,7 +288,7 @@ export const GAME_TABLE = {
   'pass-chain': {
     name: 'Pass Chain', ids: { kind: 'pass_chain', daily: 'passChain', cards: ['daily-passChain'], reports: ['daily-challenges'], typed: ['pass-chain'] },
     duties: {
-      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: open('G57'), refill: open('G58'), alarm: open('G59'), page: listed, reports: listed, typed: listed, undo: open('G60'),
+      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: open('G57'), refill: open('G58'), alarm: open('G59'), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
       stuck: ATTEMPT,
     },
   },

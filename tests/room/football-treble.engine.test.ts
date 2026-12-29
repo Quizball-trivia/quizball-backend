@@ -201,6 +201,7 @@ describe('Football Treble room engine', () => {
     const pick = async (_mix: unknown, tag?: string) => (tag ? [roster] : rows) as never;
     const dealt = await trebleRoomEngine.deal(pick as never, { length: 'normal', extras: false }, 4, { locales: ['es', 'es'], unknownLocale: false } as never);
     const cards = [...dealt!.content.pack.challenges, ...dealt!.content.pack.scouting];
+    expect(cards.every((c) => c.kind === 'choice')).toBe(true);
     expect(cards.every((c) => c.prompt.en.startsWith('Inventada'))).toBe(true);
     // One Spanish row short: English fills that one place only.
     const short = rows.filter((r) => r.item_id !== 'hardes0');

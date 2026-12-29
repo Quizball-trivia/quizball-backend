@@ -19,6 +19,7 @@ import {
   refusedQuerySchema,
   reportsQuerySchema,
   transfersQuerySchema,
+  trebleListParamSchema,
   tryAnswerBodySchema,
   trialBodySchema,
   trialGameParamSchema,
@@ -115,6 +116,7 @@ router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
 router.put('/content/games/:game/:shelf/mark', validate({ params: gameItemsParamSchema, body: setMarkBodySchema }), harnessController.setMark);
+router.put('/content/treble-men/:list/on', validate({ params: trebleListParamSchema }), harnessController.putTrebleMen);
 router.get('/content/desk', harnessController.desk);
 router.get('/content/wishes/categories', validate({ query: wishCategoriesQuerySchema }), harnessController.wishCategories);
 router.post('/content/wishes', validate({ body: createWishBodySchema }), harnessController.createWish);

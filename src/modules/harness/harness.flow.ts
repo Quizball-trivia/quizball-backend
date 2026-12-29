@@ -17,7 +17,7 @@ import { makerIsOn } from './harness.maker-switches.js';
 
 export type FlowSource = 'wiki' | 'match' | 'official' | 'web' | 'model' | 'media';
 export type FlowInput = 'pages' | 'memory' | 'facts' | 'own' | 'answers' | 'matchdata' | 'records' | 'pictures';
-export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types' | 'goals' | 'darts' | 'cards';
+export type FlowMaker = 'questions' | 'kickoff' | 'oldline' | 'show' | 'longshot' | 'days' | 'draw' | 'share' | 'hand' | 'answerer' | 'tester' | 'types' | 'goals' | 'darts' | 'cards' | 'men';
 export type FlowStore = 'bank' | 'show' | 'calendar' | 'pools';
 
 interface Named<K extends string> {
@@ -134,6 +134,7 @@ export const MAKERS: readonly MakerDef[] = [
   },
   { key: 'darts', name: 'Darts board maker', run: 'outside', outside: 'darts-days', store: 'calendar', what: 'Counts every day which boards the football database can make, checks them against every rule and adds new days.', steps: [] },
   { key: 'cards', name: 'Auction keeper', run: 'outside', outside: 'auction-keeper-prod', store: 'pools', what: 'Compares every footballer in Auction with the football database each day: right club, right packs, and new footballers.', steps: [] },
+  { key: 'men', name: 'Football Treble list', run: 'outside', outside: 'treble-men', store: 'pools', what: 'Compares the footballers on sale in Football Treble with the football database each day and proposes a new list when one left his club.', steps: [] },
   { key: 'share', name: 'Shared questions', run: 'code', store: 'pools', what: 'Code takes a checked question into another game it fits too, and takes it out again when it leaves the first one.', steps: [] },
   { key: 'hand', name: 'Scripts a person runs', run: 'person', store: 'calendar', what: 'Nothing happens until somebody starts them. Each game has its own script.', steps: [] },
   { key: 'answerer', name: 'Nightly answer update', run: 'outside', store: 'pools', onlyAnswers: true, what: 'Adds right answers that were missing from Tic Tac Toe, Squad Spin, Played for Both and Pass Chain, once our records prove them.', steps: [] },
@@ -208,6 +209,7 @@ export const ROUTES: Readonly<Record<string, GameRoutes>> = {
   ...byNewGame((g) => madeDay(g.key, g.from, g.from)),
   'football-grid': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),
   auction: pool({ maker: 'cards', reads: ['facts', 'pictures'] }, { maker: 'hand', reads: ['matchdata', 'pictures'] }),
+  'football-treble': pool({ maker: 'men', reads: ['facts'] }, { maker: 'questions', reads: ['pages'] }),
   aproximado: pool({ maker: 'share', reads: ['own'], when: 'closest_wins.kick_off' }, { maker: 'hand', reads: ['matchdata'] }),
   duels: pool({ maker: 'share', reads: ['own'], when: 'duels.past_days' }, { maker: 'hand', reads: ['records', 'matchdata'] }),
   'squad-spin': pool({ maker: 'answerer', reads: ['facts', 'answers'] }),

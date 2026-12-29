@@ -347,6 +347,7 @@ async function tick(): Promise<void> {
     await (await import('./harness.closest-wins.js')).closestWins.runDue().catch((err: unknown) => logger.warn({ err }, 'Closest Wins did not take Kick Off’s questions'));
     await (await import('./harness.duel-days.js')).duelDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Friend duels did not take rounds of past days'));
     await (await import('./harness.room-days.js')).roomDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Darts 501 rooms did not take boards of past days'));
+    await (await import('./harness.treble-men.js')).trebleMen.runDue().catch((err: unknown) => logger.warn({ err }, 'Football Treble did not take its new list'));
     await (await import('./harness.daily-types.js')).dailyTypes.tidy().catch((err: unknown) => logger.warn({ err }, 'Daily Challenges: bad questions not taken out, or new ones not shared'));
     await (await import('./harness.goal-boards.js')).goalBoards.tidy().catch((err: unknown) => logger.warn({ err }, 'Guess the Goal: bad goals not taken out'));
     await (await import('./harness.labels.js')).labels.runDue().catch((err: unknown) => logger.warn({ err }, 'Easy, medium and hard not corrected'));

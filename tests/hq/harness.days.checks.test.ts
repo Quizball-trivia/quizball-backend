@@ -6,7 +6,7 @@ const { boardFaults, boardText, draftFaults, knownPeople, placesFilled, raceFaul
 const { tiredNations } = await import('../../src/modules/harness/harness.days.race.js');
 const { dealDaily, swapWords } = await import('../../src/modules/codenames/codenames.words.js');
 const { fitPenalty, FORMATIONS } = await import('../../src/modules/draft/draft.rules.js');
-const { universeOf } = await import('../../src/modules/draft/draft.universe.js');
+const { draftPackRecordProblems, universeOf } = await import('../../src/modules/draft/draft.universe.js');
 type Board = NonNullable<ReturnType<typeof dealDaily>>;
 
 const L = (en: string) => ({ en, es: en, ka: en, tr: en });
@@ -84,6 +84,55 @@ describe('What code says of a Football Draft day', () => {
     const known = (...clubs: never[]) => knownPeople({ ...pack, clubs }).has('star');
     expect(known(row('sol-0', 2001), row('sol-1', 2001), row('sol-0', 2002))).toBe(false);
     expect(known(row('sol-0', 2001), row('sol-1', 2002), row('sol-0', 2003))).toBe(true);
+  });
+  it('holds dealt squads, finishes and player season stats against football records', () => {
+    const records = new Map(pack.clubs.map((c) => [
+      `${c.clubId}-${c.year}`,
+      {
+        league: c.league,
+        clubId: c.clubId,
+        year: c.year,
+        finish: c.finish,
+        players: new Map(c.players.map((p) => [p[8], { name: p[0], apps: p[3], goals: p[4], assists: p[5], cleanSheets: p[6] }])),
+      },
+    ]));
+    expect(draftPackRecordProblems(pack, records)).toEqual([]);
+    expect(draftFaults(u, setup, { release: 'r1', known: everybody as never, records })).toEqual([]);
+
+    const sample = pack.clubs[0]!;
+    const key = `${sample.clubId}-${sample.year}`;
+    const firstPlayerId = sample.players[0]![8];
+
+    // Wrong league finish
+    const wrongFinish = new Map(records);
+    wrongFinish.set(key, { ...records.get(key)!, finish: sample.finish + 1 });
+    expect(draftPackRecordProblems(pack, wrongFinish)).toEqual([`${key}: claims finish ${sample.finish}, records say ${sample.finish + 1}`]);
+
+    // Player who was not in that club-season
+    const missingMember = new Map(records);
+    const trimmed = new Map(records.get(key)!.players);
+    trimmed.delete(firstPlayerId);
+    missingMember.set(key, { ...records.get(key)!, players: trimmed });
+    expect(draftPackRecordProblems(pack, missingMember)).toEqual([`${key}: ${firstPlayerId} is not in that club-season record`]);
+
+    // Tampered player season stats (apps, goals, assists, cleanSheets) — caught in both pack check and draftFaults
+    const tampered = new Map(records);
+    const alteredPlayers = new Map(records.get(key)!.players);
+    const orig = alteredPlayers.get(firstPlayerId)!;
+    alteredPlayers.set(firstPlayerId, { ...orig, apps: orig.apps + 3, goals: orig.goals + 1 });
+    tampered.set(key, { ...records.get(key)!, players: alteredPlayers });
+    expect(draftPackRecordProblems(pack, tampered)).toEqual([
+      `${key}: ${firstPlayerId} apps ${orig.apps} ≠ ${orig.apps + 3}, goals ${orig.goals} ≠ ${orig.goals + 1}`,
+    ]);
+    // Tampering every dealt club-season's first player triggers draftFaults on the dealt day
+    const badDealRecords = new Map(records);
+    for (const [k, rec] of badDealRecords) {
+      const ps = new Map(rec.players);
+      const [pid, pr] = [...ps.entries()][0]!;
+      ps.set(pid, { ...pr, goals: pr.goals + 5 });
+      badDealRecords.set(k, { ...rec, players: ps });
+    }
+    expect(draftFaults(u, setup, { release: 'r1', known: everybody as never, records: badDealRecords }).some((m) => m.includes('goals'))).toBe(true);
   });
 });
 

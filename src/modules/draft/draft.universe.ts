@@ -46,6 +46,81 @@ export const draftPackSchema = z.object({
 export type DraftPack = z.infer<typeof draftPackSchema>;
 type RawClub = DraftPack['clubs'][number];
 
+export interface DraftPlayerRecord {
+  name: string;
+  apps: number;
+  goals: number;
+  assists: number | null;
+  cleanSheets: number;
+}
+export interface DraftClubRecord {
+  league: string;
+  clubId: string;
+  year: number;
+  finish: number;
+  players: ReadonlyMap<string, DraftPlayerRecord>;
+}
+
+/**
+ * Compares dealt or stored Football Draft club-seasons against our football season records: league, finish,
+ * player membership in that club-season, and recorded apps/goals/assists/cleanSheets. Empty when accurate.
+ */
+export function clubSeasonRecordProblems(
+  clubs: ReadonlyArray<{
+    id: string;
+    leagueId: string;
+    finish: number;
+    players: ReadonlyArray<{ personId?: string | null; id: string; apps: number; goals: number; assists: number | null; cleanSheets: number }>;
+  }>,
+  records: ReadonlyMap<string, DraftClubRecord>,
+): string[] {
+  const problems: string[] = [];
+  for (const club of clubs) {
+    const rec = records.get(club.id);
+    if (!rec) {
+      problems.push(`${club.id}: not in our season records`);
+      continue;
+    }
+    if (club.leagueId !== rec.league) problems.push(`${club.id}: claims league ${club.leagueId}, records say ${rec.league}`);
+    if (club.finish !== rec.finish) problems.push(`${club.id}: claims finish ${club.finish}, records say ${rec.finish}`);
+    for (const p of club.players) {
+      const pid = p.personId ?? p.id;
+      const pr = rec.players.get(pid);
+      if (!pr) {
+        problems.push(`${club.id}: ${pid} is not in that club-season record`);
+        continue;
+      }
+      const diffs: string[] = [];
+      if (p.apps !== pr.apps) diffs.push(`apps ${p.apps} ≠ ${pr.apps}`);
+      if (p.goals !== pr.goals) diffs.push(`goals ${p.goals} ≠ ${pr.goals}`);
+      if (p.assists !== pr.assists) diffs.push(`assists ${p.assists} ≠ ${pr.assists}`);
+      if (p.cleanSheets !== pr.cleanSheets) diffs.push(`cleanSheets ${p.cleanSheets} ≠ ${pr.cleanSheets}`);
+      if (diffs.length) problems.push(`${club.id}: ${pid} ${diffs.join(', ')}`);
+    }
+  }
+  return problems;
+}
+
+/** Compares every club-season and player stat in a DraftPack against our football season records. */
+export function draftPackRecordProblems(pack: DraftPack, records: ReadonlyMap<string, DraftClubRecord>): string[] {
+  return clubSeasonRecordProblems(
+    pack.clubs.map((c) => ({
+      id: `${c.clubId}-${c.year}`,
+      leagueId: c.league,
+      finish: c.finish,
+      players: c.players.map((p, i) => ({
+        id: `${c.clubId}-${c.year}-${i}`,
+        personId: p[8],
+        apps: p[3],
+        goals: p[4],
+        assists: p[5],
+        cleanSheets: p[6],
+      })),
+    })),
+    records,
+  );
+}
+
 export const seasonLabel = (year: number): string => `${year}/${String((year + 1) % 100).padStart(2, '0')}`;
 const inEra = (year: number, era: Era): boolean => era === 'all' || (era === 'modern' ? year >= 2004 : year < 2004);
 

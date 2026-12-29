@@ -32,6 +32,7 @@ import { tenableDirectories } from '../src/modules/tenable/tenable.directories.j
 import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
+import { assertFactGate } from '../src/modules/harness/fact-gate.js';
 
 export const DARTS501_CONTENT_LOCK = 'darts501-content';
 const BATCH = 2_000;
@@ -44,8 +45,8 @@ const poolSchema = z.object({ items: z.array(z.object({ item_id: z.string().min(
 
 
 function parseArgs(argv: string[]) {
-  const args: { coverage?: string; coverageId?: string; days?: string; pool?: string; cards?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
-  const valued = ['--coverage-id', '--coverage', '--days', '--pool', '--cards', '--target'] as const;
+  const args: { coverage?: string; coverageId?: string; days?: string; pool?: string; cards?: string; undoFile?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
+  const valued = ['--coverage-id', '--coverage', '--days', '--pool', '--cards', '--undo-file', '--target'] as const;
   const seen = new Set<string>();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -65,6 +66,7 @@ function parseArgs(argv: string[]) {
     else if (name === '--days') args.days = v;
     else if (name === '--pool') args.pool = v;
     else if (name === '--cards') args.cards = v;
+    else if (name === '--undo-file') args.undoFile = v;
     else {
       if (!SEED_TARGETS.includes(v as PistasSeedTarget)) throw new Error('--target must be local, staging or production');
       args.target = v as PistasSeedTarget;
@@ -174,6 +176,7 @@ async function main(): Promise<void> {
       });
       if (new Set(days.map((d) => d.day)).size !== days.length) throw new Error('Duplicate day in the file');
       console.log(`Darts 501 days: ${days.length} (${days[0].day} → ${days.at(-1)!.day}) -> ${target.label}`);
+      assertFactGate({ game: 'darts501', filePath: args.days, targetKind: target.kind, write: args.write, undoFile: args.undoFile });
       await checkAgainstRelease(sql, days.map((d) => d.category));
       const result = await publish('120s', async (tx) => {
         await refuseOverlapAndRecord(tx, 'daily', days.map((d) => ({ category: d.category, day: d.day })));
@@ -233,6 +236,7 @@ async function main(): Promise<void> {
     if (new Set(items.map((it) => it.item_id)).size !== items.length) throw new Error('Duplicate item_id in the file');
     for (const tier of ['easy', 'medium', 'hard'] as const) if (!items.some((it) => it.difficulty === tier)) throw new Error(`The pool has no ${tier} category: no match could be dealt`);
     console.log(`Darts 501 room pool: ${items.length} categories -> ${target.label}`);
+    assertFactGate({ game: 'darts501', filePath: args.pool!, targetKind: target.kind, write: args.write, undoFile: args.undoFile });
     await checkAgainstRelease(sql, items.map((it) => it.category));
     const written = await publish('120s', async (tx) => {
       await refuseOverlapAndRecord(tx, 'room', items.map((it) => ({ category: it.category, day: null })));

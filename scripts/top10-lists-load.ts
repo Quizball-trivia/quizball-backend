@@ -18,6 +18,7 @@ import { loadDirectory, TENABLE_CONTENT_LOCK } from '../src/modules/tenable/tena
 import type { Directory } from '../src/modules/tenable/tenable.identify.js';
 import type { TenableList } from '../src/modules/tenable/tenable.content.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { assertFactGate } from '../src/modules/harness/fact-gate.js';
 
 const arg = (name: string) => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 const schema = z.array(z.object({
@@ -52,6 +53,7 @@ try {
   lists = lists.filter((l) => !unreadable.has(l.key));
   // Lists that share too many names with a room or another day are loaded too, but never given to a day.
   console.log({ toLoad: lists.length, besideWhatWasGivenOut: by((l) => stands(l.key, l.list.slots.map((s) => s.eid))) });
+  if (!undo) assertFactGate({ game: 'tenable', filePath: arg('file')!, targetKind: target.kind, write: process.argv.includes('--write'), undoFile: arg('undo-file') });
   if (!process.argv.includes('--write')) console.log(`Dry run: add --write to ${undo ? 'take them out' : 'load them'}.`);
   else {
     const changed = await sql.begin(async (t) => {

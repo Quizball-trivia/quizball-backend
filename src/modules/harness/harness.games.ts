@@ -63,6 +63,7 @@ export const GAMES: readonly GameDef[] = [
     // Playable when its boards are on and there is a way in: the queue or a friend lobby.
     state: () => flag(config.FOOTBALL_GRID_CONTENT_ENABLED && (config.FOOTBALL_GRID_QUEUE_ENABLED || config.FOOTBALL_GRID_LOBBY_ENABLED)) },
   { key: 'auction', name: 'Auction', group: 'match', what: 'Three players bid a budget for footballers and the best squad wins.', route: '/auction', preview: { kind: 'demo', slug: 'auction' }, modes: ['auction'], state: () => flag(config.AUCTION_ENABLED) },
+  { key: 'football-treble', name: 'Football Treble', group: 'match', what: 'A board game for 2 to 8: answer questions, buy footballers and win the three trophies.', route: '/football-treble', preview: null, modes: ['room_football_treble'], state: () => flag(!roomOff('football_treble')) },
 
   // ── daily games (most can also be played with friends) ──
   daily('buscaminas', 'Minesweeper', '16 players, 12 fit the clue and 4 are mines. Five rounds a day.', '/buscaminas', { preview: { kind: 'playground', game: 'buscaminas' } }),

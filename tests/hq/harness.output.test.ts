@@ -371,6 +371,37 @@ describe('hung makers, silent data jobs, and bank repeat alarms', () => {
       { key: 'pool:conexiones', level: 'orange', text: 'Connections rooms: only 70 ready in pool (want at least 100)' },
     ]);
   });
+
+  it('emits Football Treble stale-club alarm when footballers on sale changed club (orange 1-2, red 3+)', () => {
+    const move = (i: number) => ({
+      id: `p-${i}`,
+      name: `Vento ${i}`,
+      league: 'ENG',
+      club: `Mossford ${i}`,
+      nowClub: `Velmar ${i}`,
+      day: '2099-01-12',
+      why: `joined Velmar ${i} on 2099-01-12`,
+    });
+    expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [] } }, [], now)).toEqual([]);
+    const two = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [move(1), move(2)] } }, [], now);
+    expect(two).toMatchObject([{ key: 'treble-stale-men', name: 'Football Treble', level: 'orange', text: expect.stringContaining('2 footballers on sale changed club') }]);
+    const four = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [move(1), move(2), move(3), move(4)] } }, [], now);
+    expect(four).toMatchObject([{ key: 'treble-stale-men', name: 'Football Treble', level: 'red', text: expect.stringContaining('4 footballers on sale changed club') }]);
+    expect(four[0]!.text).toContain('and 1 more');
+  });
+
+  it('emits Missing XI and Pass Chain stock and 12-language alarms from dailyPools', () => {
+    const dailyPools = [
+      { key: 'missing-xi' as const, name: 'Missing XI', unit: ['squad', 'squads'] as [string, string], live: 6, want: 30, lastAt: null, lacks: [{ item: 'sq-1', languages: ['ka', 'tr'] }] },
+      { key: 'pass-chain' as const, name: 'Pass Chain', unit: ['puzzle', 'puzzles'] as [string, string], live: 25, want: 30, lastAt: null, lacks: [] },
+    ];
+    const alarms = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, dailyPools }, [], now);
+    expect(alarms).toMatchObject([
+      { key: 'pool:missing-xi', level: 'red', text: expect.stringContaining('only 6 squads ready in pool') },
+      { key: 'language:missing-xi', level: 'orange', text: expect.stringContaining('1 squad without Georgian, Turkish') },
+      { key: 'pool:pass-chain', level: 'orange', text: expect.stringContaining('only 25 puzzles ready in pool') },
+    ]);
+  });
 });
 
 describe('a game that deals its own day', () => {

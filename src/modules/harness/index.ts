@@ -9,6 +9,7 @@ export { marksQuerySchema, setMarkBodySchema, settleMarkBodySchema } from './har
 export { setMarketMixBodySchema } from './harness.market-mix.js';
 export { tryAnswerBodySchema } from './harness.try-answer.js';
 export { madeQuerySchema } from './harness.made.js';
+export { trebleListParamSchema, trebleMenBodySchema } from './harness.treble-men.rules.js';
 export { transfersQuerySchema, transfersReportSchema } from './harness.transfers.js';
 export { trialBodySchema, trialGameParamSchema, trialQuestionsQuerySchema } from './harness.answer-trial.js';
 export { decideFindBodySchema, findParamSchema, findsQuerySchema } from './harness.answer-tester.js';

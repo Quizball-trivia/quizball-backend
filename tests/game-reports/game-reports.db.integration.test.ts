@@ -18,6 +18,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
 const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
+const { trebleRoomEngine } = await import('../../src/modules/room/games/football-treble/football-treble.room.js');
 const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
 const { playerReports, takeOld, takeStrange, groupReports, handToChecker, spentToday, BATCH, DAY_CENTS, ITEM_CENTS, SAFETY } = await import('../../src/modules/harness/harness.player-reports.js');
 const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
@@ -181,6 +182,27 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect(await file({ game: 'football-treble', context: treble }, me)).toBe(true);
     expect((await rows()).map((r) => `${r.game}/${r.shelf}/${r.item_id}`)).toEqual([`ranked/bank/${q}`, 'party-quiz/null/null', 'football-treble/null/null']);
     await db.sql`DELETE FROM matches WHERE id = ${id}`;
+  });
+
+  it('files a card of Football Treble under its question of the bank, and only one that was drawn', async () => {
+    const [me, stranger, asked, scouted, never] = [await user(), await user(), await question(), await question(), await question()];
+    const leagues = ['ENG', 'ESP', 'ITA', 'GER', 'FRA', 'BRA', 'ARG', 'SAU', 'LEG'];
+    const card = (id: string) => ({ id, kind: 'choice', prompt: { en: `Invented ${id}` }, options: ['Grana', 'Velmar', 'Mossford', 'North Field'].map((en) => ({ en })), answer: 0 });
+    const content = {
+      pack: { leagues: leagues.map((id) => ({ id, name: { en: id }, short: id })), players: leagues.map((league) => ({ id: `${league}-0`, name: `Vento ${league}`, club: 'Grana', league, points: 5 })), challenges: ['c1', 'c2', 'c3'].map(card), scouting: ['s1', 's2'].map(card) },
+      lang: 'en', seed: 5, options: { length: 'normal', extras: false },
+    };
+    const { game } = trebleRoomEngine.start(2, content as never, 0);
+    // One card of each deck was drawn; then the table was stored as the online kit stores it.
+    const turned = { ...game, deck: [...game.deck.slice(1), game.deck[0]!], scoutDeck: [...game.scoutDeck.slice(1), game.scoutDeck[0]!] };
+    const bank = new Map([[game.deck[0]!, asked], [game.scoutDeck[0]!, scouted]]);
+    const ids = ['c1', 'c2', 'c3', 's1', 's2'].map((id) => bank.get(id) ?? never);
+    const match = await roomMatch('football_treble', ['roster-2026-12-28', ...ids], [me.userId], { game: { game: turned, status: ['in', 'in'], deadline: 0 }, bots: [] });
+    await db.sql`UPDATE room_match_content SET content = ${db.sql.json(content as never)} WHERE match_id = ${match}`;
+    const report = (ref: string, who = me) => file({ game: 'football-treble', context: match, ref }, who);
+    expect([await report(game.deck[0]!), await report(game.scoutDeck[0]!)]).toEqual([true, true]);
+    expect([await report(game.deck[1]!), await report('c99'), await report(never), await report(game.deck[0]!, stranger)]).toEqual([false, false, false, false]);
+    expect((await rows()).map((r) => `${r.game}/${r.shelf}/${r.item_id}`).sort()).toEqual([`ranked/bank/${asked}`, `ranked/bank/${scouted}`].sort());
   });
 
   it('files each game where HQ keeps it', async () => {

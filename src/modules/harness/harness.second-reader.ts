@@ -96,24 +96,26 @@ export const secondReaderRepo = {
       FROM harness.items WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE} AND updated_at > now() - interval '30 days'
      ORDER BY updated_at DESC LIMIT ${SHOWN}`,
 
-  /** Classic items and Play-page day rounds set aside after hitting the 48-hour wait deadline in the last 30 days. */
+  /** Classic items and Play-page day rounds (including stored-day translations) set aside after hitting the 48-hour wait deadline in the last 30 days. */
   async timedOut(): Promise<number> {
     const [row] = await sql<Array<{ n: number }>>`
       SELECT (
         (SELECT count(*)::int FROM harness.items WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE_TIMEOUT} AND updated_at > now() - interval '30 days')
         + (SELECT count(*)::int FROM harness.day_rounds WHERE status = 'dropped' AND note LIKE '%waited 48 hours for a second reader%' AND updated_at > now() - interval '30 days')
+        + (SELECT count(*)::int FROM harness.jobs WHERE kind = 'round_locale_check' AND status = 'failed' AND input ->> 'stored' = 'true' AND error LIKE '%waited 48 hours for a second reader%' AND finished_at > now() - interval '30 days')
       )::int AS n`;
     return row?.n ?? 0;
   },
 
   /**
-   * Server-side 48-hour hard-deadline sweep (Point 8): settles queued second-reader jobs past 48 hours even when the
-   * worker is paused or no account can claim them. Runs only while `classic.second_reader.on` is true.
+   * Server-side 48-hour hard-deadline sweep (Point 8 + BEFORE-ON 3): settles queued second-reader jobs past 48 hours
+   * even when the worker is paused or no account can claim them, including stored-day translations (without dropping
+   * the already-used round). Runs only while `classic.second_reader.on` is true.
    */
-  async sweepTimeouts(): Promise<{ items: number; rounds: number }> {
+  async sweepTimeouts(): Promise<{ items: number; rounds: number; stored: number }> {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      if (!(await secondReaderRepo.isOn(tx))) return { items: 0, rounds: 0 };
+      if (!(await secondReaderRepo.isOn(tx))) return { items: 0, rounds: 0, stored: 0 };
       const why = 'waited 48 hours for a second reader of the other AI maker';
       // Classic items waiting > 48h in queued locale_check.
       const stuckItems = await tx<Array<{ job_id: string; item_id: string; item_version: number }>>`
@@ -148,8 +150,25 @@ export const secondReaderRepo = {
           WHERE id = ${r.round_id} AND status = ${r.kind === 'round_check' ? 'written' : 'localized'} RETURNING id`;
         if (dropped.length === 1) rounds += 1;
       }
-      return { items, rounds };
-    }) as Promise<{ items: number; rounds: number }>;
+      // Stored-day translations waiting > 48h on an already-used round: fail the job without dropping the round.
+      const stuckStored = await tx<Array<{ job_id: string }>>`
+        SELECT j.id AS job_id
+          FROM harness.jobs j
+          JOIN harness.day_rounds d ON d.id = j.day_round_id
+         WHERE j.kind = 'round_locale_check' AND j.status = 'queued'
+           AND j.input ->> 'stored' = 'true'
+           AND d.status = 'used'
+           AND j.result ? 'waiting_since'
+           AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
+         FOR UPDATE OF j SKIP LOCKED`;
+      let stored = 0;
+      for (const s of stuckStored) {
+        const failed = await tx`UPDATE harness.jobs SET status = 'failed', finished_at = now(), error = ${why}
+          WHERE id = ${s.job_id} AND status = 'queued' RETURNING id`;
+        if (failed.length === 1) stored += 1;
+      }
+      return { items, rounds, stored };
+    }) as Promise<{ items: number; rounds: number; stored: number }>;
   },
 };
 

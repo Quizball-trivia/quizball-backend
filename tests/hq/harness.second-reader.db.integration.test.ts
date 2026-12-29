@@ -204,7 +204,7 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     expect(await press(offItem, 'again')).toEqual({ ok: true, stage: 'localized' });
     expect((await next(offItem))!.input).toEqual({ attempt: 2, locales: ['ka'] });
   });
-  it('Point 6 + Point 8: enable() refuses while a protected job is running, and sweepTimeouts() settles >48h waiting items and rounds', async () => {
+  it('Point 6 + Point 8 + BEFORE-ON 3: sweepTimeouts() settles >48h waiting items, rounds, and stored-day translations without dropping used rounds', async () => {
     const expired = new Date(Date.now() - 49 * 3_600_000).toISOString();
     const waitItem = await item('localized');
     await job(waitItem, { read: {}, waiting_since: expired });
@@ -214,24 +214,34 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     const [roundJob] = await db.sql<Array<{ id: string }>>`
       INSERT INTO harness.jobs (kind, agent_slug, day_round_id, status, result)
       VALUES ('round_locale_check', 'locale-checker', ${waitRound!.id}, 'queued', ${db.sql.json({ waiting_since: expired })}) RETURNING id`;
+    const [usedRound] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.day_rounds (game, difficulty, subject, subject_key, status, used_on)
+      VALUES ('pistas', 'easy', 'Zorba Stored', 'zorbastored48', 'used', '2031-06-01') RETURNING id`;
+    const [storedJob] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.jobs (kind, agent_slug, day_round_id, status, input, result)
+      VALUES ('round_locale_check', 'locale-checker', ${usedRound!.id}, 'queued', ${db.sql.json({ stored: true })}, ${db.sql.json({ waiting_since: expired })}) RETURNING id`;
     try {
       // Sweep does nothing while OFF.
       await setSwitch(false);
-      expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 0, rounds: 0 });
+      expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 0, rounds: 0, stored: 0 });
 
-      // While ON, sweep sets aside the expired item and drops the expired round, counted in timedOut().
+      // While ON, sweep sets aside the expired item, drops the expired round, and fails the stored-day job WITHOUT dropping the used round.
       await setSwitch(true);
-      expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 1, rounds: 1 });
+      expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 1, rounds: 1, stored: 1 });
       const [itemAfter] = await db.sql<Array<{ stage: string; last_issues: Array<{ code: string }> }>>`SELECT stage, last_issues FROM harness.items WHERE id = ${waitItem}`;
       expect(itemAfter).toMatchObject({ stage: 'rejected', last_issues: [{ code: 'second-reader-timeout' }] });
       const [roundAfter] = await db.sql<Array<{ status: string; note: string }>>`SELECT status, note FROM harness.day_rounds WHERE id = ${waitRound!.id}`;
       expect(roundAfter).toMatchObject({ status: 'dropped', note: expect.stringContaining('48 hours') });
-      expect(await secondReaderRepo.timedOut()).toBeGreaterThanOrEqual(2);
+      const [usedRoundAfter] = await db.sql<Array<{ status: string }>>`SELECT status FROM harness.day_rounds WHERE id = ${usedRound!.id}`;
+      expect(usedRoundAfter).toEqual({ status: 'used' });
+      const [storedJobAfter] = await db.sql<Array<{ status: string; error: string }>>`SELECT status, error FROM harness.jobs WHERE id = ${storedJob!.id}`;
+      expect(storedJobAfter).toMatchObject({ status: 'failed', error: expect.stringContaining('48 hours') });
+      expect(await secondReaderRepo.timedOut()).toBeGreaterThanOrEqual(3);
       // "Use it" refuses a timed-out unread item.
       expect(await harnessRepo.itemAction({ itemId: waitItem, version: 6, action: 'use', note: '', by: 'Tato' })).toEqual({ ok: false, reason: 'moved' });
     } finally {
-      await db.sql`DELETE FROM harness.jobs WHERE id = ${roundJob!.id}`;
-      await db.sql`DELETE FROM harness.day_rounds WHERE id = ${waitRound!.id}`;
+      await db.sql`DELETE FROM harness.jobs WHERE id IN (${roundJob!.id}, ${storedJob!.id})`;
+      await db.sql`DELETE FROM harness.day_rounds WHERE id IN (${waitRound!.id}, ${usedRound!.id})`;
     }
   });
   it('B7 + LATER: round_step_done stores localized_by atomically, and round_send_back is atomic and lease-checked', async () => {

@@ -81,7 +81,7 @@ export function madeOf(rows: ReadonlyArray<{ kind: string; n: number }>): MadeCo
     const had = by.get(w.unit[0]);
     by.set(w.unit[0], { sort: w.sort, unit: w.unit, n: (had?.n ?? 0) + n });
   }
-  return [...by.values()].filter((m) => m.n > 0).sort((a, b) => b.n - a.n).map(({ sort, n, unit }) => ({ sort, n, word: unit[n === 1 ? 0 : 1] }));
+  return [...by.values()].filter((m) => m.n > 0).sort((a, b) => b.n - a.n || a.unit[0].localeCompare(b.unit[0])).map(({ sort, n, unit }) => ({ sort, n, word: unit[n === 1 ? 0 : 1] }));
 }
 
 /** HQ's key of a game, from what a job calls it. */

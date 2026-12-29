@@ -507,13 +507,13 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
         await s()`DELETE FROM harness.events WHERE type = 'doubt_check'`;
         await run(NOW);
         await run(NOW);
-        expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('by hand') });
+        expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('Take the day back') });
         expect(await checks()).toHaveLength(1);
         expect([...await s()`SELECT level FROM harness.events WHERE type = 'doubt_check'`]).toEqual([{ level: 'warn' }]);
       }
       expect((await qualityReader.byGame()).get('darts501')).toMatchObject({ doubts: 1, checking: 0, person: 1, maker: 0 });
       expect(await doubtChecker.status()).toMatchObject({ counts: { maker: 0, person: 1, waiting: 0 }, maker: [], person: [{ state: 'person', canOut: false }] });
-      await expect(doubtChecker.decide((await only()).id, { action: 'out' }, 'Tova')).rejects.toThrow(/by hand/);
+      await expect(doubtChecker.decide((await only()).id, { action: 'out' }, 'Tova')).rejects.toThrow(/Take the day back/);
     });
 
     it('a person’s day that began has nothing to decide any more', async () => {

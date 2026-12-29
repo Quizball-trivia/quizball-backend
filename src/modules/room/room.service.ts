@@ -67,6 +67,62 @@ const stableHash = (value: unknown): string => {
 };
 
 type EngineState = RoomEngineState;
+type AfterCommit = Array<{ what: string; run: () => Promise<void> }>;
+
+const POST_COMMIT_CONCURRENCY = 2;
+let postCommitActive = 0;
+const postCommitQueue: Array<() => void> = [];
+const postCommitInFlight = new Set<Promise<void>>();
+
+async function drainTasks(tasks: AfterCommit): Promise<void> {
+  for (const task of tasks) {
+    try {
+      await task.run();
+    } catch (error) {
+      logger.warn({ err: error }, `${task.what} failed after room match commit`);
+    }
+  }
+}
+
+function enqueuePostCommit(tasks: AfterCommit): Promise<void> {
+  if (tasks.length === 0) return Promise.resolve();
+  const job = (async () => {
+    if (postCommitActive >= POST_COMMIT_CONCURRENCY) {
+      await new Promise<void>((resolve) => postCommitQueue.push(resolve));
+    }
+    postCommitActive += 1;
+    try {
+      await drainTasks(tasks);
+    } finally {
+      postCommitActive -= 1;
+      const next = postCommitQueue.shift();
+      if (next) next();
+    }
+  })();
+  postCommitInFlight.add(job);
+  void job.finally(() => { postCommitInFlight.delete(job); });
+  return job;
+}
+
+/**
+ * Runs a room transaction and drains registered best-effort post-commit projections sequentially in isolated
+ * transactions AFTER the `room_matches` row lock is released. Never runs on rollback; projection failures never fail
+ * the committed match. When `deferPostCommit` is true (realtime gameplay handlers), post-commit tasks run in a bounded
+ * background queue so gameplay DB admission slots and command ACKs are released immediately on commit.
+ */
+async function withRoomTx<T>(
+  fn: (tx: TransactionSql, afterCommit: AfterCommit) => Promise<T>,
+  options: { deferPostCommit?: boolean } = {}
+): Promise<T> {
+  let tasks: AfterCommit = [];
+  const out = await roomRepo.withTx(async (tx) => {
+    tasks = [];
+    return fn(tx, tasks);
+  });
+  const pending = enqueuePostCommit(tasks);
+  if (!options.deferPostCommit) await pending;
+  return out;
+}
 
 /** Where this replica's badge sweep is (in memory: a restart simply starts over). */
 let badgeSweepCursor: { endedAt: Date; id: string } | null = null;
@@ -327,17 +383,55 @@ async function load(tx: TransactionSql, matchId: string): Promise<Loaded | null>
 
 /**
  * Writes the state after any change, under the caller's lock. A terminal engine phase ends the match in the same
- * transaction. The match deadline is the earliest of the engine's own deadline and every away seat's absence deadline.
+ * transaction. Non-critical post-match projections (category stats, item crowd, badge facts) are scheduled on
+ * `afterCommit` so they run in isolated transactions AFTER the `room_matches` row lock is released.
  */
-async function persist(tx: TransactionSql, l: Loaded, state: EngineState, started = false): Promise<RoomEffects> {
+async function persist(tx: TransactionSql, l: Loaded, state: EngineState, started = false, afterCommit?: AfterCommit): Promise<RoomEffects> {
   const seats = await roomRepo.seats(tx, l.row.id);
   const status = l.engine.terminal(state);
   if (status) {
-    contentCache.delete(l.row.id);
-    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(l.engine, state, seats) : cancelledResult() }, l.engine.forfeited?.(state) ?? null, l.engine.rewarded?.(state) ?? true);
-    if (status === 'completed' && l.engine.categoryStats) await recordCategoryStats(tx, l.row.id, l.row.game, seats, l.engine.categoryStats(state));
-    if (status === 'completed' && l.engine.itemAnswers) await recordItemAnswers(tx, l.row.id, l.row.game, seats, l.engine.itemAnswers(state, l.content));
-    if (status === 'completed' && l.engine.badgeFacts) await recordRoomBadgeFacts(tx, l.row.id, seats, l.engine.badgeFacts(state));
+    const contentSnapshot = l.content;
+    const engine = l.engine;
+    const matchId = l.row.id;
+    const game = l.row.game;
+    contentCache.delete(matchId);
+    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(engine, state, seats) : cancelledResult() }, engine.forfeited?.(state) ?? null, engine.rewarded?.(state) ?? true);
+    if (status === 'completed') {
+      if (afterCommit) {
+        if (engine.categoryStats) {
+          afterCommit.push({
+            what: 'Category stats',
+            run: async () => {
+              const stats = engine.categoryStats!(state);
+              await roomRepo.withTx((ptx) => recordCategoryStats(ptx, matchId, game, seats, stats));
+            },
+          });
+        }
+        if (engine.itemAnswers) {
+          afterCommit.push({
+            what: 'Question crowd',
+            run: async () => {
+              const answers = engine.itemAnswers!(state, contentSnapshot);
+              await roomRepo.withTx((ptx) => recordItemAnswers(ptx, matchId, game, seats, answers));
+            },
+          });
+        }
+        // Always schedule when the engine defines `badgeFacts`, even if it returns null: `recordRoomBadgeFacts` writes the receipt for null too.
+        if (engine.badgeFacts) {
+          afterCommit.push({
+            what: 'Badge facts',
+            run: async () => {
+              const facts = engine.badgeFacts!(state);
+              await roomRepo.withTx((ptx) => recordRoomBadgeFacts(ptx, matchId, seats, facts));
+            },
+          });
+        }
+      } else {
+        if (engine.categoryStats) await recordCategoryStats(tx, matchId, game, seats, engine.categoryStats(state));
+        if (engine.itemAnswers) await recordItemAnswers(tx, matchId, game, seats, engine.itemAnswers(state, contentSnapshot));
+        if (engine.badgeFacts) await recordRoomBadgeFacts(tx, matchId, seats, engine.badgeFacts(state));
+      }
+    }
     return effectsOf(l.row, seats, status, null);
   }
   // A seat the board took out (missed turns) at a queue match is given up at once, as a leave is: its player can search
@@ -430,7 +524,7 @@ function arrivalMs({ row }: Loaded, receivedAt: number | undefined): number {
 }
 
 /** Closes the ready gate: ready seats are admitted (2+), the rest leave the match; fewer than 2 = cancelled. */
-async function closeGate(tx: TransactionSql, l: Loaded, force: boolean): Promise<RoomEffects> {
+async function closeGate(tx: TransactionSql, l: Loaded, force: boolean, afterCommit?: AfterCommit): Promise<RoomEffects> {
   // A seat marked ready ahead of time (a queue table's computer seat: see seatTable) is not ready until then.
   const ready = l.seats.filter((s) => s.active && isReady(s));
   const allReady = l.seats.filter((s) => s.active).every(isReady);
@@ -466,7 +560,7 @@ async function closeGate(tx: TransactionSql, l: Loaded, force: boolean): Promise
     state = l.engine.seatsChanged(state, away.map((s): RoomSeatChange => ({ seat: seatOf.get(s.user_id)!, change: 'away' })), nowMs);
     for (const s of away) await roomRepo.setAbsenceDeadline(tx, l.row.id, s.user_id, new Date(nowMs + absenceWindow(s, l.engine)));
   }
-  return persist(tx, l, state, true);
+  return persist(tx, l, state, true, afterCommit);
 }
 
 /**
@@ -474,9 +568,9 @@ async function closeGate(tx: TransactionSql, l: Loaded, force: boolean): Promise
  * command), so the roster and the scoring are judged on the gate's own terms. Returns the reloaded match (null when
  * the gate cancelled it) and the gate's effects, which the caller returns when it has nothing newer.
  */
-async function settleGate(tx: TransactionSql, l: Loaded): Promise<{ l: Loaded | null; effects: RoomEffects | null }> {
+async function settleGate(tx: TransactionSql, l: Loaded, afterCommit?: AfterCommit): Promise<{ l: Loaded | null; effects: RoomEffects | null }> {
   if (l.row.status !== 'ready' || !l.row.phase_deadline_at || l.row.phase_deadline_at.getTime() > l.row.now.getTime()) return { l, effects: null };
-  const effects = await closeGate(tx, l, true);
+  const effects = await closeGate(tx, l, true, afterCommit);
   return { l: effects.status === 'active' ? await load(tx, l.row.id) : null, effects };
 }
 
@@ -485,7 +579,7 @@ async function settleGate(tx: TransactionSql, l: Loaded): Promise<{ l: Loaded | 
  * check then does nothing); a seat marked away comes back, charged for the time away, unless the catch-up already
  * withdrew it. Used by connects/resyncs, and by a ready or a guess (which prove the player is here too).
  */
-async function presentLocked(tx: TransactionSql, l: Loaded, userId: string): Promise<RoomEffects | null> {
+async function presentLocked(tx: TransactionSql, l: Loaded, userId: string, afterCommit?: AfterCommit): Promise<RoomEffects | null> {
   const me = seatOf(l, userId);
   if (!me.active) return null;
   if (me.connected) {
@@ -500,12 +594,12 @@ async function presentLocked(tx: TransactionSql, l: Loaded, userId: string): Pro
   if (l.row.status !== 'active' || !me.admitted) return null;
   const advanced = await advance(tx, l);
   const seat = l.seats.find((s) => s.user_id === userId) ?? me; // re-read: an outage may have moved the window
-  if (!seat.active || advanced.state.status[me.seat!] === 'withdrawn') return advanced.changed ? persist(tx, l, advanced.state) : null;
+  if (!seat.active || advanced.state.status[me.seat!] === 'withdrawn') return advanced.changed ? persist(tx, l, advanced.state, false, afterCommit) : null;
   const until = seat.absence_deadline_at?.getTime() ?? nowMs;
   const charge = seat.absent_since ? Math.min(nowMs, until) - seat.absent_since.getTime() : 0;
   await roomRepo.markPresent(tx, l.row.id, userId, charge);
   // Back may make this seat the last one the open question waited for (it had answered before dropping).
-  return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'back' }], nowMs), nowMs));
+  return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'back' }], nowMs), nowMs), false, afterCommit);
 }
 
 /** How long this absence may last: the game's own allowance (a slow game gives more), else the runtime's. */
@@ -644,7 +738,7 @@ export const roomService = {
   },
 
   /** A seat's screen is up. When every seat is, the gate closes early and the match starts. */
-  async ready(matchId: string, userId: string, locale: RoomLocale, clientGames?: readonly string[]): Promise<RoomEffects | null> {
+  async ready(matchId: string, userId: string, locale: RoomLocale, clientGames?: readonly string[], options?: { deferPostCommit?: boolean }): Promise<RoomEffects | null> {
     // Arabic rosters are large. Only warm one for an Arabic seat in a word game, outside the lock.
     if (locale === 'ar') {
       const match = await roomRepo.getMatch(matchId);
@@ -654,28 +748,28 @@ export const roomService = {
       }
     }
     await prepare(matchId);
-    return roomRepo.withTx(async (tx) => {
+    return withRoomTx(async (tx, afterCommit) => {
       const l = await load(tx, matchId);
       if (!l) return null;
       const me = seatOf(l, userId);
       if (!clientCanPlay(l.row.game, clientGames, l.row.engine_version)) throw new RoomError('client_outdated', 409);
       // A ready on a running match (a screen that reconnected) is a presence: an older disconnect check must not win.
-      if (l.row.status === 'active') return (await presentLocked(tx, l, userId)) ?? effectsOf(l.row, l.seats, 'active', null);
+      if (l.row.status === 'active') return (await presentLocked(tx, l, userId, afterCommit)) ?? effectsOf(l.row, l.seats, 'active', null);
       if (l.row.status !== 'ready') return effectsOf(l.row, l.seats, l.row.status, null);
       // A ready after the gate closed cannot join: the gate is judged here, not only by the timer. A caller the gate
       // admitted is here, though (an older disconnect check must not mark them away).
       if (l.row.phase_deadline_at && l.row.phase_deadline_at.getTime() <= l.row.now.getTime()) {
-        const closed = await closeGate(tx, l, true);
+        const closed = await closeGate(tx, l, true, afterCommit);
         const started = closed.status === 'active' ? await load(tx, l.row.id) : null;
-        return (started && (await presentLocked(tx, started, userId))) || closed;
+        return (started && (await presentLocked(tx, started, userId, afterCommit))) || closed;
       }
       if (!me.active) return effectsOf(l.row, l.seats, 'ready', null);
       await roomRepo.markReady(tx, l.row.id, userId, locale);
       if (me.connected) await roomRepo.bumpPresence(tx, l.row.id, userId);
       else await roomRepo.markPresent(tx, l.row.id, userId, 0);
       const seats = await roomRepo.seats(tx, l.row.id);
-      return closeGate(tx, { ...l, seats }, false);
-    });
+      return closeGate(tx, { ...l, seats }, false, afterCommit);
+    }, options);
   },
 
   /**
@@ -683,23 +777,23 @@ export const roomService = {
    * status, the clock catch-up (a command after a deadline meets the state that followed it), then the rules.
    * `receivedAt`: this process's `performance.now()` when it arrived, for the commands a game judges by that.
    */
-  async command(matchId: string, userId: string, commandId: string, raw: unknown, receivedAt?: number): Promise<{ result: RoomCommandResult; effects: RoomEffects | null }> {
+  async command(matchId: string, userId: string, commandId: string, raw: unknown, receivedAt?: number, options?: { deferPostCommit?: boolean }): Promise<{ result: RoomCommandResult; effects: RoomEffects | null }> {
     await prepare(matchId);
     const hash = stableHash(raw);
     // Content gaps the command revealed, recorded only once it has committed (a retried transaction starts over).
     const seen: { gaps: GapSeen[]; locale: string | null; game: string | null } = { gaps: [], locale: null, game: null };
-    const out = await roomRepo.withTx(async (tx) => {
+    const out = await withRoomTx(async (tx, afterCommit) => {
       seen.gaps = [];
       const loaded = await load(tx, matchId);
       if (!loaded) throw new RoomError('room_not_found', 404);
       seatOf(loaded, userId);
       // Whatever this command turns out to be (new, replayed, refused), it proves the player is here, so the gate and
       // their presence are settled first; the effects of that settling are always returned (their snapshots, a result).
-      const gate = await settleGate(tx, loaded);
+      const gate = await settleGate(tx, loaded, afterCommit);
       let l = gate.l ?? loaded;
       let carried = gate.effects;
       if (gate.l && l.row.status === 'active' && seatOf(l, userId).active) {
-        const back = await presentLocked(tx, l, userId);
+        const back = await presentLocked(tx, l, userId, afterCommit);
         if (back) {
           carried = back;
           l = (await load(tx, l.row.id)) ?? l;
@@ -744,20 +838,20 @@ export const roomService = {
       if (atMs < nowMs) state = await settleTo(tx, l, state, nowMs);
       await record(result);
       if (state === l.row.state && !advanced.changed) return { result, effects: carried };
-      return { result, effects: await persist(tx, l, state) };
-    });
+      return { result, effects: await persist(tx, l, state, false, afterCommit) };
+    }, options);
     if (seen.gaps.length > 0) contentGaps.recordAll(seen.gaps.map((g) => ({ ...g, game: g.game || seen.game || 'room', mode: 'room', locale: seen.locale })));
     return out;
   },
 
   /** Leave the match on purpose: at the gate the seat simply drops out; from then on it is withdrawn (final). */
-  async leave(matchId: string, userId: string): Promise<RoomEffects | null> {
+  async leave(matchId: string, userId: string, options?: { deferPostCommit?: boolean }): Promise<RoomEffects | null> {
     await prepare(matchId);
-    return roomRepo.withTx(async (tx) => {
+    return withRoomTx(async (tx, afterCommit) => {
       const loaded = await load(tx, matchId);
       if (!loaded) return null;
       seatOf(loaded, userId);
-      const gate = await settleGate(tx, loaded);
+      const gate = await settleGate(tx, loaded, afterCommit);
       const l = gate.l;
       if (!l) return gate.effects;
       const me = seatOf(l, userId);
@@ -769,13 +863,13 @@ export const roomService = {
           await finishMatch(tx, l.row, { status: 'cancelled', state: null, result: cancelledResult() });
           return effectsOf(l.row, seats, 'cancelled', null);
         }
-        return closeGate(tx, { ...l, seats }, false);
+        return closeGate(tx, { ...l, seats }, false, afterCommit);
       }
       if (l.row.status !== 'active' || !me.admitted) return gate.effects;
       const advanced = await advance(tx, l);
       // The seat that left may have been the last one the open question was waiting for.
-      return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'leave' }], l.row.now.getTime()), l.row.now.getTime()));
-    });
+      return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'leave' }], l.row.now.getTime()), l.row.now.getTime()), false, afterCommit);
+    }, options);
   },
 
   /**
@@ -786,12 +880,12 @@ export const roomService = {
     const live = await roomRepo.liveMatchForUser(userId);
     if (!live || (fence && fence.matchId !== live.id)) return null;
     await prepare(live.id);
-    return unlessUnsupported(roomRepo.withTx(async (tx) => {
+    return unlessUnsupported(withRoomTx(async (tx, afterCommit) => {
       const loaded = await load(tx, live.id);
       if (!loaded) return null;
       const first = seatOf(loaded, userId);
       if (!first.active || !first.connected || (fence !== null && first.presence_gen !== fence.gen)) return null;
-      const gate = await settleGate(tx, loaded);
+      const gate = await settleGate(tx, loaded, afterCommit);
       const l = gate.l;
       if (!l) return gate.effects;
       const me = seatOf(l, userId);
@@ -803,10 +897,10 @@ export const roomService = {
       if (l.row.status !== 'active' || !me.admitted) return gate.effects;
       const advanced = await advance(tx, l);
       if (advanced.state.status[me.seat!] === 'withdrawn' || l.engine.terminal(advanced.state)) {
-        return advanced.changed ? persist(tx, l, advanced.state) : gate.effects;
+        return advanced.changed ? persist(tx, l, advanced.state, false, afterCommit) : gate.effects;
       }
       await roomRepo.markAbsent(tx, l.row.id, userId, new Date(l.row.now.getTime() + absenceWindow(me, l.engine)));
-      return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'away' }], l.row.now.getTime()), l.row.now.getTime()));
+      return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'away' }], l.row.now.getTime()), l.row.now.getTime()), false, afterCommit);
     }));
   },
 
@@ -818,14 +912,14 @@ export const roomService = {
     const live = await roomRepo.liveMatchForUser(userId);
     if (!live) return null;
     await prepare(live.id);
-    return unlessUnsupported(roomRepo.withTx(async (tx) => {
+    return unlessUnsupported(withRoomTx(async (tx, afterCommit) => {
       const loaded = await load(tx, live.id);
       if (!loaded) return null;
-      const gate = await settleGate(tx, loaded);
+      const gate = await settleGate(tx, loaded, afterCommit);
       if (!gate.l) return gate.effects;
       // A socket that cannot draw this game (a tab loaded before it shipped) does not bring the seat back.
       if (!clientCanPlay(gate.l.row.game, clientGames, gate.l.row.engine_version)) return gate.effects;
-      return (await presentLocked(tx, gate.l, userId)) ?? gate.effects;
+      return (await presentLocked(tx, gate.l, userId, afterCommit)) ?? gate.effects;
     }));
   },
 
@@ -835,10 +929,10 @@ export const roomService = {
    */
   async recheckGate(matchId: string): Promise<RoomEffects | null> {
     await prepare(matchId);
-    return unlessUnsupported(roomRepo.withTx(async (tx) => {
+    return unlessUnsupported(withRoomTx(async (tx, afterCommit) => {
       const l = await load(tx, matchId);
       if (!l || l.row.status !== 'ready') return null;
-      return closeGate(tx, { ...l, seats: await roomRepo.seats(tx, l.row.id) }, false);
+      return closeGate(tx, { ...l, seats: await roomRepo.seats(tx, l.row.id) }, false, afterCommit);
     }));
   },
 
@@ -847,22 +941,32 @@ export const roomService = {
   },
 
   /** The match deadline ran out (timer or recovery poll). An old phase token, or a deadline not yet due, changes nothing. */
-  async expire(matchId: string, token: number | null): Promise<RoomEffects | null> {
+  async expire(matchId: string, token: number | null, options?: { deferPostCommit?: boolean }): Promise<RoomEffects | null> {
     await prepareSoon(matchId);
-    return unlessUnsupported(roomRepo.withTx(async (tx) => {
+    return unlessUnsupported(withRoomTx(async (tx, afterCommit) => {
       const l = await load(tx, matchId);
       if (!l || (l.row.status !== 'ready' && l.row.status !== 'active') || !l.row.phase_deadline_at) return null;
       if (token !== null && token !== l.row.phase_token) return null;
       if (l.row.phase_deadline_at.getTime() > l.row.now.getTime()) {
         return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: l.row.phase_deadline_at });
       }
-      if (l.row.status === 'ready') return closeGate(tx, l, true);
+      if (l.row.status === 'ready') return closeGate(tx, l, true, afterCommit);
       // Nothing changed, so nobody is told: only the timer is set again.
       if (await answerGoesFirst(l)) return { ...effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: new Date(l.row.now.getTime() + ANSWER_FIRST_MS) }), userIds: [] };
       const advanced = await advance(tx, l);
-      return persist(tx, l, advanced.state);
-    }));
+      return persist(tx, l, advanced.state, false, afterCommit);
+    }, options));
   },
+
+  /** Waits for all deferred post-commit projection tasks currently queued (for tests and graceful shutdown). */
+  async drainPostCommit(): Promise<void> {
+    while (postCommitInFlight.size > 0) {
+      await Promise.allSettled([...postCommitInFlight]);
+    }
+  },
+
+  /** The parsed content of a live match this replica has in memory; null when it has not read it. Not to be changed. */
+  liveContent: (matchId: string): unknown | null => contentCache.get(matchId) ?? null,
 
   /**
    * Everything one user's screen needs, read without locks; null when the user has no seat row. The view is built

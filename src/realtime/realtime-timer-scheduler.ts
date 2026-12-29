@@ -71,7 +71,7 @@ export type RealtimeTimerPayload =
   | { kind: 'auction2_advance'; matchId: string }
   | { kind: 'auction2_bot'; matchId: string; lotId: string; seatId: string; stateVersion: number }
   | { kind: 'auction2_clock'; matchId: string; lotId: string; clockEndsAt: string }
-  | { kind: 'auction2_disconnect'; matchId: string; userId: string }
+  | { kind: 'auction2_disconnect'; matchId: string; userId: string; presenceGen?: number; expiresAtMs?: number }
   | { kind: 'draft_ai_ban'; lobbyId: string; aiUserId: string }
   | { kind: 'draft_auto_ban'; lobbyId: string; requireUiReady?: boolean; forceAtMs?: number | null }
   | { kind: 'draft_grace_expiry'; lobbyId: string; disconnectedUserId: string }
@@ -483,6 +483,33 @@ export function stopRealtimeTimerScheduler(): void {
   activeHandlers = {};
 }
 
+const SCHEDULE_FENCED_TIMER = `
+if redis.call('GET', KEYS[3]) ~= ARGV[4] then return 0 end
+redis.call('SET', KEYS[2], ARGV[3], 'EX', tonumber(ARGV[5]))
+if ARGV[6] == 'NX' then
+  redis.call('ZADD', KEYS[1], 'NX', tonumber(ARGV[1]), ARGV[2])
+elseif ARGV[6] == 'LT' then
+  redis.call('ZADD', KEYS[1], 'LT', tonumber(ARGV[1]), ARGV[2])
+else
+  redis.call('ZADD', KEYS[1], tonumber(ARGV[1]), ARGV[2])
+end
+return 1
+`;
+
+export async function scheduleRealtimeTimer(
+  kind: RealtimeTimerKind,
+  key: string,
+  dueAt: Date,
+  payload: RealtimeTimerPayload,
+  options: { requireDurable?: boolean; onlyIfAbsent?: boolean; onlyIfEarlier?: boolean; fence: { key: string; expected: string } }
+): Promise<boolean>;
+export async function scheduleRealtimeTimer(
+  kind: RealtimeTimerKind,
+  key: string,
+  dueAt: Date,
+  payload: RealtimeTimerPayload,
+  options?: { requireDurable?: boolean; onlyIfAbsent?: boolean; onlyIfEarlier?: boolean; fence?: undefined }
+): Promise<void>;
 export async function scheduleRealtimeTimer(
   kind: RealtimeTimerKind,
   key: string,
@@ -493,20 +520,36 @@ export async function scheduleRealtimeTimer(
    * overwrite a real deadline). Its payload is still written, so use it only where both payloads are identical.
    * `onlyIfEarlier`: add the timer, or bring an existing one forward, but never push it back: for a deadline
    * that only ever shortens, so that writers arriving out of order cannot restore the longer wait. Same
-   * condition on the payload.
+   * condition on the payload. `fence`: atomically abort scheduling if a Redis guard key no longer matches `expected`.
    */
-  options?: { requireDurable?: boolean; onlyIfAbsent?: boolean; onlyIfEarlier?: boolean }
-): Promise<void> {
+  options?: { requireDurable?: boolean; onlyIfAbsent?: boolean; onlyIfEarlier?: boolean; fence?: { key: string; expected: string } }
+): Promise<boolean | void> {
   const member = timerMember(kind, key);
-  if (options?.onlyIfAbsent && localFallbackTimers.has(member)) return;
-  if (options?.onlyIfEarlier && (localFallbackDueAt.get(member) ?? Infinity) <= dueAt.getTime()) return;
+  if (options?.onlyIfAbsent && localFallbackTimers.has(member)) return options.fence ? false : undefined;
+  if (options?.onlyIfEarlier && (localFallbackDueAt.get(member) ?? Infinity) <= dueAt.getTime()) return options.fence ? false : undefined;
   clearLocalFallbackTimer(member);
 
   const redis = getRedisClient();
   if (!redis || !redis.isOpen) {
     if (options?.requireDurable) throw new Error('Durable realtime timer requires Redis');
     scheduleLocalFallback(member, dueAt.getTime(), payload);
-    return;
+    return options?.fence ? true : undefined;
+  }
+
+  if (options?.fence) {
+    const mode = options.onlyIfAbsent ? 'NX' : options.onlyIfEarlier ? 'LT' : '';
+    const scheduled = await redis.eval(SCHEDULE_FENCED_TIMER, {
+      keys: [TIMER_ZSET_KEY, timerPayloadKey(member), options.fence.key],
+      arguments: [
+        String(dueAt.getTime()),
+        member,
+        JSON.stringify(payload),
+        options.fence.expected,
+        String(TIMER_PAYLOAD_TTL_SEC),
+        mode,
+      ],
+    });
+    return Number(scheduled) === 1;
   }
 
   // Payload + ZSET membership must become visible atomically. With two

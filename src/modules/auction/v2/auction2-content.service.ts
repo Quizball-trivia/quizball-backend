@@ -62,10 +62,41 @@ export interface Auction2MatchDeal {
   avoid?: readonly string[] | null;
 }
 
+const MATCH_DECK_CACHE_MAX = 128;
+/** Bounded per-PackContent LRU cache of dealt match decks; automatically GC'd when packCache refreshes. */
+const matchDeckCache = new WeakMap<PackContent, Map<string, Auction2CardPool>>();
+
+function freezeDeck(deck: Auction2CardPool): Auction2CardPool {
+  for (const group of ['GK', 'DEF', 'MID', 'FWD'] as const) {
+    if (deck[group]) Object.freeze(deck[group]);
+    if (deck.reserve?.[group]) Object.freeze(deck.reserve[group]);
+  }
+  if (deck.reserve) Object.freeze(deck.reserve);
+  return Object.freeze(deck);
+}
+
 function poolForMatch(content: PackContent, matchId: string | null | undefined, seatCount?: number, deal: Auction2MatchDeal = {}) {
   if (!matchId) return content.pool;
+  const key = `${matchId}|${seatCount ?? ''}|${deal.rule ?? ''}|${deal.avoid?.length ? deal.avoid.join(',') : ''}`;
+  let byPack = matchDeckCache.get(content);
+  if (!byPack) {
+    byPack = new Map();
+    matchDeckCache.set(content, byPack);
+  }
+  const hit = byPack.get(key);
+  if (hit) {
+    byPack.delete(key);
+    byPack.set(key, hit);
+    return hit;
+  }
   const options = { ...(deal.rule ? { rule: deal.rule } : {}), ...(deal.avoid?.length ? { avoid: new Set(deal.avoid) } : {}) };
-  return buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId, seatCount, options);
+  const built = freezeDeck(buildMatchDeck(buildPackPool(content.rows, content.pack.ratingBasis, primeCardPicker(matchId)), matchId, seatCount, options));
+  byPack.set(key, built);
+  if (byPack.size > MATCH_DECK_CACHE_MAX) {
+    const oldest = byPack.keys().next().value;
+    if (oldest !== undefined) byPack.delete(oldest);
+  }
+  return built;
 }
 
 function getPackPool(pack: Auction2Pack, now: Date): Promise<PackContent> {

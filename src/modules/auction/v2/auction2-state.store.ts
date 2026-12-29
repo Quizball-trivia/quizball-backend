@@ -5,6 +5,7 @@ import {
   AuctionMatchLockUnavailableError,
   AuctionMatchStateNotFoundError,
   AuctionMatchStateStaleError,
+  AuctionPresenceChangedError,
   AuctionStateUnavailableError,
   saveAuctionBlob,
   type SaveAuctionMatchStateOptions,
@@ -24,6 +25,7 @@ const LOCK_TTL_MS = 5_000;
 // bounded wait serialises them instead of failing the losers.
 const LOCK_ACQUIRE_WAIT_MS = 3_000;
 const LOCK_ACQUIRE_STEP_MS = 40;
+const SLOW_LOCK_LOG_MS = 500;
 export const AUCTION2_ACTIVE_MATCHES_KEY = 'auction2:matches:active';
 
 /** Finished matches whose result and rewards are not in the database yet, scored by when to try (again). */
@@ -36,15 +38,35 @@ export const AUCTION2_UNSAVED_STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const auction2MatchStateKey = (matchId: string) => `auction2:match:${matchId}`;
 export const auction2MatchLockKey = (matchId: string) => `lock:auction2:match:${matchId}`;
 export const auction2UserMatchKey = (userId: string) => `auction2:user:${userId}:match`;
+export const auction2PresenceKey = (matchId: string, userId: string) => `auction2:presence:${matchId}:${userId}`;
+
+export interface Auction2PresenceFence {
+  matchId: string;
+  userId: string;
+  expected: number;
+}
 
 export type Auction2Mutation<T> =
-  | { kind: 'save'; state: Auction2MatchState; map: (saved: Auction2MatchState) => T }
+  | {
+    kind: 'save';
+    state: Auction2MatchState;
+    map: (saved: Auction2MatchState) => T;
+    presenceFence?: Auction2PresenceFence;
+    onPresenceChanged?: () => T;
+  }
   | { kind: 'skip'; result: T };
 
 export const saveAuction2 = <T>(
   state: Auction2MatchState,
-  map: (saved: Auction2MatchState) => T
-): Auction2Mutation<T> => ({ kind: 'save', state, map });
+  map: (saved: Auction2MatchState) => T,
+  options?: { presenceFence?: Auction2PresenceFence; onPresenceChanged?: () => T }
+): Auction2Mutation<T> => ({
+  kind: 'save',
+  state,
+  map,
+  ...(options?.presenceFence ? { presenceFence: options.presenceFence } : {}),
+  ...(options?.onPresenceChanged ? { onPresenceChanged: options.onPresenceChanged } : {}),
+});
 
 export const skipAuction2 = <T>(result: T): Auction2Mutation<T> => ({ kind: 'skip', result });
 
@@ -62,15 +84,66 @@ function humanUserIds(state: Auction2MatchState, options: { excludeForfeited?: b
     .map((seat) => seat.userId as string);
 }
 
-async function load(matchId: string): Promise<Auction2MatchState | null> {
+/** Raw JSON of the state each save of this process replaced, lazily parsed and memoized on first `before()` read. */
+const replacedRaw = new WeakMap<Auction2MatchState, string>();
+const replacedParsed = new WeakMap<Auction2MatchState, Auction2MatchState>();
+
+async function loadRaw(matchId: string): Promise<{ raw: string; state: Auction2MatchState } | null> {
   const raw = await requireRedis().get(auction2MatchStateKey(matchId));
   if (!raw) return null;
   try {
-    return JSON.parse(raw) as Auction2MatchState;
+    return { raw, state: JSON.parse(raw) as Auction2MatchState };
   } catch (error) {
     logger.error({ error, matchId }, 'Failed to parse auction 2.0 match state');
     return null;
   }
+}
+
+async function load(matchId: string): Promise<Auction2MatchState | null> {
+  return (await loadRaw(matchId))?.state ?? null;
+}
+
+const BUMP_PRESENCE_SCRIPT = `
+local v = redis.call('INCR', KEYS[1])
+redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+return v
+`;
+
+const ENSURE_PRESENCE_SCRIPT = `
+local cur = redis.call('GET', KEYS[1])
+if cur then
+  local n = tonumber(cur)
+  if n and n > 0 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+    return n
+  end
+end
+redis.call('SET', KEYS[1], '1', 'EX', tonumber(ARGV[1]))
+return 1
+`;
+
+async function bumpPresence(matchId: string, userId: string): Promise<number> {
+  const next = await requireRedis().eval(BUMP_PRESENCE_SCRIPT, {
+    keys: [auction2PresenceKey(matchId, userId)],
+    arguments: [String(AUCTION2_MATCH_STATE_TTL_SECONDS)],
+  });
+  return Number(next);
+}
+
+/** Atomically ensures a positive presence generation exists (initializing to 1 when absent) without masking Redis errors. */
+async function ensurePresence(matchId: string, userId: string): Promise<number> {
+  const cur = await requireRedis().eval(ENSURE_PRESENCE_SCRIPT, {
+    keys: [auction2PresenceKey(matchId, userId)],
+    arguments: [String(AUCTION2_MATCH_STATE_TTL_SECONDS)],
+  });
+  return Number(cur);
+}
+
+async function getPresence(matchId: string, userId: string): Promise<number | null> {
+  const raw = await requireRedis().get(auction2PresenceKey(matchId, userId));
+  if (raw === null) return null;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
 }
 
 async function index(state: Auction2MatchState): Promise<void> {
@@ -119,7 +192,8 @@ async function save(
   state: Auction2MatchState,
   options: SaveAuctionMatchStateOptions & { lobbyLockToken?: string } = {}
 ): Promise<Auction2MatchState> {
-  if (options.expectedVersion !== undefined) {
+  // When saving under a held lock, SAVE_UNDER_LOCK checks version & ownership atomically in Redis Lua without a redundant GET.
+  if (options.expectedVersion !== undefined && !options.heldLock) {
     const actual = (await load(state.matchId))?.version ?? null;
     if (actual !== options.expectedVersion) {
       throw new AuctionMatchStateStaleError(state.matchId, options.expectedVersion, actual);
@@ -143,45 +217,103 @@ async function save(
   return saved;
 }
 
-async function withLock<T>(matchId: string, fn: (lock: { key: string; token: string }) => Promise<T>): Promise<T> {
+async function withLock<T>(
+  matchId: string,
+  fn: (lock: { key: string; token: string }) => Promise<T>,
+  op?: string
+): Promise<T> {
   const lockKey = auction2MatchLockKey(matchId);
-  const lock = await acquireLockWithin(lockKey, LOCK_TTL_MS, LOCK_ACQUIRE_WAIT_MS, LOCK_ACQUIRE_STEP_MS);
-  if (!lock.acquired || !lock.token) throw new AuctionMatchLockUnavailableError(matchId);
+  const startedAt = performance.now();
+  let lock: Awaited<ReturnType<typeof acquireLockWithin>>;
+  try {
+    lock = await acquireLockWithin(lockKey, LOCK_TTL_MS, LOCK_ACQUIRE_WAIT_MS, LOCK_ACQUIRE_STEP_MS);
+  } catch (error) {
+    const waitMs = Math.round(performance.now() - startedAt);
+    logger.warn({ err: error, matchId, op, waitMs }, 'Auction 2.0 lock acquisition errored');
+    throw error;
+  }
+  const waitMs = Math.round(performance.now() - startedAt);
+  if (!lock.acquired || !lock.token) {
+    logger.warn({ matchId, op, waitMs }, 'Auction 2.0 lock acquisition timed out');
+    throw new AuctionMatchLockUnavailableError(matchId);
+  }
+  const acquiredAt = performance.now();
   const heartbeat = startLockHeartbeat(lockKey, lock.token, LOCK_TTL_MS);
+  let failed = false;
   try {
     return await fn({ key: lockKey, token: lock.token });
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
+    const holdMs = Math.round(performance.now() - acquiredAt);
     heartbeat.stop();
-    await releaseLock(lockKey, lock.token);
+    try {
+      await releaseLock(lockKey, lock.token);
+    } catch (releaseError) {
+      logger.warn({ err: releaseError, matchId, op, waitMs, holdMs }, 'Auction 2.0 lock release failed');
+    }
+    if (waitMs >= SLOW_LOCK_LOG_MS || holdMs >= SLOW_LOCK_LOG_MS) {
+      logger.warn({ matchId, op, waitMs, holdMs, failed }, 'Auction 2.0 slow match lock');
+    }
   }
 }
 
 async function mutate<T>(
   matchId: string,
   mutator: (state: Auction2MatchState) => Auction2Mutation<T> | Promise<Auction2Mutation<T>>,
-  options: { now?: () => Date; onMissingState?: () => T | Promise<T> } = {}
+  options: { now?: () => Date; onMissingState?: () => T | Promise<T>; op?: string } = {}
 ): Promise<T> {
   return withLock(matchId, async (lock) => {
-    const current = await load(matchId);
-    if (!current) {
+    const loaded = await loadRaw(matchId);
+    if (!loaded) {
       if (options.onMissingState) return options.onMissingState();
       throw new AuctionMatchStateNotFoundError(matchId);
     }
-    const mutation = await mutator(JSON.parse(JSON.stringify(current)) as Auction2MatchState);
+    const { raw, state: current } = loaded;
+    const baseVersion = current.version;
+    const mutation = await mutator(current);
     if (mutation.kind === 'skip') return mutation.result;
     const now = options.now?.() ?? new Date();
-    const saved = await save(
-      { ...mutation.state, matchId, version: current.version + 1 },
-      { expectedVersion: current.version, heldLock: { ...lock, version: current.version }, now }
-    );
+    const presenceFence = mutation.presenceFence
+      ? { key: auction2PresenceKey(mutation.presenceFence.matchId, mutation.presenceFence.userId), expected: mutation.presenceFence.expected }
+      : undefined;
+    let saved: Auction2MatchState;
+    try {
+      saved = await save(
+        { ...mutation.state, matchId, version: baseVersion + 1 },
+        { expectedVersion: baseVersion, heldLock: { ...lock, version: baseVersion }, presenceFence, now }
+      );
+    } catch (error) {
+      if (error instanceof AuctionPresenceChangedError) {
+        return mutation.onPresenceChanged ? mutation.onPresenceChanged() : (null as T);
+      }
+      throw error;
+    }
+    replacedRaw.set(saved, raw);
     return mutation.map(saved);
-  });
+  }, options.op);
+}
+
+function before(saved: Auction2MatchState): Auction2MatchState | undefined {
+  const cached = replacedParsed.get(saved);
+  if (cached) return cached;
+  const raw = replacedRaw.get(saved);
+  if (!raw) return undefined;
+  const parsed = JSON.parse(raw) as Auction2MatchState;
+  replacedParsed.set(saved, parsed);
+  return parsed;
 }
 
 export const auction2StateStore = {
   load,
   save,
   mutate,
+  /** What a state returned by `mutate` replaced; undefined for any other. */
+  before,
+  bumpPresence,
+  ensurePresence,
+  getPresence,
   withLock,
   clearIndexes,
   clearUserMatchIndex,

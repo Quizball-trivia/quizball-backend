@@ -1,6 +1,15 @@
-import express from 'express';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Server as SocketIoServer } from 'socket.io';
+import { io as connectSocket } from 'socket.io-client';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  assertOwnServerAnswer,
+  discoverAdminRoutes,
+  startGuardedTestServer,
+  type GuardedTestServer,
+} from './local-desk.test-server.js';
 
 const TEST_DB = process.env.LOCAL_DESK_TEST_DATABASE_URL;
 if (TEST_DB) {
@@ -30,6 +39,16 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   let localDesk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
   let setLocalDeskIdeaPlanner: typeof import('../../src/modules/harness/harness.local-desk.js').setLocalDeskIdeaPlanner;
   let marks: typeof import('../../src/modules/harness/harness.marks.js').contentMarks;
+  let routes: typeof import('../../src/http/routes/index.js').routes;
+  let guarded: GuardedTestServer;
+  let spyAuth: ReturnType<typeof vi.spyOn>;
+  let spyUser: ReturnType<typeof vi.spyOn>;
+
+  const tokenToUser = new Map<string, { id: string; email: string; role: string; nickname: string }>([
+    ['tok-admin', { id: HQ_ADMIN_ID, email: 'hq-admin-test@example.invalid', role: 'admin', nickname: 'HQ Admin' }],
+    ['tok-editor', { id: EDITOR_1_ID, email: 'tato-test@example.invalid', role: 'user', nickname: 'Tato Test' }],
+    ['tok-plain', { id: PLAIN_USER_ID, email: 'plain-player@example.invalid', role: 'user', nickname: 'Plain Player' }],
+  ]);
 
   beforeAll(async () => {
     const dbMod = await import('../../src/db/index.js');
@@ -40,6 +59,36 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     setLocalDeskIdeaPlanner = deskMod.setLocalDeskIdeaPlanner;
     const marksMod = await import('../../src/modules/harness/harness.marks.js');
     marks = marksMod.contentMarks;
+    const routesMod = await import('../../src/http/routes/index.js');
+    routes = routesMod.routes;
+    const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+    const authMod = await import('../../src/modules/auth/index.js');
+    const usersMod = await import('../../src/modules/users/index.js');
+
+    spyAuth = vi.spyOn(authMod, 'getAuthProvider').mockReturnValue({
+      verifyToken: async (token: string) => ({ provider: 'supabase', subject: token }),
+    } as never);
+    spyUser = vi.spyOn(usersMod.usersService, 'getOrCreateFromIdentity').mockImplementation(async (identity) => {
+      const u = tokenToUser.get(identity.subject);
+      if (!u) throw new Error('unknown');
+      return {
+        ...u,
+        phone_number: null,
+        phone_verified_at: null,
+        country: 'GE',
+        avatar_url: null,
+        avatar_customization: null,
+        favorite_club: null,
+        preferred_language: 'en',
+        onboarding_complete: true,
+        total_xp: 0,
+        created_at: new Date().toISOString(),
+        partner_slug: null,
+      } as never;
+    });
+
+    // ONE server for the entire file, bound explicitly to 127.0.0.1 with random per-run header + request ledger.
+    guarded = await startGuardedTestServer(routes, errorHandler);
 
     await sql`
       INSERT INTO public.users (id, email, nickname, role)
@@ -59,7 +108,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       INSERT INTO public.categories (id, slug, name, is_active, market, market_only)
       VALUES (${CAT_ID}::uuid, 'local-desk-test-ge', ${sql.json({ en: 'Test Georgia' })}, true, 'ge', false)
       ON CONFLICT (id) DO NOTHING`;
-  });
+  }, 45_000);
 
   beforeEach(async () => {
     setLocalDeskIdeaPlanner(null);
@@ -86,6 +135,9 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   });
 
   afterAll(async () => {
+    if (guarded) await guarded.close();
+    spyAuth?.mockRestore();
+    spyUser?.mockRestore();
     await disconnectDb();
   });
 
@@ -135,82 +187,186 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
         items_hard = harness.local_desk_summaries.items_hard + ${diff === 'hard' ? 1 : 0}`;
   }
 
-  it('Decisions 1-3: ordinary user gets /local-desk/me + /local-desk, 403 on EVERY other admin route, 0 hq.members, and revocation takes effect on the VERY NEXT CLICK', async () => {
-    const authMod = await import('../../src/modules/auth/index.js');
-    const usersMod = await import('../../src/modules/users/index.js');
-    const { routes } = await import('../../src/http/routes/index.js');
-    const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+  it('Decisions 1-3 (exhaustive router walk + guarded 127.0.0.1 server): EVERY /api/v1/admin route (non-local-desk) answers 401 unauth & 403 for editor, never 2xx, plus instant revocation', async () => {
+    const { adminRoutes, localDeskRoutes } = discoverAdminRoutes(routes);
+    expect(adminRoutes.length).toBeGreaterThan(200);
+    expect(localDeskRoutes.length).toBeGreaterThanOrEqual(9);
 
-    const app = express();
-    app.use(express.json());
-    app.use(routes);
-    app.use(errorHandler);
+    // Granted ordinary user -> /local-desk/me & /local-desk return 200 (guarded header + record verified!)
+    const meRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-editor' });
+    expect(meRes.status).toBe(200);
+    expect(meRes.body).toEqual({ localEditor: true, role: 'local_editor' });
+    expect(meRes.record.role).toBe('user');
+    expect(meRes.record.outcome).toBe('allowed');
 
-    const tokenToUser = new Map<string, { id: string; email: string; role: string; nickname: string }>([
-      ['tok-editor', { id: EDITOR_1_ID, email: 'tato-test@example.invalid', role: 'user', nickname: 'Tato Test' }],
-      ['tok-plain', { id: PLAIN_USER_ID, email: 'plain-player@example.invalid', role: 'user', nickname: 'Plain Player' }],
-    ]);
+    const deskRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk?country=ge', token: 'tok-editor' });
+    expect(deskRes.status).toBe(200);
+    expect(deskRes.record.role).toBe('user');
 
-    const spyAuth = vi.spyOn(authMod, 'getAuthProvider').mockReturnValue({
-      verifyToken: async (token: string) => ({ provider: 'supabase', subject: token }),
-    } as never);
-    const spyUser = vi.spyOn(usersMod.usersService, 'getOrCreateFromIdentity').mockImplementation(async (identity) => {
-      const u = tokenToUser.get(identity.subject);
-      if (!u) throw new Error('unknown');
-      return {
-        ...u,
-        phone_number: null,
-        phone_verified_at: null,
-        country: 'GE',
-        avatar_url: null,
-        avatar_customization: null,
-        favorite_club: null,
-        preferred_language: 'en',
-        onboarding_complete: true,
-        total_xp: 0,
-        created_at: new Date().toISOString(),
-        partner_slug: null,
-      } as never;
+    // Plain user without grant -> 403 on BOTH /me and /
+    const plainMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
+    expect(plainMe.status).toBe(403);
+    expect(plainMe.record.outcome).toBe('forbidden');
+    const plainDesk = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk', token: 'tok-plain' });
+    expect(plainDesk.status).toBe(403);
+
+    // EVERY SINGLE GET/POST/PUT/DELETE route under /api/v1/admin (except local-desk), walked directly from Express router:
+    // must answer 401 without login and 403 for the desk editor, NEVER 2xx!
+    for (const r of adminRoutes) {
+      const unauth = await guarded.send({ method: r.method, path: r.samplePath });
+      expect(unauth.status, `UNAUTH ${r.method} ${r.template} (${r.samplePath})`).toBe(401);
+      expect(unauth.record.role).toBeNull();
+      expect(unauth.record.outcome).toBe('unauthenticated');
+
+      const asEditor = await guarded.send({ method: r.method, path: r.samplePath, token: 'tok-editor' });
+      expect(asEditor.status, `EDITOR ${r.method} ${r.template} (${r.samplePath})`).toBe(403);
+      expect(asEditor.record.role).toBe('user');
+      expect(asEditor.record.outcome).toBe('forbidden');
+    }
+
+    // ZERO hq.members created for the local editor
+    expect(await sql`SELECT id FROM hq.members WHERE user_id = ${EDITOR_1_ID}::uuid`).toHaveLength(0);
+
+    // Instant revocation (no cache!): revoke right -> VERY NEXT CLICK returns 403!
+    await sql`UPDATE harness.local_desk_editors SET active = false WHERE user_id = ${EDITOR_1_ID}::uuid`;
+    const revokedMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-editor' });
+    expect(revokedMe.status).toBe(403);
+    const revokedDesk = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk', token: 'tok-editor' });
+    expect(revokedDesk.status).toBe(403);
+  }, 30_000);
+
+  it('Guarded server helper detects a foreign server response with "answer of a foreign server", headers, and body', async () => {
+    const foreign = createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain', 'x-impostor': 'yes' });
+      res.end('foreign-ok-body');
+    });
+    await new Promise<void>((resolve) => foreign.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const res = await request(foreign).get('/api/v1/admin/hq/analytics/main');
+      expect(() =>
+        assertOwnServerAnswer({
+          runId: guarded.runId,
+          reqId: 'req-foreign-1',
+          expectedPath: '/api/v1/admin/hq/analytics/main',
+          res: { status: res.status, headers: res.headers as Record<string, string | string[] | undefined>, text: res.text },
+          records: guarded.records,
+        }),
+      ).toThrow(/answer of a foreign server.*x-impostor.*foreign-ok-body/i);
+    } finally {
+      await new Promise<void>((resolve) => foreign.close(() => resolve()));
+    }
+  });
+
+  it('Realtime isolation: local editor authenticates as ordinary user, joins no HQ/admin room, and receives no HQ or admin event', async () => {
+    const { socketAuthMiddleware } = await import('../../src/realtime/socket-auth.js');
+    const httpServer = createServer();
+    const ioServer = new SocketIoServer(httpServer);
+    ioServer.use((socket, next) => {
+      void socketAuthMiddleware(socket, next);
     });
 
+    const serverSideSeen: { role?: string; rooms?: string[] } = {};
+    ioServer.on('connection', (socket) => {
+      const u = socket.data.user as { id: string; role: string };
+      socket.join(`user:${u.id}`);
+      serverSideSeen.role = u.role;
+      serverSideSeen.rooms = [...socket.rooms];
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    const { port } = httpServer.address() as AddressInfo;
+
+    const receivedEvents: string[] = [];
+    const client = connectSocket(`http://127.0.0.1:${port}`, {
+      auth: { token: 'tok-editor' },
+      transports: ['websocket'],
+      forceNew: true,
+    });
+    client.onAny((eventName: string) => receivedEvents.push(eventName));
+
     try {
-      // Granted ordinary user -> /local-desk/me returns 200 { localEditor: true }
-      const meRes = await request(app).get('/api/v1/admin/harness/local-desk/me').set('Authorization', 'Bearer tok-editor');
-      expect(meRes.status).toBe(200);
-      expect(meRes.body).toEqual({ localEditor: true, role: 'local_editor' });
+      await new Promise<void>((resolve, reject) => {
+        client.once('connect', () => resolve());
+        client.once('connect_error', reject);
+      });
 
-      // Granted ordinary user -> /local-desk returns 200
-      const deskRes = await request(app).get('/api/v1/admin/harness/local-desk?country=ge').set('Authorization', 'Bearer tok-editor');
-      expect(deskRes.status).toBe(200);
+      // Emit hypothetical HQ/admin events -> editor must receive ZERO HQ/admin events back
+      client.emit('admin:overview');
+      client.emit('hq:members');
+      client.emit('harness:status');
+      await new Promise((r) => setTimeout(r, 80));
 
-      // Plain user without grant -> 403 on BOTH /me and /
-      expect((await request(app).get('/api/v1/admin/harness/local-desk/me').set('Authorization', 'Bearer tok-plain')).status).toBe(403);
-      expect((await request(app).get('/api/v1/admin/harness/local-desk').set('Authorization', 'Bearer tok-plain')).status).toBe(403);
-
-      // EVERY other admin / HQ / CMS route returns 403 for the granted ordinary user
-      for (const [method, url] of [
-        ['get', '/api/v1/admin/harness/overview'],
-        ['put', '/api/v1/admin/harness/policies/local_desk.on'],
-        ['get', '/api/v1/admin/users'],
-        ['get', '/api/v1/admin/daily-challenges'],
-        ['get', '/api/v1/admin/hq/members'],
-        ['get', '/api/v1/admin/stats/overview'],
-        ['post', '/api/v1/questions'],
-      ] as const) {
-        const res = await request(app)[method](url).set('Authorization', 'Bearer tok-editor').send({});
-        expect(res.status, `${method.toUpperCase()} ${url} must be 403`).toBe(403);
-      }
-
-      // ZERO hq.members created
-      expect(await sql`SELECT id FROM hq.members WHERE user_id = ${EDITOR_1_ID}::uuid`).toHaveLength(0);
-
-      // Instant revocation (no cache!): revoke right -> VERY NEXT CLICK returns 403!
-      await sql`UPDATE harness.local_desk_editors SET active = false WHERE user_id = ${EDITOR_1_ID}::uuid`;
-      expect((await request(app).get('/api/v1/admin/harness/local-desk/me').set('Authorization', 'Bearer tok-editor')).status).toBe(403);
-      expect((await request(app).get('/api/v1/admin/harness/local-desk').set('Authorization', 'Bearer tok-editor')).status).toBe(403);
+      expect(serverSideSeen.role).toBe('user');
+      expect(serverSideSeen.rooms?.every((r) => !/admin|hq|harness/i.test(r))).toBe(true);
+      expect(serverSideSeen.rooms).toContain(`user:${EDITOR_1_ID}`);
+      expect(receivedEvents.filter((e) => /admin|hq|harness/i.test(e))).toEqual([]);
     } finally {
-      spyAuth.mockRestore();
-      spyUser.mockRestore();
+      client.disconnect();
+      await new Promise<void>((resolve) => ioServer.close(() => resolve()));
+    }
+  });
+
+  it('Mixed concurrency (50 simultaneous requests across admin, editor, player): zero identity mix-up across guarded 127.0.0.1 server', async () => {
+    const adminPaths = [
+      '/api/v1/admin/hq/analytics/main',
+      '/api/v1/admin/harness/overview',
+      '/api/v1/admin/announcements',
+    ];
+    const tasks = Array.from({ length: 50 }, (_, idx) => {
+      const mod = idx % 6;
+      if (mod === 0) {
+        return guarded
+          .send({ method: 'GET', path: adminPaths[idx % adminPaths.length]!, token: 'tok-editor' })
+          .then((r) => ({ kind: 'editor-admin', r }));
+      }
+      if (mod === 1) {
+        return guarded
+          .send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-editor' })
+          .then((r) => ({ kind: 'editor-desk', r }));
+      }
+      if (mod === 2) {
+        return guarded
+          .send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-admin' })
+          .then((r) => ({ kind: 'admin-desk', r }));
+      }
+      if (mod === 3) {
+        return guarded
+          .send({ method: 'GET', path: '/api/v1/admin/announcements', token: 'tok-admin' })
+          .then((r) => ({ kind: 'admin-admin', r }));
+      }
+      if (mod === 4) {
+        return guarded
+          .send({ method: 'GET', path: adminPaths[idx % adminPaths.length]!, token: 'tok-plain' })
+          .then((r) => ({ kind: 'player-admin', r }));
+      }
+      return guarded
+        .send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' })
+        .then((r) => ({ kind: 'player-desk', r }));
+    });
+
+    const results = await Promise.all(tasks);
+    for (const { kind, r } of results) {
+      if (kind === 'editor-admin') {
+        expect(r.status).toBe(403);
+        expect(r.record.role).toBe('user');
+        expect(r.record.outcome).toBe('forbidden');
+      } else if (kind === 'editor-desk') {
+        expect(r.status).toBe(200);
+        expect(r.record.role).toBe('user');
+        expect(r.body).toEqual({ localEditor: true, role: 'local_editor' });
+      } else if (kind === 'admin-desk') {
+        expect(r.status).toBe(200);
+        expect(r.record.role).toBe('admin');
+        expect(r.body).toEqual({ localEditor: true, role: 'admin' });
+      } else if (kind === 'admin-admin') {
+        expect(r.status).toBe(200);
+        expect(r.record.role).toBe('admin');
+        expect(r.record.outcome).toBe('allowed');
+      } else {
+        expect(r.status).toBe(403);
+        expect(r.record.role).toBe('user');
+        expect(r.record.outcome).toBe('forbidden');
+      }
     }
   }, 15_000);
 

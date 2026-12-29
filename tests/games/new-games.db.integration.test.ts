@@ -100,12 +100,12 @@ describe.skipIf(!url)('an invented daily game on real Postgres', { timeout: 60_0
 
     // Existing game: start-day exception MUST NOT hide a missing today even when tomorrow has rows.
     const [{ today }] = await db.sql<Array<{ today: string }>>`SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date::text AS today`;
-    const savedToday = await db.sql<Array<{ day: string; number: number; content_version: string; pack: unknown }>>`SELECT day::text AS day, number, content_version::text AS content_version, pack FROM pistas_days WHERE day <= ${today}::date`;
+    const savedToday = await db.sql<Array<{ day: string; number: number; content_version: string; rounds: unknown }>>`SELECT day::text AS day, number, content_version::text AS content_version, rounds FROM pistas_days WHERE day <= ${today}::date`;
     const hadTomorrow = await db.sql<Array<{ day: string }>>`SELECT day::text AS day FROM pistas_days WHERE day = ${today}::date + 1`;
     try {
       await db.sql`DELETE FROM pistas_days WHERE day <= ${today}::date`;
       if (!hadTomorrow.length) {
-        await db.sql`INSERT INTO pistas_days (day, number, content_version, pack) VALUES (${today}::date + 1, 9999, 1, '{}'::jsonb)`;
+        await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds) VALUES (${today}::date + 1, 9999, 1, '[]'::jsonb)`;
       }
       const existingCov = await coverage('pistas');
       expect(existingCov).toBeDefined();
@@ -114,7 +114,7 @@ describe.skipIf(!url)('an invented daily game on real Postgres', { timeout: 60_0
     } finally {
       if (!hadTomorrow.length) await db.sql`DELETE FROM pistas_days WHERE day = ${today}::date + 1`;
       for (const r of savedToday) {
-        await db.sql`INSERT INTO pistas_days (day, number, content_version, pack) VALUES (${r.day}::date, ${r.number}, ${r.content_version}::bigint, ${db.sql.json(r.pack as never)}) ON CONFLICT (day) DO NOTHING`;
+        await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds) VALUES (${r.day}::date, ${r.number}, ${r.content_version}::bigint, ${db.sql.json(r.rounds as never)}) ON CONFLICT (day) DO NOTHING`;
       }
     }
   });

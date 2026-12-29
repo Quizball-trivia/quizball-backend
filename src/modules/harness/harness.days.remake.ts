@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { newGameKeys, type NewGameKey } from '../games/new-games.js';
+import { codeOf } from '../new-games/new-games.code.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { givenAway } from './harness.days.cards.js';
@@ -220,7 +221,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       if (d.beside && d.beside !== besidesOf(await versionsOf(tx, plan.game), d.day)) return say(d.day, 'other days changed since: plan it again');
-      if (plan.other && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'its list was changed or given to another day since: plan it again');
+      if ((plan.other || codeOf(plan.game)) && (await maker?.spoilt?.(tx, [d.after]))?.has(d.day)) return say(d.day, `${plan.other ? 'its list was changed or given' : 'something of it was given'} to another day since: plan it again`);
       if (plan.game === 'card-detective' && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'one of its cards was switched off or given to another day since: plan it again');
       if (plan.game === 'card-detective' && (await policy(tx, `days.${plan.game}.store`)) !== true) return say(d.day, 'HQ is switched off for this game');
       if (await maker?.strays?.(tx, d.day)) return say(d.day, STRAYED);

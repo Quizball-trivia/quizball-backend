@@ -429,13 +429,13 @@ export const dailyTypes = {
   },
 
   /** How many of each kind wait, are being checked, went in and were turned down, for the stock page. */
-  async byKind(): Promise<Map<string, { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null }>> {
-    const home = await homes(sql);
-    const rows = await sql<Array<{ kind: string; checking: number; live: number; refused: number; last: Date | null }>>`
+  async byKind(db: typeof sql = sql): Promise<Map<string, { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null }>> {
+    const home = await homes(db);
+    const rows = await db<Array<{ kind: string; checking: number; live: number; refused: number; last: Date | null }>>`
       SELECT kind, count(*) FILTER (WHERE state = ANY(${OPEN}::text[]))::int AS checking, count(*) FILTER (WHERE state = 'published')::int AS live, count(*) FILTER (WHERE state = 'refused')::int AS refused, max(published_at) FILTER (WHERE state = 'published') AS last
         FROM harness.type_drafts GROUP BY 1`;
     const by = new Map(rows.map((r) => [r.kind, r]));
-    return new Map((await needs(sql, home)).map((n) => { const r = by.get(n.kind); return [n.kind, { waiting: n.waiting, checking: r?.checking ?? 0, live: r?.live ?? 0, refused: r?.refused ?? 0, lastLive: r?.last ?? null }]; }));
+    return new Map((await needs(db, home)).map((n) => { const r = by.get(n.kind); return [n.kind, { waiting: n.waiting, checking: r?.checking ?? 0, live: r?.live ?? 0, refused: r?.refused ?? 0, lastLive: r?.last ?? null }]; }));
   },
 };
 

@@ -46,6 +46,7 @@ export const MODE_LABELS: Record<string, string> = {
   room_countdown: 'Countdown (room)',
   room_career_path: 'Career Path (room)',
   room_football_treble: 'Football Treble (room)',
+  room_zone_match: 'Kick Off',
   other: 'Other',
 };
 

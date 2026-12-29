@@ -1,7 +1,7 @@
 import { hasShowDrafts, showPacksSql } from '../practice-questions/practice-questions.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
-import { isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, QUESTION_ROOM_GAMES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
+import { CAREER_CLUBS, isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, QUESTION_ROOM_GAMES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
 
 type Q = TransactionSql | typeof sql;
 const exec = (q?: Q) => (q ?? sql) as typeof sql;
@@ -176,8 +176,11 @@ async function pickBank(game: RoomGameId, userIds: string[], wanted: Record<stri
   return done;
 }
 
-/** CTEs `recent_matches, recent`: when these players last met each item, over each player's own last 40 matches of the game. */
-const recentItemsSql = (game: RoomGameId, userIds: string[]) => sql`recent_matches AS (
+/**
+ * CTEs `recent_matches, recent`: when these players last met each item, over each player's own last 40 matches of the game.
+ * `careers`: a copy met counts as the row dealt for that footballer (needs pickPool's CTE of that name before it).
+ */
+const recentItemsSql = (game: RoomGameId, userIds: string[], careers = false) => sql`recent_matches AS (
         -- Per player (a group playing together shares them; a seat-row LIMIT would cover only 40 / group-size matches).
         SELECT DISTINCT r.match_id FROM unnest(${userIds}::uuid[]) AS u(user_id)
         CROSS JOIN LATERAL (
@@ -186,10 +189,11 @@ const recentItemsSql = (game: RoomGameId, userIds: string[]) => sql`recent_match
           ORDER BY m.created_at DESC LIMIT 40
         ) r
       ), recent AS (
-        SELECT i.item_id, max(m.created_at) AS seen_at
+        SELECT ${careers ? sql`COALESCE(k.dealt_id, i.item_id)` : sql`i.item_id`} AS item_id, max(m.created_at) AS seen_at
         FROM room_match_content c JOIN room_matches m ON m.id = c.match_id CROSS JOIN LATERAL unnest(c.item_ids) AS i(item_id)
+        ${careers ? sql`LEFT JOIN careers k ON k.item_id = i.item_id` : sql``}
         WHERE c.match_id IN (SELECT match_id FROM recent_matches)
-        GROUP BY i.item_id
+        GROUP BY 1
       )`;
 
 export const roomRepo = {
@@ -209,8 +213,30 @@ export const roomRepo = {
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
     const pool = poolOf(game);
+    // The bank keeps several copies of many careers (one per category), some with a club or the name spelled another way.
+    // A player meets a footballer, not a row: one row of his is dealt (an easy one, if any), and a copy met counts as him.
+    // Roads the screen cannot show are left out here: always unseen, they would take the first places of whoever has
+    // played a lot.
+    const careers = game === 'career_path';
     return sql<RoomPoolItem[]>`
-      WITH ${recentItemsSql(game, userIds)}, wanted AS (
+      WITH ${careers ? sql`careers AS MATERIALIZED (
+        SELECT item_id, first_value(item_id) OVER (PARTITION BY man ORDER BY difficulty = 'easy' DESC, item_id) AS dealt_id
+        -- One man: the rows of one name, those of the same road, and the rows of their names again.
+        FROM (SELECT *, min(road_man) OVER (PARTITION BY name) AS man
+          FROM (SELECT *, min(name_road) OVER (PARTITION BY road) AS road_man
+            FROM (SELECT *, min(road) OVER (PARTITION BY name) AS name_road
+              FROM (
+                SELECT p.item_id, p.difficulty, lower(en.clubs::text) AS road,
+                       COALESCE(NULLIF(lower(btrim(p.payload->'display_answer'->>'en')), ''), p.item_id) AS name
+                FROM ${pool} p CROSS JOIN LATERAL (SELECT jsonb_path_query_array(p.payload, '$.clubs[*].en') AS clubs) en
+                WHERE jsonb_array_length(en.clubs) >= ${CAREER_CLUBS.min}
+                  -- The whole list, as the game counts it: a club may have no English. (size() is 1 for what is no list.)
+                  AND jsonb_path_query_first(p.payload, '$.clubs.size()')::int <= ${CAREER_CLUBS.max}
+              ) a
+            ) b
+          ) c
+        ) d
+      ), ` : sql``}${recentItemsSql(game, userIds, careers)}, wanted AS (
         SELECT * FROM unnest(${difficulties}::text[], ${counts}::int[]) AS w(difficulty, n)
       ), ranked AS (
         -- Ids only: the payloads (about 1 KB each) are fetched for the picked rows, not sorted with the whole pool.
@@ -228,6 +254,7 @@ export const roomRepo = {
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]
                OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS a(t) WHERE a.t LIKE 'aud:%'))
+          ${careers ? sql`AND p.item_id IN (SELECT dealt_id FROM careers)` : sql``}
       )
       SELECT r.item_id, r.difficulty, r.seen_at, p.payload FROM ranked r JOIN wanted w ON w.difficulty = r.difficulty
       JOIN ${pool} p ON p.game = ${game} AND p.item_id = r.item_id

@@ -41,7 +41,7 @@ export const STEP_WORDS: Readonly<Partial<Record<FlowMaker, Readonly<Record<stri
     Translate: 'Puts the round into all languages without giving the answer away.',
     'Check languages': 'Reads every language against the English and corrects it.',
   },
-  draw: { 'Read each day': 'Reads every puzzle of a day before it is stored. A weak one, or one that looks untrue, is thrown out and the day is made again.' },
+  draw: { 'Read each day': 'Reads every puzzle of a day before it is stored. A weak one, or one that looks untrue, is thrown out and the day is made again. Codenames boards are read once they are stored, and one changes only when code finds a fault in it or a second AI of another maker finds it bad too, and the new board was read and is good.' },
   tester: { 'Answer and check': 'Answers a few coming questions without seeing our answers. Code tries each answer in the game, and a second agent on another model checks the ones it refuses.' },
 };
 

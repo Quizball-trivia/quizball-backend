@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import type { Coverage } from './harness.days.readers.js';
 import { GAMES, type GameState } from './harness.games.js';
 
 // What every game must have before it can run without a person: something that makes its content, somebody who checks it
@@ -37,11 +38,12 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   tenable: { checkedBy: DAY_READ, typed: ['tenable'], reports: REFUSED },
   minuto: { checkedBy: 'An AI checks the goal and its minute', typed: null, reports: null },
   darts501: { checkedBy: BY_CODE, typed: ['darts'], reports: null },
-  draft: { checkedBy: null, typed: null, reports: null },
+  draft: { checkedBy: BY_CODE, typed: null, reports: null },
   conexiones: { checkedBy: DAY_READ, typed: null, reports: null },
+  'card-detective': { checkedBy: DAY_READ, typed: [], reports: null },
   'dato-falso': { checkedBy: DAY_READ, typed: null, reports: null },
-  codenames: { checkedBy: null, typed: null, reports: null },
-  'football-race': { checkedBy: null, typed: null, reports: null },
+  codenames: { checkedBy: 'An AI reads every new day, and one of another maker what it did not like', typed: null, reports: null },
+  'football-race': { checkedBy: BY_CODE, typed: null, reports: null },
   'shared-player': { checkedBy: DAY_READ, typed: ['played-for-both'], reports: REFUSED },
   'sky-shot': { checkedBy: 'Two AI reviewers', typed: [], readBy: { maker: 'sky-shot-learner', says: 'Unsure answers are looked up again every hour' }, reports: null },
   'name-chain': { checkedBy: BY_CODE, typed: ['name-chain'], reports: REFUSED },
@@ -70,8 +72,14 @@ export const REFUSED_LATE_DAYS = 3;
 /** Less than this share of the refused answers read is not "read". */
 const READ_SHARE = 0.9;
 
+const uncovered = (d: Coverage): string => {
+  const parts = [[d.unread, 'not read'], [d.second, 'waiting for the second reader'], [d.bad, 'found bad and not changed'], [d.person.length, 'waiting for a person']] as const;
+  const open = parts.reduce((n, [k]) => n + k, 0);
+  return `${open} of ${d.days} coming days ${open === 1 ? 'is' : 'are'} not covered, the next on ${d.next}: ${parts.filter(([k]) => k > 0).map(([k, what]) => `${k} ${what}`).join(', ')}`;
+};
+
 /** Pure: what a game has of what it needs. `alone`: something makes its content without a person. */
-export function gameNeeds(key: string, { alone, makes, refused, runs = () => true }: { alone: boolean; makes: string; refused: ReadonlyMap<string, RefusedLately>; /** The maker of this id is switched on. */ runs?: (maker: string) => boolean }): Need[] {
+export function gameNeeds(key: string, { alone, makes, refused, runs = () => true, days }: { alone: boolean; makes: string; refused: ReadonlyMap<string, RefusedLately>; /** The maker of this id is switched on. */ runs?: (maker: string) => boolean; /** How far its stored days are checked, where each is checked after it was stored. */ days?: Coverage | 'unknown' }): Need[] {
   const c = GAME_CHECKS[key];
   if (!c) return [];
   const known = (c.typed ?? []).map((g) => refused.get(g));
@@ -85,7 +93,9 @@ export function gameNeeds(key: string, { alone, makes, refused, runs = () => tru
     : { key: 'answers', state: 'ok', says: sum((r) => r.refused) === 0 ? 'Read every day: nothing was refused' : `Read every day: ${n(sum((r) => r.right))} of ${n(sum((r) => r.refused))} refused were right` };
   return [
     { key: 'made', state: alone ? 'ok' : 'missing', says: makes },
-    c.checkedBy ? { key: 'checked', state: 'ok', says: c.checkedBy } : { key: 'checked', state: 'missing', says: 'Nobody looks at it first' },
+    days === 'unknown' ? { key: 'checked', state: 'missing', says: 'Not known: the checks of the coming days could not be read' }
+      : days?.next ? { key: 'checked', state: 'missing', says: uncovered(days) }
+      : c.checkedBy ? { key: 'checked', state: 'ok', says: c.checkedBy } : { key: 'checked', state: 'missing', says: 'Nobody looks at it first' },
     answers,
     c.reports ? { key: 'reports', state: 'ok', says: c.reports } : { key: 'reports', state: 'missing', says: 'No button in the game' },
   ];

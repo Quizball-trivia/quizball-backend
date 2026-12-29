@@ -86,7 +86,7 @@ describe('what a program may change', () => {
       if (why) expect(why).toMatch(/^[A-Z].*\.$/);
     }
     const free = lists.filter(([g, s]) => !whyPerson(g, s)).filter(([, s]) => s === 'days').map(([g]) => g).sort();
-    expect(free).toEqual(['buscaminas', 'conexiones', 'shared-player', 'tenable']);
+    expect(free).toEqual(['buscaminas', 'card-detective', 'conexiones', 'shared-player', 'tenable']);
     expect(whyPerson('orshabatoba', 'show')).toMatch(/approved by a person/);
     expect(whyPerson('moon', 'moons')).toMatch(/by hand/);
     expect([whyPerson('sky-shot', 'sky'), whyPerson('ranked', 'goals')].every(Boolean)).toBe(true);

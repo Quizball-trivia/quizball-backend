@@ -26,6 +26,7 @@ import {
   type QuestionType,
 } from '../questions/questions.schemas.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from './daily-challenges.definitions.js';
+import { gameWords, nameIn, type CardWords } from './card-detective.words.js';
 import { rankDailyChallenges } from './daily-challenges.recommendations.js';
 import { dailyChallengesRepo, type PassChainPlayerRow } from './daily-challenges.repo.js';
 import {
@@ -474,20 +475,10 @@ async function getOrCreateDailyCardSet(
   return ordered as FifaCardRow[];
 }
 
-const CYRILLIC = /\p{Script=Cyrillic}/u;
-/** A whole name in Greek letters (no letter of another script). */
-const GREEK_NAME = /^[\p{Script=Greek}\p{M}\s.'’-]+$/u;
-/** The Greek full name among the accepted names: the one with the most words (a surname alone is shorter). */
-const greekName = (accepted: string[]): string | undefined =>
-  accepted.filter((alias) => /\p{L}/u.test(alias) && GREEK_NAME.test(alias))
-    .reduce<string | undefined>((best, alias) => (!best || alias.trim().split(/\s+/).length > best.trim().split(/\s+/).length ? alias : best), undefined);
-
-function toFifaSessionCard(card: FifaCardRow, locale?: string) {
-  // Russian and Greek names live only in `accepted`: the first Cyrillic alias, and the Greek full name, are the display names.
-  const name = locale === 'ka' && card.name_ka ? card.name_ka
-    : locale === 'ru' ? card.accepted.find((alias) => CYRILLIC.test(alias)) ?? card.name
-    : locale === 'el' ? greekName(card.accepted) ?? card.name
-    : card.name;
+/** `words` is null as long as HQ does not deal the days: then every field is what it always was, and there are no new ones. */
+export function toFifaSessionCard(card: FifaCardRow, words: CardWords | null, rawLocale?: string) {
+  const locale = words ? normalizeDailyChallengeLocale(rawLocale) : rawLocale;
+  const name = (words || locale !== 'ar' ? nameIn(card, locale) : null) ?? card.name;
   const acceptedAnswers = Array.from(
     new Set([card.name, card.name_ka ?? '', ...card.accepted].map((value) => value.trim()).filter(Boolean))
   );
@@ -499,10 +490,12 @@ function toFifaSessionCard(card: FifaCardRow, locale?: string) {
     acceptedAnswers,
     overall: card.overall,
     position: card.position,
-    nation: card.nation,
+    nation: words?.say('nation', card.nation, locale) ?? card.nation,
     nationCode: card.nation_code,
+    // The website and the phone apps find the badges by these two, as they stand on the card.
     league: card.league,
     club: card.club,
+    ...(words && { leagueName: words.say('league', card.league, locale), clubName: words.say('club', card.club, locale) }),
     stats: { pac: card.pac, sho: card.sho, pas: card.pas, dri: card.dri, def: card.def, phy: card.phy },
     faceUrl: buildFifaFaceUrl(card.photo_id, card.photo_ver),
     difficulty: card.difficulty,
@@ -1425,7 +1418,7 @@ export const dailyChallengesService = {
    * rules and real content but no completion gate and no served-history: they
    * have no users row, and their play must not consume a member's history.
    */
-  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean } = {}) {
+  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null } = {}) {
     const day = getDailyChallengeDay();
     const config = await dailyChallengesRepo.getConfig(challengeType);
     if (!config || !config.is_active) {
@@ -1907,6 +1900,7 @@ export const dailyChallengesService = {
     if (challengeType === 'cardDetective') {
       const settings = cardDetectiveSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
+      const words = options.words === undefined ? await gameWords() : options.words;
 
       return {
         challengeType,
@@ -1916,13 +1910,14 @@ export const dailyChallengesService = {
         startCoins: CARD_DETECTIVE_START_COINS,
         clueCosts: { ...CARD_DETECTIVE_CLUE_COSTS },
         wrongGuessCost: CARD_DETECTIVE_WRONG_GUESS_COST,
-        cards: cards.map((card) => toFifaSessionCard(card, locale)),
+        cards: cards.map((card) => toFifaSessionCard(card, words, locale)),
       };
     }
 
     if (challengeType === 'fifaCards') {
       const settings = fifaCardsSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
+      const words = options.words === undefined ? await gameWords() : options.words;
 
       return {
         challengeType,
@@ -1930,7 +1925,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         cardCount: cards.length,
         pointsPerSolve: FIFA_CARDS_POINTS_PER_SOLVE,
-        cards: cards.map((card) => toFifaSessionCard(card, locale)),
+        cards: cards.map((card) => toFifaSessionCard(card, words, locale)),
       };
     }
 
@@ -2109,10 +2104,11 @@ export const dailyChallengesService = {
     const day = getDailyChallengeDay();
     // Canonical locale: an unknown or aliased value must not mint another frozen set / cache key.
     const locale = normalizeDailyChallengeLocale(rawLocale);
-    const key = guestSetKey(day, challengeType, locale);
+    const words = isCardSetType(challengeType) ? await gameWords() : null;
+    const key = guestSetKey(day, challengeType, locale) + (words ? ':words' : '');
     const local = guestSetMemo.get(key);
     if (local && local.expiresAt > Date.now()) return local.value;
-    const value = await getOrLoadJson(key, secondsUntilNextUtcDay(), () => this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true }));
+    const value = await getOrLoadJson(key, secondsUntilNextUtcDay(), () => this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true, words }));
     guestSetMemo.set(key, { value, expiresAt: Date.now() + secondsUntilNextUtcDay() * 1000 });
     return value;
   },

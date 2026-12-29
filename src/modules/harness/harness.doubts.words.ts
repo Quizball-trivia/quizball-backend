@@ -26,7 +26,7 @@ export const hasBegun = (day: string, now: Date): boolean => day <= [releaseDay(
 export const BANK: readonly string[] = ['bank', 'types', 'partner'];
 /** Kinds of question whose puzzles of the day are kept where a program cannot look them up, and of which not every published one is asked. */
 const BY_HAND: readonly string[] = ['missing_xi', 'stat_sniper'];
-const REMADE: readonly string[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable'];
+const REMADE: readonly string[] = ['shared-player', 'conexiones', 'buscaminas', 'tenable', 'card-detective'];
 /** Pure: why no program repairs a list, for a person to read; null when one does. */
 export function whyPerson(game: string, shelf: string, type: string | null = null): string | null {
   if (type && BY_HAND.includes(type)) return 'No program takes out a question of this kind: it cannot see whose puzzle it is today. Take it out by hand.';
@@ -35,7 +35,7 @@ export function whyPerson(game: string, shelf: string, type: string | null = nul
   if (shelf === 'goals') return 'There are few goals, so no program takes one out. Correct it under Goals.';
   if (shelf === 'days' && !REMADE.includes(game)) {
     return ({
-      darts501: 'The Darts maker did not correct it in time. The board has to be corrected by hand.',
+      darts501: 'The Darts maker never changes a day that has a board. The board has to be corrected by hand.',
       'dato-falso': 'No program makes one day of this game again yet. The day has to be corrected by hand.',
     } as Record<string, string>)[game] ?? 'No program makes a day of this game again yet. The day has to be corrected by hand.';
   }

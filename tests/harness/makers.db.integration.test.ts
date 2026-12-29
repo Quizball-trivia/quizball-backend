@@ -53,6 +53,14 @@ describe.skipIf(!url)('makers outside HQ on real Postgres', () => {
     expect((await sync('facts', { ask: ['career-store'] })).makers[0].on).toBe(true);
   });
 
+  it('knows the first run of all, also when only the last ones are listed', async () => {
+    for (let i = 0; i < 30; i += 1) await sync('facts', { reports: [{ id: 'career-store', event: 'end', result: 'failed', says: 'no', run: `r${i}`, secondsAgo: (40 + i) * 3_600 }] });
+    const seen = await one('career-store');
+    expect(seen.runs).toHaveLength(26);
+    expect(seen.firstRunAt).toBe(later(-69 * 60).toISOString());
+    expect((await one('squad-reader')).firstRunAt).toBeNull();
+  });
+
   it('refuses a switch that would change nothing, until the machine has asked', async () => {
     await expect(makersService.setOn('career-store', false, randomUUID())).rejects.toThrow(/change nothing/);
     // The minute's "anything to start?" does not prove that the job itself asks.

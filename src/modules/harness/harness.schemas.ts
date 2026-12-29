@@ -43,6 +43,9 @@ export const EDITABLE_POLICIES = {
   'days.grid-daily.ahead': z.number().int().min(0).max(90),
   'days.grid-daily.store': z.boolean(),
   'days.grid-daily.min-score': z.number().gt(0).lt(1),
+  'days.card-detective.ahead': z.number().int().min(0).max(90),
+  'days.card-detective.store': z.boolean(),
+  'days.card-detective.judge': z.boolean(),
   'days.shared-player.ahead': z.number().int().min(0).max(90),
   'days.shared-player.store': z.boolean(),
   'days.shared-player.judge': z.boolean(),
@@ -58,6 +61,16 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  // Football Race, Codenames and Football Draft (harness.days.readers.ts): whether each new day is checked, whether the days
+  // stored before that are too, whether a bad day may be changed at all, how many new boards a bad one gets, and the most calls to
+  // the two readers in a day.
+  'days.football-race.judge': z.boolean(),
+  'days.codenames.judge': z.boolean(),
+  'days.draft.judge': z.boolean(),
+  'days.readers.stored': z.boolean(),
+  'days.readers.replace': z.boolean(),
+  'days.readers.tries': z.number().int().min(0).max(5),
+  'days.readers.per_day': z.number().int().min(0).max(40),
   // The Answer Tester: whether it tries answers every day, whether what both agents find right goes in by itself, and the most a day.
   'answer_tester.on': z.boolean(),
   'answer_tester.add': z.boolean(),

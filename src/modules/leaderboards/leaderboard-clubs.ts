@@ -1,10 +1,17 @@
 import { getOrLoadJson } from '../../core/json-cache.js';
 import { sql } from '../../db/index.js';
 
-// The alias table only changes with a migration; ten minutes keeps reads off Postgres.
-const ALIASES_CACHE_KEY = 'leaderboard:club-aliases:v1';
+// The alias table only changes with a migration; ten minutes keeps reads off Postgres. Raise the version with every
+// migration that changes it: the new server then never reads the list from before.
+const ALIASES_CACHE_KEY = 'leaderboard:club-aliases:v2';
 const ALIASES_CACHE_TTL_SECONDS = 600;
 const LOCAL_TTL_MS = 60_000;
+
+/** Boards that became another club's board; web pages, phone apps and links from before still ask for them. */
+const MOVED: Record<string, string> = {
+  'wl-el-mokawloon': 'wl-al-mokawloon',
+  'wl-bordeaux-b': 'fc-girondins-de-bordeaux',
+};
 
 let local: { at: number; aliases: Map<string, string>; clubs: Set<string> } | null = null;
 
@@ -26,8 +33,10 @@ export const leaderboardClubs = {
     return (await load()).aliases.get(alias) ?? null;
   },
 
-  async exists(clubId: string): Promise<boolean> {
-    return (await load()).clubs.has(clubId);
+  /** The board a club id asks for; null for a club without one. */
+  async board(clubId: string): Promise<string | null> {
+    const club = Object.hasOwn(MOVED, clubId) ? MOVED[clubId] : clubId;
+    return (await load()).clubs.has(club) ? club : null;
   },
 
   /** Test hook: forget the in-process copy. */

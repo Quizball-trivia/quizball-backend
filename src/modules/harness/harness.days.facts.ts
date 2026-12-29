@@ -1,4 +1,5 @@
 import type { sql } from '../../db/index.js';
+import { listInUse, playersList } from './harness.lists.js';
 import type { Leans, Unfit } from './harness.wishes.days.js';
 
 // What HQ knows about footballers when it makes a day by itself: the checked Tic Tac Toe answer set that is in use
@@ -35,6 +36,8 @@ export interface DayMaker {
   column: string;
   ahead: number;
   calendar: { LAST_DAY: string };
+  /** The day players are on, when it does not turn with the other daily games. */
+  today?(now: Date): string;
   /** The lock the game's own seed scripts take, so a hand seed and HQ never interleave. */
   lock: string;
   /** The missing days, nearest first, made today; fewer than asked when what is good enough runs out. `avoid`: puzzles that were turned down, by key. `leans`: days the team asked to be about one country. */
@@ -49,8 +52,12 @@ export interface DayMaker {
   dealt?: readonly string[];
   /** Of the days about to be stored, those that may not be any more: what they were made of was corrected or taken out since. Read under the game's lock. */
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
+  /** What is put in order before the missing days are counted, under the game's lock. */
+  before?(tx: Db): Promise<void>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
+  /** Whether what the game plays on a stored day is not what the day says any more: somebody changed one of the two by hand. */
+  strays?(tx: Db, day: string): Promise<boolean>;
   /** Two days nobody has played yet changed places: what the game keeps by day follows. */
   moved?(tx: Db, from: string, to: string): Promise<void>;
   /** How badly two stored days would sit beside their new neighbours if they changed places. */
@@ -156,11 +163,11 @@ export async function answerSet(tx: Db): Promise<string> {
   return row.id;
 }
 
-/** The newest footballer release: how famous everyone is today. */
+/** The newest finished footballer release: how famous everyone is today. */
 export async function newestRelease(tx: Db): Promise<string> {
-  const [row] = await tx<Array<{ id: string }>>`SELECT id FROM wordgame_releases ORDER BY id DESC LIMIT 1`;
-  if (!row) throw new Error('No footballer release is here, so nobody knows who is famous');
-  return row.id;
+  const id = await playersList(tx, await listInUse(tx));
+  if (!id) throw new Error('No footballer release with all its names is here, so nobody knows who is famous');
+  return id;
 }
 
 /** From this fame up, a footballer whose release record holds no fact is looked for under his other record. */

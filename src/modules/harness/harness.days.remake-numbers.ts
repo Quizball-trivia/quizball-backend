@@ -83,8 +83,19 @@ export function orderNumbers(lists: readonly NearList[], days: readonly string[]
   };
 }
 
-const COUNTS: Record<Exclude<RemadeGame, 'tenable'>, (today: string) => Promise<Count>> = {
-  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'football-race': () => Promise.resolve(race),
+/** How a run of card days is mixed, and how soon a footballer is back. */
+const cards: Count = (rows) => {
+  const days = rows.map((r) => ({ day: r.day, cards: (r.content as { cards: Array<{ id: string; name: string; level: string }> }).cards }));
+  const least = (level: string) => (days.length ? Math.min(...days.map((d) => d.cards.filter((c) => c.level === level).length)) : 0);
+  const shown = days.flatMap((d) => d.cards.map((c) => ({ day: d.day, id: c.id, name: c.name })));
+  return {
+    'fewest easy cards in a day': least('easy'), 'fewest medium cards in a day': least('medium'), 'fewest hard cards in a day': least('hard'),
+    'cards twice in these days': shown.length - new Set(shown.map((s) => s.id)).size, 'footballers back within 7 days': backWithin(7, shown.map((s) => ({ day: s.day, key: s.name }))),
+  };
+};
+
+const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft'>, (today: string) => Promise<Count>> = {
+  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'football-race': () => Promise.resolve(race), 'card-detective': () => Promise.resolve(cards),
 };
 
 export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: Numbers }> {
@@ -94,6 +105,7 @@ export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: N
     const lists = await listsAround(sql, days[0]!, days.at(-1)!);
     return { before: orderNumbers(lists, days), after: orderNumbers(movedLists(lists, new Map(plan.days.map((d) => [d.day, d.from!]))), days) };
   }
+  if (plan.game === 'codenames' || plan.game === 'draft') return { before: {}, after: {} };
   const count = await COUNTS[plan.game](plan.madeAt.slice(0, 10));
   return { before: count(plan.days.map((d) => ({ day: d.day, content: d.before.content }))), after: count(plan.days.map((d) => ({ day: d.day, content: d.after.content }))) };
 }

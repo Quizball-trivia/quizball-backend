@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, mixing, poolSays, shares, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
+import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, mixing, poolSays, shares, together, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
 import { daysApart, seeded } from '../../src/modules/harness/harness.days.facts.js';
 import { toFifaSessionCard } from '../../src/modules/daily-challenges/daily-challenges.service.js';
 import { cardDetectiveToday } from '../../src/modules/daily-challenges/card-detective.days.js';
@@ -121,6 +121,28 @@ describe('Card Detective: dealing a day', () => {
     for (let s = 0; s < 40; s += 1) expect(dealCards({ day: dayAt(0), cards: [...eleven, ...old], uses, random: seeded(s) })!.filter((id) => old.some((c) => c.id === id)), `seed ${s}`).toEqual([]);
   });
 
+  it('brings none back either when the one that shuts out two others is the one it would always take first', () => {
+    // Everybody but the first two was seen on another card a day ago, so the first two always look best.
+    const eleven = pool(11).map((c, i): PoolCard => ({ ...c, level: CARD_LEVELS[i % 3]!, answers: new Set(i === 0 ? ['both', 'other'] : i === 5 ? ['both', 'one'] : i === 6 ? ['other', 'two'] : [`zorb ${i}`]) }));
+    const twins = eleven.slice(2).map((c): PoolCard => ({ ...c, id: `${c.id}-old`, edition: 'OLD' }));
+    const old = pool(60).slice(20);
+    const uses = [{ day: dayAt(-1), ids: twins.map((c) => c.id) }, { day: dayAt(-200), ids: old.map((c) => c.id) }];
+    const isNew = new Set(eleven.map((c) => c.id));
+    for (let s = 0; s < 40; s += 1) expect(dealCards({ day: dayAt(0), cards: [...eleven, ...twins, ...old], uses, random: seeded(s) })!.filter((id) => !isNew.has(id)), `seed ${s}`).toEqual([]);
+  });
+
+  it('works out the most cards that go together, and keeps a level for which only one of them is left', () => {
+    const cards = pool(12).map((c, i): PoolCard => ({ ...c, level: i === 0 ? 'hard' : i % 2 ? 'easy' : 'medium' }));
+    const rivals = (pairs: ReadonlyArray<readonly [number, number]>) => (a: PoolCard, b: PoolCard) => pairs.some(([x, y]) => (a.id === `c${x}` && b.id === `c${y}`) || (a.id === `c${y}` && b.id === `c${x}`));
+    const ids = (pairs: ReadonlyArray<readonly [number, number]>, room = 10, levels: readonly PoolCard['level'][] = []) => together(cards, levels, room, rivals(pairs)).map((c) => c.id);
+    expect(ids([])).toHaveLength(12);
+    // A ring of five: two of it at most.
+    expect(ids([[1, 2], [2, 3], [3, 4], [4, 5], [5, 1]], 12)).toHaveLength(9);
+    // The hard one shuts out three: ten without him, but then a hard one that was played takes a place.
+    expect(ids([[0, 1], [0, 2], [0, 3]], 9, CARD_LEVELS)).toContain('c0');
+    expect(ids([[0, 1], [0, 2], [0, 3]], 12, [])).not.toContain('c0');
+  });
+
   it('takes a third card of one edition rather than one that was played', () => {
     const nine = pool(9).map((c, i): PoolCard => ({ ...c, edition: i < 2 ? 'A' : `F${i}`, level: (['easy', 'medium', 'hard'] as const)[i % 3]! }));
     const more = pool(11).slice(9);
@@ -164,6 +186,9 @@ describe('Card Detective: dealing a day', () => {
     expect(mixed(['Morn Quellbrook'], ['Zorb Quellbrok'])).toBe(true);
     expect(mixed(['Zorbino'], ['Morn', 'ზორბინო'])).toBe(true);
     expect(mixed(['Zorb Quill'], ['Vex Morn'])).toBe(false);
+    // Neither is a slip in the other, but "Vorgad" is one in both.
+    expect(mixed(['Zorb Vorgal'], ['Quill Morgad'])).toBe(true);
+    expect(mixed(['Zorb Vorgal'], ['Quill Mortad'])).toBe(false);
   });
 
   it('knows an answer in every alphabet, and the surname alone', () => {

@@ -236,13 +236,13 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
   const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
   const why = no ?? (open!.yes ? null : { state: 'dropped' as const, reason: 'No daily asks questions of its category now' });
+  // Read again and locked right before anything is written: switched off, the draft stays as it is, neither in the game nor refused.
+  const barrier = await rulesNow(tx, true);
+  if (!barrier.on || barrier.off.includes(row.kind)) return null;
   if (why) {
     await tx`UPDATE harness.type_drafts SET state = ${why.state}, said = said || '{"ended": "ready"}', reason = ${why.reason}, updated_at = now() WHERE id = ${id}`;
     return { kind: row.kind, out: true };
   }
-  // Transactional publication barrier: re-read & lock policy switches right before writing so turning OFF stops publication atomically.
-  const barrier = await rulesNow(tx, true);
-  if (!barrier.on || barrier.off.includes(row.kind)) return null;
   await tx`UPDATE question_payloads SET payload = ${json(tx, next.payload)} WHERE question_id = ${row.question_id}`;
   // A note that nobody checked is not shown.
   await tx`UPDATE questions SET status = 'published', prompt = ${json(tx, next.prompt)}, explanation = NULL, category_id = ${category} WHERE id = ${row.question_id}`;

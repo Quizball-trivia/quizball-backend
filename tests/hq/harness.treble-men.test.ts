@@ -84,12 +84,20 @@ describe('a new list of footballers', () => {
     const moved = movedPlayers(
       now,
       [
-        // Active player leaves Mossford ENG 0 in January
-        { name: 'Vento ENG 0', fromClub: 'Mossford ENG 0', toClub: 'Velmar City', day: '2027-01-10', sentAt: '2027-01-11T08:00:00Z' },
+        // Active player leaves Mossford ENG 0 in January (confirmed state + moved date + matching fromClub)
+        { name: 'Vento ENG 0', fromClub: 'Mossford ENG 0', toClub: 'Velmar City', day: '2027-01-10', dayKind: 'moved', state: 'counted', sentAt: '2027-01-11T08:00:00Z' },
+        // Namesake moving between two UNRELATED clubs after rosterDay -> MUST NOT flag!
+        { name: 'Vento ENG 1', fromClub: 'Unrelated FC', toClub: 'Another Unrelated FC', day: '2027-01-12', dayKind: 'moved', state: 'counted', sentAt: '2027-01-12T08:00:00Z' },
+        // Uncertain transfer state ('unsure' / 'unknown') -> MUST NOT flag!
+        { name: 'Vento ENG 2', fromClub: 'Mossford ENG 2', toClub: 'Rumour FC', day: '2027-01-12', dayKind: 'moved', state: 'unsure', sentAt: '2027-01-12T08:00:00Z' },
+        // Move strictly before rosterDay -> predates roster, MUST NOT flag!
+        { name: 'Vento ENG 3', fromClub: 'Mossford ENG 0', toClub: 'Old Move FC', day: '2026-08-01', dayKind: 'moved', state: 'counted', sentAt: '2026-08-02T08:00:00Z' },
+        // News date (dayKind: 'news') with matching fromClub flags without treating the news date as move day
+        { name: 'Vento BRA 0', fromClub: 'Mossford BRA 0', toClub: 'Solana SC', day: '2027-01-15', dayKind: 'news', state: 'waits', sentAt: '2027-01-15T08:00:00Z' },
         // Active player transferred earlier and later confirmed at his listed club -> NOT stale
-        { name: 'Vento ESP 0', fromClub: 'Old Club', toClub: 'Mossford ESP 0', day: '2027-01-05', sentAt: '2027-01-06T08:00:00Z' },
+        { name: 'Vento ESP 0', fromClub: 'Old Club', toClub: 'Mossford ESP 0', day: '2027-01-05', dayKind: 'moved', state: 'counted', sentAt: '2027-01-06T08:00:00Z' },
         // Legend moved clubs historically -> legends square is skipped
-        { name: 'Vento LEG 0', fromClub: 'Mossford LEG 0', toClub: 'Another Club', day: '2027-01-10', sentAt: '2027-01-11T08:00:00Z' },
+        { name: 'Vento LEG 0', fromClub: 'Mossford LEG 0', toClub: 'Another Club', day: '2027-01-10', dayKind: 'moved', state: 'counted', sentAt: '2027-01-11T08:00:00Z' },
       ],
       [
         // Active player retired in football_players
@@ -106,6 +114,7 @@ describe('a new list of footballers', () => {
       { id: 'ENG-0', name: 'Vento ENG 0', league: 'ENG', club: 'Mossford ENG 0', nowClub: 'Velmar City', day: '2027-01-10', why: 'joined Velmar City on 2027-01-10' },
       { id: 'ITA-0', name: 'Vento ITA 0', league: 'ITA', club: 'Mossford ITA 0', nowClub: 'retired', day: null, why: 'retired' },
       { id: 'GER-0', name: 'Vento GER 0', league: 'GER', club: 'Mossford GER 0', nowClub: 'Nordheim SC', day: null, why: 'now at Nordheim SC' },
+      { id: 'BRA-0', name: 'Vento BRA 0', league: 'BRA', club: 'Mossford BRA 0', nowClub: 'Solana SC', day: null, why: 'joined Solana SC' },
     ]);
   });
 });
@@ -205,20 +214,22 @@ describe.skipIf(!url)('the lists, on real Postgres', () => {
     expect(items[0]!.lines[0]).toEqual({ text: 'Vento ENG 0, Mossford ENG 0: 10 points', mark: null });
   });
 
-  it('flags footballers on the live list who transferred in harness.transfers', async () => {
-    await db.sql`DELETE FROM harness.transfers WHERE id = 'test-treble-jan-1'`;
+  it('flags footballers on the live list who transferred in harness.transfers and ignores unsure/namesake rows', async () => {
+    await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3')`;
     try {
       expect(await trebleMen.staleClubs(db.sql as never)).toEqual({ listId: 'roster-2026-12-28', moved: [] });
       await db.sql`
-        INSERT INTO harness.transfers (season, id, name, from_club, to_club, league, kind, day, games, state, sent_at)
-        VALUES (2026, 'test-treble-jan-1', 'Vento ENG 0', 'Mossford ENG 0', 'Velmar City', 'eng', 'move', '2027-01-12', 1, 'counted', now())`;
+        INSERT INTO harness.transfers (season, id, name, from_club, to_club, league, kind, day, day_kind, games, state, sent_at) VALUES
+          (2026, 'test-treble-jan-1', 'Vento ENG 0', 'Mossford ENG 0', 'Velmar City', 'eng', 'move', '2027-01-12', 'moved', 1, 'counted', now()),
+          (2026, 'test-treble-jan-2', 'Vento ENG 1', 'Unrelated Club', 'Another Club', 'eng', 'move', '2027-01-12', 'moved', 1, 'counted', now()),
+          (2026, 'test-treble-jan-3', 'Vento ENG 2', 'Mossford ENG 2', 'Rumour Club', 'eng', 'move', '2027-01-12', 'moved', 0, 'unsure', now())`;
       const res = await trebleMen.staleClubs(db.sql as never);
       expect(res.listId).toBe('roster-2026-12-28');
       expect(res.moved).toEqual([
         expect.objectContaining({ id: 'ENG-0', name: 'Vento ENG 0', club: 'Mossford ENG 0', nowClub: 'Velmar City', day: '2027-01-12' }),
       ]);
     } finally {
-      await db.sql`DELETE FROM harness.transfers WHERE id = 'test-treble-jan-1'`;
+      await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3')`;
     }
   });
 

@@ -87,11 +87,34 @@ export function menState(roster: Roster, said: readonly LeagueWord[], marked: re
 }
 
 /** A transfer row from harness.transfers (sent daily by the Transfer Watcher). */
-export interface TransferMove { name: string; fromClub: string; toClub: string; day: string | null; sentAt?: string | null }
+export interface TransferMove {
+  name: string;
+  fromClub: string;
+  toClub: string;
+  day: string | null;
+  dayKind?: 'moved' | 'news' | null;
+  state?: 'counted' | 'missing' | 'waits' | 'unsure' | 'unknown';
+  sentAt?: string | null;
+}
 /** A player row from public.football_players. */
 export interface PlayerClub { name: string; currentClub: string | null; activeStatus: string }
 /** A footballer on Football Treble's active board whose club is out of date. */
 export interface MovedMan { id: string; name: string; league: string; club: string; nowClub: string; day: string | null; why: string }
+
+const CONFIRMED_TRANSFER_STATES = new Set(['counted', 'missing', 'waits']);
+
+/** Bounded lookup keys (lowercase raw + folded) for the non-legend footballers on a Treble roster (at most 200 players). */
+export function rosterLookupNames(roster: Roster): string[] {
+  const out = new Set<string>();
+  for (const p of roster.players) {
+    if (p.league === 'LEG') continue;
+    const raw = p.name.trim().toLowerCase();
+    const folded = searchName(p.name);
+    if (raw) out.add(raw);
+    if (folded) out.add(folded);
+  }
+  return [...out];
+}
 
 const CLUB_NOISE = new Set(['fc', 'cf', 'sc', 'ac', 'afc', 'cd', 'rc', 'sv', 'as', 'ss', 'ud', 'us', 'sk', 'fk', 'nk', 'bk', 'ca', 'ec', 'se', 'cr', 'club', 'de', 'football', 'futbol']);
 const clubCore = (club: string): string => {
@@ -113,8 +136,13 @@ export function sameClub(a: string, b: string): boolean {
 }
 
 /**
- * Pure: footballers on Football Treble's live list whose club no longer matches transfer records or current-club records.
- * Legends (`league === 'LEG'`) are skipped because they are intentionally listed at the club they are remembered for.
+ * Pure: footballers on Football Treble's live list whose club no longer matches confirmed transfer records or unique
+ * current-club records.
+ * - Legends (`league === 'LEG'`) are skipped because they are intentionally listed at the club they are remembered for.
+ * - Transfers require confirmed state (`counted`/`missing`/`waits`) AND `fromClub` matching the listed club so a
+ *   namesake moving between two unrelated clubs never triggers a false alarm.
+ * - `dayKind === 'news'` is never treated as an actual transfer date; a confirmed `'moved'` date strictly before
+ *   `rosterDay` is ignored as predating the roster.
  */
 export function movedPlayers(
   roster: Roster,
@@ -124,15 +152,17 @@ export function movedPlayers(
 ): MovedMan[] {
   const byTransfer = new Map<string, TransferMove[]>();
   for (const t of transfers) {
+    if (t.state && !CONFIRMED_TRANSFER_STATES.has(t.state)) continue;
     const key = searchName(t.name);
     if (!key) continue;
     const list = byTransfer.get(key) ?? [];
     list.push(t);
     byTransfer.set(key, list);
   }
-  // Newest transfer first per player.
+  // Newest confirmed move date (ignoring news dates) or sentAt first per player.
+  const moveDate = (t: TransferMove) => (t.dayKind === 'moved' && t.day ? t.day : '');
   for (const list of byTransfer.values()) {
-    list.sort((a, b) => (b.day ?? '').localeCompare(a.day ?? '') || (b.sentAt ?? '').localeCompare(a.sentAt ?? ''));
+    list.sort((a, b) => moveDate(b).localeCompare(moveDate(a)) || (b.sentAt ?? '').localeCompare(a.sentAt ?? ''));
   }
 
   // Only trust football_players rows whose normalized name is unique (avoids false alarms on namesakes).
@@ -149,20 +179,24 @@ export function movedPlayers(
   for (const p of roster.players) {
     if (p.league === 'LEG') continue;
     const key = searchName(p.name);
-    const playerTransfers = byTransfer.get(key);
-    const latest = playerTransfers?.[0];
+    const playerTransfers = byTransfer.get(key) ?? [];
+    // Only consider transfers tied to this player's listed club (either leaving it or arriving at it).
+    const relevant = playerTransfers.filter(
+      (t) => (t.fromClub.trim() && sameClub(t.fromClub, p.club)) || (t.toClub.trim() && sameClub(t.toClub, p.club)),
+    );
+    const latest = relevant[0];
     if (latest && latest.toClub.trim()) {
-      const leftThisClub = !!latest.fromClub.trim() && sameClub(latest.fromClub, p.club);
-      const afterRoster = !!rosterDay && !!latest.day && latest.day >= rosterDay;
-      if ((leftThisClub || afterRoster) && !sameClub(latest.toClub, p.club)) {
+      // Latest confirmed transfer shows he arrived at p.club already: do not override with a potentially older football_players row.
+      if (sameClub(latest.toClub, p.club)) continue;
+      const movedDay = latest.dayKind === 'moved' ? latest.day : null;
+      const predatesRoster = !!rosterDay && !!movedDay && movedDay < rosterDay;
+      if (!predatesRoster && latest.fromClub.trim() && sameClub(latest.fromClub, p.club)) {
         moved.push({
-          id: p.id, name: p.name, league: p.league, club: p.club, nowClub: latest.toClub.trim(), day: latest.day,
-          why: `joined ${latest.toClub.trim()}${latest.day ? ` on ${latest.day}` : ''}`,
+          id: p.id, name: p.name, league: p.league, club: p.club, nowClub: latest.toClub.trim(), day: movedDay,
+          why: `joined ${latest.toClub.trim()}${movedDay ? ` on ${movedDay}` : ''}`,
         });
         continue;
       }
-      // Latest transfer confirms he is at p.club already: do not override with a potentially older football_players row.
-      if (sameClub(latest.toClub, p.club)) continue;
     }
 
     const candidates = clubMatches.get(key);

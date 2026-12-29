@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { cardDetectiveCalendar, cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { normalizeAnswerString } from '../daily-challenges/answer-normalize.js';
-import { prepareCardName, preparedNamesClash, type PreparedCardName } from '../daily-challenges/verified/answer-matching.js';
+import { prepareCardName, preparedNamesSlipClash, type PreparedCardName } from '../daily-challenges/verified/answer-matching.js';
 import { cardWords, CARD_LOCALES, nameIn, type CardWords } from '../daily-challenges/card-detective.words.js';
 import { contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
 import { daysApart, foldText, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
@@ -249,29 +249,6 @@ export const answersOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted'>): Se
 type Named = Pick<CardRow, 'id' | 'name' | 'name_ka' | 'accepted'>;
 const cardAccepted = (c: Named): string[] => [c.name, c.name_ka ?? '', ...c.accepted].filter(Boolean);
 
-/** Pure: whether the game takes a name of one card (whole or any surname ending, including multi-word) for the other, or one slip for both. Uses the gameplay matcher's own forms. */
-export function mixing(cards: ReadonlyMap<string, Named>): (a: string, b: string) => boolean {
-  const prepared = new Map<string, PreparedCardName>();
-  const of = (id: string): PreparedCardName => {
-    let info = prepared.get(id);
-    if (!info) {
-      info = prepareCardName(cardAccepted(cards.get(id)!));
-      prepared.set(id, info);
-    }
-    return info;
-  };
-  const known = new Map<string, boolean>();
-  return (a, b) => {
-    const key = a < b ? `${a} ${b}` : `${b} ${a}`;
-    let same = known.get(key);
-    if (same === undefined) {
-      same = preparedNamesClash(of(a), of(b));
-      known.set(key, same);
-    }
-    return same;
-  };
-}
-
 /**
  * Precomputes all conflicting card pairs in `pacer()` slices BEFORE dealing so that NO search step ever compares names.
  * Returns an O(1) lookup function `(a, b) => boolean`.
@@ -279,14 +256,24 @@ export function mixing(cards: ReadonlyMap<string, Named>): (a: string, b: string
 export async function precomputeMixing(
   cards: ReadonlyMap<string, Named>,
   ids: readonly string[] = [...cards.keys()],
-  pace: () => Promise<void> = pacer(6),
+  pace: () => Promise<void> = pacer(5),
 ): Promise<(a: string, b: string) => boolean> {
   const uniqueIds = [...new Set(ids)].filter((id) => cards.has(id));
   const prepared: Array<{ id: string; info: PreparedCardName }> = [];
+  const exactIndex = new Map<string, string[]>();
+  const phraseIndex = new Map<string, string[]>();
+  const addIndex = (map: Map<string, string[]>, key: string, id: string) => {
+    let list = map.get(key);
+    if (!list) { list = []; map.set(key, list); }
+    list.push(id);
+  };
   for (let i = 0; i < uniqueIds.length; i += 1) {
     const id = uniqueIds[i]!;
-    prepared.push({ id, info: prepareCardName(cardAccepted(cards.get(id)!)) });
-    if ((i & 3) === 3) await pace();
+    const info = prepareCardName(cardAccepted(cards.get(id)!));
+    prepared.push({ id, info });
+    for (const t of info.exact) addIndex(exactIndex, t, id);
+    for (const p of info.phrases) addIndex(phraseIndex, p, id);
+    if ((i & 7) === 7) await pace();
   }
   const conflicts = new Map<string, Set<string>>();
   const mark = (a: string, b: string) => {
@@ -297,12 +284,25 @@ export async function precomputeMixing(
     if (!sb) { sb = new Set(); conflicts.set(b, sb); }
     sb.add(a);
   };
+  let seenKeys = 0;
+  for (const map of [exactIndex, phraseIndex]) {
+    for (const list of map.values()) {
+      if (list.length > 1) {
+        for (let i = 0; i < list.length; i += 1) {
+          for (let j = i + 1; j < list.length; j += 1) mark(list[i]!, list[j]!);
+        }
+      }
+      seenKeys += 1;
+      if ((seenKeys & 255) === 255) await pace();
+    }
+  }
   for (let i = 0; i < prepared.length; i += 1) {
     const x = prepared[i]!;
+    const xSet = conflicts.get(x.id);
     for (let j = i + 1; j < prepared.length; j += 1) {
       const y = prepared[j]!;
-      if (preparedNamesClash(x.info, y.info)) mark(x.id, y.id);
-      if ((j & 3) === 3) await pace();
+      if (!xSet?.has(y.id) && preparedNamesSlipClash(x.info, y.info)) mark(x.id, y.id);
+      if ((j & 15) === 15) await pace();
     }
     await pace();
   }
@@ -313,8 +313,44 @@ export async function precomputeMixing(
 export const languagesOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted' | 'nation' | 'league' | 'club'>, words: CardWords): string[] =>
   CARD_LOCALES.filter((l) => nameIn(r, l) !== null && words.has('nation', r.nation, l) && words.has('league', r.league, l) && words.has('club', r.club, l));
 
+/**
+ * Prepares playable PoolCards from raw card rows in cooperative `pacer()` slices so normalizing hundreds of multilingual
+ * cards never blocks the game server (used during both dealing and publication spoilt checks).
+ */
+export async function preparePoolCards<R extends Pick<CardRow, 'id' | 'source_key' | 'edition' | 'name' | 'name_ka' | 'accepted' | 'difficulty' | 'nation' | 'league' | 'club' | 'photo_id'>>(
+  rows: readonly R[],
+  played: ReadonlyMap<string, { plays: number; solved: number }>,
+  words: CardWords | null,
+  pace: () => Promise<void> = pacer(5),
+): Promise<{ cards: PoolCard[]; levels: Map<string, CardLevel>; rows: Map<string, R> }> {
+  const up = new Map<string, string>();
+  const root = (k: string): string => { const p = up.get(k); if (p === undefined || p === k) return k; const r = root(p); up.set(k, r); return r; };
+  const rowMap = new Map<string, R>();
+  const levels = new Map<string, CardLevel>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!;
+    rowMap.set(r.id, r);
+    const stat = played.get(r.id);
+    levels.set(r.id, levelOf(r.difficulty, stat?.plays ?? 0, stat?.solved ?? 0));
+    const number = r.source_key.split(':')[2];
+    for (const k of [`name:${foldText(r.name)}`, ...(r.photo_id ? [`man:${r.photo_id}`] : []), ...(number && /^\d+$/.test(number) ? [`man:${number}`] : [])]) {
+      up.set(root(k), root(`card:${r.id}`));
+    }
+    if ((i & 7) === 7) await pace();
+  }
+  const cards: PoolCard[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const r = rows[i]!;
+    if (!words || languagesOf(r, words).length === CARD_LOCALES.length) {
+      cards.push({ id: r.id, edition: r.edition, level: levels.get(r.id)!, man: root(`card:${r.id}`), answers: answersOf(r) });
+    }
+    if ((i & 3) === 3) await pace();
+  }
+  return { cards, levels, rows: rowMap };
+}
+
 interface Facts { cards: PoolCard[]; rows: Map<string, CardRow>; levels: Map<string, CardLevel>; uses: CardUse[]; words: CardWords; sibling: Map<string, Set<string>> }
-async function cardFacts(tx: Db, days: readonly string[]): Promise<Facts> {
+async function cardFacts(tx: Db, days: readonly string[], pace: () => Promise<void> = pacer(5)): Promise<Facts> {
   const rows = await tx<CardRow[]>`SELECT id::text AS id, source_key, edition, edition_label, name, name_ka, accepted, overall, position, nation, nation_code, league, club, photo_id, difficulty, pac, sho, pas, dri, def, phy FROM fifa_cards WHERE is_active`;
   const played = new Map((await tx<Array<{ id: string; plays: number; solved: number }>>`
     SELECT card_id::text AS id, count(*)::int AS plays, (count(*) FILTER (WHERE solved))::int AS solved FROM daily_challenge_card_outcomes WHERE coins_left IS NOT NULL GROUP BY 1`).map((r) => [r.id, r]));
@@ -322,15 +358,14 @@ async function cardFacts(tx: Db, days: readonly string[]): Promise<Facts> {
   const others = await tx<Array<{ day: string; name: string; name_ka: string | null; accepted: string[] }>>`
     SELECT s.challenge_day::text AS day, c.name, c.name_ka, c.accepted FROM daily_fifa_card_sets s JOIN fifa_cards c ON c.id = ANY(s.card_ids) WHERE s.challenge_day = ANY(${[...days]}::date[])`;
   const words = await cardWords(tx);
-  const men = menOf(rows);
-  const levels = new Map(rows.map((r) => [r.id, levelOf(r.difficulty, played.get(r.id)?.plays ?? 0, played.get(r.id)?.solved ?? 0)]));
+  const { cards, levels, rows: rowMap } = await preparePoolCards(rows, played, words, pace);
   const sibling = new Map<string, Set<string>>();
-  for (const o of others) sibling.set(o.day, new Set([...(sibling.get(o.day) ?? []), ...answersOf(o)]));
-  return {
-    rows: new Map(rows.map((r) => [r.id, r])), levels, uses: [...uses], words, sibling,
-    // A card that some language cannot show is not dealt.
-    cards: rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length).map((r) => ({ id: r.id, edition: r.edition, level: levels.get(r.id)!, man: men.get(r.id)!, answers: answersOf(r) })),
-  };
+  for (let i = 0; i < others.length; i += 1) {
+    const o = others[i]!;
+    sibling.set(o.day, new Set([...(sibling.get(o.day) ?? []), ...answersOf(o)]));
+    if ((i & 3) === 3) await pace();
+  }
+  return { rows: rowMap, levels, uses: [...uses], words, sibling, cards };
 }
 
 const shown = (r: CardRow, f: Pick<Facts, 'levels' | 'words'>): Shown => ({
@@ -353,13 +388,15 @@ const rowOf = (day: string, cards: Shown[]): MadeDay => {
 
 /** The days, nearest first. A day that is stored already keeps the cards nobody turned down, when somebody turned one down; otherwise all ten are new. */
 async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
-  const f = await cardFacts(tx, days);
+  const breathe = pacer(5);
+  const f = await cardFacts(tx, days, breathe);
   const playable = new Set(f.cards.map((c) => c.id));
   const uses = [...f.uses];
-  const breathe = pacer(6);
   // Precompute all name-clash pairs in <= 10 ms slices BEFORE dealing so no search step compares names.
   const mixed = await precomputeMixing(f.rows, f.cards.map((c) => c.id), breathe);
-  const keeps = new Map(days.map((day) => {
+  const keeps = new Map<string, string[]>();
+  for (const day of days) {
+    await breathe();
     const now = f.uses.find((u) => u.day === day)?.ids ?? [];
     const fine = (id: string) => playable.has(id) && !avoid.has(id);
     const good = now.filter(fine);
@@ -367,8 +404,8 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
     const there = stays && givenSince(stays.row, f.uses);
     const ids = stays ? idsOf(stays.row.content).filter((id) => stays.keys.has(id) && fine(id) && !there!.has(id)) : good.length < now.length ? good : [];
     // Two cards the game takes for one another are not asked on one day: the second one waits for another.
-    return [day, ids.reduce<string[]>((all, id) => (all.some((x) => mixed(x, id)) ? all : [...all, id]), [])];
-  }));
+    keeps.set(day, ids.reduce<string[]>((all, id) => (all.some((x) => mixed(x, id)) ? all : [...all, id]), []));
+  }
   const dealt: CardUse[] = [];
   for (const day of days) {
     await breathe();
@@ -380,10 +417,13 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
     uses.push({ day, ids });
     dealt.push({ day, ids });
   }
-  return dealt.map(({ day, ids }) => {
+  const out: MadeDay[] = [];
+  for (const { day, ids } of dealt) {
+    await breathe();
     const others = otherDays(uses, day);
-    return rowOf(day, ids.map((id) => ({ ...shown(f.rows.get(id)!, f), on: others(id) })));
-  });
+    out.push(rowOf(day, ids.map((id) => ({ ...shown(f.rows.get(id)!, f), on: others(id) }))));
+  }
+  return out;
 }
 
 /** Pure: the cards of a dealt day that another day got since. */
@@ -419,11 +459,13 @@ export const CARD_DETECTIVE: DayMaker = {
 
   /** A card that was switched off, that a language lost, or that another day got, while the day was read. */
   async spoilt(tx, rows) {
-    const { cards, uses } = await cardFacts(tx, rows.map((r) => r.day));
+    const breathe = pacer(5);
+    const { cards, uses } = await cardFacts(tx, rows.map((r) => r.day), breathe);
     const playable = new Set(cards.map((c) => c.id));
     const dealt = uses.filter((u) => !rows.some((r) => r.day === u.day));
     const out = new Set<string>();
     for (const row of rows) {
+      await breathe();
       const ids = idsOf(row.content);
       if (ids.some((id) => !playable.has(id)) || givenSince(row, dealt).size) out.add(row.day);
       else dealt.push({ day: row.day, ids });

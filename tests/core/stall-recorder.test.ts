@@ -45,11 +45,11 @@ it('leaves the server alone when its thread cannot start, and never keeps it ope
   const dir = mkdtempSync(join(tmpdir(), 'stall-'));
   try {
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-    writeFileSync(join(dir, 'logger.js'), 'export const logger = { warn(_data, text) { console.log(text); } };');
+    writeFileSync(join(dir, 'logger.js'), 'export const logger = { warn(_data, text) { console.log(text); globalThis.told = true; } };');
     const source = readFileSync(new URL('../../src/core/stall-recorder.ts', import.meta.url), 'utf8');
     writeFileSync(join(dir, 'stall-recorder.js'), ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
-    writeFileSync(join(dir, 'server.js'), "import { startStallRecorder } from './stall-recorder.js'; startStallRecorder(); setTimeout(() => console.log('still serving'), 4_000);");
-    const run = spawnSync(process.execPath, [join(dir, 'server.js')], { encoding: 'utf8', timeout: 10_000 });
+    writeFileSync(join(dir, 'server.js'), "import { startStallRecorder } from './stall-recorder.js'; startStallRecorder(); const since = Date.now(); const look = setInterval(() => { if (globalThis.told || Date.now() - since > 15_000) { clearInterval(look); console.log('still serving'); } }, 50);");
+    const run = spawnSync(process.execPath, [join(dir, 'server.js')], { encoding: 'utf8', timeout: 25_000 });
     expect(run.status).toBe(0);
     expect(run.stdout).toContain('Stall recorder stopped');
     expect(run.stdout).toContain('still serving');

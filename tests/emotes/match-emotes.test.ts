@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const db = vi.hoisted(() => ({ rows: [] as unknown[], fail: false }));
 vi.mock('../../src/db/index.js', () => ({ sql: async () => { if (db.fail) throw new Error('down'); return db.rows; } }));
-const rank = vi.hoisted(() => ({ table: null as null | { game_key: string; seats: { userId: string; kind?: string }[] }, live: true }));
-vi.mock('../../src/modules/rank/rank.repo.js', () => ({ rankRepo: { pinnedTable: async () => rank.table, gridContest: async (id: string) => `series-of-${id}`, tableIsLive: async () => rank.live } }));
+const rank = vi.hoisted(() => ({ table: null as null | { game_key: string; seats: { userId: string; kind?: string }[] }, live: true, unreadable: false }));
+vi.mock('../../src/modules/rank/rank.repo.js', () => ({ rankRepo: { pinnedTable: async () => rank.table, gridContest: async (id: string) => `series-of-${id}`, tableIsLive: async () => { if (rank.unreadable) throw new Error('down'); return rank.live; } } }));
 
 const { matchEmotesRealtimeService: service } = await import('../../src/realtime/services/match-emotes-realtime.service.js');
 const { boughtEmotes, boughtEmotesOrNone, firstTimeSaid } = await import('../../src/modules/emotes/emotes.service.js');
@@ -24,6 +24,7 @@ beforeEach(() => {
   db.fail = false;
   db.rows = [bought('me', ['yawn', 'robbed', 'not-a-thing'])];
   rank.live = true;
+  rank.unreadable = false;
   rank.table = { game_key: 'zone_match', seats: [{ userId: 'me' }, { userId: 'rival' }] };
   vi.useFakeTimers();
   vi.setSystemTime(1_800_000_000_000 + match * 60_000);
@@ -48,6 +49,10 @@ describe('match emotes', () => {
     const { io, socket, sent, asked } = setup();
     rank.live = false;
     await service.handleSend(io, socket, { ...asked, kind: 'robbed' });
+    expect(sent).toEqual([]);
+    vi.setSystemTime(Date.now() + 2_000);
+    rank.unreadable = true;
+    await service.handleSend(io, socket, { ...asked, kind: 'yawn' });
     expect(sent).toEqual([]);
   });
 

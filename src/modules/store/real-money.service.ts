@@ -1353,11 +1353,12 @@ export const realMoneyService = {
         const quote = parseQuote(purchase.grant_quote);
         const value = new Map(quote.items.map((item) => [item.productId, item.value]));
         const kits = quote.kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
-        const sharedByLiveKit = (item: { slug: string; productId: string }) => kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)));
+        const sharedByLiveKit = (item: { slug: string; productId: string }) => kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug)));
         // What stayed for another kit went with that kit if it was refunded since: this one, paid again, gives it back.
         const stayed = kits.length === 0 ? [] : quote.items.filter((item) => before.itemsRetained.includes(item.slug))
           .map(({ slug, productId, quantity }) => ({ slug, productId, quantity }));
-        const retained = new Set(stayed.map((item) => item.productId));
+        // (Taken with the other kit and held again: a copy they have bought since, which is not this kit's to take later.)
+        const retained = new Set(stayed.filter((item) => !kits.some((kit) => kit.took.has(item.productId))).map((item) => item.productId));
         const items = byProductId([...before.items, ...stayed]);
         const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         let valueBackMinor = 0;
@@ -1606,7 +1607,7 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
     // out for, nor paid out twice when they were bought with coins meanwhile.
     const otherKits = quote.kit ? (await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id)).filter((kit) => kit.live) : [];
     for (const item of items) {
-      if (owned.has(item.productId) && (onlyNew || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId))))) {
+      if (owned.has(item.productId) && (onlyNew || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug))))) {
         // Earned by level or bought since the quote: never granted twice, and never paid as coins.
         result.skipped = [...(result.skipped ?? []), item.slug];
         continue;

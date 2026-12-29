@@ -31,6 +31,8 @@ export interface OtherFanKit {
   gave: ReadonlySet<string>;
   paid: ReadonlySet<string>;
   skipped: ReadonlySet<string>;
+  /** What its refund took back out of the inventory. */
+  took: ReadonlySet<string>;
 }
 
 /** Season 3 real-money purchases: applied webhook events, purchases with their quote/result, once-only bundle claims. */
@@ -432,17 +434,18 @@ export const realMoneyRepo = {
    * another kit had given them (`skipped`, slugs).
    */
   async otherFanKitsInTx(tx: TransactionSql, userId: string, exceptPurchaseId: string): Promise<OtherFanKit[]> {
-    const rows = await tx.unsafe<Array<{ status: string; gave: string[]; paid: string[]; skipped: string[] }>>(
+    const rows = await tx.unsafe<Array<{ status: string; gave: string[]; paid: string[]; skipped: string[]; took: string[] }>>(
       `SELECT p.status,
               ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.grant_result->'items', '[]'::jsonb)) AS item) AS gave,
               ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.grant_result->'converted', '[]'::jsonb)) AS item) AS paid,
-              ARRAY(SELECT jsonb_array_elements_text(COALESCE(p.grant_result->'skipped', '[]'::jsonb))) AS skipped
+              ARRAY(SELECT jsonb_array_elements_text(COALESCE(p.grant_result->'skipped', '[]'::jsonb))) AS skipped,
+              ARRAY(SELECT item->>'productId' FROM jsonb_array_elements(COALESCE(p.clawback->'items', '[]'::jsonb)) AS item) AS took
        FROM store_purchases p
        WHERE p.user_id = $1 AND p.id <> $2 AND p.status IN ('completed', 'refunded')
          AND p.grant_quote ? 'kit' AND p.grant_result IS NOT NULL`,
       [userId, exceptPurchaseId]
     );
-    return rows.map((row) => ({ live: row.status === 'completed', gave: new Set(row.gave), paid: new Set(row.paid), skipped: new Set(row.skipped) }));
+    return rows.map((row) => ({ live: row.status === 'completed', gave: new Set(row.gave), paid: new Set(row.paid), skipped: new Set(row.skipped), took: new Set(row.took) }));
   },
 
   /** Inventory rows of these products, locked, in product-id order (the order every inventory writer uses). */

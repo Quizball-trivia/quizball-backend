@@ -1551,6 +1551,44 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await coins(me.id)).toBe(10_000 + (firstDisputed ? 0 : await extrasPaid(club.sessionId)));
     });
 
+    const disputeOf = (session: ReturnType<typeof stripe.paid>) => {
+      const pi = session.payment_intent as string;
+      const dispute = stripe.dispute(pi, 'lost');
+      const settle = async (status: 'lost' | 'won') => {
+        dispute.status = status;
+        await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.dispute.closed' }, pi);
+      };
+      return settle;
+    };
+
+    it('shirts bought with coins between two kits are paid out once, also when a dispute over the first is won later', async () => {
+      const { me, nations, club } = await twoKits();
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      const dispute = disputeOf(first);
+      await dispute('lost');
+      for (const slug of HOME) await grant(me.id, slug);
+      await fulfil(second);
+      const before = await coins(me.id);
+      await dispute('won');
+      expect(await coins(me.id)).toBe(before + 10_000);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+    });
+
+    it('shirts bought with coins after both kits were reversed stay when the one won back is refunded in the end', async () => {
+      const { me, nations, club } = await twoKits();
+      const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(first);
+      await fulfil(second);
+      const dispute = disputeOf(first);
+      await dispute('lost');
+      await refund(second);
+      for (const slug of HOME) await grant(me.id, slug);
+      await dispute('won');
+      await refund(first);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+    });
+
     it('a changed club refuses the old quote; a payment already open still gives the kit it was for', async () => {
       const me = await fan('Arsenal', 'BR');
       const old = await offer(me.id, KIT);

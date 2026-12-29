@@ -86,7 +86,7 @@ export const matchEmotesRealtimeService = {
       if (!(FREE_WORDS[table.game] as readonly string[]).includes(data.kind) && !(await emotesOf(table.game, userId, now)).includes(data.kind)) return;
       if (!emoteDue(table.contest, userId, now) || !firstTimeSaid(table.contest, userId, data.kind, now)) return;
       // Not to somebody who has long gone on to something else.
-      if (!(await rankRepo.tableIsLive(data.source, data.matchId, RESULT_SECONDS).catch(() => true))) return;
+      if (!(await rankRepo.tableIsLive(data.source, data.matchId, RESULT_SECONDS))) return;
       const shown = shownAs(data, data.kind, userId, now);
       for (const seat of table.seats) io.to(`user:${seat}`).emit('match:emote', shown);
       const bot = table.bots.find((seat) => seat !== userId);

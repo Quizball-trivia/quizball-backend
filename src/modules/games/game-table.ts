@@ -267,11 +267,11 @@ export const GAME_TABLE = {
   },
   countdown: {
     name: 'Countdown', ids: { kind: 'countdown_list', daily: 'countdown', room: 'countdown', cards: ['daily-countdown'], reports: ['countdown', 'daily-challenges'], typed: ['countdown'] },
-    duties: { ...DRAFTS, alarm: open('G37'), page: listed, reports: listed, typed: open('G38'), stuck: ROOM },
+    duties: { ...DRAFTS, alarm: open('G37'), page: listed, reports: listed, typed: listed, stuck: ROOM },
   },
   'career-path': {
     name: 'Career Path', ids: { kind: 'career_path', daily: 'careerPath', room: 'career_path', cards: ['daily-careerPath'], reports: ['career-path', 'daily-challenges'], typed: ['career-path'] },
-    duties: { ...DRAFTS, alarm: open('G39'), page: listed, reports: listed, typed: open('G40'), stuck: ROOM },
+    duties: { ...DRAFTS, alarm: open('G39'), page: listed, reports: listed, typed: listed, stuck: ROOM },
   },
   'card-detective': {
     name: 'Card Detective', ids: { hq: 'card-detective', daily: 'cardDetective', cards: ['daily-cardDetective'], reports: ['daily-challenges'], typed: ['card-detective'], tables: ['card_detective_days'] },

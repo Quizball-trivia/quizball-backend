@@ -49,6 +49,17 @@ CREATE TABLE public.duel_participants (match_id uuid, user_id uuid);
 CREATE TABLE public.room_matches (id uuid, started_at timestamptz, created_at timestamptz, room_id uuid, game text);
 CREATE TABLE public.room_seats (match_id uuid, user_id uuid, room_id uuid, admitted boolean DEFAULT true);
 CREATE TABLE public.minuto_runs (user_id uuid, guest_id uuid, created_at timestamptz);
+DO $$ DECLARE t text; BEGIN
+  FOREACH t IN ARRAY ARRAY['squad_spin_rounds', 'trivia_mines_rounds', 'free_kicks_rounds', 'road_to_goal_rounds'] LOOP
+    EXECUTE format('CREATE TABLE public.%I (user_id uuid, created_at timestamptz)', t);
+  END LOOP;
+  FOREACH t IN ARRAY ARRAY['buscaminas_runs', 'guess_the_goal_sessions', 'tenable_runs', 'shared_player_runs', 'sky_shot_runs',
+                           'ultimo_runs', 'pistas_runs', 'name_chain_runs', 'football_race_runs', 'codenames_runs',
+                           'dato_falso_runs', 'conexiones_runs', 'darts501_runs', 'grid_daily_runs',
+                           'draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge', 'draft_free_runs'] LOOP
+    EXECUTE format('CREATE TABLE public.%I (user_id uuid, guest_id uuid, created_at timestamptz)', t);
+  END LOOP;
+END $$;
 CREATE TABLE public.guest_journeys (guest_id uuid PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   guest_user_id uuid REFERENCES public.users(id) ON DELETE SET NULL,
   linked_user_id uuid REFERENCES public.users(id) ON DELETE SET NULL, linked_at timestamptz,
@@ -66,6 +77,7 @@ describe.skipIf(!ADMIN_URL)('new_daily_games template migration on real Postgres
   let admin: Sql;
   let sql: Sql;
   let beforeCoveragePistas: { game: string; missing_next_14_days: number; runs_out_on: string } | undefined;
+  let beforeActivity: Array<{ ident: string; mode: string }> = [];
 
   beforeAll(async () => {
     admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
@@ -78,11 +90,15 @@ describe.skipIf(!ADMIN_URL)('new_daily_games template migration on real Postgres
     const hqFiles = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d+_hq_.*\.sql$/.test(f)).sort();
     for (const f of hqFiles) await loader.unsafe(readFileSync(join(MIGRATIONS_DIR, f), 'utf8'));
     await loader.unsafe(readFileSync(join(MIGRATIONS_DIR, '20261210120100_activity_sky_shot.sql'), 'utf8'));
-    // Snapshot existing reporting BEFORE applying the template migration
+    // Snapshot existing reporting (daily_coverage + audience.activity) BEFORE applying the template migration
     const [{ today }] = await loader<Array<{ today: string }>>`SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date::text AS today`;
     await loader`INSERT INTO public.pistas_days (day) VALUES (${today}::date + 1) ON CONFLICT DO NOTHING`;
+    const existingUser = randomUUID();
+    await loader`INSERT INTO public.users (id, nickname) VALUES (${existingUser}, 'existing-player')`;
+    await loader`INSERT INTO public.pistas_runs (user_id, created_at) VALUES (${existingUser}, now())`;
     beforeCoveragePistas = (await loader<Array<{ of: Array<{ game: string; missing_next_14_days: number; runs_out_on: string }> }>>`SELECT hq.daily_coverage() AS of`)[0]!
       .of.find((g) => g.game === 'pistas');
+    beforeActivity = await loader<Array<{ ident: string; mode: string }>>`SELECT ident, mode FROM audience.activity(now() - interval '1 hour', now() + interval '1 hour') ORDER BY ident, mode`;
     await loader.unsafe(readFileSync(TEMPLATE_SQL, 'utf8'));
     await loader.end();
     sql = postgres(url.toString(), { max: 2, onnotice: () => {} });
@@ -106,7 +122,9 @@ describe.skipIf(!ADMIN_URL)('new_daily_games template migration on real Postgres
     expect(pistas).toEqual(beforeCoveragePistas);
     expect(pistas!.missing_next_14_days).toBeGreaterThanOrEqual(1);
     expect(pistas!.runs_out_on).toBe(today);
-    expect(await sql`SELECT * FROM audience.activity(now() - interval '1 hour', now() + interval '1 hour') WHERE mode = 'moon_ball'`).toEqual([]);
+    const afterActivity = await sql<Array<{ ident: string; mode: string }>>`SELECT ident, mode FROM audience.activity(now() - interval '1 hour', now() + interval '1 hour') ORDER BY ident, mode`;
+    expect(afterActivity).toEqual(beforeActivity);
+    expect(afterActivity).toHaveLength(1);
   });
 
   it('creates tables, default-off policies, scoped coverage, and activity wiring via harness.add_daily_game', async () => {
@@ -143,6 +161,8 @@ describe.skipIf(!ADMIN_URL)('new_daily_games template migration on real Postgres
     await sql`INSERT INTO public.moon_ball_days (day, number, content_version, content) VALUES (${startDay}::date, 1, 1, '{"parts":[]}'::jsonb)`;
     await sql`INSERT INTO public.moon_ball_runs (user_id, day, content_version, state, closes_at) VALUES (${uid}, ${startDay}::date, 1, '{}'::jsonb, ${startDay}::date + interval '2 days')`;
     expect(await sql`SELECT mode, user_id FROM harness.new_game_runs`).toEqual([{ mode: 'moon_ball', user_id: uid }]);
+    const aud = await sql<Array<{ user_id: string | null; mode: string }>>`SELECT user_id, mode FROM audience.activity(now() - interval '1 hour', now() + interval '1 hour') WHERE mode = 'moon_ball'`;
+    expect(aud).toEqual([{ user_id: uid, mode: 'moon_ball' }]);
     const activity = await sql<Array<{ ident: string; user_id: string | null }>>`SELECT ident, user_id FROM hq.activity_source_linked(now() - interval '1 hour', now() + interval '1 hour')`;
     expect(activity.some((r) => r.user_id === uid)).toBe(true);
   });

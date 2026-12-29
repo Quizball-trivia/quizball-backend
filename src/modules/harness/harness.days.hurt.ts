@@ -228,15 +228,23 @@ export const hurtDays = {
     }, 5_000);
   },
 
-  /** A person asks for the day to be made again. Refused while hurt.auto is OFF so requests never queue silently. */
+  /** A person asks for the day to be made again. Permission check (hurt.auto) and enqueue run in one atomic SQL statement. */
   async ask({ game, day, version }: HurtDay, by: string, now?: Date): Promise<{ asked: boolean }> {
     if (!canRemake(game)) throw new ConflictError('Days of this game are not made again by HQ.');
-    if ((await setting(sql, 'hurt.auto')) !== true) throw new ConflictError('Remakes are switched off (hurt.auto is off). Switch it on before asking to remake a day.');
     if (day < firstOpenDay(now ?? new Date())) throw new ConflictError('Too near: today and tomorrow stay as they are.');
-    const done = await sql`
-      UPDATE harness.hurt_days SET state = 'asked', asked_at = now(), asked_by = ${by}, tries = 0, plan = NULL, hash = NULL, claim = NULL, note = '', busy_until = NULL, changed_at = now()
-       WHERE game = ${game} AND day = ${day}::date AND version = ${version}::bigint AND state IN ('found', 'person')`;
-    if (done.count === 0) throw new ConflictError('This day changed meanwhile. Load the page again.');
+    const [res] = await sql<Array<{ allowed: boolean; updated: boolean }>>`
+      WITH gate AS (
+        SELECT value = 'true'::jsonb AS allowed FROM harness.policies WHERE key = 'hurt.auto' FOR SHARE
+      ), updated AS (
+        UPDATE harness.hurt_days
+           SET state = 'asked', asked_at = now(), asked_by = ${by}, tries = 0, plan = NULL, hash = NULL, claim = NULL, note = '', busy_until = NULL, changed_at = now()
+         WHERE EXISTS (SELECT 1 FROM gate WHERE gate.allowed)
+           AND game = ${game} AND day = ${day}::date AND version = ${version}::bigint AND state IN ('found', 'person')
+        RETURNING 1
+      )
+      SELECT coalesce((SELECT allowed FROM gate), false) AS allowed, EXISTS (SELECT 1 FROM updated) AS updated`;
+    if (!res?.allowed) throw new ConflictError('Remakes are switched off (hurt.auto is off). Switch it on before asking to remake a day.');
+    if (!res.updated) throw new ConflictError('This day changed meanwhile. Load the page again.');
     return { asked: true };
   },
 

@@ -1354,7 +1354,9 @@ export const realMoneyService = {
         const quote = parseQuote(purchase.grant_quote);
         const value = new Map(quote.items.map((item) => [item.productId, item.value]));
         const kits = quote.kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
-        const sharedByLiveKit = (item: { slug: string; productId: string }) => kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug)));
+        // (Shirts only: a celebration or an animation two kits both drew is paid out as coins.)
+        const shirts = new Set(quote.items.filter((item) => item.type === 'avatar').map((item) => item.productId));
+        const sharedByLiveKit = (item: { slug: string; productId: string }) => shirts.has(item.productId) && kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug)));
         // What stayed for another kit went with that kit if it was refunded since: this one, paid again, gives it back.
         const stayed = kits.length === 0 ? [] : quote.items.filter((item) => before.itemsRetained.includes(item.slug))
           .map(({ slug, productId, quantity }) => ({ slug, productId, quantity }));

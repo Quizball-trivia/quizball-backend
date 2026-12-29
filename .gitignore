@@ -72,6 +72,7 @@ scripts/badges/*
 !scripts/auction-beta-announcement-blast.ts
 # Migration runner — must ship in the deploy image (Railway preDeployCommand).
 !scripts/run-migrations.mjs
+!scripts/run-hq-db-suites.mjs
 !scripts/sky-shot-seed-days.ts
 !scripts/sky-shot-import-questions.ts
 !scripts/sky-shot-builder-inventory.ts

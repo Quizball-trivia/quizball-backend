@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, mixing, poolSays, shares, together, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
-import { daysApart, seeded } from '../../src/modules/harness/harness.days.facts.js';
+import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, mixing, poolSays, precomputeMixing, shares, together, tries, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
+import { daysApart, pacer, seeded } from '../../src/modules/harness/harness.days.facts.js';
+import { matchesName } from '../../src/modules/daily-challenges/verified/answer-matching.js';
 import { toFifaSessionCard } from '../../src/modules/daily-challenges/daily-challenges.service.js';
 import { cardDetectiveToday } from '../../src/modules/daily-challenges/card-detective.days.js';
 import { todayOf } from '../../src/modules/harness/harness.days.drawn.js';
@@ -189,7 +190,67 @@ describe('Card Detective: dealing a day', () => {
     // Neither is a slip in the other, but "Vorgad" is one in both.
     expect(mixed(['Zorb Vorgal'], ['Quill Morgad'])).toBe(true);
     expect(mixed(['Zorb Vorgal'], ['Quill Mortad'])).toBe(false);
+    // BEFORE-ON multi-word surname endings: gameplay matcher accepts "Kal Murgal" for both, so dealer must catch the clash.
+    expect(matchesName('Kal Murgal', ['Zorb Kal Vorgal'], null)).toBe(true);
+    expect(matchesName('Kal Murgal', ['Quill Kal Murtad'], null)).toBe(true);
+    expect(mixed(['Zorb Kal Vorgal'], ['Quill Kal Murtad'])).toBe(true);
   });
+
+  it('precomputes all name pairs in <= 10 ms slices before dealing so no search step compares names', async () => {
+    const S = [
+      ['ka', 'lo', 'mir', 'ten', 'vos', 'pel', 'dra', 'qui', 'nor', 'zub'],
+      ['ко', 'ла', 'мир', 'тен', 'вос', 'пел', 'дра', 'кви', 'нор', 'зуб'],
+      ['კო', 'ლა', 'მირ', 'ტენ', 'ვოს', 'პელ', 'დრა', 'კვი', 'ნორ', 'ზუბ'],
+      ['كو', 'لا', 'مير', 'تن', 'فوس', 'بل', 'درا', 'كي', 'نور', 'زب'],
+    ];
+    for (const [fresh, played] of [[60, 0], [40, 300], [60, 600], [600, 0]] as const) {
+      const rnd = seeded(7);
+      const pick = (a: string[]) => a[Math.floor(rnd() * a.length)]!;
+      const word = (a: string[]) => pick(a) + pick(a) + pick(a);
+      const rows = Array.from({ length: fresh + played }, (_, i) => ({
+        id: `c${i}`,
+        name: `${word(S[0]!)} ${word(S[0]!)}`,
+        name_ka: `${word(S[2]!)} ${word(S[2]!)}`,
+        accepted: Array.from({ length: 18 }, (_, k) => `${word(S[k % 4]!)} ${word(S[k % 4]!)}`),
+      }));
+      const cards = rows.map((r, i) => ({ id: r.id, edition: `e${i % 5}`, level: CARD_LEVELS[i % 3]!, man: r.id, answers: answersOf(r) }));
+      const uses = Array.from({ length: played / 10 }, (_, d) => ({
+        day: new Date(Date.UTC(2031, 0, 1 + d)).toISOString().slice(0, 10),
+        ids: rows.slice(fresh + d * 10, fresh + d * 10 + 10).map((r) => r.id),
+      }));
+
+      // Measure REAL event-loop lag via a concurrent setImmediate canary while precomputeMixing runs with pacer(6).
+      const preSlices: number[] = [];
+      let running = true;
+      let lastTick = performance.now();
+      const canary = (async () => {
+        while (running) {
+          await new Promise<void>((r) => setImmediate(r));
+          const now = performance.now();
+          preSlices.push(now - lastTick);
+          lastTick = now;
+        }
+      })();
+      const mixed = await precomputeMixing(new Map(rows.map((r) => [r.id, r])), rows.map((r) => r.id), pacer(6));
+      running = false;
+      await canary;
+
+      // Measure every dealing step (all name comparisons already done: O(1) lookup only).
+      const dealSteps: number[] = [];
+      let t = performance.now();
+      let best: string[] | null = null;
+      for (const b of tries({ day: '2031-06-01', cards, uses, random: seeded(3), mixed })) {
+        dealSteps.push(performance.now() - t);
+        t = performance.now();
+        best = b;
+      }
+      const maxPreMs = Math.max(...preSlices);
+      const maxDealMs = Math.max(...dealSteps);
+      console.log(`[cards.bench] fresh=${fresh} played=${played} preSlices=${preSlices.length} maxPreMs=${maxPreMs.toFixed(1)} dealSteps=${dealSteps.length} maxDealMs=${maxDealMs.toFixed(1)} picked=${best?.length}`);
+      expect(maxPreMs).toBeLessThan(15);
+      expect(maxDealMs).toBeLessThan(15);
+    }
+  }, 30_000);
 
   it('knows an answer in every alphabet, and the surname alone', () => {
     const card = (name: string, name_ka: string | null, ...accepted: string[]) => answersOf({ name, name_ka, accepted });

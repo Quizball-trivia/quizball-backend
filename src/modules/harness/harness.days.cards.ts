@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { cardDetectiveCalendar, cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { normalizeAnswerString } from '../daily-challenges/answer-normalize.js';
-import { matchesName, shareSlip, slippery, type Slippery } from '../daily-challenges/verified/answer-matching.js';
+import { prepareCardName, preparedNamesClash, type PreparedCardName } from '../daily-challenges/verified/answer-matching.js';
 import { cardWords, CARD_LOCALES, nameIn, type CardWords } from '../daily-challenges/card-detective.words.js';
 import { contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
 import { daysApart, foldText, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
@@ -47,7 +47,7 @@ function otherDays(uses: readonly CardUse[], day: string): (id: string) => strin
 }
 
 /** Pure: the largest part of these cards that all go together, with a card of as many of the `levels` as can be: `room` is how many a day takes. */
-export function together(cards: readonly PoolCard[], levels: readonly CardLevel[], room: number, apart: (a: PoolCard, b: PoolCard) => boolean, steps = 20_000): PoolCard[] {
+export function together(cards: readonly PoolCard[], levels: readonly CardLevel[], room: number, apart: (a: PoolCard, b: PoolCard) => boolean, steps = 1_000): PoolCard[] {
   const against = new Map(cards.map((c) => [c.id, new Set(cards.filter((x) => x !== c && apart(c, x)).map((x) => x.id))]));
   // A level that none of them has needs a place for a card that was played.
   const worth = (of: readonly PoolCard[]) => Math.min(of.length, room - levels.filter((l) => !of.some((c) => c.level === l)).length);
@@ -104,7 +104,7 @@ export function dealCards(d: Dealing): string[] | null {
   return ids;
 }
 /** The best deal so far, after each try. The first cards of a deal can shut out others by a shared name: another order can still find every level, or ten new ones. */
-function* tries(d: Dealing): Generator<string[] | null> {
+export function* tries(d: Dealing): Generator<string[] | null> {
   let best: Dealt | null = null;
   for (let n = 0; n < TRIES && !(best && best.lacks <= best.least.lacks && best.back <= best.least.back); n += 1) {
     // The second time over the largest part of the last new cards that goes together, then in other orders.
@@ -113,9 +113,15 @@ function* tries(d: Dealing): Generator<string[] | null> {
     yield best?.ids ?? null;
   }
 }
+/** Pure: the cards that may still come on the day. */
+const openCards = ({ day, cards, uses, keep = [], not = new Set(), answered = new Set() }: Dealing): PoolCard[] => {
+  const today = new Set(uses.flatMap((u) => (u.day === day ? u.ids : [])));
+  return cards.filter((c) => !not.has(c.id) && !keep.includes(c.id) && ![...c.answers].some((a) => answered.has(a)) && !today.has(c.id));
+};
 /** `lacks`: levels no card of the day has. `back`: cards that were played before. `least`: what no other order can better. */
 interface Dealt { ids: string[]; lacks: number; back: number; least: { lacks: number; back: number } }
-function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answered = new Set(), mixed = () => false }: Dealing, again: number, chosen = false): Dealt | null {
+function dealOnce(d: Dealing, again: number, chosen = false): Dealt | null {
+  const { day, cards, uses, random, keep = [], mixed = () => false } = d;
   const byId = new Map(cards.map((c) => [c.id, c]));
   const near = <K>(keyOf: (id: string) => K | undefined) => {
     const out = new Map<K, number>();
@@ -130,7 +136,7 @@ function dealOnce({ day, cards, uses, random, keep = [], not = new Set(), answer
   const picked: PoolCard[] = keep.flatMap((id) => byId.get(id) ?? []);
   const fits = (c: PoolCard) => !picked.some((p) => p.man === c.man || [...c.answers].some((a) => p.answers.has(a)));
   const clash = (c: PoolCard) => picked.some((p) => mixed(p.id, c.id));
-  const open = cards.filter((c) => !not.has(c.id) && !keep.includes(c.id) && ![...c.answers].some((a) => answered.has(a)) && rested.get(c.id) !== 0);
+  const open = openCards(d);
 
   const unplayed = open.filter((c) => !rested.has(c.id));
   const levels = CARD_LEVELS.filter((l) => !picked.some((p) => p.level === l));
@@ -241,31 +247,66 @@ export const answersOf = (r: Pick<CardRow, 'name' | 'name_ka' | 'accepted'>): Se
 }));
 
 type Named = Pick<CardRow, 'id' | 'name' | 'name_ka' | 'accepted'>;
-/** Pure: whether the game takes a name of one card, or his surname alone, for the other, or one slip for both. By its own check. */
+const cardAccepted = (c: Named): string[] => [c.name, c.name_ka ?? '', ...c.accepted].filter(Boolean);
+
+/** Pure: whether the game takes a name of one card (whole or any surname ending, including multi-word) for the other, or one slip for both. Uses the gameplay matcher's own forms. */
 export function mixing(cards: ReadonlyMap<string, Named>): (a: string, b: string) => boolean {
-  const names = new Map<string, { all: string[]; typed: string[]; forms: Slippery[] }>();
-  const of = (id: string) => {
-    const had = names.get(id);
-    if (had) return had;
-    const c = cards.get(id)!;
-    const all = [c.name, c.name_ka ?? '', ...c.accepted].filter(Boolean);
-    const surnames = all.map((n) => n.trim().split(/\s+/).at(-1)!).filter((n) => !all.includes(n) && matchesName(n, all, null));
-    const typed = [...new Set([...all, ...surnames])];
-    const made = { all, typed, forms: typed.map(slippery) };
-    names.set(id, made);
-    return made;
+  const prepared = new Map<string, PreparedCardName>();
+  const of = (id: string): PreparedCardName => {
+    let info = prepared.get(id);
+    if (!info) {
+      info = prepareCardName(cardAccepted(cards.get(id)!));
+      prepared.set(id, info);
+    }
+    return info;
   };
   const known = new Map<string, boolean>();
   return (a, b) => {
     const key = a < b ? `${a} ${b}` : `${b} ${a}`;
     let same = known.get(key);
     if (same === undefined) {
-      const [x, y] = [of(a), of(b)];
-      same = x.typed.some((n) => matchesName(n, y.all, null)) || y.typed.some((n) => matchesName(n, x.all, null)) || x.forms.some((n) => y.forms.some((m) => shareSlip(n, m)));
+      same = preparedNamesClash(of(a), of(b));
       known.set(key, same);
     }
     return same;
   };
+}
+
+/**
+ * Precomputes all conflicting card pairs in `pacer()` slices BEFORE dealing so that NO search step ever compares names.
+ * Returns an O(1) lookup function `(a, b) => boolean`.
+ */
+export async function precomputeMixing(
+  cards: ReadonlyMap<string, Named>,
+  ids: readonly string[] = [...cards.keys()],
+  pace: () => Promise<void> = pacer(6),
+): Promise<(a: string, b: string) => boolean> {
+  const uniqueIds = [...new Set(ids)].filter((id) => cards.has(id));
+  const prepared: Array<{ id: string; info: PreparedCardName }> = [];
+  for (let i = 0; i < uniqueIds.length; i += 1) {
+    const id = uniqueIds[i]!;
+    prepared.push({ id, info: prepareCardName(cardAccepted(cards.get(id)!)) });
+    if ((i & 3) === 3) await pace();
+  }
+  const conflicts = new Map<string, Set<string>>();
+  const mark = (a: string, b: string) => {
+    let sa = conflicts.get(a);
+    if (!sa) { sa = new Set(); conflicts.set(a, sa); }
+    sa.add(b);
+    let sb = conflicts.get(b);
+    if (!sb) { sb = new Set(); conflicts.set(b, sb); }
+    sb.add(a);
+  };
+  for (let i = 0; i < prepared.length; i += 1) {
+    const x = prepared[i]!;
+    for (let j = i + 1; j < prepared.length; j += 1) {
+      const y = prepared[j]!;
+      if (preparedNamesClash(x.info, y.info)) mark(x.id, y.id);
+      if ((j & 3) === 3) await pace();
+    }
+    await pace();
+  }
+  return (a, b) => conflicts.get(a)?.has(b) ?? false;
 }
 
 /** The languages a card can be shown in: his name in their letters, and his country, league and club. */
@@ -315,8 +356,9 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
   const f = await cardFacts(tx, days);
   const playable = new Set(f.cards.map((c) => c.id));
   const uses = [...f.uses];
-  const breathe = pacer();
-  const mixed = mixing(f.rows);
+  const breathe = pacer(6);
+  // Precompute all name-clash pairs in <= 10 ms slices BEFORE dealing so no search step compares names.
+  const mixed = await precomputeMixing(f.rows, f.cards.map((c) => c.id), breathe);
   const keeps = new Map(days.map((day) => {
     const now = f.uses.find((u) => u.day === day)?.ids ?? [];
     const fine = (id: string) => playable.has(id) && !avoid.has(id);

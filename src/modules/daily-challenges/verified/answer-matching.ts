@@ -302,16 +302,183 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
 }
 
 /**
+ * 32-bit character-presence signature over ALL Unicode scripts (Latin, Cyrillic, Georgian, Greek, Arabic).
+ * If bit k is in mask(a) & ~mask(b), some distinct character of `a` is absent from `b`, so
+ * popcount(mask(a) & ~mask(b)) <= editDistance(a, b) with zero false negatives.
+ */
+function letterMask(text: string): number {
+  let m = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    m |= 1 << (Math.imul(text.charCodeAt(i), 2654435761) >>> 27);
+  }
+  return m;
+}
+
+/** Bitmask of Unicode script blocks present in `text`: disjoint scripts have editDistance >= max(len) > slips (zero false negatives). */
+function scriptMask(text: string): number {
+  let s = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const c = text.charCodeAt(i);
+    if (c >= 0x61 && c <= 0x7a) s |= 1; // Latin a-z
+    else if (c >= 0x0400 && c <= 0x04ff) s |= 2; // Cyrillic
+    else if (c >= 0x0600 && c <= 0x06ff) s |= 4; // Arabic
+    else if (c >= 0x0370 && c <= 0x03ff) s |= 8; // Greek
+    else if (c >= 0x10a0 && c <= 0x10ff) s |= 16; // Georgian
+    else s |= 32; // digits / other
+  }
+  return s;
+}
+
+/** Fast SWAR 32-bit popcount (zero loops). */
+function popcount(x: number): number {
+  let v = x - ((x >>> 1) & 0x55555555);
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+  return Math.imul((v + (v >>> 4)) & 0x0f0f0f0f, 0x01010101) >>> 24;
+}
+
+let prevRow = new Uint16Array(64);
+let currRow = new Uint16Array(64);
+/** Banded early-exit Levenshtein: returns true iff editDistance(a, b) <= max, allocating zero arrays per call. */
+function editDistanceWithin(a: string, b: string, max: number): boolean {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > max) return false;
+  if (a === b) return true;
+  if (max <= 0) return false;
+  if (n + 1 > prevRow.length) {
+    prevRow = new Uint16Array(n + 16);
+    currRow = new Uint16Array(n + 16);
+  }
+  const INF = max + 1;
+  for (let j = 0; j <= Math.min(n, max); j += 1) prevRow[j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    const lo = Math.max(1, i - max);
+    const hi = Math.min(n, i + max);
+    currRow[0] = i <= max ? i : INF;
+    if (lo > 1) currRow[lo - 1] = INF;
+    if (hi < n) prevRow[hi + 1] = INF;
+    const ai = a.charCodeAt(i - 1);
+    let rowMin = currRow[0]!;
+    for (let j = lo; j <= hi; j += 1) {
+      const cost = ai === b.charCodeAt(j - 1) ? 0 : 1;
+      const sub = prevRow[j - 1]! + cost;
+      const del = prevRow[j]! + 1;
+      const ins = currRow[j - 1]! + 1;
+      const v = sub < del ? (sub < ins ? sub : ins) : (del < ins ? del : ins);
+      currRow[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > max) return false;
+    const tmp = prevRow; prevRow = currRow; currRow = tmp;
+  }
+  return prevRow[n]! <= max;
+}
+
+/**
  * Whether one text can be a slip in both names, and count for either. (A slip away from each of two names that lie no
  * further apart than the two slips together.)
  */
 export function shareSlip(a: Slippery, b: Slippery): boolean {
   const slips = a.slips + b.slips;
-  return a.text.length > 3 && b.text.length > 3 && Math.abs(a.text.length - b.text.length) <= slips && editDistance(a.text, b.text) <= slips;
+  if (a.text.length <= 3 || b.text.length <= 3 || Math.abs(a.text.length - b.text.length) > slips) return false;
+  if ((a.scripts & b.scripts) === 0) return false;
+  // Every distinct letter present in one form and absent from the other requires at least one edit (zero false negatives).
+  if (popcount(a.mask & ~b.mask) > slips || popcount(b.mask & ~a.mask) > slips) return false;
+  return editDistanceWithin(a.text, b.text, slips);
 }
 /** A name as a slip in it is measured, and how many letters of it may be wrong. */
-export interface Slippery { text: string; slips: number }
-export const slippery = (name: string): Slippery => { const text = joined(normalizeName(name)); return { text, slips: maxTypoDistance(text) }; };
+export interface Slippery { text: string; slips: number; mask: number; scripts: number }
+export const slippery = (name: string): Slippery => {
+  const text = joined(normalizeName(name));
+  return { text, slips: maxTypoDistance(text), mask: letterMask(text), scripts: scriptMask(text) };
+};
+
+/** Precomputed gameplay-matcher forms for one card (whole names + all single/multi-word surname endings). */
+export interface PreparedCardName {
+  whole: string[];
+  multi: string[];
+  exact: Set<string>;
+  /** Forms bucketed by pure script bit (0..5) plus mixed-script forms (index 6) so cross-script pairs are skipped. */
+  buckets: [Slippery[], Slippery[], Slippery[], Slippery[], Slippery[], Slippery[], Slippery[]];
+  /** Bitmask of non-empty buckets (bits 0..6). */
+  bucketMask: number;
+  aliasable: string[];
+}
+
+const ALIAS_TOKENS = new Set([...TOKEN_ALIASES.keys(), ...TOKEN_ALIASES.values()]);
+function bucketOf(scripts: number): number {
+  switch (scripts) {
+    case 1: return 0;
+    case 2: return 1;
+    case 4: return 2;
+    case 8: return 3;
+    case 16: return 4;
+    case 32: return 5;
+    default: return 6;
+  }
+}
+
+/**
+ * Builds the complete set of eligible forms that the gameplay matcher (`matchesName` / `namesOf`) accepts for a card,
+ * including multi-word surname endings (e.g. "Kal Vorgal" from "Zorb Kal Vorgal"). Computed once per card.
+ */
+export function prepareCardName(accepted: readonly string[]): PreparedCardName {
+  const { whole, endings } = namesOf(accepted.map(normalizeName));
+  const wholeList = [...whole];
+  const allForms = [...new Set([...wholeList, ...endings])];
+  const exact = new Set<string>();
+  const byJoined = new Map<string, Slippery>();
+  const multi: string[] = [];
+  for (const f of allForms) {
+    const j = joined(f);
+    if (!j) continue;
+    exact.add(j);
+    if (!byJoined.has(j)) byJoined.set(j, { text: j, slips: maxTypoDistance(j), mask: letterMask(j), scripts: scriptMask(j) });
+    if (tokens(f).filter((w) => !PARTICLES.has(w)).length > 1) multi.push(f);
+  }
+  const buckets: PreparedCardName['buckets'] = [[], [], [], [], [], [], []];
+  let bucketMask = 0;
+  for (const form of byJoined.values()) {
+    if (form.text.length <= 3) continue;
+    const bi = bucketOf(form.scripts);
+    buckets[bi]!.push(form);
+    bucketMask |= 1 << bi;
+  }
+  const aliasable = wholeList.filter((w) => tokens(w).some((t) => ALIAS_TOKENS.has(t)));
+  return { whole: wholeList, multi, exact, buckets, bucketMask, aliasable };
+}
+
+/**
+ * Pure: whether two precomputed cards can accept the same typed guess or shared typo under the gameplay matcher.
+ * Uses only precomputed `namesOf()` forms — never re-normalizes per pair.
+ */
+export function preparedNamesClash(a: PreparedCardName, b: PreparedCardName): boolean {
+  for (const t of a.exact) if (b.exact.has(t)) return true;
+  // Pure single-script buckets only ever match the same script bucket (disjoint scripts have editDistance >= len > slips).
+  const shared = a.bucketMask & b.bucketMask & 0x3f;
+  for (let bi = 0; bi < 6; bi += 1) {
+    if (!(shared & (1 << bi))) continue;
+    const ba = a.buckets[bi]!;
+    const bb = b.buckets[bi]!;
+    for (let i = 0; i < ba.length; i += 1) {
+      const x = ba[i]!;
+      for (let j = 0; j < bb.length; j += 1) if (shareSlip(x, bb[j]!)) return true;
+    }
+  }
+  // Mixed-script forms (bucket 6, rare) are checked against every non-empty bucket on the other side.
+  if (a.buckets[6].length) {
+    for (const x of a.buckets[6]) for (let bi = 0; bi < 7; bi += 1) for (const y of b.buckets[bi]!) if (shareSlip(x, y)) return true;
+  }
+  if (b.buckets[6].length) {
+    for (const y of b.buckets[6]) for (let bi = 0; bi < 6; bi += 1) for (const x of a.buckets[bi]!) if (shareSlip(x, y)) return true;
+  }
+  for (const m of a.multi) for (const w of b.whole) if (w.length >= m.length && containsWholeWord(w, m)) return true;
+  for (const m of b.multi) for (const w of a.whole) if (w.length >= m.length && containsWholeWord(w, m)) return true;
+  if (a.aliasable.length && b.aliasable.length) {
+    for (const x of a.aliasable) for (const y of b.aliasable) if (hasTokenAliasMatch(x, y)) return true;
+  }
+  return false;
+}
 
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */
 export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null): boolean =>

@@ -99,6 +99,7 @@ const NEAR_VERBATIM_PROMPT_SCORE = 0.85;
 const NEAR_VERBATIM_MIN_WORDS = 3;
 const TOP_PAIRS = 10;
 const CHUNK_SIZE = 400;
+const TIME_SLICE_MS = 8;
 
 const nextTick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -271,8 +272,12 @@ export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date,
   const posting = new Map<string, number[]>();
   const pairs: RepeatPair[] = [];
   let checked = 0;
+  let sliceStart = performance.now();
   for (let i = 0; i < state.n; i++) {
-    if (i > 0 && i % CHUNK_SIZE === 0) await nextTick();
+    if (i > 0 && (i % CHUNK_SIZE === 0 || (i % 25 === 0 && performance.now() - sliceStart >= TIME_SLICE_MS))) {
+      await nextTick();
+      sliceStart = performance.now();
+    }
     if (stepIndex(state, posting, pairs, i, cutoff)) checked++;
   }
   return finalizeRepeats(pairs, checked, windowDays);

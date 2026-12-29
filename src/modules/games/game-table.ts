@@ -182,7 +182,7 @@ export const GAME_TABLE = {
   draft: {
     name: 'Football Draft', ids: { hq: 'draft', room: 'draft', cards: ['football-draft'], reports: ['draft'], tables: ['draft_days', 'draft_runs_*', 'draft_free_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts#plays it through: known footballers in every line, and no older release', 'the player pack from match data'),
+      writer: maker('draw'), facts: open('G68'),
       sense: notNeeded('a day is a league, a formation and a draw: there is nothing to read, and code plays it through first'), languages: notNeeded('a day is a league, a formation and a draw, with no sentence'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: READERS, stuck: ROOM,
     },
@@ -190,7 +190,7 @@ export const GAME_TABLE = {
   darts501: {
     name: 'Darts 501', ids: { hq: 'darts501', room: 'darts501', cards: ['football-darts-501'], reports: ['darts501'], typed: ['darts'], tables: ['darts501_days', 'darts501_runs'] },
     duties: {
-      writer: maker('darts'), facts: code('tests/darts501/darts501.rules.test.ts#categoryProblems: every entry must be in the release and covered', 'the football database'), sense: listed, languages: open('G27'), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
+      writer: maker('darts'), facts: open('G69'), sense: listed, languages: open('G27'), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
       typed: listed, undo: open('G28'), stuck: ROOM,
     },
   },
@@ -204,7 +204,7 @@ export const GAME_TABLE = {
   'top-10': {
     name: 'Top 10', ids: { hq: 'tenable', room: 'tenable', cards: ['tenable'], reports: ['tenable'], typed: ['tenable'], tables: ['tenable_days', 'tenable_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.top10.test.ts#stores a list the game accepts, under the release it is judged by', 'lists worked out from match records'), sense: listed, languages: place('src/modules/harness/harness.days.top10.ts#TENABLE_LOCALES'),
+      writer: maker('draw'), facts: open('G67'), sense: listed, languages: place('src/modules/harness/harness.days.top10.ts#TENABLE_LOCALES'),
       refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },

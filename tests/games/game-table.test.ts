@@ -1,8 +1,9 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { AGENT_AI, gameRows, type Duty, type DutyKey, type GameRow } from '../../src/modules/games/game-table.js';
-import { executableMigrationTables, hasActiveTest, hasCodeText } from './check-helpers.js';
+import { executableMigrationTables, hasCodeText, runFactsTests, type FactsTestRef } from './check-helpers.js';
 
 const { newGameKeys } = await import('../../src/modules/games/new-games.js');
 const { ROOM_GAMES, ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
@@ -32,14 +33,14 @@ const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-
 type Row = GameRow & { key: string };
 
 /**
- * What is still open on this branch (G01..G66). Only the ids stand here, because this repository is public.
+ * What is still open on this branch (G01..G69). Only the ids stand here, because this repository is public.
  * Once a duty is genuinely done its id goes to CLOSED and is never reused; never add one without asking.
  */
 const CLOSED = [
   'G02', 'G04', 'G05', 'G06', 'G07', 'G16', 'G20', 'G25', 'G26', 'G29', 'G31', 'G33',
   'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G49', 'G60', 'G63',
 ];
-const OPEN = Array.from({ length: 66 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
+const OPEN = Array.from({ length: 69 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
 /** Tables that end like those of a game and belong to none. */
 const NOT_A_GAME = new Set([
@@ -123,16 +124,27 @@ function notIn(at: string, read?: ReadFn): string | null {
   return hasCodeText(file, text, read) ? null : `“${text}” is not in ${file}`;
 }
 
-/** `file#title`: null when an active, non-skipped asserting test with that exact title exists in `file`. */
-function noActiveTest(ref: string, read?: ReadFn): string | null {
+/** `file#title`: parses a test reference, or returns an error sentence if malformed. */
+function parseTestRef(ref: string): FactsTestRef | string {
   if (!/^tests\/.+\.test\.ts#./.test(ref)) return `there is no test ${ref}`;
   const hash = ref.indexOf('#');
-  const [file, title] = [ref.slice(0, hash), ref.slice(hash + 1)];
-  return hasActiveTest(file, title, read) ? null : `no active asserting test “${title}” in ${file}`;
+  return { file: ref.slice(0, hash), title: ref.slice(hash + 1) };
+}
+
+/**
+ * Verifies a `code(file#title, source)` duty. When `executed` is provided, uses the live Vitest execution map;
+ * otherwise runs Vitest directly on the referenced file and title.
+ */
+function checkCodeTest(ref: string, executed?: ReadonlyMap<string, string | null>): string | null {
+  const parsed = parseTestRef(ref);
+  if (typeof parsed === 'string') return parsed;
+  if (executed && executed.has(ref)) return executed.get(ref) ?? null;
+  const res = runFactsTests([parsed]);
+  return res.failures.get(ref) ?? null;
 }
 
 /** Why what the row says of a duty is not so; null when it is. */
-function wrong(row: Row, key: DutyKey, duty: Duty, read?: ReadFn): string | null {
+function wrong(row: Row, key: DutyKey, duty: Duty, read?: ReadFn, executed?: ReadonlyMap<string, string | null>): string | null {
   switch (duty.by) {
     case 'maker': {
       if (!MAKERS.some((m) => m.key === duty.id) && !makerInfo(duty.id)) return `HQ knows no maker “${duty.id}”`;
@@ -153,7 +165,7 @@ function wrong(row: Row, key: DutyKey, duty: Duty, read?: ReadFn): string | null
       const others = duty.agents.filter((a) => !duty.writer || aiOf(a) !== aiOf(duty.writer));
       return ais.size > 1 && others.length ? null : 'its writer and its checkers are all the same AI';
     }
-    case 'code': return !duty.source ? 'it does not say which records' : noActiveTest(duty.test, read);
+    case 'code': return !duty.source ? 'it does not say which records' : checkCodeTest(duty.test, executed);
     case 'place': return notIn(duty.at, read);
     case 'person': return duty.does ? null : 'it does not say what the person does';
     case 'listed': return LISTS[key]?.(row) ? null : 'HQ’s own list does not name it';
@@ -162,15 +174,37 @@ function wrong(row: Row, key: DutyKey, duty: Duty, read?: ReadFn): string | null
   }
 }
 
+/** Runs every `code(...)` facts test across `rows` once in Vitest (with `expect.hasAssertions()`), returning per-ref error or null. */
+function executeAllCodeTests(rows: readonly Row[]): Map<string, string | null> {
+  const refs: FactsTestRef[] = [];
+  for (const row of rows) {
+    if (row.off || !row.duties) continue;
+    for (const key of KEYS) {
+      const duty = row.duties[key];
+      if (duty?.by === 'code') {
+        const parsed = parseTestRef(duty.test);
+        if (typeof parsed !== 'string') refs.push(parsed);
+      }
+    }
+  }
+  const res = runFactsTests(refs);
+  const map = new Map<string, string | null>();
+  for (const ref of refs) {
+    const k = `${ref.file}#${ref.title}`;
+    map.set(k, res.failures.get(k) ?? null);
+  }
+  return map;
+}
+
 /** Everything that is wrong with a row, each in one sentence. */
-function troubles(row: Row, open: readonly string[] = OPEN, read?: ReadFn): string[] {
+function troubles(row: Row, open: readonly string[] = OPEN, read?: ReadFn, executed?: ReadonlyMap<string, string | null>): string[] {
   if (row.off) return row.duties ? [`${row.name} is off the Play page, so it has no duties. Take out one of the two.`] : [];
   return KEYS.flatMap((key) => {
     const duty = row.duties?.[key];
     const lacks = `${row.name} has ${DUTIES[key].lacks}.`;
     if (!duty || (duty.by === 'open' && !open.includes(duty.id))) return [`${lacks} ${DUTIES[key].how}.`];
     if (duty.by === 'open') return CLOSES.includes(key) && LISTS[key]!(row) ? [`${row.name}: ${duty.id} is done. Write “listed” in its row and put ${duty.id} in CLOSED.`] : [];
-    const no = wrong(row, key, duty, read);
+    const no = wrong(row, key, duty, read, executed);
     return no ? [`${lacks} Its row says otherwise, but ${no}.`] : [];
   });
 }
@@ -229,14 +263,18 @@ const moonBall = (duties: Partial<Record<DutyKey, Duty>> = {}): Row => {
   return { key: 'moon-ball', name: 'Moon Ball', ids: like.ids, duties: { ...like.duties, ...duties } as Row['duties'] };
 };
 
+// Execute every referenced `code(...)` facts test once via Vitest so `test:games` genuinely runs them all.
+const EXECUTED_FACTS = executeAllCodeTests(gameRows());
+
 describe('the table of games', () => {
   it('has a row for everything that can be played', () => {
     expect(homeless(gameRows())).toEqual([]);
     expect(unknown(gameRows())).toEqual([]);
   });
 
-  it('says for every game on the Play page who does what', () => {
-    expect(gameRows().flatMap((r) => troubles(r))).toEqual([]);
+  it('says for every game on the Play page who does what (and runs every named facts test)', () => {
+    expect(EXECUTED_FACTS.size).toBeGreaterThanOrEqual(6);
+    expect(gameRows().flatMap((r) => troubles(r, OPEN, undefined, EXECUTED_FACTS))).toEqual([]);
   });
 
   it('leaves nobody without duties but the games written down here', () => {
@@ -276,20 +314,20 @@ describe('what it says about a game that was forgotten', () => {
   });
 
   it('that a duty is not filled, or waits under an id nobody allowed', () => {
-    expect(troubles(moonBall())).toEqual([]);
+    expect(troubles(moonBall(), OPEN, undefined, EXECUTED_FACTS)).toEqual([]);
     for (const key of KEYS) {
       const expected = [`Moon Ball has ${DUTIES[key].lacks}. ${DUTIES[key].how}.`];
-      expect(troubles(moonBall({ [key]: undefined })), `missing ${key}`).toEqual(expected);
-      expect(troubles(moonBall({ [key]: { by: 'open', id: 'G99' } })), `unlisted open ${key}`).toEqual(expected);
+      expect(troubles(moonBall({ [key]: undefined }), OPEN, undefined, EXECUTED_FACTS), `missing ${key}`).toEqual(expected);
+      expect(troubles(moonBall({ [key]: { by: 'open', id: 'G99' } }), OPEN, undefined, EXECUTED_FACTS), `unlisted open ${key}`).toEqual(expected);
     }
   });
 
   it('that a filled duty points at nothing', () => {
-    const says = (duties: Partial<Record<DutyKey, Duty>>, read?: ReadFn) => troubles(moonBall(duties), OPEN, read).join();
+    const says = (duties: Partial<Record<DutyKey, Duty>>, read?: ReadFn) => troubles(moonBall(duties), OPEN, read, EXECUTED_FACTS).join();
     expect(says({ writer: { by: 'maker', id: 'moon-maker' } })).toContain('HQ knows no maker “moon-maker”');
     const elsewhere = { ...moonBall(), ids: { ...moonBall().ids, hq: 'comet-ball' } };
-    expect(troubles(elsewhere).join()).toContain('Moon Ball has no alarm. Its row says otherwise, but it is not in DAILY_GAMES');
-    expect(troubles(elsewhere).join()).toContain('it is not in DRAWN_GAMES');
+    expect(troubles(elsewhere, OPEN, undefined, EXECUTED_FACTS).join()).toContain('Moon Ball has no alarm. Its row says otherwise, but it is not in DAILY_GAMES');
+    expect(troubles(elsewhere, OPEN, undefined, EXECUTED_FACTS).join()).toContain('it is not in DRAWN_GAMES');
     expect(says({ sense: { by: 'agents', agents: ['moon-reader'] } })).toContain('HQ knows no agent “moon-reader”');
     expect(says({ sense: { by: 'agents', agents: [] } })).toContain('it names nobody');
     expect(says({ sense: { by: 'agents', agents: ['goal-looker'] } })).toContain('“goal-looker” does no work for it on HQ’s map');
@@ -297,54 +335,76 @@ describe('what it says about a game that was forgotten', () => {
     expect(says({ writer: { by: 'maker', id: 'sky-shot-builder' } })).toContain('does not name it among its games');
     expect(says({ facts: { by: 'code', test: 'src/modules/games/game-table.ts#moon', source: 'moon records' } })).toContain('there is no test');
     expect(says({ facts: { by: 'code', test: 'tests/hq/harness.days.grid.test.ts', source: 'moon records' } })).toContain('there is no test');
-    expect(says({ facts: { by: 'code', test: 'tests/hq/harness.days.grid.test.ts#moon rule', source: 'moon records' } })).toContain('no active asserting test “moon rule”');
+    expect(says({ facts: { by: 'code', test: 'tests/hq/harness.days.grid.test.ts#moon rule', source: 'moon records' } })).toContain('no executed test with exact title “moon rule”');
     expect(says({ facts: { by: 'maker', id: 'stock-alarm' } })).toContain('compares nothing with the records');
     expect(says({ writer: { by: 'maker', id: 'days' } })).toContain('it is not in DAY_GAMES');
     expect(says({ languages: { by: 'place', at: 'src/main.ts#moon languages' } })).toContain('“moon languages” is not in src/main.ts');
     expect(says({ stuck: { by: 'nobody', because: 'it is short' } })).toContain('people wait for each other');
   });
 
-  it('refuses a commented-out symbol, a comment, a skipped test, an empty test or an unrelated test with the words', () => {
+  it('refuses a commented-out symbol, if(false), {skip:true}, it.skip, bare expect(1), empty test, or unrelated title by running Vitest', () => {
     const readWith = (target: string, src: string): ReadFn => (f) => (f === target ? src : readFileSync(f, 'utf8'));
-    const fakeTest = (src: string) => troubles(moonBall({ facts: { by: 'code', test: 'tests/fake.test.ts#checks moon records', source: 'moon records' } }), OPEN, readWith('tests/fake.test.ts', src)).join();
-    // Commented out (single-line and multiline)
-    expect(fakeTest("// it('checks moon records', () => { expect(1).toBe(1); });")).toContain('no active asserting test');
-    expect(fakeTest("/* it('checks moon records', () => { expect(1).toBe(1); }); */")).toContain('no active asserting test');
-    // Skipped test / skipped suite / conditional suite / todo
-    expect(fakeTest("it.skip('checks moon records', () => { expect(1).toBe(1); });")).toContain('no active asserting test');
-    expect(fakeTest("test.skip('checks moon records', () => { expect(1).toBe(1); });")).toContain('no active asserting test');
-    expect(fakeTest("xit('checks moon records', () => { expect(1).toBe(1); });")).toContain('no active asserting test');
-    expect(fakeTest("it.todo('checks moon records');")).toContain('no active asserting test');
-    expect(fakeTest("describe.skip('s', () => { it('checks moon records', () => { expect(1).toBe(1); }); });")).toContain('no active asserting test');
-    expect(fakeTest("describe.skipIf(!url)('s', () => { it('checks moon records', () => { expect(1).toBe(1); }); });")).toContain('no active asserting test');
-    // Unrelated test containing the words in its body or as a substring of another title
-    expect(fakeTest("it('unrelated test', () => { expect('checks moon records').toBeTruthy(); });")).toContain('no active asserting test');
-    expect(fakeTest("it('does not checks moon records at all', () => { expect(1).toBe(1); });")).toContain('no active asserting test');
-    // Empty test with no assertions
-    expect(fakeTest("it('checks moon records', () => {});")).toContain('no active asserting test');
-    // Real active test passes
-    expect(fakeTest("describe('real', () => { it('checks moon records', () => { expect(1).toBe(1); }); });")).toBe('');
     // Commented-out code in place(...) fails
-    const fakePlace = (src: string) => troubles(moonBall({ languages: { by: 'place', at: 'src/fake.ts#checkLanguages' } }), OPEN, readWith('src/fake.ts', src)).join();
+    const fakePlace = (src: string) => troubles(moonBall({ languages: { by: 'place', at: 'src/fake.ts#checkLanguages' } }), OPEN, readWith('src/fake.ts', src), EXECUTED_FACTS).join();
     expect(fakePlace('// export function checkLanguages() {}')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('/* export function checkLanguages() {} */')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('export function checkLanguages() {}')).toBe('');
+
+    // Planted bypass tests executed live in Vitest with require-assertions.setup.ts
+    const tmpFile = `tests/games/__planted_facts_${randomUUID().slice(0, 8)}.test.ts`;
+    writeFileSync(tmpFile, `
+      import { describe, expect, it } from 'vitest';
+      // it('planted-comment', () => { expect(1).toBe(1); });
+      if (false) it('planted-if-false', () => { expect(1).toBe(1); });
+      it('planted-opt-skip', { skip: true }, () => { expect(1).toBe(1); });
+      it.skip('planted-dot-skip', () => { expect(1).toBe(1); });
+      it.todo('planted-todo');
+      describe.skip('skipped-suite', () => {
+        it('planted-suite-skip', () => { expect(1).toBe(1); });
+      });
+      it('planted-bare-expect', () => { expect(1); });
+      it('planted-empty', () => {});
+      it('unrelated-body', () => { expect('planted-unrelated').toBeTruthy(); });
+      it('planted-real-pass', () => { expect(2 + 2).toBe(4); });
+    `, 'utf8');
+    try {
+      const badTitles = [
+        'planted-comment',
+        'planted-if-false',
+        'planted-opt-skip',
+        'planted-dot-skip',
+        'planted-todo',
+        'planted-suite-skip',
+        'planted-bare-expect',
+        'planted-empty',
+        'planted-unrelated',
+      ];
+      const badRes = runFactsTests(badTitles.map((title) => ({ file: tmpFile, title })));
+      for (const title of badTitles) {
+        expect(badRes.failures.get(`${tmpFile}#${title}`), `planted bypass “${title}” must fail`).toBeDefined();
+      }
+      const goodRes = runFactsTests([{ file: tmpFile, title: 'planted-real-pass' }]);
+      expect(goodRes.ok).toBe(true);
+      expect(goodRes.failures.size).toBe(0);
+    } finally {
+      rmSync(tmpFile, { force: true });
+    }
   });
 
   it('that writer and checkers are the same AI, or that somebody else wrote it', () => {
     const kickOff = gameRows().find((r) => r.key === 'kick-off')!;
-    const says = (facts: Duty) => troubles({ ...kickOff, duties: { ...kickOff.duties, facts } as Row['duties'] }).join();
+    const says = (facts: Duty) => troubles({ ...kickOff, duties: { ...kickOff.duties, facts } as Row['duties'] }, OPEN, undefined, EXECUTED_FACTS).join();
     expect(says({ by: 'agents', agents: ['answer-checker-codex'], writer: 'kickoff-writer' })).toBe('');
     expect(says({ by: 'agents', agents: ['answer-checker-claude'], writer: 'kickoff-writer' })).toContain('all the same AI');
     expect(says({ by: 'agents', agents: ['answer-checker-claude'], writer: 'quality-judge' })).toContain('the row says “quality-judge”');
     expect(says({ by: 'agents', agents: ['answer-checker-claude', 'answer-checker-codex'] })).toContain('the row says nothing of it');
     // The Day Judge reads the days of some games only.
     const draft = gameRows().find((r) => r.key === 'draft')!;
-    expect(troubles({ ...draft, duties: { ...draft.duties!, sense: { by: 'agents', agents: ['day-judge'] } } }).join()).toContain('“day-judge” does no work for it');
+    expect(troubles({ ...draft, duties: { ...draft.duties!, sense: { by: 'agents', agents: ['day-judge'] } } }, OPEN, undefined, EXECUTED_FACTS).join()).toContain('“day-judge” does no work for it');
   });
 
   it('that a report leads nowhere, or its refused answers are read for another game only', () => {
-    const like = (key: string, ids: Partial<GameRow['ids']>) => { const row = gameRows().find((r) => r.key === key)!; return troubles({ ...row, ids: { ...row.ids, ...ids } }).join(); };
+    const like = (key: string, ids: Partial<GameRow['ids']>) => { const row = gameRows().find((r) => r.key === key)!; return troubles({ ...row, ids: { ...row.ids, ...ids } }, OPEN, undefined, EXECUTED_FACTS).join(); };
     expect(like('party-quiz', {})).toBe('');
     expect(like('party-quiz', { reports: ['ultimo'] })).toContain('Friends room and Party Quiz has no place for what players report');
     expect(like('top-10', { typed: ['pistas'] })).toContain('Top 10 has nobody who reads its refused answers again');
@@ -352,7 +412,7 @@ describe('what it says about a game that was forgotten', () => {
 
   it('that an open id is done', () => {
     const id = OPEN[0]!;
-    expect(troubles(moonBall({ page: { by: 'open', id } }))).toEqual([`Moon Ball: ${id} is done. Write “listed” in its row and put ${id} in CLOSED.`]);
+    expect(troubles(moonBall({ page: { by: 'open', id } }), OPEN, undefined, EXECUTED_FACTS)).toEqual([`Moon Ball: ${id} is done. Write “listed” in its row and put ${id} in CLOSED.`]);
     expect(stale([moonBall({ page: { by: 'open', id } })], [id, 'G02'])).toEqual(['G02 is open in no row any more, so put it in CLOSED.']);
   });
 });

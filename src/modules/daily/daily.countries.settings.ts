@@ -1,0 +1,54 @@
+import { logger } from '../../core/logger.js';
+import { sql } from '../../db/index.js';
+
+// Which countries get content of their own in which daily, as HQ keeps it (harness.policies). Off unless a switch says on.
+// A read that fails keeps the last answer for a while: a database that is slow for a moment changes nobody's daily.
+
+const KEYS = { all: 'local-content.on', game: /^local-content\.game\.([a-z0-9-]{1,40})\.on$/, market: /^local-content\.market\.([a-z]{2,8})\.on$/, places: /^local-content\.places\.([a-z][a-z-]{0,39})$/ } as const;
+
+export interface CountryDailySwitches {
+  games: ReadonlySet<string>;
+  markets: ReadonlySet<string>;
+  /** By the daily's own key ('moneyDrop'): how many of a member's set are the country's. */
+  places: ReadonlyMap<string, number>;
+}
+const OFF: CountryDailySwitches = { games: new Set(), markets: new Set(), places: new Map() };
+const MOST_PLACES = 5;
+const TTL_MS = 30_000;
+const AGAIN_MS = 3_000;
+const KEEP_MS = 10 * 60_000;
+
+/** Pure. */
+export function switchesOf(rows: ReadonlyArray<{ key: string; value: unknown }>): CountryDailySwitches {
+  if (!rows.some((r) => r.key === KEYS.all && r.value === true)) return OFF;
+  const on = (pattern: RegExp) => new Set(rows.flatMap((r) => { const m = pattern.exec(r.key); return m && r.value === true ? [m[1]!] : []; }));
+  const places = new Map(rows.flatMap(({ key, value }) => {
+    const m = KEYS.places.exec(key);
+    return m && typeof value === 'number' && Number.isInteger(value) && value > 0 ? [[m[1]!.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()), Math.min(MOST_PLACES, value)] as const] : [];
+  }));
+  return { games: on(KEYS.game), markets: on(KEYS.market), places };
+}
+
+let cached: { switches: CountryDailySwitches; until: number; readAt: number } | null = null;
+let inflight: Promise<CountryDailySwitches> | null = null;
+
+async function read(): Promise<CountryDailySwitches> {
+  try {
+    const switches = switchesOf(await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%'`);
+    cached = { switches, until: Date.now() + TTL_MS, readAt: Date.now() };
+  } catch (error) {
+    const known = cached && Date.now() - cached.readAt < KEEP_MS ? cached : { switches: OFF, readAt: 0 };
+    logger.warn({ err: error, on: known.switches.markets.size }, 'Switches of the country days could not be read; the last ones stay for ten minutes, then the world has one day');
+    cached = { ...known, until: Date.now() + AGAIN_MS };
+  }
+  return cached.switches;
+}
+
+export const countryDailySwitches = {
+  get(): Promise<CountryDailySwitches> {
+    if (cached && cached.until > Date.now()) return Promise.resolve(cached.switches);
+    inflight ??= read().finally(() => { inflight = null; });
+    return inflight;
+  },
+  forget(): void { cached = null; },
+};

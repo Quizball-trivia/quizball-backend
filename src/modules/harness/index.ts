@@ -19,3 +19,13 @@ export { startMakerSwitches } from './harness.maker-switches.js';
 export { startReportsLoop, stopReportsLoop } from './harness.reports.js';
 export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-count.js';
 export { startTryAgainLoop, stopTryAgainLoop } from './harness.try-again.js';
+export {
+  localDeskCreateIdeaBodySchema,
+  localDeskCreateOrderBodySchema,
+  localDeskDecisionParamSchema,
+  localDeskIdeaParamSchema,
+  localDeskOrderParamSchema,
+  localDeskReadQuerySchema,
+  localDeskReviewBodySchema,
+  localDeskReviewParamSchema,
+} from './harness.local-desk.pure.js';

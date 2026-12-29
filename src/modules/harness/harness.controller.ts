@@ -27,6 +27,17 @@ import { transferScout } from './harness.transfer-scout.js';
 import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { countries } from './harness.countries.js';
+import { localDesk, type LocalDeskActor } from './harness.local-desk.js';
+import type {
+  LocalDeskCreateIdeaBody,
+  LocalDeskCreateOrderBody,
+  LocalDeskDecisionParam,
+  LocalDeskIdeaParam,
+  LocalDeskOrderParam,
+  LocalDeskReadQuery,
+  LocalDeskReviewBody,
+  LocalDeskReviewParam,
+} from './harness.local-desk.pure.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
 import { contentWishes, type OrderGame } from './harness.wishes.js';
@@ -501,4 +512,44 @@ export const harnessController = {
   async dismissAsk(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.dismissAsk((req.validated.params as IdParam).id, userId(req)));
   },
+  /** HQ -> Local content (Tato's desk): access probe, fast prepared read, review/undo, orders, and ideas. */
+  async localDeskMe(req: Request, res: Response): Promise<void> {
+    res.json({
+      localEditor: true,
+      role: req.user?.role === 'admin' ? 'admin' : 'local_editor',
+    });
+  },
+  async localDeskRead(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.read(localDeskActor(req), (req.validated?.query ?? {}) as LocalDeskReadQuery));
+  },
+  async localDeskReview(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.review((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskReviewBody, localDeskActor(req)));
+  },
+  async localDeskUndoDecision(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.undoDecision((req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)));
+  },
+  async localDeskCreateOrder(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await localDesk.createOrder(req.validated.body as LocalDeskCreateOrderBody, localDeskActor(req)));
+  },
+  async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
+  },
+  async localDeskCreateIdea(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await localDesk.createIdea(req.validated.body as LocalDeskCreateIdeaBody, localDeskActor(req)));
+  },
+  async localDeskConfirmIdea(req: Request, res: Response): Promise<void> {
+    res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+  },
+  async localDeskCancelIdea(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.cancelIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+  },
 };
+
+function localDeskActor(req: Request): LocalDeskActor | null {
+  if (!req.user?.id) return null;
+  return {
+    id: req.user.id,
+    name: req.user.nickname?.trim() || req.user.email?.trim() || req.user.id,
+    isAdmin: req.user.role === 'admin',
+  };
+}

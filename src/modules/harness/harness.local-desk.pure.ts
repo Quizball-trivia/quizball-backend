@@ -1,0 +1,480 @@
+import { z } from 'zod';
+import type { HomeGame, HomeQuestion, Point, State } from './harness.home-checks.rules.js';
+import type { HomeStockLine } from './harness.home-stock.js';
+
+// Pure helpers and schemas for HQ -> Local content (Tato's desk): player-view extraction, weekly need ranking,
+// review decision mapping, nightly order caps, and idea plan validation. Zero DB access.
+
+export const LOCAL_DESK_GAMES = ['moneyDrop', 'careerPath', 'missingXi', 'countdown'] as const;
+export type LocalDeskGame = (typeof LOCAL_DESK_GAMES)[number];
+export type LocalDeskGameOrDay = LocalDeskGame | 'ticTacToe';
+
+export const ORDERABLE_GAMES = ['moneyDrop', 'careerPath', 'countdown'] as const;
+export type OrderableGame = (typeof ORDERABLE_GAMES)[number];
+
+export const MAX_ITEMS_PER_NIGHT = 20;
+export const MAX_ITEMS_PER_GAME_COUNTRY_NIGHT = 5;
+
+export const REJECT_REASONS = ['fact_wrong', 'too_hard', 'too_obvious', 'weak_options', 'bad_wording', 'not_local'] as const;
+export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
+
+export const localDeskReadQuerySchema = z.object({
+  country: z.string().regex(/^[a-z]{2,8}$/).optional(),
+  game: z.enum(LOCAL_DESK_GAMES).optional(),
+});
+export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
+
+export const localDeskReviewParamSchema = z.object({
+  itemId: z.string().uuid(),
+});
+export type LocalDeskReviewParam = z.infer<typeof localDeskReviewParamSchema>;
+
+export const localDeskDecisionParamSchema = z.object({
+  decisionId: z.string().uuid(),
+});
+export type LocalDeskDecisionParam = z.infer<typeof localDeskDecisionParamSchema>;
+
+export const localDeskOrderParamSchema = z.object({
+  orderId: z.string().uuid(),
+});
+export type LocalDeskOrderParam = z.infer<typeof localDeskOrderParamSchema>;
+
+export const localDeskIdeaParamSchema = z.object({
+  ideaId: z.string().uuid(),
+});
+export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
+
+export const localDeskReviewBodySchema = z
+  .object({
+    game: z.enum(LOCAL_DESK_GAMES),
+    market: z.string().regex(/^[a-z]{2,8}$/),
+    action: z.enum(['good', 'change', 'not_good']),
+    reason: z.enum(REJECT_REASONS).optional(),
+    note: z.string().trim().max(450).default(''),
+  })
+  .superRefine((body, ctx) => {
+    if (body.action === 'not_good' && !body.reason) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reason'], message: 'Choose a reason when refusing an item.' });
+    }
+    if (body.action === 'change' && body.note.length < 2) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['note'], message: 'Write one short line saying what should change.' });
+    }
+  });
+export type LocalDeskReviewBody = z.infer<typeof localDeskReviewBodySchema>;
+
+export const localDeskCreateOrderBodySchema = z.object({
+  game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe']),
+  market: z.string().regex(/^[a-z]{2,8}$/),
+  count: z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
+  name: z.string().trim().min(2).max(160).optional(),
+  topic: z.string().trim().max(500).default(''),
+});
+export type LocalDeskCreateOrderBody = z.infer<typeof localDeskCreateOrderBodySchema>;
+
+export const localDeskCreateIdeaBodySchema = z.object({
+  prompt: z.string().trim().min(3).max(500),
+  country: z.string().regex(/^[a-z]{2,8}$/).optional(),
+});
+export type LocalDeskCreateIdeaBody = z.infer<typeof localDeskCreateIdeaBodySchema>;
+
+export const localDeskIdeaPlanSchema = z.object({
+  country: z.string().regex(/^[a-z]{2,8}$/),
+  game: z.enum(ORDERABLE_GAMES),
+  count: z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']),
+  examples: z.array(z.object({ en: z.string().min(3).max(300), ka: z.string().min(3).max(300) })).length(2),
+  question: z.string().max(300).nullable(),
+});
+export type LocalDeskIdeaPlan = z.infer<typeof localDeskIdeaPlanSchema>;
+
+export interface CountryMeta {
+  name: string;
+  nameKa: string;
+  flag: string;
+  firstWave: boolean;
+}
+
+export const COUNTRY_META: Readonly<Record<string, CountryMeta>> = {
+  ge: { name: 'Georgia', nameKa: 'საქართველო', flag: '🇬🇪', firstWave: true },
+  tr: { name: 'Turkey', nameKa: 'თურქეთი', flag: '🇹🇷', firstWave: true },
+  es: { name: 'Spain', nameKa: 'ესპანეთი', flag: '🇪🇸', firstWave: false },
+  it: { name: 'Italy', nameKa: 'იტალია', flag: '🇮🇹', firstWave: false },
+  uk: { name: 'UK', nameKa: 'დიდი ბრიტანეთი', flag: '🇬🇧', firstWave: false },
+  fr: { name: 'France', nameKa: 'საფრანგეთი', flag: '🇫🇷', firstWave: false },
+  de: { name: 'Germany', nameKa: 'გერმანია', flag: '🇩🇪', firstWave: false },
+  br: { name: 'Brazil', nameKa: 'ბრაზილია', flag: '🇧🇷', firstWave: false },
+};
+
+const COUNTRY_ORDER = ['ge', 'tr', 'es', 'it', 'uk', 'fr', 'de', 'br'] as const;
+
+export const GAME_META: Readonly<
+  Record<
+    LocalDeskGameOrDay,
+    {
+      name: string;
+      nameKa: string;
+      unit: string;
+      unitKa: string;
+      whereEn: (country: string) => string;
+      whereKa: (countryKa: string) => string;
+      readyTime: string;
+      readyTimeKa: string;
+      makerAvailable: boolean;
+      makerNote: string | null;
+      makerNoteKa: string | null;
+    }
+  >
+> = {
+  countdown: {
+    name: 'Countdown',
+    nameKa: 'ათვლა',
+    unit: 'lists',
+    unitKa: 'სია',
+    whereEn: (c) => `1 of 2 rounds in ${c}'s daily Countdown.`,
+    whereKa: (c) => `2 რაუნდიდან 1 ${c}-ს ყოველდღიურ ათვლაში.`,
+    readyTime: 'Ready tomorrow morning',
+    readyTimeKa: 'მზად იქნება ხვალ დილით',
+    makerAvailable: true,
+    makerNote: null,
+    makerNoteKa: null,
+  },
+  missingXi: {
+    name: 'Missing XI',
+    nameKa: 'გამოტოვებული XI',
+    unit: 'line-ups',
+    unitKa: 'შემადგენლობა',
+    whereEn: (c) => `1 of 3 matches in ${c}'s daily Missing XI.`,
+    whereKa: (c) => `3 მატჩიდან 1 ${c}-ს ყოველდღიურ Missing XI-ში.`,
+    readyTime: 'Cannot start from HQ yet',
+    readyTimeKa: 'HQ-დან ჯერ ვერ იწყება',
+    makerAvailable: false,
+    makerNote: 'Missing XI has no HQ maker yet.',
+    makerNoteKa: 'Missing XI-ს HQ-დან გაშვება ჯერ არ აქვს.',
+  },
+  careerPath: {
+    name: 'Career Path',
+    nameKa: 'კარიერის გზა',
+    unit: 'careers',
+    unitKa: 'კარიერა',
+    whereEn: (c) => `1 of 3 footballers in ${c}'s daily Career Path.`,
+    whereKa: (c) => `3 ფეხბურთელიდან 1 ${c}-ს ყოველდღიურ კარიერის გზაში.`,
+    readyTime: 'Ready tomorrow morning',
+    readyTimeKa: 'მზად იქნება ხვალ დილით',
+    makerAvailable: true,
+    makerNote: null,
+    makerNoteKa: null,
+  },
+  moneyDrop: {
+    name: 'Money Drop',
+    nameKa: 'ფულის წვეთი',
+    unit: 'questions',
+    unitKa: 'კითხვა',
+    whereEn: (c) => `1 of 5 questions in ${c}'s daily Money Drop.`,
+    whereKa: (c) => `5 კითხვიდან 1 ${c}-ს ყოველდღიურ Money Drop-ში.`,
+    readyTime: 'Ready tomorrow morning',
+    readyTimeKa: 'მზად იქნება ხვალ დილით',
+    makerAvailable: true,
+    makerNote: null,
+    makerNoteKa: null,
+  },
+  ticTacToe: {
+    name: 'Tic Tac Toe',
+    nameKa: 'ჯვარედინი',
+    unit: 'boards',
+    unitKa: 'დაფა',
+    whereEn: (c) => `Whole daily board for players in ${c}.`,
+    whereKa: (c) => `მთელი ყოველდღიური დაფა ${c}-ს მოთამაშეებისთვის.`,
+    readyTime: 'Cannot start from HQ yet',
+    readyTimeKa: 'HQ-დან ჯერ ვერ იწყება',
+    makerAvailable: false,
+    makerNote: 'Board maker cannot be started from HQ yet.',
+    makerNoteKa: 'დაფების გენერატორი HQ-დან ჯერ ვერ იწყება.',
+  },
+};
+
+export interface PlayerPreviewText {
+  heading: string;
+  subheading?: string;
+  prompt?: string;
+  slots?: string[];
+  options?: string[];
+  steps?: string[];
+  listSample?: string[];
+  expected: string;
+}
+
+const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+const arr = (v: unknown): Array<Record<string, unknown>> => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') : []);
+const localized = (v: unknown, lang: 'en' | 'ka'): string => {
+  const m = rec(v);
+  const picked = m[lang];
+  if (typeof picked === 'string' && picked.trim()) return picked.trim();
+  const en = m.en;
+  return typeof en === 'string' ? en.trim() : '';
+};
+
+/**
+ * Pure: extracts what a player sees in the game for EN or KA from questions + question_payloads.
+ * L5: returns ALL accepted Countdown answers (never truncated to 6) so editorial review sees the whole list.
+ */
+export function buildPlayerPreview(question: HomeQuestion, lang: 'en' | 'ka'): PlayerPreviewText {
+  const { prompt, payload } = question;
+  switch (payload.type) {
+    case 'mcq_single': {
+      const opts = arr(payload.options);
+      const right = opts.find((o) => o.is_correct === true);
+      return {
+        heading: lang === 'ka' ? 'ფულის წვეთი' : 'Money Drop',
+        prompt: localized(prompt, lang),
+        options: opts.map((o) => localized(o.text, lang)).filter(Boolean),
+        expected: right ? localized(right.text, lang) : '',
+      };
+    }
+    case 'career_path': {
+      const clubs = arr(payload.clubs).map((c) => localized(c, lang)).filter(Boolean);
+      return {
+        heading: lang === 'ka' ? 'გამოიცანი ფეხბურთელი' : 'Guess the footballer',
+        steps: clubs,
+        expected: localized(payload.display_answer, lang),
+      };
+    }
+    case 'missing_xi': {
+      const team = localized(payload.team, lang);
+      const opponent = localized(payload.opponent, lang);
+      const label = localized(payload.match_label, lang);
+      const slots = arr(payload.slots).map((s) => localized(s.name, lang)).filter(Boolean);
+      return {
+        heading: `${team} v ${opponent}`.trim(),
+        subheading: label || undefined,
+        prompt: lang === 'ka' ? 'გამოიცანი გამოტოვებული ფეხბურთელი' : 'Name the missing starter',
+        slots,
+        expected: slots.join(', '),
+      };
+    }
+    case 'countdown_list': {
+      const groups = arr(payload.answer_groups).map((g) => localized(g.display, lang)).filter(Boolean);
+      return {
+        heading: localized(payload.prompt, lang) || localized(prompt, lang),
+        subheading: lang === 'ka' ? `${groups.length} სწორი პასუხი` : `${groups.length} accepted answers`,
+        listSample: groups,
+        expected: lang === 'ka' ? `${groups.length} სწორი პასუხი` : `${groups.length} accepted entries`,
+      };
+    }
+    default:
+      return {
+        heading: localized(prompt, lang),
+        expected: '',
+      };
+  }
+}
+
+export interface LocalDeskNeed {
+  id: string;
+  country: string;
+  game: LocalDeskGameOrDay;
+  gameName: string;
+  gameNameKa: string;
+  count: number;
+  orderBatchMax: number;
+  unit: string;
+  unitKa: string;
+  have: number;
+  target: number;
+  places: number;
+  level: string;
+  levelKa: string;
+  why: string;
+  whyKa: string;
+  where: string;
+  whereKa: string;
+  readyTime: string;
+  readyTimeKa: string;
+  makerAvailable: boolean;
+  makerNote: string | null;
+  makerNoteKa: string | null;
+  ownerLive: boolean;
+  priority: number;
+}
+
+const mapStockGame = (game: string): LocalDeskGameOrDay | null => {
+  if (game === 'grid-daily') return 'ticTacToe';
+  if ((LOCAL_DESK_GAMES as readonly string[]).includes(game)) return game as LocalDeskGame;
+  return null;
+};
+
+/**
+ * Pure: computes weekly needs from real homeStock lines, most urgent first (first-wave countries GE/TR and 0-stock
+ * prioritized). L4: item counts come from `missingIfOpenPass.items` (respects `places > 1`), not `floor - days`.
+ */
+export function buildNeeds(
+  lines: readonly HomeStockLine[],
+  marketNames: ReadonlyMap<string, string>,
+  floor: number,
+): LocalDeskNeed[] {
+  const candidates = lines
+    .flatMap((line) => {
+      const game = mapStockGame(line.game);
+      if (!game) return [];
+      const neededItems = line.missingIfOpenPass?.items ?? Math.max(0, (floor - line.daysIfOpenPass) * line.places);
+      if (neededItems <= 0) return [];
+      const haveItems = line.share === 'day' ? line.ready : line.ready + line.open;
+      const targetItems = floor * line.places;
+      const cMeta = COUNTRY_META[line.market] ?? {
+        name: marketNames.get(line.market) ?? line.market.toUpperCase(),
+        nameKa: marketNames.get(line.market) ?? line.market.toUpperCase(),
+        flag: '🏳️',
+        firstWave: false,
+      };
+      const gMeta = GAME_META[game];
+      const softNeeded = line.missingIfOpenPass?.soft ?? 0;
+      const why = softNeeded > 0 && game === 'careerPath' && haveItems >= targetItems
+        ? `${cMeta.name} needs ${softNeeded} easy or medium ${gMeta.unit} in ${gMeta.name} (${floor} days target).`
+        : `${cMeta.name} has ${haveItems} ${haveItems === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${targetItems} are needed for ${floor} days.`;
+      const whyKa = `${cMeta.nameKa}-ს ${haveItems} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), ${floor} დღისთვის საჭიროა ${targetItems}.`;
+      return [{
+        line,
+        game,
+        neededItems,
+        haveItems,
+        targetItems,
+        cMeta,
+        gMeta,
+        why,
+        whyKa,
+      }];
+    })
+    .sort((a, b) => {
+      const zeroDiff = Number(b.haveItems === 0) - Number(a.haveItems === 0);
+      if (zeroDiff !== 0) return zeroDiff;
+      const waveDiff = Number(b.cMeta.firstWave) - Number(a.cMeta.firstWave);
+      if (waveDiff !== 0) return waveDiff;
+      const haveDiff = a.haveItems - b.haveItems;
+      if (haveDiff !== 0) return haveDiff;
+      const ordA = COUNTRY_ORDER.indexOf(a.line.market as (typeof COUNTRY_ORDER)[number]);
+      const ordB = COUNTRY_ORDER.indexOf(b.line.market as (typeof COUNTRY_ORDER)[number]);
+      return (ordA === -1 ? 99 : ordA) - (ordB === -1 ? 99 : ordB) || a.game.localeCompare(b.game);
+    });
+
+  return candidates.map((c, idx) => ({
+    id: `need-${c.line.market}-${c.game}`,
+    country: c.line.market,
+    game: c.game,
+    gameName: c.gMeta.name,
+    gameNameKa: c.gMeta.nameKa,
+    count: c.neededItems,
+    orderBatchMax: Math.min(c.neededItems, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
+    unit: c.gMeta.unit,
+    unitKa: c.gMeta.unitKa,
+    have: c.haveItems,
+    target: c.targetItems,
+    places: c.line.places,
+    level: 'Easy & medium',
+    levelKa: 'მარტივი და საშუალო',
+    why: c.why,
+    whyKa: c.whyKa,
+    where: c.gMeta.whereEn(c.cMeta.name),
+    whereKa: c.gMeta.whereKa(c.cMeta.nameKa),
+    readyTime: c.gMeta.readyTime,
+    readyTimeKa: c.gMeta.readyTimeKa,
+    makerAvailable: c.gMeta.makerAvailable,
+    makerNote: c.gMeta.makerNote,
+    makerNoteKa: c.gMeta.makerNoteKa,
+    ownerLive: c.line.on,
+    priority: idx + 1,
+  }));
+}
+
+/** Maps Local Desk rejection reason to harness.content_marks MARK_REASONS.bad keys. */
+const MARK_REASON_MAP: Record<LocalDeskRejectReason, string> = {
+  fact_wrong: 'wrong',
+  too_hard: 'hard',
+  too_obvious: 'boring',
+  weak_options: 'given_away',
+  bad_wording: 'language',
+  not_local: 'unclear',
+};
+
+/** Pure: maps Tato's review decision onto harness.content_marks fields + hardStop flag. */
+export function mapReviewToMark(body: LocalDeskReviewBody): {
+  mark: 'good' | 'bad';
+  reasons: string[];
+  note: string;
+  hardStop: boolean;
+} {
+  if (body.action === 'good') {
+    return { mark: 'good', reasons: [], note: body.note, hardStop: false };
+  }
+  if (body.action === 'change') {
+    return {
+      mark: 'bad',
+      reasons: ['unclear'],
+      note: `change: ${body.note}`.slice(0, 500),
+      hardStop: false,
+    };
+  }
+  const reason = body.reason!;
+  const hardStop = reason === 'fact_wrong';
+  const note = body.note || (hardStop ? 'Fact marked wrong on Local Desk' : reason);
+  return {
+    mark: 'bad',
+    reasons: [MARK_REASON_MAP[reason]],
+    note: note.slice(0, 500),
+    hardStop,
+  };
+}
+
+/** Pure: validates nightly order caps (max 5 per game+country, max 20 total per night). */
+export function checkNightlyOrderCap(params: {
+  wanted: number;
+  usedTotalTonight: number;
+  usedForGameCountryTonight: number;
+}): string | null {
+  const { wanted, usedTotalTonight, usedForGameCountryTonight } = params;
+  if (usedForGameCountryTonight + wanted > MAX_ITEMS_PER_GAME_COUNTRY_NIGHT) {
+    const left = Math.max(0, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT - usedForGameCountryTonight);
+    return left === 0
+      ? `Limit reached for this game and country tonight (max ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT}).`
+      : `At most ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT} items per game and country a night (${left} left tonight).`;
+  }
+  if (usedTotalTonight + wanted > MAX_ITEMS_PER_NIGHT) {
+    const left = Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight);
+    return left === 0
+      ? `Nightly limit reached across all games (max ${MAX_ITEMS_PER_NIGHT}).`
+      : `At most ${MAX_ITEMS_PER_NIGHT} items a night across all games (${left} left tonight).`;
+  }
+  return null;
+}
+
+/** Pure: converts home-checks state into Local Desk check state ('not done' -> 'open'). */
+export function toDeskCheckState(state: State): 'passed' | 'open' | 'failed' {
+  return state === 'not done' ? 'open' : state;
+}
+
+/** Pure: human-readable fallback detail for a check point when the stored row has no note. */
+export function checkDetail(point: Point, state: State, guess: boolean, note: string | null, by: string | null): string {
+  if (note && note.trim()) return note.trim();
+  if (state === 'passed') {
+    if (point === 'e' && guess) return 'Passed (reader guess — under 20 plays)';
+    return by ? `Passed (${by})` : 'Passed';
+  }
+  if (state === 'failed') return by ? `Failed (${by})` : 'Failed';
+  return 'Not done yet';
+}
+
+/** Maps a HomeGame key to the harness.content_marks game key used across HQ. */
+export function contentMarkGame(game: HomeGame): string {
+  return `local-${game}`;
+}
+
+/** B5: country-scoped shelf key in harness.content_marks so a decision for one country never hides another. */
+export function contentMarkShelf(market: string): string {
+  return `home:${market}`;
+}
+
+/** B2: maps Local Desk game key to normal public.game_reports (game, shelf) so playerReports routes it to Question Checker. */
+export function reportTargetForGame(game: LocalDeskGame): { game: string; shelf: 'bank' | 'types' } {
+  return game === 'moneyDrop'
+    ? { game: 'ranked', shelf: 'bank' }
+    : { game: 'daily-challenges', shelf: 'types' };
+}

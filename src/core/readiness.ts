@@ -4,10 +4,11 @@ import { logger } from './logger.js';
  * Deploy readiness: work a new replica should finish before it takes traffic (Railway switches a deploy over once its
  * health check passes; the previous replicas serve until then). Liveness (/health) never waits on any of this.
  * A gate that never settles cannot hold a deploy back: past READINESS_CAP_MS of uptime the replica is ready anyway.
- * A normal boot needs 55 to 80 s, an overloaded machine took 145 s (2026-12-27). Must stay well below
+ * A normal boot needs 55 to 80 s. On an overloaded machine one list alone took 346 s (2026-12-29): with a cap of 200 s
+ * that server took players without it, and refused their searches for six minutes. Must stay well below
  * healthcheckTimeout in railway.json, which fails the deploy.
  */
-export const READINESS_CAP_MS = 200_000;
+export const READINESS_CAP_MS = 600_000;
 /** A list that could not be loaded at boot is asked for again this soon, while the replica still waits outside. Longer than FAILED_RETRY_MS of the lists. */
 export const BOOT_RETRY_MS = 6_000;
 

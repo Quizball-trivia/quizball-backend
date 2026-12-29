@@ -11,14 +11,14 @@ it('names the function that made a server stand still', { timeout: 30_000 }, () 
   try {
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'logger.js'), 'export const logger = { warn() {} };');
-    for (const name of ['stall-profile', 'stall-recorder', 'stall-recorder.worker']) {
+    for (const name of ['stall-stacks', 'stall-recorder', 'stall-recorder.worker']) {
       const source = readFileSync(new URL(`../../src/core/${name}.ts`, import.meta.url), 'utf8');
       writeFileSync(join(dir, `${name}.js`), ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
     }
     writeFileSync(join(dir, 'server.js'), `
       import { startStallRecorder } from './stall-recorder.js';
       const keep = setInterval(() => undefined, 1_000);
-      const stop = startStallRecorder({ stallMs: 400, onReport: async (report) => { console.log(JSON.stringify(report)); clearInterval(keep); await stop(); } });
+      const stop = startStallRecorder({ onReport: async (report) => { console.log(JSON.stringify(report)); clearInterval(keep); await stop(); } });
       function sortEveryName() { const end = Date.now() + 900; while (Date.now() < end) JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ i }))); }
       setTimeout(function refreshTimer() { sortEveryName(); }, 1_500);
     `);
@@ -27,7 +27,25 @@ it('names the function that made a server stand still', { timeout: 30_000 }, () 
     expect(status).toBe(0);
     const report = JSON.parse(stdout) as { stoppedMs: number; under: string[] };
     expect(report.stoppedMs).toBeGreaterThanOrEqual(400);
-    expect(report.under.join('\n')).toMatch(/sortEveryName.*server\.js:5[\s\S]*refreshTimer|refreshTimer[\s\S]*sortEveryName/);
+    // The engine may have folded the function into the timer that called it: either name leads to the place.
+    expect(report.under[0]).toMatch(/(sortEveryName|refreshTimer) .*server\.js:[56]/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('leaves the server alone when its thread cannot start, and never keeps it open', { timeout: 30_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'stall-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(dir, 'logger.js'), 'export const logger = { warn(_data, text) { console.log(text); } };');
+    const source = readFileSync(new URL('../../src/core/stall-recorder.ts', import.meta.url), 'utf8');
+    writeFileSync(join(dir, 'stall-recorder.js'), ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText);
+    writeFileSync(join(dir, 'server.js'), "import { startStallRecorder } from './stall-recorder.js'; startStallRecorder(); setTimeout(() => console.log('still serving'), 1_000);");
+    const run = spawnSync(process.execPath, [join(dir, 'server.js')], { encoding: 'utf8', timeout: 10_000 });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain('Stall recorder stopped');
+    expect(run.stdout).toContain('still serving');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

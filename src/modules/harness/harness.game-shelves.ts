@@ -506,18 +506,20 @@ const days: ShelfDef = {
       `SELECT day::text AS day, number, created_at AS added FROM public.${daily.table} WHERE day >= $1::date - 7${notPlayable(game)} ORDER BY day`, [today]);
     const fresh = Date.now() - 14 * 86_400_000;
     // The calendar matters more than this note.
-    const weak = await daysWithWeak(game, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return new Set<string>(); });
-    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak.has(day) ? ['One weak puzzle'] : [])].join(' · '));
+    const weak = await daysWithWeak(game, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return null; });
+    const next = rows.find((r) => r.day >= today)?.day;
+    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak?.has(day) ? ['One weak puzzle'] : []), ...(!weak && day === next ? ['Which days hold a weak puzzle could not be looked up'] : [])].join(' · '));
     return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: note(r.day) }));
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || todayIn(game));
     const daily = DAILY_GAMES.find((d) => d.key === game);
     // The day itself matters more than what the judge said of it.
-    const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
+    const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return null; }) : new Map<number, never>();
+    const found = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return null; });
+    const unknown = !said ? 'What the Day Judge said could not be looked up' : !found ? 'What was found of this day could not be looked up' : '';
     // A board is judged as a whole; its word stands at the first group.
-    const notes = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return new Map<number, string>(); });
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); const note = v ? judgeSays(v) : notes.get(i); return note ? { ...item, note } : item; }) };
+    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said?.get(i); const note = v ? judgeSays(v) : found?.get(i) ?? (i === 0 ? unknown : ''); return note ? { ...item, note } : item; }) };
   },
 };
 

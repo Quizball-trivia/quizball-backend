@@ -505,8 +505,9 @@ const days: ShelfDef = {
     const rows = await sql.unsafe<Array<{ day: string; number: number; added: Date | null }>>(
       `SELECT day::text AS day, number, created_at AS added FROM public.${daily.table} WHERE day >= $1::date - 7${notPlayable(game)} ORDER BY day`, [today]);
     const fresh = Date.now() - 14 * 86_400_000;
-    // The calendar matters more than this note.
-    const weak = await daysWithWeak(game, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return null; });
+    // The calendar matters more than this note. Limit the lookup to the upcoming dates shown by the shelf.
+    const shown = rows.filter((r) => r.day >= today).map((r) => r.day);
+    const weak = await daysWithWeak(game, daily.table, shown).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return null; });
     const next = rows.find((r) => r.day >= today)?.day;
     const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak?.has(day) ? ['One weak puzzle'] : []), ...(!weak && day === next ? ['Which days hold a weak puzzle could not be looked up'] : [])].join(' · '));
     return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: note(r.day) }));

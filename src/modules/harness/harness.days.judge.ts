@@ -63,12 +63,34 @@ export async function daysBeingRead(game: string): Promise<number> {
 export const judgeSays = (v: Pick<Verdict, 'verdict' | 'right' | 'why'>): string =>
   `Day Judge: ${v.verdict}${v.right === null ? '' : `, about ${v.right} of 100 would get it right`}.${v.why ? ` ${v.why}` : ''}`;
 
-/** The stored days of a game that hold a weak puzzle because they would have stayed empty. A day corrected since is not among them. */
-export async function daysWithWeak(game: string, table: string): Promise<Set<string>> {
-  const rows = await sql.unsafe<Array<{ day: string }>>(`
-    SELECT DISTINCT d.day::text AS day FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.result->'kept') AS k
-      CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m JOIN public.${table} d ON d.day::text = k->>'day' AND d.content_version::text = m->>'version'
-     WHERE r.game = $1 AND r.status = 'done' AND m->>'day' = k->>'day'`, [game]);
+/** The stored days of a game that hold a weak puzzle because they would have stayed empty. A day corrected since is not among them. Pass `days` to limit the lookup to the dates shown. */
+export async function daysWithWeak(game: string, table: string, days?: readonly string[]): Promise<Set<string>> {
+  if (days && days.length === 0) return new Set();
+  const rows = days
+    ? await sql.unsafe<Array<{ day: string }>>(`
+        SELECT DISTINCT d.day::text AS day
+          FROM harness.day_readings r
+          CROSS JOIN LATERAL jsonb_array_elements(r.result->'kept') AS k
+          CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m
+          JOIN public.${table} d ON d.day::text = k->>'day' AND d.content_version::text = m->>'version'
+         WHERE r.game = $1
+           AND r.status = 'done'
+           AND r.result ? 'kept'
+           AND jsonb_array_length(r.result->'kept') > 0
+           AND r.result->'stored' ?| $2::text[]
+           AND d.day = ANY($2::date[])
+           AND m->>'day' = k->>'day'`, [game, [...days]])
+    : await sql.unsafe<Array<{ day: string }>>(`
+        SELECT DISTINCT d.day::text AS day
+          FROM harness.day_readings r
+          CROSS JOIN LATERAL jsonb_array_elements(r.result->'kept') AS k
+          CROSS JOIN LATERAL jsonb_array_elements(r.made) AS m
+          JOIN public.${table} d ON d.day::text = k->>'day' AND d.content_version::text = m->>'version'
+         WHERE r.game = $1
+           AND r.status = 'done'
+           AND r.result ? 'kept'
+           AND jsonb_array_length(r.result->'kept') > 0
+           AND m->>'day' = k->>'day'`, [game]);
   return new Set(rows.map((r) => r.day));
 }
 

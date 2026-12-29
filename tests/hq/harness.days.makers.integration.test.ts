@@ -491,6 +491,9 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const first = await read();
       expect(first.added).toEqual(first.asked.filter((day) => ['2027-03-01', '2027-03-04'].includes(day)));
       expect([...await daysWithWeak('shared-player', 'shared_player_days')].sort()).toEqual(first.added);
+      expect([...await daysWithWeak('shared-player', 'shared_player_days', first.added)].sort()).toEqual(first.added);
+      expect([...await daysWithWeak('shared-player', 'shared_player_days', ['2099-01-01'])]).toEqual([]);
+      expect([...await daysWithWeak('shared-player', 'shared_player_days', [])]).toEqual([]);
       const [last] = await db.sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'day_judge' AND level = 'warn' ORDER BY id DESC LIMIT 1`;
       expect(last!.message).toContain('is stored with one weak puzzle');
       const asks = async () => { await build(); return [...new Set((await jobs()).filter((j) => j.status === 'queued').flatMap((j) => j.input.items.map((i) => i.id.slice(0, 10))))]; };

@@ -4,10 +4,12 @@
  * freshly-migrated disposable Postgres template database (migrated ONCE, then cloned per suite for clean isolation).
  *
  * Usage:
- *   HQ_DB_SUITES_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres node scripts/run-hq-db-suites.mjs
+ *   CI=true HQ_DB_SUITES_ADMIN_URL=postgresql://postgres:postgres@127.0.0.1:5432/postgres node scripts/run-hq-db-suites.mjs
+ *   node scripts/run-hq-db-suites.mjs --local [--only=substr1,substr2]
  *
- * Safety: refuses any host other than 127.0.0.1 / localhost; only creates and drops disposable `quizball_*_test_ci*`
- * databases; never touches production or staging.
+ * Safety: refuses any non-loopback host, and refuses to run outside CI unless --local is passed; passes only an
+ * explicit allowlist of non-secret env vars to child Vitest processes; only creates and drops disposable
+ * `quizball_*_test_ci*` databases; never touches production or staging.
  */
 import { readdir, readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
@@ -19,9 +21,15 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const MIGRATIONS_DIR = join(ROOT, 'supabase', 'migrations');
 const ADMIN_URL_RAW = process.env.HQ_DB_SUITES_ADMIN_URL ?? 'postgresql://postgres@127.0.0.1:5432/postgres';
 
+const isLocal = process.argv.includes('--local');
+const isCi = Boolean(process.env.CI && !['0', 'false'].includes(process.env.CI.toLowerCase()));
 const adminParsed = new URL(ADMIN_URL_RAW);
-if (!['127.0.0.1', 'localhost'].includes(adminParsed.hostname)) {
-  console.error(`Refusing non-local database host: ${adminParsed.hostname}`);
+if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(adminParsed.hostname)) {
+  console.error(`Refusing non-loopback database host: ${adminParsed.hostname}`);
+  process.exit(2);
+}
+if (!isCi && !isLocal) {
+  console.error('Refusing to run outside CI without --local (pass --local for a throwaway local Postgres)');
   process.exit(2);
 }
 const dbUrlFor = (name) => {
@@ -134,13 +142,28 @@ function dbForSuite(suite) {
   return { mode: 'clone', dbName: ROOM_DB };
 }
 
+// Explicit allowlist for child Vitest processes: never inherit secrets (DATABASE_URL, SUPABASE_*, API keys, etc.).
+const CHILD_ENV_ALLOWLIST = [
+  'PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'TZ', 'LANG', 'LC_ALL', 'CI',
+  'NODE_OPTIONS', 'NO_COLOR', 'FORCE_COLOR',
+  'VITEST_MIN_THREADS', 'VITEST_MAX_THREADS', 'VITEST_MIN_FORKS', 'VITEST_MAX_FORKS', 'VITEST_MAX_WORKERS',
+];
+
+function buildChildEnv(envExtra) {
+  const env = { NODE_ENV: 'test' };
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return { ...env, ...envExtra };
+}
+
 function runVitest(rel, envExtra) {
   return new Promise((resolve) => {
     const t0 = Date.now();
     const child = spawn(process.execPath, [join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--no-file-parallelism', rel], {
       cwd: ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ...envExtra },
+      env: buildChildEnv(envExtra),
     });
     let out = '';
     child.stdout.on('data', (c) => { out += c.toString(); });
@@ -152,9 +175,13 @@ function runVitest(rel, envExtra) {
 }
 
 const totalStart = Date.now();
-const admin = postgres(ADMIN_URL_RAW, { max: 1, onnotice: () => undefined });
 const onlyArg = process.argv.find((a) => a.startsWith('--only='))?.slice('--only='.length);
 const suites = (await discoverSuites()).filter((s) => !onlyArg || onlyArg.split(',').some((k) => s.rel.includes(k)));
+if (!suites.length) {
+  console.error(onlyArg ? `[hq-db] No database suites matched --only=${onlyArg}` : '[hq-db] No database suites found');
+  process.exit(1);
+}
+const admin = postgres(ADMIN_URL_RAW, { max: 1, onnotice: () => undefined });
 console.log(`[hq-db] Running ${suites.length} database suites`);
 
 const results = [];

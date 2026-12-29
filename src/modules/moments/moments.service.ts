@@ -36,7 +36,8 @@ async function slotsOf(userIds: readonly string[]): Promise<Map<string, MomentSl
   }));
 }
 
-const READ_MS = 1_500;
+/** Matches are paired one at a time while this is read. */
+const READ_MS = 400;
 
 export const momentsService = {
   async getSlots(userId: string): Promise<MomentSlot[]> {

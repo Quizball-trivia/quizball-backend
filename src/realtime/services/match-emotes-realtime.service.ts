@@ -19,6 +19,8 @@ const unranked = new Map<string, { at: number }>();
 const OWNED_MS = 60_000;
 /** A player opening a match is told what he has now: the pack may have been bought a moment ago. */
 const FRESH_MS = 5_000;
+/** How long after the end two players still talk on the result screen. */
+const RESULT_SECONDS = 180;
 
 const keep = <T extends { at: number }>(map: Map<string, T>, key: string, value: T) => {
   map.set(key, value);
@@ -83,6 +85,8 @@ export const matchEmotesRealtimeService = {
       if (!table?.seats.includes(userId)) return;
       if (!(FREE_WORDS[table.game] as readonly string[]).includes(data.kind) && !(await emotesOf(table.game, userId, now)).includes(data.kind)) return;
       if (!emoteDue(table.contest, userId, now) || !firstTimeSaid(table.contest, userId, data.kind, now)) return;
+      // Not to somebody who has long gone on to something else.
+      if (!(await rankRepo.tableIsLive(data.source, data.matchId, RESULT_SECONDS).catch(() => true))) return;
       const shown = shownAs(data, data.kind, userId, now);
       for (const seat of table.seats) io.to(`user:${seat}`).emit('match:emote', shown);
       const bot = table.bots.find((seat) => seat !== userId);

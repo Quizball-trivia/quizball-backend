@@ -1534,6 +1534,23 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(await coins(me.id)).toBe(0);
     });
 
+    it.each([['the first', true], ['the second', false]])('a dispute over %s of two kits won after the other was refunded gives back the shirts they share, once', async (_name, firstDisputed) => {
+      const { me, nations, club } = await twoKits();
+      const [one, two] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
+      await fulfil(one);
+      await fulfil(two);
+      const [disputed, refunded] = firstDisputed ? [one, two] : [two, one];
+      const dispute = stripe.dispute(disputed.payment_intent as string, 'lost');
+      const closed = () => realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.dispute.closed' }, disputed.payment_intent as string);
+      await closed();
+      await refund(refunded);
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(0);
+      dispute.status = 'won';
+      await closed();
+      for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(10_000 + (firstDisputed ? 0 : await extrasPaid(club.sessionId)));
+    });
+
     it('a changed club refuses the old quote; a payment already open still gives the kit it was for', async () => {
       const me = await fan('Arsenal', 'BR');
       const old = await offer(me.id, KIT);

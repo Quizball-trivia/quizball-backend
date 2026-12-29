@@ -1349,12 +1349,21 @@ export const realMoneyService = {
           }
           if (taken < item.quantity) state.itemsShortfall[item.slug] = item.quantity - taken;
         }
-      } else if (!full && itemsTaken && before.items.length > 0) {
-        const value = new Map(parseQuote(purchase.grant_quote).items.map((item) => [item.productId, item.value]));
-        const items = byProductId(before.items);
+      } else if (!full && itemsTaken && before.items.length + before.itemsRetained.length > 0) {
+        const quote = parseQuote(purchase.grant_quote);
+        const value = new Map(quote.items.map((item) => [item.productId, item.value]));
+        const kits = quote.kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
+        const sharedByLiveKit = (item: { slug: string; productId: string }) => kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)));
+        // What stayed for another kit went with that kit if it was refunded since: this one, paid again, gives it back.
+        const stayed = kits.length === 0 ? [] : quote.items.filter((item) => before.itemsRetained.includes(item.slug))
+          .map(({ slug, productId, quantity }) => ({ slug, productId, quantity }));
+        const retained = new Set(stayed.map((item) => item.productId));
+        const items = byProductId([...before.items, ...stayed]);
         const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         let valueBackMinor = 0;
         for (const item of items) {
+          // Never taken from here, or theirs through another kit they have paid for: nothing to give, nothing to pay.
+          if (owned.has(item.productId) && (retained.has(item.productId) || sharedByLiveKit(item))) continue;
           // Held once (a game cosmetic or an avatar jersey): a copy owned again meanwhile is paid as coins, never doubled.
           const heldType = owned.has(item.productId) ? (await storeRepo.getProductByIdInTx(tx, item.productId))?.type : undefined;
           const cosmeticOwned = heldType === 'cosmetic' || heldType === 'avatar';

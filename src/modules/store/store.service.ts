@@ -229,7 +229,20 @@ function visibleProductMetadata(
   return null;
 }
 
+/** Products as last read, by id, each with the row it was read from: every visitor asks for the same few hundred. */
+const readProducts = new Map<string, { from: string; item: StoreProductResponse }>();
+
 function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | null {
+  const from = JSON.stringify([isSeason3ItemsEnabled(), row]);
+  const held = readProducts.get(row.id);
+  if (held?.from === from) return { ...held.item };
+  const item = readProduct(row);
+  // One that is skipped or refused is read again each time: it must keep saying so in the log.
+  if (item) readProducts.set(row.id, { from, item });
+  return item && { ...item };
+}
+
+function readProduct(row: StoreProductRow): StoreProductResponse | null {
   const metadata = visibleProductMetadata(row.type, row.metadata, { productId: row.id, slug: row.slug });
   if (!metadata) return null;
   return toStoreProductResponse(row, metadata);

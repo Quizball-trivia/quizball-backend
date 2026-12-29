@@ -46273,6 +46273,13 @@
                                           "type": "string",
                                           "minLength": 1
                                         }
+                                      },
+                                      "name": {
+                                        "type": "object",
+                                        "additionalProperties": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
                                       }
                                     },
                                     "required": [
@@ -47322,6 +47329,13 @@
                                         "default": "club"
                                       },
                                       "via": {
+                                        "type": "object",
+                                        "additionalProperties": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "name": {
                                         "type": "object",
                                         "additionalProperties": {
                                           "type": "string",
@@ -48797,6 +48811,13 @@
                                         "default": "club"
                                       },
                                       "via": {
+                                        "type": "object",
+                                        "additionalProperties": {
+                                          "type": "string",
+                                          "minLength": 1
+                                        }
+                                      },
+                                      "name": {
                                         "type": "object",
                                         "additionalProperties": {
                                           "type": "string",

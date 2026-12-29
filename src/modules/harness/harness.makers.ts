@@ -190,15 +190,26 @@ export const makersService = {
     const ids = asked.map((i) => i.id);
     const rows = await sql<Row[]>`SELECT * FROM harness.makers WHERE id = ANY(${ids})`;
     const by = new Map(rows.map((r) => [r.id, r]));
+    // Makers tied to a type policy (e.g. types.missing_xi / types.pass_chain) stay OFF until that policy is also true.
+    const policyKeys = [...new Set(asked.flatMap((i) => (i.requiresPolicy ? [i.requiresPolicy] : [])))];
+    const policyOn = new Map(
+      policyKeys.length
+        ? (await sql<Array<{ key: string; on: boolean }>>`SELECT key, coalesce(value = 'true'::jsonb, false) AS on FROM harness.policies WHERE key = ANY(${policyKeys})`).map((r) => [r.key, r.on])
+        : [],
+    );
+    const allowed = (id: string): boolean => {
+      const info = makerInfo(id);
+      return (by.get(id)?.on_switch ?? true) && (!info?.requiresPolicy || policyOn.get(info.requiresPolicy) === true);
+    };
     // "May I run?" shows that its switch works. The minute's "anything to start?" does not.
     const fresh = body.take ? [] : ids.filter((id) => !by.get(id)?.connected_at);
     if (fresh.length) await sql`INSERT INTO harness.makers (id, connected_at) SELECT id, ${now} FROM unnest(${fresh}::text[]) AS id ON CONFLICT (id) DO UPDATE SET connected_at = coalesce(harness.makers.connected_at, excluded.connected_at)`;
-    const due = body.take ? rows.filter((r) => r.on_switch && makerInfo(r.id)!.canRun && askOpen(r, now)).map((r) => r.id) : [];
+    const due = body.take ? rows.filter((r) => allowed(r.id) && makerInfo(r.id)!.canRun && askOpen(r, now)).map((r) => r.id) : [];
     // Taken by exactly one caller, whatever else asks in the same second.
     const taken = due.length
       ? await sql<Array<{ id: string }>>`UPDATE harness.makers SET run_asked_at = NULL WHERE id = ANY(${due}) AND on_switch AND run_asked_at IS NOT NULL RETURNING id`
       : [];
     const start = new Set(taken.map((t) => t.id));
-    return { makers: ids.map((id) => ({ id, on: by.get(id)?.on_switch ?? true, run: start.has(id) })) };
+    return { makers: ids.map((id) => ({ id, on: allowed(id), run: start.has(id) })) };
   },
 };

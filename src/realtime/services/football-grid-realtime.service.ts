@@ -1274,7 +1274,7 @@ export const footballGridRealtimeService = {
           viewerIsGuest: socket.data.user.is_guest === true,
           rp,
         }),
-        capabilities: { canAddFriend: true, canChallenge: !opponent.isBot },
+        capabilities: { canAddFriend: opponentUser?.is_guest !== true, guestsChecked: true, canChallenge: !opponent.isBot },
         ...(moments.has(socket.data.user.id) ? { moments: moments.get(socket.data.user.id) } : {}),
       });
     }

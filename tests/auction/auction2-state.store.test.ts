@@ -23,3 +23,12 @@ it('a finished match outlives a long database outage, until its result is saved'
   await auction2StateStore.markSaved('m1');
   expect(redis.ttl.get(key)).toBe(AUCTION2_MATCH_STATE_TTL_SECONDS);
 });
+
+it('a finished match stays listed for the sweep until its match lists are cleared', async () => {
+  redis.zRem.mockClear();
+  redis.sRem.mockRejectedValueOnce(new Error('Redis went away'));
+  await expect(auction2StateStore.markSaved('m1')).rejects.toThrow('Redis went away');
+  expect(redis.zRem).not.toHaveBeenCalled();
+  await auction2StateStore.markSaved('m1');
+  expect(redis.zRem).toHaveBeenCalledTimes(1);
+});

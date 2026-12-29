@@ -155,6 +155,7 @@ vi.mock('../../src/core/analytics/game-events.js', async (importOriginal) => {
 });
 
 const service = await import('../../src/realtime/services/auction2-realtime.service.js');
+const { AUCTION2_PLAYER_LOCK_WAIT_MS } = await import('../../src/modules/auction/v2/auction2-state.store.js');
 
 const REQUIRED: Record<PositionGroup, number> = { GK: 1, DEF: 4, MID: 3, FWD: 3 };
 
@@ -558,6 +559,35 @@ describe('auction 2.0 realtime', () => {
     expect(stranger.sent.map((s) => s.payload.code)).toEqual(['auction2_not_in_match']);
   });
 
+  it('waits longer for a busy table for what a player does than for a timer', async () => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    raw.data.matchId = matchId;
+    const mutate = vi.spyOn(store, 'mutate');
+    const waits = async (run: () => Promise<unknown>) => { mutate.mockClear(); await run(); return mutate.mock.calls.map(([, , options]) => options.lockWaitMs); };
+    try {
+      const lotId = 'any';
+      for (const run of [
+        () => service.runAuction2AdvanceTimer(io, { kind: 'auction2_advance', matchId }),
+        () => service.runAuction2ClockTimer(io, { kind: 'auction2_clock', matchId, lotId, clockEndsAt: '' }),
+        () => service.runAuction2BotTimer(io, { kind: 'auction2_bot', matchId, lotId, seatId: 'seat-human-1', stateVersion: 0 }),
+        () => service.runAuction2DisconnectTimer(makeIo(new Map()).io, { kind: 'auction2_disconnect', matchId, userId: 'nobody' }),
+      ]) expect(await waits(run)).toEqual([undefined]);
+      for (const act of [
+        () => service.handleAuction2Bid(io, socket, { matchId, lotId, amount: 1 }),
+        () => service.handleAuction2Out(io, socket, { matchId, lotId }),
+        () => service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never),
+        () => service.handleAuction2Lineup(io, socket, { matchId, formation: '4-3-3', order: [] } as never),
+        () => service.handleAuction2Tactic(io, socket, { matchId, tactic: 'balanced' } as never),
+        () => service.handleAuction2Transfer(io, socket, { matchId, choice: null } as never),
+        () => service.handleAuction2Forfeit(io, socket, matchId),
+      ]) expect(await waits(act)).toEqual([AUCTION2_PLAYER_LOCK_WAIT_MS]);
+    } finally { mutate.mockRestore(); }
+  });
+
   it('refuses a bid that arrives after the clock (plus grace) ran out', async () => {
     const connected = new Map<string, any[]>();
     const { io } = makeIo(connected);
@@ -871,6 +901,61 @@ describe('auction 2.0 realtime', () => {
     a.sent.length = 0;
     await service.handleAuction2Sync(io, a.socket, started.matchId);
     expect(a.sent.map(({ event }) => event)).toEqual(['auction2:state']);
+  });
+
+  it.each(['same', 'another', 'unknown'] as const)('a formation that waited while its connection went, and he came back on the %s one', async (where) => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const target = store as unknown as { getPresence?: unknown };
+    const original = target.getPresence;
+    let generation = 1;
+    target.getPresence = async () => { if (where === 'unknown') throw new Error('Redis went away'); return generation; };
+    const real = store.mutate;
+    const before = (await store.load(matchId))!.version;
+    const mutate = vi.spyOn(store, 'mutate').mockImplementationOnce(async (...args: Parameters<typeof real>) => {
+      await Promise.resolve();
+      (socket as unknown as { disconnected: boolean }).disconnected = true;
+      await real(matchId, (state) => ({
+        kind: 'save', map: () => null,
+        state: { ...state, seats: state.seats.map((seat) => (seat.userId === 'u1' ? { ...seat, awaySince: new Date().toISOString() } : seat)) },
+      }) as never);
+      if (where === 'another') generation = 2;
+      return real(...args);
+    });
+    try {
+      await service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never);
+      const after = (await store.load(matchId))!;
+      expect(after.version - before).toBe(where === 'same' ? 2 : 1);
+      expect(after.seats.find((seat) => seat.userId === 'u1')!.awaySince).toBeTruthy();
+    } finally { mutate.mockRestore(); target.getPresence = original; }
+  });
+
+  it.each(['formation', 'lineup'] as const)('two quick %s taps are saved in the order they were made, however long the first waits for the table', async (choice) => {
+    const connected = new Map<string, any[]>();
+    const { io } = makeIo(connected);
+    const { socket, raw } = makeSocket('u1');
+    connected.set('u1', [raw]);
+    const { matchId } = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const saved: string[] = [];
+    let free!: () => void;
+    const busy = new Promise<void>((resolve) => { free = resolve; });
+    const mutate = vi.spyOn(store, 'mutate')
+      .mockImplementation(async () => { saved.push('second'); throw new Error('enough'); })
+      .mockImplementationOnce(async () => { await busy; saved.push('first'); throw new Error('enough'); });
+    const tap = () => (choice === 'formation'
+      ? service.handleAuction2Formation(io, socket, { matchId, formation: '4-3-3' } as never)
+      : service.handleAuction2Lineup(io, socket, { matchId, formation: '4-3-3', order: [] } as never));
+    try {
+      const both = [tap(), tap()];
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(saved).toEqual([]);
+      free();
+      await Promise.all(both);
+      expect(saved).toEqual(['first', 'second']);
+    } finally { mutate.mockRestore(); }
   });
 
   it('two quick changes of tactic end on the last one, however long the first is checked', async () => {

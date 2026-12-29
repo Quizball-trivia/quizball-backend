@@ -70,14 +70,14 @@ const BASE_PREAMBLE = `
   CREATE OR REPLACE FUNCTION cron.unschedule(bigint) RETURNS boolean LANGUAGE sql AS 'SELECT true';
 `;
 
-const SUITE_DIRS = ['tests/harness', 'tests/hq', 'tests/content-gaps', 'tests/game-reports'];
+const SUITE_DIRS = ['tests/harness', 'tests/hq', 'tests/content-gaps', 'tests/game-reports', 'tests/local-desk'];
 // Already run by `db-suites` (`npm run test:hq-sql`).
 const SKIP_FILES = new Set(['tests/hq/hq.sql.integration.test.ts']);
 
 async function discoverSuites() {
   const suites = [];
   for (const dir of SUITE_DIRS) {
-    const entries = (await readdir(join(ROOT, dir))).sort();
+    const entries = await readdir(join(ROOT, dir)).then((e) => e.sort(), () => []);
     for (const file of entries) {
       if (!/\.(test|spec)\.(ts|mts|js|mjs)$/.test(file)) continue;
       const rel = relative(ROOT, join(ROOT, dir, file));

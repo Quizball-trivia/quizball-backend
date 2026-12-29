@@ -455,13 +455,31 @@ describe('auction 2.0 realtime', () => {
     }
   });
 
-  it('a second read that fails seats him with the first', async () => {
+  it('a second read that fails is tried again: a replay left in another tab meanwhile stays left', async () => {
     const { io } = makeIo(new Map());
     const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
     const page = makeSocket('u1');
     const { join } = page.raw;
     const load = store.load;
-    page.raw.join = (name: string) => { join(name); store.load = async () => { store.load = load; throw new Error('redis away'); }; };
+    const saved = store.states.get(started.matchId) as Auction2MatchState;
+    page.raw.join = (name: string) => {
+      join(name);
+      store.states.set(started.matchId, { ...saved, seats: saved.seats.map((seat) => (seat.userId === 'u1' ? { ...seat, leftReplay: true } : seat)) });
+      store.load = async () => { store.load = load; throw new Error('redis blip'); };
+    };
+    await service.handleAuction2Sync(io, page.socket, started.matchId);
+    expect(page.sent.filter(({ event }) => event === 'auction2:state')).toEqual([]);
+    expect(page.raw.data.matchId).toBeUndefined();
+  });
+
+  it('a second read that fails twice seats him with the first', async () => {
+    const { io } = makeIo(new Map());
+    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+    const page = makeSocket('u1');
+    const { join } = page.raw;
+    const load = store.load;
+    let failures = 0;
+    page.raw.join = (name: string) => { join(name); store.load = async () => { if (++failures === 2) store.load = load; throw new Error('redis away'); }; };
     await service.handleAuction2Sync(io, page.socket, started.matchId);
     expect(page.sent[0]).toMatchObject({ event: 'auction2:state', payload: { matchId: started.matchId } });
     expect(page.raw.rooms.has(`match:${started.matchId}`)).toBe(true);

@@ -30,11 +30,19 @@ describe('harnessService.refreshAccounts', () => {
 
   it('allows a steering team member to request an immediate account limit refresh', async () => {
     actingMemberMock.mockResolvedValue({ id: 'm1', name: 'Nika', kind: 'human', status: 'active' });
-    requestAccountRefreshMock.mockResolvedValue({ requestedAt: '2026-12-29T08:15:00.000Z' });
+    requestAccountRefreshMock.mockResolvedValue({ requestedAt: '2026-12-29T08:15:00.000Z', accepted: true, cooldownSeconds: 60 });
 
     const res = await harnessService.refreshAccounts('user-1');
-    expect(res).toEqual({ requestedAt: '2026-12-29T08:15:00.000Z' });
+    expect(res).toEqual({ requestedAt: '2026-12-29T08:15:00.000Z', accepted: true, cooldownSeconds: 60 });
     expect(requestAccountRefreshMock).toHaveBeenCalledWith('Nika');
+  });
+
+  it('returns accepted=false when a refresh was already requested within the cooldown window', async () => {
+    actingMemberMock.mockResolvedValue({ id: 'm1', name: 'Nika', kind: 'human', status: 'active' });
+    requestAccountRefreshMock.mockResolvedValue({ requestedAt: '2026-12-29T08:15:00.000Z', accepted: false, cooldownSeconds: 42 });
+
+    const res = await harnessService.refreshAccounts('user-1');
+    expect(res).toEqual({ requestedAt: '2026-12-29T08:15:00.000Z', accepted: false, cooldownSeconds: 42 });
   });
 
   it('rejects non-steering viewers', async () => {

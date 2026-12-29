@@ -72,14 +72,30 @@ export const harnessRepo = {
     return row ?? null;
   },
 
-  /** Signals the harness worker to probe every active account's usage windows immediately. */
-  async requestAccountRefresh(by: string): Promise<{ requestedAt: string }> {
-    const [row] = await sql<Array<{ until: Date }>>`
+  /**
+   * Signals the harness worker to probe every configured account's usage windows immediately.
+   * Enforces a 60-second database-side cooldown so repeated clicks coalesce cleanly.
+   */
+  async requestAccountRefresh(by: string): Promise<{ requestedAt: string; accepted: boolean; cooldownSeconds: number }> {
+    const COOLDOWN_SECONDS = 60;
+    const [inserted] = await sql<Array<{ until: Date }>>`
       INSERT INTO harness.trigger_leases (name, owner, until)
       VALUES ('accounts-refresh-req', ${by}, now())
       ON CONFLICT (name) DO UPDATE SET owner = EXCLUDED.owner, until = EXCLUDED.until
+       WHERE harness.trigger_leases.until < now() - make_interval(secs => ${COOLDOWN_SECONDS})
       RETURNING until`;
-    return { requestedAt: (row?.until ?? new Date()).toISOString() };
+    if (inserted) {
+      return { requestedAt: inserted.until.toISOString(), accepted: true, cooldownSeconds: COOLDOWN_SECONDS };
+    }
+    const [existing] = await sql<Array<{ until: Date; remaining: number }>>`
+      SELECT until, greatest(1, ceil(extract(epoch FROM (until + make_interval(secs => ${COOLDOWN_SECONDS}) - now()))))::int AS remaining
+        FROM harness.trigger_leases
+       WHERE name = 'accounts-refresh-req'`;
+    return {
+      requestedAt: (existing?.until ?? new Date()).toISOString(),
+      accepted: false,
+      cooldownSeconds: existing?.remaining ?? COOLDOWN_SECONDS,
+    };
   },
 
   /** What the queue is doing right now: jobs ready to run, jobs waiting for a later time, and today's claims against the daily limit. */

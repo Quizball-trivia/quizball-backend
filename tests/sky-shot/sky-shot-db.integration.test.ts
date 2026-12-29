@@ -219,9 +219,9 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
         if (given === 1) await db.sql`UPDATE sky_shot_lookups SET tries = tries + 1, busy_until = NULL, due_at = now() + interval '1 minute'`;
         return 'done';
       } });
-      await lookups.add(lookup(RUNS[0]));
-      await vi.waitFor(() => expect(given).toBe(1));
+      await db.sql`INSERT INTO sky_shot_lookups (question_id, key, typed, day, runs) VALUES ('league-0', 'brenmoor', 'brenmoor', '2026-12-21', ${[RUNS[0]]}::uuid[])`;
       await lookups.run();
+      expect(given).toBe(1);
       expect(await left()).toMatchObject([{ runs: [RUNS[0]], tries: 2 }]);
     });
 

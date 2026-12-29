@@ -1,16 +1,20 @@
 -- A translation the Locale Checker wrote again itself is read by an agent of the other AI maker before it goes live
 -- (translation-read.ts in the agents repository). Off: a person turns it on. The question waits while that maker has no
--- free account, up to its deadline, then is set aside.
+-- free account, up to its 48-hour deadline, then is set aside.
 INSERT INTO harness.policies (key, value, note) VALUES
-  ('classic.second_reader.on', 'false'::jsonb, 'Question line: whether a translation the Locale Checker corrected itself is read by an agent of the other AI maker before it goes live. Refused twice, or waiting past 48 hours, the question is set aside and another one is made.')
+  ('classic.second_reader.on', 'false'::jsonb, 'Question line & Play-page day games: whether a text a checker wrote again is read by an agent of the other AI maker before it goes live. Refused twice, or waiting past 48 hours, it is set aside.')
 ON CONFLICT (key) DO NOTHING;
 
 -- B7: Store the actual translation writer (model + account provider) atomically alongside the saved day-round translation.
 ALTER TABLE harness.day_rounds ADD COLUMN IF NOT EXISTS localized_by jsonb;
 
--- B4: Workers declare capabilities at claim time. When classic.second_reader.on is true, protected jobs are never handed
--- to an older worker that lacks the 'second_reader' capability. When OFF, claim_job behaves identically to before.
-CREATE OR REPLACE FUNCTION harness.claim_job(p_worker text, p_lease_seconds integer, p_games text[], p_capabilities text[])
+-- Point 3: Carry the authoritative switch value read at claim time on the claimed job row itself, so the worker never
+-- needs a second policy lookup or a fallible cache while running the job.
+ALTER TABLE harness.jobs ADD COLUMN IF NOT EXISTS second_reader boolean;
+
+-- Reads classic.second_reader.on inside the same atomic claim transaction (under the claim_job advisory lock) and writes
+-- it onto the claimed job row. When OFF, behaviour is identical to 20261130150000_harness_day_rounds_minuto.sql.
+CREATE OR REPLACE FUNCTION harness.claim_job(p_worker text, p_lease_seconds integer, p_games text[])
 RETURNS SETOF harness.jobs
 LANGUAGE plpgsql
 SET search_path = harness, pg_temp
@@ -45,7 +49,8 @@ BEGIN
          lease_token = gen_random_uuid(),
          lease_until = now() + make_interval(secs => p_lease_seconds),
          attempts = x.attempts + 1,
-         started_at = now()
+         started_at = now(),
+         second_reader = v_second_reader_on
    WHERE x.id = (
      SELECT c.id
        FROM harness.jobs c
@@ -59,10 +64,6 @@ BEGIN
         AND (c.kind NOT IN ('round_plan', 'round_write', 'round_check', 'round_localize', 'round_locale_check')
              OR (CASE WHEN c.kind = 'round_plan' THEN c.input->>'game'
                       ELSE (SELECT d.game FROM harness.day_rounds d WHERE d.id = c.day_round_id) END) = ANY(coalesce(p_games, '{}'::text[])))
-        -- while the second reader is on, protected jobs only go to workers that declared 'second_reader'
-        AND (NOT v_second_reader_on
-             OR c.kind NOT IN ('locale_check', 'round_check', 'round_locale_check', 'types_read')
-             OR 'second_reader' = ANY(coalesce(p_capabilities, '{}'::text[])))
       ORDER BY c.priority, c.created_at
       LIMIT 1
       FOR UPDATE OF c SKIP LOCKED
@@ -75,20 +76,13 @@ BEGIN
   RETURN NEXT j;
 END;
 $$;
-REVOKE ALL ON FUNCTION harness.claim_job(text, integer, text[], text[]) FROM PUBLIC;
-
-CREATE OR REPLACE FUNCTION harness.claim_job(p_worker text, p_lease_seconds integer, p_games text[])
-RETURNS SETOF harness.jobs
-LANGUAGE sql
-SET search_path = harness, pg_temp
-AS $$ SELECT * FROM harness.claim_job(p_worker, p_lease_seconds, p_games, '{}'::text[]) $$;
 REVOKE ALL ON FUNCTION harness.claim_job(text, integer, text[]) FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION harness.claim_job(p_worker text, p_lease_seconds integer DEFAULT 600)
 RETURNS SETOF harness.jobs
 LANGUAGE sql
 SET search_path = harness, pg_temp
-AS $$ SELECT * FROM harness.claim_job(p_worker, p_lease_seconds, ARRAY['pistas', 'ultimo']::text[], '{}'::text[]) $$;
+AS $$ SELECT * FROM harness.claim_job(p_worker, p_lease_seconds, ARRAY['pistas', 'ultimo']::text[]) $$;
 REVOKE ALL ON FUNCTION harness.claim_job(text, integer) FROM PUBLIC;
 
 -- B7: Save localized_by atomically inside round_step_done when round_localize completes.
@@ -170,15 +164,28 @@ END;
 $$;
 REVOKE ALL ON FUNCTION harness.round_send_back(uuid, uuid, jsonb, jsonb, timestamptz) FROM PUBLIC;
 
+-- Worker startup guard: verifies this migration's columns and functions exist before the worker claims any job.
+CREATE OR REPLACE FUNCTION harness.second_reader_schema_ok()
+RETURNS boolean
+LANGUAGE sql
+SET search_path = harness, pg_temp
+AS $$
+  SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'harness' AND table_name = 'day_rounds' AND column_name = 'localized_by')
+     AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'harness' AND table_name = 'jobs' AND column_name = 'second_reader')
+     AND to_regprocedure('harness.round_send_back(uuid,uuid,jsonb,jsonb,timestamp with time zone)') IS NOT NULL
+     AND to_regprocedure('harness.round_step_done(uuid,uuid,jsonb,text,boolean,text,jsonb)') IS NOT NULL;
+$$;
+REVOKE ALL ON FUNCTION harness.second_reader_schema_ok() FROM PUBLIC;
+
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service_role') THEN
-    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.claim_job(text, integer, text[], text[]) TO service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION harness.claim_job(text, integer, text[]) TO service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION harness.claim_job(text, integer) TO service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION harness.round_step_done(uuid, uuid, jsonb, text, boolean, text, jsonb) TO service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION harness.round_step_done(uuid, uuid, jsonb, text, boolean, text) TO service_role';
     EXECUTE 'GRANT EXECUTE ON FUNCTION harness.round_send_back(uuid, uuid, jsonb, jsonb, timestamptz) TO service_role';
+    EXECUTE 'GRANT EXECUTE ON FUNCTION harness.second_reader_schema_ok() TO service_role';
   END IF;
 END $$;
 

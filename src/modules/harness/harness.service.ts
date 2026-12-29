@@ -427,8 +427,10 @@ export const harnessService = {
       throw new ValidationError('The writing rules in use do not hold the editors\u2019 quality rules yet, so nothing written would get into Kick Off. Put the new rules in use first.', { field: 'value' });
     }
     if (key === 'classic.second_reader.on' && parsed.data === true) {
-      const why = await secondReaderRepo.notReady();
+      const why = await secondReaderRepo.enable();
       if (why) throw new ValidationError(why, { field: 'value' });
+      healthCache.clear();
+      return { key, value: parsed.data };
     }
     const ok = await harnessRepo.setPolicy(key, parsed.data);
     if (!ok) throw new ValidationError(`Unknown policy ${key}`, { field: 'key' });

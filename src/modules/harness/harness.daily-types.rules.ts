@@ -782,12 +782,11 @@ const ASKED = { facts: 2, write: 3, lost: 3, back: 2, read: 3 };
 /** What a reader put right, and with which model: another one reads just that before it goes live. */
 interface Fixed { by: string; texts: Array<[key: string, lang: string]> }
 const fixedOf = (said: J): Fixed | null => { const f = obj(said.fixed); return arr(f.texts).length ? (f as unknown as Fixed) : null; };
-export const isRewritten = (said: J): boolean => fixedOf(said) !== null;
 /**
  * Pure: the models that wrote what the next reader is given; it must be none of them. Empty: it was all in the draft, or
- * (`anyone`, allowed only when the second reader is OFF) no other model was free for so long that a new reading by the same one is better than none.
+ * (`anyone`) no other model was free for so long that a new reading by the same one is better than none.
  */
-export const writersOf = (said: J, allowAnyone = true): string[] => { const f = fixedOf(said); return allowAnyone && said.anyone ? [] : f ? [f.by] : list(said.wrote); };
+export const writersOf = (said: J): string[] => { const f = fixedOf(said); return said.anyone ? [] : f ? [f.by] : list(said.wrote); };
 const plus = (models: unknown, model: unknown) => [...new Set([...list(models), ...list([model])])];
 
 /** Whose step each is. */
@@ -911,11 +910,11 @@ export function moved(q: OnItsWay, answer: J | null, why = 'No answer came'): Mo
 /** So much of a kind fits in one call: questions, and what has to be looked up for them. */
 export interface CallSize { size: number; claims?: number }
 /** Pure: what waits for a step, cut into calls. Only what the same models wrote is read together, or no model would be left to read it. `full`: nothing more fits in. */
-export function calls<T extends OnItsWay>(step: Step, rows: readonly T[], { size, claims = Infinity }: CallSize, allowAnyone = true): Array<{ rows: T[]; full: boolean }> {
+export function calls<T extends OnItsWay>(step: Step, rows: readonly T[], { size, claims = Infinity }: CallSize): Array<{ rows: T[]; full: boolean }> {
   const out: Array<{ rows: T[]; full: boolean; load: number; by: string }> = [];
   for (const q of rows) {
     const load = step === 'facts' ? arr(askFor(q).claims).length : 0;
-    const by = step === 'read' ? `${isRewritten(q.said) ? 'r:' : ''}${[...writersOf(q.said, allowAnyone)].sort().join()}` : '';
+    const by = step === 'read' ? [...writersOf(q.said)].sort().join() : '';
     let last = out.find((c) => !c.full && c.by === by);
     if (last && last.load + load > claims) { last.full = true; last = undefined; }
     if (last) { last.rows.push(q); last.load += load; } else { last = { rows: [q], full: false, load, by }; out.push(last); }

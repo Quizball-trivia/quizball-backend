@@ -50,7 +50,7 @@ const ideasMock = vi.hoisted(() => ({
 type ActingMember = { is_founder: boolean; kind?: string; status?: string; name?: string };
 const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', status: 'active', name: 'Nika' } as ActingMember }));
 
-const reader = vi.hoisted(() => ({ waiting: vi.fn(async () => [] as unknown[]), setAside: vi.fn(async () => [] as unknown[]), timedOut: vi.fn(async () => 0), notReady: vi.fn(async () => null as string | null) }));
+const reader = vi.hoisted(() => ({ waiting: vi.fn(async () => [] as unknown[]), setAside: vi.fn(async () => [] as unknown[]), timedOut: vi.fn(async () => 0), notReady: vi.fn(async () => null as string | null), enable: vi.fn(async () => null as string | null) }));
 vi.mock('../../src/modules/harness/harness.second-reader.js', async (orig) => ({ ...(await orig<object>()), secondReaderRepo: reader }));
 vi.mock('../../src/modules/harness/harness.repo.js', async (orig) => ({ ...(await orig<object>()), harnessRepo: repo }));
 vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
@@ -179,14 +179,14 @@ describe('harness service (CMS Content tab)', () => {
     expect(o.secondReader).toMatchObject({ waiting: 3, red: true, late: false, timedOut: 2, short: ['Manchester United'], setAsideTotal: 1, setAside: [{ id: 'i5', version: 9, languages: ['ka', 'tr'], issues: [expect.stringContaining('another year'), 'clumsy'] }] });
   });
 
-  it('the second reader is turned on only when nothing is in the way, and always off', async () => {
+  it('the second reader is turned on atomically only when nothing is in the way, and always off', async () => {
     repo.setPolicy.mockResolvedValue(true);
-    reader.notReady.mockResolvedValueOnce('The Fact Checker has no model of Claude.');
+    reader.enable.mockResolvedValueOnce('The Fact Checker has no model of Claude.');
     await expect(harnessService.setPolicy('classic.second_reader.on', true, 'u1')).rejects.toThrow(/no model of Claude/);
     await harnessService.setPolicy('classic.second_reader.on', true, 'u1');
-    expect(repo.setPolicy).toHaveBeenCalledTimes(1);
+    expect(reader.enable).toHaveBeenCalledTimes(2);
     await harnessService.setPolicy('classic.second_reader.on', false, 'u1');
-    expect(repo.setPolicy).toHaveBeenCalledTimes(2);
+    expect(repo.setPolicy).toHaveBeenCalledTimes(1);
   });
 
   describe('steering', () => {

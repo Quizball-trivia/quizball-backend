@@ -2,6 +2,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 DELETE FROM harness.policies WHERE key = 'classic.second_reader.on';
+DROP FUNCTION IF EXISTS harness.second_reader_schema_ok();
 DROP FUNCTION IF EXISTS harness.round_send_back(uuid, uuid, jsonb, jsonb, timestamptz);
 
 CREATE OR REPLACE FUNCTION harness.claim_job(p_worker text, p_lease_seconds integer, p_games text[])
@@ -93,9 +94,9 @@ END;
 $$;
 REVOKE ALL ON FUNCTION harness.round_step_done(uuid, uuid, jsonb, text, boolean, text) FROM PUBLIC;
 
-DROP FUNCTION IF EXISTS harness.claim_job(text, integer, text[], text[]);
 DROP FUNCTION IF EXISTS harness.round_step_done(uuid, uuid, jsonb, text, boolean, text, jsonb);
 
+ALTER TABLE harness.jobs DROP COLUMN IF EXISTS second_reader;
 ALTER TABLE harness.day_rounds DROP COLUMN IF EXISTS localized_by;
 
 DO $$ BEGIN

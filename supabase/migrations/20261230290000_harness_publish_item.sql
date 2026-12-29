@@ -31,8 +31,11 @@ BEGIN
   ON CONFLICT (id) DO UPDATE SET category_id = EXCLUDED.category_id, difficulty = EXCLUDED.difficulty, prompt = EXCLUDED.prompt, explanation = EXCLUDED.explanation
    WHERE q.status = 'draft';
   SELECT status INTO found FROM public.questions WHERE id = it.id FOR UPDATE;
-  INSERT INTO public.question_payloads AS p (question_id, payload) VALUES (it.id, p_payload)
-  ON CONFLICT (question_id) DO UPDATE SET payload = EXCLUDED.payload WHERE found = 'draft';
+  -- Also when its answers are missing: the words of a question that stays as it is get no answers from here.
+  IF found = 'draft' THEN
+    INSERT INTO public.question_payloads (question_id, payload) VALUES (it.id, p_payload)
+    ON CONFLICT (question_id) DO UPDATE SET payload = EXCLUDED.payload;
+  END IF;
   IF p_status = 'published' AND found = 'draft' THEN
     UPDATE public.questions SET status = 'published' WHERE id = it.id;
   END IF;

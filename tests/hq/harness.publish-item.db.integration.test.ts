@@ -81,6 +81,16 @@ describe.skipIf(!url)('a finished question goes into the game in one step', () =
     }
   });
 
+  it('gives no answers to a question that stays as it is, also when it has none', async () => {
+    for (const status of ['archived', 'published'] as const) {
+      const i = await item();
+      await left(i.id, status);
+      await db`DELETE FROM question_payloads WHERE question_id = ${i.id}`;
+      await publish(i);
+      expect(await db`SELECT 1 FROM question_payloads WHERE question_id = ${i.id}`).toHaveLength(0);
+    }
+  });
+
   it('as a draft it waits in the CMS, and the item knows it', async () => {
     const i = await item();
     expect([...await publish(i, 'draft')]).toEqual([{ stage: 'approved', question_id: i.id }]);

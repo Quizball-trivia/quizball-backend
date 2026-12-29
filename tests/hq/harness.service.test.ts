@@ -50,7 +50,7 @@ const ideasMock = vi.hoisted(() => ({
 type ActingMember = { is_founder: boolean; kind?: string; status?: string; name?: string };
 const acting = vi.hoisted(() => ({ member: { is_founder: true, kind: 'human', status: 'active', name: 'Nika' } as ActingMember }));
 
-const reader = vi.hoisted(() => ({ waiting: vi.fn(async () => [] as unknown[]), setAside: vi.fn(async () => [] as unknown[]), timedOut: vi.fn(async () => 0), notReady: vi.fn(async () => null as string | null), enable: vi.fn(async () => null as string | null) }));
+const reader = vi.hoisted(() => ({ waiting: vi.fn(async () => [] as unknown[]), setAside: vi.fn(async () => ({ rows: [] as unknown[], total: 0, capped: false })), timedOut: vi.fn(async () => 0), notReady: vi.fn(async () => null as string | null), enable: vi.fn(async () => null as string | null) }));
 vi.mock('../../src/modules/harness/harness.second-reader.js', async (orig) => ({ ...(await orig<object>()), secondReaderRepo: reader }));
 vi.mock('../../src/modules/harness/harness.repo.js', async (orig) => ({ ...(await orig<object>()), harnessRepo: repo }));
 vi.mock('../../src/modules/harness/harness.ideas.js', async (orig) => ({ ...(await orig<object>()), ideas: ideasMock }));
@@ -167,16 +167,24 @@ describe('harness service (CMS Content tab)', () => {
   it('shows who waits for the second reader, since when, timed out count, and what it set aside', async () => {
     const calm = await harnessService.overview();
     expect(calm.secondReader).toMatchObject({ on: false, waiting: 0, since: null, red: false, timedOut: 0, setAside: [], setAsideTotal: 0 });
+    repo.policies.mockResolvedValue([
+      { key: 'classic.release_status', value: 'draft', note: '', updated_at: NOW },
+      { key: 'classic.second_reader.on', value: true, note: '', updated_at: NOW },
+    ]);
     repo.classicCap.mockResolvedValue(99); // its own cache entry: the stock is kept per cap
     reader.waiting.mockResolvedValueOnce([{ category_id: 'c1', n: 3, since: new Date(Date.now() - 3_600_000) }]);
     reader.timedOut.mockResolvedValueOnce(2);
-    reader.setAside.mockResolvedValueOnce([
-      { id: 'i5', category_id: 'c1', difficulty: 'easy', version: 9, updated_at: NOW, total: 1, payload: { prompt: { en: 'Q?' }, options: [] },
-        last_issues: [{ code: 'second-reader', field: 'ka', problem: 'ka, refused by the second reader: another year' }, { field: 'tr', problem: 'clumsy' }] },
-    ]);
+    reader.setAside.mockResolvedValueOnce({
+      rows: [
+        { id: 'i5', category_id: 'c1', difficulty: 'easy', version: 9, updated_at: NOW, payload: { prompt: { en: 'Q?' }, options: [] },
+          last_issues: [{ code: 'second-reader', field: 'ka', problem: 'ka, refused by the second reader: another year' }, { field: 'tr', problem: 'clumsy' }] },
+      ],
+      total: 1,
+      capped: false,
+    });
     const o = await harnessService.overview();
     // c1 has 19 questions and needs 123 for 30 days.
-    expect(o.secondReader).toMatchObject({ waiting: 3, red: true, late: false, timedOut: 2, short: ['Manchester United'], setAsideTotal: 1, setAside: [{ id: 'i5', version: 9, languages: ['ka', 'tr'], issues: [expect.stringContaining('another year'), 'clumsy'] }] });
+    expect(o.secondReader).toMatchObject({ on: true, waiting: 3, red: true, late: false, timedOut: 2, short: ['Manchester United'], setAsideTotal: 1, setAsideCapped: false, setAside: [{ id: 'i5', version: 9, languages: ['ka', 'tr'], issues: [expect.stringContaining('another year'), 'clumsy'] }] });
   });
 
   it('the second reader is turned on atomically only when nothing is in the way, and always off', async () => {
@@ -295,6 +303,36 @@ describe('harness service (CMS Content tab)', () => {
       engMock.create.mockRejectedValueOnce(new Error('This idea already has a task on the Engineering list.'));
       expect((await harnessService.acceptIdea('i8', 'u1')).results).toEqual([{ index: 0, ok: false, error: 'This idea already has a task on the Engineering list.' }]);
       expect(engMock.create).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ text: 'T\nD', by: null }));
+    });
+  });
+
+  describe('second reader HQ queries (train-1d point 2)', () => {
+    it('skips all three second-reader HQ queries while OFF, and caches them for 1 minute while ON', async () => {
+      // OFF: zero DB calls to waiting / setAside / timedOut.
+      repo.policies.mockResolvedValue([
+        { key: 'classic.release_status', value: 'draft', note: '', updated_at: NOW },
+        { key: 'classic.second_reader.on', value: false, note: '', updated_at: NOW },
+      ]);
+      const off = await harnessService.overview();
+      expect(reader.waiting).not.toHaveBeenCalled();
+      expect(reader.setAside).not.toHaveBeenCalled();
+      expect(reader.timedOut).not.toHaveBeenCalled();
+      expect(off.secondReader).toMatchObject({ on: false, waiting: 0, setAsideTotal: 0, setAsideCapped: false, setAside: [], timedOut: 0 });
+
+      // ON: runs the three queries once and serves subsequent polls from the 1-minute shared cache.
+      repo.policies.mockResolvedValue([
+        { key: 'classic.release_status', value: 'draft', note: '', updated_at: NOW },
+        { key: 'classic.second_reader.on', value: true, note: '', updated_at: NOW },
+      ]);
+      reader.setAside.mockResolvedValueOnce({ rows: [], total: 100, capped: true });
+      reader.timedOut.mockResolvedValueOnce(4);
+      const first = await harnessService.overview();
+      const second = await harnessService.overview();
+      expect(reader.waiting).toHaveBeenCalledTimes(1);
+      expect(reader.setAside).toHaveBeenCalledTimes(1);
+      expect(reader.timedOut).toHaveBeenCalledTimes(1);
+      expect(first.secondReader).toMatchObject({ on: true, setAsideTotal: 100, setAsideCapped: true, timedOut: 4 });
+      expect(second.secondReader).toMatchObject({ on: true, setAsideTotal: 100, setAsideCapped: true, timedOut: 4 });
     });
   });
 });

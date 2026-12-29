@@ -10,10 +10,14 @@ export const SET_ASIDE = 'second-reader';
 export const SET_ASIDE_TIMEOUT = 'second-reader-timeout';
 const RED_AFTER_MS = 48 * 3_600_000;
 const SHOWN = 30;
+const COUNT_CAP = 100;
+const SWEEP_BATCH = 25;
 /** Jobs that must not be running when switching classic.second_reader.on to true (single-worker activation fence). */
 const PROTECTED_KINDS = ['localize', 'locale_check', 'round_check', 'round_localize', 'round_locale_check'] as const;
 
 export interface WaitingRow { category_id: string | null; n: number; since: Date }
+export interface SetAsideRow { id: string; category_id: string | null; difficulty: string; payload: unknown; last_issues: unknown; version: number; updated_at: Date }
+export interface SetAsideResult { rows: SetAsideRow[]; total: number; capped: boolean }
 interface Stock { category_id: string; views_30d: unknown; pool: unknown }
 
 /** Pure: how many wait, since when, and whether that is bad: two days, or a category that lives on less than 30 days of questions. */
@@ -91,10 +95,23 @@ export const secondReaderRepo = {
     }) as Promise<string | null>;
   },
 
-  setAside: () => sql<Array<{ id: string; category_id: string | null; difficulty: string; payload: unknown; last_issues: unknown; version: number; updated_at: Date; total: number }>>`
-    SELECT id, category_id, difficulty, payload, last_issues, version, updated_at, count(*) OVER ()::int AS total
-      FROM harness.items WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE} AND updated_at > now() - interval '30 days'
-     ORDER BY updated_at DESC LIMIT ${SHOWN}`,
+  async setAside(): Promise<SetAsideResult> {
+    const [rows, [cnt]] = await Promise.all([
+      sql<SetAsideRow[]>`
+        SELECT id, category_id, difficulty, payload, last_issues, version, updated_at
+          FROM harness.items
+         WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE} AND updated_at > now() - interval '30 days'
+         ORDER BY updated_at DESC LIMIT ${SHOWN}`,
+      sql<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM (
+          SELECT 1 FROM harness.items
+           WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE} AND updated_at > now() - interval '30 days'
+           ORDER BY updated_at DESC LIMIT ${COUNT_CAP + 1}
+        ) capped`,
+    ]);
+    const n = cnt?.n ?? 0;
+    return { rows, total: Math.min(n, COUNT_CAP), capped: n > COUNT_CAP };
+  },
 
   /** Classic items and Play-page day rounds (including stored-day translations) set aside after hitting the 48-hour wait deadline in the last 30 days. */
   async timedOut(): Promise<number> {
@@ -108,50 +125,87 @@ export const secondReaderRepo = {
   },
 
   /**
-   * Server-side 48-hour hard-deadline sweep (Point 8 + BEFORE-ON 3): settles queued second-reader jobs past 48 hours
-   * even when the worker is paused or no account can claim them, including stored-day translations (without dropping
-   * the already-used round). Runs only while `classic.second_reader.on` is true.
+   * Server-side 48-hour hard-deadline sweep (Point 8 + BEFORE-ON 3 + train-1d point 4): settles at most `limit`
+   * (default 25) overdue second-reader jobs per round, each in its own short transaction, leaving the rest for the
+   * next round. Runs only while `classic.second_reader.on` is true.
    */
-  async sweepTimeouts(): Promise<{ items: number; rounds: number; stored: number }> {
-    return sql.begin(async (t) => {
-      const tx = t as unknown as Db;
-      if (!(await secondReaderRepo.isOn(tx))) return { items: 0, rounds: 0, stored: 0 };
-      const why = 'waited 48 hours for a second reader of the other AI maker';
-      // Classic items waiting > 48h in queued locale_check.
-      const stuckItems = await tx<Array<{ job_id: string; item_id: string; item_version: number }>>`
-        SELECT j.id AS job_id, j.item_id, j.item_version
+  async sweepTimeouts(limit = SWEEP_BATCH): Promise<{ items: number; rounds: number; stored: number }> {
+    if (limit <= 0 || !(await secondReaderRepo.isOn())) return { items: 0, rounds: 0, stored: 0 };
+    const why = 'waited 48 hours for a second reader of the other AI maker';
+    let budget = limit;
+    let items = 0;
+    let rounds = 0;
+    let stored = 0;
+
+    // 1. Classic items waiting > 48h in queued locale_check (one short transaction per row).
+    if (budget > 0) {
+      const stuckItems = await sql<Array<{ job_id: string }>>`
+        SELECT j.id AS job_id
           FROM harness.jobs j
           JOIN harness.items i ON i.id = j.item_id AND i.version = j.item_version AND i.stage = 'localized'
          WHERE j.kind = 'locale_check' AND j.status = 'queued'
            AND j.result ? 'waiting_since'
            AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
-         FOR UPDATE OF j, i SKIP LOCKED`;
-      let items = 0;
+         ORDER BY j.created_at ASC LIMIT ${budget}`;
       for (const s of stuckItems) {
-        await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why} WHERE id = ${s.job_id} AND status = 'queued'`;
-        const moved = await tx`SELECT id FROM harness.transition(${s.item_id}, 'localized', ${s.item_version}, 'rejected',
-          ${tx.json({ last_issues: [{ code: SET_ASIDE_TIMEOUT, field: 'translation', problem: why }] } as never)}, '[]'::jsonb)`;
-        if (moved.length === 1) items += 1;
+        const done = await sql.begin(async (t) => {
+          const tx = t as unknown as Db;
+          if (!(await secondReaderRepo.isOn(tx))) return false;
+          const [row] = await tx<Array<{ job_id: string; item_id: string; item_version: number }>>`
+            SELECT j.id AS job_id, j.item_id, j.item_version
+              FROM harness.jobs j
+              JOIN harness.items i ON i.id = j.item_id AND i.version = j.item_version AND i.stage = 'localized'
+             WHERE j.id = ${s.job_id} AND j.status = 'queued'
+               AND j.result ? 'waiting_since'
+               AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
+             FOR UPDATE OF j, i SKIP LOCKED`;
+          if (!row) return false;
+          await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why} WHERE id = ${row.job_id} AND status = 'queued'`;
+          const moved = await tx`SELECT id FROM harness.transition(${row.item_id}, 'localized', ${row.item_version}, 'rejected',
+            ${tx.json({ last_issues: [{ code: SET_ASIDE_TIMEOUT, field: 'translation', problem: why }] } as never)}, '[]'::jsonb)`;
+          return moved.length === 1;
+        }) as boolean;
+        if (done) { items += 1; budget -= 1; }
       }
-      // Play-page day rounds waiting > 48h in queued round_check / round_locale_check.
-      const stuckRounds = await tx<Array<{ job_id: string; round_id: string; kind: string }>>`
-        SELECT j.id AS job_id, j.day_round_id AS round_id, j.kind
+    }
+
+    // 2. Play-page day rounds waiting > 48h in queued round_check / round_locale_check (one short transaction per row).
+    if (budget > 0) {
+      const stuckRounds = await sql<Array<{ job_id: string }>>`
+        SELECT j.id AS job_id
           FROM harness.jobs j
           JOIN harness.day_rounds d ON d.id = j.day_round_id
          WHERE j.kind IN ('round_check', 'round_locale_check') AND j.status = 'queued'
            AND d.status = CASE j.kind WHEN 'round_check' THEN 'written' ELSE 'localized' END
            AND j.result ? 'waiting_since'
            AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
-         FOR UPDATE OF j, d SKIP LOCKED`;
-      let rounds = 0;
+         ORDER BY j.created_at ASC LIMIT ${budget}`;
       for (const r of stuckRounds) {
-        await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why} WHERE id = ${r.job_id} AND status = 'queued'`;
-        const dropped = await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${`dropped: ${why}`}, updated_at = now()
-          WHERE id = ${r.round_id} AND status = ${r.kind === 'round_check' ? 'written' : 'localized'} RETURNING id`;
-        if (dropped.length === 1) rounds += 1;
+        const done = await sql.begin(async (t) => {
+          const tx = t as unknown as Db;
+          if (!(await secondReaderRepo.isOn(tx))) return false;
+          const [row] = await tx<Array<{ job_id: string; round_id: string; kind: string }>>`
+            SELECT j.id AS job_id, j.day_round_id AS round_id, j.kind
+              FROM harness.jobs j
+              JOIN harness.day_rounds d ON d.id = j.day_round_id
+             WHERE j.id = ${r.job_id} AND j.status = 'queued'
+               AND d.status = CASE j.kind WHEN 'round_check' THEN 'written' ELSE 'localized' END
+               AND j.result ? 'waiting_since'
+               AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
+             FOR UPDATE OF j, d SKIP LOCKED`;
+          if (!row) return false;
+          await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${why} WHERE id = ${row.job_id} AND status = 'queued'`;
+          const dropped = await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${`dropped: ${why}`}, updated_at = now()
+            WHERE id = ${row.round_id} AND status = ${row.kind === 'round_check' ? 'written' : 'localized'} RETURNING id`;
+          return dropped.length === 1;
+        }) as boolean;
+        if (done) { rounds += 1; budget -= 1; }
       }
-      // Stored-day translations waiting > 48h on an already-used round: fail the job without dropping the round.
-      const stuckStored = await tx<Array<{ job_id: string }>>`
+    }
+
+    // 3. Stored-day translations waiting > 48h on an already-used round (one short transaction per row; never drops used round).
+    if (budget > 0) {
+      const stuckStored = await sql<Array<{ job_id: string }>>`
         SELECT j.id AS job_id
           FROM harness.jobs j
           JOIN harness.day_rounds d ON d.id = j.day_round_id
@@ -160,15 +214,31 @@ export const secondReaderRepo = {
            AND d.status = 'used'
            AND j.result ? 'waiting_since'
            AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
-         FOR UPDATE OF j SKIP LOCKED`;
-      let stored = 0;
+         ORDER BY j.created_at ASC LIMIT ${budget}`;
       for (const s of stuckStored) {
-        const failed = await tx`UPDATE harness.jobs SET status = 'failed', finished_at = now(), error = ${why}
-          WHERE id = ${s.job_id} AND status = 'queued' RETURNING id`;
-        if (failed.length === 1) stored += 1;
+        const done = await sql.begin(async (t) => {
+          const tx = t as unknown as Db;
+          if (!(await secondReaderRepo.isOn(tx))) return false;
+          const [row] = await tx<Array<{ job_id: string }>>`
+            SELECT j.id AS job_id
+              FROM harness.jobs j
+              JOIN harness.day_rounds d ON d.id = j.day_round_id
+             WHERE j.id = ${s.job_id} AND j.status = 'queued'
+               AND j.input ->> 'stored' = 'true'
+               AND d.status = 'used'
+               AND j.result ? 'waiting_since'
+               AND (j.result ->> 'waiting_since')::timestamptz <= now() - interval '48 hours'
+             FOR UPDATE OF j SKIP LOCKED`;
+          if (!row) return false;
+          const failed = await tx`UPDATE harness.jobs SET status = 'failed', finished_at = now(), error = ${why}
+            WHERE id = ${row.job_id} AND status = 'queued' RETURNING id`;
+          return failed.length === 1;
+        }) as boolean;
+        if (done) { stored += 1; budget -= 1; }
       }
-      return { items, rounds, stored };
-    }) as Promise<{ items: number; rounds: number; stored: number }>;
+    }
+
+    return { items, rounds, stored };
   },
 };
 

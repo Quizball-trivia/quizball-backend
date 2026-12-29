@@ -76,7 +76,9 @@ describe.skipIf(!url)('the second reader, in the database', () => {
   it('lists what was set aside, and puts one into the game once when a person says so', async () => {
     const id = await item('rejected', REFUSED);
     const other = await item('rejected', [{ field: 'answer', problem: 'wrong year' }]);
-    expect((await secondReaderRepo.setAside()).map((r) => [r.id, r.total])).toEqual([[id, 1]]);
+    const listed = await secondReaderRepo.setAside();
+    expect(listed.rows.map((r) => r.id)).toEqual([id]);
+    expect({ total: listed.total, capped: listed.capped }).toEqual({ total: 1, capped: false });
     const use = (itemId: string, version = 5) => harnessRepo.itemAction({ itemId, version, action: 'use', note: '', by: 'Tato' });
     expect(await use(other)).toEqual({ ok: false, reason: 'moved' });
     expect(await use(id, 4)).toEqual({ ok: false, reason: 'moved' });
@@ -85,7 +87,7 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     const [now] = await db.sql`SELECT stage, last_issues, question_id, released_at FROM harness.items WHERE id = ${id}`;
     expect(now).toMatchObject({ stage: 'approved', last_issues: [], question_id: null, released_at: null });
     expect(await use(id, 6)).toEqual({ ok: false, reason: 'moved' });
-    expect(await secondReaderRepo.setAside()).toEqual([]);
+    expect(await secondReaderRepo.setAside()).toEqual({ rows: [], total: 0, capped: false });
   });
 
   // The rewritten Georgian nobody has read: the check with the second reader's turn gave up.
@@ -243,6 +245,17 @@ describe.skipIf(!url)('the second reader, in the database', () => {
       await db.sql`DELETE FROM harness.jobs WHERE id IN (${roundJob!.id}, ${storedJob!.id})`;
       await db.sql`DELETE FROM harness.day_rounds WHERE id IN (${waitRound!.id}, ${usedRound!.id})`;
     }
+  });
+  it('train-1d point 4: sweepTimeouts() settles at most 25 rows per round in short per-row transactions, leaving the rest for the next round', async () => {
+    const expired = new Date(Date.now() - 49 * 3_600_000).toISOString();
+    for (let k = 0; k < 27; k += 1) {
+      const id = await item('localized');
+      await job(id, { read: {}, waiting_since: expired });
+    }
+    await setSwitch(true);
+    expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 25, rounds: 0, stored: 0 });
+    expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 2, rounds: 0, stored: 0 });
+    expect(await secondReaderRepo.sweepTimeouts()).toEqual({ items: 0, rounds: 0, stored: 0 });
   });
   it('B7 + LATER: round_step_done stores localized_by atomically, and round_send_back is atomic and lease-checked', async () => {
     const [round] = await db.sql<Array<{ id: string }>>`

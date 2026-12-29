@@ -17,9 +17,37 @@ import {
   tableDerbyTotal,
   type Ctx,
 } from '../analytics-board/analytics-board.sql.js';
-import type { AnalyticsSnapshotRow, RetentionCohortRow } from './hq.goals.repo.js';
 import type { MainNumbersRow, VisitorsEver } from './hq.main-numbers.js';
 import type { PosthogAnalytics } from './hq.schemas.js';
+
+export interface RetentionCohortRow {
+  cohort_start: string;
+  size: number;
+  d1: number | string | null;
+  d7: number | string | null;
+  d30: number | string | null;
+}
+
+export interface AnalyticsSnapshotRow {
+  generated_at: string;
+  timezone: string;
+  days: number;
+  total_registered_users: number;
+  freecroco_users?: number;
+  series: { date: string; new_users: number; active_players: number; active_all?: number; matches: number }[];
+  /** Registered players only. */
+  actives: { dau: number; wau: number; mau: number };
+  /** Registered + guests + Freecroco (unified audience.player_days + partner_plays). */
+  actives_all?: { dau: number; wau: number; mau: number };
+  actives_breakdown?: {
+    dau: UnifiedPeriodBreakdown;
+    wau: UnifiedPeriodBreakdown;
+    mau: UnifiedPeriodBreakdown;
+  };
+  modes: { mode: string; matches: number }[];
+  modes_by_day: { date: string; mode: string; matches: number }[];
+  countries: { country: string; players: number; registered: number }[];
+}
 
 /**
  * Unified, read-only SQL queries backing HQ Analytics (`Overview > Players`,

@@ -4,10 +4,11 @@ import { setImmediate as yieldToGames } from 'node:timers/promises';
 import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { ConflictError } from '../../core/errors.js';
+import { loadIndex } from '../../core/index-build.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { sql } from '../../db/index.js';
 import { KICKS_PER_DAY } from './sky-shot.rules.js';
-import { isPlayable, type LibraryQuestion } from './sky-shot.seed.js';
+import { playableSteps, type LibraryQuestion } from './sky-shot.seed.js';
 
 // The Sky Shot builder is a worker on the HQ server: it makes new questions (Opus writes, two separate Opus reads review)
 // and loads the approved ones into the library. HQ sees what it is doing and can ask it for more.
@@ -82,7 +83,7 @@ let playable = new Map<string, boolean>();
 const CHECK_AT_ONCE = 5;
 
 /** How many ready questions no day holds yet. Only new or changed ones are read and checked, a few at a time: all of them in one go held every game on the server up for seconds. */
-async function unusedPlayable(db: Db): Promise<number> {
+async function countUnused(db: Db): Promise<number> {
   const rows = await db<Array<{ id: string; hash: string }>>`
     SELECT q.id, md5(q.content::text) AS hash FROM sky_shot_questions q WHERE q.status = 'ready'
       AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
@@ -98,12 +99,16 @@ async function unusedPlayable(db: Db): Promise<number> {
       SELECT id, content, md5(content::text) AS hash FROM sky_shot_questions WHERE id = ANY(${unread.slice(at, at + CHECK_AT_ONCE)}) AND status = 'ready'`;
     for (const question of questions) {
       await yieldToGames();
-      next.set(`${question.id}:${question.hash}`, isPlayable(question));
+      next.set(`${question.id}:${question.hash}`, await loadIndex(playableSteps(question)));
     }
   }
   playable = next;
   return [...next.values()].filter(Boolean).length;
 }
+
+let counting: Promise<number> | null = null;
+/** Several HQ pages ask at once, and the first count after a start takes a while: they share it. */
+export const unusedPlayable = (db: Db): Promise<number> => (counting ??= countUnused(db).finally(() => { counting = null; }));
 
 export async function builderView(db: Db = sql, now: Date = new Date()): Promise<BuilderView> {
   const unused = await unusedPlayable(db);

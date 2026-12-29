@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import '../setup.js';
 
 const checked = vi.hoisted(() => [] as string[]);
-vi.mock('../../src/modules/sky-shot/sky-shot.seed.js', () => ({ isPlayable: ({ id, content }: { id: string; content: { ok: boolean } }) => { checked.push(id); return content.ok; } }));
+vi.mock('../../src/modules/sky-shot/sky-shot.seed.js', () => ({ *playableSteps({ id, content }: { id: string; content: { ok: boolean } }) { checked.push(id); yield; return content.ok; } }));
 const { builderView } = await import('../../src/modules/sky-shot/sky-shot.builder.js');
 
 let library = new Map<string, { ok: boolean; v: number }>();
@@ -33,4 +33,12 @@ it('counts the unused questions, and checks only new and changed ones, a few at 
   library.delete('q1');
   expect((await builderView(db)).unused).toBe(18);
   expect(checked.sort()).toEqual(['new', 'q0']);
+});
+
+it('two counts at the same time share what they checked', async () => {
+  checked.length = 0;
+  library = new Map(Array.from({ length: 12 }, (_, i) => [`t${i}`, { ok: true, v: 1 }]));
+  const views = await Promise.all([builderView(db), builderView(db)]);
+  expect(views.map((v) => v.unused)).toEqual([12, 12]);
+  expect(checked).toHaveLength(12);
 });

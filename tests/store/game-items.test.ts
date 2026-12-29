@@ -110,3 +110,18 @@ describe('coin purchases of game items', () => {
       .rejects.toMatchObject({ statusCode: 404 });
   });
 });
+
+describe('the product list for many visitors', () => {
+  afterEach(() => { config.SEASON3_ITEMS_ENABLED = false; });
+
+  it('shows a changed product at once, and one visitor cannot change what the next one gets', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    const row = ROWS[2]!;
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([row]);
+    const first = (await storeService.listProducts()).items[0]!;
+    first.priceCents = -1;
+    expect((await storeService.listProducts()).items[0]!.priceCents).toBe(row.price_cents);
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([{ ...row, price_cents: 777, name: { en: 'Renamed' } }]);
+    expect((await storeService.listProducts()).items[0]).toMatchObject({ priceCents: 777, name: { en: 'Renamed' } });
+  });
+});

@@ -383,6 +383,7 @@ export const harnessRepo = {
       const from = a.action === 'flag' ? 'live' : a.action === 'use' ? 'rejected' : 'escalated';
       if (it.stage !== from || it.version !== a.version || (a.action === 'use' && !isSetAside(it.stage, it.last_issues))) return { ok: false as const, reason: 'moved' };
       const secondOn = await secondReaderRepo.isOn(tx);
+      if (a.action === 'use' && !secondOn) return { ok: false as const, reason: 'second_reader_off' };
       // Approving vouches for the English, never for a translation nobody has read (only while second reader is ON): only "Use it" passes over a reader.
       if (a.action === 'again' || (secondOn && a.action === 'approve' && languagesOpen(it.last_issues))) {
         const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, a.action, undefined, secondOn);

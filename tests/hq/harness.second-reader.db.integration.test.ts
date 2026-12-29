@@ -73,13 +73,19 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     expect(waits).toEqual([{ category_id: null, n: 4, since: new Date('2026-12-23T10:00:00.000Z') }]);
   });
 
-  it('lists what was set aside, and puts one into the game once when a person says so', async () => {
+  it('lists what was set aside, refuses "Use it" while OFF, and puts one into the game once when ON', async () => {
     const id = await item('rejected', REFUSED);
     const other = await item('rejected', [{ field: 'answer', problem: 'wrong year' }]);
     const listed = await secondReaderRepo.setAside();
     expect(listed.rows.map((r) => r.id)).toEqual([id]);
     expect({ total: listed.total, capped: listed.capped }).toEqual({ total: 1, capped: false });
     const use = (itemId: string, version = 5) => harnessRepo.itemAction({ itemId, version, action: 'use', note: '', by: 'Tato' });
+    // train-1e blocker 2: "Use it" is refused by the server while classic.second_reader.on is OFF (stale HQ screen cannot approve).
+    await setSwitch(false);
+    expect(await use(id)).toEqual({ ok: false, reason: 'second_reader_off' });
+    expect((await db.sql`SELECT stage FROM harness.items WHERE id = ${id}`)[0]).toEqual({ stage: 'rejected' });
+
+    await setSwitch(true);
     expect(await use(other)).toEqual({ ok: false, reason: 'moved' });
     expect(await use(id, 4)).toEqual({ ok: false, reason: 'moved' });
     expect(await use(id)).toEqual({ ok: true, stage: 'approved' });

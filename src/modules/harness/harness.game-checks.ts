@@ -34,6 +34,7 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   'zone-match': { checkedBy: TWO_AIS, typed: null, reports: null },
   'football-grid': { checkedBy: BY_CODE, typed: ['tic-tac-toe'], reports: REFUSED },
   auction: { checkedBy: BY_CODE, typed: null, reports: null },
+  'football-treble': { checkedBy: BY_CODE, typed: null, reports: null },
   buscaminas: { checkedBy: DAY_READ, typed: null, reports: null },
   pistas: { checkedBy: TWO_AIS, typed: ['pistas'], reports: null },
   tenable: { checkedBy: DAY_READ, typed: ['tenable'], reports: REFUSED },

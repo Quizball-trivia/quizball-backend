@@ -188,6 +188,23 @@ const wrap = (game: BoardState, status: RoomSeatStatus[], nowMs: number, prev?: 
   return { game, status, deadline };
 };
 
+/**
+ * Where a card a player saw stands in the `itemIds` of its deal (the list of footballers is first), or null when it was
+ * never drawn in this game. A drawn card goes to the back of its deck, so the deck is the first one turned on by as many.
+ */
+export function drawnCard(board: unknown, raw: unknown, card: string): number | null {
+  const content = trebleRoomEngine.parseContent(raw);
+  const game = board as BoardState | null;
+  if (!content || !Array.isArray(game?.seats) || !Array.isArray(game.deck) || !Array.isArray(game.scoutDeck)) return null;
+  const { challenges, scouting } = content.pack;
+  const first = trebleRoomEngine.start(game.seats.length, content, 0).game;
+  for (const [now, then, cards, before] of [[game.deck, first.deck, challenges, 1], [game.scoutDeck, first.scoutDeck, scouting, 1 + challenges.length]] as const) {
+    const at = then.indexOf(card);
+    if (at >= 0) return at < then.indexOf(now[0]!) ? before + cards.findIndex((c) => c.id === card) : null;
+  }
+  return null;
+}
+
 /** Ties (same trophies, points and money among seats still playing) share a place; seats that left come after. */
 export function trebleStandings(g: BoardState): RoomEngineStanding[] {
   const order = rankSeats(g);

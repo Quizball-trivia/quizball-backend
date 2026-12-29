@@ -22,6 +22,8 @@ import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
 import { agentWork } from './harness.agent-work.js';
+import { trebleMen } from './harness.treble-men.js';
+import type { TrebleMenBody } from './harness.treble-men.rules.js';
 import { transferScout } from './harness.transfer-scout.js';
 import { transfers, type TransfersQuery, type TransfersReport } from './harness.transfers.js';
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
@@ -276,6 +278,18 @@ export const harnessController = {
   async transferNews(_req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The Transfer Watcher does not run on this machine');
     res.json(await transferScout.forDatabase());
+  },
+  /** The same machine: the footballers Football Treble sells now, and a new list of them. */
+  async trebleMenNow(_req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('Football Treble’s list is not made on this machine');
+    res.json(await trebleMen.forMaker());
+  },
+  async receiveTrebleMen(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('Football Treble’s list is not made on this machine');
+    res.json(await trebleMen.receive(req.validated.body as TrebleMenBody));
+  },
+  async putTrebleMen(req: Request, res: Response): Promise<void> {
+    res.json(await trebleMen.put((req.validated.params as { list: string }).list, req.user?.id));
   },
   async transferScout(_req: Request, res: Response): Promise<void> {
     res.json(await transferScout.view());

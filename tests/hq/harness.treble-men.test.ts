@@ -1,0 +1,182 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import postgres from 'postgres';
+import '../setup.js';
+
+/** The second half is opt-in, real PostgreSQL with every migration: TREBLE_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/quizball_room_test_treblehq */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+const url = process.env.TREBLE_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
+
+const { menState, menTroubles, MOST_NEW, sameList } = await import('../../src/modules/harness/harness.treble-men.rules.js');
+const { trebleMen, listOf } = await import('../../src/modules/harness/harness.treble-men.js');
+const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
+const { LIVE } = await import('../../src/modules/harness/harness.quality.js');
+const { ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
+
+// Invented footballers and clubs only: this repository is public.
+const LEAGUES = ['ENG', 'ESP', 'ITA', 'GER', 'FRA', 'BRA', 'ARG', 'SAU', 'LEG'];
+const every = (s: string) => Object.fromEntries(ROOM_LOCALES.map((l) => [l, `${s} ${l}`]));
+const roster = () => ({
+  leagues: LEAGUES.map((id) => ({ id, name: every(`League ${id}`), short: id })),
+  players: LEAGUES.flatMap((league) => Array.from({ length: 6 }, (_, i) => ({ id: `${league}-${i}`, name: `Vento ${league} ${i}`, club: `Mossford ${league} ${i % 3}`, league, points: 10 - i }))),
+});
+type List = ReturnType<typeof roster>;
+/** The man in this place is another one now. */
+const swap = (list: List, id: string, name: string, club = 'Grana'): List => ({ ...list, players: list.players.map((p) => (p.id === id ? { ...p, name, club } : p)) });
+const why = (list: List, ...ids: string[]) => ids.map((id) => ({ id, was: list.players.find((p) => p.id === id)!.name, why: 'He joined Velmar in the summer' }));
+
+describe('a new list of footballers', () => {
+  const now = roster();
+  it('may change a man for another one of the same league', () => {
+    const next = swap(now, 'FRA-5', 'Lio Quarn');
+    expect(menTroubles(next, now, why(now, 'FRA-5'))).toEqual([]);
+    expect(menTroubles(now, now)).toEqual([]);
+    expect(menTroubles(now, null)).toEqual([]);
+  });
+
+  it('keeps each league’s points, though two men may change theirs', () => {
+    const points = (id: string, n: number) => ({ ...now, players: now.players.map((p) => (p.id === id ? { ...p, points: n } : p)) });
+    expect(menTroubles(points('ESP-0', 12), now)).toEqual([expect.stringMatching(/^League ESP en would have other points than now \(5,6,7,8,9,12 instead of 5,6,7,8,9,10\)$/)]);
+    const traded = { ...now, players: now.players.map((p) => (p.id === 'ESP-0' ? { ...p, points: 9 } : p.id === 'ESP-1' ? { ...p, points: 10 } : p)) };
+    expect(menTroubles(traded, now)).toEqual([]);
+  });
+
+  it('is refused with a sentence for each fault', () => {
+    const says = (next: List, changes: ReturnType<typeof why> = []) => menTroubles(next, now, changes).join('. ');
+    expect(says({ ...now, players: now.players.filter((p) => p.league !== 'SAU') })).toContain('A league square has no footballers');
+    const { ar: _gone, ...eleven } = every('League ITA');
+    expect(says({ ...now, leagues: now.leagues.map((l) => (l.id === 'ITA' ? { ...l, name: eleven } : l)) } as List)).toBe('League ITA en has no name in: ar');
+    expect(says(swap(now, 'FRA-5', 'Vénto ENG 0'), why(now, 'FRA-5'))).toContain('Vénto ENG 0 is in the list twice');
+    expect(says(swap(now, 'FRA-5', 'Lio Quarn', ' '), why(now, 'FRA-5'))).toContain('Lio Quarn has no club');
+    expect(says(swap(now, 'FRA-5', 'Lio Quarn'))).toBe('Nobody says why Lio Quarn is new');
+    expect(says(swap(now, 'FRA-5', 'Lio Quarn'), [{ ...why(now, 'FRA-5')[0]!, was: 'Vento FRA 1' }])).toContain('Vento FRA 5 had his place');
+    const crowd = swap(swap(now, 'FRA-1', 'Lio Quarn', 'Mossford FRA 0'), 'FRA-2', 'Sel Orro', 'Mossford FRA 0');
+    expect(says(crowd, why(now, 'FRA-1', 'FRA-2'))).toContain('Lio Quarn would be one of more than 3 of Mossford FRA 0');
+    const ids = now.players.slice(0, MOST_NEW + 1).map((p) => p.id);
+    expect(says(ids.reduce((l, id, i) => swap(l, id, `Quarn ${'abcdefghijkl'[i]}`, `Club ${i}`), now), why(now, ...ids))).toBe('11 men would be new at once, 10 are the most');
+  });
+
+  it('is the same one when only its order differs', () => {
+    expect(sameList({ ...now, players: [...now.players].reverse() }, now)).toBe(true);
+    expect(sameList(swap(now, 'FRA-5', 'Lio Quarn'), now)).toBe(false);
+  });
+
+  it('may go in when every league was read and nothing in it looks wrong', () => {
+    const good = LEAGUES.map((league) => ({ league, verdict: 'good' as const, doubt: '', why: '' }));
+    expect(menState(now, good.slice(1), [])).toEqual({ state: 'reading', read: 8 });
+    expect(menState(now, good, [])).toEqual({ state: 'good', read: 9 });
+    expect(menState(now, [{ ...good[0]!, verdict: 'medium' }, ...good.slice(1)], [])).toEqual({ state: 'good', read: 9 });
+    expect(menState(now, [{ ...good[0]!, doubt: 'He has stopped' }], [])).toEqual({ state: 'person', read: 1, says: 'League ENG en: He has stopped' });
+    expect(menState(now, [{ ...good[0]!, verdict: 'bad' }, ...good.slice(1)], [])).toMatchObject({ state: 'person', read: 9 });
+    expect(menState(now, good, ['LEG'])).toMatchObject({ state: 'person', says: 'League LEG en: the team called it bad' });
+  });
+
+  it('is no list when the game could not play it', () => {
+    const row = { item_id: 'roster-2026-12-28', enabled: true, tags: ['roster'], payload: now, created_at: new Date(), updated_at: new Date() };
+    expect(listOf(row)).toMatchObject({ id: 'roster-2026-12-28', on: true, waits: false, changes: [] });
+    expect(listOf({ ...row, payload: { ...now, players: [] } })).toBeNull();
+  });
+});
+
+describe.skipIf(!url)('the lists, on real Postgres', () => {
+  const now = roster();
+  const next = swap(now, 'FRA-5', 'Lio Quarn');
+  const body = (list: List, changes = why(now, 'FRA-5'), day = '2026-12-30') => ({ day, ...list, changes });
+  /** The id of the list the maker sent last. */
+  const sent = async () => (await db.sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'football_treble' AND 'waits' = ANY(tags)`)[0]!.item_id;
+  const clean = async () => {
+    await db.sql`DELETE FROM room_pool WHERE game = 'football_treble'`;
+    await db.sql`DELETE FROM harness.quality_readings WHERE game = 'football-treble'`;
+    await db.sql`DELETE FROM harness.content_marks WHERE game = 'football-treble'`;
+    await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'treble.men'`;
+  };
+  const auto = (on: boolean) => db.sql`UPDATE harness.policies SET value = ${db.sql.json(on)} WHERE key = 'treble.men'`;
+  const loaded = () => db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('football_treble', 'roster-2026-12-28', 'easy', 'one', ${db.sql.json(now as never)}, '{roster}')`;
+  const pool = async () => (await db.sql<Array<{ item_id: string; enabled: boolean; tags: string[] }>>`SELECT item_id, enabled, tags FROM room_pool WHERE game = 'football_treble' ORDER BY 1`).map((r) => [r.item_id, r.enabled, r.tags.join()]);
+  /** The reader's word on every league of the waiting list, given as he gets it. */
+  const read = async (doubt = '') => {
+    const ids = await trebleMen.unread(15);
+    for (const { id, title, lines } of (await SHELVES.men.items('football-treble', { page: 0, ids })).items) await db.sql`
+      INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, doubt, why, model)
+      VALUES ('football-treble', 'men', ${id}, '', ${title}, ${db.sql.json(lines as never)}, '{}', '', 'good', '{}', ${id.endsWith(':FRA') ? doubt : ''}, '', 'test')`;
+    return ids.length;
+  };
+  beforeAll(() => { db.sql = postgres(url!, { max: 4, onnotice: () => undefined }); });
+  beforeEach(async () => { await clean(); await loaded(); });
+  afterAll(async () => { await clean(); await db.sql.end(); });
+
+  it('waits for the reader, then goes in by itself; the earlier one stays', async () => {
+    await auto(true);
+    expect(await trebleMen.receive(body(next))).toMatchObject({ result: 'waits', list: expect.stringMatching(/^roster-2026-12-30-[0-9a-f]{6}$/) });
+    const id = await sent();
+    expect(await trebleMen.receive(body(next, undefined, '2026-12-31'))).toMatchObject({ result: 'same' });
+    expect(await trebleMen.runDue()).toBeNull();
+    expect((await trebleMen.standing()).waiting).toMatchObject({ forPerson: false });
+    expect(await read()).toBe(9);
+    expect(await trebleMen.unread(15)).toEqual([]);
+    expect(await trebleMen.runDue()).toBe(id);
+    expect(await pool()).toEqual([['roster-2026-12-28', false, 'roster'], [id, true, 'roster']]);
+    expect((await trebleMen.standing()).waiting).toBeNull();
+    expect((await db.sql.unsafe(`SELECT id FROM (${LIVE.men}) l`)).map((r) => r.id)).toHaveLength(9);
+    expect((await db.sql.unsafe(`SELECT id FROM (${LIVE.room}) l WHERE game = 'football-treble'`))).toHaveLength(0);
+  });
+
+  it('waits for a person while nobody allowed it to go in alone, and when the reader doubts', async () => {
+    await trebleMen.receive(body(next));
+    await read();
+    expect(await trebleMen.runDue()).toBeNull();
+    expect((await trebleMen.standing()).waiting).toMatchObject({ forPerson: true, says: '' });
+    await db.sql`DELETE FROM harness.quality_readings WHERE game = 'football-treble'`;
+    await auto(true);
+    await read('He has stopped');
+    expect(await trebleMen.runDue()).toBeNull();
+    expect((await trebleMen.standing()).waiting).toMatchObject({ forPerson: true, says: 'League FRA en: He has stopped' });
+    const id = await sent();
+    expect(await trebleMen.put(id)).toEqual({ list: id, auto: true });
+    expect((await pool()).filter((r) => r[1])).toEqual([[id, true, 'roster']]);
+  });
+
+  it('a person puts the earlier list back: nothing goes in alone after that, and the same list does not come again', async () => {
+    await auto(true);
+    await trebleMen.receive(body(next));
+    const id = await sent();
+    await read();
+    await trebleMen.runDue();
+    expect(await trebleMen.put('roster-2026-12-28')).toEqual({ list: 'roster-2026-12-28', auto: false });
+    expect(await pool()).toEqual([['roster-2026-12-28', true, 'roster'], [id, false, 'roster,taken-out']]);
+    await expect(trebleMen.put('roster-2026-12-28')).rejects.toThrow('already');
+    await expect(trebleMen.put('roster-2026-01-01')).rejects.toThrow('not there');
+    expect(await trebleMen.receive(body(next, undefined, '2026-12-31'))).toEqual({ result: 'refused', says: 'A person took this very list out of the game' });
+    expect(await trebleMen.receive(body(swap(now, 'FRA-5', 'Sel Orro'), undefined, '2026-12-31'))).toMatchObject({ result: 'waits' });
+  });
+
+  it('takes a waiting list away when a newer one comes or everybody is back, and refuses what breaks a rule', async () => {
+    await trebleMen.receive(body(next));
+    await read();
+    expect(await trebleMen.receive(body(swap(now, 'FRA-5', 'Sel Orro')))).toMatchObject({ result: 'waits' });
+    expect((await pool()).map((r) => r[0])).toEqual(['roster-2026-12-28', await sent()]);
+    expect(await trebleMen.unread(15)).toHaveLength(9);
+    expect(await trebleMen.receive(body(swap(now, 'FRA-5', 'Vento ENG 0')))).toMatchObject({ result: 'refused' });
+    expect(await pool()).toHaveLength(2);
+    expect(await trebleMen.receive(body(now, []))).toEqual({ result: 'same', says: 'Everybody is still at his club' });
+    expect(await pool()).toEqual([['roster-2026-12-28', true, 'roster']]);
+  });
+
+  it('shows each list as a group and each league as a line a person can read', async () => {
+    await trebleMen.receive(body(next));
+    const id = await sent();
+    const groups = await SHELVES.men.groups('football-treble');
+    expect(groups.map((g) => [g.key, g.live, g.off, g.note])).toEqual([['roster-2026-12-28', 9, 0, 'In the game'], [id, 0, 9, 'Waits; the reader has read 0 of 9 leagues']]);
+    const { items } = await SHELVES.men.items('football-treble', { page: 0, group: id });
+    expect(items).toHaveLength(9);
+    expect(items.find((i) => i.id.endsWith(':FRA'))).toMatchObject({ live: false, missing: [], note: 'Lio Quarn instead of Vento FRA 5: He joined Velmar in the summer' });
+    expect(items[0]!.lines[0]).toEqual({ text: 'Vento ENG 0, Mossford ENG 0: 10 points', mark: null });
+  });
+
+  it('says that the game has no list', async () => {
+    await db.sql`DELETE FROM room_pool WHERE game = 'football_treble'`;
+    expect(await trebleMen.standing()).toEqual({ last: null, waiting: null });
+    expect(await trebleMen.receive(body(now, []))).toMatchObject({ result: 'waits' });
+  });
+});

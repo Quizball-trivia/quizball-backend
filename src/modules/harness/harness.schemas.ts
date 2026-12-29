@@ -89,6 +89,8 @@ export const EDITABLE_POLICIES = {
   'duels.past_days': z.boolean(),
   // Darts 501 with friends takes the good boards of days played long ago (harness.room-days.ts).
   'rooms.past_days': z.boolean(),
+  // Football Treble takes a new list of footballers by itself once the Quality Reader has read it (harness.treble-men.ts).
+  'treble.men': z.boolean(),
   // The Daily questions maker (harness.daily-types.ts): whether it works, how many drafts it looks at a day, and whether
   // what it publishes also goes into the partner games.
   'types.on': z.boolean(),

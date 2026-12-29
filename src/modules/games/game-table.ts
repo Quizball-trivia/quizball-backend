@@ -146,10 +146,12 @@ export const GAME_TABLE = {
     },
   },
   'football-treble': {
-    name: 'Football Treble', ids: { room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
+    name: 'Football Treble', ids: { hq: 'football-treble', room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
+    // Its questions are the bank's and are looked after there; this is about its list of footballers.
     duties: {
-      writer: open('G08'), facts: open('G09'), sense: open('G10'), languages: open('G11'), refill: open('G12'), alarm: open('G13'), page: open('G14'), reports: open('G15'),
-      typed: notNeeded('the game deals only cards with choices'), undo: open('G17'), stuck: ROOM,
+      writer: maker('men'), facts: code('tests/hq/harness.treble-men.test.ts#may change a man for another one of the same league', 'the football database'), sense: listed,
+      languages: place('src/modules/harness/harness.treble-men.rules.ts#ROOM_LOCALES.filter'), refill: maker('men'), alarm: place("src/modules/harness/harness.output.ts#maker: 'treble-men'"), page: listed, reports: listed,
+      typed: notNeeded('the game deals only cards with choices'), undo: place('src/modules/harness/harness.treble-men.ts#async put('), stuck: ROOM,
     },
   },
   'party-quiz': {

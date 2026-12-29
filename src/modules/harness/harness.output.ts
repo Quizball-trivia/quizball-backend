@@ -14,8 +14,10 @@ import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
+import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
+import { trebleMen } from './harness.treble-men.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
@@ -542,7 +544,7 @@ const noteShort = (name: string, keys: readonly string[], readAt: Date): Promise
 
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
-  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait] = await boundedAll([
+  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait, men] = await boundedAll([
     () => bounded((tx) => dailyRunway(now, tx)),
     () => bounded((tx) => readDays(tx, today)),
     () => bounded(readLines),
@@ -553,6 +555,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => makersService.list(now),
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
     () => bounded((tx) => readQuestionsWait(tx, now)),
+    () => bounded((tx) => trebleMen.standing(tx)),
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
   const setAt = new Map(policies.map((p) => [p.key, p.updated_at]));
@@ -582,6 +585,7 @@ async function look(now: Date): Promise<OutputBoard> {
     'football-grid': (ttt?.waiting ?? 0) > 0,
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
+    'football-treble': isRoomGameEnabled('football_treble') && !men.last,
   };
   // Two notes: the slow numbers were read earlier than the rest, on every server at another time.
   const slow = new Set(['kick-off', 'daily-challenges', 'guess-the-goal']);
@@ -598,6 +602,10 @@ async function look(now: Date): Promise<OutputBoard> {
     of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: SKY_LIBRARY, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
     of('football-grid', ttt, { name: 'Tic Tac Toe answers', unit: ['answer', 'answers'], quietHours: 96, maker: 'ttt-morning-live', says: words('ttt-morning-live') }),
     of('refused-answers', refused, { name: 'Answers players typed', unit: ['answer', 'answers'], quietHours: 48, on: on('refusals.on'), byHq: true, agents: ['refusal-reader-codex', 'refusal-reader-claude'], maker: 'refused-answers', says: words('refused-answers') }),
+    { ...base, key: 'football-treble', name: 'Football Treble', unit: ['list of footballers', 'lists of footballers'], maker: 'treble-men', on: isRoomGameEnabled('football_treble'), agents: ['quality-reader'],
+      // Without a list nobody can start a match, so that is said at once.
+      quietHours: men.last ? 72 : 0, lastAt: men.last, have: men.last ? 1 : 0, want: 1, waiting: men.waiting ? 1 : 0, waitingSince: men.waiting?.since ?? null, says: men.waiting?.says || words('treble-men'),
+      forPerson: men.waiting?.forPerson ? { n: 1, since: men.waiting.since } : null, wantedSince: men.last ? men.waiting?.since ?? null : short.get('football-treble') ?? now },
     of('duels', duels, { name: 'Friend duels', unit: ['round', 'rounds'], quietHours: 72, on: on('duels.past_days') }),
     ...([['auction', 'Auction', 'footballer'], ['closest-wins', 'Closest Wins', 'question'], ['monday-show', 'Monday show', 'show']] as const)
       .map(([key, name, one]) => of(key, line.get(key), { name, unit: [one, `${one}s`], quietHours: 0, noAim: true })),

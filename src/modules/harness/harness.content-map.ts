@@ -44,6 +44,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hq', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
   'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers grow every night from the football database, and a right answer our list does not know is looked up while the player waits', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
   auction: { content: 'Packs of footballers', madeIn: 'hand', how: 'Packs a person puts together; every day a program compares each footballer with the football database, corrects his clubs and brings in new ones; positions, values and ratings are worked out from our records. The older Auction, still in old phone apps, uses clue cards', shares: [], pool: 'Packs of footballers' },
+  'football-treble': { content: 'Footballers on sale in each league, with their points, and questions from the question bank', madeIn: 'hq', how: 'A program compares the footballers with the football database every day and proposes a new list when one left his club; code checks it, the Quality Reader reads it. The questions are those of the question bank', shares: [BANK], pool: 'One list of footballers' },
   buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hq', how: 'HQ makes each day itself from the rounds a person loaded, the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Friend duels', 'Football Tic Tac Toe'] },
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
@@ -73,7 +74,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
 };
 
 /** Games that play questions out of the question bank. */
-export const QUESTION_BANK_GAMES: ReadonlySet<string> = new Set(['ranked', 'friendly', 'daily-challenges', 'party-quiz', 'free-kicks', 'orshabatoba', 'weekend-league', 'partner-games']);
+export const QUESTION_BANK_GAMES: ReadonlySet<string> = new Set(['ranked', 'friendly', 'daily-challenges', 'party-quiz', 'free-kicks', 'orshabatoba', 'weekend-league', 'partner-games', 'football-treble']);
 
 /** A day in a game's calendar. 'off' = the game has nothing that day by design (a weekly show, or past its calendar's end). */
 export type DayState = 'live' | 'ready' | 'waiting' | 'making' | 'none' | 'off';

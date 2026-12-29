@@ -32,6 +32,7 @@ import {
   wlRedisNowMs,
 } from './wl-redis.js';
 import { getWlEngine } from './wl-engine.adapter.js';
+import { wlSettleSkyClaims } from './wl-sky-late.js';
 import { wlHostRunShowAt, wlHostRunUpcoming, wlUpcomingEventSchedule } from './wl-week.js';
 import { findShowPack } from './show-packs/index.js';
 import { ensureDefaultShowPack } from './show-packs/default-pack.js';
@@ -182,7 +183,7 @@ export async function wlOrchestratorTick(
       return;
     }
     try {
-      await advanceTournament(tournament, redisNow);
+      await advanceTournament(io, tournament, redisNow);
     } catch (error) {
       logger.error({ err: error, tournamentId: tournament.id }, 'WL tournament advance failed');
     }
@@ -268,7 +269,7 @@ async function wlAdvanceOneLocked(io: QuizballServer, tournamentId: string): Pro
   if (!t) return;
   if (!['completed', 'cancelled', 'voided'].includes(t.status)) {
     try {
-      await advanceTournament(t, redisNow);
+      await advanceTournament(io, t, redisNow);
     } catch (error) {
       logger.error({ err: error, tournamentId }, 'WL tournament advance failed');
     }
@@ -290,6 +291,7 @@ function scheduleView(t: WlOrchestratorTournament): WlScheduleView {
 }
 
 async function advanceTournament(
+  io: QuizballServer,
   t: WlOrchestratorTournament,
   redisNow: number
 ): Promise<void> {
@@ -359,6 +361,10 @@ async function advanceTournament(
   }
 
   if (t.status === 'game_live' || t.status === 'break' || t.status === 'final_live') {
+    // Before the game moves on: a cut or a final result must see the points a background check has just brought.
+    await wlSettleSkyClaims(io, t.id, redisNow).catch((error) => {
+      logger.warn({ err: error, tournamentId: t.id }, 'WL late Sky Shot answers failed');
+    });
     await getWlEngine(t).advance(t, redisNow);
     if (botsOn && t.status !== 'break') {
       const { wlBotAnswerTick } = await import('./wl-bots.js');

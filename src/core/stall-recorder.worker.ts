@@ -21,7 +21,12 @@ const WHERE = `(() => {
     return String(new Error().stack);
   } catch { return ''; } finally { Error.prepareStackTrace = hook; Error.stackTraceLimit = limit; }
 })()`;
-const lastBeat = new Float64Array(beat);
+/** Written by the main thread (stall-recorder.ts): the time of its last beat, then its last stops as pairs of beginning and length. */
+const beats = new Float64Array(beat);
+function stopFrom(beganAt: number): number | null {
+  for (let at = 1; at < beats.length; at += 2) if (beats[at] === beganAt) return Math.round(beats[at + 1]);
+  return null;
+}
 const session = new Session();
 const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
 const ask = () => new Promise<string | null>((resolve) => {
@@ -39,20 +44,21 @@ async function watch(): Promise<void> {
   session.connectToMainThread();
   for (let reports = 0; reports < maxReports;) {
     await pause(LOOK_MS);
-    const stuckAt = lastBeat[0];
+    const stuckAt = beats[0];
     if (Date.now() - stuckAt < noticeMs) continue;
     const stacks: string[] = [];
     let noAnswerMs = 0;
     // One question at a time: while native code runs none is answered, and they must not pile up.
-    for (let looks = 0; looks < MAX_LOOKS && lastBeat[0] === stuckAt; looks += 1) {
+    for (let looks = 0; looks < MAX_LOOKS && beats[0] === stuckAt; looks += 1) {
       const askedAt = Date.now();
       const stack = await ask();
       noAnswerMs = Math.max(noAnswerMs, Date.now() - askedAt);
-      if (stack && lastBeat[0] === stuckAt) stacks.push(stack);
+      if (stack && beats[0] === stuckAt) stacks.push(stack);
       await pause(LOOK_MS);
     }
-    while (lastBeat[0] === stuckAt) await pause(LOOK_MS);
-    const stoppedMs = Math.round(lastBeat[0] - stuckAt);
+    while (beats[0] === stuckAt) await pause(LOOK_MS);
+    // Not found: the beat came after all, and this thread was the one that was late.
+    const stoppedMs = stopFrom(stuckAt) ?? 0;
     if (stoppedMs < stallMs) continue;
     reports += 1;
     parentPort?.postMessage({ stoppedMs, noAnswerMs, ...describeStall(stacks) });

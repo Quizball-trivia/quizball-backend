@@ -191,13 +191,20 @@ export class GridSuggestIndex {
     }
     // The list stands. Only who of one name gets its lines is chosen now: the best known, so he is never the one left out.
     const men = new Map<string, number[]>();
-    for (const { player } of found) if (shown.has(nameOf(player))) men.set(nameOf(player), [...(men.get(nameOf(player)) ?? []), player]);
+    for (const { player } of found) {
+      const key = nameOf(player);
+      if (!shown.has(key)) continue;
+      const own = men.get(key);
+      if (own) own.push(player); else men.set(key, [player]);
+    }
     for (const [key, lines] of shown) {
       const all = men.get(key)!;
       if (all.length < 2 || !all.some((player) => this.fame[player] > 0)) continue;
       const chosen: number[] = [];
       for (const player of all.sort((a, b) => this.fame[b] - this.fame[a])) {
         if (chosen.length === lines.length) break;
+        // A line that says "one of several" must also say which one.
+        if (lines[0].twin && !all.some((other) => distinctFootballers(this.facts.get(this.players[other].id), this.facts.get(this.players[player].id)))) continue;
         if (chosen.every((other) => distinctFootballers(this.facts.get(this.players[other].id), this.facts.get(this.players[player].id)))) chosen.push(player);
       }
       // Fewer than before when a famous record lacks the facts that tell him apart: then the lines stay as they are.

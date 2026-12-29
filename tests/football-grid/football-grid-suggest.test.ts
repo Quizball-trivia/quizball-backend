@@ -103,6 +103,13 @@ describe('several footballers of one name', () => {
     expect(after.find((x) => x.nameEn === 'Ivo Quarn')!.id).toBe('star');
   });
 
+  it('puts nobody without facts on the last line, where the player must be told which one it is', async () => {
+    const list = [...['Ale B', 'Ale C', 'Ale D', 'Ale E', 'Ale F'].map((n) => p(n, n)), p('a1', 'Zed Ale'), p('a2', 'Zed Ale'), p('star', 'Zéd Ale')];
+    const facts = new Map([['a1', { born: 1990 }], ['a2', { born: 1995 }]]);
+    const line = (await GridSuggestIndex.build(list, facts, new Map([['star', 75_000_000]]))).search('ale', 'en')[5]!;
+    expect(line).toMatchObject({ id: 'a1', born: 1990, twin: true });
+  });
+
   it('counts a man from before the prices as well known, and one without price today as unknown', () => {
     expect([namesakeFame(null, 1966), namesakeFame(null, 2003), namesakeFame(null, null), namesakeFame(5, 1966)]).toEqual([20_000_000, 0, 0, 5]);
   });

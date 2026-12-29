@@ -212,7 +212,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       spyAuth.mockRestore();
       spyUser.mockRestore();
     }
-  }, 45_000);
+  }, 15_000);
 
   it('Decision 5: fact_wrong writes to desk flag log ONLY while local_desk.report_live is OFF, and writes public.game_reports ONLY when ON', async () => {
     await seedPreparedCard('ge', Q_GE_TR_ID);

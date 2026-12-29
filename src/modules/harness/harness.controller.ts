@@ -405,6 +405,9 @@ export const harnessController = {
     const { id } = req.validated.params as SeatParam;
     res.json(await harnessService.setSeatEmail(id, (req.validated.body as SetSeatEmailBody).email, userId(req)));
   },
+  async refreshAccounts(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.refreshAccounts(userId(req)));
+  },
   async setPolicy(req: Request, res: Response): Promise<void> {
     const { key } = req.validated.params as PolicyKeyParam;
     res.json(await harnessService.setPolicy(key, (req.validated.body as SetPolicyBody).value, userId(req)));

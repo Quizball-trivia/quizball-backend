@@ -72,6 +72,16 @@ export const harnessRepo = {
     return row ?? null;
   },
 
+  /** Signals the harness worker to probe every active account's usage windows immediately. */
+  async requestAccountRefresh(by: string): Promise<{ requestedAt: string }> {
+    const [row] = await sql<Array<{ until: Date }>>`
+      INSERT INTO harness.trigger_leases (name, owner, until)
+      VALUES ('accounts-refresh-req', ${by}, now())
+      ON CONFLICT (name) DO UPDATE SET owner = EXCLUDED.owner, until = EXCLUDED.until
+      RETURNING until`;
+    return { requestedAt: (row?.until ?? new Date()).toISOString() };
+  },
+
   /** What the queue is doing right now: jobs ready to run, jobs waiting for a later time, and today's claims against the daily limit. */
   async queueNow() {
     const [row] = await sql<Array<{ ready: string; waiting: string; next_at: Date | null; claims_today: string }>>`

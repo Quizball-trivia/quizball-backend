@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
 const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
@@ -273,5 +273,102 @@ describe('which list of names a game uses', () => {
   it.each(['tenable', 'darts501'])('%s is moved by a person: an older list is told, not an alarm', (key) => {
     const rows = [{ ...made('moon-1', '2027-03-05T03:00:00Z'), key }];
     expect(listUse(rows, [{ ...newest[0]!, key }])).toMatchObject([{ wrong: false, byHand: true }]);
+  });
+});
+
+describe('hung makers, silent data jobs, and bank repeat alarms', () => {
+  const baseMaker = {
+    id: 'auction-keeper-prod',
+    name: 'Auction keeper',
+    host: 'facts' as const,
+    on: 'facts' as const,
+    games: 'Auction',
+    when: 'Daily',
+    what: '',
+    why: '',
+    writes: '',
+    live: true,
+    ai: null,
+    control: 'switch' as const,
+    every: 1440,
+    offFor: '',
+    canRun: true,
+    isOn: true,
+    connected: true,
+    state: 'ok' as const,
+    seenAt: now.toISOString(),
+    startedAt: ago(1).toISOString(),
+    finishedAt: ago(1).toISOString(),
+    lastOkAt: ago(1).toISOString(),
+    firstRunAt: ago(200).toISOString(),
+    switchedAt: null,
+    says: '',
+    runs: [],
+    askedAt: null,
+  };
+
+  it('flags makers stuck in open runs past their hang window, including after 6h when state flips to failed', () => {
+    expect(makerHung({ ...baseMaker, state: 'running', startedAt: ago(1.5).toISOString(), finishedAt: ago(3).toISOString() }, now)).toBeNull();
+    expect(makerHung({ ...baseMaker, state: 'running', startedAt: ago(2.5).toISOString(), finishedAt: ago(5).toISOString() }, now)).toEqual(ago(2.5));
+    // Finished runs are never hung, even in failed state
+    expect(makerHung({ ...baseMaker, state: 'failed', startedAt: ago(8).toISOString(), finishedAt: ago(7.5).toISOString() }, now)).toBeNull();
+    // Stale open run after 6h (when makerStateOf flips running -> failed) STILL triggers makerHung (no 6h-36h gap)
+    expect(makerHung({ ...baseMaker, state: 'failed', startedAt: ago(8).toISOString(), finishedAt: ago(20).toISOString() }, now)).toEqual(ago(8));
+    // Heavy football DB rebuild gets 4h grace
+    expect(makerHung({ ...baseMaker, id: 'football-copy', state: 'running', startedAt: ago(3).toISOString(), finishedAt: ago(10).toISOString() }, now)).toBeNull();
+    expect(makerHung({ ...baseMaker, id: 'football-copy', state: 'running', startedAt: ago(4.5).toISOString(), finishedAt: ago(10).toISOString() }, now)).toEqual(ago(4.5));
+    const alarms = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS }, [{ ...baseMaker, state: 'running', startedAt: ago(3).toISOString(), finishedAt: ago(10).toISOString() }], now);
+    expect(alarms).toMatchObject([{ key: 'maker-hung:auction-keeper-prod', level: 'red', text: expect.stringContaining('possible hang') }]);
+  });
+
+  it('flags tracked production data jobs with no useful ok output past their limit, respecting Georgia transfer windows without Jan 1 / Jun 1 false alarms', () => {
+    expect(makerOutputSilent({ ...baseMaker, lastOkAt: ago(48).toISOString() }, now)).toBeNull();
+    expect(makerOutputSilent({ ...baseMaker, lastOkAt: ago(80).toISOString() }, now)).toEqual({ since: ago(80), maxDays: 3 });
+    // Transfer watcher is quiet outside transfer windows
+    const march = new Date('2099-03-10T12:00:00Z');
+    expect(makerOutputSilent({ ...baseMaker, id: 'transfer-watcher', lastOkAt: ago(240).toISOString() }, march)).toBeNull();
+    // On Jan 2 (only 2 days into window), off-season silence since Sep must NOT trigger a false alarm
+    const jan2 = new Date('2099-01-02T12:00:00Z');
+    expect(makerOutputSilent({ ...baseMaker, id: 'transfer-watcher', lastOkAt: '2098-09-25T12:00:00Z' }, jan2)).toBeNull();
+    // On Jan 10 (9 days into window) with no ok run since window start, alarm fires cleanly
+    const jan10 = new Date('2099-01-10T12:00:00Z');
+    expect(makerOutputSilent({ ...baseMaker, id: 'transfer-watcher', lastOkAt: '2098-09-25T12:00:00Z' }, jan10)).toEqual({
+      since: new Date('2098-12-31T20:00:00.000Z'), // Jan 1 00:00 Georgia time (UTC+4)
+      maxDays: 7,
+    });
+    // Mid-window silence > 7d fires from lastOkAt
+    const jan20 = new Date('2099-01-20T12:00:00Z');
+    const oldJan = new Date(jan20.getTime() - 9 * 24 * 3_600_000).toISOString();
+    expect(makerOutputSilent({ ...baseMaker, id: 'transfer-watcher', lastOkAt: oldJan }, jan20)).toEqual({ since: new Date(oldJan), maxDays: 7 });
+
+    const alarms = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS }, [{ ...baseMaker, lastOkAt: ago(80).toISOString() }], now);
+    expect(alarms).toMatchObject([{ key: 'maker-quiet:auction-keeper-prod', level: 'red', text: expect.stringContaining('no useful output') }]);
+  });
+
+  it('emits orange or red alarm when bank repeat rate exceeds threshold', () => {
+    const low = { windowDays: 7, checked: 50, likelyRepeats: 1, ratePct: 2, topPairs: [] };
+    const med = { windowDays: 7, checked: 50, likelyRepeats: 4, ratePct: 8, topPairs: [] };
+    const high = { windowDays: 7, checked: 50, likelyRepeats: 10, ratePct: 20, topPairs: [] };
+    const tiny = { windowDays: 7, checked: 5, likelyRepeats: 2, ratePct: 40, topPairs: [] };
+    expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, repeats: low }, [], now)).toEqual([]);
+    expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, repeats: tiny }, [], now)).toEqual([]);
+    expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, repeats: med }, [], now)).toMatchObject([{ key: 'repeats:bank', level: 'orange' }]);
+    expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, repeats: high }, [], now)).toMatchObject([{ key: 'repeats:bank', level: 'red' }]);
+  });
+
+  it('emits low-stock alarms for online room pools including Darts 501 difficulty-tier exhaustion', () => {
+    const pools = [
+      { game: 'football_race', name: 'Horserace rooms', enabled: 10, want: 30, lastAt: ago(100).toISOString() },
+      { game: 'conexiones', name: 'Connections rooms', enabled: 70, want: 100, lastAt: ago(100).toISOString() },
+      // Aggregate enabled >= 80, but hard tier is 0 -> must still raise red alarm!
+      { game: 'darts501', name: 'Darts 501 rooms', enabled: 90, want: 80, lastAt: ago(100).toISOString(), tiers: { easy: 50, medium: 40, hard: 0 }, tierWant: 15 },
+      { game: 'tenable', name: 'Top 10 rooms', enabled: 203, want: 150, lastAt: ago(100).toISOString() },
+    ];
+    const alarms = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, roomPools: pools }, [], now);
+    expect(alarms).toMatchObject([
+      { key: 'pool:football_race', level: 'red', text: 'Horserace rooms: only 10 ready in pool (want at least 30)' },
+      { key: 'pool:darts501', level: 'red', text: 'Darts 501 rooms: 90 total ready, but missing difficulty balance (low tiers: hard 0/15)' },
+      { key: 'pool:conexiones', level: 'orange', text: 'Connections rooms: only 70 ready in pool (want at least 100)' },
+    ]);
   });
 });

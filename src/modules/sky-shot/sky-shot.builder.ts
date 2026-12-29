@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import type { Sql } from 'postgres';
+import { setImmediate as yieldToGames } from 'node:timers/promises';
 import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { ConflictError } from '../../core/errors.js';
@@ -76,11 +77,36 @@ export async function builderStatus(db: Db = sql, now: Date = new Date()): Promi
   return status ? { seenAt: status.seen_at.toISOString(), running: now.getTime() - status.seen_at.getTime() < SILENT_MS, doing: status.doing, detail: status.detail } : null;
 }
 
-export async function builderView(db: Db = sql, now: Date = new Date()): Promise<BuilderView> {
-  const unusedRows = await db<LibraryQuestion[]>`
-    SELECT q.id, q.content FROM sky_shot_questions q WHERE q.status = 'ready'
+/** Whether a question may be played, by its id and content: checking one takes milliseconds, and there are hundreds. */
+let playable = new Map<string, boolean>();
+const CHECK_AT_ONCE = 5;
+
+/** How many ready questions no day holds yet. Only new or changed ones are read and checked, a few at a time: all of them in one go held every game on the server up for seconds. */
+async function unusedPlayable(db: Db): Promise<number> {
+  const rows = await db<Array<{ id: string; hash: string }>>`
+    SELECT q.id, md5(q.content::text) AS hash FROM sky_shot_questions q WHERE q.status = 'ready'
       AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
-  const unused = unusedRows.filter(isPlayable).length;
+  const known = playable;
+  const next = new Map<string, boolean>();
+  const unread: string[] = [];
+  for (const { id, hash } of rows) {
+    const verdict = known.get(`${id}:${hash}`);
+    if (verdict === undefined) unread.push(id); else next.set(`${id}:${hash}`, verdict);
+  }
+  for (let at = 0; at < unread.length; at += CHECK_AT_ONCE) {
+    const questions = await db<Array<LibraryQuestion & { hash: string }>>`
+      SELECT id, content, md5(content::text) AS hash FROM sky_shot_questions WHERE id = ANY(${unread.slice(at, at + CHECK_AT_ONCE)}) AND status = 'ready'`;
+    for (const question of questions) {
+      await yieldToGames();
+      next.set(`${question.id}:${question.hash}`, isPlayable(question));
+    }
+  }
+  playable = next;
+  return [...next.values()].filter(Boolean).length;
+}
+
+export async function builderView(db: Db = sql, now: Date = new Date()): Promise<BuilderView> {
+  const unused = await unusedPlayable(db);
   const [{ drafts }] = await db<Array<{ drafts: number }>>`SELECT count(*)::int AS drafts FROM sky_shot_questions WHERE status = 'draft'`;
   const view: BuilderView = { unused, daysInLibrary: Math.floor(unused / KICKS_PER_DAY), drafts, status: null, request: null, liveCheck: await liveCheckOf(db) };
   if (!(await present(db, 'sky_shot_build_requests'))) return view;

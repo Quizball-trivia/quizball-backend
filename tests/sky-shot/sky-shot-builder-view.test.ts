@@ -1,0 +1,36 @@
+import { expect, it, vi } from 'vitest';
+import '../setup.js';
+
+const checked = vi.hoisted(() => [] as string[]);
+vi.mock('../../src/modules/sky-shot/sky-shot.seed.js', () => ({ isPlayable: ({ id, content }: { id: string; content: { ok: boolean } }) => { checked.push(id); return content.ok; } }));
+const { builderView } = await import('../../src/modules/sky-shot/sky-shot.builder.js');
+
+let library = new Map<string, { ok: boolean; v: number }>();
+const hashOf = (id: string) => `${id}-${library.get(id)!.v}`;
+let largest = 0;
+const db = (async (text: TemplateStringsArray, ...values: unknown[]) => {
+  const query = text.join('?');
+  if (query.includes('md5(q.content::text)')) return [...library.keys()].map((id) => ({ id, hash: hashOf(id) }));
+  if (query.includes('WHERE id = ANY')) { const ids = values[0] as string[]; largest = Math.max(largest, ids.length); return ids.filter((id) => library.has(id)).map((id) => ({ id, content: library.get(id), hash: hashOf(id) })); }
+  if (query.includes('AS drafts')) return [{ drafts: 3 }];
+  if (query.includes('to_regclass')) return [{ ok: false }];
+  return [];
+}) as never;
+
+it('counts the unused questions, and checks only new and changed ones, a few at a time and never in one go', async () => {
+  library = new Map(Array.from({ length: 23 }, (_, i) => [`q${i}`, { ok: i % 4 !== 0, v: 1 }]));
+  let turns = 0;
+  const others = setInterval(() => { turns += 1; }, 0);
+  expect(await builderView(db)).toMatchObject({ unused: 17, daysInLibrary: 2, drafts: 3 });
+  clearInterval(others);
+  expect([checked.length, largest]).toEqual([23, 5]);
+  expect(turns).toBeGreaterThan(0);
+  checked.length = 0;
+  expect((await builderView(db)).unused).toBe(17);
+  expect(checked).toEqual([]);
+  library.set('q0', { ok: true, v: 2 });
+  library.set('new', { ok: true, v: 1 });
+  library.delete('q1');
+  expect((await builderView(db)).unused).toBe(18);
+  expect(checked.sort()).toEqual(['new', 'q0']);
+});

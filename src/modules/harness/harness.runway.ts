@@ -75,7 +75,6 @@ export function runwayRow(game: { key: string; label: string; lastAllowed: strin
   return { key: game.key, label: game.label, storedThrough, calendarEnds, endsOn, daysLeft, limitedBy };
 }
 
-/** `db`: a transaction to read in (the Day Builder checks the runway again under its lock). */
 /** The builder's model calls today, as it reported them; anything else it wrote there is left out. */
 function usageOf(value: unknown): Record<string, { calls: number; dollars: number }> {
   if (!value || typeof value !== 'object') return {};
@@ -84,7 +83,11 @@ function usageOf(value: unknown): Record<string, { calls: number; dollars: numbe
     .map(([model, v]) => [model.slice(0, 40), { calls: v.calls as number, dollars: typeof v.dollars === 'number' ? v.dollars : 0 }]));
 }
 
-export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql): Promise<RunwayRow[]> {
+/**
+ * `db`: a transaction to read in (the Day Builder checks the runway again under its lock). `library: false`: only the days,
+ * without counting the Sky Shot questions left, for whoever asks once per game and day.
+ */
+export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql, { library = true }: { library?: boolean } = {}): Promise<RunwayRow[]> {
   const today = releaseDay(now);
   const present = new Set(
     (await db<Array<{ table_name: string }>>`
@@ -106,7 +109,7 @@ export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql):
   }
   const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today));
   const sky = rows.find((r) => r.key === 'sky-shot');
-  if (sky && present.has('sky_shot_days')) {
+  if (library && sky && present.has('sky_shot_days')) {
     const view = await builderView(db, now);
     sky.library = {
       unused: view.unused, daysInLibrary: view.daysInLibrary, drafts: view.drafts, href: '/hq/content/sky-shot', liveCheck: view.liveCheck,

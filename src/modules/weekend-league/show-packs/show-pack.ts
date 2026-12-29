@@ -158,8 +158,12 @@ export function showPackLayout(pack: ShowPack): ShowRoundLayout {
 
 /** Stable content hash: a changed stored pack (before Start) replaces the event's questions. */
 export function showPackHash(pack: ShowPack): string {
-  return createHash('sha256').update(JSON.stringify(pack)).digest('hex').slice(0, 16);
+  let hash = hashes.get(pack);
+  if (!hash) hashes.set(pack, (hash = createHash('sha256').update(JSON.stringify(pack)).digest('hex').slice(0, 16)));
+  return hash;
 }
+/** A pack is never changed once read, and is asked for its hash every few seconds. */
+const hashes = new WeakMap<ShowPack, string>();
 
 const i18n = (t: { ka: string; en?: string }) => ({ ka: t.ka, en: t.en ?? t.ka });
 const img = (url: string | undefined) => (url ? { url } : null);

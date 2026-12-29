@@ -161,6 +161,23 @@ export const realMoneyRepo = {
   },
 
   /**
+   * Of these, the looks this member has paid coins for, one by one or in a bundle. A look is sold only to who does not have
+   * it, and nothing but a kit's own refund ever takes one away: once bought, the copy they hold is theirs.
+   */
+  async boughtLookIdsInTx(tx: TransactionSql, userId: string, productIds: string[]): Promise<Set<string>> {
+    if (productIds.length === 0) return new Set();
+    const rows = await tx.unsafe<Array<{ id: string }>>(
+      `SELECT look.id FROM store_products look
+       WHERE look.id = ANY($2::uuid[]) AND look.type IN ('avatar', 'cosmetic') AND EXISTS (
+         SELECT 1 FROM store_purchases p JOIN store_products sold ON sold.id = p.product_id
+         WHERE p.user_id = $1 AND p.status = 'completed' AND p.currency = 'coins'
+           AND (sold.id = look.id OR (sold.type = 'cosmetic_bundle' AND sold.metadata->'items' ? look.slug)))`,
+      [userId, productIds]
+    );
+    return new Set(rows.map((row) => row.id));
+  },
+
+  /**
    * Of these products, those the member also earned: an unrevoked earn receipt, or a Season Road level reached for it
    * (road_reward_receipts are written at the level-up even while the item grant itself is owed). A refund never takes
    * those. Called after the purchase and wallet locks.

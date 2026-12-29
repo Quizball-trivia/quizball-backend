@@ -1327,6 +1327,7 @@ export const realMoneyService = {
         const items = byProductId([...granted.items, ...keptForThis]);
         const held = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         const earned = await realMoneyRepo.earnedProductIdsInTx(tx, userId, items.map((item) => item.productId));
+        const bought = await realMoneyRepo.boughtLookIdsInTx(tx, userId, items.map((item) => item.productId));
         state.items = [];
         state.itemsShortfall = {};
         state.itemsRetained = [];
@@ -1334,8 +1335,8 @@ export const realMoneyService = {
         for (const item of items) {
           // Paid out as coins on an earlier restore (its coins are owed above), or also earned: the copy held stays.
           if (paidOut.has(item.productId)) continue;
-          // Another kit the member paid for has it too: it stays theirs.
-          if (earned.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
+          // Bought with coins, or another kit the member paid for has it too: it stays theirs.
+          if (earned.has(item.productId) || bought.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
             state.itemsRetained.push(item.slug);
             continue;
           }

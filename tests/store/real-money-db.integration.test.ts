@@ -1561,13 +1561,71 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       return settle;
     };
 
+    /** As the Store sells one: only to who does not have it, and with its receipt. */
+    const buyWithCoins = async (me: Buyer, slug: string) => {
+      await db.sql`UPDATE users SET coins = coins - 10000 WHERE id = ${me.id}`;
+      await grant(me.id, slug);
+      await db.sql`INSERT INTO store_purchases (user_id, product_id, status, amount_cents, currency, fulfilled_at) SELECT ${me.id}, id, 'completed', 10000, 'coins', now() FROM store_products WHERE slug = ${slug}`;
+    };
+
+    it('whatever is paid, bought, disputed and refunded in whatever order: in the end the bought shirts are there, the kits are not, and the coins add up', async () => {
+      const CLUBS = [null, 'Celtic', 'Arsenal'];
+      for (let round = 0; round < Number(process.env.KIT_ROUNDS ?? 25); round += 1) {
+        let seed = 7919 * (round + 1);
+        const dice = (sides: number) => { seed = (seed * 48_271) % 2_147_483_647; return seed % sides; };
+        const START = 1_000_000;
+        const me = await fan(null, 'GB', START);
+        const kits: { session: ReturnType<typeof stripe.paid>; paid: boolean; lost: boolean; dispute: ((status: 'lost' | 'won') => Promise<void>) | null }[] = [];
+        for (const club of CLUBS) {
+          await db.sql`UPDATE users SET favorite_club = ${club} WHERE id = ${me.id}`;
+          kits.push({ session: stripe.paid((await buy(me)).sessionId), paid: false, lost: false, dispute: null });
+        }
+        const mine = new Set<string>();
+        const log: string[] = [];
+        for (let step = 0; step < 14; step += 1) {
+          const at = dice(3);
+          const kit = kits[at]!;
+          const slug = HOME[dice(HOME.length)]!;
+          switch (dice(3)) {
+            case 0:
+              if (mine.has(slug) || (await qty(me.id, slug)) > 0) break;
+              log.push(`buy ${slug}`);
+              await buyWithCoins(me, slug);
+              mine.add(slug);
+              break;
+            case 1:
+              if (kit.paid) break;
+              log.push(`pay ${at}`);
+              await fulfil(kit.session);
+              kit.paid = true;
+              break;
+            default:
+              if (!kit.paid) break;
+              kit.dispute ??= disputeOf(kit.session);
+              kit.lost = !kit.lost;
+              log.push(`${kit.lost ? 'lose' : 'win back'} ${at}`);
+              await kit.dispute(kit.lost ? 'lost' : 'won');
+          }
+          for (const own of mine) expect(await qty(me.id, own), `${own} after ${log.join(', ')}`).toBe(1);
+          if (kits.some((entry) => entry.paid && !entry.lost)) for (const home of HOME) expect(await qty(me.id, home), `${home} after ${log.join(', ')}`).toBe(1);
+        }
+        for (const kit of kits) {
+          if (!kit.paid || kit.lost) continue;
+          kit.dispute ??= disputeOf(kit.session);
+          await kit.dispute('lost');
+        }
+        for (const home of HOME) expect(await qty(me.id, home), `${home} at the end of ${log.join(', ')}`).toBe(mine.has(home) ? 1 : 0);
+        expect(await coins(me.id), `coins at the end of ${log.join(', ')}`).toBe(START - 10_000 * mine.size);
+      }
+    }, 240_000);
+
     it('shirts bought with coins between two kits are paid out once, also when a dispute over the first is won later', async () => {
-      const { me, nations, club } = await twoKits();
+      const { me, nations, club } = await twoKits(100_000);
       const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
       await fulfil(first);
       const dispute = disputeOf(first);
       await dispute('lost');
-      for (const slug of HOME) await grant(me.id, slug);
+      for (const slug of HOME) await buyWithCoins(me, slug);
       await fulfil(second);
       const before = await coins(me.id);
       await dispute('won');
@@ -1576,14 +1634,14 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     });
 
     it('shirts bought with coins after both kits were reversed stay when the one won back is refunded in the end', async () => {
-      const { me, nations, club } = await twoKits();
+      const { me, nations, club } = await twoKits(100_000);
       const [first, second] = [stripe.paid(nations.sessionId), stripe.paid(club.sessionId)];
       await fulfil(first);
       await fulfil(second);
       const dispute = disputeOf(first);
       await dispute('lost');
       await refund(second);
-      for (const slug of HOME) await grant(me.id, slug);
+      for (const slug of HOME) await buyWithCoins(me, slug);
       await dispute('won');
       await refund(first);
       for (const slug of HOME) expect(await qty(me.id, slug)).toBe(1);

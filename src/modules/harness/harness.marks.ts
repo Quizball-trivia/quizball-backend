@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { AuthorizationError, NotFoundError } from '../../core/errors.js';
+import { AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqService } from '../hq/hq.service.js';
@@ -81,6 +81,17 @@ export function makersOf(rows: ReadonlyArray<{ game: string; made_by: string; ma
     .sort((a, b) => b.bad - a.bad || b.good - a.good);
 }
 
+type Db = typeof sql;
+const MARKS_LOCK = 'harness_good_marks';
+/** Taken last, before the Good marks are read that keep something in a game, and held until what follows is in: a Good mark is either seen or comes after. */
+export const holdMarks = async (tx: Db): Promise<unknown> => tx`SELECT pg_advisory_xact_lock(hashtext(${MARKS_LOCK}))`;
+/** Whether a question is played now; null for what no checker takes off. */
+async function isPlayed(tx: Db, shelf: string, itemId: string): Promise<boolean | null> {
+  if (shelf === 'kickoff') return (await tx`SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id = ${itemId} AND enabled`).length > 0;
+  if (['bank', 'types', 'partner'].includes(shelf) && z.string().uuid().safeParse(itemId).success) return (await tx`SELECT 1 FROM questions WHERE id = ${itemId}::uuid AND status = 'published'`).length > 0;
+  return null;
+}
+
 export const contentMarks = {
   /** The page with each item's marks. Without them (an unreadable table) the page still opens, and HQ shows no buttons. */
   async onPage<P extends ShelfPage>(game: string, shelf: string, page: P, userId?: string | null): Promise<P> {
@@ -120,11 +131,19 @@ export const contentMarks = {
     if (body.mark === null) {
       await sql`DELETE FROM harness.content_marks WHERE game = ${home} AND shelf = ${shelf} AND item_id = ${body.itemId} AND member_id = ${me.id}`;
     } else {
-      await sql`
+      const write = (db: Db) => db`
         INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)
         VALUES (${home}, ${shelf}, ${body.itemId}, ${body.mark}, ${[...new Set(body.reasons)]}::text[], ${body.note}, ${body.title}, ${sql.json(body.lines)}, ${body.tags}::text[], ${body.madeBy}, ${me.name}, ${me.id})
         ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE SET member = excluded.member, mark = excluded.mark, reasons = excluded.reasons, note = excluded.note, title = excluded.title, lines = excluded.lines,
           tags = excluded.tags, made_by = excluded.made_by, marked_at = now(), settled_by = NULL, settled_at = NULL`;
+      if (body.mark === 'bad') await write(sql);
+      else await sql.begin(async (t) => {
+        const tx = t as unknown as Db;
+        const before = await isPlayed(tx, shelf, body.itemId);
+        await tx`SELECT pg_advisory_xact_lock_shared(hashtext(${MARKS_LOCK}))`;
+        if (before && !(await isPlayed(tx, shelf, body.itemId))) throw new ConflictError('The checkers took it out of the game this very moment. Load the page again: it can be put back there.');
+        await write(tx);
+      });
       await (await import('./harness.player-reports.js')).playerReports.marked([game, home], shelf, body.itemId, body.mark, me.name).catch((err: unknown) => logger.warn({ err }, 'Players’ reports not settled by a mark'));
     }
     const rows = await sql<Stored[]>`

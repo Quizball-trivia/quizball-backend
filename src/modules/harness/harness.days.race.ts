@@ -3,8 +3,9 @@ import type { sql } from '../../db/index.js';
 import { SOLO_TARGET } from '../football-race/football-race.constants.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
-import { compare, dealRace, raceTournamentDataSchema, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
-import { daysApart, pacer } from './harness.days.facts.js';
+import { compare, dealRace, displayed, raceTournamentDataSchema, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
+import { loadRaceTournament } from '../room/games/football-race/football-race.releases.js';
+import { daysApart, pacer, type Held } from './harness.days.facts.js';
 
 // Football Race days, drawn by HQ. A day is four nations of one tournament and every stat that splits them, cut
 // out of the tournament data the game already stores (football_race_tournaments). Nothing is written by anyone:
@@ -76,6 +77,13 @@ export function tiredNations(day: string, races: readonly RacedDay[]): Set<strin
   return new Set(lately.filter((n) => lately.filter((x) => x === n).length >= RACE_REST.times));
 }
 
+/** Those who must not run on a day either: they would make a race stored after it one too many for them. `others`: every race but that day's. */
+export function spoilsLater(day: string, others: readonly RacedDay[]): Set<string> {
+  const ahead = others.filter((r) => r.day > day && daysApart(day, r.day) < RACE_REST.days);
+  const spoils = (nation: string) => ahead.some((r) => r.racers.includes(nation) && !tiredNations(r.day, others).has(nation) && tiredNations(r.day, [...others, { day, racers: [nation] }]).has(nation));
+  return new Set(ahead.flatMap((r) => [...r.racers]).filter(spoils));
+}
+
 export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace; plain?: true }
 
 /** Pure: how far four nations are from what a day should have: two big ones and at most one from the days beside it. Zero: just right. */
@@ -123,11 +131,14 @@ function rowOf(day: string, content: DayRace): RaceRow {
   return { day, number: footballRaceCalendar.dayNumber(day), contentVersion: raceVersion(content), content };
 }
 
+const newestRace = async (tx: typeof sql): Promise<string | undefined> =>
+  (await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`)[0]?.release;
+
 /** The newest release's tournaments and what ran on every stored day; null while there is no release. */
 export async function raceFacts(tx: typeof sql): Promise<{ tournaments: RaceTournamentData[]; raced: Array<{ day: string; racers: string[] }> } | null> {
-  const [release] = await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`;
+  const release = await newestRace(tx);
   if (!release) return null;
-  const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release.release} ORDER BY tournament`;
+  const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release} ORDER BY tournament`;
   const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
   if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
   const raced = await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(race->'racers') = 'array' THEN race->'racers' ELSE '[]' END)) AS racers FROM football_race_days ORDER BY day`;
@@ -143,11 +154,86 @@ export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: 
   const rows: RaceRow[] = [];
   for (const day of days) {
     const make = (tired?: ReadonlySet<string>) => raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races), tired);
-    const row = await make(tiredNations(day, races)) ?? (strict ? null : await make());
+    const tired = tiredNations(day, races);
+    const row = (strict ? await make(new Set([...tired, ...spoilsLater(day, races)])) : null) ?? await make(tired) ?? (strict ? null : await make());
     if (!row) break;
     used.add(foursomeKey(row.content.racers));
     races.push({ day, racers: row.content.racers });
     rows.push(row);
   }
   return rows;
+}
+
+/** The stat that says how many matches a nation played in an era: when it is the same in two releases, nothing new was played between them. */
+const MATCHES = 'matches';
+
+/**
+ * Pure: the numbers of a race that the newest numbers contradict. A release that goes further holds later matches too, and what
+ * those changed was no mistake: `was`, the stats of the release the race was cut from, tells the two apart. `whole`: every
+ * number could be compared.
+ */
+export function raceMistakes({ racers, data }: DayRace, was: RaceTournamentData['stats'], now: RaceTournamentData): { wrong: string[]; whole: boolean } {
+  const played = (from: RaceTournamentData['stats'], scope: string, nation: string) => from.find((s) => s.scope === scope && s.metric === MATCHES)?.values[nation];
+  const same = (scope: string, nation: string): boolean => {
+    if (now.cutoff === data.cutoff) return true;
+    const before = played(was, scope, nation);
+    return before !== undefined && before === played(now.stats, scope, nation);
+  };
+  const statOf = new Map(now.stats.map((s) => [s.id, s]));
+  const nameOf = new Map([...data.nations, ...data.scopes, ...data.metrics].map((x) => [x.id, 'name' in x ? x.name.en : x.label.en]));
+  const decimals = new Map(data.metrics.map((m) => [m.id, m.decimals]));
+  let whole = true;
+  const wrong = data.stats.flatMap((s) => {
+    const today = statOf.get(s.id);
+    // Asked no more: that says nothing about its numbers.
+    if (!today) { whole = false; return []; }
+    return racers.flatMap((r) => {
+      const [here, there] = [s.values[r]!, today.values[r]].map((v) => (v === undefined ? undefined : displayed(v, decimals.get(s.metric)!)));
+      if (here === there) return [];
+      if (!same(s.scope, r)) { whole = false; return []; }
+      return [`${data.tournament.label.en}, ${nameOf.get(s.scope)}: ${nameOf.get(r)} has ${here} for “${nameOf.get(s.metric)}”, but the newest numbers say ${there ?? 'it is not known'}`];
+    });
+  });
+  return { wrong, whole };
+}
+
+/** The newest release of each tournament: one that a newer release leaves out must not stop the look at the others. */
+const newestOf = async (tx: typeof sql): Promise<Map<string, string>> => new Map((await tx<Array<{ tournament: string; release: string }>>`
+  SELECT DISTINCT ON (t.tournament) t.tournament, t.release FROM football_race_tournaments t JOIN football_race_releases r USING (release)
+   ORDER BY t.tournament, r.created_at DESC, r.release DESC`).map((x) => [x.tournament, x.release]));
+const tournamentOf = (content: object) => (content as Partial<DayRace>).data?.tournament?.id ?? '';
+
+/** Which numbers these races are held against now. */
+export const raceReleases = async (tx: typeof sql, races: readonly object[]): Promise<string> => {
+  const newest = await newestOf(tx);
+  return races.map((r) => newest.get(tournamentOf(r)) ?? '').join('|');
+};
+
+/** Races whose numbers were corrected since. */
+export async function raceWrongNow(tx: typeof sql, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
+  const newest = await newestOf(tx);
+  // Read past the cache the matches live on: an old release would push out one they need.
+  const before = new Map<string, Promise<RaceTournamentData['stats']>>();
+  const matchesIn = (from: string, tournament: string) => {
+    const key = `${from}/${tournament}`;
+    if (!before.has(key)) {
+      before.set(key, tx<Array<{ stat: RaceTournamentData['stats'][number] }>>`
+        SELECT s AS stat FROM football_race_tournaments t, jsonb_array_elements(t.payload->'stats') s
+        WHERE t.release = ${from} AND t.tournament = ${tournament} AND s->>'metric' = ${MATCHES}`.then((r) => r.map((x) => x.stat)));
+    }
+    return before.get(key)!;
+  };
+  const out = new Map<string, string[]>();
+  let unseen = 0;
+  for (const { day, content } of rows) {
+    const id = tournamentOf(content);
+    const release = newest.get(id);
+    if (!release) { unseen += 1; continue; }
+    const race = dayRaceSchema.parse(content);
+    const now = await loadRaceTournament(release, id, tx as never);
+    const { wrong, whole } = raceMistakes(race, now.cutoff === race.data.cutoff ? [] : await matchesIn(race.data.release, id), now);
+    if (!whole) unseen += 1;
+    if (wrong.length) out.set(day, wrong);
+  }
+  return { wrong: out, unseen };
 }

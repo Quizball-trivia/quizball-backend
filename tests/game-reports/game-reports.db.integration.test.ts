@@ -618,7 +618,6 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await playerReports.runDue(NIGHT);
     expect((await items())[0].state).toBe('asked');
   });
-
   it('leaves a bank question waiting while the Question Checker is off', async () => {
     const [id, me, attempt] = [await question(), await user(), randomUUID()];
     await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'content_check.bank.on'`;

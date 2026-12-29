@@ -17,6 +17,7 @@ import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedRepo
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import { output } from './harness.output.js';
+import { hurtDays, type HurtDay } from './harness.days.hurt.js';
 import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
@@ -76,6 +77,8 @@ const said = async (game: string, shelf: string, page: ShelfPage, me: string | n
 
 /** How old an answer is by this server's clock: the browser's own may be wrong. */
 const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => ({ ...value, ageMs: Math.max(0, Date.now() - Date.parse(value.at)) });
+
+const hurtDayOf = (req: Request): HurtDay => ({ ...(req.validated.params as { game: string; day: string }), version: (req.validated.body as { version: string }).version });
 
 export const harnessController = {
   /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
@@ -335,6 +338,16 @@ export const harnessController = {
   async contentDay(req: Request, res: Response): Promise<void> {
     const { game, day } = req.validated.params as { game: string; day: string };
     res.json(await contentMap.day(game, day));
+  },
+  /** Stored days that today's facts say are wrong. */
+  async hurtDays(_req: Request, res: Response): Promise<void> {
+    res.json(await hurtDays.board());
+  },
+  async remakeHurtDay(req: Request, res: Response): Promise<void> {
+    res.status(202).json(await harnessService.remakeHurtDay(hurtDayOf(req), userId(req)));
+  },
+  async undoHurtDay(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.undoHurtDay({ ...hurtDayOf(req), plan: (req.validated.body as { plan: string }).plan }, userId(req)));
   },
   /** The Day Builder: days ahead and rounds on their way, per daily game. */
   async days(_req: Request, res: Response): Promise<void> {

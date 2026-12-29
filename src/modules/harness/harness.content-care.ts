@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { gptSample } from './harness.gpt-sample.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
 import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
@@ -89,7 +90,7 @@ const VERDICTS = new Set(['ok', 'wrong', 'ambiguous', 'stale', 'off_category', '
 const LETTERS = 'ABCD';
 
 /** `value`: our number, for a number question; the checkers are not shown it and work out their own. */
-export interface Asked { id: string; hash: string; doubted?: boolean; order: number[] | null; correctIndex: number | null; value?: number | null; precision?: number | null; candidate?: { difficulty: string; fingerprint: string; payload: Record<string, unknown>; tag?: 'mcq' | 'stat'; written?: boolean; bankId?: string; pooled?: boolean } }
+export interface Asked { id: string; hash: string; doubted?: boolean; /** Read by a second Claude last time, asked again because GPT has room. */ again?: boolean; order: number[] | null; correctIndex: number | null; value?: number | null; precision?: number | null; candidate?: { difficulty: string; fingerprint: string; payload: Record<string, unknown>; tag?: 'mcq' | 'stat'; written?: boolean; bankId?: string; pooled?: boolean } }
 export interface Answer { id: string; answer: string | null; value?: number | null; verdict: string; how: string; note: string | null; url: string | null; translations?: Array<{ lang: string; problem: string }> | null }
 export interface Judged { verdict: CheckVerdict; how: 'known' | 'web' | 'unsure'; note: string | null; url: string | null }
 
@@ -574,7 +575,7 @@ async function stillInBank(db: Db, bankId: string, category: Record<string, unkn
 }
 
 const DAILY = CHECKERS.map((c) => c.checker);
-interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?: boolean }
+interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?: boolean; again?: boolean }
 
 /** Each live question's review hash, by the md5 of its stored payload: only a changed row is read again. */
 const hashCache = new Map<string, { md5: string; hash: string }>();
@@ -608,6 +609,7 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
   type Check = { item_id: string; checker: string; content_hash: string; verdict: string; checked_at: Date };
   const checks = await db<Check[]>`SELECT item_id, checker, content_hash, verdict, checked_at FROM content_checks WHERE game = ${GAME}`;
   const daily = new Set<string>(DAILY);
+  const again = new Set(await gptSample(db, GAME));
   const now = new Map<string, Check[]>();
   for (const c of checks) if (hashes.get(c.item_id) === c.content_hash) now.set(c.item_id, [...(now.get(c.item_id) ?? []), c]);
   // When a round last asked each question, whatever came back: a checker that skips it or stays unsure leaves no newer
@@ -623,7 +625,7 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
     const seen = cur.filter((c) => daily.has(c.checker)).map((c) => c.checked_at.getTime());
     return [{ id, objected: against.length > 0, tried: asked.get(id) ?? -1, first: against.length ? Math.min(...against) : 0, few: cur.length < 2, last: seen.length ? Math.max(...seen) : -1, tie: hex(id) }];
   });
-  ranked.sort((a, b) => Number(b.objected) - Number(a.objected) || (a.objected ? a.tried - b.tried : 0) || a.first - b.first
+  ranked.sort((a, b) => Number(b.objected) - Number(a.objected) || (a.objected ? a.tried - b.tried : 0) || a.first - b.first || Number(again.has(b.id)) - Number(again.has(a.id))
     || Number(b.few) - Number(a.few) || a.last - b.last || (a.tie < b.tie ? -1 : 1));
   // The doubted ones are asked again on purpose, so they say nothing about the checkers: at most so many of them that
   // enough others are left to tell a checker gone wrong (trouble() judges by the others only).
@@ -637,7 +639,7 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
   const rows = (await db<Array<LiveRow & { enabled: boolean }>>`SELECT item_id, payload, enabled FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[])`)
     .filter((r) => r.enabled && contentHash(r.payload) === hashes.get(r.item_id));
   const order = new Map(ids.map((id, i) => [id, i]));
-  return rows.sort((a, b) => order.get(a.item_id)! - order.get(b.item_id)!).slice(0, wanted).map(({ item_id, payload }) => ({ item_id, payload, doubted: isDoubted.has(item_id) }));
+  return rows.sort((a, b) => order.get(a.item_id)! - order.get(b.item_id)!).slice(0, wanted).map(({ item_id, payload }) => ({ item_id, payload, doubted: isDoubted.has(item_id), again: again.has(item_id) }));
 }
 
 // ── a round ────────────────────────────────────────────────────────────────
@@ -698,7 +700,7 @@ async function startRound(): Promise<boolean> {
     const asked: Asked[] = [
       ...live.map((r) => {
         const mcq = Array.isArray(r.payload.options);
-        return { id: r.item_id, hash: contentHash(r.payload), doubted: r.doubted ?? false, order: mcq ? optionOrder(r.item_id, salt) : null, correctIndex: mcq ? Number(r.payload.correctIndex) : null, value: mcq ? null : Number(r.payload.value), precision: mcq ? null : Number(r.payload.precision ?? 0) };
+        return { id: r.item_id, hash: contentHash(r.payload), doubted: r.doubted ?? false, ...(r.again ? { again: true } : {}), order: mcq ? optionOrder(r.item_id, salt) : null, correctIndex: mcq ? Number(r.payload.correctIndex) : null, value: mcq ? null : Number(r.payload.value), precision: mcq ? null : Number(r.payload.precision ?? 0) };
       }),
       ...fresh.map((a) => ({ ...a, order: a.candidate!.tag === 'stat' ? null : optionOrder(a.id, salt) })),
     ];

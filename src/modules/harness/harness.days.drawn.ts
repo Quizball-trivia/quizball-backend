@@ -122,11 +122,15 @@ export async function policy(db: Db, key: string): Promise<unknown> {
 const SCHEDULE = 'schedule';
 
 const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
-  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'football-race': ['football_race_runs'],
+  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'dato-falso': ['dato_falso_runs'], 'football-race': ['football_race_runs'],
   codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'],
 };
 /** The days from `from` on that somebody has played. */
 export async function playedDays(tx: Db, game: DrawnGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
+  if (game === 'card-detective') {
+    const rows = await tx<Array<{ day: string }>>`SELECT challenge_day::text AS day FROM public.daily_challenge_completions WHERE challenge_type = 'cardDetective' AND challenge_day BETWEEN ${from}::date AND ${to}::date`;
+    return new Set(rows.map((r) => r.day));
+  }
   const tables = RUNS[game] ?? [];
   if (tables.length === 0) return new Set();
   return new Set((await tx.unsafe<Array<{ day: string }>>(tables.map((t) => `SELECT day::text AS day FROM public.${t} WHERE day BETWEEN $1::date AND $2::date`).join(' UNION '), [from, to])).map((r) => r.day));

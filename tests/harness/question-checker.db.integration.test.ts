@@ -16,6 +16,8 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { REPORTED, questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
+const { gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
+const { gptGap } = await import('../../src/modules/harness/harness.gpt-gap.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, copyVersion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
 
@@ -171,6 +173,64 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[0]!)).toBe('published');
   });
 
+  it('gives GPT one in twenty of what a second Claude read, first, once its account has room, and counts them', async () => {
+    let id = randomUUID();
+    while (parseInt(createHash('md5').update(id).digest('hex').slice(0, 6), 16) % 20 !== 0) id = randomUUID();
+    await add(500, { id });
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
+    const answers = async () => { await questionChecker.runDue(MIDNIGHT); await answer(); await questionChecker.runDue(MIDNIGHT); };
+    codexModel = 'claude-sonnet-5-5';
+    try { await answers(); } finally { codexModel = 'gpt-6.3-astra'; }
+    const before = await gptGap(db.sql);
+    expect(before.instead).toBeGreaterThanOrEqual(13);
+    expect(before.oneMaker).toBeGreaterThanOrEqual(1);
+    const week = (over: object) => db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits: [], ...over } })} WHERE provider = 'codex'`;
+    for (const no of [{ waits: ['stored'] }, { waits: undefined }, { seen_at: new Date(Date.now() - 7.2e6).toISOString() }]) {
+      await week(no);
+      expect(await gptSample(db.sql, 'bank')).toEqual([]);
+    }
+    await week({});
+    expect(await gptSample(db.sql, 'bank')).toContain(id);
+    // Asked again the moment it has room, however many new ones wait.
+    await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day', finished_at = finished_at - interval '1 day'`;
+    await db.sql`UPDATE harness.question_watch SET doubts = 0`;
+    for (let n = 0; n < 30; n += 1) await add(600 + n);
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true });
+    await answer((checker, q) => (q.id === id && checker === 'codex' ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    // GPT alone objects: a doubt, and the question stays.
+    expect([await statusOf(id), (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]!.doubts]).toEqual(['published', 1]);
+    // What GPT read again was still read by a second Claude first. GPT's own round counts as a check, not as one without a second maker.
+    const again = (await db.sql`SELECT 1 FROM harness.content_rounds, jsonb_array_elements(asked) a WHERE status = 'done' AND a ? 'again'`).length;
+    const after = { instead: before.instead, again, objected: 1, checks: before.checks + 1, oneMaker: before.oneMaker };
+    expect(await gptGap(db.sql)).toEqual(after);
+    // An ordinary check later writes over GPT's word on the question; what GPT said that day stays counted.
+    await db.sql`UPDATE content_checks SET verdict = 'ok', model = 'claude-sonnet-5-5', checked_at = now() WHERE item_id = ${id} AND checker = 'codex'`;
+    expect(await gptGap(db.sql)).toEqual(after);
+    // A run can name a Claude without its maker.
+    await db.sql`UPDATE harness.content_round_answers SET model = 'sonnet-5-5' WHERE checker = 'codex' AND model LIKE 'claude-%'`;
+    expect(await gptGap(db.sql)).toEqual(after);
+    // What a second Claude read ten days ago is not of this week, whenever GPT read it again.
+    await db.sql`UPDATE harness.content_rounds SET finished_at = finished_at - interval '9 days' WHERE id IN (SELECT round_id FROM harness.content_round_answers WHERE checker = 'codex' AND model LIKE 'sonnet-%')`;
+    expect(await gptGap(db.sql)).toEqual({ ...after, instead: 0, again: 0, objected: 0 });
+    expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    // One with a doubt belongs to the sample too; when a second Claude reads it once more, it does not come first in every round.
+    await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE content_checks SET model = 'claude-sonnet-5-5' WHERE item_id = ${id} AND checker = 'codex'`;
+    codexModel = 'claude-sonnet-5-5';
+    try {
+      await questionChecker.runDue(MIDNIGHT);
+      expect((await round())!.asked.find((a) => a.id === id)).toMatchObject({ again: true, doubted: true });
+      await answer();
+      await questionChecker.runDue(MIDNIGHT);
+    } finally { codexModel = 'gpt-6.3-astra'; }
+    expect(await gptSample(db.sql, 'bank')).not.toContain(id);
+    await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '3 days'`;
+    expect(await gptSample(db.sql, 'bank')).toContain(id);
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
+  });
+
   it('a second Claude hands no question to a person, and does not take back what Codex said', async () => {
     const watched = async (id: string) => (await db.sql<Array<{ doubts: number }>>`SELECT doubts FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]?.doubts;
     const said = () => db.sql`SELECT model, verdict FROM content_checks WHERE game = 'bank' AND item_id = ${ids[1]!} AND checker = 'codex'`;
@@ -230,6 +290,40 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     } finally { await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`; }
   });
 
+  it('loses no Good mark that is given while a round is settled', async () => {
+    const other = postgres(url!, { max: 1, onnotice: () => undefined });
+    const good = (id: string) => contentMarks.set('daily-challenges', 'bank', setMarkBodySchema.parse({ itemId: id, mark: 'good', title: 'Invented' }), 'u');
+    const waits = async (n = 1) => { await vi.waitFor(async () => expect(await other`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).toHaveLength(n), { timeout: 20_000, interval: 50 }); };
+    try {
+      // Somebody is writing one: the round waits for it, and reads it.
+      await questionChecker.runDue(MIDNIGHT);
+      await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+      let settled: Promise<unknown> = Promise.resolve();
+      await other.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock_shared(hashtext('harness_good_marks'))`;
+        await tx`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('daily-challenges', 'bank', ${ids[0]!}, 'good', 'Invented', 'Milo', 'milo-qc')`;
+        settled = questionChecker.runDue(new Date('2026-12-26T12:00:00Z'));
+        await vi.waitFor(async () => expect(await tx`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`).not.toHaveLength(0), { timeout: 20_000, interval: 50 });
+      });
+      await settled;
+      expect(await statusOf(ids[0]!)).toBe('published');
+      // The question goes off first: whoever marks it that moment hears so, and is not told that the mark counts.
+      let said: Promise<unknown> = Promise.resolve();
+      await db.sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('harness_good_marks'))`;
+        await tx`UPDATE questions SET status = 'archived' WHERE id = ${ids[1]!}::uuid`;
+        said = good(ids[1]!).then(() => 'marked', (e: Error) => e.message);
+        await waits();
+      });
+      expect(await said).toContain('took it out of the game');
+      expect(await db.sql`SELECT 1 FROM harness.content_marks WHERE item_id = ${ids[1]!}`).toHaveLength(0);
+      // One that was off before is marked like any other.
+      expect((await good(ids[1]!)).marks).toMatchObject([{ mark: 'good' }]);
+    } finally {
+      await db.sql`DELETE FROM harness.content_marks WHERE member_id = 'milo-qc'`;
+      await other.end();
+    }
+  }, 60_000);
   it('asks a doubted question again first, and after three single objections leaves it for a person', async () => {
     for (let n = 0; n < 3; n += 1) {
       await questionChecker.runDue(MIDNIGHT);

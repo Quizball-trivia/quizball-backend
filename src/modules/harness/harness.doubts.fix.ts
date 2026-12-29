@@ -8,7 +8,7 @@ import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Plan, type 
 import { namesOf, readWhole, wholeText } from './harness.doubts.items.js';
 import { changing, opening, putBackRows, untouched, type Kept, type RowKey } from './harness.doubts.record.js';
 import { BANK, dayOfItem, hasBegun, whyPerson, type Opinion } from './harness.doubts.words.js';
-import { copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
+import { calledFine, copiesOf, lockBank, questionChecker, takeOffDoubted } from './harness.question-checker.js';
 
 // What happens to an item two AIs call wrong (harness.doubts.ts), list by list: only the ways the games already had. A
 // question of the bank goes to the Question Repairer, one of a pool is switched off, a coming day is made again or gets another
@@ -93,11 +93,13 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
     const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.doubt_checks WHERE repaired_at > clock_timestamp() - interval '24 hours'`;
     if (n >= FIXED_PER_DAY) return 'not now';
     const day = dayOfItem(c.shelf, c.item_id);
+    // A bank question goes off with its copies, so a Good mark on any of them counts.
+    const fine = BANK.includes(c.shelf) && ID.test(c.item_id) && (await calledFine(tx, [c.item_id])).size > 0;
     // The days of all games are named alike; an item of a list has one id wherever it was marked.
     const [good] = await tx`
       SELECT 1 FROM harness.content_marks WHERE shelf = ${c.shelf} AND mark = 'good' AND CASE WHEN ${day} = '' THEN item_id = ${c.item_id} ELSE game = ${c.game} AND left(item_id, 10) = ${day} END
       UNION ALL SELECT 1 FROM harness.doubt_checks WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND state = 'fine' AND decided_by IS NOT NULL AND words = ${c.words} LIMIT 1`;
-    if (good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
+    if (fine || good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
   }
   const whole = await readWhole(tx, c.game, c.shelf, c.item_id);
   return whole && wholeText(whole) === c.item ? null : CHANGED;

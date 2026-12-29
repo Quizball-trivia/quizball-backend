@@ -23,9 +23,13 @@ const finishes = vi.hoisted(() => [] as Array<{ ref: string; played?: boolean }>
 vi.mock('../../src/modules/rewards/rewards.guest.js', async (original) => ({ ...(await original<object>()), recordGuestFinishSafely: async (_tx: unknown, input: { ref: string; played?: boolean }) => { finishes.push(input); } }));
 const url = process.env.WORDGAMES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+// Some modules build a SQL fragment while they load.
+db.sql = url ? postgres(url, { max: 4, onnotice: () => undefined }) : ((() => ({})) as never);
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { firstOpenDay, loadDays, planDays, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
+const { checkLanguages } = await import('../../src/modules/harness/harness.languages.js');
+const { output } = await import('../../src/modules/harness/harness.output.js');
 const { dailyRunway } = await import('../../src/modules/harness/harness.runway.js');
 const { NEW_GAME_SERVICES } = await import('../../src/modules/new-games/new-games.service.js');
 const { resolveReported } = await import('../../src/modules/game-reports/game-reports.resolver.js');
@@ -45,7 +49,6 @@ describe.skipIf(!url)('an invented daily game on real Postgres', { timeout: 60_0
   const at = (now: Date) => vi.useFakeTimers({ toFake: ['Date'], now });
 
   beforeAll(async () => {
-    db.sql = postgres(url!, { max: 4, onnotice: () => undefined });
     const [there] = await db.sql`SELECT to_regclass('public.moon_ball_days') IS NOT NULL AS yes`;
     if (!there!.yes) await db.sql`SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30)`;
     await db.sql`TRUNCATE moon_ball_days, moon_ball_runs`;
@@ -57,7 +60,7 @@ describe.skipIf(!url)('an invented daily game on real Postgres', { timeout: 60_0
   });
   afterAll(async () => {
     vi.useRealTimers();
-    if (!db.sql) return;
+    if (!url) return;
     await db.sql`DELETE FROM users WHERE id = ${player.userId}`;
     await db.sql.end();
   });
@@ -167,5 +170,26 @@ describe.skipIf(!url)('an invented daily game on real Postgres', { timeout: 60_0
     expect((await days()).find((d) => d.day === day)!.version).not.toBe(before.version);
     expect(await undoPlan(GAME, plan.id, true, now)).toMatchObject([{ day, done: true }]);
     expect((await days()).find((d) => d.day === day)).toEqual(before);
+  });
+
+  it('appears on HQ’s output board, language check, and alarms without extra wiring', async () => {
+    expect((await checkLanguages(db.sql as never, TODAY)).find((c) => c.key === 'moon-ball')).toEqual({ key: 'moon-ball', name: 'Moon Ball', unit: ['coming day', 'coming days'], lacks: [] });
+    output.clearCache();
+    const clean = await output.board(OPEN);
+    expect(clean.outputs.find((o) => o.key === 'moon-ball')).toMatchObject({ key: 'moon-ball', name: 'Moon Ball', want: 30, gaps: { today: false, holes: [] } });
+    expect(clean.languages.find((c) => c.key === 'moon-ball')?.lacks).toEqual([]);
+    // Stripping a language raises an orange language alarm; removing a coming day raises a red hole alarm.
+    const [saved] = await db.sql<Array<{ day: string; number: number; content_version: string; content: unknown }>>`SELECT day::text AS day, number, content_version::text AS content_version, content FROM moon_ball_days WHERE day = '2027-01-25'`;
+    try {
+      await db.sql`UPDATE moon_ball_days SET content = jsonb_set(content, '{parts,0,clubs,0,ka}', '""'::jsonb) WHERE day = '2027-01-25'`;
+      expect((await checkLanguages(db.sql as never, TODAY)).find((c) => c.key === 'moon-ball')?.lacks).toEqual([{ item: '2027-01-25', languages: ['ka'] }]);
+      await db.sql`DELETE FROM moon_ball_days WHERE day = '2027-01-25'`;
+      output.clearCache();
+      const hole = await output.board(OPEN);
+      expect(hole.alarms.find((a) => a.key === 'hole:moon-ball')).toMatchObject({ key: 'hole:moon-ball', name: 'Moon Ball', level: 'red' });
+    } finally {
+      await db.sql`INSERT INTO moon_ball_days (day, number, content_version, content) VALUES (${saved!.day}::date, ${saved!.number}, ${saved!.content_version}::bigint, ${db.sql.json(saved!.content as never)}) ON CONFLICT (day) DO UPDATE SET content = excluded.content`;
+      output.clearCache();
+    }
   });
 });

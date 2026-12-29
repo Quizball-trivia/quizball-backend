@@ -43,11 +43,29 @@ describe('an invented game that is only in new-games.ts', () => {
     const { EDITABLE_POLICIES } = await import('../../src/modules/harness/harness.schemas.js');
     const { DAY_READERS } = await import('../../src/modules/harness/harness.content-map.js');
     const { rulesFor } = await import('../../src/modules/harness/harness.days.new.js');
+    const { wantedDays } = await import('../../src/modules/harness/harness.output.js');
+    const { NO_TEXTS, OWN_READ } = await import('../../src/modules/harness/harness.languages.js');
+    const { GAME_CHECKS, gameNeeds } = await import('../../src/modules/harness/harness.game-checks.js');
+    const { READ_PLACES } = await import('../../src/modules/harness/harness.quality-rules.js');
+    const { REPORTS_REACH } = await import('../../src/modules/game-reports/game-reports.resolver.js');
+    const { MAKERS, ROUTES } = await import('../../src/modules/harness/harness.flow.js');
     expect(gameRows().at(-1)).toMatchObject({ key: 'moon-ball', name: 'Moon Ball', ids: { tables: ['moon_ball_days', 'moon_ball_runs'] } });
     expect(DAILY_GAMES.find((g) => g.key === ('moon-ball' as never))).toMatchObject({ label: 'Moon Ball', table: 'moon_ball_days', startsOn: '2027-01-04' });
+    expect(wantedDays('moon-ball', { calendarEnds: null }, undefined, '2027-01-04')).toBe(30);
     expect(DRAWN_GAMES).toHaveProperty('moon-ball');
     expect(lockOf('moon-ball' as never)).toBe('new-games.moon-ball');
     for (const list of [REMADE_GAMES, REPORT_GAMES, PLAY_GAME_SLUGS, Object.keys(HISTORY_GAMES), Object.keys(DAY_READERS)]) expect(list).toContain('moon-ball');
+    expect(REPORTS_REACH.daily.has('moon-ball')).toBe(true);
+    expect('moon-ball' in NO_TEXTS || OWN_READ.has('moon-ball')).toBe(false);
+    expect(READ_PLACES.some((p) => p.game === 'moon-ball' && p.shelf === 'days')).toBe(true);
+    expect(MAKERS.find((m) => m.key === 'draw')!.steps[0]!.games).toContain('moon-ball');
+    expect(ROUTES['moon-ball']!.routes.some((r) => r.maker === 'draw')).toBe(true);
+    expect(GAME_CHECKS['moon-ball']).toBeDefined();
+    expect(gameNeeds('moon-ball', { alone: true, makes: 'HQ daily draw', refused: new Map() })).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'checked', state: 'ok' }),
+      expect.objectContaining({ key: 'answers', state: 'none' }),
+      expect.objectContaining({ key: 'reports', state: 'ok' }),
+    ]));
     expect(DAILY_RUN_TABLES).toMatchObject({ moon_ball_runs: 'moon-ball' });
     expect(DAILY_GAME_KEYS).toMatchObject({ moon_ball: 'moon_ball' });
     for (const what of ['ahead', 'store', 'judge']) expect(EDITABLE_POLICIES).toHaveProperty([`days.moon-ball.${what}`]);

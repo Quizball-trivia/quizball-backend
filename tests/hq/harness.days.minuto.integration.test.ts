@@ -17,17 +17,21 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/core/logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
-// The address as parsed (its host, not text that only looks like one), with nothing that could point elsewhere.
-const ADMIN_URL = (() => {
+// Local throwaway server only: accepts either a pre-migrated `quizball_room_test_*` database (used by `test:hq-db` in CI)
+// or `/postgres` on a local cluster (creates and drops its own `quizball_hqdays_test_*` database).
+const TARGET = (() => {
   const raw = process.env.HQ_DAYS_TEST_DB_URL;
   if (!raw) return undefined;
   const url = new URL(raw);
-  const local = url.protocol === 'postgresql:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && /^\d+$/.test(url.port)
-    && url.pathname === '/postgres' && url.search === '' && url.hash === '';
-  if (!local) throw new Error('A local throwaway server is required');
-  return url.toString();
+  const localHost = url.protocol === 'postgresql:' && ['127.0.0.1', 'localhost'].includes(url.hostname) && /^\d+$/.test(url.port)
+    && url.search === '' && url.hash === '';
+  if (!localHost) throw new Error('A local throwaway server is required');
+  if (url.pathname === '/postgres') return { mode: 'admin' as const, url: url.toString(), dbName: `quizball_hqdays_test_${process.pid}_${randomBytes(4).toString('hex')}` };
+  if (/^\/quizball_room_test_[a-z0-9_]+$/.test(url.pathname)) return { mode: 'migrated' as const, url: url.toString(), dbName: url.pathname.slice(1) };
+  throw new Error('A local throwaway server is required');
 })();
-const DB_NAME = `quizball_hqdays_test_${process.pid}_${randomBytes(4).toString('hex')}`;
+const ADMIN_URL = TARGET?.url;
+const DB_NAME = TARGET?.dbName ?? '';
 const MIGRATIONS_DIR = join(__dirname, '../../supabase/migrations');
 const MINUTO = ['20261003120000_minuto.sql', '20261003120001_minuto_validate.sql', '20261003120002_minuto_swap_checks.sql'];
 
@@ -102,7 +106,7 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
         let settled = false;
         running.then(() => { settled = true; }, () => { settled = true; });
         for (let i = 0; i < 100 && !settled && !waited; i++) {
-          const blocked = await admin`
+          const blocked = await (admin ?? db.sql)`
             SELECT 1 FROM pg_stat_activity WHERE datname = ${DB_NAME} AND wait_event_type = 'Lock' AND query LIKE '%harness.policies%FOR SHARE%'`;
           waited = blocked.length > 0;
           if (!waited) await new Promise((r) => setTimeout(r, 50));
@@ -123,22 +127,33 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
   beforeAll(async () => {
     // The calendar is the invented 75 days from 2026-09-29: stored through 2026-12-12, twelve days after "today".
     vi.useFakeTimers({ now: new Date('2026-11-30T15:00:00Z'), toFake: ['Date'] });
-    admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
-    await admin.unsafe(`CREATE DATABASE ${DB_NAME}`);
-    created = true;
-    const url = new URL(ADMIN_URL!);
-    url.pathname = `/${DB_NAME}`;
-    dbUrl = url.toString();
-    db.sql = postgres(url.toString(), { max: 4, onnotice: () => {}, connection: { check_function_bodies: 'off' } as never });
-    await db.sql.unsafe(STUBS);
-    const harness = readdirSync(MIGRATIONS_DIR).filter((f) => /^2026(112[5-9]|1130)\d+_harness_.*\.sql$/.test(f)).sort();
-    // As the release runner applies them: a file of online DDL (CONCURRENTLY) outside a transaction, one statement at a time.
-    const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string);
-    for (const f of [...MINUTO, ...harness, '20261226100000_duel_rounds_from_days.sql']) {
-      const body = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
-      const { nonTransactional, statements } = classifyMigration(body) as { nonTransactional: boolean; statements: Array<{ sql: string }> };
-      if (nonTransactional) for (const st of statements) await db.sql.unsafe(st.sql);
-      else await db.sql.begin((tx) => tx.unsafe(body));
+    if (TARGET!.mode === 'migrated') {
+      dbUrl = TARGET!.url;
+      admin = postgres(dbUrl, { max: 1, onnotice: () => {} });
+      db.sql = postgres(dbUrl, { max: 4, onnotice: () => {} });
+      await db.sql`DELETE FROM harness.jobs WHERE day_round_id IN (SELECT id FROM harness.day_rounds WHERE game = 'minuto')`;
+      await db.sql`DELETE FROM harness.day_rounds WHERE game = 'minuto'`;
+      await db.sql`DELETE FROM harness.minuto_candidates`;
+      await db.sql`DELETE FROM minuto_days`;
+      await db.sql`DELETE FROM duel_pool WHERE game = 'minuto'`;
+    } else {
+      admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
+      await admin.unsafe(`CREATE DATABASE ${DB_NAME}`);
+      created = true;
+      const url = new URL(ADMIN_URL!);
+      url.pathname = `/${DB_NAME}`;
+      dbUrl = url.toString();
+      db.sql = postgres(url.toString(), { max: 4, onnotice: () => {}, connection: { check_function_bodies: 'off' } as never });
+      await db.sql.unsafe(STUBS);
+      const harness = readdirSync(MIGRATIONS_DIR).filter((f) => /^2026(112[5-9]|1130)\d+_harness_.*\.sql$/.test(f)).sort();
+      // As the release runner applies them: a file of online DDL (CONCURRENTLY) outside a transaction, one statement at a time.
+      const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string);
+      for (const f of [...MINUTO, ...harness, '20261226100000_duel_rounds_from_days.sql']) {
+        const body = readFileSync(join(MIGRATIONS_DIR, f), 'utf8');
+        const { nonTransactional, statements } = classifyMigration(body) as { nonTransactional: boolean; statements: Array<{ sql: string }> };
+        if (nonTransactional) for (const st of statements) await db.sql.unsafe(st.sql);
+        else await db.sql.begin((tx) => tx.unsafe(body));
+      }
     }
     ({ dayBuilder } = await import('../../src/modules/harness/harness.days.js'));
     mod = await import('../../src/modules/harness/harness.days.minuto.js');

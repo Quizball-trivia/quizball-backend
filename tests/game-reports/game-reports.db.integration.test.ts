@@ -60,7 +60,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
   };
   const question = async (type: 'mcq_single' | 'true_false' = 'mcq_single') => {
     const id = randomUUID();
-    const [c] = await db.sql<Array<{ category_id: string }>>`SELECT category_id FROM questions LIMIT 1`;
+    const [c] = await db.sql<Array<{ category_id: string }>>`SELECT coalesce((SELECT category_id FROM questions LIMIT 1), (SELECT id FROM categories LIMIT 1)) AS category_id`;
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}, ${c.category_id}, ${type}, 'easy', 'published', ${db.sql.json(text(`Which club wears violet in Vantaria ${id.slice(0, 4)}?`))})`;
     await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${db.sql.json({ type, options: ['North Field', 'Mossford', 'Grana', 'Velmar'].map((o, i) => ({ id: `o${i}`, text: text(o), is_correct: i === 0 })) } as never)})`;
     questions.push(id);

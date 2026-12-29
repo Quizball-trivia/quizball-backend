@@ -121,6 +121,9 @@ jobs:
       - run: npm run test:hq-sql
         env:
           HQ_SQL_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres
+      - run: npm run test:games:db
+        env:
+          HQ_SQL_TEST_DB_URL: postgresql://postgres:postgres@127.0.0.1:55439/postgres
 
   test:
     permissions:

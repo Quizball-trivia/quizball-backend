@@ -14,6 +14,7 @@ import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
+import { readBankRepeats, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
@@ -270,7 +271,7 @@ const readQuestionsWait = async (tx: Db, now: Date): Promise<QuestionsWait> => (
 
 export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; alarms: Alarm[] }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -297,6 +298,56 @@ const AI: Readonly<Record<string, string>> = { codex: 'GPT', claude: 'Claude' };
 const aiName = (provider: string): string => AI[provider] ?? 'AI';
 /** An account's own id is nobody's business outside HQ, and the key has to stay the same for as long as the alarm lasts. */
 const seatKey = (id: string): string => `seat:${createHash('sha256').update(id).digest('hex').slice(0, 8)}`;
+
+const HEAVY_MAKERS: ReadonlySet<string> = new Set(['football-copy', 'facts-gate', 'career-store', 'world-careers']);
+const HUNG_DEFAULT_MS = 2 * HOUR;
+const HUNG_HEAVY_MS = 4 * HOUR;
+
+/** Pure: an active maker still marked `running` far past a normal run duration (possible hung job). */
+export function makerHung(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' | 'startedAt'>, now: Date): Date | null {
+  if (m.host === 'hand' || !m.isOn || m.state !== 'running' || !m.startedAt || MAKER_LEFT_OUT.test(m.id)) return null;
+  const started = Date.parse(m.startedAt);
+  if (!Number.isFinite(started)) return null;
+  const limit = HEAVY_MAKERS.has(m.id) ? HUNG_HEAVY_MS : HUNG_DEFAULT_MS;
+  return now.getTime() - started > limit ? new Date(started) : null;
+}
+
+/**
+ * Production data jobs whose result is not reflected in a daily calendar: a run
+ * that exits "nothing" or stops producing useful output must surface as an alarm.
+ */
+const DATA_JOB_MAX_QUIET_DAYS: Readonly<Record<string, { days: number; transferWindowOnly?: boolean }>> = {
+  'auction-keeper-prod': { days: 3 },
+  'shared-player-lists-prod': { days: 3 },
+  'pass-chain-prod': { days: 3 },
+  'ttt-refusals': { days: 4 },
+  'transfer-watcher': { days: 7, transferWindowOnly: true },
+  'season-pages': { days: 3 },
+  'match-archives': { days: 10 },
+  'facts-gate': { days: 2 },
+  'football-copy': { days: 2 },
+};
+
+const isTransferWindow = (now: Date): boolean => {
+  const m = now.getUTCMonth() + 1; // 1 = Jan, 6..9 = Jun..Sep
+  return m === 1 || (m >= 6 && m <= 9);
+};
+
+/** Pure: a tracked production data job with no real `ok` output within its allowed quiet window. */
+export function makerOutputSilent(
+  m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'lastOkAt' | 'firstRunAt' | 'switchedAt'>,
+  now: Date,
+): { since: Date; maxDays: number } | null {
+  if (m.host === 'hand' || !m.isOn) return null;
+  const rule = DATA_JOB_MAX_QUIET_DAYS[m.id];
+  if (!rule) return null;
+  if (rule.transferWindowOnly && !isTransferWindow(now)) return null;
+  const since = [m.lastOkAt, m.switchedAt].filter((t): t is string => t !== null).sort().at(-1) ?? m.firstRunAt;
+  if (!since) return null;
+  const sinceMs = Date.parse(since);
+  if (!Number.isFinite(sinceMs)) return null;
+  return now.getTime() - sinceMs > rule.days * DAY ? { since: new Date(sinceMs), maxDays: rule.days } : null;
+}
 
 /** Pure: what a person must hear of. Each has one key for as long as it lasts, so it is said once. */
 export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, makers: readonly MakerView[], now: Date, gpt: GptWait | null = null): Alarm[] {
@@ -334,21 +385,50 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
   else if (open && now.getTime() - Date.parse(open.at) > DAY) lists.push({ key: 'list:unfinished', name: 'List of footballers', level: 'orange', ...same(`The list of footballers ${open.id} lacks its Russian, Greek or Arabic names since ${ge(open.at)}, so no game takes it`) });
   const said = new Set(b.outputs.filter((o) => o.state === 'stopped').map((o) => MAKER_OF[o.key]));
   const stands = makers.flatMap((m): Alarm[] => {
+    const hung = makerHung(m, now);
+    if (hung) {
+      return [{ key: `maker-hung:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', ...same(`${m.name}: still running since ${ge(hung)} (possible hang)`) }];
+    }
     const since = said.has(m.id) ? null : makerStands(m, now);
-    const say = (why: string) => `${m.name}: no good run since ${ge(since!)}. ${why}`;
-    return since ? [{ key: `maker:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', text: say(m.says || 'It says nothing'), plain: say(ASK_HQ) }] : [];
+    if (since) {
+      const say = (why: string) => `${m.name}: no good run since ${ge(since)}. ${why}`;
+      return [{ key: `maker:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', text: say(m.says || 'It says nothing'), plain: say(ASK_HQ) }];
+    }
+    const quiet = said.has(m.id) ? null : makerOutputSilent(m, now);
+    if (quiet) {
+      const msg = `${m.name}: no useful output since ${ge(quiet.since)} (limit ${quiet.maxDays} days)`;
+      return [{ key: `maker-quiet:${m.id}`, name: m.name, level: m.live ? 'red' : 'orange', ...same(msg) }];
+    }
+    return [];
   });
+  const repeats: Alarm[] =
+    b.repeats && b.repeats.checked >= 10 && b.repeats.ratePct >= 5
+      ? [{
+          key: 'repeats:bank',
+          name: 'Repeated questions',
+          level: b.repeats.ratePct >= 15 ? 'red' : 'orange',
+          ...same(`${b.repeats.ratePct}% of new questions in ${b.repeats.windowDays} days (${b.repeats.likelyRepeats} of ${b.repeats.checked}) look like repeats of the bank (goal under 1%)`),
+        }]
+      : [];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...questions, ...outputs, ...lists, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; at: string }
+interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats: RepeatsSummary; at: string }
 /** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
-  const at = (await databaseNow()).toISOString();
+  const dbNow = await databaseNow();
+  const at = dbNow.toISOString();
   const types = [...(await bounded((tx) => dailyTypes.byKind(tx))).values()].reduce((n, k) => n + k.waiting, 0);
-  return { types, goals: await bounded((tx) => goalBoards.undrawnCount(tx)), kickOff: await bounded(readShortage), lists: await bounded((tx) => checkLists(today, tx)), at };
+  return {
+    types,
+    goals: await bounded((tx) => goalBoards.undrawnCount(tx)),
+    kickOff: await bounded(readShortage),
+    lists: await bounded((tx) => checkLists(today, tx)),
+    repeats: await bounded((tx) => readBankRepeats(tx, dbNow)),
+    at,
+  };
 };
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -440,7 +520,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
     : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
-  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists };
+  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists, repeats: stock.repeats };
   return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now, gptWait(questionsWait, now)) };
 }
 

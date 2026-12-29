@@ -1,7 +1,10 @@
+import os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, mixing, poolSays, shares, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
-import { daysApart, seeded } from '../../src/modules/harness/harness.days.facts.js';
+import { answersOf, CARD_LEVELS, CARDS_A_DAY, cardText, dealCards, daysWithoutRepeat, languagesOf, levelOf, menOf, poolSays, precomputeMixing, preparePoolCards, shares, together, tries, type CardUse, type PoolCard } from '../../src/modules/harness/harness.days.cards.js';
+import { daysApart, pacer, seeded } from '../../src/modules/harness/harness.days.facts.js';
+import { editDistanceWithin, matchesName, prepareCardName, preparedNamesClash } from '../../src/modules/daily-challenges/verified/answer-matching.js';
+import { editDistance } from '../../src/lib/edit-distance.js';
 import { toFifaSessionCard } from '../../src/modules/daily-challenges/daily-challenges.service.js';
 import { cardDetectiveToday } from '../../src/modules/daily-challenges/card-detective.days.js';
 import { todayOf } from '../../src/modules/harness/harness.days.drawn.js';
@@ -121,6 +124,28 @@ describe('Card Detective: dealing a day', () => {
     for (let s = 0; s < 40; s += 1) expect(dealCards({ day: dayAt(0), cards: [...eleven, ...old], uses, random: seeded(s) })!.filter((id) => old.some((c) => c.id === id)), `seed ${s}`).toEqual([]);
   });
 
+  it('brings none back either when the one that shuts out two others is the one it would always take first', () => {
+    // Everybody but the first two was seen on another card a day ago, so the first two always look best.
+    const eleven = pool(11).map((c, i): PoolCard => ({ ...c, level: CARD_LEVELS[i % 3]!, answers: new Set(i === 0 ? ['both', 'other'] : i === 5 ? ['both', 'one'] : i === 6 ? ['other', 'two'] : [`zorb ${i}`]) }));
+    const twins = eleven.slice(2).map((c): PoolCard => ({ ...c, id: `${c.id}-old`, edition: 'OLD' }));
+    const old = pool(60).slice(20);
+    const uses = [{ day: dayAt(-1), ids: twins.map((c) => c.id) }, { day: dayAt(-200), ids: old.map((c) => c.id) }];
+    const isNew = new Set(eleven.map((c) => c.id));
+    for (let s = 0; s < 40; s += 1) expect(dealCards({ day: dayAt(0), cards: [...eleven, ...twins, ...old], uses, random: seeded(s) })!.filter((id) => !isNew.has(id)), `seed ${s}`).toEqual([]);
+  });
+
+  it('works out the most cards that go together, and keeps a level for which only one of them is left', () => {
+    const cards = pool(12).map((c, i): PoolCard => ({ ...c, level: i === 0 ? 'hard' : i % 2 ? 'easy' : 'medium' }));
+    const rivals = (pairs: ReadonlyArray<readonly [number, number]>) => (a: PoolCard, b: PoolCard) => pairs.some(([x, y]) => (a.id === `c${x}` && b.id === `c${y}`) || (a.id === `c${y}` && b.id === `c${x}`));
+    const ids = (pairs: ReadonlyArray<readonly [number, number]>, room = 10, levels: readonly PoolCard['level'][] = []) => together(cards, levels, room, rivals(pairs)).map((c) => c.id);
+    expect(ids([])).toHaveLength(12);
+    // A ring of five: two of it at most.
+    expect(ids([[1, 2], [2, 3], [3, 4], [4, 5], [5, 1]], 12)).toHaveLength(9);
+    // The hard one shuts out three: ten without him, but then a hard one that was played takes a place.
+    expect(ids([[0, 1], [0, 2], [0, 3]], 9, CARD_LEVELS)).toContain('c0');
+    expect(ids([[0, 1], [0, 2], [0, 3]], 12, [])).not.toContain('c0');
+  });
+
   it('takes a third card of one edition rather than one that was played', () => {
     const nine = pool(9).map((c, i): PoolCard => ({ ...c, edition: i < 2 ? 'A' : `F${i}`, level: (['easy', 'medium', 'hard'] as const)[i % 3]! }));
     const more = pool(11).slice(9);
@@ -157,14 +182,282 @@ describe('Card Detective: dealing a day', () => {
     for (let s = 0; s < 20; s += 1) expect(dealCards({ day: dayAt(0), cards, uses, random: seeded(s) })!.filter((id) => uses[0]!.ids.includes(id)), `seed ${s}`).toHaveLength(1);
   });
 
-  it('knows two cards the game itself would take for one another: a name of two letters, a slip, other letters', () => {
-    const mixed = (a: string[], b: string[]) => mixing(new Map([a, b].map(([name, ...accepted], i) => [`${i}`, { id: `${i}`, name: name!, name_ka: null, accepted }])))('0', '1');
+  it('knows two cards the game itself would take for one another: a name of two letters, a slip, other letters, multi-word endings and beginnings', () => {
+    const mixed = (a: string[], b: string[]) => preparedNamesClash(prepareCardName(a), prepareCardName(b));
     expect(mixed(['Zorb Ax'], ['Vex Ax'])).toBe(true);
     expect(mixed(['Quellbrook'], ['Quellbrok'])).toBe(true);
     expect(mixed(['Morn Quellbrook'], ['Zorb Quellbrok'])).toBe(true);
     expect(mixed(['Zorbino'], ['Morn', 'ზორბინო'])).toBe(true);
     expect(mixed(['Zorb Quill'], ['Vex Morn'])).toBe(false);
+    // Neither is a slip in the other, but "Vorgad" is one in both.
+    expect(mixed(['Zorb Vorgal'], ['Quill Morgad'])).toBe(true);
+    // Four edits apart (> slips_a + slips_b + 1 = 3): does not clash.
+    expect(mixed(['Zorb Vorgal'], ['Quill Morten'])).toBe(false);
+    // Multi-word surname endings: gameplay accepts "Kal Murgal" for both.
+    expect(matchesName('Kal Murgal', ['Zorb Kal Vorgal'], null)).toBe(true);
+    expect(matchesName('Kal Murgal', ['Quill Kal Murtad'], null)).toBe(true);
+    expect(mixed(['Zorb Kal Vorgal'], ['Quill Kal Murtad'])).toBe(true);
+    // Shared multi-word beginnings: gameplay accepts "Zorb Kalvix" for both.
+    expect(matchesName('Zorb Kalvix', ['Zorb Kalvix Bcdfgh'], null)).toBe(true);
+    expect(matchesName('Zorb Kalvix', ['Zorb Kalvix Prstuw'], null)).toBe(true);
+    expect(mixed(['Zorb Kalvix Bcdfgh'], ['Zorb Kalvix Prstuw'])).toBe(true);
+    // OSA triangle-inequality counterexample (train-4b): "Zorca" & "Zorabc" are 3 edits apart yet both accept "Zorac".
+    expect(matchesName('Zorac', ['Tav Zorca'], null)).toBe(true);
+    expect(matchesName('Zorac', ['Pim Zorabc'], null)).toBe(true);
+    expect(mixed(['Tav Zorca'], ['Pim Zorabc'])).toBe(true);
   });
+
+  it('editDistanceWithin matches plain editDistance on 20,000 random invented pairs across two different orders', () => {
+    const rnd = seeded(42);
+    const alphabets = [
+      'abcdefghiklmnoprstuvwz',
+      'абвгдежзиклмнопрстуфхцчш',
+      'ابتثجحخدذرزسشصضطظعغفقكلمنهوي',
+    ];
+    const randStr = (alpha: string, len: number) => Array.from({ length: len }, () => alpha[Math.floor(rnd() * alpha.length)]!).join('');
+    const mutate = (s: string, alpha: string, edits: number): string => {
+      let out = s;
+      for (let e = 0; e < edits; e += 1) {
+        const op = Math.floor(rnd() * 3);
+        const pos = Math.floor(rnd() * Math.max(1, out.length));
+        const ch = alpha[Math.floor(rnd() * alpha.length)]!;
+        if (op === 0 && out.length > 0) out = out.slice(0, pos) + ch + out.slice(pos + 1);
+        else if (op === 1) out = out.slice(0, pos) + ch + out.slice(pos);
+        else if (out.length > 1) out = out.slice(0, pos) + out.slice(pos + 1);
+      }
+      return out;
+    };
+    const pairs: Array<[string, string, number, boolean]> = [];
+    for (let i = 0; i < 20_000; i += 1) {
+      const alpha = alphabets[i % alphabets.length]!;
+      const len = 1 + Math.floor(rnd() * 18);
+      const a = randStr(alpha, len);
+      const max = i % 5;
+      // Mix close mutations (near boundary max-1..max+2) with independent random strings.
+      const b = i % 4 === 0 ? randStr(alpha, 1 + Math.floor(rnd() * 18)) : mutate(a, alpha, Math.floor(rnd() * (max + 3)));
+      const expected = editDistance(a, b) <= max;
+      pairs.push([a, b, max, expected]);
+    }
+    let diffs = 0;
+    for (const [a, b, max, expected] of pairs) {
+      if (editDistanceWithin(a, b, max) !== expected) diffs += 1;
+    }
+    // Second pass in reversed order to catch any stale-buffer state across calls.
+    for (let i = pairs.length - 1; i >= 0; i -= 1) {
+      const [a, b, max, expected] = pairs[i]!;
+      if (editDistanceWithin(a, b, max) !== expected) diffs += 1;
+    }
+    expect(diffs).toBe(0);
+  });
+
+  it('never misses a gameplay clash on 20,000 random invented pairs (including insert/delete/change/swap slips)', () => {
+    const rnd = seeded(99);
+    const syl = ['ka', 'lo', 'mir', 'ten', 'vos', 'pel', 'dra', 'qui', 'nor', 'zub', 'fal', 'vex', 'tor', 'bren', 'sol', 'rin', 'gal', 'tix', 'mor', 'kel'];
+    const particles = ['de', 'van', 'da', 'el', 'la'];
+    const letters = 'abcdefghiklmnoprstuvz';
+    const word = () => syl[Math.floor(rnd() * syl.length)]! + syl[Math.floor(rnd() * syl.length)]! + (rnd() < 0.4 ? syl[Math.floor(rnd() * syl.length)]! : '');
+    /** Applies k random edits (insert, delete, substitute, or adjacent swap) to a string. */
+    const randomSlip = (s: string, k: number): string => {
+      let out = s;
+      for (let e = 0; e < k; e += 1) {
+        const op = Math.floor(rnd() * 4);
+        const pos = Math.floor(rnd() * Math.max(1, out.length));
+        const ch = letters[Math.floor(rnd() * letters.length)]!;
+        if (op === 0 && out.length > 0) out = out.slice(0, pos) + ch + out.slice(pos + 1); // change
+        else if (op === 1) out = out.slice(0, pos) + ch + out.slice(pos); // insert
+        else if (op === 2 && out.length > 1) out = out.slice(0, pos) + out.slice(pos + 1); // delete
+        else if (out.length >= 2) { // adjacent swap
+          const p = Math.min(pos, out.length - 2);
+          out = out.slice(0, p) + out[p + 1]! + out[p]! + out.slice(p + 2);
+        }
+      }
+      return out;
+    };
+    const makeName = (): string => {
+      const r = rnd();
+      if (r < 0.12) return word();
+      if (r < 0.55) return `${word()} ${word()}`;
+      if (r < 0.85) return `${word()} ${word()} ${word()}`;
+      return `${word()} ${particles[Math.floor(rnd() * particles.length)]!} ${word()}`;
+    };
+
+    let missed = 0;
+    let gameplayHits = 0;
+    let refillHits = 0;
+    let exactNoMarginHits = 0;
+    for (let i = 0; i < 20_000; i += 1) {
+      const base = makeName();
+      const ws = base.split(' ');
+      let a: string[];
+      let b: string[];
+      let plantedGuess: string | null = null;
+      const mode = i % 7;
+      if (mode === 0) {
+        // Independent pair
+        a = [base];
+        b = [makeName()];
+      } else if (mode === 1 && ws.length >= 2) {
+        // Shared multi-word beginning
+        const prefix = ws.slice(0, 2).join(' ');
+        a = [`${prefix} ${word()}`];
+        b = [`${prefix} ${word()}`];
+        plantedGuess = prefix;
+      } else if (mode === 2) {
+        // OSA triangle-inequality counterexample family: make slip g of surname A, then 1 edit from g -> surname B!
+        const sur = word().slice(0, 5 + (i % 4));
+        const slip = randomSlip(sur, 1);
+        const surB = randomSlip(slip, 1);
+        a = [`${word()} ${sur}`];
+        b = [`${word()} ${surB}`];
+        plantedGuess = slip;
+      } else if (mode === 3 && ws.length >= 2) {
+        // Two-edit shared slip on longer surname (slips=2 each)
+        const sur = word() + 'a';
+        const slip = randomSlip(sur, 1 + (i % 2));
+        const surB = randomSlip(slip, 1 + ((i + 1) % 2));
+        a = [`${word()} ${sur}`];
+        b = [`${word()} ${surB}`];
+        plantedGuess = slip;
+      } else if (mode === 4) {
+        // Multi-word surname ending with random slip
+        const mid = word();
+        const tail = word();
+        a = [`${word()} ${mid} ${tail}`];
+        b = [`${word()} ${mid} ${randomSlip(tail, 1 + (i % 3))}`];
+      } else if (mode === 5) {
+        // First name of B equals surname of A
+        const shared = word();
+        a = [`${word()} ${shared}`];
+        b = [`${shared} ${word()}`];
+      } else {
+        // Multi-entry accepted arrays with random slips
+        a = [base, makeName()];
+        b = [makeName(), rnd() < 0.35 ? randomSlip(base.replace(/ /g, ''), 2) : makeName()];
+      }
+
+      const pa = prepareCardName(a);
+      const pb = prepareCardName(b);
+      // Independently generate random slips of A (insert, delete, change, swap) + exact forms/phrases and test gameplay matcher.
+      const guesses = new Set<string>([...a, ...pa.exact, ...pa.phrases]);
+      if (plantedGuess) guesses.add(plantedGuess);
+      for (const form of pa.buckets.flat()) {
+        if (form.slips > 0) {
+          for (let k = 0; k < 3; k += 1) guesses.add(randomSlip(form.text, 1 + (k % form.slips)));
+        }
+      }
+      let gameplayClash = false;
+      for (const g of guesses) {
+        if (matchesName(g, a, null) && matchesName(g, b, null)) {
+          gameplayClash = true;
+          break;
+        }
+      }
+      const refillClash = preparedNamesClash(pa, pb);
+      if (gameplayClash) gameplayHits += 1;
+      if (refillClash) refillHits += 1;
+      // Count how many clashed under exact a.slips + b.slips (without the +1 margin) for comparison.
+      const exactNoMargin = [...pa.exact].some((t) => pb.exact.has(t))
+        || [...pa.phrases].some((p) => pb.phrases.has(p))
+        || pa.buckets.flat().some((x) => pb.buckets.flat().some((y) =>
+          x.text.length > 3 && y.text.length > 3 && (x.scripts & y.scripts) !== 0 && editDistance(x.text, y.text) <= x.slips + y.slips));
+      if (exactNoMargin) exactNoMarginHits += 1;
+      if (gameplayClash && !refillClash) {
+        if (missed < 5) console.log('MISSED:', { a, b, plantedGuess });
+        missed += 1;
+      }
+    }
+    console.log(`[cards.20k] gameplayHits=${gameplayHits} refillHits=${refillHits} exactNoMarginHits=${exactNoMarginHits} extraFromMargin=${refillHits - exactNoMarginHits} missed=${missed}`);
+    expect(missed).toBe(0);
+  }, 30_000);
+
+  it('slices the WHOLE path (preparePoolCards + precomputeMixing + tries) in <= 10 ms slices and really deals ten cards', async () => {
+    const L = ['ka', 'lo', 'mir', 'ten', 'vos', 'pel', 'dra', 'qui', 'nor', 'zub', 'fal', 'vex', 'tor', 'bren', 'sol', 'rin'];
+    const C = ['ко', 'ла', 'мир', 'тен', 'вос', 'пел', 'дра', 'кви', 'нор', 'зуб', 'фал', 'векс', 'тор', 'брен', 'сол', 'рин'];
+    const G = ['კო', 'ლა', 'მირ', 'ტენ', 'ვოს', 'პელ', 'დრა', 'კვი', 'ნორ', 'ზუბ', 'ფალ', 'ვექს', 'ტორ', 'ბრენ', 'სოლ', 'რინ'];
+    const A = ['كو', 'لا', 'مير', 'تن', 'فوس', 'بل', 'درا', 'كي', 'نور', 'زب', 'فال', 'فكس', 'تور', 'برن', 'سول', 'رين'];
+    const S = [L, C, G, A];
+    // Realistic synthetic footballer generator: one player per card with 18 multilingual variants across Latin/Cyrillic/Georgian/Arabic.
+    const distinctWord = (alpha: string[], n: number) => {
+      const h = Math.imul(n + 1, 2654435761) >>> 0;
+      return alpha[h & 15]! + alpha[(h >>> 4) & 15]! + alpha[(h >>> 8) & 15]! + alpha[(h >>> 12) & 15]!;
+    };
+    const cardVariants = (base: number) => {
+      const out: string[] = [];
+      for (const alpha of S) {
+        const first = distinctWord(alpha, base);
+        const mid = distinctWord(alpha, base + 3500);
+        const last = distinctWord(alpha, base + 7000);
+        out.push(`${first} ${last}`, `${last} ${first}`, `${first} ${mid} ${last}`, last);
+      }
+      out.push(`${distinctWord(L, base)} ${distinctWord(L, base + 7000)} Jr`, `${distinctWord(L, base)[0]}. ${distinctWord(L, base + 7000)}`);
+      return out; // 18 entries per card across 4 scripts
+    };
+    for (const [fresh, played] of [[60, 0], [40, 300], [60, 600], [600, 0]] as const) {
+      const total = fresh + played;
+      const rows = Array.from({ length: total }, (_, i) => {
+        const base = i * 29 + 17;
+        return {
+          id: `c${i}`,
+          source_key: `src:e${i % 5}:${10000 + i}`,
+          edition: `e${i % 5}`,
+          difficulty: CARD_LEVELS[i % 3]!,
+          nation: 'Moonia',
+          league: 'Orbit League',
+          club: 'Crater FC',
+          photo_id: 50000 + i,
+          name: `${distinctWord(L, base)} ${distinctWord(L, base + 7000)}`,
+          name_ka: `${distinctWord(G, base)} ${distinctWord(G, base + 7000)}`,
+          accepted: cardVariants(base),
+        };
+      });
+      const uses = Array.from({ length: played / 10 }, (_, d) => ({
+        day: new Date(Date.UTC(2031, 0, 1 + d)).toISOString().slice(0, 10),
+        ids: rows.slice(fresh + d * 10, fresh + d * 10 + 10).map((r) => r.id),
+      }));
+
+      // Measure REAL event-loop lag across the ENTIRE path: preparePoolCards -> precomputeMixing -> tries().
+      const slices: number[] = [];
+      let running = true;
+      let lastTick = performance.now();
+      const canary = (async () => {
+        while (running) {
+          await new Promise<void>((r) => setImmediate(r));
+          const now = performance.now();
+          slices.push(now - lastTick);
+          lastTick = now;
+        }
+      })();
+      const breathe = pacer(5);
+      const { cards, rows: rowMap } = await preparePoolCards(rows, new Map(), null, breathe);
+      const afterPrep = slices.length;
+      const mixed = await precomputeMixing(rowMap, cards.map((c) => c.id), breathe);
+      const afterMix = slices.length;
+      let best: string[] | null = null;
+      for (const b of tries({ day: '2031-06-01', cards, uses, random: seeded(3), mixed })) {
+        best = b;
+        await breathe();
+      }
+      running = false;
+      await canary;
+
+      let clashPairs = 0;
+      for (let i = 0; i < cards.length; i += 1) {
+        for (let j = i + 1; j < cards.length; j += 1) {
+          if (mixed(cards[i]!.id, cards[j]!.id)) clashPairs += 1;
+        }
+      }
+      const totalPairs = (cards.length * (cards.length - 1)) / 2;
+      const maxOf = (arr: number[]) => (arr.length ? Math.max(...arr) : 0);
+      const prepMax = maxOf(slices.slice(0, afterPrep));
+      const mixMax = maxOf(slices.slice(afterPrep, afterMix));
+      const dealMax = maxOf(slices.slice(afterMix));
+      const maxMs = maxOf(slices);
+      const load = os.loadavg().map((x) => x.toFixed(2)).join('/');
+      console.log(`[cards.whole] fresh=${fresh} played=${played} slices=${slices.length} maxMs=${maxMs.toFixed(1)} (prep=${prepMax.toFixed(1)} mix=${mixMax.toFixed(1)} deal=${dealMax.toFixed(1)}) picked=${best?.length} clashes=${clashPairs}/${totalPairs} load=${load}`);
+      expect(best).toHaveLength(10);
+      expect(maxMs).toBeLessThan(15);
+    }
+  }, 30_000);
 
   it('knows an answer in every alphabet, and the surname alone', () => {
     const card = (name: string, name_ka: string | null, ...accepted: string[]) => answersOf({ name, name_ka, accepted });

@@ -130,6 +130,10 @@ const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
 };
 /** The days from `from` on that somebody has played. */
 export async function playedDays(tx: Db, game: DrawnGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
+  // One of the older dailies: a play is written down under the name of its game, by some apps only when it is over.
+  if (game === 'card-detective') return new Set((await tx<Array<{ day: string }>>`
+    SELECT challenge_day::text AS day FROM daily_challenge_attempts WHERE challenge_type = 'cardDetective' AND challenge_day BETWEEN ${from}::date AND ${to}::date
+    UNION SELECT challenge_day::text FROM daily_challenge_completions WHERE challenge_type = 'cardDetective' AND challenge_day BETWEEN ${from}::date AND ${to}::date`).map((r) => r.day));
   const tables = RUNS[game] ?? [];
   if (tables.length === 0) return new Set();
   return new Set((await tx.unsafe<Array<{ day: string }>>(tables.map((t) => `SELECT day::text AS day FROM public.${t} WHERE day BETWEEN $1::date AND $2::date`).join(' UNION '), [from, to])).map((r) => r.day));

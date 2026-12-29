@@ -110,6 +110,10 @@ const configSchema = z.object({
   DB_PREPARE: z.enum(["true", "false", ""]).default("false").transform((val) => val === "true"),
   // Long-running content scripts raise this; the app keeps the 10 s default.
   DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
+  STALL_RECORDER_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("true")
+    .transform((val) => val !== "false" && val !== "0"),
   DB_WATCHDOG_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("true")

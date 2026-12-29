@@ -65,13 +65,14 @@ async function redisStore(url: string, key: string): Promise<TurnStore> {
 /** Waits for this server's turn to load; `loaded` tells when it is done and the next one may begin. */
 export async function takeStartTurn(open: () => Promise<TurnStore>, loaded: () => boolean): Promise<void> {
   const token = randomUUID();
-  const askedAt = Date.now();
+  // Not the wall clock: one set back would keep the server waiting past the platform's own limit.
+  const askedAt = performance.now();
   let store: TurnStore | undefined;
   try {
     store = await open();
     let mine = false;
-    while (!(mine = await answered(store.take(token, TURN_TTL_MS))) && Date.now() - askedAt < TURN_WAIT_MS) await pause(ASK_EVERY_MS);
-    logger.info({ waitedMs: Date.now() - askedAt, mine }, mine ? 'Start turn taken' : 'Start turn did not come: starting beside another server');
+    while (!(mine = await answered(store.take(token, TURN_TTL_MS))) && performance.now() - askedAt < TURN_WAIT_MS) await pause(ASK_EVERY_MS);
+    logger.info({ waitedMs: Math.round(performance.now() - askedAt), mine }, mine ? 'Start turn taken' : 'Start turn did not come: starting beside another server');
     if (!mine) {
       await store.close();
       return;
@@ -82,18 +83,21 @@ export async function takeStartTurn(open: () => Promise<TurnStore>, loaded: () =
     return;
   }
   const held = store;
-  const takenAt = Date.now();
+  const takenAt = performance.now();
   let asking = false;
   const timer = setInterval(() => {
     if (asking) return;
     asking = true;
     void (async () => {
-      const over = loaded() || Date.now() - takenAt >= TURN_HELD_MS;
+      const over = loaded() || performance.now() - takenAt >= TURN_HELD_MS;
       if (!over && await answered(held.keep(token, TURN_TTL_MS))) return;
       clearInterval(timer);
-      if (over) await answered(held.giveBack(token));
-      logger.info({ heldMs: Date.now() - takenAt, loaded: loaded() }, 'Start turn over');
-      await held.close();
+      logger.info({ heldMs: Math.round(performance.now() - takenAt), loaded: loaded() }, 'Start turn over');
+      try {
+        if (over) await answered(held.giveBack(token));
+      } finally {
+        await held.close();
+      }
       // One that did not answer is asked again: the turn runs out by itself if Redis stays away.
     })().catch((error: unknown) => logger.warn({ err: error }, 'Start turn not kept')).finally(() => { asking = false; });
   }, ASK_EVERY_MS);

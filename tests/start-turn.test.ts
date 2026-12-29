@@ -19,7 +19,7 @@ function shared() {
   return { store, owner };
 }
 
-beforeEach(() => { vi.useFakeTimers(); vi.spyOn(logger, 'info').mockImplementation(() => undefined); vi.spyOn(logger, 'warn').mockImplementation(() => undefined); });
+beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'] }); vi.spyOn(logger, 'info').mockImplementation(() => undefined); vi.spyOn(logger, 'warn').mockImplementation(() => undefined); });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); resetReadinessGates(); });
 
 it('the second server begins once the first has loaded, not before', async () => {
@@ -87,4 +87,16 @@ it('the wait leaves a slow server most of its time to load', () => {
     expect(at).toBeGreaterThanOrEqual(20 * 60_000);
     expect(at).toBeLessThan(40 * 60_000);
   }
+});
+
+it('a clock set back lengthens nothing, and the connection closes even when Redis refuses to end the turn', async () => {
+  const turn = shared();
+  const first = turn.store();
+  first.giveBack = async () => { throw new Error('refused'); };
+  await takeStartTurn(async () => first, () => true);
+  vi.setSystemTime(Date.now() - 3_600_000);
+  let began = false;
+  void takeStartTurn(async () => ({ ...turn.store(), take: async () => false }), () => true).then(() => { began = true; });
+  await vi.advanceTimersByTimeAsync(TURN_WAIT_MS + 2_000);
+  expect([began, first.closed]).toEqual([true, true]);
 });

@@ -1,3 +1,4 @@
+import type { BotEmoteEvent } from '../../../emotes/bot-emotes.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
@@ -121,6 +122,8 @@ interface Driver {
   play: ZoneBotPlay | null;
   /** What it knows: the crowd on this match's questions, and its own strong and weak categories. */
   mind: BotMind | null;
+  /** Moments it has already had the chance to send an emote about; null until its first look (what was over before is not remarked on). */
+  noticed: Set<string> | null;
 }
 const drivers = new Map<string, Driver>();
 /** This server is stopping: it lets its seats go and takes no new ones. */
@@ -248,6 +251,39 @@ function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: 
   return null;
 }
 
+/** The moments of the match so far that a player might send an emote about, oldest first (from the bot's side). */
+export function emoteMoments({ match: m, opponentAnswered }: Pick<ZoneMatchView, 'match' | 'opponentAnswered'>): Array<{ key: string; event: BotEmoteEvent }> {
+  const out: Array<{ key: string; event: BotEmoteEvent }> = [];
+  if (m.stage === 'draft' || m.stage === 'categories' || m.stage === 'lineup') out.push({ key: 'start', event: 'start' });
+  if (m.stage === 'play') {
+    if (m.battleStep === 'outcome' && m.outcome?.kind === 'goal') out.push({ key: `goal-${m.score.player}-${m.score.opponent}`, event: m.outcome.scorer === 'player' ? 'scored' : 'conceded' });
+    // It has answered and the rival is still thinking.
+    if (m.battleStep === 'mcq' && m.mcq && m.mcq.answers.player !== null && !opponentAnswered) out.push({ key: `wait-${m.mcq.key}`, event: 'rivalThinking' });
+  }
+  if (m.stage === 'shootout' && m.shootout) {
+    out.push({ key: 'penalties', event: 'penaltiesStart' });
+    m.shootout.kicks.forEach((kick, i) => {
+      if (kick.shooter === 'opponent' && kick.result !== 'goal') out.push({ key: `kick-${i}`, event: 'penaltyMissedByRival' });
+      else if (kick.shooter === 'player' && kick.result === 'saved') out.push({ key: `kick-${i}`, event: 'penaltySaved' });
+      else if (kick.shooter === 'player' && kick.result === 'goal') out.push({ key: `kick-${i}`, event: 'scored' });
+    });
+  }
+  const winner = m.stage === 'fulltime' ? m.shootout?.winner ?? (m.score.player === m.score.opponent ? null : m.score.player > m.score.opponent ? 'player' : 'opponent') : null;
+  if (winner) out.push({ key: 'end', event: winner === 'player' ? 'won' : 'lost' });
+  return out;
+}
+
+/** What has happened since its last look; on the first one nothing has but the start. */
+function newMoment(view: ZoneMatchView, d: Driver): BotEmoteEvent | null {
+  const now = emoteMoments(view);
+  const first = d.noticed === null;
+  const seen = (d.noticed ??= new Set());
+  const fresh = now.filter(({ key }) => !seen.has(key));
+  for (const { key } of fresh) seen.add(key);
+  const last = fresh.at(-1);
+  return last && (!first || last.event === 'start') ? last.event : null;
+}
+
 /** Holds (or renews) this driver's lease on the match's bot seat; false when another driver has it. */
 async function holdLease(matchId: string, d: Driver): Promise<boolean> {
   if (released) return false;
@@ -297,7 +333,7 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
     return;
   }
   if (drivers.has(matchId)) return;
-  const d: Driver = { botUserId, running: null, timer: null, lease: null, planned: new Map(), startedAt: Date.now(), play: null, mind: null };
+  const d: Driver = { botUserId, running: null, timer: null, lease: null, planned: new Map(), startedAt: Date.now(), play: null, mind: null, noticed: null };
   drivers.set(matchId, d);
   const stop = () => {
     if (d.timer) clearTimeout(d.timer);
@@ -315,13 +351,23 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
         return stop();
       }
       // Loaded lazily (like the registry's deal): this module is imported before any database is configured.
-      const [{ roomService }, { roomRealtimeService }] = await Promise.all([
+      const [{ roomService }, { roomRealtimeService }, { matchEmotesRealtimeService }] = await Promise.all([
         import('../../room.service.js'),
         import('../../../../realtime/services/room-realtime.service.js'),
+        import('../../../../realtime/services/match-emotes-realtime.service.js'),
       ]);
       const snap = await roomService.snapshot(matchId, botUserId);
+      const view = (snap?.view ?? null) as ZoneMatchView | null;
+      if (snap && snap.status !== 'cancelled' && (view?.phase === 'match' || view?.phase === 'over')) {
+        const event = newMoment(view, d);
+        const asked = view.match.mcq?.key;
+        const stillThinking = async () => {
+          const now = (await roomService.snapshot(matchId, botUserId))?.view as ZoneMatchView | null | undefined;
+          return now?.phase === 'match' && now.match.battleStep === 'mcq' && now.match.mcq?.key === asked && !now.opponentAnswered;
+        };
+        if (event) void matchEmotesRealtimeService.botSays(io, { source: 'room', matchId }, botUserId, event, event === 'rivalThinking' ? stillThinking : undefined);
+      }
       if (!snap || snap.status === 'completed' || snap.status === 'cancelled') return stop();
-      const view = snap.view as ZoneMatchView | null;
       if (snap.status === 'active' && view) {
         // The snapshot above already holds the content of a live match; reading its half megabyte back on every step flooded the database link.
         const content = (roomService.liveContent(matchId) ?? await roomRepo.getContent(undefined, matchId)) as ZoneMatchContent | null;

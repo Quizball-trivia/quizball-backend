@@ -17,6 +17,7 @@ import type {
   FootballGridBoardView,
   FootballGridCriterionView,
   FootballGridOrigin,
+  FootballGridClaimState,
   FootballGridState,
   FootballGridResolutionDiagnostics,
 } from './football-grid.types.js';
@@ -626,6 +627,16 @@ export const footballGridRepo = {
        WHERE match_id = ${matchId}
     `;
     return rows.map((row) => row.football_player_id);
+  },
+
+  /** Whether this square is still held by that very claim: one taken away can be won again, by the other too. */
+  async claimStands(matchId: string, claim: Pick<FootballGridClaimState, 'cellIndex' | 'claimantUserId' | 'turnNumber'>): Promise<boolean> {
+    const [row] = await sql<Array<{ stands: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM football_grid_claims
+         WHERE match_id = ${matchId} AND cell_index = ${claim.cellIndex} AND claimant_user_id = ${claim.claimantUserId} AND turn_number = ${claim.turnNumber}
+      ) AS stands`;
+    return row?.stands === true;
   },
 
   async databaseNowMs(tx: TransactionSql): Promise<number> {

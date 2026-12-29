@@ -6,6 +6,8 @@ import { sql } from '../../db/index.js';
 
 /** The code of the first issue of a question set aside (SET_ASIDE in the agents' state.ts). */
 export const SET_ASIDE = 'second-reader';
+/** The code of a question set aside after hitting the 48-hour wait deadline (never bypassable via Use it). */
+export const SET_ASIDE_TIMEOUT = 'second-reader-timeout';
 const RED_AFTER_MS = 48 * 3_600_000;
 const SHOWN = 30;
 
@@ -23,11 +25,17 @@ export function waitingState(rows: readonly WaitingRow[], stock: readonly Stock[
 }
 
 export const secondReaderRepo = {
-  /** The agents note `waiting_since` on the job when no account of the other maker was free. Rounds of the daily games count too, without a category. */
+  /** Whether classic.second_reader.on is switched on in the database (default OFF). */
+  async isOn(db: typeof sql = sql): Promise<boolean> {
+    const [row] = await db<Array<{ on: boolean }>>`SELECT coalesce(value = 'true'::jsonb, false) AS on FROM harness.policies WHERE key = 'classic.second_reader.on'`;
+    return row?.on === true;
+  },
+
+  /** The agents note `waiting_since` on the job when no account of the other maker was free. Rounds of the daily games and daily questions count too, without a category. */
   waiting: () => sql<WaitingRow[]>`
     SELECT i.category_id, count(*)::int AS n, min((j.result ->> 'waiting_since')::timestamptz) AS since
       FROM harness.jobs j LEFT JOIN harness.items i ON i.id = j.item_id AND i.version = j.item_version
-     WHERE (j.kind IN ('round_check', 'round_locale_check') OR (j.kind = 'locale_check' AND i.id IS NOT NULL))
+     WHERE (j.kind IN ('round_check', 'round_locale_check', 'types_read') OR (j.kind = 'locale_check' AND i.id IS NOT NULL))
        AND j.status IN ('queued', 'running') AND j.result ? 'waiting_since' GROUP BY 1`,
 
   /**
@@ -67,6 +75,17 @@ export const secondReaderRepo = {
     SELECT id, category_id, difficulty, payload, last_issues, version, updated_at, count(*) OVER ()::int AS total
       FROM harness.items WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE} AND updated_at > now() - interval '30 days'
      ORDER BY updated_at DESC LIMIT ${SHOWN}`,
+
+  /** Items, rounds and daily drafts set aside after hitting the 48h / 36h second-reader wait deadline in the last 30 days. */
+  async timedOut(): Promise<number> {
+    const [row] = await sql<Array<{ n: number }>>`
+      SELECT (
+        (SELECT count(*)::int FROM harness.items WHERE stage = 'rejected' AND last_issues -> 0 ->> 'code' = ${SET_ASIDE_TIMEOUT} AND updated_at > now() - interval '30 days')
+        + (SELECT count(*)::int FROM harness.day_rounds WHERE status = 'dropped' AND note LIKE '%waited 48 hours for a second reader%' AND updated_at > now() - interval '30 days')
+        + (SELECT count(*)::int FROM harness.type_drafts WHERE state = 'dropped' AND said -> 'second_reader_timeout' = 'true'::jsonb AND updated_at > now() - interval '30 days')
+      )::int AS n`;
+    return row?.n ?? 0;
+  },
 };
 
 /** Pure: every language somebody objected to: a person reads each of them before "Use it", which publishes them all. */

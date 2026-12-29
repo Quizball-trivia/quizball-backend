@@ -141,8 +141,8 @@ export const harnessService = {
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
-    const [markets, ideaRows, scouting, liveChecks, readersWait, setAside] = await Promise.all([
-      harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null, secondReaderRepo.waiting(), secondReaderRepo.setAside(),
+    const [markets, ideaRows, scouting, liveChecks, readersWait, setAside, timedOut] = await Promise.all([
+      harnessRepo.categoryMarkets(), ideas.rows(), ideas.scouting(), checkSeat ? harnessRepo.liveChecks() : null, secondReaderRepo.waiting(), secondReaderRepo.setAside(), secondReaderRepo.timedOut(),
     ]);
     const reader = waitingState(readersWait, health, cap, Date.now());
     const marketOf = new Map(markets.map((m) => [m.category_id, m.market as MarketOrAll]));
@@ -274,6 +274,8 @@ export const harnessService = {
         late: reader.late,
         /** Categories of waiting questions with less than 30 days of questions left. */
         short: reader.short.map((c) => catName(c) ?? 'Unknown category'),
+        /** Items, rounds and daily drafts set aside after hitting the wait deadline in the last 30 days. */
+        timedOut,
         setAsideTotal: setAside[0]?.total ?? 0,
         setAside: setAside.map((i) => ({
           id: i.id,

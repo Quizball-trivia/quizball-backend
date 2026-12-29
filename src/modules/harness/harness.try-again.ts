@@ -51,15 +51,15 @@ export async function openLanguages(tx: Tx, itemId: string): Promise<string | nu
  * Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. `pressed`: the
  * button a person used. `step`: another one than the last that broke off.
  */
-export async function sendAgain(tx: Tx, item: Stuck, by: string, pressed: 'again' | 'approve' = 'again', step = brokenStep(item.last_issues)): Promise<string | null> {
+export async function sendAgain(tx: Tx, item: Stuck, by: string, pressed: 'again' | 'approve' = 'again', step = brokenStep(item.last_issues), preserveReadings = false): Promise<string | null> {
   const [broken] = step ? await tx<Array<{ input: Record<string, unknown>; result: unknown; item_version: number | null }>>`
     SELECT input, result, item_version FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status IN ('failed', 'cancelled') ORDER BY created_at DESC, item_version DESC LIMIT 1` : [];
   const way = wayBack(step, broken?.input ?? null);
   if (!way) return null;
   const moved = await tx<Array<{ version: number }>>`SELECT version FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;
   if (moved.length !== 1) return null;
-  // The giving up is the one step between the two versions, so the text is the same: what was read of it is not asked again.
-  if (step === 'locale_check' && broken?.item_version === item.version - 1) {
+  // The giving up is the one step between the two versions, so the text is the same: what was read of it is not asked again (only while second reader is ON).
+  if (preserveReadings && step === 'locale_check' && broken?.item_version === item.version - 1) {
     const version = moved[0]!.version;
     await tx`INSERT INTO harness.verdicts (item_id, job_id, item_version, agent_slug, kind, decision, score, issues, sources)
              SELECT item_id, job_id, ${version}, agent_slug, kind, decision, score, issues, sources FROM harness.verdicts

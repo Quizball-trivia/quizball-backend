@@ -11,6 +11,8 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStat
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { secondReaderRepo } = await import('../../src/modules/harness/harness.second-reader.js');
 const { harnessRepo } = await import('../../src/modules/harness/harness.repo.js');
+const { dailyTypes } = await import('../../src/modules/harness/harness.daily-types.js');
+const { writersOf } = await import('../../src/modules/harness/harness.daily-types.rules.js');
 
 describe.skipIf(!url)('the second reader, in the database', () => {
   const ids: string[] = [];
@@ -31,7 +33,9 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     await db.sql`INSERT INTO harness.accounts (id, provider, label, secret_ref) VALUES ('moon-reader', 'codex', 'Moon', 'MOON_READER') ON CONFLICT DO NOTHING`;
     await db.sql`INSERT INTO harness.agents (slug, name, team, provider, model, primary_account) VALUES ('locale-checker', 'locale-checker', 'checking', 'codex', 'gpt-9-sol', 'moon-reader') ON CONFLICT DO NOTHING`;
   });
+  const setSwitch = (on: boolean) => db.sql`UPDATE harness.policies SET value = ${db.sql.json(on)} WHERE key = 'classic.second_reader.on'`;
   afterEach(async () => {
+    await setSwitch(false);
     await db.sql`DELETE FROM harness.jobs WHERE item_id = ANY(${ids}::uuid[])`;
     await db.sql`DELETE FROM harness.events WHERE item_id = ANY(${ids}::uuid[])`;
     await db.sql`DELETE FROM harness.verdicts WHERE item_id = ANY(${ids}::uuid[])`;
@@ -96,8 +100,16 @@ describe.skipIf(!url)('the second reader, in the database', () => {
   const next = async (id: string) => (await db.sql`SELECT kind, item_version, input, result FROM harness.jobs WHERE item_id = ${id} AND status = 'queued'`)[0];
   const press = (itemId: string, action: 'approve' | 'again') => harnessRepo.itemAction({ itemId, version: 5, action, note: '', by: 'Tato' });
 
-  it('Approve does not pass over a reading that is still open: the text goes back to it', async () => {
+  it('B1: Approve keeps today\'s behaviour while OFF, and requeues open language checks only while ON', async () => {
     const input = { attempt: 2, locales: [], reread: ['ka'], wrote: { ka: 'claude-y' } };
+    // OFF: Approve goes straight to approved without requeuing locale_check.
+    await setSwitch(false);
+    const offCheck = await gaveUp('locale_check', input);
+    expect(await press(offCheck, 'approve')).toEqual({ ok: true, stage: 'approved' });
+    expect(await next(offCheck)).toBeUndefined();
+
+    // ON: Approve requeues open locale_check and localize jobs.
+    await setSwitch(true);
     const check = await gaveUp('locale_check', input);
     expect(await press(check, 'approve')).toEqual({ ok: true, stage: 'localized' });
     expect(await next(check)).toMatchObject({ kind: 'locale_check', item_version: 6, input });
@@ -110,7 +122,8 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     const other = await item('escalated', [{ code: 'release-failed', path: 'release', message: 'x' }]);
     expect(await press(other, 'approve')).toEqual({ ok: true, stage: 'approved' });
   });
-  it('a rewrite that breaks off does not close the reading: Approve still goes back to it', async () => {
+  it('a rewrite that breaks off does not close the reading: Approve still goes back to it while ON', async () => {
+    await setSwitch(true);
     const input = { attempt: 2, locales: [], reread: ['ka'], wrote: { ka: 'claude-y' } };
     const stop = async (id: string) => {
       const [make] = await db.sql<Array<{ id: string }>>`UPDATE harness.jobs SET status = 'failed', finished_at = now() WHERE item_id = ${id} AND kind = 'make' AND status = 'queued' RETURNING id`;
@@ -134,8 +147,17 @@ describe.skipIf(!url)('the second reader, in the database', () => {
     await stop(read);
     expect(await act(read, 7, 'approve')).toEqual({ ok: true, stage: 'approved' });
   });
-  it('a check that is done again finds what was read, as long as the text is the same', async () => {
+  it('a check that is done again finds what was read while ON, and does not alter OFF behaviour', async () => {
     const result = { read: { ka: 'another year' }, waiting_since: '2026-12-01T00:00:00.000Z' };
+    await setSwitch(false);
+    const offId = await gaveUp('locale_check', { attempt: 1 }, result);
+    await db.sql`UPDATE harness.jobs SET item_version = 4 WHERE item_id = ${offId}`;
+    await db.sql`INSERT INTO harness.verdicts (item_id, item_version, agent_slug, kind, decision, sources) VALUES (${offId}, 4, 'locale-checker', 'locale', 'pass', '[{"wrote":"gpt-x"}]')`;
+    expect(await press(offId, 'again')).toEqual({ ok: true, stage: 'localized' });
+    expect((await next(offId))!.result).toBeNull();
+    expect(await db.sql`SELECT decision FROM harness.verdicts WHERE item_id = ${offId} AND item_version = 6`).toEqual([]);
+
+    await setSwitch(true);
     for (const [version, kept] of [[4, true], [3, false]] as const) {
       const id = await gaveUp('locale_check', { attempt: 1 }, result);
       await db.sql`UPDATE harness.jobs SET item_version = ${version} WHERE item_id = ${id}`;
@@ -143,6 +165,113 @@ describe.skipIf(!url)('the second reader, in the database', () => {
       expect(await press(id, 'again')).toEqual({ ok: true, stage: 'localized' });
       expect((await next(id))!.result).toEqual(kept ? result : null);
       expect(await db.sql`SELECT decision, sources FROM harness.verdicts WHERE item_id = ${id} AND item_version = 6`).toEqual(kept ? [{ decision: 'pass', sources: [{ wrote: 'gpt-x' }] }] : []);
+    }
+  });
+  it('B4: claim_job with ON refuses protected jobs to old workers without second_reader capability, and allows them when OFF', async () => {
+    await db.sql`UPDATE harness.settings SET paused = false WHERE id`;
+    const id = await item('localized');
+    const [j] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.jobs (kind, agent_slug, item_id, item_version, priority, status)
+      VALUES ('locale_check', 'locale-checker', ${id}, 5, 0, 'queued') RETURNING id`;
+    try {
+      await setSwitch(true);
+      // Old 3-arg worker cannot claim protected job while ON.
+      expect(await db.sql`SELECT id FROM harness.claim_job('old-worker', 600, ARRAY['pistas','ultimo','minuto'])`).toEqual([]);
+      // Empty capabilities cannot claim it either.
+      expect(await db.sql`SELECT id FROM harness.claim_job('old-worker-2', 600, ARRAY['pistas','ultimo','minuto'], ARRAY[]::text[])`).toEqual([]);
+      // New worker with 'second_reader' claims it.
+      const claimed = await db.sql<Array<{ id: string }>>`SELECT id FROM harness.claim_job('new-worker', 600, ARRAY['pistas','ultimo','minuto'], ARRAY['second_reader'])`;
+      expect(claimed.map((r) => r.id)).toEqual([j!.id]);
+
+      // Reset to queued and turn OFF: old 3-arg worker claims it normally.
+      await db.sql`UPDATE harness.jobs SET status = 'queued', lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = ${j!.id}`;
+      await setSwitch(false);
+      const claimedOff = await db.sql<Array<{ id: string }>>`SELECT id FROM harness.claim_job('old-worker', 600, ARRAY['pistas','ultimo','minuto'])`;
+      expect(claimedOff.map((r) => r.id)).toEqual([j!.id]);
+    } finally {
+      await db.sql`UPDATE harness.settings SET paused = true WHERE id`;
+    }
+  });
+  it('B3 + B5: Daily Challenges 36h timeout sets draft aside when ON (no anyone), and timedOut counts items, rounds, and drafts', async () => {
+    expect(writersOf({ anyone: true, fixed: { by: 'claude-x', texts: [['c1', 'ka']] } }, true)).toEqual([]);
+    expect(writersOf({ anyone: true, fixed: { by: 'claude-x', texts: [['c1', 'ka']] } }, false)).toEqual(['claude-x']);
+
+    // Create a stuck types_read job (> 36h) + type_draft.
+    const [cat] = await db.sql<Array<{ id: string }>>`INSERT INTO categories (slug, name, is_active) VALUES ('moon-cat-b3', ${db.sql.json({ en: 'Moon Cat B3' })}, true) ON CONFLICT (slug) DO UPDATE SET name = EXCLUDED.name RETURNING id`;
+    const [q] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO questions (category_id, type, difficulty, status, visibility, ranked_eligible, prompt)
+      VALUES (${cat!.id}, 'true_false', 'easy', 'draft', 'public', true, ${db.sql.json({ en: 'Club Kavo won?' })}) RETURNING id`;
+    const [j] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.jobs (kind, agent_slug, status, error, input, created_at)
+      VALUES ('types_read', 'locale-checker', 'queued', 'waiting for an account: busy', ${db.sql.json({ items: [], wrote: ['claude-x'] })}, now() - interval '37 hours') RETURNING id`;
+    const [draft] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, said, job_id)
+      VALUES (${q!.id}, 'true_false', 'read', 'w', ${db.sql.json({ prompt: { en: 'Q' }, payload: {}, explanation: null, category_id: cat!.id, difficulty: 'easy' })}, NULL, ${db.sql.json({ fixed: { by: 'claude-x', texts: [['p', 'ka']] } })}, ${j!.id}) RETURNING id`;
+    // Also a timed-out Classic item and timed-out round.
+    const toItem = await item('rejected', [{ code: 'second-reader-timeout', field: 'ka', problem: 'ka: waited 48 hours' }]);
+    const [toRound] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.day_rounds (game, difficulty, subject, subject_key, status, note)
+      VALUES ('pistas', 'easy', 'Vexor B5', 'vexorb5timeout', 'dropped', 'dropped: waited 48 hours for a second reader of the other AI maker') RETURNING id`;
+    try {
+      await setSwitch(true);
+      await dailyTypes.give();
+      const [afterDraft] = await db.sql<Array<{ state: string; said: Record<string, unknown>; job_id: string | null }>>`SELECT state, said, job_id FROM harness.type_drafts WHERE id = ${draft!.id}`;
+      expect(afterDraft).toMatchObject({ state: 'dropped', job_id: null, said: expect.objectContaining({ second_reader_timeout: true }) });
+      expect(afterDraft!.said.anyone).toBeUndefined();
+      // timedOut() counts item + round + type_draft = 3.
+      expect(await secondReaderRepo.timedOut()).toBeGreaterThanOrEqual(3);
+      // "Use it" refuses a timed-out unread item.
+      expect(await harnessRepo.itemAction({ itemId: toItem, version: 5, action: 'use', note: '', by: 'Tato' })).toEqual({ ok: false, reason: 'moved' });
+    } finally {
+      await db.sql`DELETE FROM harness.type_drafts WHERE id = ${draft!.id}`;
+      await db.sql`DELETE FROM harness.jobs WHERE id = ${j!.id}`;
+      await db.sql`DELETE FROM harness.day_rounds WHERE id = ${toRound!.id}`;
+      await db.sql`DELETE FROM questions WHERE id = ${q!.id}`;
+      await db.sql`DELETE FROM categories WHERE id = ${cat!.id}`;
+    }
+  });
+  it('B7 + LATER: round_step_done stores localized_by atomically, and round_send_back is atomic and lease-checked', async () => {
+    const [round] = await db.sql<Array<{ id: string }>>`
+      INSERT INTO harness.day_rounds (game, difficulty, subject, subject_key, status)
+      VALUES ('pistas', 'easy', 'Arlan B7', 'arlanb7', 'checked') RETURNING id`;
+    const tok1 = '00000000-0000-4000-8000-000000000011';
+    const tok2 = '00000000-0000-4000-8000-000000000022';
+    const badTok = '00000000-0000-4000-8000-000000000099';
+    try {
+      const [locJob] = await db.sql<Array<{ id: string }>>`
+        INSERT INTO harness.jobs (kind, agent_slug, day_round_id, status, lease_token, lease_owner, lease_until)
+        VALUES ('round_localize', 'locale-checker', ${round!.id}, 'running', ${tok1}, 'w', now() + interval '5 minutes') RETURNING id`;
+      const writer = { model: 'claude-y', provider: 'claude' };
+      const [done] = await db.sql<Array<{ ok: boolean }>>`
+        SELECT harness.round_step_done(${locJob!.id}, ${tok1}, ${db.sql.json({ display: { en: 'Arlan' } })}, '', false, 'locale-checker', ${db.sql.json(writer)}) AS ok`;
+      expect(done!.ok).toBe(true);
+      const [afterLoc] = await db.sql<Array<{ status: string; localized_by: unknown }>>`SELECT status, localized_by FROM harness.day_rounds WHERE id = ${round!.id}`;
+      expect(afterLoc).toEqual({ status: 'localized', localized_by: writer });
+      await db.sql`UPDATE harness.jobs SET status = 'done' WHERE id = ${locJob!.id}`;
+
+      const [chkJob] = await db.sql<Array<{ id: string }>>`
+        UPDATE harness.jobs SET status = 'running', lease_token = ${tok2}, lease_owner = 'w', lease_until = now() + interval '5 minutes'
+         WHERE day_round_id = ${round!.id} AND kind = 'round_locale_check' RETURNING id`;
+      // Wrong lease token returns 'stale' and leaves round at localized.
+      const [staleRes] = await db.sql<Array<{ res: string }>>`
+        SELECT harness.round_send_back(${chkJob!.id}, ${badTok}, ${db.sql.json({ display: { en: 'Arlan' } })}, ${db.sql.json({ again: ['de'] })}, now()) AS res`;
+      expect(staleRes!.res).toBe('stale');
+
+      // Correct token atomically inserts round_localize and moves round back to checked.
+      const [okRes] = await db.sql<Array<{ res: string }>>`
+        SELECT harness.round_send_back(${chkJob!.id}, ${tok2}, ${db.sql.json({ display: { en: 'Arlan 2' } })}, ${db.sql.json({ again: ['de'] })}, now()) AS res`;
+      expect(okRes!.res).toBe('ok');
+      const [afterBack] = await db.sql<Array<{ status: string; localized: unknown }>>`SELECT status, localized FROM harness.day_rounds WHERE id = ${round!.id}`;
+      expect(afterBack).toEqual({ status: 'checked', localized: { display: { en: 'Arlan 2' } } });
+
+      // Calling again when an open round_localize already exists returns 'busy' (after simulating localized state).
+      await db.sql`UPDATE harness.day_rounds SET status = 'localized' WHERE id = ${round!.id}`;
+      const [busyRes] = await db.sql<Array<{ res: string }>>`
+        SELECT harness.round_send_back(${chkJob!.id}, ${tok2}, ${db.sql.json({ display: { en: 'Arlan 3' } })}, ${db.sql.json({ again: ['de'] })}, now()) AS res`;
+      expect(busyRes!.res).toBe('busy');
+    } finally {
+      await db.sql`DELETE FROM harness.jobs WHERE day_round_id = ${round!.id}`;
+      await db.sql`DELETE FROM harness.day_rounds WHERE id = ${round!.id}`;
     }
   });
   it('is turned on only when both checkers have a model and an account of both makers, and no old worker runs', async () => {

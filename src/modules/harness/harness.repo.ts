@@ -2,7 +2,7 @@ import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
 import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js';
-import { isSetAside } from './harness.second-reader.js';
+import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
 
 type Db = typeof sql;
 
@@ -382,9 +382,10 @@ export const harnessRepo = {
       if (!it) return { ok: false as const, reason: 'not_found' };
       const from = a.action === 'flag' ? 'live' : a.action === 'use' ? 'rejected' : 'escalated';
       if (it.stage !== from || it.version !== a.version || (a.action === 'use' && !isSetAside(it.stage, it.last_issues))) return { ok: false as const, reason: 'moved' };
-      // Approving vouches for the English, never for a translation nobody has read: only "Use it" passes over a reader.
-      if (a.action === 'again' || (a.action === 'approve' && languagesOpen(it.last_issues))) {
-        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, a.action);
+      const secondOn = await secondReaderRepo.isOn(tx);
+      // Approving vouches for the English, never for a translation nobody has read (only while second reader is ON): only "Use it" passes over a reader.
+      if (a.action === 'again' || (secondOn && a.action === 'approve' && languagesOpen(it.last_issues))) {
+        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, a.action, undefined, secondOn);
         return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'cannot_repeat' };
       }
       const issue = [{ field: 'editor', problem: a.note || a.action, by: a.by }];
@@ -399,9 +400,9 @@ export const harnessRepo = {
                  jsonb_array_elements_text(c.body -> 'locales') l
            WHERE i.id = ${a.itemId} AND coalesce(i.payload #>> ARRAY['prompt', l], '') = ''`;
         untranslated = (row?.missing ?? 0) > 0;
-        const open = untranslated ? null : await openLanguages(tx, a.itemId);
+        const open = secondOn && !untranslated ? await openLanguages(tx, a.itemId) : null;
         if (open) {
-          const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, 'approve', open);
+          const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, 'approve', open, true);
           return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'moved' };
         }
       }

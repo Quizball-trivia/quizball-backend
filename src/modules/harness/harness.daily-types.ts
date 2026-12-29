@@ -1,11 +1,12 @@
 import { BadRequestError, ConflictError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { secondReaderRepo } from './harness.second-reader.js';
 import { PARTNER_DAILY_RULES, type BankRow, type PartnerDailyGameId } from '../partners/games/dailies/daily-rules.js';
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
-import { KINDS, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, cleaned, dayShares, isRewritten, judgeInput, languageFaults, moved, nearest, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
 // answer → facts → translation → last reading, and what passes all five is published by itself. The agents only answer;
@@ -297,10 +298,19 @@ export const dailyTypes = {
 
   /** What the finished jobs brought, one question at a time: one that cannot be read must not hold the others. */
   async settle(): Promise<number> {
-    const rows = await sql<Row[]>`
-      SELECT d.* FROM harness.type_drafts d JOIN harness.jobs j ON j.id = d.job_id WHERE d.state = ANY(${[...STEPS]}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY d.updated_at LIMIT 200`;
+    const rows = await sql<Array<Row & { job_status: string; job_kind: string; job_error: string | null }>>`
+      SELECT d.*, j.status AS job_status, j.kind AS job_kind, j.error AS job_error FROM harness.type_drafts d JOIN harness.jobs j ON j.id = d.job_id WHERE d.state = ANY(${[...STEPS]}::text[]) AND j.status IN ('done', 'failed', 'cancelled') ORDER BY d.updated_at LIMIT 200`;
     let settled = 0;
     for (const row of rows) {
+      if (row.job_status === 'failed' && row.job_kind === 'types_read' && String(row.job_error ?? '').startsWith('waited 36 hours')) {
+        // B3 + B5: Second-reader deadline exceeded — set the draft aside immediately instead of retrying another 36 hours.
+        settled += (await sql`
+          UPDATE harness.type_drafts
+             SET state = 'dropped', said = said || '{"ended": "read", "silent": true, "second_reader_timeout": true}'::jsonb,
+                 reason = ${row.job_error!.slice(0, 400)}, answer = NULL, job_id = NULL, updated_at = now()
+           WHERE id = ${row.id} AND job_id = ${row.job_id} AND state = ${row.state}`).count;
+        continue;
+      }
       let move: Move;
       try {
         move = moved(onItsWay(row), row.answer);
@@ -359,12 +369,24 @@ export const dailyTypes = {
   /** A job for every full call, and for a few that waited long enough or that nothing else is coming to. `lost`: also for those whose last job came to nothing. */
   async give(lost = true): Promise<number> {
     return (await alone(async (tx) => {
-      // It counts as an answer that did not come, and any model may read it then. (Only one the agents did ask for and
-      // had no account for: one that lay here while they were paused has not waited for a reader.)
-      await tx`
-        WITH stuck AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`No other model was free to read it within ${NO_READER_HOURS} hours`}
-                        WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND error LIKE 'waiting for an account%' AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
-        UPDATE harness.type_drafts SET said = said || '{"anyone": true}' WHERE job_id IN (SELECT id FROM stuck)`;
+      const secondOn = await secondReaderRepo.isOn(tx);
+      if (secondOn) {
+        // B3: With second reader ON, never allow same-maker fallback ("anyone"). After 36 hours waiting for another maker, set the draft aside.
+        await tx`
+          WITH stuck AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`No reader of the other AI maker was free within ${NO_READER_HOURS} hours`}
+                          WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND error LIKE 'waiting for an account%' AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
+          UPDATE harness.type_drafts
+             SET state = 'dropped', job_id = NULL, updated_at = now(),
+                 reason = ${`Set aside: no reader of the other AI maker was free within ${NO_READER_HOURS} hours`},
+                 said = said || '{"ended": "read", "silent": true, "second_reader_timeout": true}'::jsonb
+           WHERE job_id IN (SELECT id FROM stuck)`;
+      } else {
+        // OFF: exact existing behaviour — after 36 hours any model may read it.
+        await tx`
+          WITH stuck AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`No other model was free to read it within ${NO_READER_HOURS} hours`}
+                          WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND error LIKE 'waiting for an account%' AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
+          UPDATE harness.type_drafts SET said = said || '{"anyone": true}' WHERE job_id IN (SELECT id FROM stuck)`;
+      }
       const rows = await tx<Array<Row & { waited: boolean }>>`
         SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) ORDER BY created_at, id FOR UPDATE`;
       let jobs = 0;
@@ -372,11 +394,11 @@ export const dailyTypes = {
       for (const [i, step] of STEPS.entries()) {
         const mine = rows.filter((r) => r.state === step && !r.job_id && (lost || r.lost === 0));
         const coming = rows.some((r) => STEPS.indexOf(r.state) < i || (r.state === step && (r.job_id || (!lost && r.lost > 0))));
-        for (const { rows: waiting, full } of calls(step, mine.map((r) => ({ ...r, ...onItsWay(r) })), SIZES[step])) {
+        for (const { rows: waiting, full } of calls(step, mine.map((r) => ({ ...r, ...onItsWay(r) })), SIZES[step], !secondOn)) {
           if (!full && coming && !waiting.some((r) => r.waited)) continue;
           // The judge sees the closest live ones with each, to catch the same thing in quite other words.
           if (step === 'judge') live ??= await beforeOf(tx, tx`q.status = 'published' AND q.type = ANY(${[...new Set(mine.map((r) => r.kind))]}::text[])`);
-          const input = inputFor(step, waiting, live ?? []);
+          const input = inputFor(step, waiting, live ?? [], !secondOn);
           const [job] = await tx<Array<{ id: string }>>`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES (${`types_${step}`}, ${STEP_AGENT[step]}, ${PRIORITY}, 2, ${json(tx, input)}) RETURNING id`;
           await tx`UPDATE harness.type_drafts SET job_id = ${job!.id}, answer = NULL WHERE id = ANY(${waiting.map((r) => r.id)}::uuid[])`;
           jobs += 1;
@@ -440,9 +462,10 @@ export const dailyTypes = {
 };
 
 /** Pure: what the agent of a step gets. */
-function inputFor(step: Step, rows: readonly Row[], live: readonly Before[]): J {
+function inputFor(step: Step, rows: readonly Row[], live: readonly Before[], allowAnyone = true): J {
   if (step === 'judge') return judgeInput(rows.map((r) => ({ id: r.id, draft: draftOf(r), near: nearest(asBefore(r.question_id, draftOf(r)), live) })));
   const input: J = { game: 'daily-challenges', items: rows.map((r) => ({ id: r.id, ...askFor(onItsWay(r)) })) };
   // Who wrote these words, translator or reader, must not be the one who checks them. (The same for all of a call: `calls`.)
-  return step === 'read' ? { ...input, wrote: writersOf(rows[0]!.said) } : input;
+  if (step !== 'read') return input;
+  return { ...input, wrote: writersOf(rows[0]!.said, allowAnyone), ...(!allowAnyone && isRewritten(rows[0]!.said) ? { rewritten: true } : {}) };
 }

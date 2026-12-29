@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
 const { GAME_CHECKS, gameNeeds, gamesWithoutChecks } = await import('../../src/modules/harness/harness.game-checks.js');
+const { REPORT_GAMES } = await import('../../src/modules/game-reports/game-reports.schemas.js');
+const { GAME_SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { GAMES } = await import('../../src/modules/harness/harness.games.js');
 const { ROUTES } = await import('../../src/modules/harness/harness.flow.js');
 const { madeAlone } = await import('../../src/modules/harness/harness.game-lines.js');
@@ -19,7 +21,7 @@ describe('what every game must have', () => {
   });
 
   it('says it when a new game was forgotten', () => {
-    expect(gamesWithoutChecks([{ key: 'moon-ball', state: () => 'on' }])).toEqual(['moon-ball']);
+    expect(gamesWithoutChecks([{ key: 'comet-ball', state: () => 'on' }])).toEqual(['comet-ball']);
   });
 
   it('counts a game as measured only when every typed answer of it was really read', () => {
@@ -31,6 +33,23 @@ describe('what every game must have', () => {
     expect(needs('daily-challenges', refused({ 'who-am-i': [10, 10, 0] })).answers!.state).toBe('missing');
     expect(needs('tenable').answers).toMatchObject({ state: 'missing', says: 'The daily check has said nothing for days' });
     expect(needs('zone-match').answers!.state).toBe('none');
+  });
+
+  it('says who reads what players report, for every game with the flag', () => {
+    const off = (id: string) => id !== 'report-reader';
+    for (const key of [...REPORT_GAMES.filter((g) => GAME_CHECKS[g]), 'duels']) {
+      const person = needs(key).reports!.says.includes('A person reads');
+      expect(needs(key).reports!.state, key).toBe('ok');
+      expect(needs(key, refused({}), off).reports, key).toMatchObject({ state: 'missing', says: expect.stringContaining('nobody reads') });
+      // The checkers can read only what HQ keeps on a shelf they are given.
+      expect(person || (GAME_SHELVES[key] ?? []).some((s) => !['boards', 'packs', 'refused', 'stopped'].includes(s)), key).toBe(true);
+    }
+    expect(needs('auction').reports!.says).toContain('A person reads');
+    expect(needs('zone-match').reports!.says).toBe('A flag in the game on the website. Two AIs of different makers check the reports at night. What they cannot judge, or do not get to in 2 days, goes to a person');
+    // One way to play it has a text to look up, the other has none.
+    expect(needs('codenames').reports!.says).toMatch(/^A flag .* Two AIs .*What is reported in a game with friends goes to a person$/);
+    expect(needs('ultimo').reports!.says).toMatch(/^A flag .* Two AIs .*What is reported in the daily goes to a person$/);
+    expect(needs('ranked').reports).toMatchObject({ state: 'missing', says: 'No button in the game' });
   });
 
   it('says a game whose days are checked after they are stored is covered only when every coming day is', () => {

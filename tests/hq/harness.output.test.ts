@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
 const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
@@ -370,5 +370,12 @@ describe('hung makers, silent data jobs, and bank repeat alarms', () => {
       { key: 'pool:darts501', level: 'red', text: 'Darts 501 rooms: 90 total ready, but missing difficulty balance (low tiers: hard 0/15)' },
       { key: 'pool:conexiones', level: 'orange', text: 'Connections rooms: only 70 ready in pool (want at least 100)' },
     ]);
+  });
+});
+
+describe('a game that deals its own day', () => {
+  it('counts as made by HQ only once the switch is on; every other game until it is switched off', () => {
+    expect([undefined, false, true].map((v) => hqMakesDays('card-detective', v))).toEqual([false, false, true]);
+    expect([undefined, false, true].map((v) => hqMakesDays('pistas', v))).toEqual([true, false, true]);
   });
 });

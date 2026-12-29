@@ -1,6 +1,6 @@
 import { sql } from '../../db/index.js';
 
-export type RosterFactsRow = { nationality?: string | null; nationality_code?: string | null; position_group?: string | null; born?: number | string | null; image_url?: string | null };
+export type RosterFactsRow = { nationality?: string | null; nationality_code?: string | null; position_group?: string | null; born?: number | string | null; image_url?: string | null; peak_value_eur?: number | string | null };
 type RosterRow = { release_id: string; release_key: string; id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar?: string | null } & RosterFactsRow;
 
 // Pinned matches can use older published releases, so keep their players in
@@ -58,7 +58,7 @@ const publishedPlayers = () => sql<RosterRow[]>`
       russian_names.name_ru,
       greek_names.name_el, arabic_names.name_ar,
       players.nationality, players.nationality_code, players.position_group,
-      extract(year FROM players.date_of_birth)::int AS born, players.image_url
+      extract(year FROM players.date_of_birth)::int AS born, players.image_url, players.peak_value_eur
     FROM names
     JOIN football_players players ON players.id = names.football_player_id
     LEFT JOIN russian_names ON russian_names.football_player_id = names.football_player_id
@@ -78,7 +78,7 @@ const publishedPlayers = () => sql<RosterRow[]>`
 /** Footballers a shared judge version in use can credit, with what tells namesakes apart. */
 const usablePlayers = () => sql<UsableRow[]>`
     SELECT usable.*, fp.nationality, fp.nationality_code, fp.position_group,
-           extract(year FROM fp.date_of_birth)::int AS born, fp.image_url
+           extract(year FROM fp.date_of_birth)::int AS born, fp.image_url, fp.peak_value_eur
       FROM (
         SELECT DISTINCT ON (jp.football_player_id) jp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar
           FROM football_grid_judge_players jp
@@ -91,7 +91,7 @@ const usablePlayers = () => sql<UsableRow[]>`
   `;
 type UsableRow = {
   football_player_id: string; name_en: string; name_ka: string | null; name_ru: string | null; name_el: string | null; name_ar?: string | null;
-  nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null;
+  nationality: string | null; nationality_code: string | null; position_group: string | null; born: number | null; image_url: string | null; peak_value_eur: number | string | null;
 };
 
 export const footballGridRosterRepo = {

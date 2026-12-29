@@ -169,6 +169,14 @@ describe('the live check of a show answer', () => {
     expect(recall).toHaveBeenCalledTimes(4);
   });
 
+  it('a model too slow for the player uses up one check, not two', async () => {
+    const asked = 'wl:t:a:a1:skychecks:u1:asked';
+    const { reading, release } = held(said({ verdict: 'no', name: 'Slow Model' }));
+    expect(await wlSkyCheck({ ...at('Slow Model'), now: 21_800 }, question, async (c) => c, deps({ recall: () => reading }))).toBe('later');
+    release();
+    expect(strings.get(asked)).toBe('1');
+  });
+
   it('holds the question open until the verdict is written, and lets it go afterwards', async () => {
     let during = false;
     await wlSkyCheck(at('Naro Fintz'), question, async () => { during = await wlSkyChecksPending('t', 'a1', 2_000); }, deps());

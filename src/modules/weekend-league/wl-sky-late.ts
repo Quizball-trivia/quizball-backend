@@ -84,7 +84,7 @@ export const SKY_LATE_SCRIPT = `
 const ANSWERS_TTL_SECONDS = 6 * 60 * 60;
 
 /** Counts a right answer. `added`: what is new of its points; null: the question is just being closed, so not in this pass. */
-async function award(tournamentId: string, claim: WlSkyClaim, hit: Award): Promise<{ added: number; board: boolean; gameIndex: number } | null> {
+async function award(tournamentId: string, claim: WlSkyClaim, hit: Award): Promise<{ added: number; /** Everybody's board is to be sent again (also when an earlier try got only as far as the points). */ board: boolean; gameIndex: number } | null> {
   const [run] = await sql<Array<{ status: string; game_index: number }>>`
     SELECT status, game_index FROM wl_question_runs WHERE attempt_id = ${claim.attemptId} AND tournament_id = ${tournamentId}`;
   if (!run || run.status === 'voided') return { added: 0, board: false, gameIndex: 0 };
@@ -121,7 +121,7 @@ async function award(tournamentId: string, claim: WlSkyClaim, hit: Award): Promi
   const [stands] = await sql<Array<{ answer: unknown; correct: boolean; points: number; elapsedMs: number }>>`
     SELECT answer, correct, points, elapsed_ms AS "elapsedMs" FROM wl_answers WHERE attempt_id = ${claim.attemptId} AND user_id = ${claim.userId}`;
   if (stands) await wlRedis().hSet(answersKey(tournamentId, claim.attemptId), claim.userId, JSON.stringify(stands));
-  return { added: row?.added ?? 0, board: row !== undefined, gameIndex: run.game_index };
+  return { added: row?.added ?? 0, board: row !== undefined || stands?.answer === hit.answer, gameIndex: run.game_index };
 }
 
 /** Everybody's board after points that came once their question was over; the next reveal would bring them too. */

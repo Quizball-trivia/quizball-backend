@@ -244,13 +244,15 @@ export async function wlSkyCheck<T>(
     // The whole check ends inside the hold, whatever it is waiting for (the model has its own, shorter, limit).
     const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), waitMs + HOLD_MARGIN_MS / 2); });
     let spent = false;
+    let counted = false;
     const checked = (async () => {
       const asked = Number(await redis.get(askedKey) ?? 0);
       spent = asked >= CHECKS_PER_QUESTION;
       return judgeNow(question.prompt, question.matcher, input.typed, {
         pool: 'ranked',
         waitMs: spent ? 0 : waitMs,
-        admitted: () => { void redis.multi().incr(askedKey).expire(askedKey, TTL_SECONDS).exec().catch(() => undefined); },
+        // Called again when the model is too slow: still one check.
+        admitted: () => { if (counted) return; counted = true; void redis.multi().incr(askedKey).expire(askedKey, TTL_SECONDS).exec().catch(() => undefined); },
       }, deps);
     })().catch((error: unknown) => {
       logger.warn({ err: error, attemptId: input.attemptId }, 'WL show: answer check failed');

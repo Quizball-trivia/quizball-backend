@@ -385,6 +385,11 @@ export const harnessService = {
     return row;
   },
 
+  async refreshAccounts(userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'refresh account limits');
+    return harnessRepo.requestAccountRefresh(who(me));
+  },
+
   async setPolicy(key: PolicyKeyParam['key'], value: unknown, userId: string | null | undefined) {
     const me = await hqService.actingMember(userId);
     requireFounder(me, 'change harness policies');

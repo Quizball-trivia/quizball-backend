@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export type FactGateGame = 'darts501' | 'tenable';
 
@@ -10,8 +10,17 @@ export interface FactGateOptions {
   filePath: string;
   targetKind: 'local' | 'staging' | 'production';
   write: boolean;
+  /** Optional path to the loader's undo file (also read from FACT_GATE_UNDO_FILE); defaults to scripts/.snapshots/undo-<game>-<target>-<ts>.json when FACT_GATE_SKIP=1. */
+  undoFile?: string;
   /** Overrides for testing or custom private-store layouts. */
   env?: NodeJS.ProcessEnv;
+}
+
+export interface FactGateResult {
+  ran: boolean;
+  skipped?: boolean;
+  undoFile?: string;
+  summary: string;
 }
 
 const firstExisting = (candidates: readonly (string | undefined)[]): string | null => {
@@ -21,15 +30,56 @@ const firstExisting = (candidates: readonly (string | undefined)[]): string | nu
   return null;
 };
 
+function recordSkipInUndoFile(undoPath: string, record: Record<string, unknown>): void {
+  mkdirSync(dirname(undoPath), { recursive: true });
+  let base: Record<string, unknown> = {};
+  if (existsSync(undoPath)) {
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(undoPath, 'utf8'));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Unreadable or non-JSON file: overwrite with structured undo record rather than losing the audit trail.
+    }
+  }
+  const next = { ...base, factGateSkipped: true, factGateSkipRecord: record };
+  writeFileSync(undoPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+}
+
 /**
  * Runs the private independent fact verifier against a candidate board file before any loader writes to the database.
  * Exits/throws on any figure mismatch (verifier exit code 2) or operational error. Fails closed on `--target production --write`
- * if the verifier or facts database helper is unavailable (unless FACT_GATE_SKIP=1 is explicitly set).
+ * if the verifier or facts database helper is unavailable (unless FACT_GATE_SKIP=1 is explicitly set, in which case it warns
+ * loudly on stderr and records the bypass in the undo file).
  */
-export function assertFactGate(opts: FactGateOptions): { ran: boolean; summary: string } {
+export function assertFactGate(opts: FactGateOptions): FactGateResult {
   const env = opts.env ?? process.env;
   if (env.FACT_GATE_SKIP === '1') {
-    return { ran: false, summary: 'skipped (FACT_GATE_SKIP=1)' };
+    const undoPath = resolve(
+      opts.undoFile
+        ?? env.FACT_GATE_UNDO_FILE
+        ?? join('scripts', '.snapshots', `undo-${opts.game}-${opts.targetKind}-${Date.now()}.json`),
+    );
+    const record = {
+      skippedAt: new Date().toISOString(),
+      game: opts.game,
+      filePath: resolve(opts.filePath),
+      targetKind: opts.targetKind,
+      write: opts.write,
+      reason: 'FACT_GATE_SKIP=1',
+    };
+    recordSkipInUndoFile(undoPath, record);
+    const banner = [
+      '========================================================================',
+      `WARNING: FACT_GATE_SKIP=1 — INDEPENDENT FACT GATE BYPASSED FOR ${opts.game.toUpperCase()}`,
+      `  file: ${record.filePath}`,
+      `  target: ${opts.targetKind}  write: ${String(opts.write)}`,
+      `  recorded in undo file: ${undoPath}`,
+      '========================================================================',
+    ].join('\n');
+    console.warn(banner);
+    return { ran: false, skipped: true, undoFile: undoPath, summary: `skipped (FACT_GATE_SKIP=1; recorded in ${undoPath})` };
   }
   const home = homedir();
   const explicitScript = env.FACT_VERIFY_SCRIPT;

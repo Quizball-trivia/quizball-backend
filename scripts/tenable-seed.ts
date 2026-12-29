@@ -17,7 +17,7 @@ import { parseDaysFile, parsePoolFile, seedDays, seedEntityRelease, seedPlayerMe
 import { assertFactGate } from '../src/modules/harness/fact-gate.js';
 
 function parseArgs(argv: string[]) {
-  const args: { days?: string; pool?: string; entities?: string; playerMeta?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
+  const args: { days?: string; pool?: string; entities?: string; playerMeta?: string; undoFile?: string; target?: PistasSeedTarget; write: boolean; allowCorrection: boolean } = { write: false, allowCorrection: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const value = () => (arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : argv[++i]);
@@ -27,6 +27,7 @@ function parseArgs(argv: string[]) {
     else if (arg.startsWith('--pool')) args.pool = value();
     else if (arg.startsWith('--entities')) args.entities = value();
     else if (arg.startsWith('--player-meta')) args.playerMeta = value();
+    else if (arg.startsWith('--undo-file')) args.undoFile = value();
     else if (arg.startsWith('--target')) {
       const target = value();
       if (!SEED_TARGETS.includes(target as PistasSeedTarget)) throw new Error('--target must be local, staging or production');
@@ -59,13 +60,13 @@ async function main(): Promise<void> {
     } else if (args.days) {
       const days = parseDaysFile(readJson(args.days));
       console.log(`Tenable days: ${days.length} (${days[0].day} to ${days[days.length - 1].day}) -> ${target.label}`);
-      assertFactGate({ game: 'tenable', filePath: args.days, targetKind: target.kind, write: args.write });
+      assertFactGate({ game: 'tenable', filePath: args.days, targetKind: target.kind, write: args.write, undoFile: args.undoFile });
       const outcome = await seedDays(sql, days, { dryRun: !args.write, allowCorrection: args.allowCorrection });
       console.log(`${args.write ? 'Written' : 'Dry run (add --write)'}: ${outcome.fresh} new, ${outcome.unchanged} unchanged, ${outcome.corrected} corrected${outcome.unranked ? `, ${outcome.unranked} ranked runs unranked` : ''}.`);
     } else {
       const lists = parsePoolFile(readJson(args.pool!));
       console.log(`Tenable room lists: ${lists.length} -> ${target.label}`);
-      assertFactGate({ game: 'tenable', filePath: args.pool!, targetKind: target.kind, write: args.write });
+      assertFactGate({ game: 'tenable', filePath: args.pool!, targetKind: target.kind, write: args.write, undoFile: args.undoFile });
       const outcome = await seedPool(sql, lists, { dryRun: !args.write });
       console.log(`${args.write ? 'Written' : 'Dry run (add --write)'}: ${outcome.fresh} new, ${outcome.unchanged} unchanged.`);
     }

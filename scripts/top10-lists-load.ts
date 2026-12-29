@@ -53,7 +53,7 @@ try {
   lists = lists.filter((l) => !unreadable.has(l.key));
   // Lists that share too many names with a room or another day are loaded too, but never given to a day.
   console.log({ toLoad: lists.length, besideWhatWasGivenOut: by((l) => stands(l.key, l.list.slots.map((s) => s.eid))) });
-  if (!undo) assertFactGate({ game: 'tenable', filePath: arg('file')!, targetKind: target.kind, write: process.argv.includes('--write') });
+  if (!undo) assertFactGate({ game: 'tenable', filePath: arg('file')!, targetKind: target.kind, write: process.argv.includes('--write'), undoFile: arg('undo-file') });
   if (!process.argv.includes('--write')) console.log(`Dry run: add --write to ${undo ? 'take them out' : 'load them'}.`);
   else {
     const changed = await sql.begin(async (t) => {

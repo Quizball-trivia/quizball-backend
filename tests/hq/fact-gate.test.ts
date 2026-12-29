@@ -1,7 +1,7 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { assertFactGate } from '../../src/modules/harness/fact-gate.js';
 
 describe('loader fact gate (Darts 501 and Top 10)', () => {
@@ -66,5 +66,43 @@ describe('loader fact gate (Darts 501 and Top 10)', () => {
       env: { ...process.env, FACT_VERIFY_SCRIPT: missing, FACTS_SQL: missing },
     });
     expect(dry.ran).toBe(false);
+  });
+
+  it('warns loudly and writes the bypass into the undo file when FACT_GATE_SKIP=1', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const undoPath = join(dir, 'load-undo.json');
+      writeFileSync(undoPath, JSON.stringify({ previousKeys: ['moon-board'] }));
+      const res = assertFactGate({
+        game: 'darts501',
+        filePath: candidateFile,
+        targetKind: 'production',
+        write: true,
+        undoFile: undoPath,
+        env: { ...process.env, FACT_GATE_SKIP: '1' },
+      });
+      expect(res.ran).toBe(false);
+      expect(res.skipped).toBe(true);
+      expect(res.undoFile).toBe(undoPath);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(String(warn.mock.calls[0]?.[0])).toMatch(/WARNING: FACT_GATE_SKIP=1 — INDEPENDENT FACT GATE BYPASSED FOR DARTS501/);
+      expect(String(warn.mock.calls[0]?.[0])).toContain(undoPath);
+
+      const undo = JSON.parse(readFileSync(undoPath, 'utf8')) as {
+        previousKeys: string[];
+        factGateSkipped: boolean;
+        factGateSkipRecord: { game: string; targetKind: string; write: boolean; reason: string; filePath: string };
+      };
+      expect(undo.previousKeys).toEqual(['moon-board']);
+      expect(undo.factGateSkipped).toBe(true);
+      expect(undo.factGateSkipRecord).toMatchObject({
+        game: 'darts501',
+        targetKind: 'production',
+        write: true,
+        reason: 'FACT_GATE_SKIP=1',
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -6,6 +6,7 @@ import { passChainNow } from '../daily-challenges/daily-challenges.service.js';
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
+import { IMPORTED_MAKER, isImported, notImportedDraftSql } from './harness.import-origin.js';
 import { pacer } from './harness.days.facts.js';
 import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
@@ -278,7 +279,7 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const judge = (row.said.judge ?? {}) as { reasons?: string[]; right?: number | null; why?: string };
   await tx`
     INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, why, model)
-    VALUES ('daily-challenges', 'types', ${row.question_id}, ${TYPE_KINDS[row.kind].name}, ${item.title.slice(0, 600)}, ${json(tx, item.lines)}, ${item.tags}::text[], ${DAILY_MAKER}, 'good', ${judge.reasons ?? []}::text[], ${judge.right ?? null}, ${judge.why ?? ''}, ${model(judge)})
+    VALUES ('daily-challenges', 'types', ${row.question_id}, ${TYPE_KINDS[row.kind].name}, ${item.title.slice(0, 600)}, ${json(tx, item.lines)}, ${item.tags}::text[], ${isImported(row.said) ? IMPORTED_MAKER : DAILY_MAKER}, 'good', ${judge.reasons ?? []}::text[], ${judge.right ?? null}, ${judge.why ?? ''}, ${model(judge)})
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
       verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = '', why = excluded.why, model = excluded.model, read_at = now(), gone = false`;
   return { kind: row.kind, out: false };
@@ -416,7 +417,7 @@ export const dailyTypes = {
     const taken = await alone(async (tx) => {
       const fresh = await rulesNow(tx);
       if (!fresh.on) return 0;
-      const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
+      const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND ${notImportedDraftSql(tx)} AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
       const left = fresh.perDay - today!.n;
       if (left <= 0) return 0;
       const home = await homes(tx);
@@ -512,13 +513,18 @@ export const dailyTypes = {
   },
 
   /** How many of each kind wait, are being checked, went in and were turned down, for the stock page. */
-  async byKind(db: typeof sql = sql): Promise<Map<string, { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null }>> {
+  async byKind(db: typeof sql = sql): Promise<Map<string, { waiting: number; checking: number; live: number; imported: number; refused: number; lastLive: Date | null }>> {
     const home = await homes(db);
-    const rows = await db<Array<{ kind: string; checking: number; live: number; refused: number; last: Date | null }>>`
-      SELECT kind, count(*) FILTER (WHERE state = ANY(${OPEN}::text[]))::int AS checking, count(*) FILTER (WHERE state = 'published')::int AS live, count(*) FILTER (WHERE state = 'refused')::int AS refused, max(published_at) FILTER (WHERE state = 'published') AS last
+    const rows = await db<Array<{ kind: string; checking: number; live: number; imported: number; refused: number; last: Date | null }>>`
+      SELECT kind,
+             count(*) FILTER (WHERE ${notImportedDraftSql(db)} AND state = ANY(${OPEN}::text[]))::int AS checking,
+             count(*) FILTER (WHERE ${notImportedDraftSql(db)} AND state = 'published')::int AS live,
+             count(*) FILTER (WHERE NOT (${notImportedDraftSql(db)}) AND state = 'published')::int AS imported,
+             count(*) FILTER (WHERE ${notImportedDraftSql(db)} AND state = 'refused')::int AS refused,
+             max(published_at) FILTER (WHERE ${notImportedDraftSql(db)} AND state = 'published') AS last
         FROM harness.type_drafts GROUP BY 1`;
     const by = new Map(rows.map((r) => [r.kind, r]));
-    return new Map((await needs(db, home)).map((n) => { const r = by.get(n.kind); return [n.kind, { waiting: n.waiting, checking: r?.checking ?? 0, live: r?.live ?? 0, refused: r?.refused ?? 0, lastLive: r?.last ?? null }]; }));
+    return new Map((await needs(db, home)).map((n) => { const r = by.get(n.kind); return [n.kind, { waiting: n.waiting, checking: r?.checking ?? 0, live: r?.live ?? 0, imported: r?.imported ?? 0, refused: r?.refused ?? 0, lastLive: r?.last ?? null }]; }));
   },
 };
 

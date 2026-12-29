@@ -11,6 +11,7 @@ import { coverage, READ_GAMES, type Coverage } from './harness.days.readers.js';
 import { gameNeeds, refusedLately, type Need, type RefusedLately } from './harness.game-checks.js';
 import { GAMES, SAME_AS, shownAs, type GameGroup, type GameState } from './harness.games.js';
 import { GAME_SHELVES, SHELVES, shelfWords, whyFailed, type ShelfDef, type ShelfGroup, type ShelfKey, type ShelfPage, type ShelfQuery } from './harness.game-shelves.js';
+import { notImportedDraftRaw, notImportedItemRaw } from './harness.import-origin.js';
 import { makerIsOn } from './harness.maker-switches.js';
 import { qualityReader, type GameQuality } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
@@ -181,7 +182,7 @@ const COUNT_KEY: Readonly<Record<string, string>> = {
 const countKey = (game: string) => COUNT_KEY[game] ?? `days:${game}`;
 
 /** One row per place: what is live, in how many groups, and what was added on each of the last days. Read at most every ten minutes. */
-async function counts(): Promise<Map<string, Counted>> {
+export async function gameLineCounts(): Promise<Map<string, Counted>> {
   const columns = await sql<Array<{ t: string }>>`
     SELECT table_name AS t FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'created_at' AND table_name = ANY(${DAILY_GAMES.map((g) => g.table)})`;
   const dated = new Set(columns.map((c) => c.t));
@@ -214,11 +215,11 @@ async function counts(): Promise<Map<string, Counted>> {
     await sql.unsafe<Array<{ key: string; day: string; n: number }>>(places.map((p) => p.recent).join(' UNION ALL ')),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.items i JOIN questions q ON q.id = i.question_id
-       WHERE i.stage = 'live' AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
+       WHERE i.stage = 'live' AND ${notImportedItemRaw('i')} AND q.status = 'published' AND q.visibility = 'public' AND q.type = 'mcq_single' AND ${recent('q.created_at')}
          AND (q.created_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
     await sql.unsafe<Array<{ n: number }>>(`
       SELECT count(*)::int AS n FROM harness.type_drafts d JOIN questions q ON q.id = d.question_id AND q.status = 'published' AND q.visibility = 'public'
-       WHERE d.state = 'published' AND (d.published_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
+       WHERE d.state = 'published' AND ${notImportedDraftRaw('d')} AND (d.published_at AT TIME ZONE 'Asia/Tbilisi')::date > (now() AT TIME ZONE 'Asia/Tbilisi')::date - ${DAYS}`),
   ];
   return new Map(totals.map((t) => [t.key, {
     stock: t.stock, groups: t.groups, last: t.last ? new Date(t.last).toISOString() : null,
@@ -308,7 +309,7 @@ async function read(now: Date): Promise<GameLines> {
   // One after another: the database lets only so many reads wait at once, and players' reads come first.
   const parts = await contentFlow.parts(now);
   const map = await contentMap.overview(14, now);
-  const found: Read = { counted: await countsCache.get('counts', counts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }),
+  const found: Read = { counted: await countsCache.get('counts', gameLineCounts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }),
     refused: await refusedLately().catch((error: unknown) => { logger.warn({ err: error }, 'What the check of refused answers said is unavailable'); return new Map(); }),
     coverage: await coverage(now).catch((error: unknown) => { logger.warn({ err: error }, 'How far the stored days are checked is unavailable'); return null; }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));

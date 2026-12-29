@@ -38,6 +38,12 @@ export class AuctionMatchLockUnavailableError extends AuctionStateStoreError {
   }
 }
 
+export class AuctionPresenceChangedError extends AuctionStateStoreError {
+  constructor(matchId: string) {
+    super(`Auction presence changed before save: ${matchId}`);
+  }
+}
+
 // The initial write must observe the claim and publish the state atomically.
 // Recovery fences this writer before probing both stores and refunding a debit.
 const CREATE_CLAIMED_MATCH = `
@@ -55,14 +61,32 @@ export interface AuctionHeldLock {
   version: number;
 }
 
+/** Optional atomic check that a player's presence generation has not advanced since the decision was made. */
+export interface AuctionPresenceFence {
+  key: string;
+  expected: number;
+}
+
 // A process that stands still for longer than the lock lives comes back to write over whatever was saved meanwhile.
-// So the write itself checks: still our lock, or a lock that ran out with nobody having changed the match since; and a
-// match deleted meanwhile stays deleted.
+// So the write itself checks atomically:
+//   0             -> lock lost to another owner, match deleted, or lock expired and version moved on
+//  {-1, actual}   -> held lock still ours, but stored version drifted unexpectedly (reports observed version)
+//  -2             -> presence generation changed (or expired/missing) before save
+//   1             -> saved
 const SAVE_UNDER_LOCK = `
 local owner = redis.call('GET', KEYS[1])
 if owner and owner ~= ARGV[1] then return 0 end
-if redis.call('EXISTS', KEYS[2]) == 0 then return 0 end
-if not owner and cjson.decode(redis.call('GET', KEYS[2])).version ~= tonumber(ARGV[2]) then return 0 end
+local raw = redis.call('GET', KEYS[2])
+if not raw then return 0 end
+local actual = cjson.decode(raw).version
+if actual ~= tonumber(ARGV[2]) then
+  if not owner then return 0 end
+  return {-1, actual}
+end
+if #KEYS >= 3 then
+  local cur = tonumber(redis.call('GET', KEYS[3]))
+  if not cur or cur ~= tonumber(ARGV[5]) then return -2 end
+end
 redis.call('SET', KEYS[2], ARGV[3], 'EX', ARGV[4])
 return 1
 `;
@@ -71,16 +95,26 @@ export async function saveAuctionBlob(
   key: string,
   state: { matchId: string },
   ttl: number,
-  options: { claimKey?: string; heldLock?: AuctionHeldLock } = {}
+  options: { claimKey?: string; heldLock?: AuctionHeldLock; presenceFence?: AuctionPresenceFence } = {}
 ) {
   const redis = requireRedis();
   const body = JSON.stringify(state);
-  const { claimKey, heldLock } = options;
+  const { claimKey, heldLock, presenceFence } = options;
   if (heldLock) {
+    const keys = presenceFence ? [heldLock.key, key, presenceFence.key] : [heldLock.key, key];
+    const args = presenceFence
+      ? [heldLock.token, String(heldLock.version), body, String(ttl), String(presenceFence.expected)]
+      : [heldLock.token, String(heldLock.version), body, String(ttl)];
     const written = await redis.eval(SAVE_UNDER_LOCK, {
-      keys: [heldLock.key, key],
-      arguments: [heldLock.token, String(heldLock.version), body, String(ttl)],
+      keys,
+      arguments: args,
     });
+    if (Array.isArray(written) && Number(written[0]) === -1) {
+      const observed = typeof written[1] === 'number' && Number.isFinite(written[1]) ? written[1] : null;
+      throw new AuctionMatchStateStaleError(state.matchId, heldLock.version, observed);
+    }
+    if (written === -2) throw new AuctionPresenceChangedError(state.matchId);
+    if (written === -1) throw new AuctionMatchStateStaleError(state.matchId, heldLock.version, null);
     if (written !== 1) throw new AuctionMatchLockUnavailableError(state.matchId);
     return;
   }
@@ -98,6 +132,7 @@ export async function saveAuctionBlob(
 export interface SaveAuctionMatchStateOptions {
   claimKey?: string;
   heldLock?: AuctionHeldLock;
+  presenceFence?: AuctionPresenceFence;
   expectedVersion?: number;
   now?: Date;
 }

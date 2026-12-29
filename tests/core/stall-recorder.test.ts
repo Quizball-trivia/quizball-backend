@@ -18,17 +18,21 @@ it('names the function that made a server stand still', { timeout: 30_000 }, () 
     writeFileSync(join(dir, 'server.js'), `
       import { startStallRecorder } from './stall-recorder.js';
       const keep = setInterval(() => undefined, 1_000);
-      const stop = startStallRecorder({ onReport: async (report) => { console.log(JSON.stringify(report)); clearInterval(keep); await stop(); } });
+      let hooks = 0;
+      const hook = Error.prepareStackTrace = (error) => { hooks += 1; throw error; };
+      const stop = startStallRecorder({ onReport: async (report) => { console.log(JSON.stringify({ ...report, hooks, back: Error.prepareStackTrace === hook })); clearInterval(keep); await stop(); } });
       function sortEveryName() { const end = Date.now() + 900; while (Date.now() < end) JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ i }))); }
       setTimeout(function refreshTimer() { sortEveryName(); }, 1_500);
     `);
     const { stdout, stderr, status } = spawnSync(process.execPath, [join(dir, 'server.js')], { encoding: 'utf8', timeout: 25_000 });
     expect(stderr).toBe('');
     expect(status).toBe(0);
-    const report = JSON.parse(stdout) as { stoppedMs: number; under: string[] };
+    const report = JSON.parse(stdout) as { stoppedMs: number; under: string[]; hooks: number; back: boolean };
+    // The process's own way of writing stacks is not run in the middle of its work, and is still there afterwards.
+    expect(report).toMatchObject({ hooks: 0, back: true });
     expect(report.stoppedMs).toBeGreaterThanOrEqual(400);
     // The engine may have folded the function into the timer that called it: either name leads to the place.
-    expect(report.under[0]).toMatch(/(sortEveryName|refreshTimer) .*server\.js:[56]/);
+    expect(report.under[0]).toMatch(/(sortEveryName|refreshTimer) .*server\.js:[78]/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

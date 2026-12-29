@@ -1,12 +1,14 @@
 const TOP = 6;
 
-/** One line of a stack: "sortNames names/names.js:10". Null for lines of the engine, of Node and of the question itself. */
-function place(line: string): { text: string; own: boolean } | null {
-  const found = /^\s*at (?:async )?(?:(.+?) \()?(?:file:\/\/)?([^()\s]+?):(\d+):\d+\)?$/.exec(line);
-  if (!found || found[2] === '<anonymous>') return null;
-  const [, name, file, row] = found;
+/** Function names are code; one that does not look like it (a computed name) is not written down. */
+const CODE_NAME = /^[\w$.<> ]{1,80}$/;
+
+/** One frame, "name|file|line". Null for the engine's own frames and those of the question itself, which have no file. */
+function place(frame: string): { text: string; own: boolean } | null {
+  const [name, file, line] = frame.split('|');
+  if (!file) return null;
   return {
-    text: `${name ?? '(anonymous)'} ${file.split(/[\\/]/).slice(-2).join('/')}:${row}`,
+    text: `${!name ? '(anonymous)' : CODE_NAME.test(name) ? name : '(name hidden)'} ${file.split(/[\\/]/).slice(-2).join('/')}:${line}`,
     own: !file.startsWith('node:') && !file.includes('/node_modules/'),
   };
 }
@@ -14,7 +16,8 @@ function place(line: string): { text: string; own: boolean } | null {
 /**
  * Where a server stood still, from the stacks seen meanwhile: the innermost function, and our own functions around it,
  * each with the share of looks it was seen in. `looks: 0` means native code that answers no question (one long sort,
- * JSON.parse or memory clean-up), or a machine that gave the server no time at all.
+ * JSON.parse or memory clean-up), or a machine that gave the server no time at all. The same goes for the part of a stop
+ * the report calls `noAnswerMs`: what was seen after it may be what came next, not what held the server up.
  */
 export function describeStall(stacks: readonly string[]): { looks: number; inside: string[]; under: string[]; stack: string[] } {
   const inside = new Map<string, number>();

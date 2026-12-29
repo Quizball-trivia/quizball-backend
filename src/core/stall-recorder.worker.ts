@@ -8,8 +8,19 @@ const LOOK_MS = 50;
 const MAX_LOOKS = 40;
 /** After a report the next one waits, so a bad minute costs a handful of reports, not hundreds. */
 const REST_MS = 10_000;
-/** Run by the main thread on top of whatever holds it up, so the stack it sees is that. Leaves nothing behind. */
-const WHERE = '(() => { const limit = Error.stackTraceLimit; Error.stackTraceLimit = 60; try { return String(new Error().stack); } finally { Error.stackTraceLimit = limit; } })()';
+/**
+ * Run by the main thread on top of whatever holds it up, so the stack it sees is that. It formats the stack itself: the
+ * process's own hooks for that (tracing, source maps) must not run in the middle of interrupted code. It puts back what
+ * it changed and never throws.
+ */
+const WHERE = `(() => {
+  const limit = Error.stackTraceLimit, hook = Error.prepareStackTrace;
+  try {
+    Error.stackTraceLimit = 60;
+    Error.prepareStackTrace = (_, frames) => frames.map((f) => (f.getFunctionName() || '') + '|' + (f.getFileName() || '') + '|' + f.getLineNumber()).join('\\n');
+    return String(new Error().stack);
+  } catch { return ''; } finally { Error.prepareStackTrace = hook; Error.stackTraceLimit = limit; }
+})()`;
 const lastBeat = new Float64Array(beat);
 const session = new Session();
 const pause = (ms: number) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -31,9 +42,12 @@ async function watch(): Promise<void> {
     const stuckAt = lastBeat[0];
     if (Date.now() - stuckAt < noticeMs) continue;
     const stacks: string[] = [];
+    let noAnswerMs = 0;
     // One question at a time: while native code runs none is answered, and they must not pile up.
     for (let looks = 0; looks < MAX_LOOKS && lastBeat[0] === stuckAt; looks += 1) {
+      const askedAt = Date.now();
       const stack = await ask();
+      noAnswerMs = Math.max(noAnswerMs, Date.now() - askedAt);
       if (stack && lastBeat[0] === stuckAt) stacks.push(stack);
       await pause(LOOK_MS);
     }
@@ -41,7 +55,7 @@ async function watch(): Promise<void> {
     const stoppedMs = Math.round(lastBeat[0] - stuckAt);
     if (stoppedMs < stallMs) continue;
     reports += 1;
-    parentPort?.postMessage({ stoppedMs, ...describeStall(stacks) });
+    parentPort?.postMessage({ stoppedMs, noAnswerMs, ...describeStall(stacks) });
     await pause(REST_MS);
   }
   session.disconnect();

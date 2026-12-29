@@ -4,6 +4,12 @@ import { sql } from '../../src/db/index.js';
 import { footballGridTypeaheadController, resetFootballGridTypeaheadCache } from '../../src/modules/football-grid/football-grid-typeahead.controller.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
+// Another fingerprint each time unless a test says otherwise: the names are read again.
+const roster = vi.hoisted(() => { let reads = 0; return { fingerprint: async () => `f${reads += 1}` }; });
+vi.mock('../../src/modules/football-grid/football-grid-roster.repo.js', async () => {
+  const { sql } = await import('../../src/db/index.js');
+  return { footballGridRosterRepo: { published: () => (sql as unknown as () => unknown)(), fingerprint: () => roster.fingerprint() } };
+});
 vi.mock('../../src/modules/football-grid/football-grid-eligibility.repo.js', () => ({
   footballGridEligibilityRepo: { getUsableRosterPlayers: async () => [] },
 }));

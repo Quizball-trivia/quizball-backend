@@ -16,6 +16,11 @@ export type GridSuggestion = { id: string; nameEn: string } & Partial<Record<Lan
 
 /** Of several footballers of one name, how many get a line of their own. */
 const NAMESAKE_LINES = 3;
+/** Nobody wrote prices down for those who played before this: a man without one counts as this well known among his namesakes. */
+const BEFORE_PRICES = { born: 1979, fame: 20_000_000 };
+/** Pure: how well known he is, only to put the men of one name in order. `worth`: his highest price in euros. */
+export const namesakeFame = (worth: number | null | undefined, born: number | null | undefined): number =>
+  worth ? worth : born && born <= BEFORE_PRICES.born ? BEFORE_PRICES.fame : 0;
 const NO_FACTS: ReadonlyMap<string, FootballGridTypeaheadFacts> = new Map();
 
 /**
@@ -62,10 +67,12 @@ export class GridSuggestIndex {
     /** Position in the order equally good matches are shown: the shorter English name first, then by alphabet. */
     private readonly order: Uint32Array,
     private readonly facts: ReadonlyMap<string, FootballGridTypeaheadFacts>,
+    /** How well known each is, by his place in `players`: only for the order of men of one name. */
+    private readonly fame: readonly number[],
   ) {}
 
   /** Built in slices, so a roster of tens of thousands never holds up the games on this process. */
-  static async build(players: readonly FootballGridTypeaheadPlayer[], facts: ReadonlyMap<string, FootballGridTypeaheadFacts> = NO_FACTS): Promise<GridSuggestIndex> {
+  static async build(players: readonly FootballGridTypeaheadPlayer[], facts: ReadonlyMap<string, FootballGridTypeaheadFacts> = NO_FACTS, fame: ReadonlyMap<string, number> = new Map()): Promise<GridSuggestIndex> {
     const pause = () => new Promise<void>((resolve) => { setImmediate(resolve); });
     const names: string[][] = [];
     const holders = new Map<string, number[]>();
@@ -100,7 +107,7 @@ export class GridSuggestIndex {
     const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length || a - b);
     const order = new Uint32Array(players.length);
     sorted.forEach((player, position) => { order[player] = position; });
-    return new GridSuggestIndex(players, names, words, postings, order, facts);
+    return new GridSuggestIndex(players, names, words, postings, order, facts, players.map((player) => fame.get(player.id) ?? 0));
   }
 
   private lowerBound(text: string): number {
@@ -154,22 +161,25 @@ export class GridSuggestIndex {
     /** The lines already given to each name: the same footballer listed twice stays one line. */
     const shown = new Map<string, GridSuggestion[]>();
     const result: GridSuggestion[] = [];
+    const lineOf = (player: number): GridSuggestion => {
+      const { id, nameEn, ...names } = this.players[player];
+      const own = field && field !== 'nameEn' ? names[field] : null;
+      return { id, nameEn, ...(field && own ? { [field]: own } : {}), ...this.facts.get(id) };
+    };
+    // His English name is the first of his normalized names (Kaká is Kaka).
+    const nameOf = (player: number) => this.names[player][0] ?? normalizeGridSearchText(this.players[player].nameEn);
     // Two records of one name are one line unless their facts show two footballers: then each has his own (the tap
     // says which is meant), a few at most so one common name cannot fill the list.
     for (const { player } of found) {
-      const { id, nameEn, ...names } = this.players[player];
-      // His English name is the first of his normalized names.
-      const key = this.names[player][0] ?? normalizeGridSearchText(nameEn);
-      const facts = this.facts.get(id);
+      const key = nameOf(player);
       const same = shown.get(key);
-      if (same && (same.length >= NAMESAKE_LINES || !same.every((line) => distinctFootballers(this.facts.get(line.id), facts)))) continue;
+      if (same && (same.length >= NAMESAKE_LINES || !same.every((line) => distinctFootballers(this.facts.get(line.id), this.facts.get(this.players[player].id))))) continue;
       if (result.length >= limit) {
         // The list is full: only whether a line shown has a namesake left out still matters.
         if (same) for (const line of same) line.twin = true;
         continue;
       }
-      const own = field && field !== 'nameEn' ? names[field] : null;
-      const line: GridSuggestion = { id, nameEn, ...(field && own ? { [field]: own } : {}), ...facts };
+      const line = lineOf(player);
       if (same) {
         line.twin = true;
         for (const other of same) other.twin = true;
@@ -178,6 +188,28 @@ export class GridSuggestIndex {
         shown.set(key, [line]);
       }
       result.push(line);
+    }
+    // The list stands. Only who of one name gets its lines is chosen now: the best known, so he is never the one left out.
+    const men = new Map<string, number[]>();
+    for (const { player } of found) {
+      const key = nameOf(player);
+      if (!shown.has(key)) continue;
+      const own = men.get(key);
+      if (own) own.push(player); else men.set(key, [player]);
+    }
+    for (const [key, lines] of shown) {
+      const all = men.get(key)!;
+      if (all.length < 2 || !all.some((player) => this.fame[player] > 0)) continue;
+      const chosen: number[] = [];
+      for (const player of all.sort((a, b) => this.fame[b] - this.fame[a])) {
+        if (chosen.length === lines.length) break;
+        // A line that says "one of several" must also say which one.
+        if (lines[0].twin && !all.some((other) => distinctFootballers(this.facts.get(this.players[other].id), this.facts.get(this.players[player].id)))) continue;
+        if (chosen.every((other) => distinctFootballers(this.facts.get(this.players[other].id), this.facts.get(this.players[player].id)))) chosen.push(player);
+      }
+      // Fewer than before when a famous record lacks the facts that tell him apart: then the lines stay as they are.
+      if (chosen.length < lines.length) continue;
+      lines.map((line) => result.indexOf(line)).forEach((at, n) => { result[at] = { ...lineOf(chosen[n]), ...(lines[n].twin ? { twin: true as const } : {}) }; });
     }
     return result;
   }

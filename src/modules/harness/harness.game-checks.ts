@@ -1,4 +1,5 @@
 import { sql } from '../../db/index.js';
+import { REPORT_GAMES } from '../game-reports/game-reports.schemas.js';
 import type { Coverage } from './harness.days.readers.js';
 import { byNewGame } from '../games/new-games.js';
 import { GAMES, type GameState } from './harness.games.js';
@@ -19,7 +20,7 @@ interface GameChecks {
   typed: readonly string[] | null;
   /** A loop of its own reads the typed answers again: its id in harness.makers.list.ts, and what it does. */
   readBy?: { maker: string; says: string };
-  /** How a player reports a mistake from inside the game. Null: only by writing to us. */
+  /** Another way to report a mistake than the flag, which the games of REPORT_GAMES have. */
   reports: string | null;
 }
 
@@ -51,7 +52,7 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   'name-chain': { checkedBy: BY_CODE, typed: ['name-chain'], reports: REFUSED },
   'grid-daily': { checkedBy: BY_CODE, typed: ['daily-tic-tac-toe'], reports: REFUSED },
   ultimo: { checkedBy: TWO_AIS, typed: ['ultimo'], reports: null },
-  'daily-challenges': { checkedBy: TWO_AIS, typed: ['who-am-i', 'pass-chain'], reports: null },
+  'daily-challenges': { checkedBy: TWO_AIS, typed: ['who-am-i', 'pass-chain', 'countdown', 'career-path'], reports: null },
   aproximado: { checkedBy: TWO_AIS, typed: null, reports: null },
   'party-quiz': { checkedBy: TWO_AIS, typed: null, reports: null },
   duels: { checkedBy: 'Checked in the daily games it comes from', typed: ['ultimo', 'pistas'], reports: null },
@@ -65,6 +66,23 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   'partner-games': { checkedBy: 'Checked in our own games first', typed: [], reports: null },
   ...byNewGame((g) => ({ checkedBy: DAY_READ, typed: g.typed ? [] : null, reports: 'A flag in the game' })),
 };
+
+/**
+ * The games with the flag whose reports only a person can read: the checkers get no text to look up (a name on a card, a
+ * day drawn from records). For "I was right" there is the daily check of refused answers.
+ */
+const PERSON_READS: ReadonlySet<string> = new Set(['auction', 'football-grid', 'draft', 'football-race', 'name-chain', 'grid-daily', 'football-treble']);
+/** Two ways to play it, and what is reported in one of them has no text to look up. */
+const PERSON_READS_SOME: Readonly<Record<string, string>> = { codenames: 'What is reported in a game with friends goes to a person', ultimo: 'What is reported in the daily goes to a person' };
+/** Duels are played with the flag of the game they are made of. */
+const flagged = (key: string) => key === 'duels' || (REPORT_GAMES as readonly string[]).includes(key);
+
+/** Pure: how players say that something is wrong, and who reads it. `reads`: the Report Reader is switched on. */
+function reportsOf(key: string, extra: string | null, reads: boolean): Need {
+  if (!flagged(key)) return extra ? { key: 'reports', state: 'ok', says: extra } : { key: 'reports', state: 'missing', says: 'No button in the game' };
+  if (!reads) return { key: 'reports', state: 'missing', says: 'A flag in the game on the website, but nobody reads the reports: the Report Reader is switched off' };
+  return { key: 'reports', state: 'ok', says: `A flag in the game on the website. ${PERSON_READS.has(key) ? 'A person reads the reports: HQ, Content, Refused answers' : `Two AIs of different makers check the reports at night. What they cannot judge, or do not get to in 2 days, goes to a person${PERSON_READS_SOME[key] ? `. ${PERSON_READS_SOME[key]}` : ''}`}` };
+}
 
 /** What the last days of the refused-answer check say of one game. */
 export interface RefusedLately { day: string; refused: number; judged: number; right: number }
@@ -100,7 +118,7 @@ export function gameNeeds(key: string, { alone, makes, refused, runs = () => tru
       : days?.next ? { key: 'checked', state: 'missing', says: uncovered(days) }
       : c.checkedBy ? { key: 'checked', state: 'ok', says: c.checkedBy } : { key: 'checked', state: 'missing', says: 'Nobody looks at it first' },
     answers,
-    c.reports ? { key: 'reports', state: 'ok', says: c.reports } : { key: 'reports', state: 'missing', says: 'No button in the game' },
+    reportsOf(key, c.reports, runs('report-reader')),
   ];
 }
 

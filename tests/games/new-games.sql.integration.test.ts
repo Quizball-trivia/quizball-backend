@@ -4,14 +4,16 @@ import { join } from 'node:path';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-// Real-Postgres CI regression for supabase/migrations/20261231100000_new_daily_games.sql.
+// Real-Postgres CI regression for supabase/templates/new_daily_games.sql (the template migration
+// promoted into supabase/migrations/ when the first new daily game is registered).
 // Uses the same throwaway Postgres 16 superuser URL as `npm run test:hq-sql` (HQ_SQL_TEST_DB_URL),
-// creates an isolated database `new_games_sql_test`, applies the real migrations, verifies the empty
-// registry, `harness.add_daily_game(...)`, `hq.daily_coverage()`, `harness.new_game_runs`, and
-// `hq.activity_source_linked(...)`, and drops the database afterwards.
+// creates an isolated database `new_games_sql_test`, compares existing reporting before & after applying
+// the template, verifies `harness.add_daily_game(...)`, `hq.daily_coverage()`, `audience.activity()`,
+// `harness.new_game_runs`, and `hq.activity_source_linked(...)`, and drops the database afterwards.
 const ADMIN_URL = process.env.HQ_SQL_TEST_DB_URL;
 const DB_NAME = 'new_games_sql_test';
 const MIGRATIONS_DIR = join(__dirname, '../../supabase/migrations');
+const TEMPLATE_SQL = join(__dirname, '../../supabase/templates/new_daily_games.sql');
 
 const STUBS = `
 DO $$ BEGIN
@@ -60,9 +62,10 @@ CREATE TABLE public.football_grid_matches (id uuid DEFAULT gen_random_uuid(), ma
 
 type Sql = ReturnType<typeof postgres>;
 
-describe.skipIf(!ADMIN_URL)('new_daily_games migration on real Postgres (CI)', () => {
+describe.skipIf(!ADMIN_URL)('new_daily_games template migration on real Postgres (CI)', () => {
   let admin: Sql;
   let sql: Sql;
+  let beforeCoveragePistas: { game: string; missing_next_14_days: number; runs_out_on: string } | undefined;
 
   beforeAll(async () => {
     admin = postgres(ADMIN_URL!, { max: 1, onnotice: () => {} });
@@ -75,7 +78,12 @@ describe.skipIf(!ADMIN_URL)('new_daily_games migration on real Postgres (CI)', (
     const hqFiles = readdirSync(MIGRATIONS_DIR).filter((f) => /^\d+_hq_.*\.sql$/.test(f)).sort();
     for (const f of hqFiles) await loader.unsafe(readFileSync(join(MIGRATIONS_DIR, f), 'utf8'));
     await loader.unsafe(readFileSync(join(MIGRATIONS_DIR, '20261210120100_activity_sky_shot.sql'), 'utf8'));
-    await loader.unsafe(readFileSync(join(MIGRATIONS_DIR, '20261231100000_new_daily_games.sql'), 'utf8'));
+    // Snapshot existing reporting BEFORE applying the template migration
+    const [{ today }] = await loader<Array<{ today: string }>>`SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date::text AS today`;
+    await loader`INSERT INTO public.pistas_days (day) VALUES (${today}::date + 1) ON CONFLICT DO NOTHING`;
+    beforeCoveragePistas = (await loader<Array<{ of: Array<{ game: string; missing_next_14_days: number; runs_out_on: string }> }>>`SELECT hq.daily_coverage() AS of`)[0]!
+      .of.find((g) => g.game === 'pistas');
+    await loader.unsafe(readFileSync(TEMPLATE_SQL, 'utf8'));
     await loader.end();
     sql = postgres(url.toString(), { max: 2, onnotice: () => {} });
   }, 120_000);
@@ -90,15 +98,15 @@ describe.skipIf(!ADMIN_URL)('new_daily_games migration on real Postgres (CI)', (
     (await sql<Array<{ of: Array<{ game: string; missing_next_14_days: number; runs_out_on: string }> }>>`SELECT hq.daily_coverage() AS of`)[0]!
       .of.find((g) => g.game === name);
 
-  it('keeps existing games strict on missing today when the new-games registry is empty', async () => {
+  it('preserves existing daily_coverage and activity identically when the new-games registry is empty', async () => {
     expect(await sql`SELECT * FROM harness.new_games`).toEqual([]);
     expect(await sql`SELECT * FROM harness.new_game_runs`).toEqual([]);
     const [{ today }] = await sql<Array<{ today: string }>>`SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date::text AS today`;
-    await sql`INSERT INTO public.pistas_days (day) VALUES (${today}::date + 1) ON CONFLICT DO NOTHING`;
     const pistas = await coverage('pistas');
-    expect(pistas).toBeDefined();
+    expect(pistas).toEqual(beforeCoveragePistas);
     expect(pistas!.missing_next_14_days).toBeGreaterThanOrEqual(1);
     expect(pistas!.runs_out_on).toBe(today);
+    expect(await sql`SELECT * FROM audience.activity(now() - interval '1 hour', now() + interval '1 hour') WHERE mode = 'moon_ball'`).toEqual([]);
   });
 
   it('creates tables, default-off policies, scoped coverage, and activity wiring via harness.add_daily_game', async () => {

@@ -250,12 +250,25 @@ export function findDailyGameRegistrations(migrations: readonly string[]): Daily
       if (!isPunct(stmt.at(-1), ')')) continue;
       const inner = stmt.slice(5, -1);
       const args = parseCallArgs(inner);
-      if (!args || args.length !== 4) {
-        out.push({ key: null, name: null, ahead: null, starts: null, valid: false, reason: `expected 4 arguments, got ${args?.length ?? 'malformed'}` });
+      if (!args || args.length < 1 || args.length > 4) {
+        out.push({ key: null, name: null, ahead: null, starts: null, valid: false, reason: `expected 4 explicit arguments (key, name, ahead, starts), got ${args?.length ?? 'malformed'}` });
         continue;
       }
-      const [aKey, aName, aAhead, aStarts] = args.map(stripTypeCast);
+      const stripped = args.map(stripTypeCast);
+      const aKey = stripped[0];
       const key = aKey!.length === 1 && aKey![0]!.kind === 'string' ? aKey![0]!.value : null;
+      if (stripped.length !== 4) {
+        out.push({
+          key,
+          name: stripped[1]?.length === 1 && stripped[1]![0]!.kind === 'string' ? stripped[1]![0]!.value : null,
+          ahead: stripped[2]?.length === 1 && stripped[2]![0]!.kind === 'number' && /^\d+$/.test(stripped[2]![0]!.value) ? Number(stripped[2]![0]!.value) : null,
+          starts: null,
+          valid: false,
+          reason: `expected 4 explicit arguments (key, name, ahead, starts), got ${stripped.length} (default arguments are not allowed)`,
+        });
+        continue;
+      }
+      const [, aName, aAhead, aStarts] = stripped;
       const name = aName!.length === 1 && aName![0]!.kind === 'string' ? aName![0]!.value : null;
       const ahead = aAhead!.length === 1 && aAhead![0]!.kind === 'number' && /^\d+$/.test(aAhead![0]!.value) ? Number(aAhead![0]!.value) : null;
       const starts = aStarts!.length === 1 && aStarts![0]!.kind === 'string' ? aStarts![0]!.value : null;

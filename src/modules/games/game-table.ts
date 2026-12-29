@@ -125,7 +125,7 @@ export const GAME_TABLE = {
   'tic-tac-toe': {
     name: 'Tic Tac Toe', ids: { hq: 'football-grid', cards: ['mini-football-grid'], reports: ['football-grid'], typed: ['tic-tac-toe'] },
     duties: {
-      writer: maker('hand-ttt'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts#refuses a fact without evidence', 'the football database'), sense: open('G01'),
+      writer: maker('hand-ttt'), facts: open('G70'), sense: open('G01'),
       languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: notNeeded('its boards are dealt again and again'), alarm: place("src/modules/harness/harness.output.ts#of('football-grid', ttt"), page: listed, reports: listed,
       typed: listed, undo: place('src/modules/football-grid/football-grid-hq.repo.ts#offBoards'), stuck: place('src/realtime/services/stale-match-sweeper.service.ts#footballGridService.cancelAdministratively'),
     },
@@ -170,7 +170,7 @@ export const GAME_TABLE = {
   'daily-tic-tac-toe': {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/football-grid/football-grid-judge-builder.test.ts#refuses a fact without evidence', 'the boards of Tic Tac Toe'), sense: open('G22'),
+      writer: maker('draw'), facts: open('G71'), sense: open('G22'),
       languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G23'), stuck: ALONE,
     },
   },
@@ -220,7 +220,7 @@ export const GAME_TABLE = {
   'played-for-both': {
     name: 'Played for Both', ids: { hq: 'shared-player', room: 'shared_player', cards: ['shared-player'], reports: ['shared-player'], typed: ['played-for-both'], tables: ['shared_player_days', 'shared_player_runs'] },
     duties: {
-      writer: maker('draw'), facts: code('tests/hq/harness.days.pairs.test.ts#reads a club the answer set holds twice as one club, and leaves out clubs the game has no reviewed list for', 'the checked answers of Tic Tac Toe'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK, page: listed,
+      writer: maker('draw'), facts: open('G72'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK, page: listed,
       reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },

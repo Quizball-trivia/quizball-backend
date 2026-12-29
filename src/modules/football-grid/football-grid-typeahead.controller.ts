@@ -6,7 +6,7 @@ import { loadIndex, sortedRuns } from '../../core/index-build.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { setFootballGridRosterNames } from './football-grid-roster-names.js';
 import { footballGridRosterRepo, type RosterFactsRow } from './football-grid-roster.repo.js';
-import { fillSuggestions, GRID_SUGGEST_LIMIT, GridSuggestIndex } from './football-grid-suggest.js';
+import { fillSuggestions, GRID_SUGGEST_LIMIT, GridSuggestIndex, namesakeFame } from './football-grid-suggest.js';
 
 export interface FootballGridTypeaheadPlayer {
   id: string;
@@ -33,8 +33,12 @@ interface TypeaheadPayload {
   releaseId: string;
   /** Every published release that contributed players; the cache key, since any of them can change the roster. */
   releaseKey: string;
+  /** The key of the search index alone: the roster, and who is well known among men of one name. Never sent. */
+  searchKey: string;
   players: FootballGridTypeaheadPlayer[];
   facts: ReadonlyMap<string, FootballGridTypeaheadFacts>;
+  /** Only for the order of men of one name; never sent. */
+  fame: ReadonlyMap<string, number>;
 }
 
 function factsOf(row: RosterFactsRow): FootballGridTypeaheadFacts | null {
@@ -51,8 +55,8 @@ function factsOf(row: RosterFactsRow): FootballGridTypeaheadFacts | null {
 }
 
 /** The search index of the roster in use. The one before it answers until the new one is built. */
-let search: { releaseKey: string; index: GridSuggestIndex } | null = null;
-let building: { releaseKey: string; index: Promise<GridSuggestIndex> } | null = null;
+let search: { searchKey: string; index: GridSuggestIndex } | null = null;
+let building: { searchKey: string; index: Promise<GridSuggestIndex> } | null = null;
 
 /** The little-known footballers of the answers in use. An answer list never changes, so each is read once per process. */
 const LITTLE_KNOWN_PAGE = 5_000;
@@ -97,12 +101,15 @@ function* buildPayload(
   // Footballers a shared judge version can credit, whether or not any release lists them (a player added by a fact,
   // or one the generator dropped for lacking a Georgian name). Still a general roster: nothing per cell.
   const facts = new Map<string, FootballGridTypeaheadFacts>();
+  const fame = new Map<string, number>();
+  const remember = (id: string, row: RosterFactsRow) => { const n = namesakeFame(Number(row.peak_value_eur) || null, Number(row.born) || null); if (n > 0) fame.set(id, n); };
   let done = 0;
   for (const row of rows) {
     if (++done % SLICE === 0) yield;
     byId.set(row.id, { id: row.id, nameEn: row.name_en, nameKa: row.name_ka, nameRu: row.name_ru, nameEl: row.name_el, nameAr: row.name_ar });
     const known = factsOf(row);
     if (known) facts.set(row.id, known);
+    remember(row.id, row);
   }
   for (const { facts: known, ...player } of usable) {
     if (++done % SLICE === 0) yield;
@@ -111,6 +118,7 @@ function* buildPayload(
     else byId.set(player.id, { ...listed, nameKa: listed.nameKa ?? player.nameKa, nameRu: listed.nameRu ?? player.nameRu, nameEl: listed.nameEl ?? player.nameEl, nameAr: listed.nameAr ?? player.nameAr });
     const own = factsOf(known);
     if (own && !facts.has(player.id)) facts.set(player.id, own);
+    if (!fame.has(player.id)) remember(player.id, known);
   }
   const players = yield* sortedRuns([...byId.values()], (a, b) => collator.compare(a.nameEn, b.nameEn));
   // Names can be added to a release in place (Russian and Greek aliases), so the key also covers the roster itself,
@@ -118,7 +126,10 @@ function* buildPayload(
   const hash = createHash('sha1');
   yield* hashList(hash, players);
   yield* hashList(hash, yield* sortedRuns([...facts], ([a], [b]) => (a < b ? -1 : 1)));
-  return { releaseId: rows[0].release_id, releaseKey: `${rows[0].release_key}:${hash.digest('hex').slice(0, 16)}`, players, facts };
+  const releaseKey = `${rows[0].release_key}:${hash.digest('hex').slice(0, 16)}`;
+  const fameHash = createHash('sha1');
+  yield* hashList(fameHash, yield* sortedRuns([...fame], ([a], [b]) => (a < b ? -1 : 1)));
+  return { releaseId: rows[0].release_id, releaseKey, searchKey: `${releaseKey}:${fameHash.digest('hex').slice(0, 16)}`, players, facts, fame };
 }
 
 /** The same bytes as `JSON.stringify(list)`, a slice at a time. */
@@ -170,11 +181,11 @@ function refreshRoster(): Promise<TypeaheadPayload | null> {
 
 /** Built for the roster in use only: a request that began before a rename must not bring the old names back. */
 function buildSearch(payload: TypeaheadPayload): Promise<GridSuggestIndex> {
-  if (search?.releaseKey === payload.releaseKey) return Promise.resolve(search.index);
-  if (building?.releaseKey === payload.releaseKey) return building.index;
-  const own = { releaseKey: payload.releaseKey, index: GridSuggestIndex.build(payload.players, payload.facts) };
+  if (search?.searchKey === payload.searchKey) return Promise.resolve(search.index);
+  if (building?.searchKey === payload.searchKey) return building.index;
+  const own = { searchKey: payload.searchKey, index: GridSuggestIndex.build(payload.players, payload.facts, payload.fame) };
   building = own;
-  void own.index.then((index) => { if (building === own) search = { releaseKey: own.releaseKey, index }; }, () => undefined)
+  void own.index.then((index) => { if (building === own) search = { searchKey: own.searchKey, index }; }, () => undefined)
     .finally(() => { if (building === own) building = null; });
   return own.index;
 }
@@ -206,7 +217,7 @@ async function gridSearch(): Promise<{ index: GridSuggestIndex; current: boolean
   const payload = cached?.payload ?? loaded;
   if (!payload) return null;
   const fresh = buildSearch(payload);
-  if (search) return { index: search.index, current: search.releaseKey === payload.releaseKey };
+  if (search) return { index: search.index, current: search.searchKey === payload.searchKey };
   return { index: await fresh, current: true };
 }
 

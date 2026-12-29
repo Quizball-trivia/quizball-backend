@@ -116,7 +116,14 @@ describe('an isolated empty registry changes nothing for live games (and real re
 
 describe('the games in new-games.ts', () => {
   it('have all that a game needs (running every registered facts test in Vitest)', () => {
-    expect(Object.entries(NEW_GAMES as Record<string, NewGame>).flatMap(([key, g]) => missing(key, g, (NEW_GAME_CODE as Record<string, AnyNewGame>)[key]))).toEqual([]);
+    const entries = Object.entries(NEW_GAMES as Record<string, NewGame>);
+    if (entries.length > 0) {
+      expect(
+        sqlFiles.some((sql) => /\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+harness\.add_daily_game\b/i.test(stripSqlComments(sql))),
+        'promote supabase/templates/new_daily_games.sql into supabase/migrations/ when registering the first new daily game',
+      ).toBe(true);
+    }
+    expect(entries.flatMap(([key, g]) => missing(key, g, (NEW_GAME_CODE as Record<string, AnyNewGame>)[key]))).toEqual([]);
   });
 
   const line = ["SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30, '2027-01-04');"];
@@ -188,11 +195,16 @@ describe('the games in new-games.ts', () => {
     expect(check([reg, "SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 14, '2027-01-04');"])).toContain('found 2 top-level registrations');
     // Planted fault 7: two registrations for the same key with DIFFERENT starts dates
     expect(check([reg, "SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30, '2027-02-01');"])).toContain('found 2 top-level registrations');
-    // Planted fault 8: single registration with mismatched ahead / starts / name
+    // Planted fault 8: duplicate registration using PostgreSQL default arguments (2-arg and 3-arg forms)
+    expect(check([reg, "SELECT harness.add_daily_game('moon-ball', 'Moon Ball');"])).toContain('found 2 top-level registrations');
+    expect(check([reg, "SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30);"])).toContain('found 2 top-level registrations');
+    expect(check(["SELECT harness.add_daily_game('moon-ball', 'Moon Ball');"])).toContain('expected 4 explicit arguments');
+    expect(check(["SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30);"])).toContain('expected 4 explicit arguments');
+    // Planted fault 9: single registration with mismatched ahead / starts / name
     expect(check(["SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 14, '2027-01-04');"])).toContain('ahead is 14, expected 30');
     expect(check(["SELECT harness.add_daily_game('moon-ball', 'Moon Ball', 30, '2027-02-01');"])).toContain("starts is '2027-02-01', expected '2027-01-04'");
     expect(check(["SELECT harness.add_daily_game('moon-ball', 'Wrong Name', 30, '2027-01-04');"])).toContain("name is 'Wrong Name', expected 'Moon Ball'");
-    // Planted fault 9: CREATE TABLE inside a dollar-quoted string must NOT falsely collide
+    // Planted fault 10: CREATE TABLE inside a dollar-quoted string must NOT falsely collide
     expect(check([reg, 'SELECT $$CREATE TABLE public.moon_ball_days (day date);$$;'])).toBe('');
     // Quoted SQL strings containing -- or /* stay intact when stripping comments
     expect(stripSqlComments("SELECT '-- not a comment', '/* also not */'; -- real comment")).toContain("'-- not a comment'");

@@ -202,7 +202,7 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     if (missing === null) await abandon(tx, game);
     if (!missing?.days.length) return { added: [] as string[], make: null };
     if (!(await judging(tx))) return { added: [], make: { ...missing, avoid: await turnedDown(tx, game, maker), kept: new Map(), seen: '' } };
-    const next = await nextStep(tx, game, maker, missing.days);
+    const next = await nextStep(tx, game, maker, missing.days, todayOf(game, now));
     return { added: await store(tx, game, maker.column, next.store, by, now), make: next.make && { ...missing, ...next.make } };
   }) as { added: string[]; make: ({ days: string[]; leans: Leans } & NonNullable<NextStep['make']>) | null };
   if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;

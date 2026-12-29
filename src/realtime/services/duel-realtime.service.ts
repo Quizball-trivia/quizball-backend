@@ -1,5 +1,6 @@
 import { gameplayDbTaskLimiter, SocketDbTaskOverloadedError } from '../socket-db-task-limiter.js';
 import { logger } from '../../core/logger.js';
+import { settledIn } from '../../core/sweep-interval.js';
 import { anyDuelGameEnabled } from '../../modules/duel/duel.config.js';
 import { asDuelLocale, DuelError, duelService, type DuelEffects } from '../../modules/duel/duel.service.js';
 import type { DuelLocale } from '../../modules/duel/duel.types.js';
@@ -193,7 +194,7 @@ export const duelRealtimeService = {
   /** Slow housekeeping: the age cap (a bug net) and retention. Safe on every replica (row locks, bounded batches). */
   startMaintenance(io: QuizballServer): void {
     if (maintenanceTimer) return;
-    let lastPurge = 0;
+    let nextPurge = Date.now() + settledIn(10, 30);
     void duelService.anyLive().then((live) => { liveDuelsMayExist = live; }).catch(() => {});
     maintenanceTimer = setInterval(() => {
       void (async () => {
@@ -202,8 +203,8 @@ export const duelRealtimeService = {
           const effects = await duelService.cancelStale(id).catch((error) => { logger.warn({ error, matchId: id }, 'Duel age-cap cancel failed'); return null; });
           void deliver(io, effects).catch(() => {});
         }
-        if (Date.now() - lastPurge > PURGE_EVERY_MS) {
-          lastPurge = Date.now();
+        if (Date.now() > nextPurge) {
+          nextPurge = Date.now() + PURGE_EVERY_MS;
           const purged = await duelService.purgeEnded();
           if (purged.commands + purged.contents > 0) logger.info(purged, 'Duel retention purge');
         }

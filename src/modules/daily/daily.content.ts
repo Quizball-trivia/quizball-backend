@@ -1,3 +1,4 @@
+import { inSlices } from '../../core/index-build.js';
 import { contentFreshness, type ContentFreshness } from '../../core/content-freshness.js';
 
 export interface ContentSource<Row> {
@@ -28,29 +29,35 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
   opts: { refreshMs: number; now: () => number; log: ContentLog; label: string; freshness?: ContentFreshness },
 ): ContentStore<Day> {
   let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number } | null = null;
-  let inflight: Promise<ReadonlyMap<string, Day>> | null = null;
+  /** One check at a time, and at most one waiting behind it, whatever number of players ask. */
+  let running: { began: number; days: Promise<ReadonlyMap<string, Day>> } | null = null;
+  let queued: Promise<ReadonlyMap<string, Day>> | null = null;
+  /** Counts invalidate(): a check begun before the last one may have read what was there before the change. */
+  let asked = 0;
   const freshness = opts.freshness ?? contentFreshness;
+  /** The moment to remember for a check begun at `began`: none when the days were declared old since. */
+  const checked = (began: number): number => (began === asked ? opts.now() : Number.NEGATIVE_INFINITY);
 
-  async function refresh(): Promise<ReadonlyMap<string, Day>> {
+  async function refresh(began: number): Promise<ReadonlyMap<string, Day>> {
     const fingerprint = await source.fingerprint();
     if (cached && cached.fingerprint === fingerprint) {
-      cached.checkedAt = opts.now();
+      cached.checkedAt = checked(began);
       return cached.index;
     }
     const days = new Map<string, Day>();
-    for (const row of await source.load()) {
+    await inSlices(await source.load(), (row) => {
       const day = index(row);
       if (day) days.set(row.day, day);
       else opts.log.error({ day: row.day }, `${opts.label} day has malformed content; it is not served`);
-    }
-    cached = { fingerprint, index: days, checkedAt: opts.now() };
+    });
+    cached = { fingerprint, index: days, checkedAt: checked(began) };
     return days;
   }
 
-  async function tracked(): Promise<ReadonlyMap<string, Day>> {
+  async function tracked(began: number): Promise<ReadonlyMap<string, Day>> {
     freshness.started(opts.label);
     try {
-      const days = await refresh();
+      const days = await refresh(began);
       freshness.succeeded(opts.label);
       return days;
     } catch (error) {
@@ -59,20 +66,33 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
     }
   }
 
+  /** Days read after everything asked so far: the running check if it began after the last change, else the next one. */
+  function current(): Promise<ReadonlyMap<string, Day>> {
+    if (!running) {
+      const began = asked;
+      running = { began, days: tracked(began).finally(() => { running = null; }) };
+      return running.days;
+    }
+    if (running.began === asked) return running.days;
+    queued ??= running.days.catch(() => undefined).then(() => { queued = null; return current(); });
+    return queued;
+  }
+
   return {
     async get() {
       if (cached && opts.now() - cached.checkedAt < opts.refreshMs) return cached.index;
-      inflight ??= tracked().finally(() => { inflight = null; });
+      const began = asked;
       try {
-        return await inflight;
+        return await current();
       } catch (error) {
         if (!cached) throw error;
         opts.log.warn({ err: error }, `${opts.label} content refresh failed; serving the previous copy`);
-        cached.checkedAt = opts.now();
+        cached.checkedAt = checked(began);
         return cached.index;
       }
     },
     invalidate() {
+      asked += 1;
       if (cached) cached.checkedAt = Number.NEGATIVE_INFINITY;
     },
   };

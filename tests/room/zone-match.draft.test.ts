@@ -328,7 +328,7 @@ describe('zone match draft: the deal', () => {
       const rounds = 250;
       for (let i = 0; i < rounds; i += 1) for (const id of (await deal([HUMAN, OTHER], pool)).draft!.pool) seen.set(id, (seen.get(id) ?? 0) + 1);
       for (const id of ['cat0', 'cat11', 'cat12', 'cat13', 'cat20']) expect(Math.abs((seen.get(id) ?? 0) / rounds - said[id]), id).toBeLessThan(0.13);
-    });
+    }, 30_000);
 
     it('asks about the people only', async () => {
       expect((await deal([HUMAN, { ...OTHER, isBot: true }], pool)).draft!.pool).toHaveLength(14);

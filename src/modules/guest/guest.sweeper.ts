@@ -4,6 +4,7 @@ import { GUEST_IDENTITY_PROVIDER } from './guest-identity.js';
 import { invalidateUser } from '../users/user-cache.js';
 import { disconnectUserSockets } from '../../realtime/services/auth-realtime.service.js';
 import { logger } from '../../core/logger.js';
+import { settledIn } from '../../core/sweep-interval.js';
 
 /**
  * Once a day: retire guest sessions idle for GUEST_PURGE_DAYS. A session that
@@ -63,7 +64,7 @@ export function startGuestSweeper(): void {
   };
   timer = setInterval(run, SWEEP_INTERVAL_MS);
   timer.unref();
-  startupTimer = setTimeout(() => { startupTimer = null; run(); }, 60_000);
+  startupTimer = setTimeout(() => { startupTimer = null; run(); }, settledIn(6, 12));
   startupTimer.unref();
 }
 

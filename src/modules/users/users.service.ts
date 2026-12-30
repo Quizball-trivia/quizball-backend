@@ -1030,20 +1030,29 @@ export const usersService = {
     // time, both land in one transaction so a refusal rolls the rename back too.
     let user: User | null = null;
     const hasFields = Object.values(updateData).some((value) => value !== undefined);
+    // What a Star Pack holds can be refunded at any moment: owned is checked again with the write, under one lock.
+    const packParts = Object.entries(data.avatarCustomization ?? {}).flatMap(([slot, partId]) => (typeof partId === 'string' && partId.includes('_star_') ? [{ slot, partId }] : []));
+    const writeInTx = async (tx: TransactionSql) => {
+      if (packParts.length > 0) {
+        const missingParts = await usersRepo.unownedPackPartsInTx(tx, id, packParts);
+        if (missingParts.length > 0) throw new BadRequestError('Avatar customization includes unowned items', { missingParts });
+      }
+      return usersRepo.update(id, updateData, tx);
+    };
     const renameWithAffiliation = nicknameChange !== null && updateData.enforceAffiliationLock === true && hasFields;
     try {
       if (renameWithAffiliation) {
         const prepared = await prepareNicknameChange(id, currentUser!, nicknameChange!);
         user = await sql.begin(async (tx) => {
           await applyNicknameChange(id, currentUser!, nicknameChange!, prepared, tx);
-          const updated = await usersRepo.update(id, updateData, tx);
+          const updated = await writeInTx(tx);
           if (!updated) throw new AffiliationLockedError();
           return updated;
         });
       } else {
         if (nicknameChange) user = await applyNicknameChange(id, currentUser!, nicknameChange);
         if (hasFields) {
-          const updated = await usersRepo.update(id, updateData);
+          const updated = packParts.length > 0 ? await sql.begin(writeInTx) : await usersRepo.update(id, updateData);
           if (!updated && updateData.enforceAffiliationLock) throw new AffiliationLockedError();
           user = updated;
         }

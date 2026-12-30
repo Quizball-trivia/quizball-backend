@@ -15,6 +15,7 @@ import {
   purchaseWithCoinsResponseSchema,
   realMoneyOffersQuerySchema,
   realMoneyOffersResponseSchema,
+  starPacksResponseSchema,
   realMoneyPurchaseParamsSchema,
   realMoneyPurchaseStatusResponseSchema,
   storeInventoryResponseSchema,
@@ -91,6 +92,21 @@ export function registerStoreOpenApi(registry: OpenAPIRegistry): void {
     query: realMoneyOffersQuerySchema,
     responses: {
       200: { description: 'Offers with their quotes', schema: realMoneyOffersResponseSchema },
+      401: { description: 'Not authenticated', schema: errorResponseSchema },
+      403: { description: 'The cash switch is off (feature_disabled)', schema: errorResponseSchema },
+      404: { description: 'Season 3 items are off', schema: errorResponseSchema },
+    },
+  });
+
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/store/real-money/star-packs',
+    summary: "The Star Packs on sale in the request country's price tier, with this buyer's quote for each",
+    tags: ['Store'],
+    security: [{ bearerAuth: [] }],
+    query: realMoneyOffersQuerySchema,
+    responses: {
+      200: { description: 'Star Packs with their quotes (none while they are off sale)', schema: starPacksResponseSchema },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       403: { description: 'The cash switch is off (feature_disabled)', schema: errorResponseSchema },
       404: { description: 'Season 3 items are off', schema: errorResponseSchema },

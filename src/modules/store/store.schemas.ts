@@ -259,6 +259,23 @@ export const realMoneyOffersResponseSchema = z.object({
   })),
 });
 
+export const starPacksResponseSchema = z.object({
+  tier: z.enum(['standard', 'reduced']),
+  /** The buyer's canonical club id and country code: whose packs come first. */
+  club: z.string().nullable(),
+  country: z.string().nullable(),
+  offers: z.array(z.object({
+    slug: z.string(),
+    /** In this buyer's price tier; `quoteHash` is what checkout confirms. */
+    priceCents: z.number().int().positive(),
+    quoteHash: z.string(),
+    standardPriceCents: z.number().int().positive(),
+    /** Bought once already, a refunded purchase included: never sold again. */
+    claimed: z.boolean(),
+    claimRefunded: z.boolean(),
+  })),
+});
+
 export const realMoneyPurchaseParamsSchema = z.object({
   sessionId: z.string().regex(/^cs_[A-Za-z0-9_]{1,250}$/),
 });

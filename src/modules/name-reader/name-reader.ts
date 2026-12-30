@@ -2,7 +2,7 @@ import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type Foot
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
 import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
-import { isPartOfName, listedSpelling } from './listed-spelling.js';
+import { listedInPlace } from './listed-spelling.js';
 import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
@@ -95,6 +95,8 @@ export interface NameList {
   known?: { names: FootballerNames; byScript: Map<string, Map<string, number[]>> };
   /** The listed men's names in the spelling list by length, per script, for slips. */
   spelled?: { names: FootballerNames; byScript: Map<string, Map<number, Form[]>> };
+  /** Who may be called what, per script, for a text listed only for a question (`calledSo`). */
+  parts?: { names: FootballerNames; byScript: Map<string, Parts> };
   /** Of which teams it is a list, if of any, and per entry its names word by word. */
   teams?: { asked: readonly TeamNames[]; kind: TeamNames | null; parts: string[][] };
 }
@@ -598,24 +600,88 @@ const pick = (who: readonly number[], how: 'name' | 'surname' | 'order' | 'typo'
  * surnames, a first name everybody knows him by, a name the release has for him, a name as it sounds, then a slip. A
  * shortened name of several words and a slip never count when the text is another footballer's own name (`anotherMan`).
  * Then a badly misspelt name (`farOff`), but not while it is still being typed (`typing`): half a name is near many.
- * Last, on a `whole` list (everybody the question can mean, those already used too), a text listed as his only there.
+ * Last, on a `whole` list (everybody the question can mean, those already used too), a text listed as his only there:
+ * whoever off the list is called so. `anyone`: every entry is as right as the next, so nobody has to be told apart.
  */
-export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false, whole = false }: { typing?: boolean; whole?: boolean } = {}): Reading {
+export function readName(list: NameList, given: string, names: FootballerNames | null, { typing = false, whole = false, anyone = false }: { typing?: boolean; whole?: boolean; anyone?: boolean } = {}): Reading {
   const read = readAnywhere(list, given, names, typing);
-  if (!whole || typing || read.kind !== 'unknown') return read;
-  const own = namedInPlace(list, given, names);
-  return own === null ? read : { kind: 'one', index: own, how: 'name' };
+  if (!whole || typing || 'how' in read) return read;
+  const own = namedInPlace(list, given, names, { anyone });
+  return own.length === 0 ? read : pick(own, 'name');
 }
 
-/** The one footballer of a whole list a text means there though not everywhere (`listedSpelling`). `unread`: the game's own rules make nothing of it either. */
-export function namedInPlace(list: NameList, given: string, names: FootballerNames | null, unread: (text: string) => boolean = () => true): number | null {
-  if (!names?.inPlace?.(given).length || !ofPeople(list, names)) return null;
-  return listedSpelling(names, given, {
-    from: 'inPlace',
-    unread: (text) => readAnywhere(list, text, names, false).kind === 'unknown' && unread(text),
+/**
+ * Whom of a whole list a text means there though not everywhere (`listedInPlace`): one, or with `anyone` maybe several. Ask
+ * it for a text the game takes for nobody of the list. `takes`: whom of it the game's own rules take a text for.
+ */
+export function namedInPlace(list: NameList, given: string, names: FootballerNames | null, { anyone = false, takes }: { anyone?: boolean; takes?: (text: string) => Iterable<number> } = {}): number[] {
+  if (!names?.inPlace?.(given).length || !ofPeople(list, names)) return [];
+  const read = (text: string): readonly number[] => {
+    const said = readAnywhere(list, text, names, false);
+    return said.kind === 'one' ? [said.index] : said.kind === 'several' ? said.indexes : [];
+  };
+  return listedInPlace(names, given, {
     mine: (pids) => { const entries = listedAs(list, names, given); return pids.flatMap((pid) => entries.get(pid) ?? []); },
-    called: (key) => list.entries.flatMap((entry, i) => ([...entry.names, ...(entry.aliases ?? [])].some((name) => isPartOfName(name, key)) ? [i] : [])),
+    ...(anyone || list.entries.length === 1 ? {} : { others: (key: string) => [given, key].flatMap((text) => [...read(text), ...(takes?.(text) ?? [])]).concat(calledSo(list, names, given, key)) }),
   });
+}
+
+/** Who of a list is called what, for texts in one script: every word of his names and every run of them, without spaces. */
+interface Parts {
+  byKey: Map<string, number[]>;
+  /** Who each entry may be. */
+  men: Array<ReadonlySet<string>>;
+  /** The Latin ones by the letter they are heard to start with, from the first text that is heard with this script. */
+  sounds?: Map<string, string[]>;
+}
+
+function partsIn(list: NameList, names: FootballerNames, text: string): Parts {
+  if (list.parts?.names !== names) list.parts = { names, byScript: new Map() };
+  const script = scriptOf(text);
+  const held = list.parts.byScript.get(script);
+  if (held) return held;
+  const parts: Parts = { byKey: new Map(), men: list.entries.map((entry) => identity(names, text, entry)) };
+  for (const [i, entry] of list.entries.entries()) {
+    const release = [...parts.men[i]!].flatMap((pid) => { const man = names.player?.(pid); return man ? [man.name, man.game, ...man.aliases] : []; });
+    for (const name of new Set([...entry.names, ...(entry.aliases ?? []), ...release].map(normalizeAnswer))) {
+      const words = name.split(' ');
+      for (let from = 0; from < words.length; from += 1) {
+        let run = '';
+        for (let to = from; to < words.length; to += 1) put(parts.byKey, (run += words[to]), i);
+      }
+    }
+  }
+  list.parts.byScript.set(script, parts);
+  return parts;
+}
+
+/** The Latin names among them that a text in other letters is just how to say. */
+function saidLike(parts: Parts, sound: Typed): string[] {
+  if (!parts.sounds) {
+    parts.sounds = new Map();
+    for (const key of parts.byKey.keys()) if (/^[a-z]+$/.test(key)) for (const letter of firstSounds(sound.ear, key)) {
+      const same = parts.sounds.get(letter);
+      if (same) same.push(key);
+      else parts.sounds.set(letter, [key]);
+    }
+  }
+  const { length } = sound.text;
+  return (parts.sounds.get(sound.text[0]!) ?? []).filter((form) => form.length <= length * 2 + 2 && form.length >= length - 4 && heardAsName(sound, form, 0) !== null);
+}
+
+/**
+ * The entries a text may be a name of, or any words of one in a row: by the names the list and the release have for them,
+ * by the spelling list, and for a text that is not in Latin letters also when it is just how one sounds, for few men have
+ * their first name in every script. (A name it only sounds like is the reader's to find.)
+ */
+function calledSo(list: NameList, names: FootballerNames, given: string, key: string): number[] {
+  const parts = partsIn(list, names, given);
+  const { byKey, men } = parts;
+  const single = !normalizeAnswer(given).includes(' ');
+  const pids = new Set([...names.holders(given), ...holdersOfText(names, key), ...(names.spelled?.(key) ?? []), ...(single ? [...names.surnamed?.(given) ?? [], ...names.firstNamed?.(given) ?? []] : [])]);
+  const sound = earFor(key);
+  const heard = sound ? saidLike(parts, sound) : [];
+  return [...byKey.get(key) ?? [], ...heard.flatMap((form) => byKey.get(form)!), ...men.flatMap((his, i) => ([...his].some((pid) => pids.has(pid)) ? [i] : []))];
 }
 
 function readAnywhere(list: NameList, given: string, names: FootballerNames | null, typing: boolean): Reading {

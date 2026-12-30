@@ -148,7 +148,7 @@ const readTyped: ListReader = (card, text) => {
   let list = nameLists.get(card);
   if (!list) nameLists.set(card, (list = nameList(card.accepted.map(([name, ...aliases]) => ({ names: [name], aliases })))));
   const names = currentFootballerNames();
-  const read = readName(list, text, names);
+  const read = readName(list, text, names, { whole: true });
   if (read.kind === 'one') return read.index;
   return read.kind === 'several' ? 'several' : namesPending(names, text) ? null : readPartOfOne(list, text, () => true, currentTeamNames());
 };

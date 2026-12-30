@@ -333,7 +333,6 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const made = madeOf(text, member);
     if (made.length > 0) return made;
     const him = listedSpelling<number>(currentFootballerNames(), text, {
-      from: 'spelled',
       unread: (typed) => madeOf(typed, member).length === 0 && !firstNames.get(normalizeName(typed))?.length,
       mine: (pids) => pids.flatMap((pid) => indexOf.get(pid) ?? []),
       // Everybody, however little known: the text is on the list, so this is seldom asked.
@@ -361,7 +360,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     const pickAmong = (text: string, among: readonly string[]): string | null => {
       let list = lists.get(among);
       if (!list) lists.set(among, (list = nameList(among.map(entryOf), { people: true })));
-      const read = readName(list, text, readAs(), { whole: true });
+      const read = readName(list, text, readAs(), { whole: true, anyone: true });
       const pids = (read.kind === 'one' ? [read.index] : read.kind === 'several' ? read.indexes : []).map((i) => indexOf.get(among[i])!);
       return pids.length > 0 ? pidOf(Math.min(...pids)) : null;
     };

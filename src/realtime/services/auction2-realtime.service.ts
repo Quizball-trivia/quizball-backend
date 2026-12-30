@@ -563,7 +563,9 @@ async function detachRoom(io: QuizballServer, matchId: string): Promise<void> {
     for (const socket of sockets) {
       if (socket.data.matchId === matchId) socket.data.matchId = undefined;
     }
-    io.in(room(matchId)).socketsLeave([room(matchId), ratingsRoom(matchId)]);
+    io.in(room(matchId)).socketsLeave(room(matchId));
+    // Asked of the room itself: a friendly table's teardown may have emptied the other one already.
+    io.in(ratingsRoom(matchId)).socketsLeave(ratingsRoom(matchId));
   } catch (error) {
     logger.warn({ error, matchId }, 'Auction 2.0: failed to detach sockets from finished match');
   }

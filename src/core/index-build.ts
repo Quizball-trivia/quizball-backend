@@ -18,6 +18,18 @@ export async function loadIndex<T>(steps: Generator<void, T>): Promise<T> {
   }
 }
 
+/** Does `work` for every item in order, letting timers and sockets run each time it has held the thread for `sliceMs`. */
+export async function inSlices<T>(items: Iterable<T>, work: (item: T) => void, sliceMs = 15): Promise<void> {
+  let since = performance.now();
+  for (const item of items) {
+    if (performance.now() - since >= sliceMs) {
+      await yieldToIO();
+      since = performance.now();
+    }
+    work(item);
+  }
+}
+
 // Native sort cannot yield. Sort small runs, then merge them stably, pausing
 // within large merges too. The input belongs to the builder and may be reused.
 export function* sortedRuns<T>(items: T[], compare: (a: T, b: T) => number): Generator<void, T[]> {

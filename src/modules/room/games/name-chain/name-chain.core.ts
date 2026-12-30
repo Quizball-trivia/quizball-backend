@@ -29,14 +29,24 @@ export function startBucket(pid: string): StartBucket {
   return ((h >>> 0) % 2) as StartBucket;
 }
 
-function unusedOn(universe: Universe, letter: string, played: ReadonlySet<string>): number {
-  const used = everyRecord(played, universe.player);
-  let count = 0;
-  for (const pid of universe.starting(letter)) {
+const answersByLetter = new WeakMap<Universe, Map<string, ReadonlySet<string>>>();
+/** The footballers who answer a letter, each under one record (worked out once per release: a chain asks for every letter). */
+function answersOn(universe: Universe, letter: string): ReadonlySet<string> {
+  let letters = answersByLetter.get(universe);
+  if (!letters) answersByLetter.set(universe, (letters = new Map()));
+  let answers = letters.get(letter);
+  if (!answers) {
     // A footballer with two records on this letter is one answer.
-    const twin = universe.player(pid)?.records?.find((record) => universe.starts(record).includes(letter));
-    if (!used.has(pid) && (twin ?? pid) === pid) count += 1;
+    answers = new Set(universe.starting(letter).filter((pid) => (universe.player(pid)?.records?.find((record) => universe.starts(record).includes(letter)) ?? pid) === pid));
+    letters.set(letter, answers);
   }
+  return answers;
+}
+
+function unusedOn(universe: Universe, letter: string, played: ReadonlySet<string>): number {
+  const answers = answersOn(universe, letter);
+  let count = answers.size;
+  for (const pid of everyRecord(played, universe.player)) if (answers.has(pid)) count -= 1;
   return count;
 }
 

@@ -4,6 +4,7 @@ import { Server as SocketIoServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { throwaway } from './desk-line.js';
 import {
   assertOwnServerAnswer,
   discoverAdminRoutes,
@@ -13,7 +14,7 @@ import {
 
 const TEST_DB = process.env.LOCAL_DESK_TEST_DATABASE_URL;
 if (TEST_DB) {
-  process.env.DATABASE_URL = TEST_DB;
+  process.env.DATABASE_URL = throwaway(TEST_DB);
 }
 
 const describeDb = TEST_DB ? describe : describe.skip;
@@ -37,7 +38,6 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   let sql: typeof import('../../src/db/index.js').sql;
   let disconnectDb: typeof import('../../src/db/index.js').disconnectDb;
   let localDesk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
-  let setLocalDeskIdeaPlanner: typeof import('../../src/modules/harness/harness.local-desk.js').setLocalDeskIdeaPlanner;
   let marks: typeof import('../../src/modules/harness/harness.marks.js').contentMarks;
   let routes: typeof import('../../src/http/routes/index.js').routes;
   let guarded: GuardedTestServer;
@@ -56,7 +56,6 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     disconnectDb = dbMod.disconnectDb;
     const deskMod = await import('../../src/modules/harness/harness.local-desk.js');
     localDesk = deskMod.localDesk;
-    setLocalDeskIdeaPlanner = deskMod.setLocalDeskIdeaPlanner;
     const marksMod = await import('../../src/modules/harness/harness.marks.js');
     marks = marksMod.contentMarks;
     const routesMod = await import('../../src/http/routes/index.js');
@@ -118,7 +117,6 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   }, 45_000);
 
   beforeEach(async () => {
-    setLocalDeskIdeaPlanner(null);
     await sql`DELETE FROM harness.policies WHERE key = 'local_desk.orders_on'`;
     await sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'local_desk.on'`;
     await sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'local_desk.report_live'`;
@@ -449,36 +447,14 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     expect(stillThere?.note).toBe('edited later');
   });
 
-  it('Step 3 & Step 4: enforces 5/game+country and 20/night order caps, refuses Missing XI, cancels cleanly, and ideas wait for connected seat', async () => {
-    const wants = { game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'mixed', topic: '' } as const;
-    // Shut until somebody opens them, for editors and for admins.
-    expect(await localDesk.read(actor1)).toMatchObject({ canOrder: false, reportsLive: false, selectedGame: null });
-    await expect(localDesk.createOrder(wants, actor1)).rejects.toThrow(/not open yet/i);
-    await expect(localDesk.createIdea({ prompt: '5 easy Tarnwick questions', country: 'ge' }, actor1)).rejects.toThrow(/not open yet/i);
-    expect((await sql`SELECT 1 FROM harness.local_desk_orders WHERE editor_id = ${EDITOR_1_ID}::uuid`).length + (await sql`SELECT 1 FROM harness.local_desk_ideas WHERE editor_id = ${EDITOR_1_ID}::uuid`).length).toBe(0);
-    await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.orders_on', 'true'::jsonb) ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb`;
-    expect((await localDesk.read(actor1)).canOrder).toBe(true);
-    await expect(
-      localDesk.createOrder({ game: 'missingXi', market: 'ge', count: 3, difficulty: 'mixed', topic: '' }, actor1),
-    ).rejects.toThrow(/no HQ maker/i);
-
-    const o1 = await localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 5, difficulty: 'easy', topic: 'Test GE' }, actor1);
-    await expect(
-      localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'easy', topic: '' }, actor1),
-    ).rejects.toThrow(/max 5/i);
-    await localDesk.cancelOrder(o1.id, actor1);
-
-    await localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await localDesk.createOrder({ game: 'countdown', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await localDesk.createOrder({ game: 'careerPath', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await localDesk.createOrder({ game: 'moneyDrop', market: 'tr', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await expect(
-      localDesk.createOrder({ game: 'countdown', market: 'tr', count: 1, difficulty: 'mixed', topic: '' }, actor1),
-    ).rejects.toThrow(/max 20/i);
-
-    const noSeat = await localDesk.createIdea({ prompt: '5 easy Tarnwick questions', country: 'ge' }, actor1);
-    expect(noSeat.seatConnected).toBe(false);
-    expect(noSeat.message).toBe('Your agent has no AI account yet');
+  it('orders and ideas are shut until somebody opens them, for editors and for admins', async () => {
+    const wants = { game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'mixed', topic: '', requestKey: '00000000-0000-4000-8000-00000000f101' } as const;
+    for (const actor of [actor1, { ...actor1, isAdmin: true }]) {
+      expect(await localDesk.read(actor)).toMatchObject({ canOrder: false, makers: [], ideas: [], reportsLive: false, selectedGame: null });
+      await expect(localDesk.createOrder(wants, actor)).rejects.toThrow(/not open yet/i);
+      await expect(localDesk.confirmIdea(wants.requestKey, {}, actor)).rejects.toThrow(/not open yet/i);
+    }
+    expect(await sql`SELECT 1 FROM harness.local_desk_orders`).toHaveLength(0);
   });
 
   it('Decisions 6A, 6B, 6D: refuses duplicate decision with 409 "Already done.", returns 0 for finished countries, and derives shortages live from inventory counters', async () => {

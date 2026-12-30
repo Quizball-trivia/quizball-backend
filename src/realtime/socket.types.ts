@@ -1358,6 +1358,12 @@ export interface Auction2MatchRefPayload {
   matchId: string;
 }
 
+/** Ranked: the manager whose turn it is blocks one of the packs on the table. */
+export interface Auction2BanPackPayload {
+  matchId: string;
+  slug: string;
+}
+
 export interface Auction2FormationPayload {
   matchId: string;
   formation: '4-3-3' | '4-4-2' | '3-5-2';
@@ -1728,6 +1734,7 @@ export interface ClientToServerEvents {
   'auction:bid': (data: AuctionBidPayload) => void;
   'auction2:bid': (data: Auction2BidPayload) => void;
   'auction2:out': (data: Auction2LotActionPayload) => void;
+  'auction2:ban_pack': (data: Auction2BanPackPayload) => void;
   'auction2:formation': (data: Auction2FormationPayload) => void;
   'auction2:tactic': (data: Auction2TacticPayload) => void;
   'auction2:transfer': (data: Auction2TransferPayload) => void;

@@ -1,6 +1,6 @@
 // Pure helpers for counting how many days local home stock lasts under the "at most 1 hard item every 3 days" rule.
-// Player-side draw stays disconnected until a separate release gate enforces editorial approval and country review
-// policy (see LOCAL-DESK.md, L6).
+// Items of the question bank are not drawn for players yet: nothing enforces that a person approved them. The questions made
+// at the local desk are (local-questions.ts).
 
 export interface HomeItem {
   id: string;

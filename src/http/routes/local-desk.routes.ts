@@ -4,11 +4,13 @@ import { validate } from '../middleware/validate.js';
 import { requireLocalDeskAccess } from '../../modules/harness/local-editor.js';
 import {
   harnessController,
-  localDeskCreateIdeaBodySchema,
+  localDeskConfirmIdeaBodySchema,
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,
+  localDeskDeclineIdeaBodySchema,
   localDeskIdeaParamSchema,
   localDeskOrderParamSchema,
+  localDeskPressParamSchema,
   localDeskReadQuerySchema,
   localDeskReviewBodySchema,
   localDeskReviewParamSchema,
@@ -27,9 +29,10 @@ router.get('/', validate({ query: localDeskReadQuerySchema }), harnessController
 router.post('/review/:itemId', validate({ params: localDeskReviewParamSchema, body: localDeskReviewBodySchema }), harnessController.localDeskReview);
 router.delete('/decisions/:decisionId', validate({ params: localDeskDecisionParamSchema }), harnessController.localDeskUndoDecision);
 router.post('/orders', validate({ body: localDeskCreateOrderBodySchema }), harnessController.localDeskCreateOrder);
+router.get('/presses/:requestKey', validate({ params: localDeskPressParamSchema }), harnessController.localDeskPress);
+router.post('/presses/:requestKey/give-up', validate({ params: localDeskPressParamSchema }), harnessController.localDeskGiveUpPress);
 router.post('/orders/:orderId/cancel', validate({ params: localDeskOrderParamSchema }), harnessController.localDeskCancelOrder);
-router.post('/ideas', validate({ body: localDeskCreateIdeaBodySchema }), harnessController.localDeskCreateIdea);
-router.post('/ideas/:ideaId/confirm', validate({ params: localDeskIdeaParamSchema }), harnessController.localDeskConfirmIdea);
-router.post('/ideas/:ideaId/cancel', validate({ params: localDeskIdeaParamSchema }), harnessController.localDeskCancelIdea);
+router.post('/ideas/:ideaId/confirm', validate({ params: localDeskIdeaParamSchema, body: localDeskConfirmIdeaBodySchema }), harnessController.localDeskConfirmIdea);
+router.post('/ideas/:ideaId/decline', validate({ params: localDeskIdeaParamSchema, body: localDeskDeclineIdeaBodySchema }), harnessController.localDeskDeclineIdea);
 
 export { router as localDeskRoutes };

@@ -393,10 +393,11 @@ export const dailyChallengesRepo = {
 
   async recordServedQuestions(
     userId: string,
-    served: Array<{ id: string; answerKeys: string[] }>
+    served: Array<{ id: string; answerKeys: string[] }>,
+    q: typeof sql = sql
   ): Promise<void> {
     if (served.length === 0) return;
-    await sql`
+    await q`
       INSERT INTO daily_challenge_served_questions (user_id, question_id, answer_keys)
       SELECT ${userId}::uuid,
              (entry->>'id')::uuid,

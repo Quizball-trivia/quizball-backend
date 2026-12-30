@@ -294,6 +294,21 @@ export interface Auction2MatchCategory {
   drawnFrom?: string[];
 }
 
+/**
+ * The table settles its pack: one pack more than managers, each manager blocks one in his turn, the one left is played.
+ * Over once there is a block for every place in `order`; it stays in the state, so the table can be shown who blocked what.
+ */
+export interface Auction2PackDraft {
+  /** `managers`: the pack has a manager for every seat (never sent out). */
+  packs: { id: string; slug: string; title: Record<string, string>; managers: boolean }[];
+  /** Seat ids in the order they block. */
+  order: string[];
+  bans: { seatId: string; slug: string }[];
+  /** The clock of the turn now being played. */
+  turnStartsAt: string;
+  turnEndsAt: string;
+}
+
 export interface Auction2MatchState {
   matchId: string;
   version: number;
@@ -304,6 +319,8 @@ export interface Auction2MatchState {
   rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
+  /** Ranked: how the table settled its pack. While it is open `category` is only a stand-in. Absent: a pack chosen by the host, or drawn. */
+  packDraft?: Auction2PackDraft;
   /**
    * Cards the people at this table were dealt in their last matches (`dealKeyOf`), written down when the match was
    * made: its deck is dealt around them, the same way every time the pool is rebuilt. Absent: nothing to deal around.

@@ -12,8 +12,8 @@ import { GAME_SHELVES, SHELVES, TYPE_NAMES, type ShelfItem, type ShelfKey } from
 import { GAME_CHECKS } from './harness.game-checks.js';
 import { SAME_AS } from './harness.games.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
-import { claimOf, closeBy, closeByPerson, complaintsOf, nextOf, NOT_ABOUT, notAboutContent, notePressed, openAgain, PASSED_ON, RIGHT, wordKey, type Complaint, type ReachOf, type WordClass, type WordItem } from './harness.player-complaints.js';
-import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn } from './harness.player-words.js';
+import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutContent, notePressed, openAgain, outstandingOf, PASSED_ON, RIGHT, wordKey, type Complaint, type Outstanding, type ReachOf, type WordClass, type WordItem } from './harness.player-complaints.js';
+import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
@@ -100,7 +100,7 @@ async function settleItem(tx: Db, r: ItemRow, state: ItemState, said = '', title
   if (state === 'waiting' || state === 'asked' || !(await wordsOn(tx))) return writeItem(tx, r, state, said, title);
   const [item] = await tx<Array<{ out_why: string | null }>>`SELECT out_why FROM harness.report_items WHERE ${asRead(r)} FOR UPDATE`;
   if (!item) return;
-  await notePressed(tx, (rows) => reachOf(tx, rows), r);
+  await notePressed(tx, (rows) => reachOf(tx, rows), await wordsSince(tx), r);
   const open = await closeBy(tx, r, state, said);
   const out = state === 'out' ? said || 'Both checkers call it wrong' : item.out_why;
   if (state === 'person') return writeItem(tx, r, 'person', said, title, out);
@@ -535,11 +535,11 @@ async function settleRound(round: Round): Promise<void> {
 
 /** Takes in what the readers said, opens what has to be answered, and orders what is missing. */
 async function wordsStep(tx: Db): Promise<number> {
-  const reach = (rows: readonly WordItem[]) => reachOf(tx, rows);
-  await notePressed(tx, reach);
+  const reach = (rows: readonly WordItem[]) => reachOf(tx, rows), since = await wordsSince(tx);
+  await notePressed(tx, reach, since);
   await takeReadings(tx, reach);
   await openAgain(tx);
-  return askReaders(tx, async (r) => {
+  return askReaders(tx, since, async (r) => {
     const item = await readItem(r.game, r.shelf as ShelfKey, r.item_id).catch(() => null);
     const [row] = item?.title ? [] : await tx<Array<{ title: string }>>`SELECT title FROM harness.report_items WHERE ${same(r as ItemRow)}`;
     return { title: item?.title ?? row?.title ?? '', item };
@@ -554,8 +554,10 @@ export const answersReadSchema = z.object({ ids: z.array(z.string().uuid()).min(
 const REPORTS_PAGE = 25;
 export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone']).optional() });
 export type ReportsQuery = z.infer<typeof reportsQuerySchema>;
-export const closeReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200) }).strict();
-export type CloseReport = z.infer<typeof closeReportSchema>;
+export const closeReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200),
+  /** The reports the person was shown, by the ids the list gives them. Only these are closed. */
+  reports: z.array(z.string().uuid()).max(1_000).default([]) }).strict();
+export type CloseReport = z.input<typeof closeReportSchema>;
 
 export interface ReportedAnswer { id: string; game: string; place: string; context: string; round: number | null; itemId: string | null; version: string | null; typed: string; subject: string | null; locale: string | null; players: number; at: string; ids: string[] }
 
@@ -606,29 +608,36 @@ export const playerReports = {
                FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id CROSS JOIN LATERAL unnest(c.picks) WITH ORDINALITY u(n, o) WHERE p.game = 'zone_match' AND p.item_id = i.item_id HAVING sum(n) > 0) END AS picked
         FROM harness.report_items i ${where}
        ORDER BY CASE state WHEN 'person' THEN 0 WHEN 'out' THEN 1 WHEN 'asked' THEN 2 WHEN 'waiting' THEN 3 ELSE 4 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
+    // Everything that is open, however much: a person closes only what they were shown.
+    const open = await wordsOn() ? await outstandingOf(sql, items.map((i) => ({ game: i.game, shelf: i.shelf, item_id: i.itemId })), await wordsSince()) : null;
     return {
       total, page, pageSize: REPORTS_PAGE,
-      items: items.map((i) => ({ ...i, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
+      items: items.map((i) => ({ ...i, ...(open ? { outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))! } : {}) as { outstanding?: Outstanding[] }, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
     };
   },
 
-  /** "It is fine": a person closes a row of the list, whatever it is about. */
-  async fine({ game, shelf, itemId }: CloseReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string }> {
+  /** "It is fine": a person closes the reports they were shown, and with the last of them the row of the list, whatever it is about. `left`: what is open still. */
+  async fine({ game, shelf, itemId, reports = [] }: CloseReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string; left?: number }> {
     const me = await hqService.actingMember(userId);
     const games = [game, homeOf(game, shelf, itemId)];
-    // Their own Bad mark would still keep it out of the game.
+    const item = { game, shelf, item_id: itemId };
     return await sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      // Out of the game already: what they have done is the rest that players said, and out it stays.
-      const [out] = await tx<Array<{ state: ItemState; said: string }>>`UPDATE harness.report_items SET state = 'out', said = out_why, out_why = NULL, round_id = NULL, decided_at = now(), decided_by = ${me.name}
-        WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId} AND out_why IS NOT NULL RETURNING state, said`;
-      if (out) { await closeByPerson(tx, [{ game, shelf, item_id: itemId }], me.name); return { ...out }; }
-      await tx`DELETE FROM harness.content_marks WHERE member_id = ${me.id} AND mark = 'bad' AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${games}::text[])`;
-      await playerReports.marked(games, shelf, itemId, 'good', me.name, tx);
-      const [row] = await tx<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
+      const read = async () => (await tx<Array<{ state: ItemState; said: string; out_why: string | null }>>`SELECT state, said, out_why FROM harness.report_items WHERE ${same(item as ItemRow)} FOR UPDATE`)[0];
+      const row = await read();
       if (!row) throw new NotFoundError('Report not found');
-      return { ...row };
-    }) as { state: ItemState; said: string };
+      const left = await coverBy(tx, item, reports, me.name, await wordsSince(tx));
+      if (left > 0 && await wordsOn(tx)) return { state: row.state, said: row.said, left };
+      // Out of the game already: what they have done is the rest that players said, and out it stays.
+      if (row.out_why !== null) await tx`UPDATE harness.report_items SET state = 'out', said = out_why, out_why = NULL, round_id = NULL, decided_at = now(), decided_by = ${me.name} WHERE ${same(item as ItemRow)}`;
+      else {
+        // Their own Bad mark would still keep it out of the game.
+        await tx`DELETE FROM harness.content_marks WHERE member_id = ${me.id} AND mark = 'bad' AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${games}::text[])`;
+        await playerReports.marked(games, shelf, itemId, 'good', me.name, reports, tx);
+      }
+      const now = (await read())!;
+      return { state: now.state, said: now.said };
+    }) as { state: ItemState; said: string; left?: number };
   },
 
   /** Needs no agent and no switch. Who wrote a report and their words go after a while, read or not. That something was said of an item stays, and is still read; an old report is not copied again. */
@@ -643,12 +652,22 @@ export const playerReports = {
     return count;
   },
 
-  /** A person's word on an item (a Good or Bad mark, wherever in HQ it was given) settles what players said of it. */
-  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string, db: Db = sql): Promise<void> {
-    const items = await db<WordItem[]>`
-      UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, out_why = NULL, said = ${mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`}, round_id = NULL, decided_at = now(), decided_by = ${by}
-       WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[])) RETURNING game, shelf, item_id`;
-    await closeByPerson(db, items, by);
+  /**
+   * A person's word on an item (a Good or Bad mark, wherever in HQ it was given) answers the reports they were shown with it (`seen`), and
+   * settles the item when nothing else is open. Elsewhere in HQ no reports are shown, so there it answers none.
+   */
+  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string, seen: readonly string[] = [], db?: Db): Promise<void> {
+    if (!db) return await sql.begin(async (t) => playerReports.marked(games, shelf, itemId, mark, by, seen, t as unknown as Db)) as unknown as Promise<void>;
+    const [on, since] = [await wordsOn(db), await wordsSince(db)];
+    const items = await db<Array<WordItem & { state: ItemState }>>`
+      SELECT game, shelf, item_id, state FROM harness.report_items WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[])) ORDER BY game FOR UPDATE`;
+    const said = mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`;
+    for (const item of items) {
+      const left = await coverBy(db, item, seen, by, since);
+      // What is open stays open: with whoever has it, and out of the game when that is what the person said.
+      if (on && left > 0 && ['waiting', 'asked', 'person'].includes(item.state)) await db`UPDATE harness.report_items SET out_why = ${mark === 'bad' ? said : null} WHERE ${same(item as ItemRow)}`;
+      else await db`UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, out_why = NULL, said = ${said}, round_id = NULL, decided_at = now(), decided_by = ${by} WHERE ${same(item as ItemRow)}`;
+    }
     // Any bad mark keeps an item out of a game: a person who calls it fine takes the reader's own back.
     if (mark === 'good') await db`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
   },
@@ -683,7 +702,7 @@ export const playerReports = {
         const all = await waiting(tx, 200, days);
         const banks = await bankIds(tx, [...before, ...all]);
         const said = withReaders ? await complaintsOf(tx, all) : null;
-        const reading = await readingState(tx, said ? all : []);
+        const reading = await readingState(tx, said ? all : [], await wordsSince(tx));
         const stood = new Map(said ? (await tx<Array<WordItem & { since: Date | null; out: string | null }>>`SELECT game, shelf, item_id, coalesce(waiting_since, first_at) AS since, out_why AS out FROM harness.report_items WHERE state = 'waiting'`).map((i) => [wordKey(i), i]) : []);
         const ask: ItemRow[] = [], bank: ItemRow[] = [];
         for (const r of all) {

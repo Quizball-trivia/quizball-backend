@@ -3,7 +3,8 @@ import { sql } from '../../db/index.js';
 import { keptText } from '../game-reports/game-reports.service.js';
 import { COMMENT_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { noteHeard, noteUnread, ONLY_ONE, WORD_CLASSES, type Heard, type ReachOf, type Standing, type WordItem } from './harness.player-complaints.js';
+import { namesIn, withoutNames } from './harness.player-names.js';
+import { noteHeard, noteUnread, ONLY_ONE, uncovered, WORD_CLASSES, type Heard, type ReachOf, type Standing, type WordItem } from './harness.player-complaints.js';
 
 // What players write with a report (harness.player-reports.ts), read by an AI without tools, in any language. It says of each text
 // what is wrong, up to three things, and each becomes a complaint of its own (harness.player-complaints.ts), where code decides who
@@ -26,8 +27,6 @@ const TEXTS = 6;
 const ASKED_AT_ONCE = 40;
 /** What was not read by then is a person's. */
 export const GIVE_UP_HOURS = 6;
-/** Older words are not looked up any more. */
-const RECENT_DAYS = 30;
 const ITEM_TEXT = 1_200;
 
 const PRESSED: Readonly<Record<ReportKind, string>> = {
@@ -37,6 +36,13 @@ const PRESSED: Readonly<Record<ReportKind, string>> = {
 export async function wordsOn(db: Db = sql): Promise<boolean> {
   const [row] = await db<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.words.on' AND value = 'true'::jsonb) AS on`;
   return row!.on;
+}
+
+/** From when on words are read. Without a time, or with one nobody can read: never. */
+export async function wordsSince(db: Db = sql): Promise<Date | null> {
+  const [row] = await db<Array<{ at: string | null }>>`SELECT CASE jsonb_typeof(value) WHEN 'string' THEN value #>> '{}' END AS at FROM harness.policies WHERE key = 'reports.words.since'`;
+  const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(row?.at ?? '') ? Date.parse(row!.at!) : NaN;
+  return Number.isFinite(at) ? new Date(at) : null;
 }
 
 // ── our own two texts ──────────────────────────────────────────────────────
@@ -52,12 +58,6 @@ export const EMPTY_TALK = [
 
 // ── asking for a reading ───────────────────────────────────────────────────
 
-const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** Pure: a text without the names the players of that match go by. Languages that hang an ending on a name are Georgian and Turkish, for two. */
-export function withoutNames(text: string, names: readonly string[]): string {
-  return [...names].map((n) => n.normalize('NFKC').trim()).filter((n) => n.length >= 2).sort((a, b) => b.length - a.length)
-    .reduce((t, n) => t.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escaped(n)}${n.length >= 4 ? "['’]?[\\p{L}\\p{M}]{0,4}" : ''}(?![\\p{L}\\p{N}])`, 'giu'), '[player]'), text);
-}
 /** Pure: the item as the reader is shown it. */
 export const itemText = (title: string, item: Pick<ShelfItem, 'lines'> | null) =>
   [title.trim(), ...(item?.lines ?? []).slice(0, 12).map((l) => `- ${l.mark === 'right' ? '[right answer] ' : ''}${l.text.slice(0, 160)}`)].filter(Boolean).join('\n').slice(0, ITEM_TEXT);
@@ -73,45 +73,39 @@ export function packetOf(texts: ReadonlyArray<{ report: string; text: string }>,
   };
 }
 
-/** Who sat in these matches, computer players too: by match. */
-async function namesIn(tx: Db, matches: readonly string[]): Promise<Map<string, string[]>> {
-  const ids = [...new Set(matches)];
-  if (ids.length === 0) return new Map();
-  const rows = await tx<Array<{ id: string; names: string[] }>>`
-    SELECT m.id::text AS id, array_agg(DISTINCT u.nickname) AS names FROM (
-        SELECT match_id AS id, user_id FROM room_seats WHERE match_id = ANY(${ids}::uuid[]) UNION SELECT match_id, user_id FROM duel_participants WHERE match_id = ANY(${ids}::uuid[])
-        UNION SELECT match_id, user_id FROM match_players WHERE match_id = ANY(${ids}::uuid[]) UNION SELECT match_id, user_id FROM football_grid_participants WHERE match_id = ANY(${ids}::uuid[])) m
-      JOIN users u ON u.id = m.user_id WHERE u.nickname IS NOT NULL GROUP BY 1`;
-  return new Map(rows.map((r) => [r.id, r.names]));
-}
-
 interface Written extends WordItem { id: string; kind: ReportKind; comment: string; place: string; context: string }
-/** Written reports nobody has read: not what a person's word on the item has answered since. */
-const UNREAD = (tx: Db) => tx`
+/** Written reports nobody has read, from the time on from which words are read: not what a person has answered. */
+const UNREAD = (tx: Db, since: Date | null) => tx`
   FROM harness.report_items i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
- WHERE r.kind <> 'answer_right' AND r.comment IS NOT NULL AND r.read_at IS NOT NULL AND r.created_at > now() - make_interval(days => ${RECENT_DAYS}) AND NOT (i.decided_by IS NOT NULL AND r.read_at <= i.decided_at)
+ WHERE r.kind <> 'answer_right' AND r.comment IS NOT NULL AND r.read_at IS NOT NULL AND r.created_at >= ${since}::timestamptz AND ${uncovered(tx)}
    AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)`;
 const ON_ITS_WAY = (tx: Db, reader: 'first' | 'second') => tx`SELECT 1 FROM harness.report_words w WHERE w.reader = ${reader} AND w.taken_at IS NULL AND r.id = ANY (w.reports)`;
 
-/** Orders what is missing: every text once for the first reader, and what may be closed, alone, for the other maker. Nothing while no worker can read. */
-export async function askReaders(tx: Db, itemOf: (item: WordItem) => Promise<{ title: string; item: Pick<ShelfItem, 'lines'> | null }>): Promise<number> {
+const TODAY = (tx: Db) => tx`date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`;
+const numberOf = (tx: Db, policy: 'per_day' | 'reports_per_day' | 'cents_per_day') => tx`coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = ${`reports.words.${policy}`}), 0)`;
+/** Different reports the first reader was given today. */
+const GIVEN_TODAY = (tx: Db) => tx`(SELECT count(DISTINCT x.id) FROM harness.report_words w CROSS JOIN LATERAL unnest(w.reports) AS x(id) WHERE w.reader = 'first' AND w.created_at >= ${TODAY(tx)})`;
+
+/**
+ * Orders what is missing: every text once for the first reader, and what may be closed, alone, for the other maker. Nothing while no
+ * worker can read, and of no more different reports in a day than the policy says; a second reading is of one of those.
+ */
+export async function askReaders(tx: Db, since: Date | null, itemOf: (item: WordItem) => Promise<{ title: string; item: Pick<ShelfItem, 'lines'> | null }>): Promise<number> {
   // No more than the day still has room for: what is ordered and not read in time is a person's.
-  const [now] = await tx<Array<{ able: boolean; room: number }>>`
-    SELECT EXISTS (SELECT 1 FROM harness.worker_skills WHERE skill = ${WORDS_SKILL} AND seen_at > now() - interval '1 hour') 
-             AND harness.report_words_cents() < coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.cents_per_day'), 0) AS able,
-           (coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.per_day'), 0)
-             - (SELECT count(*) FROM harness.runs WHERE agent_slug = ANY(${Object.values(READERS)}::text[]) AND started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi')
-             - (SELECT count(*) FROM harness.report_words WHERE status IN ('queued', 'running')))::int AS room`;
+  const [now] = await tx<Array<{ able: boolean; room: number; fresh: number }>>`
+    SELECT EXISTS (SELECT 1 FROM harness.worker_skills WHERE skill = ${WORDS_SKILL} AND seen_at > now() - interval '1 hour') AND harness.report_words_cents() < ${numberOf(tx, 'cents_per_day')} AS able,
+           (${numberOf(tx, 'per_day')} - (SELECT count(*) FROM harness.runs WHERE agent_slug = ANY(${Object.values(READERS)}::text[]) AND started_at >= ${TODAY(tx)})
+             - (SELECT count(*) FROM harness.report_words WHERE status IN ('queued', 'running')))::int AS room, (${numberOf(tx, 'reports_per_day')} - ${GIVEN_TODAY(tx)})::int AS fresh`;
   const room = Math.min(ASKED_AT_ONCE, now!.able ? now!.room : 0);
   if (room <= 0) return 0;
   // What is nearly done first: a text that waits to be confirmed. Then whatever is open, then the rest.
   const alone = await tx<Array<Written & { maker: string }>>`
     SELECT c.game, c.shelf, c.item_id, r.id, r.kind, r.comment, r.place, r.context, c.maker FROM harness.report_complaints c JOIN game_reports r ON r.id = c.report_id
      WHERE c.route = 'second' AND c.closed_at IS NULL AND r.comment IS NOT NULL AND NOT EXISTS (${ON_ITS_WAY(tx, 'second')}) ORDER BY c.created_at, c.id LIMIT ${room}`;
-  const fresh = await tx<Written[]>`
-    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
+  const fresh = now!.fresh <= 0 ? [] : await tx<Written[]>`
+    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx, since)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
        AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.reader = 'first' AND w.taken_at IS NULL)
-     ORDER BY CASE i.state WHEN 'waiting' THEN 0 WHEN 'asked' THEN 1 WHEN 'person' THEN 2 ELSE 3 END, r.created_at DESC, r.id LIMIT ${ASKED_AT_ONCE * TEXTS}`;
+     ORDER BY CASE i.state WHEN 'waiting' THEN 0 WHEN 'asked' THEN 1 WHEN 'person' THEN 2 ELSE 3 END, r.created_at DESC, r.id LIMIT ${Math.min(ASKED_AT_ONCE * TEXTS, now!.fresh)}`;
   const packets = new Map<string, Written[]>();
   for (const w of fresh) { const key = `${w.game}|${w.shelf}|${w.item_id}`; packets.set(key, [...(packets.get(key) ?? []), w]); }
   const wanted = [...alone.map((w) => ({ maker: w.maker as string | null, texts: [w as Written] })), ...[...packets.values()].map((texts) => ({ maker: null, texts: texts.slice(0, TEXTS) }))].slice(0, room);
@@ -121,9 +115,8 @@ export async function askReaders(tx: Db, itemOf: (item: WordItem) => Promise<{ t
     const said = texts.map((r) => ({ report: r.id, text: keptText(withoutNames(r.comment, names.get(r.context) ?? []), COMMENT_MAX) ?? '[nothing left]' }));
     const packet = maker ? { texts: [{ n: 1, text: said[0]!.text }], numbers: [1], planted: [] } : packetOf(said);
     const input = { game: item.game.replace(/-/g, ' '), item: itemText(shown.title, shown.item), pressed: [...new Set(texts.map((r) => PRESSED[r.kind]))], texts: packet.texts };
-    await tx`INSERT INTO harness.report_words (game, shelf, item_id, reader, agent_slug, not_maker, reports, numbers, planted, input, names)
-      VALUES (${item.game}, ${item.shelf}, ${item.item_id}, ${maker ? 'second' : 'first'}, ${!maker ? FIRST : maker === 'claude' ? READERS.codex : READERS.claude}, ${maker}, ${texts.map((r) => r.id)}::uuid[], ${packet.numbers}::smallint[], ${tx.json(packet.planted)}, ${tx.json(input as never)},
-              ${[...new Set(texts.flatMap((r) => names.get(r.context) ?? []))]}::text[])`;
+    await tx`INSERT INTO harness.report_words (game, shelf, item_id, reader, agent_slug, not_maker, reports, numbers, planted, input)
+      VALUES (${item.game}, ${item.shelf}, ${item.item_id}, ${maker ? 'second' : 'first'}, ${!maker ? FIRST : maker === 'claude' ? READERS.codex : READERS.claude}, ${maker}, ${texts.map((r) => r.id)}::uuid[], ${packet.numbers}::smallint[], ${tx.json(packet.planted)}, ${tx.json(input as never)})`;
   }
   return wanted.length;
 }
@@ -143,15 +136,19 @@ export async function takeReadings(tx: Db, reach: (items: readonly WordItem[]) =
   const at = await reach(over);
   for (const w of over) {
     // The item first, as whoever settles one does.
-    const [item] = await tx<Standing[]>`SELECT game, shelf, item_id, state, decided_at, decided_by FROM harness.report_items WHERE game = ${w.game} AND shelf = ${w.shelf} AND item_id = ${w.item_id} FOR UPDATE`;
+    const [item] = await tx<Standing[]>`SELECT game, shelf, item_id, state, decided_at, decided_by, covered_by FROM harness.report_items WHERE game = ${w.game} AND shelf = ${w.shelf} AND item_id = ${w.item_id} FOR UPDATE`;
     const { count } = await tx`UPDATE harness.report_words SET taken_at = now(), answers = NULL WHERE id = ${w.id} AND taken_at IS NULL`;
     if (count === 0) continue;
-    const reports = await tx<Array<{ id: string; created_at: Date }>>`SELECT id, created_at FROM game_reports WHERE id = ANY(${w.reports}::uuid[]) AND NOT (${item!.decided_by !== null} AND read_at <= ${item!.decided_at ?? null}::timestamptz)`;
+    // (What a person answered meanwhile is not taken in: it has its row already.)
+    const reports = await tx<Array<{ id: string; created_at: Date; context: string; place: string }>>`
+      SELECT r.id, r.created_at, r.context, r.place FROM game_reports r JOIN harness.report_items i ON i.game = ${w.game} AND i.shelf = ${w.shelf} AND i.item_id = ${w.item_id}
+       WHERE r.id = ANY(${w.reports}::uuid[]) AND ${uncovered(tx)} AND (${w.reader === 'second'} OR NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0))`;
+    const names = await namesIn(tx, reports.filter((r) => ['room', 'duel', 'match'].includes(r.place)).map((r) => r.context));
     const read = w.status === 'done' ? answersSchema.safeParse(w.answers) : null;
     for (const report of reports) {
       const said = read?.success ? read.data.find((a) => a.n === w.numbers[w.reports.indexOf(report.id)]) : undefined;
       if (w.reader === 'first') {
-        if (said) await noteHeard(tx, item!, report, said.complaints as Heard[], { language: said.language, maker: w.maker! }, at(w));
+        if (said) await noteHeard(tx, item!, report, said.complaints as Heard[], { language: said.language, maker: w.maker!, names: names.get(report.context) ?? [] }, at(w));
         else await noteUnread(tx, w, report.id);
         continue;
       }
@@ -159,30 +156,31 @@ export async function takeReadings(tx: Db, reach: (items: readonly WordItem[]) =
       if (!said) await tx`UPDATE harness.report_complaints SET route = 'person', why = ${ONLY_ONE}, touched_at = now() WHERE ${mine}`;
       else if (said.complaints.every((c) => c.class === 'not_about_content')) await tx`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = 'readers' WHERE ${mine}`;
       // Whoever sees something in it is heard: only two who see nothing close it.
-      else if ((await tx`DELETE FROM harness.report_complaints WHERE ${mine}`).count > 0) await noteHeard(tx, item!, report, said.complaints as Heard[], { language: said.language, maker: w.maker! }, at(w));
+      else if ((await tx`DELETE FROM harness.report_complaints WHERE ${mine}`).count > 0) await noteHeard(tx, item!, report, said.complaints as Heard[], { language: said.language, maker: w.maker!, names: names.get(report.context) ?? [] }, at(w));
     }
   }
   return over.length;
 }
 
 /** Of these items: whether a reading is on its way, and whether there are words nobody has read. */
-export async function readingState(tx: Db, items: readonly WordItem[]): Promise<Map<string, { reading: boolean; unread: boolean }>> {
+export async function readingState(tx: Db, items: readonly WordItem[], since: Date | null): Promise<Map<string, { reading: boolean; unread: boolean }>> {
   if (items.length === 0) return new Map();
   const rows = await tx<Array<{ key: string; reading: boolean; unread: boolean }>>`
     SELECT k.game || '|' || k.shelf || '|' || k.item_id AS key,
            EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = k.game AND w.shelf = k.shelf AND w.item_id = k.item_id AND w.taken_at IS NULL) AS reading,
-           EXISTS (SELECT 1 ${UNREAD(tx)} AND i.game = k.game AND i.shelf = k.shelf AND i.item_id = k.item_id) AS unread
+           EXISTS (SELECT 1 ${UNREAD(tx, since)} AND i.game = k.game AND i.shelf = k.shelf AND i.item_id = k.item_id) AS unread
       FROM jsonb_to_recordset(${tx.json(items.map(({ game, shelf, item_id }) => ({ game, shelf, item_id })) as never)}) AS k(game text, shelf text, item_id text)`;
   return new Map(rows.map((r) => [r.key, r]));
 }
 
 // ── what HQ shows, and forgetting ──────────────────────────────────────────
 
-/** The readers' own line of money, today in Georgia, and how many written reports still wait to be read. */
-export async function readersToday(db: Db = sql): Promise<{ spentCents: number; dayCents: number; unread: number }> {
-  const [row] = await db<Array<{ spent: number; cap: number; unread: number }>>`
-    SELECT harness.report_words_cents() AS spent, coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.cents_per_day'), 0)::int AS cap, (SELECT count(*) ${UNREAD(db)})::int AS unread`;
-  return { spentCents: row!.spent, dayCents: row!.cap, unread: row!.unread };
+/** The readers' own line, today in Georgia: what it cost by estimate, how many reports they were given, since when words are read, and how many written reports wait for them. */
+export async function readersToday(db: Db = sql): Promise<{ spentCents: number; dayCents: number; reports: number; dayReports: number; since: string | null; unread: number }> {
+  const since = await wordsSince(db);
+  const [row] = await db<Array<{ spent: number; cap: number; reports: number; most: number; unread: number }>>`
+    SELECT harness.report_words_cents() AS spent, ${numberOf(db, 'cents_per_day')}::int AS cap, ${GIVEN_TODAY(db)}::int AS reports, ${numberOf(db, 'reports_per_day')}::int AS most, (SELECT count(*) ${UNREAD(db, since)})::int AS unread`;
+  return { spentCents: row!.spent, dayCents: row!.cap, reports: row!.reports, dayReports: row!.most, since: since?.toISOString() ?? null, unread: row!.unread };
 }
 
 /**
@@ -190,7 +188,7 @@ export async function readersToday(db: Db = sql): Promise<{ spentCents: number; 
  * after as long as the words themselves are kept only what kind of thing was said stays.
  */
 export async function forgetReadings(days: number, limit: number): Promise<void> {
-  await sql`UPDATE harness.report_words SET status = 'cancelled', error = 'given_up', input = '{}', names = '{}', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL
+  await sql`UPDATE harness.report_words SET status = 'cancelled', error = 'given_up', input = '{}', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL
     WHERE status IN ('queued', 'running') AND created_at < now() - make_interval(hours => ${GIVE_UP_HOURS})`;
   // An answer that nobody took in: the reader of reports is off. The text can be read again.
   await sql`DELETE FROM harness.report_words WHERE id IN (SELECT id FROM harness.report_words WHERE created_at < now() - make_interval(days => CASE WHEN taken_at IS NULL THEN 1 ELSE ${days}::int END) AND status NOT IN ('queued', 'running') LIMIT ${limit})`;

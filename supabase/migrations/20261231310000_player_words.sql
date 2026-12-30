@@ -8,9 +8,18 @@ ALTER TABLE harness.report_items
   -- Since when reports count for the decision that is open: the first one, or the one that opened the item again (null: first_at).
   ADD COLUMN words_since timestamptz,
   -- It is out of the game already, for this reason, and only waits for what players say besides.
-  ADD COLUMN out_why text;
+  ADD COLUMN out_why text,
+  -- Up to when a person has seen and answered everything that was said of it, and who. Opening the item again never clears it.
+  ADD COLUMN covered_until timestamptz,
+  ADD COLUMN covered_by text;
 -- (Existing rows are not read under the lock: 20261231310100 validates it.)
-ALTER TABLE harness.report_items ADD CONSTRAINT report_items_out_why CHECK (length(out_why) <= 600) NOT VALID;
+ALTER TABLE harness.report_items
+  ADD CONSTRAINT report_items_out_why CHECK (length(out_why) <= 600) NOT VALID,
+  ADD CONSTRAINT report_items_covered CHECK ((covered_until IS NULL) = (covered_by IS NULL) AND length(covered_by) <= 200) NOT VALID;
+
+-- "My answer was right": whether the game was asked, as the report came in, if it had refused that answer to that player. Null: an
+-- older report, or another kind.
+ALTER TABLE public.game_reports ADD COLUMN refusal_checked boolean;
 
 -- Everything players say is wrong, one by one: what they pressed (n = 0) and up to three things from what they wrote. An item is
 -- closed when none is open. Never a player's own words: the name and the sentence are a reader's, without how to reach anybody
@@ -62,10 +71,8 @@ CREATE TABLE harness.report_words (
   numbers smallint[] NOT NULL,
   -- Two texts of ours in a packet, [{n, real}]: a real mistake and empty talk. Whoever gets one wrong is not believed.
   planted jsonb NOT NULL DEFAULT '[]'::jsonb,
-  -- What the reader is shown; and the names of the match's players, which the worker takes out of the answer and shows to nobody.
-  -- Both are emptied when the reading is over.
+  -- What the reader is shown, without how to reach anybody and without the names of the match's players. Emptied when the reading is over.
   input jsonb NOT NULL,
-  names text[] NOT NULL DEFAULT '{}',
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
   -- A code, never a text: an error can quote what a player wrote.
   error text CHECK (error IN ('no_account', 'busy', 'shut', 'timeout', 'provider', 'schema', 'count', 'planted', 'empty', 'database', 'stopped', 'given_up', 'settled')),
@@ -94,7 +101,7 @@ CREATE TABLE harness.report_words (
   CONSTRAINT report_words_first_planted CHECK (reader = 'second' OR jsonb_array_length(planted) = 2),
   CONSTRAINT report_words_lease CHECK (status <> 'running' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL)),
   CONSTRAINT report_words_done CHECK (status <> 'done' OR (maker IS NOT NULL AND (answers IS NOT NULL OR taken_at IS NOT NULL))),
-  CONSTRAINT report_words_emptied CHECK (status IN ('queued', 'running') OR (input = '{}'::jsonb AND names = '{}'))
+  CONSTRAINT report_words_emptied CHECK (status IN ('queued', 'running') OR input = '{}'::jsonb)
 );
 CREATE UNIQUE INDEX report_words_one_packet ON harness.report_words (game, shelf, item_id) WHERE reader = 'first' AND status IN ('queued', 'running');
 CREATE UNIQUE INDEX report_words_one_confirmation ON harness.report_words (reports) WHERE reader = 'second' AND status IN ('queued', 'running');
@@ -150,7 +157,7 @@ BEGIN
 
   UPDATE harness.report_words
      SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END, error = 'stopped',
-         input = CASE WHEN attempts < max_attempts THEN input ELSE '{}' END, names = CASE WHEN attempts < max_attempts THEN names ELSE '{}' END, finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+         input = CASE WHEN attempts < max_attempts THEN input ELSE '{}' END, finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
          lease_owner = NULL, lease_token = NULL, lease_until = NULL
    WHERE status = 'running' AND lease_until < now();
   IF harness.report_words_shut() IS NOT NULL THEN RETURN; END IF;
@@ -196,7 +203,7 @@ BEGIN
   RETURN v_id;
 END $$;
 
--- What the reader said, already without anybody's address or name. 'stale': the reading was given up or taken over. 'planted': it
+-- What the reader said, already without how to reach anybody. 'stale': the reading was given up or taken over. 'planted': it
 -- got one of our own texts wrong, so none of it is believed, and another reading is made or the packet is given up.
 CREATE FUNCTION harness.report_words_done(p_job uuid, p_token uuid, p_answers jsonb) RETURNS text
 LANGUAGE plpgsql SET search_path = '' AS $$
@@ -220,7 +227,7 @@ BEGIN
     RETURN 'planted';
   END IF;
   UPDATE harness.report_words
-     SET status = 'done', maker = r.provider, model = r.model, input = '{}', names = '{}', error = NULL, finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL,
+     SET status = 'done', maker = r.provider, model = r.model, input = '{}', error = NULL, finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL,
          answers = (SELECT jsonb_agg(a ORDER BY (a ->> 'n')::integer) FROM jsonb_array_elements(p_answers) AS a WHERE (a ->> 'n')::smallint = ANY (w.numbers))
    WHERE id = p_job;
   RETURN 'ok';
@@ -240,7 +247,7 @@ BEGIN
   v_over := w.run_id IS NOT NULL AND w.attempts >= w.max_attempts;
   UPDATE harness.report_words
      SET status = CASE WHEN v_over THEN 'failed' ELSE 'queued' END, attempts = CASE WHEN w.run_id IS NULL THEN greatest(attempts - 1, 0) ELSE attempts END,
-         input = CASE WHEN v_over THEN '{}' ELSE input END, names = CASE WHEN v_over THEN '{}' ELSE names END, finished_at = CASE WHEN v_over THEN now() END, error = p_error,
+         input = CASE WHEN v_over THEN '{}' ELSE input END, finished_at = CASE WHEN v_over THEN now() END, error = p_error,
          not_before = greatest(coalesce(p_not_before, now()), now() + interval '1 minute'),
          lease_owner = NULL, lease_token = NULL, lease_until = NULL
    WHERE id = p_job;
@@ -267,7 +274,9 @@ END $$;
 INSERT INTO harness.policies (key, value, note) VALUES
   ('reports.words.on', 'false'::jsonb, 'Reports of players: whether what they wrote is read by an AI without tools, and leads to something. Off: a person reads every one.'),
   ('reports.words.per_day', '60'::jsonb, 'Reports of players: how many readings of their words may run in a Georgian day, both readers together.'),
-  ('reports.words.cents_per_day', '100'::jsonb, 'Reports of players: what the readings of their words may cost in a Georgian day, in cents, both readers together. Its own line, beside the money of the checkers.')
+  ('reports.words.since', 'null'::jsonb, 'Reports of players: only what they wrote from this time on is ever shown to an AI, as "2027-01-04T10:00:00+04:00". Without a time nothing is read, also when it is switched on.'),
+  ('reports.words.reports_per_day', '10'::jsonb, 'Reports of players: of how many different reports the words are read in a Georgian day. The second reading of one of them does not count again.'),
+  ('reports.words.cents_per_day', '100'::jsonb, 'Reports of players: what the readings of their words may cost in a Georgian day, in cents, both readers together. An estimate by list prices: no new reading starts once it is reached. Its own line, beside the money of the checkers.')
 ON CONFLICT (key) DO NOTHING;
 
 -- ── security ───────────────────────────────────────────────────────────────

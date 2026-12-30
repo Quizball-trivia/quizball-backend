@@ -3,7 +3,8 @@ import '../setup.js';
 
 const { answererOf, claimOf, heardIn, NOT_ABOUT, nextOf, ONLY_ONE, PASSED_ON } = await import('../../src/modules/harness/harness.player-complaints.js');
 const { meantRefusal, passedAs } = await import('../../src/modules/harness/harness.player-refusals.js');
-const { EMPTY_TALK, itemText, packetOf, REAL_MISTAKES, withoutNames } = await import('../../src/modules/harness/harness.player-words.js');
+const { withoutNames } = await import('../../src/modules/harness/harness.player-names.js');
+const { EMPTY_TALK, itemText, packetOf, REAL_MISTAKES } = await import('../../src/modules/harness/harness.player-words.js');
 type Row = Parameters<typeof nextOf>[0][number];
 
 // Invented people, clubs and complaints only.
@@ -11,7 +12,7 @@ const T = new Date('2027-01-05T10:00:00Z'), LATER = new Date('2027-01-05T11:00:0
 const row = (over: Partial<Row>): Row => ({ id: 'c', report_id: 'r', n: 1, class: 'unclear', route: 'person', why: null, name: null, english: null, created_at: T, touched_at: T, closed_at: null, closed_by: null, ...over });
 const closed = (by: string, at = T) => ({ closed_at: at, closed_by: by });
 const typed = { why: null, bank: false, typed: true }, chosen = { why: null, bank: true, typed: false }, blind = { why: 'Two clues', bank: false, typed: true };
-const waiting = { state: 'waiting', decided_at: null, decided_by: null };
+const waiting = { state: 'waiting', decided_at: null, decided_by: null, covered_by: null };
 
 describe('who answers a complaint', () => {
   it('depends on what it is about and on what can be looked up', () => {
@@ -25,9 +26,11 @@ describe('who answers a complaint', () => {
     for (const c of ['translation', 'picture_or_name', 'app_fault', 'unclear'] as const) expect(answererOf(c, typed, waiting, T), c).toMatchObject({ route: 'person', why: expect.stringContaining('player') });
   });
   it('and on what was decided before: never over a person, and nothing new about what is out or gone', () => {
-    const out = { state: 'out', decided_at: T, decided_by: null }, gone = { state: 'gone', decided_at: T, decided_by: null };
-    expect(answererOf('fact_or_question_wrong', typed, { state: 'fine', decided_at: T, decided_by: null }, LATER)).toEqual({ route: 'checkers', why: null });
-    expect(answererOf('fact_or_question_wrong', typed, { state: 'fine', decided_at: T, decided_by: 'Milo' }, LATER)).toMatchObject({ route: 'person', why: expect.stringContaining('Milo settled it') });
+    const out = { state: 'out', decided_at: T, decided_by: null, covered_by: null }, gone = { state: 'gone', decided_at: T, decided_by: null, covered_by: null };
+    expect(answererOf('fact_or_question_wrong', typed, { state: 'fine', decided_at: T, decided_by: null, covered_by: null }, LATER)).toEqual({ route: 'checkers', why: null });
+    expect(answererOf('fact_or_question_wrong', typed, { state: 'fine', decided_at: T, decided_by: 'Milo', covered_by: 'Milo' }, LATER)).toMatchObject({ route: 'person', why: expect.stringContaining('Milo settled it') });
+    // Opened again since: their word still stands.
+    expect(answererOf('fact_or_question_wrong', typed, { ...waiting, covered_by: 'Milo' }, LATER)).toMatchObject({ route: 'person', why: expect.stringContaining('Milo settled it') });
     expect(answererOf('fact_or_question_wrong', typed, out, LATER).closed).toBe('checkers');
     expect(answererOf('fact_or_question_wrong', typed, out, new Date('2027-01-08T10:00:00Z')).closed).toBeUndefined();
     expect([answererOf('translation', typed, out, LATER).closed, answererOf('translation', typed, gone, LATER).closed, answererOf('app_fault', typed, gone, LATER).closed]).toEqual([undefined, 'gone', undefined]);

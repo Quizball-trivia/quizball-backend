@@ -3,6 +3,7 @@ import { keptText } from '../game-reports/game-reports.service.js';
 import { TYPED_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
 import { kickOffPoolId, kickOffStatPoolId } from '../room/content-checks.js';
 import type { ShelfItem } from './harness.game-shelves.js';
+import { withoutNames } from './harness.player-names.js';
 import { handOver, meantRefusal, passedAs, refusedThere } from './harness.player-refusals.js';
 
 // Everything players say is wrong with an item, one by one (harness.report_complaints), while their words are read
@@ -11,7 +12,7 @@ import { handOver, meantRefusal, passedAs, refusedThere } from './harness.player
 //  - a right answer refused: the check of refused answers, and only when our own records have that refusal;
 //  - a translation, a picture, the app, a riddle: a person;
 //  - not about our content: a reader of the other maker, who reads that one text alone. Both say so, or a person closes it.
-// What the checkers find closes what they were asked about and nothing else.
+// What the checkers find closes what they were asked about and nothing else, and a person closes only the reports they were shown.
 
 type Db = typeof sql;
 
@@ -55,6 +56,9 @@ export async function complaintsOf(tx: Db, items: readonly WordItem[]): Promise<
   return out;
 }
 
+/** A person has not seen and answered it yet. `i`: the item, `r`: the report. */
+export const uncovered = (tx: Db) => tx`(i.covered_until IS NULL OR r.read_at > i.covered_until)`;
+
 // ── what was pressed ───────────────────────────────────────────────────────
 
 const PRESSED: Readonly<Partial<Record<ReportKind, ComplaintClass>>> = { question_wrong: 'fact_or_question_wrong', translation_wrong: 'translation', picture_or_name_wrong: 'picture_or_name', other: 'silent' };
@@ -62,7 +66,7 @@ const PRESSED: Readonly<Partial<Record<ReportKind, ComplaintClass>>> = { questio
  * A row for every button pressed on an item that is open; "Something else" with words is for the readers. What a person had to look
  * at before there were rows stays theirs, whatever comes of the words.
  */
-export async function notePressed(tx: Db, reach: (items: readonly WordItem[]) => Promise<ReachOf>, only?: WordItem): Promise<void> {
+export async function notePressed(tx: Db, reach: (items: readonly WordItem[]) => Promise<ReachOf>, since: Date | null, only?: WordItem): Promise<void> {
   const of = only ? tx`AND i.game = ${only.game} AND i.shelf = ${only.shelf} AND i.item_id = ${only.item_id}` : tx``;
   await tx`INSERT INTO harness.report_complaints (game, shelf, item_id, class, route, why, created_at, touched_at)
     SELECT i.game, i.shelf, i.item_id, 'earlier', 'person', i.said, i.decided_at, i.decided_at FROM harness.report_items i
@@ -70,7 +74,15 @@ export async function notePressed(tx: Db, reach: (items: readonly WordItem[]) =>
   const rows = await tx<Array<WordItem & { id: string; kind: ReportKind }>>`
     SELECT i.game, i.shelf, i.item_id, r.id, r.kind FROM harness.report_items i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
      WHERE i.decided_by IS NULL AND (i.state IN ('waiting', 'asked') OR i.state = 'person' AND i.asked_at IS NULL) AND r.kind <> 'answer_right' AND (r.kind <> 'other' OR r.comment IS NULL)
-       AND r.read_at >= coalesce(i.words_since, i.first_at) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n = 0) ${of} ORDER BY r.created_at LIMIT 500`;
+       AND r.read_at >= coalesce(i.words_since, i.first_at) AND ${uncovered(tx)} AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n = 0) ${of} ORDER BY r.created_at LIMIT 500`;
+  // What no AI may read is a person's: on an item that is open, what was written before the time from which words are read, and
+  // anywhere, what no reader got to in a day.
+  await tx`INSERT INTO harness.report_complaints (game, shelf, item_id, report_id, n, class, route, why)
+    SELECT i.game, i.shelf, i.item_id, r.id, 1, 'unread', 'person', ${NOT_READ} FROM harness.report_items i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
+     WHERE r.kind <> 'answer_right' AND r.comment IS NOT NULL AND r.read_at IS NOT NULL AND ${uncovered(tx)} AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)
+       AND CASE WHEN r.created_at >= coalesce(${since}::timestamptz, 'infinity') THEN r.read_at < now() - interval '1 day' AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.taken_at IS NULL AND r.id = ANY (w.reports))
+                ELSE i.decided_by IS NULL AND i.state IN ('waiting', 'asked', 'person') END ${of}
+    ON CONFLICT DO NOTHING`;
   if (rows.length === 0) return;
   const at = await reach(rows);
   for (const r of rows) {
@@ -85,20 +97,21 @@ export async function notePressed(tx: Db, reach: (items: readonly WordItem[]) =>
 
 export interface Heard { class: WordClass; answer: string; english: string }
 /** The item as it stood when the words were taken in. */
-export interface Standing extends WordItem { state: string; decided_at: Date | null; decided_by: string | null }
+export interface Standing extends WordItem { state: string; decided_at: Date | null; decided_by: string | null; covered_by: string | null }
 const CONTENT: ReadonlySet<ComplaintClass> = new Set(['fact_or_question_wrong', 'wrong_answer_accepted', 'answer_refused', 'translation', 'picture_or_name']);
 /** So long a question that was taken out can still come up in a game that had begun, and a report of it says nothing new. */
 const OUT_DAYS = 2;
 
 /** Pure: who answers it. `closed`: nobody has to, and by whom it was answered. */
-export function answererOf(c: WordClass, at: Reach, item: Pick<Standing, 'state' | 'decided_at' | 'decided_by'>, saidAt: Date): { route: Route; why: string | null; closed?: string } {
+export function answererOf(c: WordClass, at: Reach, item: Pick<Standing, 'state' | 'decided_at' | 'decided_by' | 'covered_by'>, saidAt: Date): { route: Route; why: string | null; closed?: string } {
   if (c === 'not_about_content') return { route: 'second', why: null };
   if (c === 'answer_refused' && at.typed) return { route: 'refusals', why: null };
   if (item.state === 'gone' && CONTENT.has(c)) return { route: 'person', why: GONE, closed: 'gone' };
   // An answer that was chosen, not typed, is no refusal: then the question itself is in doubt.
   if (c === 'fact_or_question_wrong' || c === 'wrong_answer_accepted' || (c === 'answer_refused' && !at.why)) {
     if (item.state === 'out' && item.decided_at && saidAt.getTime() < item.decided_at.getTime() + OUT_DAYS * 86_400_000) return { route: 'checkers', why: null, closed: item.decided_by ?? 'checkers' };
-    if (item.decided_by) return { route: 'person', why: `${item.decided_by} settled it before, and a new report says that something is wrong` };
+    const by = item.decided_by ?? item.covered_by;
+    if (by) return { route: 'person', why: `${by} settled it before, and a new report says that something is wrong` };
     return at.why ? { route: 'person', why: at.why } : { route: 'checkers', why: null };
   }
   return { route: 'person', why: FOR_PERSON[c] };
@@ -112,14 +125,16 @@ export function heardIn(complaints: readonly Heard[]): Heard[] {
 }
 
 /** Writes down what a text says, and hands on what can be handed on. A refused answer is closed only by the row that hands it on. */
-export async function noteHeard(tx: Db, item: Standing, report: { id: string; created_at: Date }, heard: readonly Heard[], said: { language: string; maker: string }, at: Reach): Promise<void> {
+export async function noteHeard(tx: Db, item: Standing, report: { id: string; created_at: Date }, heard: readonly Heard[], said: { language: string; maker: string; names: readonly string[] }, at: Reach): Promise<void> {
   let refused: string[] | null = null, k = 0;
   for (const [i, h] of heardIn(heard).entries()) {
     const to = answererOf(h.class, at, item, report.created_at);
-    const name = keptText(h.answer, TYPED_MAX);
+    // (The reader saw no name of a player of that match; what it writes is cut in the same way before it is kept.)
+    const clean = (text: string, max: number) => keptText(withoutNames(text, said.names), max);
+    const answer = clean(h.answer, TYPED_MAX), name = answer?.includes('[player]') ? null : answer;
     const [row] = await tx<Array<{ id: string }>>`
       INSERT INTO harness.report_complaints (game, shelf, item_id, report_id, n, class, route, why, name, english, language, maker, closed_at, closed_by)
-      VALUES (${item.game}, ${item.shelf}, ${item.item_id}, ${report.id}, ${i + 1}, ${h.class}, ${to.route}, ${to.why}, ${name}, ${keptText(h.english, 240)}, ${/^[a-z]{2,3}$/.test(said.language) ? said.language : null}, ${said.maker},
+      VALUES (${item.game}, ${item.shelf}, ${item.item_id}, ${report.id}, ${i + 1}, ${h.class}, ${to.route}, ${to.why}, ${name}, ${clean(h.english, 240)}, ${/^[a-z]{2,3}$/.test(said.language) ? said.language : null}, ${said.maker},
               ${to.closed ? tx`now()` : null}, ${to.closed ?? null}) ON CONFLICT DO NOTHING RETURNING id`;
     if (!row || to.route !== 'refusals') continue;
     refused ??= name ? await refusedThere(tx, report.id) : [];
@@ -183,13 +198,53 @@ export async function closeBy(tx: Db, item: WordItem, state: 'out' | 'fine' | 'g
   return { again: open.some((c) => c.route === 'checkers'), person: person ? person.why ?? FOR_PERSON[person.class as 'unclear'] : null };
 }
 
-/** A person's word answers everything that was said before it. `where`: the items. */
-export async function closeByPerson(db: Db, items: readonly WordItem[], by: string): Promise<void> {
-  for (const i of items) {
-    await db`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = ${by.slice(0, 200)} WHERE ${sameItem(i)} AND closed_at IS NULL`;
-    await db`UPDATE harness.report_words SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END, error = coalesce(error, 'settled'), input = '{}', names = '{}', answers = NULL, taken_at = now(), finished_at = coalesce(finished_at, now()),
-      lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE ${sameItem(i)} AND taken_at IS NULL`;
+/** What is open of one report, as HQ shows it: `id` names it when a person closes it. */
+export interface Outstanding { id: string; kind: ReportKind | null; comment: string | null; at: string; complaints: Array<{ class: ComplaintClass; english: string | null; name: string | null; language: string | null; why: string | null }> }
+/** Everything of these items that nobody has answered: each report with an open complaint, and each comment nobody has read. */
+export async function outstandingOf(tx: Db, items: readonly WordItem[], since: Date | null): Promise<Map<string, Outstanding[]>> {
+  const out = new Map<string, Outstanding[]>(items.map((i) => [wordKey(i), []]));
+  if (items.length === 0) return out;
+  const rows = await tx<Array<WordItem & Omit<Outstanding, 'at'> & { at: Date }>>`
+    WITH k AS (SELECT i.* FROM jsonb_to_recordset(${tx.json(items.map(({ game, shelf, item_id }) => ({ game, shelf, item_id })) as never)}) AS x(game text, shelf text, item_id text) JOIN harness.report_items i USING (game, shelf, item_id)),
+    said AS (SELECT c.game, c.shelf, c.item_id, coalesce(c.report_id, c.id) AS id, c.report_id, min(c.created_at) AS at,
+                    jsonb_agg(jsonb_build_object('class', c.class, 'english', c.english, 'name', c.name, 'language', c.language, 'why', c.why) ORDER BY c.n) AS complaints
+               FROM k JOIN harness.report_complaints c USING (game, shelf, item_id) WHERE c.closed_at IS NULL GROUP BY 1, 2, 3, 4, 5)
+    SELECT s.game, s.shelf, s.item_id, s.id, r.kind, r.comment, coalesce(r.created_at, s.at) AS at, s.complaints FROM said s LEFT JOIN game_reports r ON r.id = s.report_id
+    UNION ALL
+    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.created_at, '[]' FROM k i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
+     WHERE r.kind <> 'answer_right' AND r.read_at IS NOT NULL AND ${uncovered(tx)} AND NOT EXISTS (SELECT 1 FROM said s WHERE s.id = r.id)
+       AND (r.comment IS NOT NULL AND (i.state IN ('waiting', 'asked', 'person') OR r.created_at >= ${since}::timestamptz) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)
+         OR (r.kind <> 'other' OR r.comment IS NULL) AND i.state IN ('waiting', 'asked') AND r.read_at >= coalesce(i.words_since, i.first_at) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n = 0))
+     ORDER BY at DESC, id`;
+  for (const { game, shelf, item_id, at, ...r } of rows) out.get(wordKey({ game, shelf, item_id }))!.push({ ...r, at: at.toISOString() });
+  return out;
+}
+
+/**
+ * A person has seen these reports and answers them; whatever else is open stays open. The caller holds the item. Returns how much that
+ * is. Only when nothing is left has a person covered everything up to now, and that outlives whatever opens the item again.
+ */
+export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], by: string, since: Date | null): Promise<number> {
+  const ids = new Set(seen.map((id) => id.toLowerCase())), who = by.slice(0, 200);
+  const open = (await outstandingOf(tx, [item], since)).get(wordKey(item))!;
+  const mine = open.filter((o) => ids.has(o.id)).map((o) => o.id);
+  if (mine.length > 0) {
+    await tx`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = ${who} WHERE ${sameItem(item)} AND closed_at IS NULL AND coalesce(report_id, id) = ANY(${mine}::uuid[])`;
+    // Read or not, they are answered: no reader gets them any more, and what one still has of them is not taken in.
+    await tx`INSERT INTO harness.report_complaints (game, shelf, item_id, report_id, n, class, route, closed_at, closed_by)
+      SELECT ${item.game}, ${item.shelf}, ${item.item_id}, r.id, x.n, CASE x.n WHEN 0 THEN 'silent' ELSE 'unread' END, 'person', now(), ${who} FROM game_reports r CROSS JOIN (VALUES (0), (1)) AS x(n)
+       WHERE r.id = ANY(${mine}::uuid[]) AND CASE x.n WHEN 0 THEN r.kind <> 'other' OR r.comment IS NULL ELSE r.comment IS NOT NULL END AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND CASE x.n WHEN 0 THEN c.n = 0 ELSE c.n > 0 END)
+      ON CONFLICT DO NOTHING`;
   }
+  await tx`UPDATE harness.report_words w SET status = CASE WHEN status IN ('queued', 'running') THEN 'cancelled' ELSE status END, error = coalesce(error, 'settled'), input = '{}', answers = NULL, taken_at = now(), finished_at = coalesce(finished_at, now()),
+      lease_owner = NULL, lease_token = NULL, lease_until = NULL
+    WHERE ${sameItem(item)} AND taken_at IS NULL AND NOT EXISTS (SELECT 1 FROM unnest(w.reports) AS x(id) WHERE NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = x.id AND c.n > 0)
+      OR EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = x.id AND c.n > 0 AND c.closed_at IS NULL))`;
+  const left = open.length - mine.length;
+  // (Up to the last report that stands here, not up to now: one that is being taken in at this very moment was not shown to them.)
+  if (left === 0) await tx`UPDATE harness.report_items i SET covered_by = ${who}, covered_until = coalesce((SELECT max(r.read_at) FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf AND r.kind <> 'answer_right'), i.first_at)
+    WHERE ${sameItem(item)}`;
+  return left;
 }
 
 // ── what the checkers are told ─────────────────────────────────────────────

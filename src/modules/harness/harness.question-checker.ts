@@ -8,6 +8,7 @@ import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion
 import { gptSample } from './harness.gpt-sample.js';
 import { holdMarks } from './harness.marks.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
+import { bankClaims } from './harness.player-words.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
 // The same two agents and the same rules as Kick Off's daily check (harness.content-care.ts): both answer without
@@ -201,7 +202,8 @@ async function startRound(now: Date): Promise<boolean> {
     const at = (id: string) => optionOrder(id, `${salt}place`).join('') + id;
     asked.sort((a, b) => (at(a.id) < at(b.id) ? -1 : 1));
     const by = new Map([...all, ...repairs].map((a) => [a.id, a]));
-    const questions = asked.map((a) => shown(a, by.get(a.id)!.q, by.get(a.id)!.category));
+    const claims = await bankClaims(tx, rows.filter((r) => r.reported).map((r) => r.id));
+    const questions = asked.map((a) => ({ ...shown(a, by.get(a.id)!.q, by.get(a.id)!.category), ...(claims.has(a.id) ? { playersSay: claims.get(a.id) } : {}) }));
     const [round] = await tx<Array<{ id: string; number: number }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${sql.json(asked as never)}) RETURNING id, number`;
     for (const c of CHECKERS) {
       await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, input)

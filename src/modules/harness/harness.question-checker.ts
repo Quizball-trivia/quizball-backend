@@ -287,6 +287,14 @@ const THERE_ONLY = 'Only questions with options can be taken out here';
 const CHANGED = 'It was put back, taken out again or changed since: look at it anew';
 /** How each row stood when a person took the question out (its last writer, `xmin`): the undo touches only what nobody wrote since. */
 interface HandOff extends OffWith { rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string> } }
+/** The question behind a copy of Kick Off. The copy's id is made from the question's and never changes, so all are read once (0.8 s) and again only for one not known yet. */
+let copied = new Map<string, string>();
+async function ofCopy(copy: string): Promise<string> {
+  if (!copied.has(copy)) copied = new Map((await sql<Array<{ id: string; copy: string }>>`SELECT id::text AS id, ${kickOffPoolId(sql`id`)} AS copy FROM questions WHERE type IN ('mcq_single', 'true_false')`).map((r) => [r.copy, r.id]));
+  const id = copied.get(copy);
+  if (!id) throw new NotFoundError('This question is in Kick Off only');
+  return id;
+}
 /** What a person sees of a question before taking it out, and after. */
 async function byHand(db: Db, id: string): Promise<ByHand> {
   const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; daily: boolean; pages: string[] }>>`
@@ -509,7 +517,8 @@ export const questionChecker = {
     this.forget();
     return { id, left };
   },
-  byHand: (id: string): Promise<ByHand> => byHand(sql, id),
+  /** By its own id, or by the one its copy has in Kick Off's list. */
+  byHand: async (id: string): Promise<ByHand> => byHand(sql, id.startsWith('zq-') ? await ofCopy(id) : id),
   /** A person takes a question out of the bank, Kick Off and the partner games. It stays out until a person puts it back. */
   async takeOut(id: string, by: string, /** What the person had before their eyes; one corrected since stays in. A window from before the servers knew versions reads it again. */ version: string | undefined): Promise<ByHand> {
     const name = by.trim().slice(0, 120) || 'HQ';

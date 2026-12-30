@@ -464,6 +464,9 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid)`;
     const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
     expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+$/) });
+    // Kick Off's list knows it by its copy's id; a number question of Kick Off's own has none here.
+    expect(await questionChecker.byHand(pool)).toEqual(await questionChecker.byHand(id));
+    await expect(questionChecker.byHand('zq-0123456789abcdef')).rejects.toThrow(/in Kick Off only/);
     // Read by a person, corrected by another one, and only then pressed: it stays in.
     const { version } = await questionChecker.byHand(id);
     await db.sql`UPDATE question_payloads SET payload = payload WHERE question_id = ${id}::uuid`;

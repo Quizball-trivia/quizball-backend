@@ -488,7 +488,6 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
 
 /** Last, a text nobody is known by, listed for a footballer of the category only (`ownOfBoard`). Never a team's name, nor before the clubs are loaded. */
 function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number, text: string, pro: boolean): Read | null {
-  if (isTeamName(text) !== false) return null;
   const eid = ownOfBoard(board.directory, board.entries, () => [...board.entries.keys()], text, (typed) => readOnce(board, used, remaining, typed, null, pro).verdict === 'unknown');
   if (eid === null || used.has(eid) || !board.coverage.has(eid)) return null;
   const value = board.entries.get(eid)!;

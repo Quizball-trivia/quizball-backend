@@ -1,5 +1,5 @@
-import { holdersOfText, type FootballerNames } from '../footballers/footballers.names.js';
-import { isTeamName } from './name-teams.js';
+import { holdersOfText, MAX_RESPACED_LETTERS, type FootballerNames } from '../footballers/footballers.names.js';
+import { isNoTeamName } from './name-teams.js';
 import { compact, normalizeAnswer } from './name-text.js';
 
 /** A shorter text is too many people's, however it is spaced. */
@@ -40,13 +40,14 @@ export function listedSpelling<T>(names: FootballerNames | null, given: string, 
   if (!names || key.length < LISTED_MIN_LETTERS) return null;
   const own = names[from]?.(key) ?? [];
   if (own.length === 0) return null;
-  if (from === 'inPlace' && (isTeamName(given) || isTeamName(key))) return null;
+  // His only here: never a team's name, nor a text too long to tell whose name it is without its spaces.
+  if (from === 'inPlace' && (key.length > MAX_RESPACED_LETTERS || !isNoTeamName(given))) return null;
   const his = new Set(mine(own));
   if (his.size !== 1) return null;
   const [him] = his;
   for (const other of called(key)) if (other !== him) return null;
   // Whoever else the text is listed for here is not on the list, but it may still be his name, or his everywhere.
   const records = new Set(own.filter((pid) => [...mine([pid])].includes(him!)).flatMap((pid) => names.player?.(pid)?.records ?? [pid]));
-  if ([...holdersOfText(names, key), ...(from === 'inPlace' ? names.spelled?.(key) ?? [] : [])].some((pid) => !records.has(pid))) return null;
+  if ([...names.holders(given), ...holdersOfText(names, key), ...(from === 'inPlace' ? names.spelled?.(key) ?? [] : [])].some((pid) => !records.has(pid))) return null;
   return unread(given) && unread(key) ? him! : null;
 }

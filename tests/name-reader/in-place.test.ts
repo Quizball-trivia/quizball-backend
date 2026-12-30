@@ -81,7 +81,7 @@ describe('a text that means a footballer only in his own question', () => {
     const directory = people('player', ROWS.map((r) => [r.pid, r.name, r.fame]));
     const board: Board = { directory, coverage: new Set(ROWS.map((r) => r.pid)), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };
     const read = (text: string) => readDart(board, new Set(), 501, text, null);
-    const list = listed([{ pid: 'mine', spellings: [], in_place: ['olik', 'xyzo', 'peru', 'oddmere'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
+    const list = listed([{ pid: 'mine', spellings: [], in_place: ['olik', 'xyzo', 'peru', 'oddmere', 'fc oddmere', 'oddmere fc'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
     installFootballerNames(list);
     for (const text of ['xyzo', 'peru', 'Oddmere']) {
       expect(whole(listOf('mine', 'dov'), text, list), text).not.toMatchObject({ kind: 'one', index: 0 });
@@ -94,7 +94,7 @@ describe('a text that means a footballer only in his own question', () => {
     expect(judge(directory, ['mine'], new Set(), 'xyzo')).not.toMatchObject({ kind: 'right' });
     installFootballerNames(list);
     // Spaces say no more than the plain text.
-    for (const text of ['pe ru', 'odd mere', 'p e r u']) {
+    for (const text of ['pe ru', 'odd mere', 'p e r u', 'fcoddmere', 'OddmereFC', 'FC Oddmere']) {
       expect(read(text), text).not.toMatchObject({ eid: 'mine' });
       expect(judge(directory, ['mine'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
     }
@@ -110,6 +110,17 @@ describe('a text that means a footballer only in his own question', () => {
     expect(judge(players, ['dov', 'mine'], new Set([1]), 'olik').kind).toBe('unknown');
     const coaches = people('manager', [['m1', 'Olo Varnik', 60], ['m2', 'Pim Dovarel', 50]]);
     expect(judge(coaches, ['m1', 'm2'], new Set(), 'olik')).toMatchObject({ kind: 'right', eid: 'm1' });
+    // Two footballers have the coach's name: whose text it is cannot be told.
+    const twins = buildUniverse('rel', [...ROWS, man('twin', 'Olo Varnik', 30)]);
+    installFootballerNames(footballerNamesOf(twins, null, { spellings: spellingsOf('v3', [...LIST, { pid: 'twin', spellings: [], in_place: ['varnolo'] }]) }));
+    for (const text of ['olik', 'varnolo']) expect(judge(coaches, ['m1', 'm2'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
+  });
+
+  it('is never another man\'s whole name, however many words it has', () => {
+    const long = buildUniverse('rel', [...ROWS, man('long', 'Pim Jo De La Dovarel', 20)]);
+    const by = footballerNamesOf(long, null, { spellings: spellingsOf('v4', [{ pid: 'mine', spellings: [], in_place: ['pim jo de la dovarel'] }]) });
+    installFootballerNames(by);
+    expect(resolveSquadSpinAnswer('Pim Jo De La Dovarel', [], [{ id: 'mine', name_en: 'Olo Varnik' }], by).playerId ?? null).toBeNull();
   });
 
   it('Tic Tac Toe takes it for a right answer, and changes nothing about a text that names somebody', () => {
@@ -151,6 +162,8 @@ function square(rows = ROWS, nicknames: Record<string, string[]> = {}, beyond: {
 }
 
 describe('the one rule for a listed spelling', () => {
+  beforeEach(() => installTeamNames('club', CLUBS));
+  afterEach(() => installTeamNames('club', null));
   const ask = (given: string, said: Record<string, boolean> = {}, called: string[] = [], mine = ['him']) => listedSpelling(names, given, { from: 'inPlace', unread: (text) => said[text] ?? true, mine: () => mine, called: (key) => (key === 'olik' ? called : ['nobody asked for this form'])});
   it('asks for one form only, and the game must make nothing of the text nor of that form', () => {
     for (const text of ['olik', 'O. LIK', 'ol-ik', ' o l i k ']) expect(ask(text), text).toBe('him');

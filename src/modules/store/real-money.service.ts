@@ -680,7 +680,16 @@ export const realMoneyService = {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
     assertRealMoneyEnabled();
     const tier = pricingTier(pricing);
-    const products = (await storeRepo.listActiveProducts()).filter(isStarPackRow);
+    // One row that does not parse is left out; the others are still for sale.
+    const products = (await storeRepo.listActiveProducts()).filter(isStarPackRow).filter((product) => {
+      try {
+        parseChest(product);
+        return true;
+      } catch (error) {
+        logger.warn({ err: error, slug: product.slug }, 'Skipping a Star Pack whose row does not parse');
+        return false;
+      }
+    });
     if (products.length === 0) return { tier, club: null, country: null, offers: [] };
     const claims = await realMoneyRepo.claimStates(userId);
     return sql.begin(async (tx) => {

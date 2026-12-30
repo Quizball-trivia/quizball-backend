@@ -113,9 +113,37 @@ export async function grantCredit(
 }
 
 /**
+ * Match credit of a refunded or disputed top-up that could not be taken back at the time, because a campaign held it.
+ * Taken now, from the credit campaign `campaignId` gives back, up to `limitCents`, and only when its budget was held
+ * before the payment was returned: credit given to the company later is not this debt. It is an ordinary `refund` row of that top-up, so a
+ * later refund or a won dispute still works out the right total. Returns what was taken.
+ */
+async function takeBackOwedMatch(tx: Tx, advertiserId: string, campaignId: string, limitCents: number): Promise<number> {
+  const [match] = await tx<Array<{ topup_id: string; reference: string; amount: number; match: number; cash: number; credit: number }>>`
+    SELECT t.id AS topup_id, t.reference, t.amount_cents AS amount, m.credit_cents AS match,
+           coalesce(-sum(r.cash_cents), 0)::float8 AS cash, coalesce(-sum(r.credit_cents), 0)::float8 AS credit
+      FROM ads.ledger m
+      JOIN ads.topups t ON t.id = m.topup_id
+      LEFT JOIN ads.ledger r ON r.topup_id = t.id AND r.kind = 'refund'
+     WHERE m.advertiser_id = ${advertiserId} AND m.kind = 'match_credit'
+     GROUP BY t.id, m.id
+    HAVING max(r.created_at) >= (SELECT min(h.created_at) FROM ads.ledger h WHERE h.campaign_id = ${campaignId} AND h.kind = 'hold')`;
+  if (!match) return 0;
+  const owed = Math.round((match.match * match.cash) / match.amount) - match.credit;
+  const taken = Math.min(owed, limitCents);
+  if (taken <= 0) return 0;
+  await writeLedger(tx, {
+    advertiserId, kind: 'refund', creditCents: -taken, topupId: match.topup_id,
+    note: `Matched credit of a returned card payment (${match.reference})`,
+  });
+  return taken;
+}
+
+/**
  * Give held money back (all of it, or what a closed campaign did not spend). Returned credit keeps the end date it had: a hold is not a way to
  * outlast it. If that date has passed meanwhile (or the credit was the last and its date was cleared), the returned
- * credit gets a short grace of RETURNED_CREDIT_GRACE_DAYS, never a fresh term.
+ * credit gets a short grace of RETURNED_CREDIT_GRACE_DAYS, never a fresh term. Match credit still owed from a refunded
+ * top-up is taken out of what comes back.
  */
 export async function releaseHold(
   tx: Tx,
@@ -129,7 +157,8 @@ export async function releaseHold(
     advertiserId: advertiser.id, kind: 'release', cashCents: hold.cashCents, creditCents: hold.creditCents,
     campaignId: hold.campaignId, note: hold.note, createdBy: hold.createdBy,
   });
-  if (hold.creditCents > 0 && (!advertiser.credit_expires_on || advertiser.credit_expires_on < today)) {
+  const kept = hold.creditCents - (hold.creditCents > 0 ? await takeBackOwedMatch(tx, advertiser.id, hold.campaignId, hold.creditCents) : 0);
+  if (kept > 0 && (!advertiser.credit_expires_on || advertiser.credit_expires_on < today)) {
     await extendCredit(tx, advertiser.id, today, RETURNED_CREDIT_GRACE_DAYS);
   }
 }

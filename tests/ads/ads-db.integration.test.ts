@@ -1305,6 +1305,48 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 13000 });
     });
 
+    it('takes the matched credit of a refunded top-up back when the campaign that held it gives it back, once', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      // $100 pilot and $200 match, all held, with $155 of the cash; then the card payment is disputed.
+      const c = await draft(a, { budgetCents: 45500 });
+      await adsCampaigns.submit(a.owner.id, c.id);
+      const disputed = (status: string) => ({ ...noReversals, disputes: { list: async () => ({ data: [{ status, amount: 20000 }] }) } });
+      await t.refund(disputed('needs_response'));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: -15500, creditCents: 0 });
+      await adsCampaigns.cancel(a.owner.id, c.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      expect(await refundRows(a.id)).toEqual([[-20000, 0], [0, -20000]]);
+      // Stripe's events again, and another campaign sent and cancelled: nothing more is taken.
+      await t.refund(disputed('lost'));
+      const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await adsCampaigns.submit(a.owner.id, next.id);
+      await adsCampaigns.cancel(a.owner.id, next.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      // The dispute won after all: cash and match come back in full.
+      await t.refund(disputed('won'));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 30000 });
+    });
+
+    it('takes back only the matched part of what a settled campaign did not spend, and leaves credit given later alone', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const c = await live(a, { budgetCents: 30000 }); // the $100 pilot and the $200 match
+      await t.refund(refunded(10000)); // half of the payment: half of the match is owed
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 0 });
+      await deliver(c.id, 'boards', 'tr', 10000); // $240
+      await runAdsSettlement(at(END, 1));
+      // $60 of credit came back, all of it owed; $40 of the match was already used on impressions.
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 0 });
+      await adsAdmin.credit(staffId, a.id, 7000, 'test');
+      const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await adsCampaigns.submit(a.owner.id, next.id);
+      await adsCampaigns.cancel(a.owner.id, next.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 7000 });
+    });
+
     it('gives match credit restored by a won dispute an end date when its own has passed', async () => {
       const a = await advertiser();
       const t = await cardTopup(a);

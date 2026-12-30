@@ -84,7 +84,9 @@ describe('name chain: starting names worked out before anybody plays', () => {
 
     it('prepares what is held, once, and a list loaded anew again; it loads nothing', async () => {
       const universe = buildUniverse('r', rows(500));
-      held = [new Promise(() => undefined), Promise.reject(new Error('release missing')), Promise.resolve(universe)];
+      const failed = Promise.reject(new Error('release missing'));
+      failed.catch(() => undefined); // whoever asked for it has heard
+      held = [new Promise(() => undefined), failed, Promise.resolve(universe)];
       expect(await prepareStarts()).toBe(1);
       expect(startsReady(universe)).toBe(true);
       expect(await prepareStarts()).toBe(0);

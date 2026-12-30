@@ -188,6 +188,8 @@ describe('a text that means a footballer only in his own question', () => {
     const there: Board = { directory: people('player', apart.map((r) => [r.pid, r.name, r.fame])), coverage: new Set(['mine', 'apart']), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };
     installFootballerNames(footballerNamesOf(buildUniverse('rel', apart), null, { spellings: spellingsOf('v6', [{ pid: 'mine', spellings: [], in_place: ['xyzo', 'quazo', 'olik'] }]) }));
     expect(readDart(there, new Set(), 20, 'Xy-zo', null)).not.toMatchObject({ eid: 'mine' });
+    // The other way round: the one written apart is the one whose numbers we lack.
+    for (const text of ['Xyzo', 'Xy-zo']) expect(readDart({ ...there, coverage: new Set(['mine', 'known']) }, new Set(), 20, text, null), text).not.toMatchObject({ eid: 'mine' });
     // The better known man of a surname makes it a miss; the other, whose numbers we lack, may have been meant.
     const two = [...ROWS, man('big', 'Pim Zavaro', 90), man('small', 'Teo Zavaro', 30)];
     const surname: Board = { directory: people('player', two.map((r) => [r.pid, r.name, r.fame])), coverage: new Set(['mine', 'big']), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };

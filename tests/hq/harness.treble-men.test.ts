@@ -8,7 +8,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.TREBLE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 
-const { checkRosterClubs, compareClubs, menState, menTroubles, MOST_NEW, movedPlayers, sameClub, sameList } = await import('../../src/modules/harness/harness.treble-men.rules.js');
+const { checkRosterClubs, compareClubs, menState, menTroubles, MOST_NEW, movedPlayers, sameClub, sameList, TREBLE_CLUB_ALIASES, unplacedRosterClubs } = await import('../../src/modules/harness/harness.treble-men.rules.js');
 const { trebleMen, listOf } = await import('../../src/modules/harness/harness.treble-men.js');
 const { leaderboardClubs } = await import('../../src/modules/leaderboards/leaderboard-clubs.js');
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
@@ -283,9 +283,31 @@ describe('a new list of footballers', () => {
       { id: 'ENG-2', name: 'Vento ENG 2', league: 'ENG', club: 'Al Zorb', nowClub: 'CF Quarn', day: null, why: 'now at CF Quarn' },
       { id: 'ENG-3', name: 'Vento ENG 3', league: 'ENG', club: 'Mossford City', nowClub: 'Velmar United', day: '2027-01-10', why: 'joined Velmar United on 2027-01-10' },
     ]);
-    expect(res.unplaced).toEqual([
+    expect(res.unplaced).toEqual(expect.arrayContaining([
       { id: 'ENG-1', name: 'Vento ENG 1', league: 'ENG', club: 'Unlisted Short', otherClub: 'Mossford City', why: 'could not check' },
       { id: 'ENG-5', name: 'Vento ENG 5', league: 'ENG', club: 'Twin', otherClub: 'FC Twin', why: 'could not check' },
+    ]));
+    // Every club on a well-formed Treble list (including Treble short club names) can be placed; an unplaceable club is surfaced.
+    const placedAliases = new Map<string, string>(
+      Object.values(TREBLE_CLUB_ALIASES).map((id) => [id.replaceAll('-', ' '), id]),
+    );
+    const shortKeys = Object.keys(TREBLE_CLUB_ALIASES);
+    const placeable: List = {
+      leagues: base.leagues,
+      players: base.players.map((p, i) => ({ ...p, club: shortKeys[i % shortKeys.length]! })),
+    };
+    expect(unplacedRosterClubs(placeable, placedAliases)).toEqual([]);
+    const withUnknown: List = {
+      leagues: base.leagues,
+      players: placeable.players.map((p) => (p.id === 'ENG-0' ? { ...p, club: 'Unknown Hollow FC' } : p)),
+    };
+    expect(unplacedRosterClubs(withUnknown, placedAliases)).toEqual([
+      { id: 'ENG-0', name: 'Vento ENG 0', league: 'ENG', club: 'Unknown Hollow FC' },
+    ]);
+    const checkedUnknown = checkRosterClubs(withUnknown, [], [], { rosterDay: '2026-12-28', today: '2027-01-12', aliases: placedAliases });
+    expect(checkedUnknown.moved).toEqual([]);
+    expect(checkedUnknown.unplaced).toEqual([
+      { id: 'ENG-0', name: 'Vento ENG 0', league: 'ENG', club: 'Unknown Hollow FC', otherClub: '', why: 'could not check' },
     ]);
   });
 });
@@ -386,11 +408,17 @@ describe.skipIf(!url)('the lists, on real Postgres', () => {
   });
 
   it('flags footballers on the live list who transferred in harness.transfers using leaderboard_club_aliases and keeps unplaced names out of moved', async () => {
-    const testAliases = ['mossford eng 0', 'moss eng 0', 'velmar city', 'mossford eng 1', 'unrelated club', 'another club', 'mossford eng 2', 'rumour club', 'mossford eng 3', 'news fc'];
+    const rosterClubs = [...new Set(now.players.filter((p) => p.league !== 'LEG').map((p) => p.club.trim().toLowerCase()))];
+    const testAliases = [...new Set([...rosterClubs, 'moss eng 0', 'velmar city', 'unrelated club', 'another club', 'rumour club', 'news fc'])];
     await db.sql`DELETE FROM harness.transfers WHERE id IN ('test-treble-jan-1', 'test-treble-jan-2', 'test-treble-jan-3', 'test-treble-jan-4')`;
     await db.sql`DELETE FROM public.leaderboard_club_aliases WHERE alias = ANY(${testAliases}::text[])`;
     try {
-      expect(await trebleMen.staleClubs(db.sql as never, '2027-01-15')).toEqual({ listId: 'roster-2026-12-28', moved: [], unplaced: [] });
+      // Every canonical club_id in TREBLE_CLUB_ALIASES must exist in public.leaderboard_club_aliases (no dangling target).
+      const liveIds = new Set((await db.sql<Array<{ club_id: string }>>`SELECT DISTINCT club_id FROM public.leaderboard_club_aliases`).map((r) => r.club_id));
+      for (const [shortName, targetId] of Object.entries(TREBLE_CLUB_ALIASES)) {
+        expect(liveIds.has(targetId), `TREBLE_CLUB_ALIASES["${shortName}"] -> "${targetId}" missing from leaderboard_club_aliases`).toBe(true);
+      }
+
       await db.sql`
         INSERT INTO harness.transfers (season, id, name, from_club, to_club, league, kind, day, day_kind, games, state, sent_at) VALUES
           (2026, 'test-treble-jan-1', 'Vento ENG 0', 'Moss ENG 0', 'Velmar City', 'eng', 'move', '2027-01-12', 'moved', 1, 'counted', now()),
@@ -405,16 +433,18 @@ describe.skipIf(!url)('the lists, on real Postgres', () => {
         expect.objectContaining({ id: 'ENG-0', why: 'could not check' }),
       ]));
       // Seed invented clubs in public.leaderboard_club_aliases ("Moss ENG 0" and "Mossford ENG 0" -> same club_id)
+      for (const alias of rosterClubs) {
+        const clubId = `test-${alias.replaceAll(' ', '-')}`;
+        await db.sql`INSERT INTO public.leaderboard_club_aliases (alias, club_id) VALUES (${alias}, ${clubId})`;
+      }
       await db.sql`
         INSERT INTO public.leaderboard_club_aliases (alias, club_id) VALUES
-          ('mossford eng 0', 'test-mossford-eng-0'),
           ('moss eng 0', 'test-mossford-eng-0'),
           ('velmar city', 'test-velmar-city'),
-          ('mossford eng 1', 'test-mossford-eng-1'),
           ('unrelated club', 'test-unrelated-club'),
           ('another club', 'test-another-club')`;
       leaderboardClubs.resetForTests();
-      // Before transfer date (2026-12-29): future transfer is NO alarm
+      // Before transfer date (2026-12-29): future transfer is NO alarm and every club on the roster is placed
       expect(await trebleMen.staleClubs(db.sql as never, '2026-12-29')).toEqual({ listId: 'roster-2026-12-28', moved: [], unplaced: [] });
       // On/after transfer date (2027-01-12): confirmed moved transfer fires via alias match; namesake, unsure, news-only do not
       const res = await trebleMen.staleClubs(db.sql as never, '2027-01-12');

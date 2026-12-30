@@ -9,13 +9,14 @@ ALTER TABLE harness.report_items
   ADD COLUMN words_since timestamptz,
   -- It is out of the game already, for this reason, and only waits for what players say besides.
   ADD COLUMN out_why text,
-  -- Up to when a person has seen and answered everything that was said of it, and who. Opening the item again never clears it.
+  -- Who last answered everything that was open. And up to when a person had, before each report they answer got a row of its own
+  -- (report_complaints): written once, by 20261231310100, and never moved. Opening the item again clears neither.
   ADD COLUMN covered_until timestamptz,
   ADD COLUMN covered_by text;
 -- (Existing rows are not read under the lock: 20261231310100 validates it.)
 ALTER TABLE harness.report_items
   ADD CONSTRAINT report_items_out_why CHECK (length(out_why) <= 600) NOT VALID,
-  ADD CONSTRAINT report_items_covered CHECK ((covered_until IS NULL) = (covered_by IS NULL) AND length(covered_by) <= 200) NOT VALID;
+  ADD CONSTRAINT report_items_covered CHECK ((covered_until IS NULL OR covered_by IS NOT NULL) AND length(covered_by) <= 200) NOT VALID;
 
 -- Everything players say is wrong, one by one: what they pressed (n = 0) and up to three things from what they wrote. An item is
 -- closed when none is open. Never a player's own words: the name and the sentence are a reader's, without how to reach anybody
@@ -128,15 +129,14 @@ LANGUAGE sql VOLATILE SET search_path = '' AS $$
   END FROM harness.settings s WHERE s.id
 $$;
 
--- Whether the day still has room for the reports of this reading: of how many different ones the words may be read in a Georgian day,
--- counted by when a reading was begun, not by when it was ordered. A second reading is of one of those.
+-- Whether the day still has room for the reports of this reading: how many different ones may be handed to a reader in a Georgian day,
+-- the first and the second together, counted by when a reading was begun, not by when it was ordered.
 CREATE FUNCTION harness.report_words_fit(p_id uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = '' AS $$
-  SELECT w.reader = 'second' OR (
+  SELECT (
     SELECT count(DISTINCT x.id) FROM harness.report_words o CROSS JOIN LATERAL unnest(o.reports) AS x(id)
-     WHERE o.id = w.id OR o.reader = 'first' AND o.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+     WHERE o.id = p_id OR o.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
   ) <= coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.reports_per_day'), 0)
-    FROM harness.report_words w WHERE w.id = p_id
 $$;
 
 -- A first reading goes to the other maker, at once the first time and later a few minutes apart. A second one has no other.
@@ -150,7 +150,7 @@ LANGUAGE sql SET search_path = '' AS $$
      AND o.slug = CASE w.agent_slug WHEN 'words-reader-claude' THEN 'words-reader-codex' ELSE 'words-reader-claude' END
 $$;
 
--- The next reading. Pause, the day's limits and the number of runs at once hold as for every other job; the day's count goes
+-- The next reading, a second one before a first. Pause, the day's limits and the number of runs at once hold as for every other job; the day's count goes
 -- up when a run starts, so one that only waits for an account costs nothing.
 CREATE FUNCTION harness.claim_report_words(p_worker text, p_lease_seconds integer) RETURNS SETOF harness.report_words
 LANGUAGE plpgsql SET search_path = '' AS $$
@@ -177,7 +177,7 @@ BEGIN
   UPDATE harness.report_words x
      SET status = 'running', lease_owner = p_worker, lease_token = gen_random_uuid(), lease_until = now() + make_interval(secs => p_lease_seconds), attempts = attempts + 1, started_at = now(), run_id = NULL
    WHERE x.id = (SELECT c.id FROM harness.report_words c JOIN harness.agents a ON a.slug = c.agent_slug
-                  WHERE c.status = 'queued' AND c.not_before <= now() AND a.status = 'active' AND harness.report_words_fit(c.id) ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+                  WHERE c.status = 'queued' AND c.not_before <= now() AND a.status = 'active' AND harness.report_words_fit(c.id) ORDER BY c.reader = 'second' DESC, c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
   RETURNING x.* INTO w;
   IF w.id IS NOT NULL THEN RETURN NEXT w; END IF;
 END $$;
@@ -284,7 +284,7 @@ INSERT INTO harness.policies (key, value, note) VALUES
   ('reports.words.on', 'false'::jsonb, 'Reports of players: whether what they wrote is read by an AI without tools, and leads to something. Off: a person reads every one.'),
   ('reports.words.per_day', '60'::jsonb, 'Reports of players: how many readings of their words may run in a Georgian day, both readers together.'),
   ('reports.words.since', 'null'::jsonb, 'Reports of players: only what they wrote from this time on is ever shown to an AI, as "2027-01-04T10:00:00+04:00". Without a time nothing is read, also when it is switched on.'),
-  ('reports.words.reports_per_day', '10'::jsonb, 'Reports of players: of how many different reports the words are read in a Georgian day. The second reading of one of them does not count again.'),
+  ('reports.words.reports_per_day', '10'::jsonb, 'Reports of players: how many different reports an AI is given in a Georgian day, first and second readings together. A report read twice on one day counts once.'),
   ('reports.words.cents_per_day', '100'::jsonb, 'Reports of players: what the readings of their words may cost in a Georgian day, in cents, both readers together. An estimate by list prices: no new reading starts once it is reached. Its own line, beside the money of the checkers.')
 ON CONFLICT (key) DO NOTHING;
 

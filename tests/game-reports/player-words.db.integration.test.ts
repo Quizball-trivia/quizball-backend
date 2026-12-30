@@ -401,7 +401,7 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     // Without a name for anything nothing is closed; with it the last one is, and the item.
     expect(await fine([])).toMatchObject({ left: 1 });
     expect(await fine()).toEqual({ state: 'fine', said: 'Milo called it fine' });
-    expect([await shown(), (await items())[0]!.covered_by]).toEqual([[], 'Milo']);
+    expect([await shown(), (await items())[0]]).toMatchObject([[], { covered_by: 'Milo', covered_until: null }]);
   });
 
   it('a Good or Bad mark answers the reports that were shown with it, and elsewhere in HQ none', async () => {
@@ -423,20 +423,14 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     expect((await items())[0]).toMatchObject({ state: 'fine', said: 'Milo called it fine' });
   });
 
-  it('switched off, a person closes the whole row as before', async () => {
-    await policy('reports.words.on', false);
-    await says('he was only lucky'); await night();
-    expect((await playerReports.list({ page: 0 })).items[0]).not.toHaveProperty('outstanding');
-    expect(await playerReports.fine({ ...dato, reports: [] }, 'u')).toMatchObject({ state: 'fine' });
-  });
-
-  it('remembers up to where a person has answered, whatever opens the item again', async () => {
+  it('reads nothing a person had answered before reports had rows of their own, whatever opens the item again', async () => {
     await says('the timer froze');
     await day(); await answer({ class: 'app_fault' }); await day();
     await fine();
-    const [before] = await items();
-    // An old comment without a row of its own, as from before words were read: it was answered with the rest.
+    // An old comment without a row of its own, and the time up to which that person had answered, as 20261231310100 writes it down.
+    await db.sql`UPDATE harness.report_items SET covered_until = now()`;
     const [old] = await db.sql<[{ id: string }]>`INSERT INTO game_reports (game, place, context, round, shelf, item_id, kind, comment, locale, read_at) SELECT game, place, context, round, shelf, item_id, 'other', 'an old one', 'en', read_at FROM game_reports LIMIT 1 RETURNING id`;
+    const [before] = await items();
     await says('Grana is a town');
     await day(); expect((await answer({ class: 'fact_or_question_wrong' }))!.texts).toEqual(['Grana is a town']);
     await day();
@@ -464,9 +458,10 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
       const taking = groupReports(taker as never, 500, true);
       await vi.waitFor(async () => expect((await person`SELECT 1 FROM pg_locks WHERE NOT granted`).length).toBeGreaterThan(0), { timeout: 5000 });
       const { coverBy } = await import('../../src/modules/harness/harness.player-complaints.js');
-      expect(await coverBy(person as never, { game: 'dato-falso', shelf: 'room', item_id: dato.itemId }, seen, 'Milo', new Date(0))).toBe(0);
+      expect(await coverBy(person as never, { game: 'dato-falso', shelf: 'room', item_id: dato.itemId }, seen, 'Milo', new Date(0))).toBe(1);
       await person`COMMIT`; await taking; await taker`COMMIT`;
     } finally { taker.release(); person.release(); }
+    // They were told that one is left, so the row stays open for it.
     expect((await shown()).map((o) => o.comment)).toEqual(['Grana is a town']);
   });
 
@@ -523,75 +518,151 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     expect((await playerReports.answers(9)).answers.map((x) => x.typed)).toEqual(['Teo Varga']);
   });
 
-  // Switched off for a while.
-  it('remembers what a person closed while it was switched off, up to what stood on their page', async () => {
-    await says('the timer froze'); await says('Mossford is a river');
-    await day();
-    // One is with a reader and one open for a person when it is switched off.
-    await answer({ class: 'app_fault' }, { class: 'fact_or_question_wrong' }); await day();
-    await says('written before it was off'); await day();
-    await policy('reports.words.on', false);
-    await says('written while it was off'); await night();
-    const page = await row();
-    expect(page).not.toHaveProperty('outstanding');
-    // Another one comes in while that page is open.
-    await db.sql`SELECT pg_sleep(0.01)`;
-    await says('came later'); await night();
-    expect(await playerReports.fine({ ...dato, upTo: page.readUpTo! }, 'u')).toMatchObject({ state: 'fine' });
-    const [closed] = await items();
-    expect(closed).toMatchObject({ covered_by: 'Milo' });
-    await policy('reports.words.on', true);
-    const before = (await readings()).length;
-    await day();
-    // Only what was not on the page is read; nothing of the rest opens the question or reaches an AI again.
-    expect((await items())[0]!.state).toBe('fine');
-    const now = (await readings()).slice(before);
-    expect(now.map((w) => w.reports.length)).toEqual([1]);
-    expect((await answer({ class: 'app_fault' }))!.texts).toEqual(['came later']);
-    await day();
-    expect((await shown()).map((o) => o.comment)).toEqual(['came later']);
-    expect((await complaints()).filter((c) => c.closed_at === null)).toHaveLength(1);
-  });
-
-  it('and with a mark, or from a page that does not say what stood on it: everything that was there', async () => {
+  // Switched off for a while: the same way of closing.
+  it('paused, a person closes the three comments on their page and the fourth stays open, grouped or not', async () => {
     const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
-    for (const how of ['fine', 'good', 'bad'] as const) {
+    for (const grouped of [true, false]) for (const how of ['fine', 'good', 'bad'] as const) {
+      const at = `${how}, ${grouped ? 'grouped' : 'not grouped'}`;
       await clean(); await policy('reports.words.on', true);
-      await says('the timer froze'); await day();
+      // One was with a reader and one had been read when it was switched off; the third is new, and the row there does not know of it yet.
+      await says('comment 1'); await day(); await answer({ class: 'app_fault' }); await day();
+      await says('comment 2'); await day();
       await policy('reports.words.on', false);
-      await says('and again'); await night();
-      if (how === 'fine') await playerReports.fine(dato, 'u');
-      else await contentMarks.set('dato-falso', 'room', { itemId: dato.itemId, mark: how, reasons: [], note: '', title: 'Invented', lines: [], tags: [], madeBy: '', reports: [] }, 'u');
+      await says('comment 3');
+      if (grouped) await night();
+      const seen = await shown();
+      expect(seen.map((o) => o.comment).sort(), at).toEqual(['comment 1', 'comment 2', 'comment 3']);
+      // The fourth comes in while that page is open.
+      await says('comment 4');
+      if (grouped) await night();
+      const reports = seen.map((o) => o.id);
+      if (how === 'fine') expect(await playerReports.fine({ ...dato, reports }, 'u'), at).toMatchObject({ state: 'person', left: 1 });
+      else await contentMarks.set('dato-falso', 'room', { itemId: dato.itemId, mark: how, reasons: [], note: '', title: 'Invented', lines: [], tags: [], madeBy: '', reports }, 'u');
+      expect((await shown()).map((o) => o.comment), at).toEqual(['comment 4']);
+      expect((await items())[0], at).toMatchObject({ state: 'person', decided_by: null, covered_by: null, covered_until: null, out_why: how === 'bad' ? 'Milo called it wrong' : null });
+      await night();
+      expect([(await items())[0]!.state, (await shown()).map((o) => o.comment)], at).toEqual(['person', ['comment 4']]);
+      // Switched on again an AI is given the fourth alone, once.
       await policy('reports.words.on', true);
       const before = (await readings()).length;
+      await day();
+      expect((await answer({ class: 'app_fault' }))!.texts, at).toEqual(['comment 4']);
       await day(); await night();
-      expect([(await items())[0]!.state, (await readings()).length - before, await shown(), await answer({ class: 'unclear' })], how).toEqual([how === 'bad' ? 'out' : 'fine', 0, [], null]);
+      expect([(await readings()).length - before, (await shown()).map((o) => o.comment)], at).toEqual([1, ['comment 4']]);
+      expect(await fine(), at).toMatchObject({ state: how === 'bad' ? 'out' : 'fine' });
     }
   });
 
-  it('also when the question was out already and only the rest was closed', async () => {
-    await says('Mossford is no club. And the timer froze');
-    await day(); await answer([{ class: 'fact_or_question_wrong' }, { class: 'app_fault' }]);
-    await night(); await finish('wrong'); await day();
-    expect((await items())[0]).toMatchObject({ state: 'person', out_why: expect.any(String) });
-    await says('and it froze again'); await day();
-    await policy('reports.words.on', false);
-    expect(await playerReports.fine({ ...dato, upTo: (await row()).readUpTo! }, 'u')).toMatchObject({ state: 'out' });
-    await policy('reports.words.on', true);
-    await day();
-    expect([(await items())[0]!.state, await shown(), await answer({ class: 'unclear' })]).toEqual(['out', [], null]);
+  it('lists what is not grouped yet, whatever its item is, and what a person answers there never opens it', async () => {
+    const at = async (on: boolean) => {
+      await clean(); await policy('reports.words.on', on);
+      // (Switched off there may be no time set from which words are read.)
+      if (!on) await policy('reports.words.since', null);
+      else await policy('reports.words.since', new Date(Date.now() - 3_600_000).toISOString());
+      await says(undefined, { kind: 'question_wrong' }); await night(); await finish('ok'); await day();
+      expect((await items())[0]).toMatchObject({ state: 'fine', decided_by: null });
+      await says('he was only lucky'); await says(undefined, { kind: 'picture_or_name_wrong' });
+      const seen = await shown();
+      expect(seen.map((o) => [o.kind, o.comment]).sort()).toEqual([['other', 'he was only lucky'], ['picture_or_name_wrong', null]]);
+      // Neither is answered by a page on which it did not stand.
+      expect(await fine([seen[0]!.id])).toMatchObject({ state: 'fine', left: 1 });
+      expect(await fine([seen[1]!.id])).toEqual({ state: 'fine', said: 'Milo called it fine' });
+      const before = (await readings()).length;
+      await day(); await night();
+      expect([(await items())[0]!.state, await shown(), (await readings()).length - before]).toEqual(['fine', [], 0]);
+    };
+    await at(false); await at(true);
   });
 
-  it('shows no name of a player of the match beside what somebody wrote, switched on or off', async () => {
+  it('a new kind that a person answered before it was grouped does not send the rest to the checkers again', async () => {
+    await policy('reports.words.on', false);
+    await says('the timer froze'); await night();
+    await says(undefined, { kind: 'question_wrong' });
+    const pressed = (await shown()).find((o) => o.kind === 'question_wrong')!;
+    expect(await fine([pressed.id])).toMatchObject({ state: 'person', left: 1 });
+    await night();
+    expect((await items())[0]).toMatchObject({ state: 'person', kinds: expect.arrayContaining(['question_wrong']) });
+    expect((await shown()).map((o) => o.comment)).toEqual(['the timer froze']);
+  });
+
+  it('an older HQ that names no reports closes the row while it is switched off, and answers none of them', async () => {
+    const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
+    for (const how of ['fine', 'good', 'bad'] as const) {
+      await clean(); await policy('reports.words.on', false);
+      await says('the timer froze'); await night();
+      await says('and again'); await night();
+      const state = how === 'bad' ? 'out' : 'fine';
+      if (how === 'fine') expect(await playerReports.fine(dato, 'u')).toEqual({ state, said: 'Milo called it fine' });
+      else await contentMarks.set('dato-falso', 'room', { itemId: dato.itemId, mark: how, reasons: [], note: '', title: 'Invented', lines: [], tags: [], madeBy: '' }, 'u');
+      expect([(await items())[0], await complaints()], how).toMatchObject([{ state, decided_by: 'Milo', covered_by: null, covered_until: null }, []]);
+      await policy('reports.words.on', true);
+      await day();
+      expect((await answer({ class: 'app_fault' }))!.texts.sort(), how).toEqual(['and again', 'the timer froze']);
+      await day();
+      expect([(await items())[0]!.state, (await shown()).length], how).toEqual(['person', 2]);
+      // Switched on, no names close nothing that is open.
+      expect(await playerReports.fine(dato, 'u'), how).toMatchObject({ state: 'person', left: 2 });
+    }
+  });
+
+  it('what a person called wrong while it was switched off stays out, whatever the checkers say of the rest', async () => {
+    await policy('reports.words.on', false);
+    const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
+    await says(undefined, { kind: 'question_wrong' }); await night();
+    const seen = (await shown()).map((o) => o.id);
+    await says(undefined, { kind: 'question_wrong' });
+    await contentMarks.set('dato-falso', 'room', { itemId: dato.itemId, mark: 'bad', reasons: [], note: '', title: 'Invented', lines: [], tags: [], madeBy: '', reports: seen }, 'u');
+    expect((await items())[0]).toMatchObject({ state: 'asked', out_why: 'Milo called it wrong' });
+    await finish('ok'); await day();
+    expect((await items())[0]).toMatchObject({ state: 'out', said: 'Milo called it wrong', out_why: null });
+  });
+
+  it('a button pressed again on what waits for a person is on the page, and stays open when it was not', async () => {
+    await says(undefined, { kind: 'question_wrong' }); await night();
+    const [round] = await db.sql<Array<{ id: string }>>`SELECT id FROM harness.content_rounds WHERE status = 'checking' AND game = 'player_reports'`;
+    expect(round).toBeTruthy();
+    await db.sql`UPDATE harness.report_items SET tries = 9`;
+    await db.sql`UPDATE harness.jobs SET status = 'failed', error = 'x' WHERE content_round_id = ${round!.id}`;
+    await day();
+    expect((await items())[0]!.state).toBe('person');
+    const seen = (await shown()).map((o) => o.id);
+    await says(undefined, { kind: 'question_wrong' }); await day();
+    expect(await shown()).toHaveLength(2);
+    expect(await fine(seen)).toMatchObject({ left: 1 });
+    // Nothing else is open, and still nobody has answered that one.
+    await day(); await day();
+    expect(['fine', 'out']).not.toContain((await items())[0]!.state);
+    expect(await shown()).toHaveLength(1);
+    expect(await fine()).toMatchObject({ state: 'fine' });
+  });
+
+  it('shows no name of a player of the match in anything that leaves the server, switched on or off', async () => {
     const [me, rival] = [await user(), await user('Zorp-Rival-7')];
     await file({ context: await roomMatch('dato_falso', ['rep-pw0'], [me.userId, rival.userId]), round: 0, comment: 'Zorp-rival-7 cheats, and Mossford is a river' }, me);
-    await day(); await answer({ class: 'unclear', english: 'The player says that Zorp-Rival-7 cheats.' }); await day();
+    // What was typed can be a name too, and a claim keeps it as it was.
+    const pistas = await roomMatch('pistas', ['p0'], [me.userId, rival.userId]);
+    await file({ game: 'pistas', context: pistas, round: 0, kind: 'answer_right', typed: 'zorp-rival-7' }, me);
+    await file({ game: 'pistas', context: pistas, round: 0, comment: 'zorp-rival-7 was right' }, me);
+    await day();
+    for (let i = 0; i < 2; i += 1) await answer({ class: 'unclear', answer: 'Zorp-Rival-7', english: 'The player says that Zorp-Rival-7 cheats.' });
+    await day();
     const on = await row();
     expect(on.outstanding).toMatchObject([{ comment: 'a player cheats, and Mossford is a river', complaints: [{ english: 'The player says that a player cheats.' }] }]);
     expect(on.comments).toEqual(['a player cheats, and Mossford is a river']);
+    const claim = (await row('pistas:p0')).outstanding.find((o) => o.kind === 'answer_right')!;
+    expect(claim).toMatchObject({ comment: 'a player', complaints: [{ class: 'answer_refused', name: 'a player' }] });
+    // As a reader before the names were cut, or a nickname taken since, would have left them: the last look is as the page is made.
+    await db.sql`UPDATE harness.report_complaints SET name = 'Zorp-Rival-7', english = 'Zorp-Rival-7 cheats'`;
+    expect((await row()).complaints).toMatchObject([{ name: 'a player', english: 'a player cheats' }]);
+    expect((await row()).complaints[0]).not.toHaveProperty('context');
+    const all = [await playerReports.list({ page: 0 })];
     await policy('reports.words.on', false);
-    expect((await row()).comments).toEqual(['a player cheats, and Mossford is a river']);
-    expect(JSON.stringify([on, await row()])).not.toMatch(/zorp/i);
+    all.push(await playerReports.list({ page: 0 }));
+    expect(all[1]!.items.flatMap((i) => i.outstanding)).toHaveLength(3);
+    // The report is gone with its player's account, and what was made of it not yet: nobody can say whose name that is.
+    await db.sql`DELETE FROM game_reports WHERE id = ${claim.id}`;
+    all.push(await playerReports.list({ page: 0 }));
+    expect(JSON.stringify(all)).not.toMatch(/zorp/i);
   });
 
   // The watched trial.
@@ -626,12 +697,61 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     expect((await readings()).filter((w) => w.reader === 'second')).toHaveLength(3);
     expect(new Set((await readings()).flatMap((w) => w.reports)).size).toBe(3);
     expect((await playerReports.summary()).words).toMatchObject({ reports: 3, dayReports: 3, unread: 3 });
+    while (await answer({ class: 'not_about_content' })) { /* the second ones */ }
+    await day();
     // The next day there is room again, and what nobody read in a day is a person's.
     await db.sql`UPDATE harness.report_words SET created_at = created_at - interval '25 hours', started_at = started_at - interval '25 hours'`;
     await db.sql`UPDATE game_reports SET read_at = read_at - interval '25 hours' WHERE id = (SELECT id FROM game_reports r WHERE NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE r.id = ANY (w.reports)) LIMIT 1)`;
     await day();
     expect(new Set((await readings()).flatMap((w) => w.reports)).size).toBe(5);
     expect((await complaints()).filter((c) => c.class === 'unread')).toHaveLength(1);
+  });
+
+  it('a second reading of yesterday’s report takes one of the places of today, and the first of them', async () => {
+    await policy('reports.words.reports_per_day', 3);
+    for (const n of [0, 1]) await says(`yesterday ${n}`, {}, `rep-pw${n}`);
+    await day(); while (await answer({ class: 'not_about_content' })) { /* the first readings */ }
+    await db.sql`UPDATE harness.report_words SET created_at = created_at - interval '25 hours', started_at = started_at - interval '25 hours'`;
+    const new_ = async () => (await readings()).filter((w) => w.status === 'queued');
+    // With room for one, one is ordered and the other waits.
+    await policy('reports.words.reports_per_day', 1);
+    await day(); await day();
+    expect((await new_()).map((w) => w.reader)).toEqual(['second']);
+    await policy('reports.words.reports_per_day', 3);
+    for (let i = 0; i < 4; i += 1) await says(`today ${i}`);
+    await day();
+    // Two places go to what waits for its second reading; one is left.
+    expect((await new_()).map((w) => [w.reader, w.reports.length]).sort()).toEqual([['first', 1], ['second', 1], ['second', 1]]);
+    // Handed out in that order too, also when the first reading was ordered before them.
+    await db.sql`UPDATE harness.report_words SET created_at = created_at - interval '1 hour' WHERE reader = 'first' AND status = 'queued'`;
+    expect([(await answer({ class: 'unclear' }))!.reader, (await answer({ class: 'not_about_content' }))!.reader, (await answer({ class: 'not_about_content' }))!.reader]).toEqual(['second', 'second', 'first']);
+    await day();
+    // Three different ones were given today. The one of today is read a second time without another place, and nothing else is.
+    expect((await playerReports.summary()).words).toMatchObject({ reports: 3, dayReports: 3 });
+    expect((await new_()).map((w) => w.reader)).toEqual(['second']);
+    expect(await answer({ class: 'not_about_content' })).toMatchObject({ reader: 'second' });
+    await day();
+    expect([await answer({ class: 'unclear' }), (await playerReports.summary()).words.reports]).toEqual([null, 3]);
+  });
+
+  it('gives out no more than ten different reports a day when eleven wait for their second reading, whatever is in the queue', async () => {
+    await policy('reports.words.reports_per_day', 20);
+    for (let i = 0; i < 12; i += 1) await says(`talk ${i}`, {}, `rep-pw${i % 2}`);
+    await day(); while (await answer({ class: 'not_about_content' })) { /* the first readings */ }
+    await day();
+    expect((await readings()).filter((w) => w.reader === 'second')).toHaveLength(12);
+    // Ordered yesterday, all of them, and today ten may be read.
+    await db.sql`UPDATE harness.report_words SET created_at = created_at - interval '5 hours', started_at = started_at - interval '25 hours'`;
+    await policy('reports.words.reports_per_day', 10);
+    await says('one of today'); await day();
+    expect((await readings()).filter((w) => w.status === 'queued')).toHaveLength(12);
+    let given = 0; while (await answer({ class: 'not_about_content' })) given += 1;
+    expect(given).toBe(10);
+    await day();
+    expect((await playerReports.summary()).words).toMatchObject({ reports: 10, dayReports: 10 });
+    // Taken before midnight and begun after it: a second reading is looked at once more as well.
+    const [w] = await db.sql<Array<Record<string, any>>>`UPDATE harness.report_words SET status = 'running', lease_token = gen_random_uuid(), lease_until = now() + interval '5 minutes', started_at = now() - interval '1 day' WHERE id = (SELECT id FROM harness.report_words WHERE status = 'queued' LIMIT 1) RETURNING *`;
+    await expect(db.sql`SELECT harness.start_report_words_run(${w!.id}, ${w!.lease_token}, 'words-reader-codex', 'codex-1', 'codex', 'm', 'v', 't')`).rejects.toThrow('the reports of the day are used up');
   });
 
   it('looks at the day again when a reading is begun: what was ordered before midnight counts for the new day', async () => {

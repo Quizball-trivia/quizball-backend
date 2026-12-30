@@ -83,32 +83,14 @@ const ON_ITS_WAY = (tx: Db, reader: 'first' | 'second') => tx`SELECT 1 FROM harn
 
 const TODAY = (tx: Db) => tx`date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`;
 const numberOf = (tx: Db, policy: 'per_day' | 'reports_per_day' | 'cents_per_day') => tx`coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = ${`reports.words.${policy}`}), 0)`;
-/** Different reports the first reader was given today, or is about to be: what was ordered yesterday and still waits is one of today. (The database looks again as a reading is begun.) */
-const GIVEN_TODAY = (tx: Db) => tx`(SELECT count(DISTINCT x.id) FROM harness.report_words w CROSS JOIN LATERAL unnest(w.reports) AS x(id) WHERE w.reader = 'first' AND (w.created_at >= ${TODAY(tx)} OR w.started_at >= ${TODAY(tx)} OR w.status IN ('queued', 'running')))`;
+/** How many different reports a reader was given today, the first or the second. `or`: with those that wait for one. (The database looks again as a reading is begun.) */
+const GIVEN = (tx: Db, or: 'second' | 'any' | null = null) => tx`(SELECT count(DISTINCT x.id) FROM harness.report_words w CROSS JOIN LATERAL unnest(w.reports) AS x(id)
+  WHERE w.started_at >= ${TODAY(tx)} OR w.status IN ('queued', 'running') AND ${or === 'any' ? tx`true` : tx`w.reader = ${or}`})`;
 
-/**
- * Orders what is missing: every text once for the first reader, and what may be closed, alone, for the other maker. Nothing while no
- * worker can read, and of no more different reports in a day than the policy says; a second reading is of one of those.
- */
-export async function askReaders(tx: Db, since: Date | null, itemOf: (item: WordItem) => Promise<{ title: string; item: Pick<ShelfItem, 'lines'> | null }>): Promise<number> {
-  // No more than the day still has room for: what is ordered and not read in time is a person's.
-  const [now] = await tx<Array<{ able: boolean; room: number; fresh: number }>>`
-    SELECT EXISTS (SELECT 1 FROM harness.worker_skills WHERE skill = ${WORDS_SKILL} AND seen_at > now() - interval '1 hour') AND harness.report_words_cents() < ${numberOf(tx, 'cents_per_day')} AS able,
-           (${numberOf(tx, 'per_day')} - (SELECT count(*) FROM harness.runs WHERE agent_slug = ANY(${Object.values(READERS)}::text[]) AND started_at >= ${TODAY(tx)})
-             - (SELECT count(*) FROM harness.report_words WHERE status IN ('queued', 'running')))::int AS room, (${numberOf(tx, 'reports_per_day')} - ${GIVEN_TODAY(tx)})::int AS fresh`;
-  const room = Math.min(ASKED_AT_ONCE, now!.able ? now!.room : 0);
-  if (room <= 0) return 0;
-  // What is nearly done first: a text that waits to be confirmed. Then whatever is open, then the rest.
-  const alone = await tx<Array<Written & { maker: string }>>`
-    SELECT c.game, c.shelf, c.item_id, r.id, r.kind, r.comment, r.place, r.context, c.maker FROM harness.report_complaints c JOIN game_reports r ON r.id = c.report_id
-     WHERE c.route = 'second' AND c.closed_at IS NULL AND r.comment IS NOT NULL AND NOT EXISTS (${ON_ITS_WAY(tx, 'second')}) ORDER BY c.created_at, c.id LIMIT ${room}`;
-  const fresh = now!.fresh <= 0 ? [] : await tx<Written[]>`
-    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx, since)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
-       AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.reader = 'first' AND w.taken_at IS NULL)
-     ORDER BY CASE i.state WHEN 'waiting' THEN 0 WHEN 'asked' THEN 1 WHEN 'person' THEN 2 ELSE 3 END, r.created_at DESC, r.id LIMIT ${Math.min(ASKED_AT_ONCE * TEXTS, now!.fresh)}`;
-  const packets = new Map<string, Written[]>();
-  for (const w of fresh) { const key = `${w.game}|${w.shelf}|${w.item_id}`; packets.set(key, [...(packets.get(key) ?? []), w]); }
-  const wanted = [...alone.map((w) => ({ maker: w.maker as string | null, texts: [w as Written] })), ...[...packets.values()].map((texts) => ({ maker: null, texts: texts.slice(0, TEXTS) }))].slice(0, room);
+type Wanted = { maker: string | null; texts: Written[] };
+type ItemOf = (item: WordItem) => Promise<{ title: string; item: Pick<ShelfItem, 'lines'> | null }>;
+/** Puts these readings in the queue. */
+async function order(tx: Db, wanted: readonly Wanted[], itemOf: ItemOf): Promise<number> {
   const names = await namesIn(tx, wanted.flatMap((w) => w.texts.filter(isMatch).map((r) => r.context)));
   for (const { maker, texts } of wanted) {
     const item = texts[0]!, shown = await itemOf(item);
@@ -119,6 +101,37 @@ export async function askReaders(tx: Db, since: Date | null, itemOf: (item: Word
       VALUES (${item.game}, ${item.shelf}, ${item.item_id}, ${maker ? 'second' : 'first'}, ${!maker ? FIRST : maker === 'claude' ? READERS.codex : READERS.claude}, ${maker}, ${texts.map((r) => r.id)}::uuid[], ${packet.numbers}::smallint[], ${tx.json(packet.planted)}, ${tx.json(input as never)})`;
   }
   return wanted.length;
+}
+
+/**
+ * Orders what is missing: every text once for the first reader, and what may be closed, alone, for the other maker. Nothing while no
+ * worker can read, and no more different reports in a day than the policy says, both readers together: those that wait for the second
+ * have the first claim on the places, and one that was read today takes no other.
+ */
+export async function askReaders(tx: Db, since: Date | null, itemOf: ItemOf): Promise<number> {
+  // No more than the day still has room for: what is ordered and not read in time is a person's.
+  const [now] = await tx<Array<{ able: boolean; room: number; places: number }>>`
+    SELECT EXISTS (SELECT 1 FROM harness.worker_skills WHERE skill = ${WORDS_SKILL} AND seen_at > now() - interval '1 hour') AND harness.report_words_cents() < ${numberOf(tx, 'cents_per_day')} AS able,
+           (${numberOf(tx, 'per_day')} - (SELECT count(*) FROM harness.runs WHERE agent_slug = ANY(${Object.values(READERS)}::text[]) AND started_at >= ${TODAY(tx)})
+             - (SELECT count(*) FROM harness.report_words WHERE status IN ('queued', 'running')))::int AS room, (${numberOf(tx, 'reports_per_day')} - ${GIVEN(tx, 'second')})::int AS places`;
+  const room = Math.min(ASKED_AT_ONCE, now!.able ? now!.room : 0);
+  if (room <= 0) return 0;
+  const alone = await tx<Array<Written & { maker: string; today: boolean }>>`
+    SELECT c.game, c.shelf, c.item_id, r.id, r.kind, r.comment, r.place, r.context, c.maker, EXISTS (SELECT 1 FROM harness.report_words w WHERE w.started_at >= ${TODAY(tx)} AND r.id = ANY (w.reports)) AS today
+      FROM harness.report_complaints c JOIN game_reports r ON r.id = c.report_id
+     WHERE c.route = 'second' AND c.closed_at IS NULL AND r.comment IS NOT NULL AND NOT EXISTS (${ON_ITS_WAY(tx, 'second')}) ORDER BY today DESC, c.created_at, c.id LIMIT ${room}`;
+  let places = Math.max(0, now!.places);
+  const seconds = await order(tx, alone.filter((w) => w.today || places-- > 0).map((w) => ({ maker: w.maker, texts: [w] })), itemOf);
+  const [rest] = await tx<Array<{ places: number }>>`SELECT (${numberOf(tx, 'reports_per_day')} - ${GIVEN(tx, 'any')})::int AS places`;
+  if (rest!.places <= 0 || seconds >= room) return seconds;
+  // Whatever is open first, then the rest.
+  const fresh = await tx<Written[]>`
+    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx, since)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
+       AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.reader = 'first' AND w.taken_at IS NULL)
+     ORDER BY CASE i.state WHEN 'waiting' THEN 0 WHEN 'asked' THEN 1 WHEN 'person' THEN 2 ELSE 3 END, r.created_at DESC, r.id LIMIT ${Math.min(ASKED_AT_ONCE * TEXTS, rest!.places)}`;
+  const packets = new Map<string, Written[]>();
+  for (const w of fresh) { const key = `${w.game}|${w.shelf}|${w.item_id}`; packets.set(key, [...(packets.get(key) ?? []), w]); }
+  return seconds + await order(tx, [...packets.values()].slice(0, room - seconds).map((texts) => ({ maker: null, texts: texts.slice(0, TEXTS) })), itemOf);
 }
 
 // ── taking in what was read ────────────────────────────────────────────────
@@ -179,7 +192,7 @@ export async function readingState(tx: Db, items: readonly WordItem[], since: Da
 export async function readersToday(db: Db = sql): Promise<{ spentCents: number; dayCents: number; reports: number; dayReports: number; since: string | null; unread: number }> {
   const since = await wordsSince(db);
   const [row] = await db<Array<{ spent: number; cap: number; reports: number; most: number; unread: number }>>`
-    SELECT harness.report_words_cents() AS spent, ${numberOf(db, 'cents_per_day')}::int AS cap, ${GIVEN_TODAY(db)}::int AS reports, ${numberOf(db, 'reports_per_day')}::int AS most, (SELECT count(*) ${UNREAD(db, since)})::int AS unread`;
+    SELECT harness.report_words_cents() AS spent, ${numberOf(db, 'cents_per_day')}::int AS cap, ${GIVEN(db)}::int AS reports, ${numberOf(db, 'reports_per_day')}::int AS most, (SELECT count(*) ${UNREAD(db, since)})::int AS unread`;
   return { spentCents: row!.spent, dayCents: row!.cap, reports: row!.reports, dayReports: row!.most, since: since?.toISOString() ?? null, unread: row!.unread };
 }
 
@@ -190,8 +203,9 @@ export async function readersToday(db: Db = sql): Promise<{ spentCents: number; 
 export async function forgetReadings(days: number, limit: number): Promise<void> {
   await sql`UPDATE harness.report_words SET status = 'cancelled', error = 'given_up', input = '{}', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL
     WHERE status IN ('queued', 'running') AND created_at < now() - make_interval(hours => ${GIVE_UP_HOURS})`;
-  // An answer that nobody took in: the reader of reports is off. The text can be read again.
-  await sql`DELETE FROM harness.report_words WHERE id IN (SELECT id FROM harness.report_words WHERE created_at < now() - make_interval(days => CASE WHEN taken_at IS NULL THEN 1 ELSE ${days}::int END) AND status NOT IN ('queued', 'running') LIMIT ${limit})`;
+  // An answer that nobody took in: the reader of reports is off. The text can be read again, once it no longer counts for the day.
+  await sql`DELETE FROM harness.report_words WHERE id IN (SELECT id FROM harness.report_words WHERE created_at < now() - make_interval(days => CASE WHEN taken_at IS NULL THEN 1 ELSE ${days}::int END) AND status NOT IN ('queued', 'running')
+    AND (taken_at IS NOT NULL OR started_at IS NULL OR started_at < now() - interval '1 day') LIMIT ${limit})`;
   await sql`UPDATE harness.report_complaints SET name = NULL, english = NULL
     WHERE id IN (SELECT id FROM harness.report_complaints WHERE (name IS NOT NULL OR english IS NOT NULL) AND created_at < now() - make_interval(days => ${days}) LIMIT ${limit})`;
   // Of a report that is gone, its player's account too, nothing stays that was made of it.

@@ -58,8 +58,8 @@ export async function complaintsOf(tx: Db, items: readonly WordItem[]): Promise<
   return out;
 }
 
-/** A person has not seen and answered it yet. `i`: the item, `r`: the report. */
-export const uncovered = (tx: Db) => tx`(i.covered_until IS NULL OR r.read_at > i.covered_until)`;
+/** It is not one of those a person had answered before each report got a row of its own. `i`: the item, `r`: the report. */
+export const uncovered = (tx: Db) => tx`coalesce(r.read_at > i.covered_until, true)`;
 
 // ── what was pressed ───────────────────────────────────────────────────────
 
@@ -203,7 +203,10 @@ export async function closeBy(tx: Db, item: WordItem, state: 'out' | 'fine' | 'g
 
 /** What is open of one report, as HQ shows it: `id` names it when a person closes it. */
 export interface Outstanding { id: string; kind: ReportKind | null; comment: string | null; at: string; complaints: Array<{ class: ComplaintClass; english: string | null; name: string | null; language: string | null; why: string | null }> }
-/** Everything of these items that nobody has answered: each report with an open complaint, and each comment nobody has read. */
+/**
+ * Everything of these items that nobody has answered: each report with an open complaint, and each one that has no row yet, because it was
+ * not grouped or not read so far, or because nobody reads the words. What HQ lists is what a person can close, and nothing else is.
+ */
 export async function outstandingOf(tx: Db, items: readonly WordItem[], since: Date | null): Promise<Map<string, Outstanding[]>> {
   const out = new Map<string, Outstanding[]>(items.map((i) => [wordKey(i), []]));
   if (items.length === 0) return out;
@@ -214,31 +217,30 @@ export async function outstandingOf(tx: Db, items: readonly WordItem[], since: D
                FROM k JOIN harness.report_complaints c USING (game, shelf, item_id) WHERE c.closed_at IS NULL GROUP BY 1, 2, 3, 4, 5)
     SELECT s.game, s.shelf, s.item_id, s.id, r.kind, CASE WHEN r.kind = 'answer_right' THEN r.typed ELSE r.comment END AS comment, coalesce(r.created_at, s.at) AS at, s.complaints, r.place, r.context FROM said s LEFT JOIN game_reports r ON r.id = s.report_id
     UNION ALL
-    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.created_at, '[]', r.place, r.context FROM k i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
-     WHERE r.kind <> 'answer_right' AND r.read_at IS NOT NULL AND ${uncovered(tx)} AND NOT EXISTS (SELECT 1 FROM said s WHERE s.id = r.id)
-       AND (r.comment IS NOT NULL AND (i.state IN ('waiting', 'asked', 'person') OR r.created_at >= ${since}::timestamptz) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)
-         OR (r.kind <> 'other' OR r.comment IS NULL) AND i.state IN ('waiting', 'asked') AND r.read_at >= coalesce(i.words_since, i.first_at) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n = 0))
+    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, CASE WHEN r.kind = 'answer_right' THEN r.typed ELSE r.comment END, r.created_at, '[]', r.place, r.context FROM k i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
+     WHERE ${uncovered(tx)} AND NOT EXISTS (SELECT 1 FROM said s WHERE s.id = r.id) AND CASE WHEN r.kind = 'answer_right'
+         -- (An answer the game was not asked about is a claim while the words are read, and the check of refused answers has it otherwise.)
+         THEN r.read_at IS NULL AND r.typed IS NOT NULL AND r.refusal_checked = false AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id) AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.words.on' AND value = 'true'::jsonb)
+         ELSE r.comment IS NOT NULL AND (r.read_at IS NULL OR i.state IN ('waiting', 'asked', 'person') OR r.created_at >= ${since}::timestamptz) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)
+           OR (r.kind <> 'other' OR r.comment IS NULL) AND (r.read_at IS NULL OR i.state IN ('waiting', 'asked', 'person') AND r.read_at >= coalesce(i.words_since, i.first_at)) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n = 0) END
      ORDER BY at DESC, id`;
   const names = await namesIn(tx, rows.filter(isMatch).map((r) => r.context!));
   for (const { game, shelf, item_id, at, place: _place, context, ...r } of rows) {
     const cut = names.get(context ?? '');
-    out.get(wordKey({ game, shelf, item_id }))!.push({ ...r, at: at.toISOString(), comment: forPeople(r.comment, cut), complaints: r.complaints.map((c) => ({ ...c, english: forPeople(c.english) })) });
+    // (Whose match it was is gone with the report: then nobody can say whose names are in it.)
+    const clean = (text: string | null) => (context === null ? null : forPeople(text, cut));
+    out.get(wordKey({ game, shelf, item_id }))!.push({ ...r, at: at.toISOString(), comment: forPeople(r.comment, cut), complaints: r.complaints.map((c) => ({ ...c, name: clean(c.name), english: clean(c.english) })) });
   }
   return out;
 }
 
 /**
- * A person has seen these reports and answers them; whatever else is open stays open. The caller holds the item. Returns how much that
- * is. Only when nothing is left has a person covered everything up to now, and that outlives whatever opens the item again.
- * `upTo`: while nobody reads the words a row is closed as a whole, and what is covered is every report that stood there when the page
- * was read (null: a page that does not say when), so that none of them is given to a reader once that is switched on again.
+ * A person has seen these reports and answers them, whether or not an AI reads the words and whether or not they were grouped yet: these
+ * and no others, so whatever else is open stays open. The caller holds the item. Returns how much that is.
  */
-export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], by: string, since: Date | null, upTo?: string | null): Promise<number> {
-  // (As text: a time handed over as a time loses its microseconds, and the last report on the page would count as one after it.)
-  const whole = upTo !== undefined, until = upTo ?? null;
+export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], by: string, since: Date | null): Promise<number> {
   const ids = new Set(seen.map((id) => id.toLowerCase())), who = by.slice(0, 200);
   const open = (await outstandingOf(tx, [item], since)).get(wordKey(item))!;
-  if (whole) for (const { id } of await tx<Array<{ id: string }>>`SELECT o.id FROM unnest(${open.map((o) => o.id)}::uuid[]) AS o(id) LEFT JOIN game_reports r ON r.id = o.id WHERE r.id IS NULL OR ${until}::text::timestamptz IS NULL OR r.read_at <= ${until}::text::timestamptz`) ids.add(id);
   const mine = open.filter((o) => ids.has(o.id)).map((o) => o.id);
   if (mine.length > 0) {
     await tx`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = ${who} WHERE ${sameItem(item)} AND closed_at IS NULL AND coalesce(report_id, id) = ANY(${mine}::uuid[])`;
@@ -253,9 +255,7 @@ export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], b
     WHERE ${sameItem(item)} AND taken_at IS NULL AND NOT EXISTS (SELECT 1 FROM unnest(w.reports) AS x(id) WHERE NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = x.id AND c.n > 0)
       OR EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = x.id AND c.n > 0 AND c.closed_at IS NULL))`;
   const left = open.length - mine.length;
-  // (Up to the last report that stands here, not up to now: one that is being taken in at this very moment was not shown to them.)
-  if (left === 0 || whole) await tx`UPDATE harness.report_items i SET covered_by = ${who}, covered_until = greatest(i.covered_until, coalesce((SELECT max(r.read_at) FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf AND r.kind <> 'answer_right' AND (${until}::text::timestamptz IS NULL OR r.read_at <= ${until}::text::timestamptz)), i.first_at))
-    WHERE ${sameItem(item)}`;
+  if (left === 0) await tx`UPDATE harness.report_items SET covered_by = ${who} WHERE ${sameItem(item)}`;
   return left;
 }
 

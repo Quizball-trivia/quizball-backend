@@ -320,9 +320,9 @@ export function checkRosterClubs(
   roster: Roster,
   transfers: readonly TransferMove[],
   clubs: readonly PlayerClub[] = [],
-  opts: { rosterDay?: string; today?: string; aliases?: ClubAliases | ClubIndex } = {},
+  opts: { rosterDay?: string; rosterAt?: string; today?: string; aliases?: ClubAliases | ClubIndex } = {},
 ): { moved: MovedMan[]; unplaced: UnplacedMan[] } {
-  const { rosterDay, today } = opts;
+  const { rosterDay, rosterAt, today } = opts;
   const index = toClubIndex(opts.aliases);
   const byTransfer = new Map<string, TransferMove[]>();
   for (const t of transfers) {
@@ -408,8 +408,8 @@ export function checkRosterClubs(
     if (candidates?.length === 1) {
       const fp = candidates[0]!;
       const updatedDay = isoDay(fp.updatedAt);
-      // A football_players row may only speak against the roster when updated strictly AFTER the roster's day.
-      const rowFresh = !rosterDay || (!!updatedDay && updatedDay > rosterDay);
+      // A football_players row may only speak against the roster when updated AFTER the roster came in (its day, where the moment is not known).
+      const rowFresh = rosterAt ? Date.parse(fp.updatedAt ?? '') > Date.parse(rosterAt) : !rosterDay || (!!updatedDay && updatedDay > rosterDay);
       if (rowFresh) {
         if (fp.activeStatus === 'retired') {
           moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: 'retired', day: null, why: 'retired' });

@@ -2,7 +2,7 @@ import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { type D501Locale } from './darts501.content.js';
-import { currentFootballerNames, holdersOfText } from '../footballers/footballers.names.js';
+import { currentFootballerNames, respacedHolders } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { earFor, heardAs, isGeorgian } from '../name-reader/name-ear.js';
 import { NAME_RULES, nearestKnown } from '../name-reader/name-reader.js';
@@ -511,7 +511,7 @@ function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number,
   // Whoever the text was read as: a man of that name whose numbers we lack may be the one who is meant, however it is written.
   const [names, form] = [currentFootballerNames(), plainText(normalizeAnswer(text))];
   const named = [...(said.eid ? [said.eid] : []), ...[text, form].flatMap((typed) => board.directory.namesakes(typed)),
-    ...(names ? holdersOfText(names, form) : [])];
+    ...(names ? respacedHolders(names, form) : [])];
   if (named.some(lacking)) return null;
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
   const value = board.entries.get(eid)!;

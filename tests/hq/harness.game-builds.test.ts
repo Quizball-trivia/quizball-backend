@@ -90,6 +90,16 @@ describe('building a game change', () => {
     expect(await advance(race, { state: 'running', runId: 7 }, ctx('backend'))).toMatchObject({ state: 'ready', prNumber: 42 });
   });
 
+  it("finds the website's preview, not the host's dashboard", async () => {
+    const status = (url: string) => ({ status: 200, data: [{ state: 'success', environment_url: url }] });
+    const { gh } = fake([
+      [/\/deployments\?sha=/, { status: 200, data: [{ id: 3, environment: 'web-previews / web-pr-900' }, { id: 4, environment: 'preview' }] }],
+      [/\/deployments\/3\/statuses/, status('https://railway.com/project/p1?environmentId=e1')],
+      [/\/deployments\/4\/statuses/, status('https://web-web-pr-900.up.railway.app')],
+    ]);
+    expect(await advance(gh, { state: 'ready', headSha: SHA }, ctx('web'))).toMatchObject({ previewUrl: 'https://web-web-pr-900.up.railway.app' });
+  });
+
   it('says where a failed run stopped', async () => {
     const { gh } = fake([
       [/\/actions\/runs\/7$/, { status: 200, data: { status: 'completed', conclusion: 'failure' } }],

@@ -202,7 +202,7 @@ async function failureOf(gh: Github, slug: string, runId: number, conclusion: st
   return step ? `The build stopped at "${String(step.name).slice(0, 80)}".` : 'The build failed.';
 }
 
-/** The preview deployment of a commit, when its host (Vercel) reports one to GitHub. Null until there is one. */
+/** The preview of a commit, when one is reported to GitHub. Railway's own report links to its dashboard, which is not the preview. Null until there is one. */
 async function previewOf(gh: Github, slug: string, sha: string): Promise<string | null> {
   const deployments = await gh('GET', `/repos/${slug}/deployments?sha=${sha}&per_page=10`);
   if (!ok(deployments) || !Array.isArray(deployments.data)) return null;
@@ -210,7 +210,7 @@ async function previewOf(gh: Github, slug: string, sha: string): Promise<string 
     if (/prod/i.test(d.environment ?? '')) continue;
     const statuses = await gh('GET', `/repos/${slug}/deployments/${d.id}/statuses?per_page=5`);
     const done = ok(statuses) && Array.isArray(statuses.data) ? statuses.data.find((s: { state: string; environment_url?: string }) => s.state === 'success' && s.environment_url) : null;
-    if (done && /^https:\/\//.test(done.environment_url)) return done.environment_url as string;
+    if (done && /^https:\/\/(?!railway\.(?:com|app)\/)/.test(done.environment_url)) return done.environment_url as string;
   }
   return null;
 }

@@ -265,6 +265,9 @@ describe('a text that means a footballer only in his own question', () => {
     const shared = listed([{ pid: 'mine', spellings: [], in_place: ['xyzo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
     expect(say(['g-mine', 'g-star'], 'xyzo', shared)).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
     expect(say(['g-mine', 'g-dov'], 'xyzo', shared, ['g-dov']).outcome).not.toBe('correct');
+    // Also when a famous man outside the square has the name.
+    const famous = listed([{ pid: 'mine', spellings: [], in_place: ['olo'] }, { pid: 'dov', spellings: ['olo'], in_place: [] }]);
+    expect(say(['g-mine', 'g-dov'], 'Olo', famous, ['g-dov']).outcome).not.toBe('correct');
   });
 
   it('Tic Tac Toe: another right answer of that name does not stop it, one who is played already asks for more', () => {

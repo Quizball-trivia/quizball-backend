@@ -12,7 +12,7 @@ export const clipAt = (name: string, file = FILE) => `https://lfbwhxvwubzeqkztgh
 export const CLIP = clipAt('moon');
 
 /** An invented name in the letters of every language, and stored so. */
-const LETTERS: Record<string, string> = { ka: 'აბკდეფგჰიჯქლმნოპყრსტუვწხჲზ', ru: 'абкдефгхижклмнопйрстувщэыз', el: 'αβκδεφγηιξκλμνοπχρστυωψζθς', ar: 'ابكدهفغحيجقلمنوپعرستخثصضطز' };
+const LETTERS: Record<string, string> = { ka: 'აბკდეფგჰიჯქლმნოპყრსტუვწხჩზ', ru: 'абкдефгхижклмнопйрстувщэыз', el: 'αβκδεφγηιξκλμνοπχρστυωψζθς', ar: 'ابكدهفغحيجقلمنوپعرستخثصضطز' };
 export const named = (name: string, ...more: string[]) => {
   const say = Object.fromEntries(LANGS.map((l) => [l, LETTERS[l] ? name.replace(/[a-z]/gi, (c) => LETTERS[l]![c.toLowerCase().charCodeAt(0) - 97]!) : name]));
   return { latin: [name, ...more], ...Object.fromEntries(Object.keys(LETTERS).map((l) => [l, [say[l]!]])), say };

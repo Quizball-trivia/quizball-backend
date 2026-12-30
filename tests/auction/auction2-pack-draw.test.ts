@@ -51,6 +51,21 @@ describe('auction 2.0: which pack a table draws', () => {
     expect(await draws([{ country: 'GE', language: 'en' }, { country: 'US', language: 'ka' }])).toEqual(new Set(['all-stars', 'georgians']));
   });
 
+  it('puts five different packs on the table for a draft, none it may not play, the one just played last', async () => {
+    const at = new Date('2026-12-30T12:00:00Z');
+    const slugs = ['all-stars', 'premier-league', 'la-liga', 'serie-a', 'bundesliga', 'ligue-1'];
+    repo.listRankedPacks.mockResolvedValue([...slugs.map((slug) => pack(slug)), pack('turks', { audienceCountries: ['TR'], audienceLanguages: ['tr'] })]);
+    for (let step = 0; step < 20; step += 1) {
+      const five = (await auction2ContentService.pickDraftPacks(5, () => step / 20, at, [{ country: 'GE', language: 'ka' }], ['serie-a']))!.map(({ slug }) => slug);
+      expect(new Set(five).size).toBe(5);
+      expect(five).not.toContain('turks');
+      expect(five).not.toContain('serie-a');
+    }
+    // Not enough without it: it comes in. Still not enough: no draft.
+    expect((await auction2ContentService.pickDraftPacks(6, Math.random, at, [], ['serie-a']))!.map(({ slug }) => slug).at(-1)).toBe('serie-a');
+    expect(await auction2ContentService.pickDraftPacks(7, Math.random, at, [], [])).toBeNull();
+  });
+
   it('says what the draw was made from: only packs this table could have been dealt', async () => {
     repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('premier-league'), pack('la-liga'), pack('georgians', { audienceCountries: ['GE'], audienceLanguages: ['ka'] })]);
     const outsider = await auction2ContentService.pickRankedPool(() => 0, new Date('2026-12-24T12:00:00Z'), [{ country: 'ES', language: 'es' }], ['premier-league']);

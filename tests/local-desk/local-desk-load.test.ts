@@ -9,9 +9,12 @@ import {
   formatTable,
   loadBundleFromDir,
   parseCsv,
+  parseServerVersionNum,
   planLocalDeskLoad,
   resolveScriptConnection,
+  supportsTransactionTimeout,
   validateUndoRecord,
+  wrapReadOnlyPermissionError,
   type DbQuestionRow,
 } from '../../scripts/local-desk-load.lib.js';
 import { seenOf } from '../../src/modules/harness/harness.home-checks.rules.js';
@@ -368,5 +371,30 @@ describe('local-desk-load.lib', () => {
         addedItems: [...plan.undo.addedItems, plan.undo.addedItems[0]!],
       }),
     ).toThrow(/duplicate item key/i);
+  });
+
+  it('detects PostgreSQL 17+ transaction_timeout support and wraps 42501 row-security errors without suggesting BYPASSRLS', () => {
+    expect(parseServerVersionNum('160014')).toBe(160014);
+    expect(parseServerVersionNum('170002')).toBe(170002);
+    expect(() => parseServerVersionNum('')).toThrow(/server_version_num/);
+    expect(supportsTransactionTimeout(160014)).toBe(false);
+    expect(supportsTransactionTimeout(169999)).toBe(false);
+    expect(supportsTransactionTimeout(170000)).toBe(true);
+    expect(supportsTransactionTimeout(180000)).toBe(true);
+
+    const rlsDryErr = wrapReadOnlyPermissionError(
+      { code: '42501', message: 'query would be affected by row-level security policy for table "local_desk_decisions"' },
+      'production',
+      false,
+    );
+    expect(rlsDryErr.message).toMatch(/row-level security/i);
+    expect(rlsDryErr.message).toMatch(/do not grant BYPASSRLS/i);
+
+    const rlsWriteErr = wrapReadOnlyPermissionError(
+      { code: '42501', message: 'query would be affected by row-level security policy for table "daily_home_items"' },
+      'production',
+      true,
+    );
+    expect(rlsWriteErr.message).toMatch(/refusing to proceed with partial visibility/i);
   });
 });

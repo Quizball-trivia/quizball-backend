@@ -10,11 +10,15 @@
  *    EXCLUSIVE mode (allowing plain gameplay SELECT on `daily_home_items` while blocking concurrent writes
  *    and FOR UPDATE), refuses if any destination row exists, and uses plain INSERT (zero ON CONFLICT).
  * 3. `--target production --write` requires exact `--expect-items <N> --expect-checks <N> --expect-cards <N>`.
- * 4. Undo (`--back`) is ALL-OR-NOTHING: takes EXCLUSIVE locks on the 7 desk/human-work tables in
- *    review()'s exact lock order (closing the concurrent-review race without blocking plain SELECT on
- *    `daily_home_items`), refuses completely once ANY decision, mark, flag, or person check exists,
- *    and rolls back completely if any loaded row changed or is missing.
- * 5. Both forward load and undo enforce a 90-second total wall-clock limit (overridable via `--timeout-ms`).
+ * 4. Undo (`--back`) is ALL-OR-NOTHING: takes NOWAIT EXCLUSIVE locks on the 7 desk/human-work tables in
+ *    review()'s exact lock order (preventing undo from waiting during lock acquisition and eliminating
+ *    deadlocks with `undoDecision()`), refuses completely once ANY decision, mark, flag, or person check
+ *    exists, and rolls back completely if any loaded row changed or is missing.
+ * 5. Forward load enforces a 90-second total limit and undo enforces a 15-second total limit (both
+ *    overridable downward via `--timeout-ms`), using `SET LOCAL transaction_timeout` on PostgreSQL 17+
+ *    plus per-query remaining `SET LOCAL statement_timeout`.
+ * 6. All dry-run and write transactions set `SET LOCAL row_security = off` so PostgreSQL itself fails
+ *    closed (`42501`) if any row-level security policy would filter rows on any checked table.
  *
  *   PROD_READ_URL="<ro-url>" npx tsx scripts/local-desk-load.ts --dir <dir> --target production
  *   DATABASE_URL="<5432-url>" npx tsx scripts/local-desk-load.ts \
@@ -34,8 +38,11 @@ import {
   LOAD_TOTAL_TIMEOUT_MS,
   loadBundleFromDir,
   LOCAL_DESK_LOAD_LOCK,
+  parseServerVersionNum,
+  PG_TRANSACTION_TIMEOUT_MIN_VERSION,
   planLocalDeskLoad,
   resolveScriptConnection,
+  supportsTransactionTimeout,
   UNDO_TOTAL_TIMEOUT_MS,
   validateUndoRecord,
   wrapReadOnlyPermissionError,
@@ -74,9 +81,20 @@ function argValue(name: string): string | undefined {
 
 const hasFlag = (name: string): boolean => process.argv.includes(`--${name}`);
 
+interface StatementBudget {
+  startedAtMs: number;
+  totalTimeoutMs: number;
+  capMs: number;
+}
+
+interface TransactionDeadlineInfo {
+  serverVersionNum: number;
+  serverTransactionTimeout: boolean;
+}
+
 /**
  * Sets `SET LOCAL statement_timeout` to at most the remaining total wall-clock budget so Postgres
- * itself bounds statement execution on the server. Throws BEFORE sending the next query if budget is gone.
+ * itself bounds each statement on the server. Throws BEFORE sending the next query if budget is gone.
  */
 async function applyRemainingStatementTimeout(
   tx: postgres.Sql,
@@ -95,69 +113,57 @@ async function applyRemainingStatementTimeout(
 }
 
 /**
+ * Applies a server-side transaction deadline (`SET LOCAL transaction_timeout`) on PostgreSQL 17+.
+ * On older PostgreSQL servers (< 170000), logs clearly and relies on strict per-query remaining
+ * `SET LOCAL statement_timeout` enforcement.
+ */
+async function applyTransactionDeadline(
+  tx: postgres.Sql,
+  totalTimeoutMs: number,
+): Promise<TransactionDeadlineInfo> {
+  const [row] = await tx<Array<{ server_version_num: string }>>`SHOW server_version_num`;
+  const serverVersionNum = parseServerVersionNum(row?.server_version_num);
+  if (supportsTransactionTimeout(serverVersionNum)) {
+    await tx.unsafe(`SET LOCAL transaction_timeout = '${totalTimeoutMs}ms'`);
+    return { serverVersionNum, serverTransactionTimeout: true };
+  }
+  console.warn(
+    `[local-desk-load] PostgreSQL server_version_num=${serverVersionNum} (< ${PG_TRANSACTION_TIMEOUT_MIN_VERSION}) does not support SET LOCAL transaction_timeout; enforcing strict per-query remaining SET LOCAL statement_timeout only (${totalTimeoutMs} ms total limit).`,
+  );
+  return { serverVersionNum, serverTransactionTimeout: false };
+}
+
+/**
  * Inside a READ ONLY dry run, verifies:
  * 1. On production: `current_user` is in `APPROVED_PROD_READ_ROLES`.
- * 2. Row-level security on the 4 desk tables does NOT hide rows from `current_user`
- *    (an empty answer under default-deny RLS must never count as "free").
+ * 2. Sets `SET LOCAL row_security = off` so PostgreSQL itself raises `42501` whenever any RLS policy
+ *    would filter rows on any table read by load or undo (without granting BYPASSRLS).
  */
 async function assertDryRunVisibility(tx: postgres.Sql, targetKind: LocalDeskLoadTarget): Promise<void> {
-  const [roleRow] = await tx<Array<{ role_name: string; bypass_rls: boolean }>>`
-    SELECT current_user AS role_name, r.rolbypassrls AS bypass_rls
-      FROM pg_roles r
-     WHERE r.rolname = current_user
-  `;
+  const [roleRow] = await tx<Array<{ role_name: string }>>`SELECT current_user AS role_name`;
   const roleName = roleRow?.role_name ?? '';
-  const bypassRls = roleRow?.bypass_rls === true;
-
   if (targetKind === 'production' && !isApprovedProdReadRole(roleName)) {
     throw new Error(
       `Refusing production dry run: current_user "${roleName}" is not an approved read-only role (${APPROVED_PROD_READ_ROLES.join(', ')})`,
     );
   }
-
-  const rlsRows = await tx<
-    Array<{ tbl: string; rls_on: boolean; rls_forced: boolean; is_owner: boolean; has_select_policy: boolean }>
-  >`
-    SELECT n.nspname || '.' || c.relname AS tbl,
-           c.relrowsecurity AS rls_on,
-           c.relforcerowsecurity AS rls_forced,
-           pg_get_userbyid(c.relowner) = current_user AS is_owner,
-           EXISTS (
-             SELECT 1
-               FROM pg_policy p
-              WHERE p.polrelid = c.oid
-                AND p.polpermissive = true
-                AND p.polcmd IN ('r', '*')
-                AND (
-                  p.polroles = ARRAY[0::oid]
-                  OR EXISTS (
-                    SELECT 1 FROM unnest(p.polroles) AS pr
-                     WHERE pg_has_role(current_user, pr, 'USAGE')
-                  )
-                )
-           ) AS has_select_policy
-      FROM pg_class c
-      JOIN pg_namespace n ON n.oid = c.relnamespace
-     WHERE (n.nspname = 'public' AND c.relname = 'daily_home_items')
-        OR (n.nspname = 'harness' AND c.relname IN ('home_item_checks', 'local_desk_cards', 'local_desk_summaries'))
-     ORDER BY tbl
-  `;
-  const hidden = rlsRows
-    .filter((r) => r.rls_on && !bypassRls && (!r.is_owner || r.rls_forced) && !r.has_select_policy)
-    .map((r) => r.tbl);
-  if (hidden.length > 0) {
-    throw new Error(
-      `Row-level security hides ${hidden.join(', ')} from role "${roleName}" (empty answers must not count as free); ask the owner to grant BYPASSRLS or read policies.`,
-    );
-  }
+  await tx`SET LOCAL row_security = off`;
 }
 
 async function fetchDbQuestions(
   tx: postgres.Sql,
   ids: readonly string[],
+  budget: StatementBudget,
 ): Promise<Map<string, DbQuestionRow>> {
   const map = new Map<string, DbQuestionRow>();
   for (let i = 0; i < ids.length; i += CHUNK_READ) {
+    await applyRemainingStatementTimeout(
+      tx,
+      budget.startedAtMs,
+      'fetch-questions',
+      budget.totalTimeoutMs,
+      budget.capMs,
+    );
     const chunk = ids.slice(i, i + CHUNK_READ);
     const rows = await tx<DbQuestionRow[]>`
       SELECT q.id, q.type, q.difficulty, q.prompt, qp.payload,
@@ -174,7 +180,8 @@ async function fetchDbQuestions(
 async function runReadOnlyWithRollback<T>(
   sql: postgres.Sql,
   targetKind: LocalDeskLoadTarget,
-  work: (tx: postgres.Sql) => Promise<T>,
+  totalTimeoutMs: number,
+  work: (tx: postgres.Sql, deadline: TransactionDeadlineInfo) => Promise<T>,
 ): Promise<T> {
   let captured!: T;
   let completed = false;
@@ -184,8 +191,9 @@ async function runReadOnlyWithRollback<T>(
       await tx`SET LOCAL statement_timeout = '5s'`;
       await tx`SET LOCAL lock_timeout = '2s'`;
       await tx`SET LOCAL idle_in_transaction_session_timeout = '10s'`;
+      const deadline = await applyTransactionDeadline(tx, totalTimeoutMs);
       await assertDryRunVisibility(tx, targetKind);
-      captured = await work(tx);
+      captured = await work(tx, deadline);
       completed = true;
       // Always finish a read-only dry run with explicit ROLLBACK (never COMMIT).
       throw new DryRunRollback();
@@ -231,18 +239,26 @@ async function runBack(
   const pairGames = loadedQuestionPairs.map((k) => k.game);
   const pairQuestionIds = loadedQuestionPairs.map((k) => k.questionId);
 
-  const executeBack = async (tx: postgres.Sql) => {
+  const statementCapMs = write ? totalTimeoutMs : 5_000;
+  let deadlineInfo: TransactionDeadlineInfo | undefined;
+
+  const executeBack = async (tx: postgres.Sql, existingDeadline?: TransactionDeadlineInfo) => {
     const loadedAt = undo.loadedAt;
     if (write) {
-      await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-lock', totalTimeoutMs);
+      await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-setup', totalTimeoutMs, statementCapMs);
       await tx`SET LOCAL idle_in_transaction_session_timeout = '15s'`;
+      deadlineInfo = await applyTransactionDeadline(tx, totalTimeoutMs);
+      await tx`SET LOCAL row_security = off`;
+      await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-advisory-lock', totalTimeoutMs, statementCapMs);
       const [adv] = await tx<Array<{ acquired: boolean }>>`
         SELECT pg_try_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK})) AS acquired
       `;
       if (!adv?.acquired) {
         throw new Error('busy, try again');
       }
-      // B2: NOWAIT EXCLUSIVE locks eliminate deadlocks with undoDecision() and prevent live writers from queueing.
+      // B2: NOWAIT EXCLUSIVE locks prevent undo from waiting during lock acquisition (eliminating
+      // deadlocks with undoDecision()); writers arriving after acquisition can still wait briefly until undo finishes.
+      await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-table-lock', totalTimeoutMs, statementCapMs);
       try {
         await tx`
           LOCK TABLE
@@ -261,10 +277,13 @@ async function runBack(
         }
         throw err;
       }
+    } else if (existingDeadline) {
+      deadlineInfo = existingDeadline;
     }
 
-    // B2: ALL-OR-NOTHING undo. Check for ANY human activity in 2 fast set-based unnest queries.
-    if (write) await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-human-check', totalTimeoutMs);
+    // B2: ALL-OR-NOTHING undo. Refresh statement_timeout before EACH query (never reuse across queries).
+    // Under SET LOCAL row_security = off, querying all 7 tables also proves full visibility (42501 on any RLS filter).
+    await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-human-activity', totalTimeoutMs, statementCapMs);
     let decisionsCount = 0;
     let marksCount = 0;
     let flagsCount = 0;
@@ -288,8 +307,17 @@ async function runBack(
       decisionsCount = row?.decisions ?? 0;
       marksCount = row?.marks ?? 0;
       flagsCount = row?.flags ?? 0;
+    } else {
+      // Touch all 3 human-activity tables even on an empty journal so row_security = off fails closed on RLS.
+      await tx`
+        SELECT
+          (SELECT 1 FROM harness.local_desk_decisions LIMIT 0),
+          (SELECT 1 FROM harness.content_marks LIMIT 0),
+          (SELECT 1 FROM harness.local_desk_fact_flags LIMIT 0)
+      `;
     }
 
+    await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-person-checks', totalTimeoutMs, statementCapMs);
     let personChecksCount = 0;
     if (loadedQuestionPairs.length > 0) {
       const [row] = await tx<Array<{ cnt: number }>>`
@@ -300,6 +328,8 @@ async function runBack(
          WHERE c.checked_by LIKE 'person:%'
       `;
       personChecksCount = row?.cnt ?? 0;
+    } else {
+      await tx`SELECT 1 FROM harness.home_item_checks LIMIT 0`;
     }
 
     if (decisionsCount + marksCount + flagsCount + personChecksCount > 0) {
@@ -311,6 +341,10 @@ async function runBack(
     if (!write) {
       // Dry run: single-pass set-based exact count check across all 4 tables (explicit ROLLBACK).
       let itemsExact = 0;
+      if (undo.addedItems.length === 0) {
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-dry-items', totalTimeoutMs, 5_000);
+        await tx`SELECT 1 FROM daily_home_items LIMIT 0`;
+      }
       for (let i = 0; i < undo.addedItems.length; i += CHUNK_UNDO_CHECKS) {
         await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-dry-items', totalTimeoutMs, 5_000);
         const part = undo.addedItems.slice(i, i + CHUNK_UNDO_CHECKS);
@@ -363,6 +397,10 @@ async function runBack(
       }
 
       let cardsExact = 0;
+      if (undo.addedCards.length === 0) {
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-dry-cards', totalTimeoutMs, 5_000);
+        await tx`SELECT 1 FROM harness.local_desk_cards LIMIT 0`;
+      }
       for (let i = 0; i < undo.addedCards.length; i += CHUNK_UNDO_CARDS) {
         await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-dry-cards', totalTimeoutMs, 5_000);
         const part = undo.addedCards.slice(i, i + CHUNK_UNDO_CARDS);
@@ -394,7 +432,10 @@ async function runBack(
       }
 
       let summariesExact = 0;
-      if (undo.addedSummaries.length > 0) {
+      if (undo.addedSummaries.length === 0) {
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-dry-summaries', totalTimeoutMs, 5_000);
+        await tx`SELECT 1 FROM harness.local_desk_summaries LIMIT 0`;
+      } else {
         await applyRemainingStatementTimeout(tx, startedAtMs, 'undo-dry-summaries', totalTimeoutMs, 5_000);
         const [row] = await tx<Array<{ exact: number }>>`
           SELECT count(*)::int AS exact
@@ -583,8 +624,12 @@ async function runBack(
   });
 
   const backPromise = write
-    ? sql.begin('ISOLATION LEVEL READ COMMITTED, READ WRITE', (t) => executeBack(t as unknown as postgres.Sql))
-    : runReadOnlyWithRollback(sql, targetKind, executeBack);
+    ? sql
+        .begin('ISOLATION LEVEL READ COMMITTED, READ WRITE', (t) => executeBack(t as unknown as postgres.Sql))
+        .catch((err) => {
+          throw wrapReadOnlyPermissionError(err, targetKind, true);
+        })
+    : runReadOnlyWithRollback(sql, targetKind, totalTimeoutMs, (tx, deadline) => executeBack(tx, deadline));
 
   let result: Record<string, number>;
   try {
@@ -612,6 +657,8 @@ async function runBack(
       ...result,
       elapsedMs,
       totalLimitMs: totalTimeoutMs,
+      serverVersionNum: deadlineInfo?.serverVersionNum,
+      serverTransactionTimeout: deadlineInfo?.serverTransactionTimeout ?? false,
       archivedUndo: archived,
     });
   } else {
@@ -622,6 +669,8 @@ async function runBack(
       ...result,
       elapsedMs,
       totalLimitMs: totalTimeoutMs,
+      serverVersionNum: deadlineInfo?.serverVersionNum,
+      serverTransactionTimeout: deadlineInfo?.serverTransactionTimeout ?? false,
       undoFile: undoPath,
     });
     console.log('Dry run: add --write to put the database back.');
@@ -650,48 +699,62 @@ async function runLoad(
     ...new Set([...bundle.items.map((i) => i.questionId), ...bundle.checks.map((c) => c.questionId)]),
   ];
 
-  const readStateAndPlan = async (tx: postgres.Sql) => {
-    // Small chunked reads only (works within 5s statement_timeout on dry run).
-    const [existingItems, existingChecks, existingCards, existingSummaries, futureCountryDays] = await Promise.all([
-      tx<ExistingItemRow[]>`
-        SELECT h.challenge_type, h.market, h.question_id, h.why, h.ready_at::text AS ready_at, h.out_at::text AS out_at
-          FROM daily_home_items h
-          JOIN jsonb_to_recordset(${tx.json(targetShelves as never)}::jsonb) AS s (game text, market text)
-            ON h.challenge_type = s.game AND h.market = s.market
-      `,
-      (async () => {
-        const rows: ExistingCheckRow[] = [];
-        for (let i = 0; i < allBundleIds.length; i += CHUNK_READ) {
-          const chunk = allBundleIds.slice(i, i + CHUNK_READ);
-          const part = await tx<ExistingCheckRow[]>`
-            SELECT challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen,
-                   checked_at::text AS checked_at
-              FROM harness.home_item_checks
-             WHERE question_id = ANY(${tx.array(chunk)}::uuid[])
-               AND challenge_type = ANY(${tx.array(GAMES)}::text[])
-          `;
-          rows.push(...part);
-        }
-        return rows;
-      })(),
-      tx<Array<{ market: string; challenge_type: string; question_id: string }>>`
-        SELECT c.market, c.challenge_type, c.question_id
-          FROM harness.local_desk_cards c
-          JOIN jsonb_to_recordset(${tx.json(targetShelves as never)}::jsonb) AS s (game text, market text)
-            ON c.challenge_type = s.game AND c.market = s.market
-      `,
-      tx<Array<{ market: string; game: string }>>`
-        SELECT market, game FROM harness.local_desk_summaries
-      `,
-      tx<CountryDayFutureRow[]>`
-        SELECT game, market, day::text AS day
-          FROM daily_country_days
-         WHERE out_at IS NULL AND day > current_date
-         ORDER BY game, market, day
-      `,
-    ]);
+  const readStateAndPlan = async (tx: postgres.Sql, budget: StatementBudget) => {
+    // Run sequentially and refresh SET LOCAL statement_timeout before EVERY query and chunk.
+    await applyRemainingStatementTimeout(tx, budget.startedAtMs, 'plan-items', budget.totalTimeoutMs, budget.capMs);
+    const existingItems = await tx<ExistingItemRow[]>`
+      SELECT h.challenge_type, h.market, h.question_id, h.why, h.ready_at::text AS ready_at, h.out_at::text AS out_at
+        FROM daily_home_items h
+        JOIN jsonb_to_recordset(${tx.json(targetShelves as never)}::jsonb) AS s (game text, market text)
+          ON h.challenge_type = s.game AND h.market = s.market
+    `;
 
-    const dbQuestions = await fetchDbQuestions(tx, allBundleIds);
+    const existingChecks: ExistingCheckRow[] = [];
+    if (allBundleIds.length === 0) {
+      await applyRemainingStatementTimeout(tx, budget.startedAtMs, 'plan-checks', budget.totalTimeoutMs, budget.capMs);
+      await tx`SELECT 1 FROM harness.home_item_checks LIMIT 0`;
+    }
+    for (let i = 0; i < allBundleIds.length; i += CHUNK_READ) {
+      await applyRemainingStatementTimeout(tx, budget.startedAtMs, 'plan-checks', budget.totalTimeoutMs, budget.capMs);
+      const chunk = allBundleIds.slice(i, i + CHUNK_READ);
+      const part = await tx<ExistingCheckRow[]>`
+        SELECT challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen,
+               checked_at::text AS checked_at
+          FROM harness.home_item_checks
+         WHERE question_id = ANY(${tx.array(chunk)}::uuid[])
+           AND challenge_type = ANY(${tx.array(GAMES)}::text[])
+      `;
+      existingChecks.push(...part);
+    }
+
+    await applyRemainingStatementTimeout(tx, budget.startedAtMs, 'plan-cards', budget.totalTimeoutMs, budget.capMs);
+    const existingCards = await tx<Array<{ market: string; challenge_type: string; question_id: string }>>`
+      SELECT c.market, c.challenge_type, c.question_id
+        FROM harness.local_desk_cards c
+        JOIN jsonb_to_recordset(${tx.json(targetShelves as never)}::jsonb) AS s (game text, market text)
+          ON c.challenge_type = s.game AND c.market = s.market
+    `;
+
+    await applyRemainingStatementTimeout(tx, budget.startedAtMs, 'plan-summaries', budget.totalTimeoutMs, budget.capMs);
+    const existingSummaries = await tx<Array<{ market: string; game: string }>>`
+      SELECT market, game FROM harness.local_desk_summaries
+    `;
+
+    await applyRemainingStatementTimeout(
+      tx,
+      budget.startedAtMs,
+      'plan-country-days',
+      budget.totalTimeoutMs,
+      budget.capMs,
+    );
+    const futureCountryDays = await tx<CountryDayFutureRow[]>`
+      SELECT game, market, day::text AS day
+        FROM daily_country_days
+       WHERE out_at IS NULL AND day > current_date
+       ORDER BY game, market, day
+    `;
+
+    const dbQuestions = await fetchDbQuestions(tx, allBundleIds, budget);
 
     const plan = planLocalDeskLoad({
       target: targetKind,
@@ -720,7 +783,12 @@ async function runLoad(
 
   try {
     if (!write) {
-      const { plan, existingCounts } = await runReadOnlyWithRollback(sql, targetKind, readStateAndPlan);
+      let dryDeadline: TransactionDeadlineInfo | undefined;
+      const dryBudget: StatementBudget = { startedAtMs, totalTimeoutMs, capMs: 5_000 };
+      const { plan, existingCounts } = await runReadOnlyWithRollback(sql, targetKind, totalTimeoutMs, (tx, deadline) => {
+        dryDeadline = deadline;
+        return readStateAndPlan(tx, dryBudget);
+      });
       const elapsedMs = Math.round(performance.now() - startedAtMs);
       const openCards = plan.preparedCards.filter((c) => !c.has_failed).length;
       const failedCards = plan.preparedCards.filter((c) => c.has_failed).length;
@@ -739,6 +807,8 @@ async function runLoad(
         preparedSummaries: plan.preparedSummaries.length,
         readyAfter: plan.readyAfter,
         elapsedMs,
+        serverVersionNum: dryDeadline?.serverVersionNum,
+        serverTransactionTimeout: dryDeadline?.serverTransactionTimeout ?? false,
       });
       console.log(formatTable(plan.table));
       const anyExisting = Object.values(existingCounts).some((n) => n > 0);
@@ -755,9 +825,12 @@ async function runLoad(
       return;
     }
 
-    // WRITE MODE: first load only, ISOLATION LEVEL READ COMMITTED, READ WRITE, server-bounded statement_timeout.
+    // WRITE MODE: first load only, ISOLATION LEVEL READ COMMITTED, READ WRITE,
+    // server-side transaction_timeout (PG 17+) + per-query remaining statement_timeout + row_security = off.
     let summary: ReturnType<typeof planLocalDeskLoad> | undefined;
     let totalChecksWritten = 0;
+    let writeDeadline: TransactionDeadlineInfo | undefined;
+    const writeBudget: StatementBudget = { startedAtMs, totalTimeoutMs, capMs: 30_000 };
 
     let timerId: ReturnType<typeof setTimeout> | undefined;
     const totalLimitPromise = new Promise<never>((_resolve, reject) => {
@@ -772,46 +845,51 @@ async function runLoad(
       }, totalTimeoutMs);
     });
 
-    const writePromise = sql.begin('ISOLATION LEVEL READ COMMITTED, READ WRITE', async (t) => {
-      const tx = t as unknown as postgres.Sql;
-      await tx`SET LOCAL lock_timeout = '5s'`;
-      await applyRemainingStatementTimeout(tx, startedAtMs, 'lock', totalTimeoutMs);
-      await tx`SET LOCAL idle_in_transaction_session_timeout = '30s'`;
-      await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
-      // Lock ONLY the desk's own 4 tables in EXCLUSIVE mode (compatible with plain SELECT on daily_home_items,
-      // conflicts with FOR UPDATE and all writes) in the same consistent order as review() and undo.
-      await tx`
-        LOCK TABLE
-          harness.local_desk_cards,
-          daily_home_items,
-          harness.local_desk_summaries,
-          harness.home_item_checks
-        IN EXCLUSIVE MODE
-      `;
-      await applyRemainingStatementTimeout(tx, startedAtMs, 'plan', totalTimeoutMs);
+    const writePromise = sql
+      .begin('ISOLATION LEVEL READ COMMITTED, READ WRITE', async (t) => {
+        const tx = t as unknown as postgres.Sql;
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'load-setup', totalTimeoutMs);
+        await tx`SET LOCAL lock_timeout = '5s'`;
+        await tx`SET LOCAL idle_in_transaction_session_timeout = '30s'`;
+        writeDeadline = await applyTransactionDeadline(tx, totalTimeoutMs);
+        await tx`SET LOCAL row_security = off`;
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'load-advisory-lock', totalTimeoutMs);
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCAL_DESK_LOAD_LOCK}))`;
+        // Lock ONLY the desk's own 4 tables in EXCLUSIVE mode (compatible with plain SELECT on daily_home_items,
+        // conflicts with FOR UPDATE and all writes) in the same consistent order as review() and undo.
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'load-table-lock', totalTimeoutMs);
+        await tx`
+          LOCK TABLE
+            harness.local_desk_cards,
+            daily_home_items,
+            harness.local_desk_summaries,
+            harness.home_item_checks
+          IN EXCLUSIVE MODE
+        `;
 
-      const { plan, existingCounts } = await readStateAndPlan(tx);
-      summary = plan;
+        const { plan, existingCounts } = await readStateAndPlan(tx, writeBudget);
+        summary = plan;
 
-      // FIRST LOAD ONLY: refuse if ANY row already exists for the shelves/keys we are loading!
-      const conflicts = Object.entries(existingCounts).filter(([, n]) => n > 0);
-      if (conflicts.length > 0) {
-        const detail = conflicts.map(([k, n]) => `${k}=${n}`).join(', ');
-        throw new Error(`Refusing first-load write: destination already has rows (${detail}); clear or --back first`);
-      }
+        // FIRST LOAD ONLY: refuse if ANY row already exists for the shelves/keys we are loading!
+        const conflicts = Object.entries(existingCounts).filter(([, n]) => n > 0);
+        if (conflicts.length > 0) {
+          const detail = conflicts.map(([k, n]) => `${k}=${n}`).join(', ');
+          throw new Error(`Refusing first-load write: destination already has rows (${detail}); clear or --back first`);
+        }
 
-      assertExpectedTotals({
-        target: targetKind,
-        write,
-        plannedItems: plan.itemsToInsert.length,
-        plannedChecks: plan.undo.addedChecks.length,
-        plannedCards: plan.preparedCards.length,
-        expectItemsRaw: expectTotals.items,
-        expectChecksRaw: expectTotals.checks,
-        expectCardsRaw: expectTotals.cards,
-      });
+        assertExpectedTotals({
+          target: targetKind,
+          write,
+          plannedItems: plan.itemsToInsert.length,
+          plannedChecks: plan.undo.addedChecks.length,
+          plannedCards: plan.preparedCards.length,
+          expectItemsRaw: expectTotals.items,
+          expectChecksRaw: expectTotals.checks,
+          expectCardsRaw: expectTotals.cards,
+        });
 
-      const [{ ts: loadedAt }] = await tx<Array<{ ts: string }>>`SELECT date_trunc('milliseconds', now())::text AS ts`;
+        await applyRemainingStatementTimeout(tx, startedAtMs, 'load-timestamp', totalTimeoutMs);
+        const [{ ts: loadedAt }] = await tx<Array<{ ts: string }>>`SELECT date_trunc('milliseconds', now())::text AS ts`;
 
       const readySet = new Set(
         plan.readyUpdates.filter((r) => r.ready).map((r) => `${r.game}|${r.market}|${r.questionId}`),
@@ -922,7 +1000,10 @@ async function runLoad(
 
       await applyRemainingStatementTimeout(tx, startedAtMs, 'pre-commit', totalTimeoutMs);
       reachedCommit = true;
-    });
+    })
+      .catch((err) => {
+        throw wrapReadOnlyPermissionError(err, targetKind, true);
+      });
 
     try {
       await Promise.race([writePromise, totalLimitPromise]);
@@ -956,6 +1037,8 @@ async function runLoad(
       readyAfter: summary.readyAfter,
       elapsedMs,
       totalLimitMs: totalTimeoutMs,
+      serverVersionNum: writeDeadline?.serverVersionNum,
+      serverTransactionTimeout: writeDeadline?.serverTransactionTimeout ?? false,
       undoFile: undoPath,
     });
     console.log(formatTable(summary.table));

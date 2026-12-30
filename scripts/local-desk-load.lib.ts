@@ -37,6 +37,7 @@ export type LocalDeskLoadTarget = (typeof ALLOWED_LOAD_TARGETS)[number];
 export const LOCAL_DESK_LOAD_LOCK = 'local-desk-load';
 export const LOAD_TOTAL_TIMEOUT_MS = 90_000;
 export const UNDO_TOTAL_TIMEOUT_MS = 15_000;
+export const PG_TRANSACTION_TIMEOUT_MIN_VERSION = 170000;
 /** Single owner-approved allowlist of dedicated production read-only roles. */
 export const APPROVED_PROD_READ_ROLES = ['qb_ai_readonly', 'qb_readonly'] as const;
 const BY_CODE = 'code';
@@ -302,6 +303,18 @@ export function isApprovedProdReadRole(roleName: string): boolean {
   return (APPROVED_PROD_READ_ROLES as readonly string[]).includes(roleName);
 }
 
+export function parseServerVersionNum(raw: string | number | undefined): number {
+  const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Unable to parse PostgreSQL server_version_num: ${String(raw)}`);
+  }
+  return parsed;
+}
+
+export function supportsTransactionTimeout(serverVersionNum: number): boolean {
+  return serverVersionNum >= PG_TRANSACTION_TIMEOUT_MIN_VERSION;
+}
+
 /**
  * Validates the dedicated production read-only connection string (`PROD_READ_URL`) for dry runs.
  * - Never falls back to `DATABASE_URL`.
@@ -409,13 +422,23 @@ export function resolveScriptConnection(params: {
   return { url: env.DATABASE_URL!, target, envVar: 'DATABASE_URL' };
 }
 
-/** Converts a Postgres 42501 permission error during a read-only dry run into a clear owner-grant message. */
+/** Converts a Postgres 42501 permission or row-security error into a clear fail-closed message. */
 export function wrapReadOnlyPermissionError(err: unknown, targetKind: LocalDeskLoadTarget, write: boolean): Error {
   const e = err as { code?: string; message?: string } | null;
-  if (!write && e?.code === '42501') {
-    return new Error(
-      `${targetKind} read-only login lacks read permission (${e.message ?? 'permission denied'}). Ask the owner to grant reading on the required schema/tables; do not switch to the main login.`,
-    );
+  if (e?.code === '42501') {
+    const msg = e.message ?? 'permission denied';
+    if (/row-level security/i.test(msg)) {
+      return new Error(
+        write
+          ? `${targetKind} write login cannot see all rows because row-level security applies (${msg}); refusing to proceed with partial visibility.`
+          : `${targetKind} read-only login cannot see all rows because row-level security applies (${msg}). Empty answers must not count as free; do not grant BYPASSRLS or switch to the main login — ask the owner to review table visibility.`,
+      );
+    }
+    if (!write) {
+      return new Error(
+        `${targetKind} read-only login lacks read permission (${msg}). Ask the owner to grant reading on the required schema/tables; do not switch to the main login.`,
+      );
+    }
   }
   return err instanceof Error ? err : new Error(String(err));
 }

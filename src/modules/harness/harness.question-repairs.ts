@@ -246,7 +246,7 @@ type Said = Array<{ checker: string; model: string | null } & Judged>;
  */
 export async function decideRepair(tx: Db, repairId: string, hash: string, said: Said, roundId: string): Promise<'back' | 'failed' | 'gone'> {
   const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: OffWith | null; category_id: string; prompt: Text; touched: boolean; payload: { options: BankOption[] } }>>`
-    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at AS touched, p.payload
+    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at OR w.off_by IS NOT NULL AS touched, p.payload
       FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id AND w.off_at IS NOT NULL
      WHERE r.id = ${repairId}::uuid AND r.state = 'proposed' AND q.status = 'archived' FOR NO KEY UPDATE OF r, q, p`;
   if (!r) return 'gone';

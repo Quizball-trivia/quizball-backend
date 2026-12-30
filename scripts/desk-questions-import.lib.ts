@@ -221,19 +221,21 @@ async function putChecks(tx: postgres.Sql, id: string, market: string, level: Ha
   await tx`UPDATE harness.local_desk_questions SET state = ${v.all_passed ? 'ready' : 'written'}, by_hand = jsonb_set(by_hand, '{checks}', ${tx.json(checks as never)}), updated_at = now() WHERE id = ${id}::uuid`;
 }
 
-/** Takes one import back, whole or not at all: not once a person has decided on a question, a player has had it, or a later import has changed it. */
+/** Takes one import back, whole or not at all: not once a person has decided on a question it touches, a player has had one, or a later import has changed one. */
 export async function undoImport(sql: postgres.Sql, raw: unknown, how: { write: boolean; target: ImportUndo['target'] }): Promise<{ removed: number; rechecked: number }> {
   const undo = read(undoSchema, raw, 'The undo file is not right') as ImportUndo;
   if (undo.target !== how.target) throw new Error(`The undo file is of ${undo.target}, not of ${how.target}`);
   const ids = undo.added.map((a) => a.id);
+  /** Every question it touches, also one of which only the checks changed: what was decided was decided on those checks. */
+  const all = [...ids, ...undo.rechecked.map((r) => r.id)];
   return transaction(sql, how.write, async (tx) => {
     // The card before its question, as in a review: one under way ends first, and a later one finds no card.
-    if (how.write) await tx`SELECT 1 FROM harness.local_desk_cards WHERE question_id = ANY(${tx.array([...ids, ...undo.rechecked.map((r) => r.id)])}::uuid[]) AND by_hand ORDER BY question_id FOR UPDATE`;
-    const there = new Map((await shelfOf(tx, [...ids, ...undo.rechecked.map((r) => r.id)])).map((r) => [r.id, r]));
+    if (how.write) await tx`SELECT 1 FROM harness.local_desk_cards WHERE question_id = ANY(${tx.array(all)}::uuid[]) AND by_hand ORDER BY question_id FOR UPDATE`;
+    const there = new Map((await shelfOf(tx, all)).map((r) => [r.id, r]));
     const used = await tx<Array<{ id: string; why: string }>>`
-      SELECT DISTINCT question_id AS id, 'somebody has decided on it' AS why FROM harness.local_desk_decisions WHERE game = 'moneyDrop' AND question_id = ANY(${tx.array(ids)}::uuid[])
-      UNION SELECT item_id::uuid, 'somebody has decided on it' FROM harness.content_marks WHERE game = 'local-moneyDrop' AND item_id = ANY(${tx.array(ids)}::text[])
-      UNION SELECT question_id, 'a player has had it' FROM harness.local_desk_served WHERE question_id = ANY(${tx.array(ids)}::uuid[])`;
+      SELECT DISTINCT question_id AS id, 'somebody has decided on it' AS why FROM harness.local_desk_decisions WHERE game = 'moneyDrop' AND question_id = ANY(${tx.array(all)}::uuid[])
+      UNION SELECT item_id::uuid, 'somebody has decided on it' FROM harness.content_marks WHERE game = 'local-moneyDrop' AND item_id = ANY(${tx.array(all)}::text[])
+      UNION SELECT question_id, 'a player has had it' FROM harness.local_desk_served WHERE question_id = ANY(${tx.array(all)}::uuid[])`;
     const trouble = used.map((u) => `${there.get(u.id)?.by_hand?.key ?? u.id}: ${u.why}`);
     const changed = (id: string, checks: unknown, content?: string) => {
       const now = there.get(id);

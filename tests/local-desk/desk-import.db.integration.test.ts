@@ -211,6 +211,28 @@ describe('the two files', () => {
     expect(await everything()).toBe(empty);
   });
 
+  it('new checks are not taken back once somebody has decided on them, or a player has had the question', async () => {
+    const hand = three();
+    await load(hand, { g02: { ...ALL_PASSED, language: 'failed' } });
+    await load(hand);
+    const recheck = undo!;
+    expect([recheck.added.length, recheck.rechecked.length]).toEqual([0, 1]);
+    const { decisionId } = await desk.review(hand[1]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    const decided = await everything();
+    for (const write of [false, true]) await expect(undoImport(raw, recheck, { write, target: 'local' })).rejects.toThrow(/g02: somebody has decided on it/);
+    expect(await everything()).toBe(decided);
+
+    await desk.undoDecision(decisionId, TATO);
+    await sql`DELETE FROM harness.local_desk_decisions`;
+    await sql`INSERT INTO harness.local_desk_served (user_id, question_id, day) VALUES (${randomUUID()}, ${hand[1]!.id}, current_date)`;
+    await expect(undoImport(raw, recheck, { write: true, target: 'local' })).rejects.toThrow(/g02: a player has had it/);
+    await sql`DELETE FROM harness.local_desk_served`;
+    // What was said of a question it does not touch is no matter.
+    await desk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    expect(await undoImport(raw, recheck, { write: true, target: 'local' })).toEqual({ removed: 0, rechecked: 1 });
+    expect((await sql`SELECT state FROM harness.local_desk_questions WHERE id = ${hand[1]!.id}`)[0]!.state).toBe('written');
+  });
+
   it('an ordered question keeps every rule it had, and the line never asks one of these again', async () => {
     await open(sql); await noIdeasToday(sql);
     const w = line(sql);

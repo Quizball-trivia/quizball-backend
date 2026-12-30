@@ -282,11 +282,11 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
-export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question and its options as they were read (their last writers). */ version: string }
+export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question, its options and Kick Off's copies as they were read (their last writers). */ version: string }
 const THERE_ONLY = 'Only questions with options can be taken out here';
 const CHANGED = 'It was put back, taken out again or changed since: look at it anew';
 /** How each row stood when a person took the question out (its last writer, `xmin`): the undo touches only what nobody wrote since. */
-interface HandOff extends OffWith { rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string> } }
+interface HandOff extends OffWith { /** Kick Off's copies that waited for their final check: they wait no more, until the undo. */ pending?: Array<{ item_id: string; row: unknown }>; rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string>; waiting?: Record<string, string> } }
 /** The question behind a copy of Kick Off. The copy's id is made from the question's and never changes, so all are read once (0.8 s) and again only for one not known yet. */
 let copied = new Map<string, string>();
 async function ofCopy(copy: string): Promise<string> {
@@ -300,7 +300,8 @@ async function byHand(db: Db, id: string): Promise<ByHand> {
   const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; daily: boolean; pages: string[] }>>`
     SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
            q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
-           q.xmin::text || '/' || coalesce(qp.xmin::text, '') AS version,
+           q.xmin::text || '/' || coalesce(qp.xmin::text, '') || coalesce((SELECT string_agg('/' || c.xmin::text, '' ORDER BY c.item_id) FROM room_pool c
+              WHERE c.game = 'zone_match' AND c.item_id IN (${kickOffPoolId(db`${id}::uuid`)}, ${kickOffStatPoolId(db`${id}::uuid`)})), '') AS version,
            EXISTS (SELECT 1 FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published') AS daily,
            ARRAY(SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = q.id UNION SELECT quiz_slug FROM campaign_quiz_questions WHERE question_id = q.id) AS pages
       FROM questions q LEFT JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid`;
@@ -535,8 +536,11 @@ export const questionChecker = {
       // Never asked by the checkers: still so, and first in line, once it is back.
       await tx`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${id}::uuid, ${NEVER}, ${NEVER}) ON CONFLICT (question_id) DO NOTHING`;
       if ((await takeOff(tx, id, `Taken out by ${name}`, name)) !== 'off') throw new ConflictError(CHANGED);
-      await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('rows', jsonb_build_object(
+      const pending = await tx<Array<{ item_id: string; row: unknown }>>`DELETE FROM content_pending p WHERE game = 'zone_match'
+        AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, to_jsonb(p) AS row`;
+      await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('pending', ${sql.json([...pending] as never)}::jsonb, 'rows', jsonb_build_object(
           'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
+          'waiting', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pending.map((p) => p.item_id)}::text[])),
           'copies', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool'))),
           'partner', (SELECT coalesce(jsonb_object_agg(partner_slug || '/' || game_id, xmin::text), '{}') FROM partner_content_pool g
                        WHERE g.question_id = w.question_id AND w.off_with->'partner' @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))))
@@ -563,6 +567,9 @@ export const questionChecker = {
       // (The table itself keeps a copy off while another live one asks the same words.)
       const copies = (await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
         AND xmin::text = ${tx.json(rows.copies)}::jsonb->>item_id RETURNING enabled`).filter((c) => c.enabled);
+      // A copy that waited for its final check waits again, if it still reads as it did.
+      for (const p of w.off_with.pending ?? []) await tx`INSERT INTO content_pending SELECT r.* FROM jsonb_populate_record(NULL::content_pending, ${tx.json(p.row as never)}::jsonb) r
+        WHERE EXISTS (SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id = ${p.item_id} AND NOT enabled AND xmin::text = ${rows.waiting?.[p.item_id] ?? ''}) ON CONFLICT DO NOTHING`;
       const games = await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND NOT active
         AND xmin::text = ${tx.json(rows.partner)}::jsonb->>(partner_slug || '/' || game_id) RETURNING game_id`;
       await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL WHERE question_id = ${id}::uuid`;

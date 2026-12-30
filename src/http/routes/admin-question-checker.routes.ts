@@ -31,7 +31,7 @@ router.post('/questions/:id/back', validate({ params: itemSchema }), async (req,
 });
 
 // By hand: what the window of a question asks before it offers the button, the button, and the undo of that very removal.
-const outSchema = z.object({ version: z.string().max(60).optional() }).strict();
+const outSchema = z.object({ version: z.string().max(120).optional() }).strict();
 /** The question, or its copy as Kick Off's list names it. */
 const seenSchema = z.object({ id: z.union([z.string().uuid(), z.string().regex(/^zq-[0-9a-f]{16}$/)]) }).strict();
 const undoSchema = z.object({ removedAt: z.string().datetime() }).strict();

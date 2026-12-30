@@ -463,7 +463,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
     await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid)`;
     const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
-    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+$/) });
+    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+\/\d+$/) });
     // Kick Off's list knows it by its copy's id; a number question of Kick Off's own has none here.
     expect(await questionChecker.byHand(pool)).toEqual(await questionChecker.byHand(id));
     await expect(questionChecker.byHand('zq-0123456789abcdef')).rejects.toThrow(/in Kick Off only/);
@@ -495,6 +495,26 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/taken out again/);
     expect(await on()).toEqual(['archived', false, false]);
     expect(await questionChecker.takeBack(id, second.taken!.at, 'Bo')).toEqual({ id, left: null });
+  });
+
+  it('a copy that waits for its final check waits no more, until the undo; a copy corrected since it was read keeps the question in', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qw', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, false, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${pool}, ${'a'.repeat(32)})`;
+    const waits = async () => (await db.sql`SELECT content_hash FROM content_pending WHERE item_id = ${pool}`).map((r) => r.content_hash);
+    const { version } = await questionChecker.byHand(pool);
+    await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;
+    await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
+    const first = await out(id, 'Ada');
+    expect(await waits()).toEqual([]);
+    expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
+    expect(await waits()).toEqual(['a'.repeat(32)]);
+    // Changed while it was out: it does not wait again by itself.
+    const second = await out(id, 'Ada');
+    await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;
+    await questionChecker.takeBack(id, second.taken!.at, 'Ada');
+    expect(await waits()).toEqual([]);
   });
 
   it('the undo leaves alone what somebody else did since: the question, its Kick Off copy, a partner game', async () => {

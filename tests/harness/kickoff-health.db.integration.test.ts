@@ -282,7 +282,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
 
     // Meanwhile 5 ordinary items created today DO consume today's allowance as before.
     for (let i = 0; i < 5; i += 1) {
-      await item(FULL, { stage: 'rejected', ago: '0 seconds' });
+      await item(FULL, { stage: 'rejected', ago: '0 seconds', scope: { kind: 'global' } });
     }
     expect(await short()).toEqual({ [EMPTY]: 20, [THIN]: 5 });
   });

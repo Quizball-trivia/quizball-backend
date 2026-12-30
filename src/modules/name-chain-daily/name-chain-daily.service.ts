@@ -8,9 +8,10 @@ import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
-import { activeGreekVersion, greekIndex, heldGreekIndex } from '../footballers/footballers.greek.js';
-import { activeArabicVersion, arabicIndex, heldArabicIndex } from '../footballers/footballers.arabic.js';
-import { activeRussianVersion, heldRussianIndex, russianIndex } from '../footballers/footballers.russian.js';
+import { activeGreekVersion, greekIndex, greekView, heldGreekIndex, knownActiveGreekVersion } from '../footballers/footballers.greek.js';
+import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex, knownActiveArabicVersion } from '../footballers/footballers.arabic.js';
+import { activeRussianVersion, heldRussianIndex, judgingUniverse, knownActiveRussianVersion, russianIndex, russianView } from '../footballers/footballers.russian.js';
+import { footballersService } from '../footballers/footballers.service.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
@@ -258,24 +259,29 @@ export const nameChainDailyService = createNameChainDailyService({
   reports: wordgameReportsService,
 });
 
-/** A run started now in each of these plays with letters of its own. */
-const START_LOCALES = ['en', 'ru', 'el', 'ar'] as const;
 /**
- * Works out the starting names of today's release before a player needs them: the first one to start a chain (here or in a
- * room) held everybody on the server up for a second. Never on a player's way: whoever comes first still gets the same name.
- * Again at every tick, since a list loaded anew (or a new version of names) starts from nothing; ready ones cost nothing.
+ * Works out the starting names of the releases in memory before a player needs them: the first one to start a chain (here
+ * or in a room) held everybody on the server up for a second. Never on a player's way: whoever comes first still gets the
+ * same name. It uses only what this process holds and reads nothing: a list on its way is left for the next tick, and one
+ * loaded anew starts from nothing.
  */
-export async function prepareStarts(days: () => Promise<ReadonlyMap<string, ServedDay>> = playableDays, now = new Date()): Promise<number> {
-  const served = await days();
-  const today = releaseDay(now);
-  const day = served.get([...served.keys()].filter((id) => id <= today).sort().at(-1) ?? '');
+export async function prepareStarts(): Promise<number> {
   let prepared = 0;
-  for (const locale of day ? START_LOCALES : []) {
-    const s = rules.newState({ locale, ...(await overlaysForStart(locale)) });
-    const universe = await frozenUniverse(day!.universe, s, rules.alphabetOf(s), true);
-    if (startsReady(universe)) continue;
-    await warmStarts(universe);
-    prepared += 1;
+  for (const loading of footballersService.held()) {
+    const universe = await loading.catch(() => null);
+    if (!universe) continue;
+    const [ov, oe, oa] = [knownActiveRussianVersion(), knownActiveGreekVersion(), knownActiveArabicVersion()];
+    const [ru, el, ar] = [ov ? heldRussianIndex(ov) : null, oe ? heldGreekIndex(oe) : null, oa ? heldArabicIndex(oa) : null];
+    if (ru === undefined || el === undefined || ar === undefined) continue;
+    const [russian, greek, arabic] = [ru && russianView(universe, ru), el && greekView(universe, el), ar && arabicView(universe, ar)];
+    // As runs and rooms freeze them: Arabic names only where somebody plays in Arabic.
+    const played = [judgingUniverse(universe, russian, 'latin', greek), ...(russian ? [judgingUniverse(universe, russian, 'cyrillic', greek)] : []),
+      ...(greek ? [judgingUniverse(universe, russian, 'greek', greek)] : []), ...(arabic ? [judgingUniverse(universe, russian, 'arabic', greek, arabic)] : [])];
+    for (const names of played) {
+      if (startsReady(names)) continue;
+      await warmStarts(names);
+      prepared += 1;
+    }
   }
   return prepared;
 }
@@ -316,11 +322,11 @@ export function startNameChainDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startNameChainDailyReadinessCheck(): Promise<void> {
   startNameChainDailySweep();
+  keepStartsPrepared();
   return playableDays().then(
     (index) => {
       if (index.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
       else logger.info({ days: index.size }, 'Name chain days loaded');
-      keepStartsPrepared();
     },
     (error: unknown) => logger.warn({ err: error }, 'Name chain days could not be loaded at boot'),
   );

@@ -1,11 +1,17 @@
-import { describe, expect, it, vi } from 'vitest';
-import { buildGreekIndex, buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { buildGreekIndex, buildUniverse, type ScopableIndex, type Universe, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { judgingUniverse, overlayView } from '../../src/modules/footballers/footballers.overlay.js';
+import { newState } from '../../src/modules/name-chain-daily/name-chain-daily.rules.js';
+import { frozenUniverse } from '../../src/modules/wordgame-daily/wordgame-daily.shared.js';
+import { footballersService } from '../../src/modules/footballers/footballers.service.js';
 import { prepareStarts } from '../../src/modules/name-chain-daily/name-chain-daily.service.js';
 import { draw, letterExhausted, pickStart, startsReady, warmStarts } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 
-// No names in other alphabets switched on: nothing is read from a database.
-vi.mock('../../src/modules/wordgame-daily/wordgame-daily.shared.js', async (original) => ({ ...(await original<object>()), overlaysForStart: async () => ({ russianVersion: null, greekVersion: null }) }));
+let version: string | null = null;
+let index: ScopableIndex | undefined;
+vi.mock('../../src/modules/footballers/footballers.greek.js', async (original) => ({
+  ...(await original<object>()), knownActiveGreekVersion: () => version, heldGreekIndex: (v: string) => (v === version ? index : undefined),
+}));
 
 // Invented names: syllables put together by number. Every 50th man has a second record under another name.
 const PARTS = ['ba', 'ko', 'ri', 'nu', 'te', 'lo', 'mi', 'sa', 'du', 've', 'zor', 'kin', 'pal', 'gest', 'hum'];
@@ -70,16 +76,33 @@ describe('name chain: starting names worked out before anybody plays', () => {
     expect(ticks).toBeGreaterThan(2);
   });
 
-  it('prepares today\'s release for every set of letters, and does nothing when all is ready', async () => {
-    const day = { day: '2026-01-01', number: 1, contentVersion: 1, release: 'r', seed: 1, universe: buildUniverse('r', rows(500)) };
-    const days = async () => new Map([['2025-12-31', { ...day, universe: buildUniverse('old', rows(10)) }], ['2026-01-01', day]]);
-    expect(startsReady(day.universe)).toBe(false);
-    expect(await prepareStarts(days, new Date('2026-01-01T12:00:00Z'))).toBe(1);
-    expect(startsReady(day.universe)).toBe(true);
-    expect(await prepareStarts(days, new Date('2026-01-01T12:00:00Z'))).toBe(0);
-    // A list loaded anew is another one.
-    day.universe = buildUniverse('r', rows(500));
-    expect(await prepareStarts(days, new Date('2026-01-01T12:00:00Z'))).toBe(1);
-    expect(await prepareStarts(async () => new Map())).toBe(0);
+  describe('in the background', () => {
+    let held: Array<Promise<Universe>> = [];
+    vi.spyOn(footballersService, 'held').mockImplementation(() => held);
+    const load = vi.spyOn(footballersService, 'universe');
+    afterEach(() => { version = null; index = undefined; });
+
+    it('prepares what is held, once, and a list loaded anew again; it loads nothing', async () => {
+      const universe = buildUniverse('r', rows(500));
+      held = [Promise.reject(new Error('release missing')), Promise.resolve(universe)];
+      expect(await prepareStarts()).toBe(1);
+      expect(startsReady(universe)).toBe(true);
+      expect(await prepareStarts()).toBe(0);
+      held = [Promise.resolve(buildUniverse('r', rows(500)))];
+      expect(await prepareStarts()).toBe(1);
+      expect(load).not.toHaveBeenCalled();
+    });
+
+    it('prepares the very names a Greek run is judged with, and waits for names that are on their way', async () => {
+      const universe = buildUniverse('r', rows(300));
+      held = [Promise.resolve(universe)];
+      version = 'g-1';
+      expect(await prepareStarts()).toBe(0);
+      index = buildGreekIndex('g-1', rows(300).map((p) => ({ ...p, name: 'Κορι', game: 'Κορι' })));
+      expect(await prepareStarts()).toBe(2);
+      const run = { ...newState(), oe: 'g-1', al: 'gr' as const };
+      expect(startsReady(await frozenUniverse(universe, run, 'greek', false))).toBe(true);
+      expect(startsReady(await frozenUniverse(universe, { oe: 'g-1' }, 'latin', false))).toBe(true);
+    });
   });
 });

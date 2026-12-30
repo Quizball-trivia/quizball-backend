@@ -24,7 +24,7 @@ import { roadForSeason } from '../season-road/road.definitions.js';
 import { roadItemsLive } from '../season-road/season-road.flags.js';
 import {
   buildSeasonPassQuoteInTx, claimKeyOf, parseChest, type RealMoneyGrantResult, chestMetadataSchema,
-  isAuctionPackRow, isQuotedRealMoneyRow, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow,
+  isAuctionPackRow, isQuotedRealMoneyRow, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow, isStarPackRow,
   season3CoinPackMetadataSchema,
 } from './real-money.js';
 import { announceAuctionPacksChanged } from '../auction/v2/auction2.pack-access.js';
@@ -558,6 +558,8 @@ export const storeService = {
         if (row.type === 'ticket_pack') return [];
         // Auction packs are sold from the Auction room and the Auction packs endpoints, never from this list.
         if (isAuctionPackRow(row)) return [];
+        // Star Packs have their own endpoint: dozens of rows no other page needs.
+        if (isStarPackRow(row)) return [];
         if (row.type === 'coin_pack' && isSeason3ItemsEnabled() && !isSeason3CoinPackRow(row)) return [];
         if (isSeason3ItemsEnabled() && (row.type === 'cosmetic' || row.type === 'avatar')) {
           // Not for coins (earned, or inside a cash product): never listed with a price. The Earn row lists them.

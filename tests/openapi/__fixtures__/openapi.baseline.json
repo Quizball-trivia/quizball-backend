@@ -28139,6 +28139,135 @@
         }
       }
     },
+    "/api/v1/store/real-money/star-packs": {
+      "get": {
+        "summary": "The Star Packs on sale in the request country's price tier, with this buyer's quote for each",
+        "tags": [
+          "Store"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "standard"
+              ]
+            },
+            "required": false,
+            "name": "tier",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Star Packs with their quotes (none while they are off sale)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "tier": {
+                      "type": "string",
+                      "enum": [
+                        "standard",
+                        "reduced"
+                      ]
+                    },
+                    "club": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "country": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "offers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "slug": {
+                            "type": "string"
+                          },
+                          "priceCents": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "quoteHash": {
+                            "type": "string"
+                          },
+                          "standardPriceCents": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
+                          "claimed": {
+                            "type": "boolean"
+                          },
+                          "claimRefunded": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "slug",
+                          "priceCents",
+                          "quoteHash",
+                          "standardPriceCents",
+                          "claimed",
+                          "claimRefunded"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "tier",
+                    "club",
+                    "country",
+                    "offers"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The cash switch is off (feature_disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Season 3 items are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/store/real-money/purchases/{sessionId}": {
       "get": {
         "summary": "The caller's Season 3 purchase by its Checkout session id",

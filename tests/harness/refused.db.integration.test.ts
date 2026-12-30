@@ -51,7 +51,8 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     const checks = { wrongMen: 1200, wrongMenIn: 1, tests: 800, testsBroken: 2, skipped: 100, skippedRight: 0, late: 3 };
     const sample = { days: 7, read: 420, wrong: { share: 3.9, low: 2.4, high: 5.4 }, open: { share: 2.6, low: 1.5, high: 3.6 } };
     const notCollected = [{ game: 'fern-show', why: 'Judged live by its own readers.' }];
-    const loads = { on: true, spellings: 2, facts: 0, undone: 1, waiting: 4, note: '', items: [{ answer: 'Olo Brindl', means: 'Ollo Brindle', game: 'pebble-toss', state: 'undone', why: 'It let in Pim Dovarel.' }] };
+    const loaded = (state: string, answer = 'Olo Brindl') => ({ answer, means: 'Ollo Brindle', game: 'pebble-toss', state, why: state === 'undone' ? 'It let in Pim Dovarel.' : '' });
+    const loads = { on: true, spellings: 1, facts: 1, undone: 1, waiting: 4, note: '', items: [loaded('undone'), loaded('in', 'Olo Brindle'), loaded('in', 'Ollo Brindel'), loaded('left out', 'O Brindle')] };
     const full = { game: 'pebble-toss', refused: 100, judged: 90, right: 5, unsure: 10, spentCents: 0, different: 80, fixed: 3, open: 2, unclear: 4, sampled: 30, sampleRight: 1, readOnce: 40, readTwice: 30 };
     const unread = { game: 'moss-run', refused: 40, judged: 0, right: 0, unsure: 0, spentCents: 0, notRead: 'The game keeps no typed text.' };
     await refusedAnswers.receive(refusedReportSchema.parse({ ...day('2030-01-02', [answer(1, { owner: 'Spelling list' }), answer(2, { state: 'added' }), answer(3, { state: 'held' }), answer(4, { game: 'moss-run', state: 'found' })], [full, unread]), checks, sample, notCollected, loads }));
@@ -71,7 +72,14 @@ describe.skipIf(!url)('refused answers in HQ on real Postgres', () => {
     // One that has the other checks and not what the night put in keeps that record.
     await refusedAnswers.receive(refusedReportSchema.parse({ ...day('2030-01-02', [], [full]), checks: { ...checks, late: 9 } }));
     expect((await refusedAnswers.list()).checks).toEqual([expect.objectContaining({ late: 9, loads })]);
-    expect(refusedReportSchema.safeParse({ ...day('2030-01-02'), checks, loads: { ...loads, spellings: 60, facts: 41 } }).success).toBe(false);
+    const takes = (change: object) => refusedReportSchema.safeParse({ ...day('2030-01-02'), checks, loads: { ...loads, ...change } }).success;
+    const hundred = Array.from({ length: 100 }, () => loaded('in'));
+    expect(takes({ spellings: 60, facts: 40, undone: 0, items: hundred })).toBe(true);
+    expect(takes({ spellings: 60, facts: 41, undone: 0, items: [...hundred, loaded('in')] })).toBe(false);
+    // The answers must add up to the totals.
+    expect(takes({ spellings: 0, facts: 0, undone: 0, items: hundred })).toBe(false);
+    expect(takes({ undone: 0 })).toBe(false);
+    expect(takes({ items: [] })).toBe(false);
   });
 
   it('drops a game a corrected day no longer has, and leaves other days alone', async () => {

@@ -621,14 +621,21 @@ const madeNothing = (read: FootballGridResolvedAnswer): boolean => read.outcome 
 /** A text nobody is known by, listed for a footballer only where he is right (`listedSpelling`): among all who are right for the square, used ones too. */
 function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
   const { universe } = input;
-  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || universe.pending?.()) return read;
+  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || universe.pending?.() || namesPending(names, input.submittedText)) return read;
   const valid = new Set(input.validPlayerIds);
   const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => valid.has(player.playerId));
   const keyOf = (name: string): string => footballGridMatchKey(normalizeFootballGridAnswer(name));
+  // Whose whole name it is, of everybody, when he is right here: not who has it as a nickname, and nobody when two men are called so.
+  const theOneCalled = (key: string): string | null => {
+    const board = input.boardPlayerNames ?? input.validPlayerNames ?? [];
+    const called = [...new Set((key ? universe.holders(key) : []).map((holder) => holder.playerId))]
+      .filter((id) => universe.isWholeName?.(id, key) || board.some((player) => player.playerId === id && keyOf(player.nameEn) === key));
+    return called.length === 1 && valid.has(called[0]!) ? called[0]! : null;
+  };
   const him = listedSpelling(names, input.submittedText, {
     from: 'inPlace',
     unread: (text) => madeNothing(text === input.submittedText ? read : readAnywhere({ ...input, submittedText: text }, names)),
-    mine: (pids) => pids.flatMap((pid) => { const key = keyOf(names.player!(pid)?.name ?? ''); return key ? universe.holders(key).map((holder) => holder.playerId).filter((id) => valid.has(id)) : []; }),
+    mine: (pids) => pids.flatMap((pid) => theOneCalled(keyOf(names.player!(pid)?.name ?? '')) ?? []),
     called: (key) => men.filter((player) => [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr, ...(universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)]
       .some((name) => name && isPartOfName(name, key))).map((player) => player.playerId),
   });

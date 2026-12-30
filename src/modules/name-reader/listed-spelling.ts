@@ -1,4 +1,5 @@
 import { holdersOfText, type FootballerNames } from '../footballers/footballers.names.js';
+import { isTeamName } from './name-teams.js';
 import { compact, normalizeAnswer } from './name-text.js';
 
 /** A shorter text is too many people's, however it is spaced. */
@@ -39,6 +40,11 @@ export function listedSpelling<T>(names: FootballerNames | null, given: string, 
   if (!names || key.length < LISTED_MIN_LETTERS) return null;
   const own = names[from]?.(key) ?? [];
   if (own.length === 0) return null;
+  // Listed for another man everywhere, or a club's or a country's own name: never his only here.
+  if (from === 'inPlace') {
+    const records = new Set(own.flatMap((pid) => names.player?.(pid)?.records ?? [pid]));
+    if ((names.spelled?.(key) ?? []).some((pid) => !records.has(pid)) || isTeamName(given)) return null;
+  }
   const his = new Set(mine(own));
   if (his.size !== 1) return null;
   const [him] = his;

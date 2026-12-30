@@ -29,8 +29,12 @@ const listOf = (...pids: string[]) => nameList(pids.map((pid) => ({ pid, names: 
 const people = (kind: 'player' | 'manager', rows: Array<[string, string, number]>) =>
   buildDirectory(kind, 'rel', rows.map(([eid, name, fame]): TenableEntity => ({ eid, name, known: name.split(' ').at(-1)!, fame, aliases: [], qualifier: null })));
 
+const CLUBS = teamNamesOf(buildDirectory('club', 'g', [{ eid: 'c', name: 'Oddmere Rovers', known: 'Oddmere', fame: 5, aliases: [], qualifier: null }]))[0]!;
+const listed = (rows: Array<{ pid: string; spellings: string[]; in_place: string[] }>) => footballerNamesOf(universe, null, { spellings: spellingsOf('v2', rows) });
+
 describe('a text that means a footballer only in his own question', () => {
-  afterEach(() => installFootballerNames(null));
+  beforeEach(() => installTeamNames('club', CLUBS));
+  afterEach(() => { installFootballerNames(null); installTeamNames('club', null); });
 
   it('is him on a whole list he is on, and only there', () => {
     expect(whole(listOf('mine', 'dov'), 'olik')).toMatchObject({ kind: 'one', index: 0 });
@@ -73,6 +77,22 @@ describe('a text that means a footballer only in his own question', () => {
     expect(read(board('mine'), [], 'Olo')).toEqual(before);
   });
 
+  it('is nobody when it is another man\'s everywhere, or a club\'s or a country\'s own name; Darts waits for the clubs', () => {
+    const directory = people('player', ROWS.map((r) => [r.pid, r.name, r.fame]));
+    const board: Board = { directory, coverage: new Set(ROWS.map((r) => r.pid)), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };
+    const read = (text: string) => readDart(board, new Set(), 501, text, null);
+    const list = listed([{ pid: 'mine', spellings: [], in_place: ['olik', 'xyzo', 'peru', 'oddmere'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
+    installFootballerNames(list);
+    for (const text of ['xyzo', 'peru', 'Oddmere']) {
+      expect(whole(listOf('mine', 'dov'), text, list), text).not.toMatchObject({ kind: 'one', index: 0 });
+      expect(read(text), text).not.toMatchObject({ eid: 'mine' });
+      expect(judge(directory, ['mine'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
+    }
+    expect(read('olik')).toMatchObject({ eid: 'mine', value: 20 });
+    installTeamNames('club', null);
+    expect(read('olik')).toMatchObject({ free: true, verdict: 'unknown' });
+  });
+
   it('a list takes it for a footballer and for a coach', () => {
     installFootballerNames(names);
     const players = people('player', ROWS.map((r) => [r.pid, r.name, r.fame]));
@@ -90,14 +110,24 @@ describe('a text that means a footballer only in his own question', () => {
     expect(say(['g-dov'], 'olik').outcome).toBe('wrong');
     expect(say(['g-mine', 'g-star'], 'Olo')).toEqual(say(['g-mine', 'g-star'], 'Olo', plain));
   });
+
+  it('Tic Tac Toe credits only who is called so: not a nickname, not one of two of that name, not while a script is still loading', () => {
+    expect(square(ROWS, { dov: ['Olo Varnik'] }).say(['g-dov'], 'olik').outcome).toBe('wrong');
+    expect(square(ROWS, { dov: ['Olo Varnik'] }).say(['g-dov', 'g-mine'], 'olik')).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    expect(square([...ROWS, man('twin', 'Olo Varnik', 20)]).say(['g-mine'], 'olik').outcome).toBe('wrong');
+    const zurf = '\u0632\u0648\u0631\u0641';
+    const arabic = listed([{ pid: 'mine', spellings: [], in_place: [zurf] }]);
+    expect(square().say(['g-mine'], zurf, { ...arabic, arabic: () => true }).outcome).toBe('correct');
+    expect(square().say(['g-mine'], zurf, { ...arabic, arabic: () => false }).outcome).toBe('wrong');
+  });
 });
 
 /** A square of Tic Tac Toe over the invented men of ROWS. */
-function square(rows = ROWS) {
+function square(rows = ROWS, nicknames: Record<string, string[]> = {}) {
   const all = rows.map((r) => ({ playerId: `g-${r.pid}`, nameEn: r.name, nameKa: null }));
-  const grid = footballGridNameUniverse([new Map(all.map(({ playerId, nameEn }): [string, FootballGridAliasRecord[]] => [playerId, [{
-    id: `a:${playerId}`, playerId, alias: nameEn, normalizedAlias: normalizeFootballGridAnswer(nameEn), locale: 'en', acceptancePolicy: 'exact',
-  }]]))]);
+  const grid = footballGridNameUniverse([new Map(all.map(({ playerId, nameEn }): [string, FootballGridAliasRecord[]] => [playerId, [nameEn, ...(nicknames[playerId.slice(2)] ?? [])].map((alias, i) => ({
+    id: `a${i}:${playerId}`, playerId, alias, normalizedAlias: normalizeFootballGridAnswer(alias), locale: 'en', acceptancePolicy: 'exact',
+  }))]))]);
   const say = (valid: string[], submittedText: string, by = names, usedPlayerIds: string[] = []) => resolveFootballGridAnswer({
     submittedText, aliases: [], validPlayerIds: valid, boardPlayerIds: valid, usedPlayerIds, universe: grid, names: by,
     validPlayerNames: all.filter((p) => valid.includes(p.playerId)), boardPlayerNames: all, renown: new Map(rows.map((r) => [`g-${r.pid}`, r.fame])),
@@ -121,6 +151,8 @@ describe('the one rule for a listed spelling', () => {
 });
 
 describe('a listed spelling, in every game', () => {
+  beforeEach(() => installTeamNames('club', CLUBS));
+  afterEach(() => installTeamNames('club', null));
   afterEach(() => installFootballerNames(null));
 
   // Forty invented men, some with a first name or a surname in common, and a list that has for some of them a nickname, a

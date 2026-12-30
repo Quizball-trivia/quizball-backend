@@ -465,7 +465,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
     expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+\/\d+$/) });
     // Kick Off's list knows it by its copy's id; a number question of Kick Off's own has none here.
-    expect(await questionChecker.byHand(pool)).toEqual({ ...(await questionChecker.byHand(id)), reads: { title: 'Which moon club won invented cup 0?', options: OPTIONS.map((text, i) => ({ text, right: i === 1 })) } });
+    expect(await questionChecker.byHand(pool)).toEqual({ ...(await questionChecker.byHand(id)), reads: { title: 'Which moon club won invented cup 0?', options: OPTIONS.map((text, i) => ({ text, right: i === 1 })) }, copyOn: true });
     await expect(questionChecker.byHand('zq-0123456789abcdef')).rejects.toThrow(/in Kick Off only/);
     // Read by a person, corrected by another one, and only then pressed: it stays in.
     const { version } = await questionChecker.byHand(id);
@@ -508,8 +508,12 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
     const first = await out(id, 'Ada');
     expect(await waits()).toEqual([]);
+    // The log knows it, which is what the next load of the pool goes by; the undo takes that back.
+    const off = async () => (await db.sql`SELECT actor FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.actor);
+    expect(await off()).toEqual(['Ada']);
     expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
-    expect(await waits()).toEqual(['a'.repeat(32)]);
+    expect(await waits()).toEqual(['a'.repeat(32)]); expect(await off()).toEqual([]);
+    expect((await questionChecker.byHand(pool)).copyOn).toBe(false);
     // Changed while it was out: it does not wait again by itself.
     const second = await out(id, 'Ada');
     await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;

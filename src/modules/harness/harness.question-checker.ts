@@ -282,27 +282,32 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
-export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question, its options and Kick Off's copies as they were read (their last writers). */ version: string; /** Asked for by the id of Kick Off's copy: how that copy reads, in English. */ reads?: { title: string; options: Array<{ text: string; right: boolean }> } }
+export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question, its options and Kick Off's copies as they were read (their last writers). */ version: string; /** Asked for by the id of Kick Off's copy: how that copy reads, in English. */ reads?: { title: string; options: Array<{ text: string; right: boolean }> }; /** Whether Kick Off asks that copy now. */ copyOn?: boolean }
 const THERE_ONLY = 'Only questions with options can be taken out here';
 const CHANGED = 'It was put back, taken out again or changed since: look at it anew';
 /** How each row stood when a person took the question out (its last writer, `xmin`): the undo touches only what nobody wrote since. */
-interface HandOff extends OffWith { /** Kick Off's copies that waited for their final check: they wait no more, until the undo. */ pending?: Array<{ item_id: string; row: unknown }>; rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string>; waiting?: Record<string, string> } }
+interface HandOff extends OffWith { /** Kick Off's copies that waited for their final check: they wait no more, until the undo. */ pending?: Array<{ item_id: string; row: unknown }>; /** What was written into the log for them. */ logged?: string[]; rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string>; waiting?: Record<string, string> } }
 /** The question behind a copy of Kick Off. The copy's id is made from the question's and never changes, so all are read once (0.8 s) and again only for one not known yet. */
 let copied = new Map<string, string>();
+/** Those that have none, and when that was looked up: not again within a minute. */
+const alone = new Map<string, number>();
 async function ofCopy(copy: string): Promise<string> {
-  if (!copied.has(copy)) copied = new Map((await sql<Array<{ id: string; copy: string }>>`SELECT id::text AS id, ${kickOffPoolId(sql`id`)} AS copy FROM questions WHERE type IN ('mcq_single', 'true_false')`).map((r) => [r.copy, r.id]));
+  if (!copied.has(copy) && Date.now() - (alone.get(copy) ?? 0) > 60_000) copied = new Map((await sql<Array<{ id: string; copy: string }>>`SELECT id::text AS id, ${kickOffPoolId(sql`id`)} AS copy FROM questions WHERE type IN ('mcq_single', 'true_false')`).map((r) => [r.copy, r.id]));
   const id = copied.get(copy);
+  if (id) alone.delete(copy); else alone.set(copy, Date.now());
+  if (alone.size > 5000) alone.clear();
   if (!id) throw new NotFoundError('This question is in Kick Off only');
   return id;
 }
 /** What a person sees of a question before taking it out, and after. */
 async function byHand(db: Db, id: string, copy: string | null = null): Promise<ByHand> {
-  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; copy: { prompt?: Text; options?: Text[]; correctIndex?: number } | null; daily: boolean; pages: string[] }>>`
+  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; copy: { prompt?: Text; options?: Text[]; correctIndex?: number } | null; copy_on: boolean | null; daily: boolean; pages: string[] }>>`
     SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
            q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
            q.xmin::text || '/' || coalesce(qp.xmin::text, '') || coalesce((SELECT string_agg('/' || c.xmin::text, '' ORDER BY c.item_id) FROM room_pool c
               WHERE c.game = 'zone_match' AND c.item_id IN (${kickOffPoolId(db`${id}::uuid`)}, ${kickOffStatPoolId(db`${id}::uuid`)})), '') AS version,
            (SELECT c.payload FROM room_pool c WHERE c.game = 'zone_match' AND c.item_id = ${copy}::text) AS copy,
+           (SELECT c.enabled FROM room_pool c WHERE c.game = 'zone_match' AND c.item_id = ${copy}::text) AS copy_on,
            EXISTS (SELECT 1 FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published') AS daily,
            ARRAY(SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = q.id UNION SELECT quiz_slug FROM campaign_quiz_questions WHERE question_id = q.id) AS pages
       FROM questions q LEFT JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid`;
@@ -311,7 +316,7 @@ async function byHand(db: Db, id: string, copy: string | null = null): Promise<B
   const why = !q.plays ? THERE_ONLY : q.status !== 'published' ? 'It is not in the games' : q.pages.length > 0 ? `It is on the quiz page ${q.pages.join(', ')}: replace it there first`
     : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at && !q.off_by ? 'The Question Checker is not finished with it' : null;
   const reads = q.copy && { title: q.copy.prompt?.en ?? '', options: (q.copy.options ?? []).map((o, i) => ({ text: o.en ?? '', right: i === q.copy!.correctIndex })) };
-  return { id, status: q.status, can: why === null, why, taken, version: q.version, ...(reads && { reads }) };
+  return { id, status: q.status, can: why === null, why, taken, version: q.version, ...(reads && { reads, copyOn: Boolean(q.copy_on) }) };
 }
 
 /**
@@ -540,7 +545,10 @@ export const questionChecker = {
       if ((await takeOff(tx, id, `Taken out by ${name}`, name)) !== 'off') throw new ConflictError(CHANGED);
       const pending = await tx<Array<{ item_id: string; row: unknown }>>`DELETE FROM content_pending p WHERE game = 'zone_match'
         AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, to_jsonb(p) AS row`;
-      await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('pending', ${sql.json([...pending] as never)}::jsonb, 'rows', jsonb_build_object(
+      // Off already, so the table's own log says nothing of it: without this line the next load of the pool would let the copy wait, or go in, again.
+      const logged = pending.length === 0 ? [] : await tx<Array<{ id: string }>>`INSERT INTO content_changes (game, item_id, action, actor, reason, payload_md5)
+        SELECT game, item_id, 'switched_off', ${name}, ${`Taken out by ${name}`}, md5(payload::text) FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${pending.map((p) => p.item_id)}::text[]) RETURNING id::text`;
+      await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('pending', ${sql.json([...pending] as never)}::jsonb, 'logged', ${sql.json(logged.map((l) => l.id))}::jsonb, 'rows', jsonb_build_object(
           'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
           'waiting', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pending.map((p) => p.item_id)}::text[])),
           'copies', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool'))),
@@ -570,6 +578,7 @@ export const questionChecker = {
       const copies = (await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
         AND xmin::text = ${tx.json(rows.copies)}::jsonb->>item_id RETURNING enabled`).filter((c) => c.enabled);
       // A copy that waited for its final check waits again, if it still reads as it did.
+      if (w.off_with.logged?.length) await tx`DELETE FROM content_changes WHERE id = ANY(${w.off_with.logged}::bigint[]) AND game = 'zone_match' AND action = 'switched_off'`;
       for (const p of w.off_with.pending ?? []) await tx`INSERT INTO content_pending SELECT r.* FROM jsonb_populate_record(NULL::content_pending, ${tx.json(p.row as never)}::jsonb) r
         WHERE EXISTS (SELECT 1 FROM room_pool WHERE game = 'zone_match' AND item_id = ${p.item_id} AND NOT enabled AND xmin::text = ${rows.waiting?.[p.item_id] ?? ''}) ON CONFLICT DO NOTHING`;
       const games = await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND NOT active

@@ -18,7 +18,7 @@ import {
 import { AUCTION2_DECK_SEATS, AUCTION2_DECK_SIZE, AUCTION2_EXPECTED_RATING, AUCTION2_REPLACEMENT_RATING, deckQuota, ratingInPack } from './auction2.packs.js';
 import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf } from './auction2.positions.js';
 import { canRaise, emptySlotsOf, isComputerRun, isLiveBidder, isVacant, maxBidFor, minBidFor, needsManager, reserveFor } from './auction2.rules.js';
-import type { Auction2LotState, Auction2MatchState } from './auction2.types.js';
+import type { Auction2DealPick, Auction2LastDeal, Auction2LotState, Auction2MatchState } from './auction2.types.js';
 
 /**
  * How a bot seat bids on the open clock. Pure and deterministic: the same
@@ -170,6 +170,8 @@ export type Auction2BotDecision =
   | { action: 'bid'; amount: number; delayMs: number }
   /** The bot does not want him, or not at this price: it drops out, so the lot can close without running the clock down. */
   | { action: 'out'; delayMs: number }
+  /** The last deal: which of its two cards it takes. */
+  | { action: 'deal'; pick: Auction2DealPick; delayMs: number }
   | { action: 'wait' };
 
 /** FNV-1a → [0, 1). Stable across processes; no crypto needed for a bot's mood. */
@@ -367,6 +369,34 @@ const toStep = (amount: number) => Math.round(amount / AUCTION2_BID_STEP) * AUCT
 const toRound = (amount: number) => Math.round(amount / ROUND) * ROUND;
 
 /**
+ * The last deal: the player it sees, when he is worth his price to it and better than what it expects of a mystery
+ * player; otherwise the mystery player and the money for the lines still to come.
+ */
+function dealChoice(state: Auction2MatchState, seat: AuctionPlayer, lot: Auction2LotState, deal: Auction2LastDeal, timing: Auction2BotTiming): Auction2BotDecision {
+  const roll = (salt: string) => botUnit(state.matchId, seat.seatId, lot.lotId, 'deal', salt);
+  const character = botCharacter(seat);
+  const real = timing.maxDelayMs >= 1_000;
+  const delayMs = real ? 2_800 + Math.round(4_200 * clamp(roll('delay') * (0.7 + 0.6 * character.pace), 0, 1)) : timing.minDelayMs;
+  const line = lot.positionGroup as PositionGroup;
+  const rating = ratingHere(state, lot.footballer);
+  const seen = botEstimatedRating(state.matchId, seat, lot, state.packLevel) - (fitsSquad(seat, lot.footballer, line) ? 0 : AUCTION2_OUT_OF_POSITION_PENALTY);
+  // What it expects behind the mystery card: a plain player, a little better or worse as the mood takes it.
+  const better = seen - (REPLACEMENT_RATING + 2 * (roll('hope') - 0.5));
+  // What a rating point is worth to it now. There is no next lot to wait for in this line, so the only other use of
+  // the money is the players still to buy: with more than they should cost it pays over the odds, with less it saves.
+  const open = openSlots(seat);
+  const later = POSITION_GROUPS.reduce((sum, other) => sum + (open[other] - (other === line ? 1 : 0)) * slotWeight(seat, other), 0);
+  const needed = later * pointPrice(seat) * (EXPECTED_RATING - REPLACEMENT_RATING);
+  const spare = Math.max(0, seat.budget - reserveFor(emptySlotsOf(seat)));
+  const extra = deal.named.price - deal.mystery.price;
+  const share = clamp(spare / Math.max(needed + extra, AUCTION2_BID_STEP), 0.4, 4);
+  const worth = better * pointPrice(seat) * slotWeight(seat, line) * share * (0.85 + 0.3 * roll('dear'));
+  const last = later <= 0;
+  const named = better > 0 && (last || extra <= worth * (1 + botFavourite(seat, lot.footballer.id, rating)));
+  return { action: 'deal', pick: named ? 'named' : 'mystery', delayMs };
+}
+
+/**
  * The silent auction: one number, without seeing the others'. A manager writes a little under the most he would pay
  * (a careful one well under it), a fan all of it; an odd million or two on top, so as not to lose to a round number.
  */
@@ -395,6 +425,7 @@ export function decideAuction2Bot(
   const seat = state.seats.find((entry) => entry.seatId === seatId);
   if (!seat || !isComputerRun(seat) || !isLiveBidder(seat, lot)) return { action: 'wait' };
   if (lot.highestBidderSeatId === seatId) return { action: 'wait' };
+  if (lot.deal) return dealChoice(state, seat, lot, lot.deal, timing);
   if (lot.silentFrom) return silentNumber(state, seat, lot, timing);
 
   const character = botCharacter(seat);

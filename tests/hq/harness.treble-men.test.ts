@@ -58,6 +58,14 @@ describe('a new list of footballers', () => {
     expect(says(ids.reduce((l, id, i) => swap(l, id, `Quarn ${'abcdefghijkl'[i]}`, `Club ${i}`), now), why(now, ...ids))).toBe('11 men would be new at once, 10 are the most');
   });
 
+  it('knows its own men again when the table has two clubs of that name', () => {
+    const twins = new Map([['fc twinford', 'twinford-north'], ['sc twinford', 'twinford-south']]);
+    const all = { ...now, players: now.players.map((p) => (p.league === 'ENG' && Number(p.id.split('-')[1]) < 3 ? { ...p, club: 'Twinford' } : p)) };
+    expect(menTroubles(all, all, [], twins)).toEqual([]);
+    const fourth = { ...all, players: all.players.map((p) => (p.id === 'ENG-3' ? { ...p, name: 'Lio Quarn', club: 'Twinford' } : p)) };
+    expect(menTroubles(fourth, all, [{ id: 'ENG-3', was: 'Vento ENG 3', why: 'Joined Twinford' }], twins).join(' ')).toContain('more than 3 of Twinford');
+  });
+
   it('is the same one when only its order differs', () => {
     expect(sameList({ ...now, players: [...now.players].reverse() }, now)).toBe(true);
     expect(sameList(swap(now, 'FRA-5', 'Lio Quarn'), now)).toBe(false);

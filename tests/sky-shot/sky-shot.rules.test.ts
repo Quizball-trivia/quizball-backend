@@ -20,7 +20,7 @@ const clubs = [
 const prompt = (n: number, open = false): rules.SkyShotPrompt => ({ id: `clubs-${n}`, kind: 'club', question: { en: `Name clubs of league ${n}`, ka: `ლიგა ${n}` }, rule: 'Any club of the league.', open, answers: clubs });
 const prompts = Array.from({ length: rules.KICKS_PER_DAY }, (_, n) => prompt(n));
 const matcher = buildMatcher(clubs, false);
-const view = (s: rules.RunState) => rules.publicState(s, '2026-12-13', prompts, 5_000, { ranked: true, disclose: false });
+const view = (s: rules.RunState, disclose = false) => rules.publicState(s, '2026-12-13', prompts, 5_000, { ranked: true, disclose });
 const open = (locale?: string) => rules.next(rules.newState(locale ? { locale } : undefined), 1_000);
 
 describe('sky shot matching', () => {
@@ -275,10 +275,11 @@ describe('sky shot rules', () => {
     expect(() => rules.next(s, 99_000)).toThrow(/run_done/);
   });
 
-  it('shows a settled kick in the language of the run, with the obvious answer and the rarest', () => {
+  it('shows a settled kick in the language of the run, with the obvious answer, and the rarest once the day is closed', () => {
     const s = rules.answer(open('ka'), prompts[0], matcher, 'Ostra', 3_000).state;
-    const kick = view(s).settled!;
-    expect(kick).toMatchObject({ found: 'Ostra', tier: 2, points: 60, total: 6, obvious: 'ნორთფილდი', rarest: ['Dunmar Athletic', 'Sollen'], reason: 'found' });
+    expect(view(s).settled).toMatchObject({ found: 'Ostra', tier: 2, points: 60, total: 6, obvious: 'ნორთფილდი', rarest: null, reason: 'found' });
+    expect(view(s).results[0].rarest).toBeNull();
+    expect(view(s, true).settled!.rarest).toEqual(['Dunmar Athletic', 'Sollen']);
     expect(view(rules.answer(open(), prompts[0], matcher, 'Northfield', 3_000).state).settled!.obvious).toBeNull();
     expect(rules.reviewOf(prompts, 'en')[0]).toMatchObject({ found: null, obvious: 'Northfield United' });
   });

@@ -3,6 +3,7 @@ import { draftItem, wordOn, type DraftRow, type Step } from './harness.daily-typ
 import { goalItem, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
 import { dayText, issueText, kickoffItem, questionLines, questionTitle, roundItem, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { SAME_AS } from './harness.games.js';
+import { IMPORTED_MAKER, isImported } from './harness.import-origin.js';
 import { BEAT_NAMES, type Beat } from './harness.transfer-scout.rules.js';
 
 // What an agent's job is in plain words: what it made, how many, what it is on now, and each thing it made as a person
@@ -203,7 +204,7 @@ export interface DoneJob {
   ask_id: string | null;
   at: Date;
 }
-export interface QuestionRow { id: string; brief_id: string | null; stage: string; difficulty: string; category: string | null; payload: unknown; question_id: string | null; created_at: Date; /** How often it was rewritten. */ revise_count: number }
+export interface QuestionRow { id: string; brief_id: string | null; stage: string; difficulty: string; category: string | null; payload: unknown; question_id: string | null; created_at: Date; /** How often it was rewritten. */ revise_count: number; scope?: unknown }
 /** What the database knows about the things those jobs worked on. */
 export interface Found {
   items: QuestionRow[];
@@ -231,7 +232,7 @@ export function questionItem(r: QuestionRow): Pick<AgentOutput, 'shelf' | 'item'
   const live = r.stage === 'live' && r.question_id !== null;
   const item: ShelfItem = {
     ...plainItem(live ? r.question_id! : r.id, questionTitle('mcq_single', obj(r.payload).prompt, r.payload), [], [r.difficulty, r.category ?? '']),
-    lines: questionLines('mcq_single', r.payload), madeBy: 'HQ agents', madeAt: r.created_at.toISOString(), live,
+    lines: questionLines('mcq_single', r.payload), madeBy: isImported(r.scope) ? IMPORTED_MAKER : 'HQ agents', madeAt: r.created_at.toISOString(), live,
   };
   return { shelf: live ? 'bank' : ['rejected', 'escalated'].includes(r.stage) ? 'refused' : null, item };
 }

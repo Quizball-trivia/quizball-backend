@@ -3,9 +3,10 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
+import { leaderboardClubs } from '../leaderboards/leaderboard-clubs.js';
 import { rosterFits, rosterSchema, ROSTER_TAG } from '../room/games/football-treble/football-treble.room.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
-import { menChangeSchema, menState, menTroubles, movedPlayers, rosterLookupNames, sameList, type LeagueWord, type MenChange, type MenState, type MovedMan, type Roster, type TrebleMenBody } from './harness.treble-men.rules.js';
+import { checkRosterClubs, menChangeSchema, menState, menTroubles, rosterLookupNames, sameList, type LeagueWord, type MenChange, type MenState, type MovedMan, type Roster, type TrebleMenBody, type UnplacedMan } from './harness.treble-men.rules.js';
 
 // The footballers on sale in Football Treble. A program on the facts computer compares them with the football database
 // every day and sends a new list when somebody left his club. It waits here, switched off, until the Quality Reader has
@@ -87,7 +88,8 @@ export const trebleMen = {
       if (waiting.some((l) => sameList(l.roster, roster))) return { result: 'same', says: 'This list waits already' };
       const same = !!now && sameList(now.roster, roster);
       if (!same) {
-        const troubles = menTroubles(roster, now?.roster ?? null, body.changes);
+        const aliases = await leaderboardClubs.aliasMap(tx);
+        const troubles = menTroubles(roster, now?.roster ?? null, body.changes, aliases);
         if (troubles.length) return { result: 'refused', says: troubles.join('. ').slice(0, 1_000) };
         if (all.some((l) => l.takenOut && sameList(l.roster, roster))) return { result: 'refused', says: 'A person took this very list out of the game' };
       }
@@ -130,7 +132,8 @@ export const trebleMen = {
       const next = all.find((l) => l.waits);
       if (!next || !(await autoOn(tx)) || (await stateOf(tx, next)).state !== 'good') return null;
       // The list in the game may have changed since this one was sent.
-      if (menTroubles(next.roster, all.find((l) => l.on)?.roster ?? null, next.changes).length) return null;
+      const aliases = await leaderboardClubs.aliasMap(tx);
+      if (menTroubles(next.roster, all.find((l) => l.on)?.roster ?? null, next.changes, aliases).length) return null;
       await switchTo(tx, next, 'reader');
       return next.id;
     });
@@ -147,13 +150,14 @@ export const trebleMen = {
     return ids.filter((i) => !read.has(i)).slice(0, limit);
   },
 
-  /** Checks whether any active footballer on Football Treble's live list changed club (bounded to active roster candidates, no future or news-only transfers). */
-  async staleClubs(db: Db = sql, today: string = releaseDay(new Date())): Promise<{ listId: string | null; moved: MovedMan[] }> {
+  /** Checks whether any active footballer on Football Treble's live list changed club (bounded to active roster candidates, resolving clubs on both sides via `leaderboard_club_aliases`). */
+  async staleClubs(db: Db = sql, today: string = releaseDay(new Date())): Promise<{ listId: string | null; moved: MovedMan[]; unplaced: UnplacedMan[] }> {
     const active = (await listsOf(db)).find((l) => l.on);
-    if (!active) return { listId: null, moved: [] };
+    if (!active) return { listId: null, moved: [], unplaced: [] };
     const names = rosterLookupNames(active.roster);
-    if (names.length === 0) return { listId: active.id, moved: [] };
-    const rosterDay = /^roster-(\d{4}-\d{2}-\d{2})/.exec(active.id)?.[1];
+    if (names.length === 0) return { listId: active.id, moved: [], unplaced: [] };
+    const rosterDay = /^roster-(\d{4}-\d{2}-\d{2})/.exec(active.id)?.[1] ?? releaseDay(active.at);
+    const aliases = await leaderboardClubs.aliasMap(db);
     const transfers = await db<Array<{ name: string; from_club: string; to_club: string; day: string | null; day_kind: 'moved' | 'news' | null; state: 'counted' | 'missing' | 'waits'; sent_at: Date }>>`
       SELECT name, from_club, to_club, day::text AS day, day_kind, state, sent_at
         FROM harness.transfers
@@ -163,21 +167,18 @@ export const trebleMen = {
          AND day IS NOT NULL
          AND day <= ${today}::date
          AND lower(btrim(name)) = ANY(${names}::text[])`;
-    const clubs = await db<Array<{ name: string; current_club: string | null; active_status: string }>>`
-      SELECT name, current_club, active_status
+    const clubs = await db<Array<{ name: string; current_club: string | null; active_status: string; updated_at: Date }>>`
+      SELECT name, current_club, active_status, updated_at
         FROM public.football_players
        WHERE lower(btrim(name)) = ANY(${names}::text[])
          AND (active_status = 'retired' OR nullif(btrim(current_club), '') IS NOT NULL)`;
-    return {
-      listId: active.id,
-      moved: movedPlayers(
-        active.roster,
-        transfers.map((t) => ({ name: t.name, fromClub: t.from_club, toClub: t.to_club, day: t.day, dayKind: t.day_kind, state: t.state, sentAt: t.sent_at.toISOString() })),
-        clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status })),
-        rosterDay,
-        today,
-      ),
-    };
+    const { moved, unplaced } = checkRosterClubs(
+      active.roster,
+      transfers.map((t) => ({ name: t.name, fromClub: t.from_club, toClub: t.to_club, day: t.day, dayKind: t.day_kind, state: t.state, sentAt: t.sent_at.toISOString() })),
+      clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status, updatedAt: c.updated_at.toISOString() })),
+      { rosterDay, rosterAt: active.at.toISOString(), today, aliases },
+    );
+    return { listId: active.id, moved, unplaced };
   },
 
   /** For the alarm: whether the game has a list at all, and what waits for whom. */

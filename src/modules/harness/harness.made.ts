@@ -11,6 +11,7 @@ import { agentsNow } from './harness.flow.js';
 import { GOAL_AGENT, GOAL_STEPS, goalItem, goalPlace, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
 import { issueText, kickoffItem, roundItem, SHELF_PAGE, SHELVES, whyFailed, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { GAMES, shownAs } from './harness.games.js';
+import { notImportedDraftSql, notImportedItemSql } from './harness.import-origin.js';
 import { contentMarks } from './harness.marks.js';
 
 // HQ → Content → Now and Questions: every question and puzzle HQ's agents wrote on a day (Georgia), how far each one is,
@@ -130,12 +131,12 @@ export function stepsOf(t: Track, nameOf: (slug: string) => string, modelOf: (jo
 }
 
 /** What our own program stopped before any agent saw it is listed on the game's page, not here. (Of `harness.type_drafts`.) */
-const looked = () => sql`NOT said ? 'code'`;
+const looked = () => sql`NOT said ? 'code' AND ${notImportedDraftSql(sql)}`;
 /** The day's work of every kind in one list. `at`: when something last happened to it. */
 const listOf = (from: Date, to: Date) => sql`
   SELECT 'bank' AS source, id::text AS id, 'ranked' AS game, updated_at AS at,
          CASE WHEN stage IN ('live', 'resting') THEN 'live' WHEN stage IN ('rejected', 'retired') THEN 'out' WHEN stage = 'escalated' THEN 'person' ELSE 'moving' END AS state
-    FROM harness.items WHERE created_at >= ${from} AND created_at < ${to}
+    FROM harness.items WHERE ${notImportedItemSql(sql)} AND created_at >= ${from} AND created_at < ${to}
   UNION ALL SELECT 'round', id::text, game, updated_at, CASE status WHEN 'used' THEN 'live' WHEN 'dropped' THEN 'out' ELSE 'moving' END FROM harness.day_rounds WHERE created_at >= ${from} AND created_at < ${to}
   UNION ALL SELECT 'kickoff', item_id, 'zone-match', coalesce(decided_at, created_at), CASE status WHEN 'added' THEN 'live' WHEN 'turned_down' THEN 'out' ELSE 'moving' END
     FROM harness.content_write_items WHERE game = 'zone_match' AND created_at >= ${from} AND created_at < ${to}
@@ -281,9 +282,9 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
   const [line, out, days] = await boundedAll([
     () => sql<Array<{ source: string; stage: string; n: number }>>`
       SELECT 'bank' AS source, CASE WHEN i.stage = 'validated' AND EXISTS (SELECT 1 FROM harness.jobs j WHERE j.item_id = i.id AND j.kind = 'fact_check' AND j.status IN ('queued', 'running')) THEN 'checking' ELSE i.stage END AS stage, count(*)::int AS n
-        FROM harness.items i WHERE i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
+        FROM harness.items i WHERE ${notImportedItemSql(sql, 'i')} AND i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved') GROUP BY 2
       UNION ALL SELECT 'round', status, count(*)::int FROM harness.day_rounds WHERE status IN ('planned', 'written', 'checked', 'localized') GROUP BY 2
-      UNION ALL SELECT 'types', state, count(*)::int FROM harness.type_drafts WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') GROUP BY 2
+      UNION ALL SELECT 'types', state, count(*)::int FROM harness.type_drafts WHERE ${notImportedDraftSql(sql)} AND state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') GROUP BY 2
       UNION ALL SELECT 'goals', state, count(*)::int FROM harness.goal_boards WHERE state IN ('draw', 'check', 'facts', 'read', 'look', 'waiting') GROUP BY 2`,
     // A question can be turned down by two at once: the first one counts.
     () => sql<Array<{ by: string | null; n: number }>>`
@@ -293,7 +294,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
           SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass'
              AND item_version = (SELECT max(item_version) FROM harness.verdicts WHERE item_id = i.id)
            ORDER BY (decision = 'reject') DESC, created_at LIMIT 1) v ON true
-       WHERE i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1
+       WHERE ${notImportedItemSql(sql, 'i')} AND i.created_at >= ${from} AND i.created_at < ${to} AND i.stage IN ('rejected', 'retired') GROUP BY 1
       UNION ALL SELECT CASE WHEN state = 'undone' OR said ? 'person' OR reason LIKE '% called it bad' THEN 'person' WHEN said ? 'silent' THEN 'nobody' WHEN said ->> 'ended' = 'judge' THEN 'quality' WHEN said ->> 'ended' IN ('answer', 'facts') THEN 'fact' WHEN said ->> 'ended' IN ('write', 'read') THEN 'locale' END, count(*)::int
         FROM harness.type_drafts WHERE ${looked()} AND created_at >= ${from} AND created_at < ${to} AND state IN ('refused', 'dropped', 'undone') GROUP BY 1
       UNION ALL SELECT CASE WHEN state = 'undone' OR said ? 'person' THEN 'person' WHEN state = 'no_clip' THEN 'clip' WHEN said ? 'silent' THEN 'nobody' WHEN said ->> 'ended' = 'facts' THEN 'fact' ELSE 'quality' END, count(*)::int
@@ -301,7 +302,7 @@ const frameOf = (day: string) => frameCache.get(day, async () => {
     () => sql<MadeView['days']>`
       SELECT to_char(day, 'YYYY-MM-DD') AS day, sum(n)::int AS n, sum(live)::int AS live, sum(out)::int AS out FROM (
         SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, count(*) AS n, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out
-          FROM harness.items WHERE created_at >= ${since} GROUP BY 1
+          FROM harness.items WHERE ${notImportedItemSql(sql)} AND created_at >= ${since} GROUP BY 1
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'used'), count(*) FILTER (WHERE status = 'dropped') FROM harness.day_rounds WHERE created_at >= ${since} GROUP BY 1
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'added'), count(*) FILTER (WHERE status = 'turned_down') FROM harness.content_write_items WHERE created_at >= ${since} GROUP BY 1
         UNION ALL SELECT (created_at AT TIME ZONE 'Asia/Tbilisi')::date, count(*), count(*) FILTER (WHERE status = 'ready'), count(*) FILTER (WHERE status = 'dropped') FROM sky_shot_questions WHERE source = 'agent' AND created_at >= ${since} GROUP BY 1

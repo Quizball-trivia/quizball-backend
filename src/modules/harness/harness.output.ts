@@ -19,7 +19,7 @@ import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './har
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 import { dailyPoolAlarms, readDailyPoolHealth, type DailyPoolHealth } from './harness.daily-pool-health.js';
 import { trebleMen } from './harness.treble-men.js';
-import type { MovedMan } from './harness.treble-men.rules.js';
+import type { MovedMan, UnplacedMan } from './harness.treble-men.rules.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
@@ -296,7 +296,7 @@ export interface RoomPoolStock {
   tierWant?: number;
 }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[] }; dailyPools?: DailyPoolHealth[]; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; alarms: Alarm[] }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -521,22 +521,34 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
       : [];
   const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
   const dailyPoolAlerts: Alarm[] = b.dailyPools ? dailyPoolAlarms(b.dailyPools) : [];
-  const trebleStaleAlarms: Alarm[] =
-    b.trebleStale && b.trebleStale.moved.length > 0
+  const trebleUnplaced = b.trebleStale?.unplaced ?? [];
+  const trebleStaleAlarms: Alarm[] = [
+    ...(b.trebleStale && b.trebleStale.moved.length > 0
       ? [{
           key: 'treble-stale-men',
           name: 'Football Treble',
-          level: b.trebleStale.moved.length >= 3 ? 'red' : 'orange',
+          level: (b.trebleStale.moved.length >= 3 ? 'red' : 'orange') as 'red' | 'orange',
           ...same(
             `Football Treble: ${many(b.trebleStale.moved.length, ['footballer on sale changed club', 'footballers on sale changed club'])} (${b.trebleStale.moved.slice(0, 3).map((m) => `${m.name}: ${m.club} → ${m.nowClub}`).join(', ')}${b.trebleStale.moved.length > 3 ? `, and ${b.trebleStale.moved.length - 3} more` : ''}). Send a new list in HQ`,
           ),
         }]
-      : [];
+      : []),
+    ...(trebleUnplaced.length > 0
+      ? [{
+          key: 'treble-unplaced-clubs',
+          name: 'Football Treble',
+          level: 'orange' as const,
+          ...same(
+            `Football Treble: could not check: ${trebleUnplaced.slice(0, 3).map((u) => (u.otherClub ? `${u.name} (${u.club} / ${u.otherClub})` : `${u.name} (${u.club})`)).join(', ')}${trebleUnplaced.length > 3 ? `, and ${trebleUnplaced.length - 3} more` : ''}`,
+          ),
+        }]
+      : []),
+  ];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
   return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[] }; dailyPools?: DailyPoolHealth[]; at: string }
+interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; at: string }
 /** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {

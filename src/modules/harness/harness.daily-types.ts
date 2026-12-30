@@ -6,6 +6,7 @@ import { passChainNow } from '../daily-challenges/daily-challenges.service.js';
 import { publicDailyQuestionIds } from '../partners/games/dailies/content-pool.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
+import { IMPORTED_MAKER, isImported, notImportedDraftSql } from './harness.import-origin.js';
 import { pacer } from './harness.days.facts.js';
 import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 
@@ -213,6 +214,21 @@ export function stillFits(now: { status: string; visibility: string; ranked_elig
 }
 
 const model = (step: unknown) => String((step as J | undefined)?.model ?? '').slice(0, 80);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Validates `said.import_origin.target_category_id`: must exist, be live (`drawn`), and be drawn by this game. */
+async function targetCategory(tx: Db, kind: TypeKind, raw: unknown): Promise<{ category: string | null; why: { state: 'refused'; reason: string } | null }> {
+  if (typeof raw !== 'string' || !UUID.test(raw)) return { category: null, why: { state: 'refused', reason: 'Import target category is not a valid category ID' } };
+  const [cat] = await tx<Array<{ id: string; open: boolean }>>`SELECT c.id::text AS id, ${drawn(tx)} AS open FROM categories c WHERE c.id = ${raw}::uuid`;
+  if (!cat) return { category: null, why: { state: 'refused', reason: 'Import target category does not exist' } };
+  if (!cat.open) return { category: null, why: { state: 'refused', reason: 'Import target category is not live for daily games' } };
+  const [cfg] = await tx<Array<{ ids: string[] }>>`
+    SELECT ARRAY(SELECT lower(x) FROM jsonb_array_elements_text(CASE jsonb_typeof(settings -> 'categoryIds') WHEN 'array' THEN settings -> 'categoryIds' ELSE '[]'::jsonb END) x) AS ids
+      FROM daily_challenge_configs WHERE challenge_type = ${TYPE_KINDS[kind].daily}`;
+  if (cfg && cfg.ids.length > 0 && !cfg.ids.includes(cat.id.toLowerCase())) {
+    return { category: null, why: { state: 'refused', reason: `Import target category is not drawn by ${TYPE_KINDS[kind].name}` } };
+  }
+  return { category: cat.id, why: null };
+}
 /** A chain walked once more as the game walks it, on what it knows at this moment. */
 async function chainFault(next: TypeDraft): Promise<ReturnType<typeof chainNow>> {
   const { men, between } = await passChainNow(next.payload as Parameters<typeof passChainNow>[0]);
@@ -232,10 +248,21 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const before = await beforeOf(tx, tx`q.type = ${row.kind} AND q.status = 'published' AND q.updated_at > (SELECT created_at - interval '1 hour' FROM harness.type_drafts WHERE id = ${id})`);
   const twin = await findTwin(asBefore(row.question_id, next), before);
   const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, twin ? [twin] : [], row.question_id) ?? (row.kind === 'pass_chain' ? await chainFault(next) : null);
-  const home = (await homes(tx)).get(row.kind);
-  const category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
-  const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
-  const why = no ?? (open!.yes ? null : { state: 'dropped' as const, reason: 'No daily asks questions of its category now' });
+  const origin = row.said && typeof row.said.import_origin === 'object' && row.said.import_origin !== null ? row.said.import_origin as J : null;
+  const hasTarget = origin !== null && origin.target_category_id !== undefined && origin.target_category_id !== null;
+  let category: string | null = null;
+  let categoryWhy: { state: 'refused' | 'dropped'; reason: string } | null = null;
+  if (hasTarget) {
+    const checked = await targetCategory(tx, row.kind, origin.target_category_id);
+    category = checked.category;
+    categoryWhy = checked.why;
+  } else {
+    const home = (await homes(tx)).get(row.kind);
+    category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
+    const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
+    if (!open!.yes) categoryWhy = { state: 'dropped', reason: 'No daily asks questions of its category now' };
+  }
+  const why = no ?? categoryWhy;
   // Read again and locked right before anything is written: switched off, the draft stays as it is, neither in the game nor refused.
   const barrier = await rulesNow(tx, true);
   if (!barrier.on || barrier.off.includes(row.kind)) return null;
@@ -252,31 +279,51 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   const judge = (row.said.judge ?? {}) as { reasons?: string[]; right?: number | null; why?: string };
   await tx`
     INSERT INTO harness.quality_readings (game, shelf, item_id, item_group, title, lines, tags, made_by, verdict, reasons, right_share, why, model)
-    VALUES ('daily-challenges', 'types', ${row.question_id}, ${TYPE_KINDS[row.kind].name}, ${item.title.slice(0, 600)}, ${json(tx, item.lines)}, ${item.tags}::text[], ${DAILY_MAKER}, 'good', ${judge.reasons ?? []}::text[], ${judge.right ?? null}, ${judge.why ?? ''}, ${model(judge)})
+    VALUES ('daily-challenges', 'types', ${row.question_id}, ${TYPE_KINDS[row.kind].name}, ${item.title.slice(0, 600)}, ${json(tx, item.lines)}, ${item.tags}::text[], ${isImported(row.said) ? IMPORTED_MAKER : DAILY_MAKER}, 'good', ${judge.reasons ?? []}::text[], ${judge.right ?? null}, ${judge.why ?? ''}, ${model(judge)})
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET item_group = excluded.item_group, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
       verdict = excluded.verdict, reasons = excluded.reasons, right_share = excluded.right_share, doubt = '', why = excluded.why, model = excluded.model, read_at = now(), gone = false`;
   return { kind: row.kind, out: false };
 }
 
-/** Puts a question back as it was before the line published it (a chain is only put away), and takes it out of the partners' pools. */
-async function takeBack(tx: Db, row: Pick<Row, 'id' | 'question_id' | 'kind' | 'before' | 'after'> & { partner: PartnerRow[] | null }, by: string, partnerOnly = false): Promise<void> {
+/** Puts a question back as it was before the line published it (a chain is only put away), and takes it out of the partners' pools.
+ *  Returns a refusal reason (leaving the question untouched) when `refuseCategoryDrift` is set and the current category no longer matches `after.category_id`. */
+async function takeBack(
+  tx: Db,
+  row: Pick<Row, 'id' | 'question_id' | 'kind' | 'before' | 'after'> & { partner: PartnerRow[] | null },
+  by: string,
+  partnerOnly = false,
+  refuseCategoryDrift = false,
+): Promise<string | null> {
+  if (partnerOnly) {
+    if (row.partner?.length) await tx`
+      UPDATE partner_content_pool p SET active = false FROM jsonb_to_recordset(${json(tx, row.partner)}::jsonb) AS r(slug text, game text)
+       WHERE p.partner_slug = r.slug AND p.game_id = r.game AND p.question_id = ${row.question_id} AND p.source = 'bank_copy' AND p.active`;
+    await tx`UPDATE harness.type_drafts SET partner = '[]', updated_at = now() WHERE id = ${row.id}`;
+    return null;
+  }
+  const [now] = await tx<Array<{ prompt: unknown; payload: unknown; status: string; category_id: string }>>`
+    SELECT q.prompt, q.status, q.category_id::text AS category_id, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${row.question_id} FOR UPDATE OF q, p`;
+  const afterCategory = typeof row.after?.category_id === 'string' ? row.after.category_id : null;
+  const categoryMatches = now
+    ? (afterCategory !== null ? now.category_id === afterCategory : now.category_id === row.before.category_id)
+    : true;
+  if (refuseCategoryDrift && row.kind !== 'pass_chain' && now?.status === 'published' && !categoryMatches) {
+    return afterCategory !== null
+      ? `Category changed after publication (${now.category_id} != ${afterCategory}); refusing to undo and overwrite it.`
+      : `Category differs from original (${now.category_id} != ${row.before.category_id}) with no recorded published category; refusing to undo and overwrite it.`;
+  }
   if (row.partner?.length) await tx`
     UPDATE partner_content_pool p SET active = false FROM jsonb_to_recordset(${json(tx, row.partner)}::jsonb) AS r(slug text, game text)
      WHERE p.partner_slug = r.slug AND p.game_id = r.game AND p.question_id = ${row.question_id} AND p.source = 'bank_copy' AND p.active`;
-  if (partnerOnly) {
-    await tx`UPDATE harness.type_drafts SET partner = '[]', updated_at = now() WHERE id = ${row.id}`;
-    return;
-  }
-  const [now] = await tx<Array<{ prompt: unknown; payload: unknown; status: string }>>`
-    SELECT q.prompt, q.status, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${row.question_id} FOR UPDATE OF q, p`;
   // A chain is asked for again with every name a player types: whoever has it in the day he was given plays it to its end.
   if (row.kind === 'pass_chain') await tx`UPDATE questions SET status = 'archived' WHERE id = ${row.question_id} AND status = 'published'`;
-  // Whatever a person has changed since is kept; the question leaves the game all the same.
-  else if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {})) {
+  // Whatever a person has changed since (prompt, payload, or category) is kept; the question leaves the game all the same.
+  else if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {}) && categoryMatches) {
     await tx`UPDATE question_payloads SET payload = ${json(tx, row.before.payload)} WHERE question_id = ${row.question_id}`;
     await tx`UPDATE questions SET status = 'draft', prompt = ${json(tx, row.before.prompt)}, explanation = ${row.before.explanation == null ? null : json(tx, row.before.explanation)}, category_id = ${row.before.category_id} WHERE id = ${row.question_id}`;
   } else if (now?.status === 'published') await tx`UPDATE questions SET status = 'draft' WHERE id = ${row.question_id}`;
   await tx`UPDATE harness.type_drafts SET state = 'undone', undone_by = ${by}, seen_at = now(), updated_at = now() WHERE id = ${row.id}`;
+  return null;
 }
 
 interface PartnerRow { slug: string; game: string }
@@ -390,7 +437,7 @@ export const dailyTypes = {
     const taken = await alone(async (tx) => {
       const fresh = await rulesNow(tx);
       if (!fresh.on) return 0;
-      const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
+      const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND ${notImportedDraftSql(tx)} AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
       const left = fresh.perDay - today!.n;
       if (left <= 0) return 0;
       const home = await homes(tx);
@@ -468,7 +515,7 @@ export const dailyTypes = {
    * Takes published ones out in one step and puts the drafts back as they were. None of them is offered again. Out of the
    * partner games only: those not shared yet stay out of them too (`heldBack`). `note`: what a person has to know after it.
    */
-  async undo(what: Undo, by: string): Promise<{ undone: number; heldBack: number; note: string }> {
+  async undo(what: Undo, by: string): Promise<{ undone: number; heldBack: number; note: string; refused?: Array<{ id: string; reason: string }> }> {
     if (!what.all && !what.day && !what.ids?.length) throw new BadRequestError('Say which questions: ids, a day, or all.');
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -477,22 +524,44 @@ export const dailyTypes = {
         SELECT * FROM harness.type_drafts WHERE state = 'published' ${what.partnerOnly ? tx`AND (partner IS NULL OR jsonb_array_length(partner) > 0)` : tx``}
           ${what.all ? tx`` : what.day ? tx`AND (published_at AT TIME ZONE 'Asia/Tbilisi')::date = ${what.day}::date` : tx`AND question_id = ANY(${what.ids!}::uuid[])`} FOR UPDATE`;
       if (rows.length === 0) throw new ConflictError('The Daily questions maker has published none of these.');
-      for (const r of rows) await takeBack(tx, r, by, what.partnerOnly);
-      const heldBack = what.partnerOnly ? rows.filter((r) => r.partner === null).length : 0;
-      const undone = rows.length - heldBack;
-      await event(tx, 'warn', `Daily Challenges: ${by} took ${undone} of the maker’s questions out of ${what.partnerOnly ? `the partner games${heldBack ? ` and kept ${heldBack} from getting there` : ''}` : 'the game'}`);
-      return { undone, heldBack, note: what.partnerOnly ? '' : GUESTS_TODAY };
-    }) as Promise<{ undone: number; heldBack: number; note: string }>;
+      const refused: Array<{ id: string; reason: string }> = [];
+      let heldBack = 0;
+      let undone = 0;
+      for (const r of rows) {
+        const reason = await takeBack(tx, r, by, what.partnerOnly, !what.partnerOnly);
+        if (reason) {
+          refused.push({ id: r.question_id, reason });
+        } else if (what.partnerOnly && r.partner === null) {
+          heldBack += 1;
+        } else {
+          undone += 1;
+        }
+      }
+      if (undone + heldBack > 0) {
+        await event(tx, 'warn', `Daily Challenges: ${by} took ${undone} of the maker’s questions out of ${what.partnerOnly ? `the partner games${heldBack ? ` and kept ${heldBack} from getting there` : ''}` : 'the game'}`);
+      }
+      return {
+        undone,
+        heldBack,
+        note: !what.partnerOnly && undone > 0 ? GUESTS_TODAY : '',
+        ...(refused.length ? { refused } : {}),
+      };
+    }) as Promise<{ undone: number; heldBack: number; note: string; refused?: Array<{ id: string; reason: string }> }>;
   },
 
   /** How many of each kind wait, are being checked, went in and were turned down, for the stock page. */
-  async byKind(db: typeof sql = sql): Promise<Map<string, { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null }>> {
+  async byKind(db: typeof sql = sql): Promise<Map<string, { waiting: number; checking: number; live: number; imported: number; refused: number; lastLive: Date | null }>> {
     const home = await homes(db);
-    const rows = await db<Array<{ kind: string; checking: number; live: number; refused: number; last: Date | null }>>`
-      SELECT kind, count(*) FILTER (WHERE state = ANY(${OPEN}::text[]))::int AS checking, count(*) FILTER (WHERE state = 'published')::int AS live, count(*) FILTER (WHERE state = 'refused')::int AS refused, max(published_at) FILTER (WHERE state = 'published') AS last
+    const rows = await db<Array<{ kind: string; checking: number; live: number; imported: number; refused: number; last: Date | null }>>`
+      SELECT kind,
+             count(*) FILTER (WHERE ${notImportedDraftSql(db)} AND state = ANY(${OPEN}::text[]))::int AS checking,
+             count(*) FILTER (WHERE ${notImportedDraftSql(db)} AND state = 'published')::int AS live,
+             count(*) FILTER (WHERE NOT (${notImportedDraftSql(db)}) AND state = 'published')::int AS imported,
+             count(*) FILTER (WHERE ${notImportedDraftSql(db)} AND state = 'refused')::int AS refused,
+             max(published_at) FILTER (WHERE ${notImportedDraftSql(db)} AND state = 'published') AS last
         FROM harness.type_drafts GROUP BY 1`;
     const by = new Map(rows.map((r) => [r.kind, r]));
-    return new Map((await needs(db, home)).map((n) => { const r = by.get(n.kind); return [n.kind, { waiting: n.waiting, checking: r?.checking ?? 0, live: r?.live ?? 0, refused: r?.refused ?? 0, lastLive: r?.last ?? null }]; }));
+    return new Map((await needs(db, home)).map((n) => { const r = by.get(n.kind); return [n.kind, { waiting: n.waiting, checking: r?.checking ?? 0, live: r?.live ?? 0, imported: r?.imported ?? 0, refused: r?.refused ?? 0, lastLive: r?.last ?? null }]; }));
   },
 };
 

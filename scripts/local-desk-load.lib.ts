@@ -24,6 +24,9 @@ import {
   type PlayerPreviewText,
 } from '../src/modules/harness/harness.local-desk.pure.js';
 import {
+  PROJECT_REFS,
+} from '../src/modules/buscaminas/buscaminas.seed.js';
+import {
   resolvePistasSeedTarget,
   type PistasSeedTarget,
 } from '../src/modules/pistas/pistas.seed.js';
@@ -33,6 +36,10 @@ export type LocalDeskLoadTarget = (typeof ALLOWED_LOAD_TARGETS)[number];
 
 export const LOCAL_DESK_LOAD_LOCK = 'local-desk-load';
 export const LOAD_TOTAL_TIMEOUT_MS = 90_000;
+export const UNDO_TOTAL_TIMEOUT_MS = 15_000;
+export const PG_TRANSACTION_TIMEOUT_MIN_VERSION = 170000;
+/** Single owner-approved allowlist of dedicated production read-only roles. */
+export const APPROVED_PROD_READ_ROLES = ['qb_ai_readonly', 'qb_readonly'] as const;
 const BY_CODE = 'code';
 const BY_PERSON = /^person:/;
 const IMPORTED_POINTS: readonly Point[] = ['a', 'b', 'c', 'd', 'e'];
@@ -147,6 +154,12 @@ export interface UndoRecord {
   createdAt: string;
   loadedAt: string;
   target: LocalDeskLoadTarget;
+  counts: {
+    items: number;
+    checks: number;
+    cards: number;
+    summaries: number;
+  };
   addedItems: UndoAddedItem[];
   addedChecks: UndoAddedCheck[];
   addedCards: PreparedCardRow[];
@@ -217,6 +230,12 @@ export const undoRecordSchema = z.object({
   createdAt: z.string().min(1),
   loadedAt: z.string().min(1),
   target: z.enum(ALLOWED_LOAD_TARGETS),
+  counts: z.object({
+    items: z.number().int().nonnegative(),
+    checks: z.number().int().nonnegative(),
+    cards: z.number().int().nonnegative(),
+    summaries: z.number().int().nonnegative(),
+  }).strict(),
   addedItems: z.array(z.object({
     game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown']),
     market: z.string().regex(/^[a-z]{2,8}$/),
@@ -239,6 +258,190 @@ export const undoRecordSchema = z.object({
   addedCards: z.array(preparedCardSchema),
   addedSummaries: z.array(preparedSummarySchema),
 }).strict();
+
+function assertUniqueKeys<T>(label: string, rows: readonly T[], keyOf: (row: T) => string): void {
+  const seen = new Set<string>();
+  for (const row of rows) {
+    const key = keyOf(row);
+    if (seen.has(key)) {
+      throw new Error(`Invalid undo file: duplicate ${label} key (${key})`);
+    }
+    seen.add(key);
+  }
+}
+
+/** Validates undo file schema, manifest totals, and unique primary keys across all 4 tables before use. */
+export function validateUndoRecord(raw: unknown): UndoRecord {
+  const undo = undoRecordSchema.parse(raw) as UndoRecord;
+  const mismatches: string[] = [];
+  if (undo.counts.items !== undo.addedItems.length) {
+    mismatches.push(`items=${undo.addedItems.length} != counts.items=${undo.counts.items}`);
+  }
+  if (undo.counts.checks !== undo.addedChecks.length) {
+    mismatches.push(`checks=${undo.addedChecks.length} != counts.checks=${undo.counts.checks}`);
+  }
+  if (undo.counts.cards !== undo.addedCards.length) {
+    mismatches.push(`cards=${undo.addedCards.length} != counts.cards=${undo.counts.cards}`);
+  }
+  if (undo.counts.summaries !== undo.addedSummaries.length) {
+    mismatches.push(`summaries=${undo.addedSummaries.length} != counts.summaries=${undo.counts.summaries}`);
+  }
+  if (mismatches.length > 0) {
+    throw new Error(`Invalid undo file: manifest count mismatch (${mismatches.join(', ')})`);
+  }
+  assertUniqueKeys('item', undo.addedItems, (r) => `${r.game}|${r.market}|${r.questionId}`);
+  assertUniqueKeys('check', undo.addedChecks, (r) => `${r.game}|${r.questionId}|${r.point}|${r.market}`);
+  assertUniqueKeys('card', undo.addedCards, (r) => `${r.market}|${r.challenge_type}|${r.question_id}`);
+  assertUniqueKeys('summary', undo.addedSummaries, (r) => `${r.market}|${r.game}`);
+  return undo;
+}
+
+const SUPABASE_POOLER_HOST = /^[a-z0-9-]+\.pooler\.supabase\.com$/;
+const SUPABASE_DIRECT_HOST = /^db\.([a-z0-9]+)\.supabase\.co$/;
+
+export function isApprovedProdReadRole(roleName: string): boolean {
+  return (APPROVED_PROD_READ_ROLES as readonly string[]).includes(roleName);
+}
+
+export function parseServerVersionNum(raw: string | number | undefined): number {
+  const parsed = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    throw new Error(`Unable to parse PostgreSQL server_version_num: ${String(raw)}`);
+  }
+  return parsed;
+}
+
+export function supportsTransactionTimeout(serverVersionNum: number): boolean {
+  return serverVersionNum >= PG_TRANSACTION_TIMEOUT_MIN_VERSION;
+}
+
+/**
+ * Validates the dedicated production read-only connection string (`PROD_READ_URL`) for dry runs.
+ * - Never falls back to `DATABASE_URL`.
+ * - Allows ONLY roles listed in `APPROVED_PROD_READ_ROLES` (refuses `postgres.<ref>` and any other role).
+ * - Requires the exact production Supabase project ref (`lfbwhxvwubzeqkztghok`).
+ * - Refuses `PGOPTIONS` and any URL query parameters other than `sslmode`.
+ */
+export function assertProductionReadTarget(
+  readDatabaseUrl: string | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): { kind: 'production'; label: string; expectedRole: string } {
+  if (env.PGOPTIONS?.trim()) {
+    throw new Error('PGOPTIONS must not be set: never alter database session settings');
+  }
+  if (!readDatabaseUrl?.trim()) {
+    throw new Error(
+      'Production dry runs require PROD_READ_URL (the dedicated read-only login); refusing to fall back to DATABASE_URL',
+    );
+  }
+  let url: URL;
+  try {
+    url = new URL(readDatabaseUrl);
+  } catch {
+    throw new Error('PROD_READ_URL is not a valid URL');
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') {
+    throw new Error('PROD_READ_URL must be a postgres:// URL');
+  }
+  const extra = [...url.searchParams.keys()].filter((key) => key !== 'sslmode');
+  if (extra.length > 0) {
+    throw new Error(`PROD_READ_URL may not carry connection parameters (${extra.join(', ')}); only sslmode is allowed`);
+  }
+
+  const username = decodeURIComponent(url.username);
+  if (!username) {
+    throw new Error('PROD_READ_URL must include an approved read-only database username');
+  }
+
+  const expectedRef = PROJECT_REFS.production;
+  let ref: string | null = null;
+  let roleBase: string | null = null;
+  if (SUPABASE_POOLER_HOST.test(url.hostname)) {
+    const m = username.match(/^([a-z0-9_]+)\.([a-z0-9]+)$/i);
+    roleBase = m?.[1] ?? null;
+    ref = m?.[2] ?? null;
+  } else {
+    const hostRef = url.hostname.match(SUPABASE_DIRECT_HOST)?.[1] ?? null;
+    const dotMatch = username.match(/^([a-z0-9_]+)\.([a-z0-9]+)$/i);
+    if (hostRef) {
+      if (dotMatch) {
+        if (dotMatch[2] === hostRef) {
+          roleBase = dotMatch[1] ?? null;
+          ref = hostRef;
+        }
+      } else {
+        roleBase = username;
+        ref = hostRef;
+      }
+    }
+  }
+  if (ref !== expectedRef) {
+    const where = ref ? `Supabase project ${ref}` : `host ${url.hostname}`;
+    throw new Error(
+      `--target production dry run expects Supabase project ${expectedRef} in PROD_READ_URL, got ${where}`,
+    );
+  }
+  if (!roleBase || !isApprovedProdReadRole(roleBase)) {
+    throw new Error(
+      `Refusing unapproved role "${roleBase ?? username}" in PROD_READ_URL; allowed production read-only roles: ${APPROVED_PROD_READ_ROLES.join(', ')}`,
+    );
+  }
+
+  const rawPort = url.port || env.PGPORT || '5432';
+  const port = Number.parseInt(rawPort, 10);
+  if (port !== 5432 && port !== 6543) {
+    throw new Error(`PROD_READ_URL must use port 5432 or 6543, got port ${rawPort}`);
+  }
+
+  return {
+    kind: 'production',
+    label: `production read-only (${roleBase}, Supabase project ${expectedRef})`,
+    expectedRole: roleBase,
+  };
+}
+
+/**
+ * Selects the connection URL and validates target rules:
+ * - `--target production` WITHOUT `--write`: uses ONLY `PROD_READ_URL` (dedicated read-only login, no fallback).
+ * - `--target production --write`, `staging`, or `local`: uses `DATABASE_URL` on port 5432 (`assertLoadTarget`).
+ */
+export function resolveScriptConnection(params: {
+  wantedTarget: string | undefined;
+  write: boolean;
+  env?: NodeJS.ProcessEnv;
+}): { url: string; target: { kind: LocalDeskLoadTarget; label: string }; envVar: 'PROD_READ_URL' | 'DATABASE_URL' } {
+  const env = params.env ?? process.env;
+  if (!params.wantedTarget || !ALLOWED_LOAD_TARGETS.includes(params.wantedTarget as LocalDeskLoadTarget)) {
+    throw new Error('--target must be local, staging, or production');
+  }
+  if (params.wantedTarget === 'production' && !params.write) {
+    const target = assertProductionReadTarget(env.PROD_READ_URL, env);
+    return { url: env.PROD_READ_URL!, target, envVar: 'PROD_READ_URL' };
+  }
+  const target = assertLoadTarget(env.DATABASE_URL, params.wantedTarget, env);
+  return { url: env.DATABASE_URL!, target, envVar: 'DATABASE_URL' };
+}
+
+/** Converts a Postgres 42501 permission or row-security error into a clear fail-closed message. */
+export function wrapReadOnlyPermissionError(err: unknown, targetKind: LocalDeskLoadTarget, write: boolean): Error {
+  const e = err as { code?: string; message?: string } | null;
+  if (e?.code === '42501') {
+    const msg = e.message ?? 'permission denied';
+    if (/row-level security/i.test(msg)) {
+      return new Error(
+        write
+          ? `${targetKind} write login cannot see all rows because row-level security applies (${msg}); refusing to proceed with partial visibility.`
+          : `${targetKind} read-only login cannot see all rows because row-level security applies (${msg}). Empty answers must not count as free; do not grant BYPASSRLS or switch to the main login — ask the owner to review table visibility.`,
+      );
+    }
+    if (!write) {
+      return new Error(
+        `${targetKind} read-only login lacks read permission (${msg}). Ask the owner to grant reading on the required schema/tables; do not switch to the main login.`,
+      );
+    }
+  }
+  return err instanceof Error ? err : new Error(String(err));
+}
 
 /**
  * Validates target (`local`, `staging`, or `production`) via `resolvePistasSeedTarget`
@@ -270,34 +473,45 @@ export function assertLoadTarget(
 }
 
 /**
- * Guard for `--write`: on `production`, `--expect-cards <N>` is mandatory and must match the
- * exact dry-run card count before any row or undo file is written. On `local` / `staging`,
- * `--expect-cards` is optional but still strictly checked when provided.
+ * Guard for `--write`: on `production`, `--expect-items <N>`, `--expect-checks <N>`, and
+ * `--expect-cards <N>` are all mandatory and must match the exact dry-run totals before any
+ * row or undo file is written. On `local` / `staging`, each is optional but strictly checked when given.
  */
-export function assertExpectedCards(params: {
+export function assertExpectedTotals(params: {
   target: LocalDeskLoadTarget;
   write: boolean;
+  plannedItems: number;
+  plannedChecks: number;
   plannedCards: number;
+  expectItemsRaw: string | undefined;
+  expectChecksRaw: string | undefined;
   expectCardsRaw: string | undefined;
 }): void {
-  const { target, write, plannedCards, expectCardsRaw } = params;
+  const { target, write } = params;
   if (!write) return;
-  if (expectCardsRaw === undefined) {
-    if (target === 'production') {
+  const checks: Array<{ flag: string; label: string; planned: number; raw: string | undefined }> = [
+    { flag: '--expect-items', label: 'items', planned: params.plannedItems, raw: params.expectItemsRaw },
+    { flag: '--expect-checks', label: 'checks', planned: params.plannedChecks, raw: params.expectChecksRaw },
+    { flag: '--expect-cards', label: 'cards', planned: params.plannedCards, raw: params.expectCardsRaw },
+  ];
+  for (const c of checks) {
+    if (c.raw === undefined) {
+      if (target === 'production') {
+        throw new Error(
+          `--target production --write requires ${c.flag} <N> matching the dry-run count (planned ${c.planned} ${c.label})`,
+        );
+      }
+      continue;
+    }
+    if (!/^\d+$/.test(c.raw)) {
+      throw new Error(`${c.flag} must be a non-negative integer, got "${c.raw}"`);
+    }
+    const expected = Number.parseInt(c.raw, 10);
+    if (expected !== c.planned) {
       throw new Error(
-        `--target production --write requires --expect-cards <N> matching the dry-run card count (planned ${plannedCards})`,
+        `Refusing write: planned ${c.planned} ${c.label}, but ${c.flag} was ${expected}; re-run dry run first`,
       );
     }
-    return;
-  }
-  if (!/^\d+$/.test(expectCardsRaw)) {
-    throw new Error(`--expect-cards must be a non-negative integer, got "${expectCardsRaw}"`);
-  }
-  const expected = Number.parseInt(expectCardsRaw, 10);
-  if (expected !== plannedCards) {
-    throw new Error(
-      `Refusing write: planned ${plannedCards} cards, but --expect-cards was ${expected}; re-run dry run first`,
-    );
   }
 }
 
@@ -982,6 +1196,12 @@ export function planLocalDeskLoad(params: {
       createdAt: nowIso,
       loadedAt: nowIso,
       target,
+      counts: {
+        items: itemsToInsert.length,
+        checks: addedChecks.length,
+        cards: addedCards.length,
+        summaries: addedSummaries.length,
+      },
       addedItems: itemsToInsert.map((i) => ({
         game: i.game as HomeGame,
         market: i.market,

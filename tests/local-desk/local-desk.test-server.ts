@@ -1,3 +1,4 @@
+import 'express-async-errors';
 import { randomBytes } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';

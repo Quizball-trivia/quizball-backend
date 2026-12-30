@@ -3,13 +3,18 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  assertExpectedCards,
+  assertExpectedTotals,
   assertLoadTarget,
+  assertProductionReadTarget,
   formatTable,
   loadBundleFromDir,
   parseCsv,
+  parseServerVersionNum,
   planLocalDeskLoad,
-  undoRecordSchema,
+  resolveScriptConnection,
+  supportsTransactionTimeout,
+  validateUndoRecord,
+  wrapReadOnlyPermissionError,
   type DbQuestionRow,
 } from '../../scripts/local-desk-load.lib.js';
 import { seenOf } from '../../src/modules/harness/harness.home-checks.rules.js';
@@ -122,26 +127,131 @@ describe('local-desk-load.lib', () => {
     ).toThrow(/PGOPTIONS/);
   });
 
-  it('requires exact --expect-cards on production --write and validates whenever provided', () => {
+  it('enforces approved PROD_READ_URL roles for production dry runs (no fallback, refuses postgres.<ref> and arbitrary roles)', () => {
+    const prodMainUrl =
+      'postgresql://postgres.lfbwhxvwubzeqkztghok:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres';
+    const prodReadUrl =
+      'postgresql://qb_ai_readonly.lfbwhxvwubzeqkztghok:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres';
+    const prodReadUrl2 =
+      'postgresql://qb_readonly.lfbwhxvwubzeqkztghok:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres';
+    const prodUnapprovedRoleUrl =
+      'postgresql://service_role.lfbwhxvwubzeqkztghok:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres';
+    const stagingReadUrl =
+      'postgresql://qb_ai_readonly.nsdfiprfmhdqhbfxfwpv:pw@aws-1-eu-central-1.pooler.supabase.com:5432/postgres';
+
+    // Missing PROD_READ_URL on production dry run must refuse even when DATABASE_URL is set (no fallback!)
     expect(() =>
-      assertExpectedCards({ target: 'production', write: false, plannedCards: 1707, expectCardsRaw: undefined }),
+      resolveScriptConnection({ wantedTarget: 'production', write: false, env: { DATABASE_URL: prodMainUrl } }),
+    ).toThrow(/PROD_READ_URL/);
+
+    // Main login (postgres.<ref>) inside PROD_READ_URL must be refused
+    expect(() => assertProductionReadTarget(prodMainUrl, {})).toThrow(/unapproved role/i);
+
+    // Arbitrary unapproved role (e.g. service_role.<ref>) must also be refused
+    expect(() => assertProductionReadTarget(prodUnapprovedRoleUrl, {})).toThrow(/unapproved role/i);
+
+    // Wrong project ref inside PROD_READ_URL must be refused
+    expect(() => assertProductionReadTarget(stagingReadUrl, {})).toThrow(/lfbwhxvwubzeqkztghok/);
+
+    // Approved read-only roles on exact production project pass for dry run
+    const dryConn = resolveScriptConnection({
+      wantedTarget: 'production',
+      write: false,
+      env: { PROD_READ_URL: prodReadUrl },
+    });
+    expect(dryConn.envVar).toBe('PROD_READ_URL');
+    expect(dryConn.target.kind).toBe('production');
+    expect(assertProductionReadTarget(prodReadUrl2, {}).expectedRole).toBe('qb_readonly');
+
+    // Production --write uses DATABASE_URL (main login, port 5432)
+    const writeConn = resolveScriptConnection({
+      wantedTarget: 'production',
+      write: true,
+      env: { DATABASE_URL: prodMainUrl },
+    });
+    expect(writeConn.envVar).toBe('DATABASE_URL');
+    expect(writeConn.target.kind).toBe('production');
+  });
+
+  it('requires exact --expect-items, --expect-checks, and --expect-cards on production --write and validates whenever provided', () => {
+    const base = { plannedItems: 1707, plannedChecks: 7669, plannedCards: 1707 };
+
+    expect(() =>
+      assertExpectedTotals({
+        target: 'production',
+        write: false,
+        ...base,
+        expectItemsRaw: undefined,
+        expectChecksRaw: undefined,
+        expectCardsRaw: undefined,
+      }),
     ).not.toThrow();
 
     expect(() =>
-      assertExpectedCards({ target: 'production', write: true, plannedCards: 1707, expectCardsRaw: undefined }),
+      assertExpectedTotals({
+        target: 'production',
+        write: true,
+        ...base,
+        expectItemsRaw: undefined,
+        expectChecksRaw: '7669',
+        expectCardsRaw: '1707',
+      }),
+    ).toThrow(/--expect-items/);
+
+    expect(() =>
+      assertExpectedTotals({
+        target: 'production',
+        write: true,
+        ...base,
+        expectItemsRaw: '1707',
+        expectChecksRaw: undefined,
+        expectCardsRaw: '1707',
+      }),
+    ).toThrow(/--expect-checks/);
+
+    expect(() =>
+      assertExpectedTotals({
+        target: 'production',
+        write: true,
+        ...base,
+        expectItemsRaw: '1707',
+        expectChecksRaw: '7669',
+        expectCardsRaw: undefined,
+      }),
     ).toThrow(/--expect-cards/);
 
     expect(() =>
-      assertExpectedCards({ target: 'production', write: true, plannedCards: 1707, expectCardsRaw: '1706' }),
-    ).toThrow(/planned 1707.*1706/);
+      assertExpectedTotals({
+        target: 'production',
+        write: true,
+        ...base,
+        expectItemsRaw: '1707',
+        expectChecksRaw: '7668',
+        expectCardsRaw: '1707',
+      }),
+    ).toThrow(/planned 7669 checks.*7668/);
 
     expect(() =>
-      assertExpectedCards({ target: 'production', write: true, plannedCards: 1707, expectCardsRaw: '1707' }),
+      assertExpectedTotals({
+        target: 'production',
+        write: true,
+        ...base,
+        expectItemsRaw: '1707',
+        expectChecksRaw: '7669',
+        expectCardsRaw: '1707',
+      }),
     ).not.toThrow();
 
     expect(() =>
-      assertExpectedCards({ target: 'local', write: true, plannedCards: 10, expectCardsRaw: '9' }),
-    ).toThrow(/planned 10.*9/);
+      assertExpectedTotals({
+        target: 'local',
+        write: true,
+        ...base,
+        expectItemsRaw: '1706',
+        expectChecksRaw: undefined,
+        expectCardsRaw: undefined,
+      }),
+    ).toThrow(/planned 1707 items.*1706/);
   });
 
   it('parses RFC-4180 CSV with quoted commas and escaped quotes', () => {
@@ -243,9 +353,48 @@ describe('local-desk-load.lib', () => {
     expect(plan.undo.loadedAt).toBeTruthy();
     expect(formatTable(plan.table)).toContain('| Money Drop | ge | 2 | 1 | 0 | 1 |');
 
-    // Undo schema requires loadedAt and version 2
+    // Undo validation requires loadedAt, manifest counts, and unique keys across all 4 tables
     const withoutLoadedAt = { ...plan.undo, loadedAt: undefined };
-    expect(() => undoRecordSchema.parse(withoutLoadedAt)).toThrow();
-    expect(() => undoRecordSchema.parse(plan.undo)).not.toThrow();
+    expect(() => validateUndoRecord(withoutLoadedAt)).toThrow();
+    expect(() => validateUndoRecord(plan.undo)).not.toThrow();
+
+    // Manifest count mismatch must be refused
+    expect(() =>
+      validateUndoRecord({ ...plan.undo, counts: { ...plan.undo.counts, cards: plan.undo.counts.cards + 1 } }),
+    ).toThrow(/manifest count mismatch/i);
+
+    // Duplicate key in undo file must be refused
+    expect(() =>
+      validateUndoRecord({
+        ...plan.undo,
+        counts: { ...plan.undo.counts, items: plan.undo.addedItems.length + 1 },
+        addedItems: [...plan.undo.addedItems, plan.undo.addedItems[0]!],
+      }),
+    ).toThrow(/duplicate item key/i);
+  });
+
+  it('detects PostgreSQL 17+ transaction_timeout support and wraps 42501 row-security errors without suggesting BYPASSRLS', () => {
+    expect(parseServerVersionNum('160014')).toBe(160014);
+    expect(parseServerVersionNum('170002')).toBe(170002);
+    expect(() => parseServerVersionNum('')).toThrow(/server_version_num/);
+    expect(supportsTransactionTimeout(160014)).toBe(false);
+    expect(supportsTransactionTimeout(169999)).toBe(false);
+    expect(supportsTransactionTimeout(170000)).toBe(true);
+    expect(supportsTransactionTimeout(180000)).toBe(true);
+
+    const rlsDryErr = wrapReadOnlyPermissionError(
+      { code: '42501', message: 'query would be affected by row-level security policy for table "local_desk_decisions"' },
+      'production',
+      false,
+    );
+    expect(rlsDryErr.message).toMatch(/row-level security/i);
+    expect(rlsDryErr.message).toMatch(/do not grant BYPASSRLS/i);
+
+    const rlsWriteErr = wrapReadOnlyPermissionError(
+      { code: '42501', message: 'query would be affected by row-level security policy for table "daily_home_items"' },
+      'production',
+      true,
+    );
+    expect(rlsWriteErr.message).toMatch(/refusing to proceed with partial visibility/i);
   });
 });

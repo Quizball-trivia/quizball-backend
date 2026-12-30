@@ -16,6 +16,7 @@ import { READ_GAMES, readerNotes } from './harness.days.readers.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { GOAL_MAKER } from './harness.goal-boards.rules.js';
+import { IMPORTED_MAKER, isImported } from './harness.import-origin.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -211,16 +212,20 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
              ORDER BY ${madeAt()} DESC, q.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}) l
       JOIN questions q ON q.id = l.id ${fromLine()} LEFT JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY ${madeAt()} DESC, q.id`;
-  const made = rows.length ? await sql<Array<{ question_id: string; sources: unknown }>>`SELECT question_id, sources FROM harness.items WHERE question_id = ANY(${rows.map((r) => r.id)})` : [];
-  const byAgents = new Map(made.map((m) => [m.question_id, m.sources]));
+  const made = rows.length ? await sql<Array<{ question_id: string; sources: unknown; scope: unknown }>>`SELECT question_id, sources, scope FROM harness.items WHERE question_id = ANY(${rows.map((r) => r.id)})` : [];
+  const byAgents = new Map(made.map((m) => [m.question_id, m]));
   return {
     total: rows[0]?.total ?? 0,
-    items: rows.map((r) => ({
-      id: r.id, title: questionTitle(r.type, r.prompt, r.payload), lines: questionLines(r.type, r.payload),
-      tags: [r.difficulty, ...(r.type === 'mcq_single' ? [] : [TYPE_NAMES[r.type] ?? r.type]), r.category ?? ''].filter(Boolean),
-      missing: missingIn(r.prompt), madeBy: r.said ? DAILY_MAKER : byAgents.has(r.id) ? 'HQ agents' : 'Loaded by a person', madeAt: iso(r.made_at), live: r.visibility === 'public',
-      sources: sourceLinks(r.said ? obj(r.said).sources : byAgents.get(r.id)), note: r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
-    })),
+    items: rows.map((r) => {
+      const itemRow = byAgents.get(r.id);
+      const madeBy = r.said ? (isImported(r.said) ? IMPORTED_MAKER : DAILY_MAKER) : itemRow ? (isImported(itemRow.scope) ? IMPORTED_MAKER : 'HQ agents') : 'Loaded by a person';
+      return {
+        id: r.id, title: questionTitle(r.type, r.prompt, r.payload), lines: questionLines(r.type, r.payload),
+        tags: [r.difficulty, ...(r.type === 'mcq_single' ? [] : [TYPE_NAMES[r.type] ?? r.type]), r.category ?? ''].filter(Boolean),
+        missing: missingIn(r.prompt), madeBy, madeAt: iso(r.made_at), live: r.visibility === 'public',
+        sources: sourceLinks(r.said ? obj(r.said).sources : itemRow?.sources), note: r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
+      };
+    }),
   };
 }
 const words = (q: string | undefined, ids?: readonly string[]) => sql`${q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``} ${ids ? sql`AND q.id = ANY(${[...ids]}::uuid[])` : sql``}`;
@@ -255,10 +260,10 @@ const types: ShelfDef = {
 };
 
 /** Pure: what the maker did for a kind and what still waits, in a few words. */
-export function lineNote(n: { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null } | undefined): string {
+export function lineNote(n: { waiting: number; checking: number; live: number; imported?: number; refused: number; lastLive: Date | null } | undefined): string {
   if (!n) return '';
   const by = n.live ? `${n.live} put in by the ${DAILY_MAKER}, the last on ${new Date(n.lastLive!).toLocaleDateString('en-GB', { timeZone: 'Asia/Tbilisi', day: 'numeric', month: 'long' })}` : '';
-  return [`${n.waiting.toLocaleString('en-US')} drafts wait`, n.checking ? `${n.checking} being checked` : '', by, n.refused ? `${n.refused} turned down` : ''].filter(Boolean).join(', ');
+  return [`${n.waiting.toLocaleString('en-US')} drafts wait`, n.checking ? `${n.checking} being checked` : '', by, n.imported ? `${n.imported} imported` : '', n.refused ? `${n.refused} turned down` : ''].filter(Boolean).join(', ');
 }
 
 /** The drafts that maker did not let in, and why. */
@@ -283,7 +288,7 @@ const stopped: ShelfDef = {
         const facts = obj(obj(r.said).facts);
         return {
           id: r.question_id, title: questionTitle(r.kind, text.prompt, text.payload), lines: questionLines(r.kind, text.payload), tags: [str(obj(r.before).difficulty), TYPE_NAMES[r.kind] ?? r.kind, STOPPED[r.state]!].filter(Boolean),
-          missing: [], madeBy: 'A waiting draft', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(arr(facts.claims)),
+          missing: [], madeBy: isImported(r.said) ? IMPORTED_MAKER : 'A waiting draft', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(arr(facts.claims)),
           note: r.state === 'undone' ? `Taken out of the game: ${r.undone_by ?? 'nobody said why'}${guestsMayHaveIt(new Date(r.updated_at)) ? `. ${GUESTS_TODAY}` : ''}` : r.reason || 'No reason was kept',
         };
       }),
@@ -313,8 +318,8 @@ const refused: ShelfDef = {
     return groupsOf(rows).sort(byStock);
   },
   items: async (_game, { group, page }) => {
-    const rows = await sql<Array<{ id: string; stage: string; difficulty: string; payload: unknown; sources: unknown; last_issues: unknown; updated_at: Date; category: string | null; total: number }>>`
-      SELECT i.id, i.stage, i.difficulty, i.payload, i.sources, i.last_issues, i.updated_at, c.name ->> 'en' AS category, count(*) OVER ()::int AS total
+    const rows = await sql<Array<{ id: string; stage: string; difficulty: string; payload: unknown; sources: unknown; scope: unknown; last_issues: unknown; updated_at: Date; category: string | null; total: number }>>`
+      SELECT i.id, i.stage, i.difficulty, i.payload, i.sources, i.scope, i.last_issues, i.updated_at, c.name ->> 'en' AS category, count(*) OVER ()::int AS total
         FROM harness.items i LEFT JOIN categories c ON c.id = i.category_id
        WHERE i.stage IN ('rejected', 'escalated') ${group ? sql`AND i.category_id = ${group}::uuid` : sql``}
        ORDER BY i.updated_at DESC, i.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
@@ -322,7 +327,7 @@ const refused: ShelfDef = {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
         id: r.id, title: en(obj(r.payload).prompt), lines: questionLines('mcq_single', r.payload), tags: [r.difficulty, r.category ?? '', r.stage === 'escalated' ? 'waits for a person' : ''].filter(Boolean),
-        missing: [], madeBy: 'HQ agents', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(r.sources), note: issueText(r.last_issues) || 'No reason was kept',
+        missing: [], madeBy: isImported(r.scope) ? IMPORTED_MAKER : 'HQ agents', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(r.sources), note: issueText(r.last_issues) || 'No reason was kept',
       })),
     };
   },

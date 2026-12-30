@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { D501_PAIR_CLASS, finishWithin, type D501Category, type D501Unit } from './darts501.content.js';
 import { D501 } from './darts501.rules.js';
 
+/** Whoever writes boards holds it: the seed script, and HQ when it puts a stored one right. */
+export const D501_CONTENT_LOCK = 'darts501-content';
 /** A number that changes with a category's content. */
 export const versionOf = (value: unknown) => (parseInt(createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 8), 16) % 0xfffffffe) + 1;
 

@@ -193,7 +193,7 @@ async function storing(game: DayGame, db: Db = sql, held = false): Promise<boole
 type Answer = { display: string[]; accepted: string[] };
 
 /** Every footballer a daily answer may not be: the ones in stored days, and the ones in the duel pool. */
-async function takenPlayers(db: Db): Promise<Answer[]> {
+export async function takenPlayers(db: Db): Promise<Answer[]> {
   const stored = await db<Array<{ answer: { display?: Record<string, string>; accepted?: string[] } }>>`
     SELECT r->'answer' AS answer FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r`;
   const [pool] = await db<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
@@ -429,7 +429,9 @@ async function order(game: DayGame, by: string): Promise<number> {
   const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);
   const maxOpen = await policyNumber(`days.${game}.max_open_rounds`, DAY_GAMES[game].maxOpen);
   const short = Math.max(0, ahead - (await daysLeft(game)));
-  let missing = short;
+  // A stored day with an old mistake waits for another footballer (harness.days.clues.ts): then one day's worth is kept coming.
+  const waits = game === 'pistas' && short === 0 && (await storing(game)) && (await sql`SELECT 1 FROM harness.hurt_days WHERE game = 'pistas' AND state = 'asked' LIMIT 1`).length > 0;
+  let missing = waits ? 1 : short;
   // Minuto: only the days its candidates can still make are ordered for, counting medium goals that take easy places
   // once easy runs out (the last easy candidates are still ordered first).
   let left: Record<PistasDifficulty, number> | null = null;
@@ -464,7 +466,7 @@ async function order(game: DayGame, by: string): Promise<number> {
     await tx`
       INSERT INTO harness.jobs (kind, agent_slug, priority, input)
       VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: await takenNames(tx, game), today: new Date().toISOString().slice(0, 10) } as never)})`;
-    await event(tx, 'info', `${DAY_GAMES[game].label}: ${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
+    await event(tx, 'info', `${DAY_GAMES[game].label}: ${waits ? 'a stored day has to change a footballer' : `${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead`}, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
     return total;
   });
 }

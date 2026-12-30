@@ -129,6 +129,15 @@ describe('when it is quiet for a good reason', () => {
   });
 });
 
+describe('too many stored days called wrong at once', () => {
+  it('is one red alarm, under one key while the number moves, and none when it is over', () => {
+    const say = (days: number | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, tooManyWrong: days === null ? null : { days, most: 25, games: [{ label: 'Moon Quiz', days }] } }, [], now);
+    expect(say(31)).toEqual([{ key: 'hurt-days', name: 'Stored days', level: 'red', text: expect.stringContaining('31 stored days are called wrong at once, more than 25 (Moon Quiz 31)'), plain: expect.stringContaining('A person has to look') }]);
+    expect(say(44).map((a) => a.key)).toEqual(['hurt-days']);
+    expect(say(null)).toEqual([]);
+  });
+});
+
 describe('a game nobody set an aim for', () => {
   it('shows when the last one came and is never an alarm', () => {
     const out = outputOf(line({ noAim: true, wantedSince: null, lastAt: ago(900) }), none, now);

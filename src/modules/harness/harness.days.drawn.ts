@@ -124,12 +124,15 @@ export async function policy(db: Db, key: string): Promise<unknown> {
 
 const SCHEDULE = 'schedule';
 
-const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
+/** Games whose stored days HQ can change: those it draws, and those of harness.days.own.ts. */
+type StoredGame = DrawnGame | 'pistas' | 'darts501';
+const RUNS: Partial<Record<StoredGame, readonly string[]>> = {
+  pistas: ['pistas_runs'], darts501: ['darts501_runs'],
   'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'dato-falso': ['dato_falso_runs'], 'football-race': ['football_race_runs'],
   codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'], ...byNewGame((g) => [g.runs]),
 };
 /** The days from `from` on that somebody has played. */
-export async function playedDays(tx: Db, game: DrawnGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
+export async function playedDays(tx: Db, game: StoredGame, from: string, to: string = '9999-12-31'): Promise<Set<string>> {
   // One of the older dailies: a play is written down under the name of its game, by some apps only when it is over.
   if (game === 'card-detective') return new Set((await tx<Array<{ day: string }>>`
     SELECT challenge_day::text AS day FROM daily_challenge_attempts WHERE challenge_type = 'cardDetective' AND challenge_day BETWEEN ${from}::date AND ${to}::date
@@ -140,12 +143,12 @@ export async function playedDays(tx: Db, game: DrawnGame, from: string, to: stri
 }
 /** Asked while the day's row is held FOR UPDATE: a start takes that row FOR SHARE before it writes its run (daily.service.ts), so none slips in between. */
 export const PLAYED = 'somebody has played it already';
-export const played = async (tx: Db, game: DrawnGame, day: string): Promise<string | undefined> => ((await playedDays(tx, game, day, day)).size ? PLAYED : undefined);
+export const played = async (tx: Db, game: StoredGame, day: string): Promise<string | undefined> => ((await playedDays(tx, game, day, day)).size ? PLAYED : undefined);
 
 /** The lock of the game's own seed scripts (Name Chain, Football Race), so a hand seed and this never interleave. */
 export const lockOf = (game: DrawnGame): string => makerOf(game)?.lock ?? (game === 'name-chain' ? WORDGAMES_CONTENT_LOCK : game === 'football-race' ? FOOTBALL_RACE_CONTENT_LOCK : 'harness.days.drawn.draft');
 /** How long one statement under that lock may take: the checks of these three games wait for it too (harness.days.readers.ts). */
-export const longestOf = (game: DrawnGame): string => (['football-race', 'codenames', 'draft'].includes(game) ? '10s' : '30s');
+export const longestOf = (game: StoredGame): string => (['football-race', 'codenames', 'draft'].includes(game) ? '10s' : '30s');
 
 /** The switches and the missing days with the country some lean towards, read under the game's lock. Null: HQ does not store this game, or no day is missing. */
 async function missingNow(tx: Db, game: DrawnGame, now: Date): Promise<{ days: string[]; leans: Leans } | null> {

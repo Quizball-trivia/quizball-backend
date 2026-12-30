@@ -194,6 +194,7 @@ vi.mock('../../src/realtime/realtime-timer-scheduler.js', async (importOriginal)
 });
 vi.mock('../../src/modules/auction/v2/auction2-content.service.js', () => ({
   auction2ContentService: {
+    pickDraftPacks: vi.fn(async () => null),
     pickRankedPool: vi.fn(async () => ({ category: { id: 'cat-1', slug: 's', title: { en: 'S' } }, pool: pool.value, counts: {} })),
     getPoolByCategoryId: vi.fn(async () => pool.value),
     getPlayerPoolByCategoryId: vi.fn(async () => pool.value),

@@ -36,6 +36,27 @@ export interface Auction2Penalty {
 /** What a lot is for: a line of the squad, or the manager. */
 export type Auction2LotPosition = PositionGroup | 'MGR';
 
+export type Auction2DealRegion = 'europe' | 'south_america' | 'north_america' | 'africa' | 'asia' | 'oceania';
+
+/** One very general thing about the mystery player; the client words it. */
+export type Auction2DealClue =
+  | { kind: 'region'; value: Auction2DealRegion }
+  /** The decade he was born in: 1980. */
+  | { kind: 'born'; value: number }
+  | { kind: 'position'; value: import('./auction2.positions.js').Auction2Position }
+  | { kind: 'career'; value: 'playing' | 'retired' };
+
+export type Auction2DealPick = 'named' | 'mystery';
+
+/** The two cards the last manager of a line chooses between (auction2.last-deal.ts). */
+export interface Auction2LastDeal {
+  seatId: string;
+  named: { footballer: AuctionFootballer; price: number };
+  /** Who he is never leaves the server while the lot is open. */
+  mystery: { footballer: AuctionFootballer; price: number; clues: Auction2DealClue[] };
+  pick?: Auction2DealPick;
+}
+
 export interface Auction2LotState {
   lotId: string;
   lotIndex: number;
@@ -60,6 +81,8 @@ export interface Auction2LotState {
   silentFrom?: string;
   /** The number each manager has written, by seat (0: he wants no part of it). Never leaves the server while the lot is open. */
   sealed?: Record<string, { amount: number; at: string }>;
+  /** The last deal: one manager left in the line, choosing between two cards. `footballer` is the one he sees until he has chosen. */
+  deal?: Auction2LastDeal;
   resolution: Auction2LotResolution | null;
   winnerSeatId: string | null;
   winningBid: number;
@@ -294,6 +317,21 @@ export interface Auction2MatchCategory {
   drawnFrom?: string[];
 }
 
+/**
+ * The table settles its pack: one pack more than managers, each manager blocks one in his turn, the one left is played.
+ * Over once there is a block for every place in `order`; it stays in the state, so the table can be shown who blocked what.
+ */
+export interface Auction2PackDraft {
+  /** `managers`: the pack has a manager for every seat (never sent out). */
+  packs: { id: string; slug: string; title: Record<string, string>; managers: boolean }[];
+  /** Seat ids in the order they block. */
+  order: string[];
+  bans: { seatId: string; slug: string }[];
+  /** The clock of the turn now being played. */
+  turnStartsAt: string;
+  turnEndsAt: string;
+}
+
 export interface Auction2MatchState {
   matchId: string;
   version: number;
@@ -304,6 +342,8 @@ export interface Auction2MatchState {
   rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
+  /** Ranked: how the table settled its pack. While it is open `category` is only a stand-in. Absent: a pack chosen by the host, or drawn. */
+  packDraft?: Auction2PackDraft;
   /**
    * Cards the people at this table were dealt in their last matches (`dealKeyOf`), written down when the match was
    * made: its deck is dealt around them, the same way every time the pool is rebuilt. Absent: nothing to deal around.
@@ -349,6 +389,8 @@ export interface Auction2MatchState {
    * were drawn for and how far into each (a share of its signings); `held`: those that have been.
    */
   silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
+  /** The last manager of a line chooses between two cards. Absent (matches from before it): he is handed whoever comes up. */
+  lastDeal?: true;
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
   tournament: Auction2Tournament | null;

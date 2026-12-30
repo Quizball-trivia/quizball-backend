@@ -92,6 +92,7 @@ export interface Auction2PackCardRow {
   /** The exact position he is known for and others he also plays, when on file. */
   position?: Auction2Position | null;
   altPositions?: readonly Auction2Position[];
+  bornYear?: number | null;
 }
 
 type RatedRow = Pick<Auction2PackCardRow, 'primeRating' | 'todayRating'> & Partial<Pick<Auction2PackCardRow, 'todayCard'>>;
@@ -187,6 +188,8 @@ export function buildPackPool(
       version: card.version,
       position: row.position ?? null,
       altPositions: row.altPositions ?? [],
+      ...(row.bornYear ? { bornYear: row.bornYear } : {}),
+      ...(row.todayRating !== null ? { stillPlaying: true } : {}),
     });
   }
   return pool;

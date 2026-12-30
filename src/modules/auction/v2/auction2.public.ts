@@ -11,9 +11,12 @@ import {
   type Auction2Timeline,
 } from './auction2.constants.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
+import { packDraftOpen, packDraftSeat } from './auction2.pack-draft.js';
 import { emptySlotsOf, hostSeatOf, isVacant, maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
   Auction2Fixture,
+  Auction2DealClue,
+  Auction2DealPick,
   Auction2LotResolution,
   Auction2LotState,
   Auction2Market,
@@ -124,6 +127,13 @@ export interface PublicAuction2Lot {
   penalties: Auction2Penalty[];
   /** The silent auction: when the numbers can be written, and who has written one (never how much, until the lot settles: then `bids` holds them all). */
   silent?: { from: string; seatIds: string[] };
+  /** The last deal: `seatId` chooses between a player everyone sees and a mystery player, who is named once he has chosen. */
+  deal?: {
+    seatId: string;
+    named: { footballer: PublicAuction2Footballer; price: number };
+    mystery: { footballer: PublicAuction2Footballer | null; price: number; clues: Auction2DealClue[] };
+    pick: Auction2DealPick | null;
+  };
 }
 
 export interface PublicAuction2Ranking {
@@ -145,6 +155,8 @@ export interface PublicAuction2MatchState {
   formation: FormationName;
   required: Record<PositionGroup, number>;
   category: Auction2MatchCategory | null;
+  /** Ranked: the packs on the table, whose turn it is to block one, and who blocked what. `category` is null until it is over. */
+  packDraft?: PublicAuction2PackDraft;
   /** A table started from a friendly room: no points at stake, and "play again" means a new room, not the ranked queue. */
   friendly?: true;
   rules: {
@@ -182,6 +194,31 @@ export interface PublicAuction2MatchState {
   rankings: PublicAuction2Ranking[] | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublicAuction2PackDraft {
+  packs: { slug: string; title: Record<string, string> }[];
+  /** Seat ids in the order they block. */
+  order: string[];
+  bans: { seatId: string; slug: string }[];
+  /** Whose turn it is; null once the pack is settled. */
+  turnSeatId: string | null;
+  turnStartsAt: string;
+  turnEndsAt: string;
+}
+
+function publicPackDraft(state: Auction2MatchState): PublicAuction2PackDraft | null {
+  const draft = state.packDraft;
+  // Of interest until the auction begins.
+  if (!draft || state.phase !== 'created') return null;
+  return {
+    packs: draft.packs.map(({ slug, title }) => ({ slug, title })),
+    order: draft.order,
+    bans: draft.bans,
+    turnSeatId: packDraftSeat(state)?.seatId ?? null,
+    turnStartsAt: draft.turnStartsAt,
+    turnEndsAt: draft.turnEndsAt,
+  };
 }
 
 /**
@@ -319,6 +356,19 @@ function toPublicLot(lot: Auction2LotState, openRatings: boolean): PublicAuction
     ...(lot.clockMs ? { clockMs: lot.clockMs } : {}),
     ...(lot.pricedOutSeatIds?.length ? { pricedOutSeatIds: [...lot.pricedOutSeatIds] } : {}),
     ...(lot.silentFrom ? { silent: { from: lot.silentFrom, seatIds: Object.keys(lot.sealed ?? {}) } } : {}),
+    ...(lot.deal ? {
+      deal: {
+        seatId: lot.deal.seatId,
+        named: { footballer: toPublicAuction2Footballer(lot.deal.named.footballer, { revealRating: sold || openRatings }), price: lot.deal.named.price },
+        mystery: {
+          // Nobody is told who he is while the choice is open, nor an account that sees ratings early.
+          footballer: sold ? toPublicAuction2Footballer(lot.deal.mystery.footballer, { revealRating: true }) : null,
+          price: lot.deal.mystery.price,
+          clues: lot.deal.mystery.clues.map((clue) => ({ ...clue })),
+        },
+        pick: lot.deal.pick ?? null,
+      },
+    } : {}),
     resolution: lot.resolution,
     winnerSeatId: lot.winnerSeatId,
     winningBid: lot.winningBid,
@@ -368,6 +418,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState, options: {
   // Guest practice tables: bots are anonymous, so their roster user ids stay server-side too.
   const hideBotIds = state.origin === 'practice';
   const paid = paidBySeat(state);
+  const packDraft = publicPackDraft(state);
   const required = state.seats[0]?.team.formation.required ?? { GK: 0, DEF: 0, MID: 0, FWD: 0 };
   return {
     matchId: state.matchId,
@@ -375,7 +426,8 @@ export function toPublicAuction2MatchState(state: Auction2MatchState, options: {
     phase: state.phase,
     formation: state.formation,
     required: { ...required },
-    category: state.category ?? null,
+    category: packDraftOpen(state) ? null : state.category ?? null,
+    ...(packDraft ? { packDraft } : {}),
     ...(state.origin === 'lobby' ? { friendly: true as const } : {}),
     rules: {
       minBid: AUCTION2_MIN_PLAYER_COST,

@@ -178,6 +178,20 @@ it('says an answer could not be confirmed while the live check is off, and calls
   expect((await kick(true, 'Northfeild')).result).toBe('ok');
 });
 
+it('counts a typo typed again after the live check went off while the first one was being looked up', async () => {
+  let on = true;
+  const { service } = fixture(vi.fn(async () => (on ? 'later' as const : null)), true, undefined, () => on, vi.fn(async () => undefined));
+  const guest = { kind: 'guest', guestId: 'guest' } as const;
+  const run = (await service.start(day, guest)).run;
+  const at = await service.next(guest, run.id, run.version);
+  const first = await service.answer(guest, at.run.id, at.run.version, 'Northfeild');
+  expect(first.state.checks).toMatchObject([{ status: 'waiting' }]);
+  on = false;
+  const again = await service.answer(guest, at.run.id, first.run.version, 'Northfeild');
+  expect(again).toMatchObject({ result: 'ok', state: { open: false, checks: [{ status: 'yes' }] } });
+  expect(again.state.score).toBeGreaterThan(0);
+});
+
 it('keeps a refused answer with the question and the language of the run, once its move is saved', async () => {
   const kept = vi.spyOn(contentGaps, 'record').mockImplementation(() => undefined);
   try {

@@ -258,7 +258,7 @@ export async function wlSkyCheck<T>(
       logger.warn({ err: error, attemptId: input.attemptId }, 'WL show: answer check failed');
       return null;
     });
-    result = await settle((await Promise.race([checked, late])) ?? (spent ? 'spent' : 'unsure'));
+    result = await settle((await Promise.race([checked, late])) ?? (spent ? 'spent' : deps.enabled() ? 'unsure' : 'off'));
     return result;
   } finally {
     clearTimeout(timer);

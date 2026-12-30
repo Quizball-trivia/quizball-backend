@@ -1,5 +1,3 @@
-BEGIN;
-
 -- Imported Classic items (`scope.import_origin`) are audited through the same pipeline and count toward
 -- genuine stock (`pool`) and in-flight supply (`in_pipeline`), but they must not consume Kick Off's daily
 -- ordinary writing allowance (`orders.remaining`) or skew 7-day maker failure rates (`failed`).
@@ -151,5 +149,3 @@ AS $$
     FROM shared s
    ORDER BY 7 DESC, s.turn;
 $$;
-
-COMMIT;

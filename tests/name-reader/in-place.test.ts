@@ -110,6 +110,9 @@ describe('a text that means a footballer only in his own question', () => {
     expect(judge(players, ['dov', 'mine'], new Set([1]), 'olik').kind).toBe('unknown');
     const coaches = people('manager', [['m1', 'Olo Varnik', 60], ['m2', 'Pim Dovarel', 50]]);
     expect(judge(coaches, ['m1', 'm2'], new Set(), 'olik')).toMatchObject({ kind: 'right', eid: 'm1' });
+    // Known to the list by an alias alone, that two footballers have: nobody.
+    const alias = buildDirectory('manager', 'rel', [{ eid: 'm3', name: 'Coach Nobody', known: 'Coach Nobody', fame: 60, aliases: ['Olo Varnik'], qualifier: null }]);
+    expect(judge(alias, ['m3'], new Set(), 'olik')).not.toMatchObject({ kind: 'right' });
     // Two footballers have the coach's name: whose text it is cannot be told.
     const twins = buildUniverse('rel', [...ROWS, man('twin', 'Olo Varnik', 30)]);
     installFootballerNames(footballerNamesOf(twins, null, { spellings: spellingsOf('v3', [...LIST, { pid: 'twin', spellings: [], in_place: ['varnolo'] }]) }));

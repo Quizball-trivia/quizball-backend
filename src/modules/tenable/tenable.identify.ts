@@ -865,11 +865,11 @@ export function ownOfBoard(directory: Directory, board: object, eids: () => read
   if (directory.kind !== 'player') held.byName ??= nameList(all.map((eid) => ({ ...nameEntry(directory, eid), pid: undefined })), { people: true });
   const at = namedInPlace(held.byName ?? held.list, text, names, unread);
   if (at === null) return null;
-  // Found by his name, he is one footballer only when no other one is called so.
+  // Found by his name, he is the one footballer called so, and the text is that one's.
   if (held.byName) {
     const called = names.holders(directory.entity(all[at]!)?.name ?? '');
     const his = new Set(called.slice(0, 1).flatMap((pid) => names.player?.(pid)?.records ?? [pid]));
-    if (called.some((pid) => !his.has(pid))) return null;
+    if (called.some((pid) => !his.has(pid)) || !names.inPlace(text).some((pid) => his.has(pid))) return null;
   }
   return all[at]!;
 }

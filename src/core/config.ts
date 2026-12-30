@@ -641,6 +641,14 @@ const configSchema = z.object({
     .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
     .pipe(z.array(z.string().uuid()).max(5)),
 
+  // Accounts that may ask which accounts are people and which the computer plays: user ids, comma separated.
+  // Default: nobody, and the route answers 404.
+  ACCOUNT_KIND_VIEWERS: z
+    .string()
+    .default("")
+    .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).max(5)),
+
   // Load-testing rate-limit bypass. When set (NON-PROD ONLY), a request whose
   // `x-chaos-bypass` header matches this secret skips the API rate limiter so
   // the chaos harness can drive real RPS. Hard-disabled when NODE_ENV==='prod'.

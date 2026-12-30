@@ -545,14 +545,14 @@ export const feedbackInbox = {
              count(*) FILTER (WHERE language IS NULL)::int AS waiting,
              count(*) FILTER (WHERE arrived_at > coalesce((SELECT max(newest_at) FROM harness.feedback_reads WHERE status = 'ready'), '-infinity'::timestamptz))::int AS fresh
         FROM harness.feedback`;
-    const inReports = await (await import('./harness.player-words.js')).notAboutContent().catch((err: unknown) => { logger.warn({ err }, 'Reports not about our content not counted'); return 0; });
+    const inReports = await (await import('./harness.player-complaints.js')).notAboutContent().catch((err: unknown) => { logger.warn({ err }, 'Reports not about our content not counted'); return 0; });
     const [ready] = await sql<ReadRow[]>`SELECT * FROM harness.feedback_reads WHERE status = 'ready' ORDER BY created_at DESC LIMIT 1`;
     const [latest] = await sql<ReadRow[]>`SELECT * FROM harness.feedback_reads ORDER BY created_at DESC LIMIT 1`;
     return {
       items: rows.map(feedbackView),
       total: counts?.total ?? 0,
       // Counted over everything, not only the rows listed above.
-      // `inReports`: written with a report in a game in the last 30 days, and not about our content (harness.player-words.ts).
+      // `inReports`: written with a report in a game in the last 30 days, and not about our content (harness.player-complaints.ts).
       stats: { last7Days: counts?.last7 ?? 0, last30Days: counts?.last30 ?? 0, bugs: counts?.bugs ?? 0, translated: counts?.translated ?? 0, inReports },
       // Not read by the reader yet (so: no translation yet), and arrived since the recap was written.
       waiting: counts?.waiting ?? 0,

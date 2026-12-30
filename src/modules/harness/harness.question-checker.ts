@@ -8,7 +8,7 @@ import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion
 import { gptSample } from './harness.gpt-sample.js';
 import { holdMarks } from './harness.marks.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
-import { bankClaims } from './harness.player-words.js';
+import { bankClaims } from './harness.player-complaints.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
 // The same two agents and the same rules as Kick Off's daily check (harness.content-care.ts): both answer without

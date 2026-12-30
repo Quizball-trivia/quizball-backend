@@ -7,29 +7,68 @@ SET LOCAL statement_timeout = '60s';
 ALTER TABLE harness.report_items
   -- Since when reports count for the decision that is open: the first one, or the one that opened the item again (null: first_at).
   ADD COLUMN words_since timestamptz,
-  -- The weightiest thing its players say, and one English sentence of it for HQ. Never the player's own words.
-  ADD COLUMN words_class text CHECK (words_class IN ('not_about_content', 'answer_refused', 'wrong_answer_accepted', 'fact_or_question_wrong', 'translation', 'picture_or_name', 'app_fault', 'unclear')),
-  ADD COLUMN words_answer text CHECK (length(words_answer) <= 60),
-  ADD COLUMN words_language text CHECK (words_language ~ '^[a-z]{2,3}$'),
-  ADD COLUMN words_english text CHECK (length(words_english) <= 600);
+  -- It is out of the game already, for this reason, and only waits for what players say besides.
+  ADD COLUMN out_why text;
+-- (Existing rows are not read under the lock: 20261231310100 validates it.)
+ALTER TABLE harness.report_items ADD CONSTRAINT report_items_out_why CHECK (length(out_why) <= 600) NOT VALID;
 
--- One reading of one item's words by one maker.
+-- Everything players say is wrong, one by one: what they pressed (n = 0) and up to three things from what they wrote. An item is
+-- closed when none is open. Never a player's own words: the name and the sentence are a reader's, without how to reach anybody
+-- and without the names of the match's players, and both go after 90 days.
+CREATE TABLE harness.report_complaints (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  game text NOT NULL,
+  shelf text NOT NULL,
+  item_id text NOT NULL,
+  -- Null: what was already open when players' words began to be read.
+  report_id uuid,
+  n smallint NOT NULL DEFAULT 0 CHECK (n BETWEEN 0 AND 3),
+  class text NOT NULL CHECK (class IN ('fact_or_question_wrong', 'wrong_answer_accepted', 'answer_refused', 'translation', 'picture_or_name', 'app_fault', 'unclear', 'not_about_content', 'silent', 'unread', 'earlier')),
+  -- Who has it: the two checkers, a person, the second reader, or (closed at once) the check of refused answers.
+  route text NOT NULL CHECK (route IN ('checkers', 'person', 'second', 'refusals')),
+  why text CHECK (length(why) <= 600),
+  name text CHECK (length(name) <= 60),
+  english text CHECK (length(english) <= 240),
+  language text CHECK (language ~ '^[a-z]{2,3}$'),
+  -- The maker of the reader who said so.
+  maker text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  -- When anything about it changed.
+  touched_at timestamptz NOT NULL DEFAULT now(),
+  closed_at timestamptz,
+  -- 'checkers', 'readers', 'refusals', 'gone', or a person's name.
+  closed_by text CHECK (length(closed_by) <= 200),
+  FOREIGN KEY (game, shelf, item_id) REFERENCES harness.report_items (game, shelf, item_id) ON DELETE CASCADE,
+  CONSTRAINT report_complaints_closed CHECK ((closed_at IS NULL) = (closed_by IS NULL)),
+  -- Only two readers of different makers close what one of them called not about our content; a person can too.
+  CONSTRAINT report_complaints_second_maker CHECK (route <> 'second' OR (class = 'not_about_content' AND maker IS NOT NULL))
+);
+CREATE UNIQUE INDEX report_complaints_once ON harness.report_complaints (report_id, n) WHERE report_id IS NOT NULL;
+CREATE INDEX idx_report_complaints_item ON harness.report_complaints (game, shelf, item_id);
+CREATE INDEX idx_report_complaints_words ON harness.report_complaints (created_at) WHERE english IS NOT NULL OR name IS NOT NULL;
+
+-- One reading by one maker: a packet of what players wrote about one item, or, to confirm, one text alone.
 CREATE TABLE harness.report_words (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   game text NOT NULL,
   shelf text NOT NULL,
   item_id text NOT NULL,
-  -- first: everything players wrote. second: only what the first called not about our content, read without knowing that.
   reader text NOT NULL CHECK (reader IN ('first', 'second')),
   agent_slug text NOT NULL REFERENCES harness.agents (slug),
   -- The maker that may not read it: the first reader's.
   not_maker text,
-  -- Whose words they are, in the order of their numbers.
-  reports uuid[] NOT NULL CHECK (cardinality(reports) BETWEEN 1 AND 8),
-  -- What the reader is shown. Emptied when the reading is over.
+  -- Whose words they are, and under which number each stands.
+  reports uuid[] NOT NULL CHECK (cardinality(reports) BETWEEN 1 AND 6),
+  numbers smallint[] NOT NULL,
+  -- Two texts of ours in a packet, [{n, real}]: a real mistake and empty talk. Whoever gets one wrong is not believed.
+  planted jsonb NOT NULL DEFAULT '[]'::jsonb,
+  -- What the reader is shown; and the names of the match's players, which the worker takes out of the answer and shows to nobody.
+  -- Both are emptied when the reading is over.
   input jsonb NOT NULL,
+  names text[] NOT NULL DEFAULT '{}',
   status text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued', 'running', 'done', 'failed', 'cancelled')),
-  error text,
+  -- A code, never a text: an error can quote what a player wrote.
+  error text CHECK (error IN ('no_account', 'busy', 'shut', 'timeout', 'provider', 'schema', 'count', 'planted', 'empty', 'database', 'stopped', 'given_up', 'settled')),
   attempts smallint NOT NULL DEFAULT 0,
   max_attempts smallint NOT NULL DEFAULT 3,
   -- How often the first reading was handed to the other maker, because this one had no account or did not get it done.
@@ -42,19 +81,33 @@ CREATE TABLE harness.report_words (
   -- Copied from the run the database started, never from what a model says of itself.
   maker text,
   model text,
-  -- [{n, class, answer, language, english}], one for each of `reports`. After 90 days only the class and the language stay.
+  -- [{n, language, complaints: [{class, answer, english}]}], until the backend has taken it into report_complaints.
   answers jsonb,
   created_at timestamptz NOT NULL DEFAULT now(),
   started_at timestamptz,
   finished_at timestamptz,
+  taken_at timestamptz,
   FOREIGN KEY (game, shelf, item_id) REFERENCES harness.report_items (game, shelf, item_id) ON DELETE CASCADE,
-  CONSTRAINT report_words_second_is_another_maker CHECK (reader = 'first' OR (not_maker IS NOT NULL AND maker IS DISTINCT FROM not_maker)),
+  CONSTRAINT report_words_numbers CHECK (cardinality(numbers) = cardinality(reports)),
+  -- What closes something is read alone, by another maker.
+  CONSTRAINT report_words_second_alone CHECK (reader = 'first' OR (cardinality(reports) = 1 AND not_maker IS NOT NULL AND maker IS DISTINCT FROM not_maker)),
+  CONSTRAINT report_words_first_planted CHECK (reader = 'second' OR jsonb_array_length(planted) = 2),
   CONSTRAINT report_words_lease CHECK (status <> 'running' OR (lease_token IS NOT NULL AND lease_until IS NOT NULL)),
-  CONSTRAINT report_words_done CHECK (status <> 'done' OR (maker IS NOT NULL AND coalesce(jsonb_array_length(answers) = cardinality(reports), false)))
+  CONSTRAINT report_words_done CHECK (status <> 'done' OR (maker IS NOT NULL AND (answers IS NOT NULL OR taken_at IS NOT NULL))),
+  CONSTRAINT report_words_emptied CHECK (status IN ('queued', 'running') OR (input = '{}'::jsonb AND names = '{}'))
 );
-CREATE UNIQUE INDEX report_words_one_at_a_time ON harness.report_words (game, shelf, item_id) WHERE status IN ('queued', 'running');
+CREATE UNIQUE INDEX report_words_one_packet ON harness.report_words (game, shelf, item_id) WHERE reader = 'first' AND status IN ('queued', 'running');
+CREATE UNIQUE INDEX report_words_one_confirmation ON harness.report_words (reports) WHERE reader = 'second' AND status IN ('queued', 'running');
 CREATE INDEX idx_report_words_live ON harness.report_words (created_at) WHERE status IN ('queued', 'running');
-CREATE INDEX idx_report_words_item ON harness.report_words (game, shelf, item_id, created_at);
+CREATE INDEX idx_report_words_untaken ON harness.report_words (finished_at) WHERE taken_at IS NULL;
+CREATE INDEX idx_report_words_created ON harness.report_words (created_at);
+
+-- What the readings of a Georgian day have cost, in cents. A run that ended badly, or has not ended, says nothing: five.
+CREATE FUNCTION harness.report_words_cents() RETURNS integer
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT coalesce(sum(CASE WHEN status = 'succeeded' THEN greatest(cost_cents, 1) ELSE 5 END), 0)::integer FROM harness.runs
+   WHERE agent_slug IN ('words-reader-claude', 'words-reader-codex') AND started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+$$;
 
 -- Why no reading may start now; null when one may. The caller holds the claim lock, so nobody else takes the last place.
 CREATE FUNCTION harness.report_words_shut() RETURNS text
@@ -65,6 +118,7 @@ LANGUAGE sql VOLATILE SET search_path = '' AS $$
     WHEN coalesce((SELECT n FROM harness.daily_claims WHERE day = (now() AT TIME ZONE 'Asia/Tbilisi')::date), 0) >= s.daily_run_limit THEN 'the runs of the day are used up'
     WHEN (SELECT count(*) FROM harness.runs WHERE agent_slug IN ('words-reader-claude', 'words-reader-codex') AND started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi')
       >= coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.per_day'), 0) THEN 'the readings of the day are used up'
+    WHEN harness.report_words_cents() >= coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.cents_per_day'), 0) THEN 'the money of the day for readings is spent'
     WHEN (SELECT count(*) FROM harness.jobs WHERE status = 'running')
        + (SELECT count(*) FROM harness.runs r WHERE r.status = 'running' AND r.started_at > now() - interval '15 minutes'
              AND NOT EXISTS (SELECT 1 FROM harness.jobs x WHERE x.id = r.job_id AND x.status = 'running')) >= s.max_concurrent_runs THEN 'as many runs as may be are under way'
@@ -95,8 +149,8 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('harness.claim_job'));
 
   UPDATE harness.report_words
-     SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END, error = 'the worker stopped before finishing',
-         input = CASE WHEN attempts < max_attempts THEN input ELSE '{}' END, finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
+     SET status = CASE WHEN attempts < max_attempts THEN 'queued' ELSE 'failed' END, error = 'stopped',
+         input = CASE WHEN attempts < max_attempts THEN input ELSE '{}' END, names = CASE WHEN attempts < max_attempts THEN names ELSE '{}' END, finished_at = CASE WHEN attempts < max_attempts THEN NULL ELSE now() END,
          lease_owner = NULL, lease_token = NULL, lease_until = NULL
    WHERE status = 'running' AND lease_until < now();
   IF harness.report_words_shut() IS NOT NULL THEN RETURN; END IF;
@@ -142,7 +196,8 @@ BEGIN
   RETURN v_id;
 END $$;
 
--- What the reader said. 'stale': the reading was cancelled or lost its lease, and nothing is kept.
+-- What the reader said, already without anybody's address or name. 'stale': the reading was given up or taken over. 'planted': it
+-- got one of our own texts wrong, so none of it is believed, and another reading is made or the packet is given up.
 CREATE FUNCTION harness.report_words_done(p_job uuid, p_token uuid, p_answers jsonb) RETURNS text
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
@@ -153,14 +208,25 @@ BEGIN
   IF NOT FOUND THEN RETURN 'stale'; END IF;
   SELECT * INTO r FROM harness.runs WHERE id = w.run_id AND status = 'succeeded';
   IF NOT FOUND THEN RAISE EXCEPTION 'no finished run stands behind this reading'; END IF;
-  IF (SELECT array_agg((a ->> 'n')::integer ORDER BY (a ->> 'n')::integer) FROM jsonb_array_elements(p_answers) AS a) IS DISTINCT FROM (SELECT array_agg(n) FROM generate_series(1, cardinality(w.reports)) AS n) THEN
-    RAISE EXCEPTION 'a reading has one answer for each text';
+  IF (SELECT array_agg((a ->> 'n')::integer ORDER BY (a ->> 'n')::integer) FROM jsonb_array_elements(p_answers) AS a)
+     IS DISTINCT FROM (SELECT array_agg(n) FROM generate_series(1, cardinality(w.reports) + jsonb_array_length(w.planted)) AS n)
+     OR EXISTS (SELECT 1 FROM jsonb_array_elements(p_answers) AS a WHERE jsonb_array_length(a -> 'complaints') NOT BETWEEN 1 AND 3) THEN
+    RAISE EXCEPTION 'a reading has one answer for each text, with one to three complaints';
   END IF;
-  UPDATE harness.report_words SET status = 'done', answers = p_answers, maker = r.provider, model = r.model, input = '{}', error = NULL, finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE id = p_job;
+  IF EXISTS (SELECT 1 FROM jsonb_array_elements(w.planted) AS p JOIN jsonb_array_elements(p_answers) AS a ON a -> 'n' = p -> 'n'
+              WHERE CASE WHEN (p ->> 'real')::boolean THEN NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a -> 'complaints') AS c WHERE c ->> 'class' IN ('fact_or_question_wrong', 'wrong_answer_accepted'))
+                         ELSE EXISTS (SELECT 1 FROM jsonb_array_elements(a -> 'complaints') AS c WHERE c ->> 'class' <> 'not_about_content') END) THEN
+    PERFORM harness.report_words_back(p_job, p_token, 'planted', 'broken');
+    RETURN 'planted';
+  END IF;
+  UPDATE harness.report_words
+     SET status = 'done', maker = r.provider, model = r.model, input = '{}', names = '{}', error = NULL, finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL,
+         answers = (SELECT jsonb_agg(a ORDER BY (a ->> 'n')::integer) FROM jsonb_array_elements(p_answers) AS a WHERE (a ->> 'n')::smallint = ANY (w.numbers))
+   WHERE id = p_job;
   RETURN 'ok';
 END $$;
 
--- Back to the queue. p_why: 'busy' (a place is free again soon), 'shut' (nothing may run now), 'account' (this maker has no
+-- Back to the queue. p_error: a code. p_why: 'busy' (a place is free again soon), 'shut' (nothing may run now), 'account' (this maker has no
 -- account now) or 'broken'. After the last two a first reading goes to the other maker. One that started no run loses no try.
 CREATE FUNCTION harness.report_words_back(p_job uuid, p_token uuid, p_error text, p_why text, p_not_before timestamptz DEFAULT NULL) RETURNS boolean
 LANGUAGE plpgsql SET search_path = '' AS $$
@@ -174,7 +240,7 @@ BEGIN
   v_over := w.run_id IS NOT NULL AND w.attempts >= w.max_attempts;
   UPDATE harness.report_words
      SET status = CASE WHEN v_over THEN 'failed' ELSE 'queued' END, attempts = CASE WHEN w.run_id IS NULL THEN greatest(attempts - 1, 0) ELSE attempts END,
-         input = CASE WHEN v_over THEN '{}' ELSE input END, finished_at = CASE WHEN v_over THEN now() END, error = left(p_error, 500),
+         input = CASE WHEN v_over THEN '{}' ELSE input END, names = CASE WHEN v_over THEN '{}' ELSE names END, finished_at = CASE WHEN v_over THEN now() END, error = p_error,
          not_before = greatest(coalesce(p_not_before, now()), now() + interval '1 minute'),
          lease_owner = NULL, lease_token = NULL, lease_until = NULL
    WHERE id = p_job;
@@ -200,19 +266,21 @@ END $$;
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('reports.words.on', 'false'::jsonb, 'Reports of players: whether what they wrote is read by an AI without tools, and leads to something. Off: a person reads every one.'),
-  ('reports.words.per_day', '60'::jsonb, 'Reports of players: how many readings of their words may run in a Georgian day, both readers together.')
+  ('reports.words.per_day', '60'::jsonb, 'Reports of players: how many readings of their words may run in a Georgian day, both readers together.'),
+  ('reports.words.cents_per_day', '100'::jsonb, 'Reports of players: what the readings of their words may cost in a Georgian day, in cents, both readers together. Its own line, beside the money of the checkers.')
 ON CONFLICT (key) DO NOTHING;
 
 -- ── security ───────────────────────────────────────────────────────────────
 ALTER TABLE harness.report_words ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON harness.report_words FROM PUBLIC, anon, authenticated;
-GRANT ALL ON harness.report_words TO service_role;
+ALTER TABLE harness.report_complaints ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON harness.report_words, harness.report_complaints FROM PUBLIC, anon, authenticated;
+GRANT ALL ON harness.report_words, harness.report_complaints TO service_role;
 DO $$
 DECLARE
   f regprocedure;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace
-             AND p.proname IN ('report_words_shut', 'report_words_hand_over', 'claim_report_words', 'start_report_words_run', 'report_words_done', 'report_words_back') LOOP
+             AND p.proname IN ('report_words_shut', 'report_words_cents', 'report_words_hand_over', 'claim_report_words', 'start_report_words_run', 'report_words_done', 'report_words_back') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
   END LOOP;

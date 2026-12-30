@@ -151,14 +151,18 @@ export const deskOrders = {
     return orderOf(id, actor);
   },
 
-  /**
-   * What became of a press whose answer got lost: the order, or null, and then it can place none any more, however late it
-   * arrives. So the page knows, and may order again.
-   */
+  /** What is known of a press whose answer has not come. Changes nothing: with neither an order nor `givenUp` it may still be on its way. */
   async press(requestKey: string, actor: Actor) {
     await assertOpen(actor);
-    const id = await locked(async (db) => (await db<Array<{ id: string | null }>>`SELECT harness.local_desk_press(${actor.id}::uuid, ${requestKey}::uuid) AS id`)[0]!.id);
-    return { order: id ? await orderOf(id, actor) : null };
+    const [known] = await sql<Array<{ order_id: string | null; given_up: boolean }>>`SELECT order_id, given_up FROM harness.local_desk_press(${actor.id}::uuid, ${requestKey}::uuid)`;
+    return { order: known!.order_id ? await orderOf(known!.order_id, actor) : null, givenUp: known!.given_up };
+  },
+
+  /** Only when a person says so: the press can place no order any more, however late it arrives. Its order, if it had become one. */
+  async giveUpPress(requestKey: string, actor: Actor) {
+    await assertOpen(actor);
+    const id = await locked(async (db) => (await db<Array<{ id: string | null }>>`SELECT harness.local_desk_give_up_press(${actor.id}::uuid, ${requestKey}::uuid) AS id`)[0]!.id);
+    return { order: id ? await orderOf(id, actor) : null, givenUp: id === null };
   },
 
   async cancel(orderId: string, actor: Actor) {

@@ -1098,6 +1098,11 @@ export const localDesk = {
     return deskOrders.press(requestKey, assertActor(actorInput));
   },
 
+  async giveUpPress(requestKey: string, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    return deskOrders.giveUpPress(requestKey, assertActor(actorInput));
+  },
+
   async cancelOrder(orderId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);

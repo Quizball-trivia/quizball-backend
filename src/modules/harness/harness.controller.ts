@@ -555,6 +555,9 @@ export const harnessController = {
   async localDeskPress(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.press((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
   },
+  async localDeskGiveUpPress(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.giveUpPress((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
+  },
   async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
   },

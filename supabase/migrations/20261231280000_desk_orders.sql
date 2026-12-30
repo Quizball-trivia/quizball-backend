@@ -28,7 +28,7 @@ ALTER TABLE harness.local_desk_orders
 CREATE UNIQUE INDEX local_desk_orders_one_per_press ON harness.local_desk_orders (editor_id, request_key);
 CREATE UNIQUE INDEX local_desk_orders_one_per_idea ON harness.local_desk_orders (idea_id);
 
--- A press whose answer got lost and that was looked for and not found: from then on it can place nothing, however late it comes.
+-- A press whose answer got lost and that a person has given up: from then on it can place nothing, however late it comes.
 CREATE TABLE harness.local_desk_void_presses (
   editor_id uuid NOT NULL,
   request_key uuid NOT NULL,
@@ -203,9 +203,17 @@ BEGIN
   RETURN v_id;
 END $$;
 
--- What became of a press: its order, or null, and then nothing will ever come of it. The caller holds the order lock, as
--- whoever places an order does.
-CREATE FUNCTION harness.local_desk_press(p_editor uuid, p_key uuid) RETURNS uuid
+-- What is known of a press: its order, and whether it was given up. Neither: it may still be on its way. Only looks: another
+-- tab may be sending it at this moment.
+CREATE FUNCTION harness.local_desk_press(p_editor uuid, p_key uuid) RETURNS TABLE (order_id uuid, given_up boolean)
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT (SELECT id FROM harness.local_desk_orders WHERE editor_id = p_editor AND request_key = p_key),
+         EXISTS (SELECT 1 FROM harness.local_desk_void_presses WHERE editor_id = p_editor AND request_key = p_key)
+$$;
+
+-- A person gives a press up: nothing will ever come of it, or it had become an order already, which is said. The caller holds
+-- the order lock, as whoever places an order does.
+CREATE FUNCTION harness.local_desk_give_up_press(p_editor uuid, p_key uuid) RETURNS uuid
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
   v_id uuid;
@@ -311,7 +319,9 @@ DECLARE
   j harness.local_desk_jobs;
 BEGIN
   IF p_lease_seconds IS NULL OR p_lease_seconds NOT BETWEEN 30 AND 3600 THEN RAISE EXCEPTION 'lease must be 30..3600 seconds' USING ERRCODE = '22023'; END IF;
-  IF harness.local_desk_orders_for() = 'off' THEN RETURN; END IF;
+  -- While orders are off nothing is handed out, but a job whose worker stopped is still taken from it: whoever takes the desk
+  -- back waits until none is running.
+  IF harness.local_desk_orders_for() = 'off' AND NOT EXISTS (SELECT 1 FROM harness.local_desk_jobs WHERE status = 'running' AND lease_until < now()) THEN RETURN; END IF;
   PERFORM pg_advisory_xact_lock(hashtext('harness.claim_job'));
 
   -- Jobs whose worker stopped.
@@ -323,6 +333,8 @@ BEGIN
      WHERE id = e.id AND status = 'running' AND lease_until < now() RETURNING * INTO j;
     IF j.status = 'failed' THEN PERFORM harness.local_desk_gave_up(j.id, 'broken'); END IF;
   END LOOP;
+  IF harness.local_desk_orders_for() = 'off' THEN RETURN; END IF;
+
   -- Yesterday's ideas come too late, and nobody waits longer than two days for an order.
   UPDATE harness.local_desk_jobs SET status = 'failed', error = 'its day is over', finished_at = now() WHERE kind = 'local_ideas' AND status = 'queued' AND idea_day < v_local::date;
   FOR e IN SELECT id FROM harness.local_desk_orders WHERE state IN ('queued', 'running') AND created_at < now() - interval '48 hours' ORDER BY id FOR UPDATE LOOP
@@ -595,7 +607,7 @@ DECLARE
   f regprocedure;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace
-             AND p.proname IN ('local_desk_whole', 'local_desk_orders_for', 'local_desk_place', 'local_desk_press', 'local_desk_shut', 'local_desk_goes_on', 'local_desk_end', 'local_desk_asked', 'local_desk_next_round', 'local_desk_settle', 'local_desk_gave_up', 'claim_local_desk_job', 'start_local_desk_run', 'local_desk_job_done', 'local_desk_job_back', 'local_desk_cancel') LOOP
+             AND p.proname IN ('local_desk_whole', 'local_desk_orders_for', 'local_desk_place', 'local_desk_press', 'local_desk_give_up_press', 'local_desk_shut', 'local_desk_goes_on', 'local_desk_end', 'local_desk_asked', 'local_desk_next_round', 'local_desk_settle', 'local_desk_gave_up', 'claim_local_desk_job', 'start_local_desk_run', 'local_desk_job_done', 'local_desk_job_back', 'local_desk_cancel') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
   END LOOP;

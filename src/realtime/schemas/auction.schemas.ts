@@ -82,6 +82,12 @@ export const auction2LotActionSchema = z.object({
   lotId: z.string().min(1).max(64),
 });
 
+export const auction2DealSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  lotId: z.string().min(1).max(64),
+  pick: z.enum(['named', 'mystery']),
+});
+
 export const auction2MatchRefSchema = z.object({
   matchId: z.string().min(1).max(64),
 });

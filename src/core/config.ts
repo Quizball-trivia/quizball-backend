@@ -426,6 +426,14 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * Auction 2.0, on trial (owner 2026-12-30): the last manager who needs a player in a line chooses between one he sees
+   * and a mystery player, instead of being handed whoever comes up. Matches keep the rule they were made with.
+   */
+  AUCTION_LAST_DEAL_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
    * Auction packs (owner 2026-12-16): with this and REAL_MONEY_ENABLED on, every Auction 2.0 pack outside
    * AUCTION_FREE_PACKS is hosted only by someone who bought it (sold as `auction_pack` store products). Off: every pack
    * is free, as before. Only friendly rooms are gated: ranked, the online queue and practice draw every pack in the rotation.

@@ -4,6 +4,7 @@ import { isComputerRun } from '../../modules/auction/v2/auction2.rules.js';
 import { dressAuctionManagers } from './auction-manager-kits.js';
 import { trackAuctionMatchStarted } from '../../core/analytics/game-events.js';
 import { harnessDelayMs, isHarnessFastTimers } from '../../core/harness-timing.js';
+import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import {
   resolveAuctionContext,
@@ -36,6 +37,7 @@ import {
   AUCTION2_LOT_RESULT_MS,
   AUCTION2_PACK_DRAFT,
   AUCTION2_SILENT,
+  AUCTION2_LAST_DEAL,
   AUCTION2_SEAT_COUNT,
   auction2FormatOf,
   auction2TournamentDurationMs,
@@ -54,6 +56,7 @@ import {
   reviseTournament,
   nextChangeMatchday,
   applyClockExpiry,
+  applyDeal,
   applyForfeit,
   applyOut,
   createAuction2Match,
@@ -89,6 +92,7 @@ import { Auction2TransferError, chooseTransfer, closeTransferWindow } from '../.
 import type {
   Auction2BanPackPayload,
   Auction2BidPayload,
+  Auction2DealPayload,
   Auction2ReactPayload,
   Auction2SpeedPayload,
   Auction2FormationPayload,
@@ -150,6 +154,8 @@ const BID_CLOCK_MS = harnessDelayMs(AUCTION2_BID_CLOCK_MS, 500);
 const RAISE_CLOCK_MS = harnessDelayMs(AUCTION2_RAISE_CLOCK_MS, 300);
 const DUEL_CLOCK_MS = harnessDelayMs(AUCTION2_DUEL_CLOCK_MS, 300);
 const AWAY_FOLD_MS = FAST ? 60 : AUCTION2_AWAY_FOLD_MS;
+/** The last deal waits a little longer for him: a short drop must not cost him his choice. */
+const AWAY_DEAL_MS = FAST ? 60 : 6_000;
 const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
@@ -169,7 +175,7 @@ const BOT_CLOCK_MARGIN_MS = FAST ? 120 : 900;
 
 const lotResultMs = (lot: Auction2MatchState['currentLot']): number => (
   // The silent auction's numbers are turned over first.
-  FAST ? 40 : lot?.silentFrom ? AUCTION2_SILENT.resultMs : AUCTION2_LOT_RESULT_MS[lot?.resolution ?? 'assigned']
+  FAST ? 40 : lot?.silentFrom ? AUCTION2_SILENT.resultMs : lot?.deal?.pick ? AUCTION2_LAST_DEAL.resultMs : AUCTION2_LOT_RESULT_MS[lot?.resolution ?? 'assigned']
 );
 const tournamentMs = (state: Auction2MatchState): number => {
   if (FAST) return 150;
@@ -308,7 +314,7 @@ async function scheduleBots(state: Auction2MatchState, now: Date): Promise<void>
   // moment after the lot opens (or after he dropped). The leader cannot fold; his bid stands.
   await Promise.all(state.seats.filter((seat) => awayFolds(state, seat)).map(async (seat) => {
     const since = Math.max(Date.parse(lot.startedAt), Date.parse(seat.awaySince ?? lot.startedAt));
-    const dueAt = Math.max(now.getTime() + 20, (Number.isFinite(since) ? since : now.getTime()) + AWAY_FOLD_MS);
+    const dueAt = Math.max(now.getTime() + 20, (Number.isFinite(since) ? since : now.getTime()) + (lot.deal ? AWAY_DEAL_MS : AWAY_FOLD_MS));
     await scheduleRealtimeTimer('auction2_bot', `${state.matchId}:${seat.seatId}`, new Date(dueAt), {
       kind: 'auction2_bot', matchId: state.matchId, lotId: lot.lotId, seatId: seat.seatId, stateVersion: state.version,
     });
@@ -742,6 +748,12 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
     const decision = decideAuction2Bot(current, payload.seatId, BOT_TIMING);
     if (decision.action === 'wait') return skipAuction2(null);
     try {
+      if (decision.action === 'deal') {
+        return saveAuction2(
+          applyDeal(current, payload.seatId, decision.pick, context),
+          (saved) => ({ kind: 'saved' as const, before: current, saved, amount: null })
+        );
+      }
       if (decision.action === 'out') {
         return saveAuction2(
           applyOut(current, payload.seatId, context),
@@ -919,6 +931,7 @@ export async function startAuction2MatchForHumans(
       managers: (friendly ? friendly.managers : true) && await hasManagers(category.id),
       seatCount,
       silentAuction: friendly ? friendly.silentAuction : true,
+      lastDeal: config.AUCTION_LAST_DEAL_ENABLED,
       ...(friendly ? { hostUserId: friendly.hostUserId } : {}),
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
@@ -1064,6 +1077,7 @@ export async function handleAuction2Bid(
       const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
       // A page from before the silent auction shows it as any lot: its opening bid must not become his one number.
       if (current.currentLot?.silentFrom && !input.sealed) throw new Auction2ActionError('auction2_bid_failed', 'Reload the page to take part in the silent auction');
+      if (current.currentLot?.deal) throw new Auction2ActionError('auction2_bid_failed', 'There is nobody to bid against: choose one of the two cards');
       refuseBidWithReason(current, seat, input.amount);
       return saveAuction2(applyBid(back(current, seat, context, socket), seat.seatId, input.amount, context), (saved) => ({
         before: current, saved, seatId: seat.seatId,
@@ -1331,6 +1345,31 @@ export async function handleAuction2Transfer(
     confirmChoice(socket, result.saved, result.seatId);
   } catch (error) {
     emitError(socket, error, { action: 'transfer', matchId: input.matchId });
+  }
+}
+
+export async function handleAuction2Deal(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  input: Auction2DealPayload
+): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const result = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireOpenLotFor(current, userId, input.lotId, context.now());
+      const deal = current.currentLot?.deal;
+      if (!deal || deal.seatId !== seat.seatId) throw new Auction2ActionError('auction2_deal_failed', 'It is not your choice to make');
+      return saveAuction2(applyDeal(back(current, seat, context, socket), seat.seatId, input.pick, context), (saved) => ({ before: current, saved }));
+    }, {
+      now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'deal',
+    });
+    await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+  } catch (error) {
+    emitError(socket, error, { action: 'deal', matchId: input.matchId });
   }
 }
 

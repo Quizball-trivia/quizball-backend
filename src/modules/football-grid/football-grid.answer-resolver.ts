@@ -1,8 +1,8 @@
 import { foldArabic } from '../../lib/arabic-fold.js';
 import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
 import { NAME_RULES, nameList, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
-import { isPartOfName, listedSpelling } from '../name-reader/listed-spelling.js';
-import { boundedTypoDistance, PARTICLES } from '../name-reader/name-text.js';
+import { listedInPlace, mayBePartOfName } from '../name-reader/listed-spelling.js';
+import { boundedTypoDistance, compact, normalizeAnswer, PARTICLES } from '../name-reader/name-text.js';
 import type {
   FootballGridAliasRecord,
   FootballGridResolvedAnswer,
@@ -613,7 +613,7 @@ interface Found {
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
   const names = input.names === undefined ? currentFootballerNames() : input.names;
   const read = readAnywhere(input, names);
-  return names && madeNothing(read) ? readInPlace(input, read, names) : read;
+  return names && isRefusal(read) ? readInPlace(input, read, names) : read;
 }
 
 function readAnywhere(input: FootballGridAnswerInput, names: FootballerNames | null): FootballGridResolvedAnswer {
@@ -621,34 +621,44 @@ function readAnywhere(input: FootballGridAnswerInput, names: FootballerNames | n
   return read.outcome === 'wrong' && read.normalizedInput && names ? readAsWellKnown(input, read, names) : read;
 }
 
-const madeNothing = (read: FootballGridResolvedAnswer): boolean => read.outcome === 'wrong' && read.diagnostics.reason === 'no_matching_alias';
+/** Nobody right for the square, or only a slip near one of them and near somebody else. */
+const isRefusal = ({ outcome, diagnostics: { reason } }: FootballGridResolvedAnswer): boolean =>
+  (outcome === 'wrong' && reason !== 'empty_input') || reason === 'multiple_typo_candidates';
 
-/** A text nobody is known by, listed for a footballer only where he is right (`listedSpelling`): among all who are right for the square, used ones too. */
+/**
+ * A refused text that is listed for a footballer only where he is right (`listedInPlace`), whoever outside the square it was
+ * taken for. Everybody right for the square is as right as he is, so another of that name does not stop it; only one who is
+ * played already does, as with any shared name: the player may mean that one again, and is asked for more.
+ */
 function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
   const { universe } = input;
-  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || !universe.complete?.() || namesPending(names, input.submittedText)) return read;
+  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || !universe.complete?.()) return read;
   const valid = new Set(input.validPlayerIds);
-  const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => valid.has(player.playerId));
+  const used = new Set(input.usedPlayerIds);
+  const board = input.boardPlayerNames ?? input.validPlayerNames ?? [];
   const keyOf = (name: string): string => footballGridMatchKey(normalizeFootballGridAnswer(name));
-  // Whose whole name it is, of everybody, when he is right here: not who has it as a nickname, and nobody when two men are called so.
+  // A footballer the release has under another id than the board is found by his name: whose whole name it is, of everybody,
+  // when he is right here. Not who has it as a nickname, and nobody when two men are called so: whose text it is cannot be told.
   const theOneCalled = (key: string): string | null => {
-    const board = input.boardPlayerNames ?? input.validPlayerNames ?? [];
     const called = [...new Set((key ? universe.holders(key) : []).map((holder) => holder.playerId))]
       .filter((id) => universe.isWholeName?.(id, key) || board.some((player) => player.playerId === id && keyOf(player.nameEn) === key));
     return called.length === 1 && valid.has(called[0]!) ? called[0]! : null;
   };
-  const him = listedSpelling(names, input.submittedText, {
-    from: 'inPlace',
-    unread: (text) => madeNothing(text === input.submittedText ? read : readAnywhere({ ...input, submittedText: text }, names)),
-    mine: (pids) => pids.flatMap((pid) => theOneCalled(keyOf(names.player!(pid)?.name ?? '')) ?? []),
-    called: (key) => men.filter((player) => [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr, ...(universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)]
-      .some((name) => name && isPartOfName(name, key))).map((player) => player.playerId),
-  });
-  if (him === null) return read;
+  const mine = (pids: readonly string[]) => pids.flatMap((pid) => (valid.has(pid) ? pid : theOneCalled(keyOf(names.player!(pid)?.name ?? '')) ?? []));
+  const his = listedInPlace(names, input.submittedText, { mine });
+  if (his.length === 0) return read;
+  // Written without its spaces it may be the name of another one who is right here: then it means him, not this one.
+  const text = compact(normalizeAnswer(input.submittedText));
+  const plain = readAnywhere({ ...input, submittedText: text }, names);
+  if (plain.playerId !== null && !his.includes(plain.playerId)) return read;
+  const everywhere = new Set(mine((names.spelled?.(text) ?? []).flatMap((pid) => names.player!(pid)?.records ?? [pid])));
+  const played = board.filter((player) => used.has(player.playerId) && valid.has(player.playerId)
+    && (everywhere.has(player.playerId) || [...ownNames(player), ...(universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)].some((name) => mayBePartOfName(name, text))));
+  const meant = new Set([...his, ...played.map((player) => player.playerId)]);
   return classifyCandidates({
-    candidates: [universeRecord({ playerId: him, raw: read.normalizedInput })],
-    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
-    method: 'safe_typo', players: men.filter((player) => player.playerId === him), renown: input.renown,
+    candidates: [...meant].map((playerId) => universeRecord({ playerId, raw: read.normalizedInput })),
+    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: used, normalizedInput: read.normalizedInput,
+    method: 'safe_typo', players: board.filter((player) => meant.has(player.playerId)), renown: input.renown,
   });
 }
 

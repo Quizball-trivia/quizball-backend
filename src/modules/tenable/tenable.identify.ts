@@ -15,7 +15,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 8;
+export const TENABLE_JUDGE_VERSION = 9;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -855,16 +855,21 @@ function boardList(directory: Directory, board: object, eids: () => readonly str
   return made;
 }
 
-/** The footballer of a board a text means there though not everywhere (`namedInPlace`); `unread`: the game makes nothing of it. */
-export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, unread: (text: string) => boolean): string | null {
+/**
+ * The footballer of a board a text means there though not everywhere (`namedInPlace`), found already or not. Ask it for a text
+ * the game takes for nobody on the board. `takes`: whom of the board the game would take a text for with nobody found yet.
+ * Another holder of the name on the board stops it, by the directory's own books too.
+ */
+export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, takes: (text: string) => string | null): string | null {
   const names = currentFootballerNames();
   if (!names?.inPlace?.(text).length || TEAM_KINDS.has(directory.kind)) return null;
   const held = boardList(directory, board, eids);
   const { eids: all } = held;
   // The ids of coaches are not the release's: they are found by their names.
   if (directory.kind !== 'player') held.byName ??= nameList(all.map((eid) => ({ ...nameEntry(directory, eid), pid: undefined })), { people: true });
-  const at = namedInPlace(held.byName ?? held.list, text, names, unread);
-  if (at === null) return null;
+  const placeOf = (eid: string): number[] => { const his = new Set(directory.entity(eid)?.records ?? [eid]); return all.flatMap((other, i) => (his.has(other) ? [i] : [])); };
+  const [at] = namedInPlace(held.byName ?? held.list, text, names, { takes: (typed) => [takes(typed) ?? [], directory.namesakes(typed)].flat().flatMap(placeOf) });
+  if (at === undefined) return null;
   // Found by his name, he is the one footballer called so, and the text is that one's.
   if (held.byName) {
     const called = names.holders(directory.entity(all[at]!)?.name ?? '');
@@ -1007,12 +1012,22 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
 
 /**
  * The list's own judge, and for a text it cannot place, or takes for somebody not on the list, the shared reader: it can
- * only turn that into an open slot, never a costly answer into a free one.
+ * only turn that into an open slot, never a costly answer into a free one. Then a text listed for a man of the list only
+ * where he is an answer (`ownOfBoard`): it is him, whoever off the list it was taken for, and said again it is "already said".
  */
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
-  if (picked || own.kind === 'right' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
+  if (picked || own.kind === 'right') return own;
   const slots = eidsOf(list);
+  const inPlace = (): Verdict | null => {
+    const eid = ownOfBoard(directory, list, () => slots, text, (typed) => {
+      const said = judgeByDirectory(directory, list, new Set(), typed);
+      return said.kind === 'right' ? said.eid : readOnBoard(directory, list, () => slots, typed);
+    });
+    const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
+    return slot < 0 ? null : { kind: found.has(slot) ? 'repeat' : 'right', slot, eid: slots[slot]! };
+  };
+  if (own.kind === 'wrong' && paid?.has(own.eid)) return inPlace() ?? own;
   if (TEAM_KINDS.has(directory.kind)) {
     const slot = partOfOpenSlot(directory, list, found, text);
     return slot === null ? own : { kind: 'right', slot, eid: slots[slot] };
@@ -1020,10 +1035,11 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
   if (own.kind === 'repeat') return own;
   const again = saidAgain(directory, list, found, text);
   if (again) return again;
-  const unread = (typed: string): boolean => judgeByDirectory(directory, list, found, typed, null, paid).kind === 'unknown' && readOnBoard(directory, list, () => slots, typed) === null;
-  const eid = readOnBoard(directory, list, () => slots, text) ?? (own.kind === 'unknown' ? ownOfBoard(directory, list, () => slots, text, unread) : null);
+  const eid = readOnBoard(directory, list, () => slots, text);
   const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
   if (slot >= 0 && !found.has(slot)) return { kind: 'right', slot, eid: slots[slot] };
+  const his = inPlace();
+  if (his) return his;
   return own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) ?? own : own;
 }
 

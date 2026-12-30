@@ -78,12 +78,12 @@ beforeEach(() => {
 });
 
 describe('which computer players have the Toxic Cards', () => {
-  it('gives most of them the pack, a quarter some emotes and the rest nothing, each always the same', () => {
+  it('gives a third of them the pack, a quarter some emotes and the rest nothing, each always the same', () => {
     const all = ids.map((id) => botToxicOf(id, true));
     const pack = all.filter((bot) => bot.celebration).length / ids.length;
     const some = all.filter((bot) => !bot.celebration && bot.emotes.length > 0).length / ids.length;
-    expect(pack).toBeGreaterThan(0.55);
-    expect(pack).toBeLessThan(0.65);
+    expect(pack).toBeGreaterThan(0.28);
+    expect(pack).toBeLessThan(0.38);
     expect(some).toBeGreaterThan(0.2);
     expect(some).toBeLessThan(0.3);
     expect(new Set(all.map((bot) => bot.celebration)).size).toBe(DARK_ART_GOALS.length + 1);

@@ -633,7 +633,7 @@ const configSchema = z.object({
     .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
     .pipe(z.array(z.string().uuid()).max(5)),
 
-  // Accounts that see a player's rating from the start of his lot in ranked Auction, before anybody else at the
+  // Accounts that see a player's rating from the start of his lot in Auction, before anybody else at the
   // table does: user ids, comma separated. Default: nobody.
   AUCTION_RATING_VIEWERS: z
     .string()

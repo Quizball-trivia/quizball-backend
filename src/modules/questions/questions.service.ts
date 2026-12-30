@@ -251,10 +251,10 @@ export const questionsService = {
 
     // Use atomic update when payload is provided
     if (normalizedPayload !== undefined) {
-      updatedQuestion = await questionsRepo.updateWithPayload(id, data, normalizedPayload);
+      updatedQuestion = await questionsRepo.updateWithPayload(id, data, normalizedPayload, existing);
     } else {
       // No payload update - just update question fields
-      const question = await questionsRepo.update(id, data);
+      const question = await questionsRepo.update(id, data, existing);
       if (!question) {
         throw new NotFoundError('Question not found');
       }
@@ -316,7 +316,8 @@ export const questionsService = {
       }, existing.status === 'published' ? existing : undefined);
     }
 
-    await questionsRepo.updateStatus(id, status);
+    // Only what passed the check above goes live. (Taking one out never waits for that.)
+    await (status === 'published' ? questionsRepo.updateStatus(id, status, existing) : questionsRepo.updateStatus(id, status));
     invalidateCategoryCache();
 
     logger.info({ questionId: id, status }, 'Updated question status');
@@ -653,8 +654,7 @@ export const questionsService = {
 
     for (const group of duplicateGroups) {
       const duplicateQuestions = group.question_ids
-        .map(id => questionMap.get(id))
-        .filter((q): q is QuestionWithPayload => q != null); // != null checks both null and undefined
+        .flatMap((id): QuestionWithPayload[] => { const q = questionMap.get(id); return q ? [q] : []; });
 
       if (duplicateQuestions.length <= 1) continue;
 

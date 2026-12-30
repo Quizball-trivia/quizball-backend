@@ -20,6 +20,7 @@ export {
   agentScheduleSchema,
   reviewQuestionIdParamSchema,
   updateReviewQuestionBodySchema,
+  approveQuestionBodySchema,
   agentReviewItemSchema,
   type SpawnJobBody,
   type JobIdParam,
@@ -39,5 +40,6 @@ export {
   type AgentSchedule,
   type ReviewQuestionIdParam,
   type UpdateReviewQuestionBody,
+  type ApproveQuestionBody,
   type AgentReviewItem,
 } from './agents.schemas.js';

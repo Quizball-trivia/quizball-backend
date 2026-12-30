@@ -18,6 +18,7 @@ import {
   type EditionLocale,
   type EditionTextField,
 } from './campaign-quizzes.editions.js';
+import { bankChange } from '../room/content-checks.js';
 import { existingOptionText, withKeptTranslations } from './campaign-quizzes.questions.js';
 
 const RELATED_EDITION_FIELDS = ['breadcrumb_label', 'hero_image_alt'] as const;
@@ -1113,8 +1114,7 @@ export const campaignQuizzesRepo = {
     options: CampaignQuizAdminWriteOptions = {},
   ): Promise<void> {
     const values = pageValues(input);
-    await withConflictErrors(() => sql.begin(async (transaction) => {
-      const tx = transaction as unknown as typeof sql;
+    await withConflictErrors(() => bankChange(async (tx) => {
       await tx`
         INSERT INTO campaign_quizzes (
           slug, title, internal_name, page_category, question_source, question_set_slug,
@@ -1165,8 +1165,8 @@ export const campaignQuizzesRepo = {
       ? input.slug
       : input.question_set_slug;
 
-    await withConflictErrors(() => sql.begin(async (transaction) => {
-      const tx = transaction as unknown as typeof sql;
+    // (The publish lock before the page's row too: a checker who takes a question off writes to its pages under that lock.)
+    await withConflictErrors(() => bankChange(async (tx) => {
       const [before] = await tx<Pick<CampaignQuizRow, 'status' | 'published_at' | 'version' | 'managed_by' | 'last_reviewed_at'>[]>`
         SELECT status, published_at, version, managed_by, last_reviewed_at FROM campaign_quizzes
         WHERE slug = ${currentSlug}
@@ -1301,8 +1301,7 @@ export const campaignQuizzesRepo = {
     userId: string,
     remove: boolean,
   ): Promise<void> {
-    await sql.begin(async (transaction) => {
-      const tx = transaction as unknown as typeof sql;
+    await bankChange(async (tx) => {
       await tx`
         INSERT INTO campaign_quiz_routes (old_slug, status_code, target_slug, created_by)
         VALUES (

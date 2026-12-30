@@ -5,6 +5,7 @@ import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js'
 import { gptGap } from './harness.gpt-gap.js';
 import { notImportedItemSql } from './harness.import-origin.js';
 import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
+import { bankChange } from '../room/content-checks.js';
 
 type Db = typeof sql;
 
@@ -379,8 +380,9 @@ export const harnessRepo = {
    * Returns null when the item moved since it was read.
    */
   async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again' | 'use'; note: string; by: string }) {
-    return sql.begin(async (t) => {
-      const tx = t as unknown as Db;
+    // A flagged question leaves the bank, and Kick Off with it.
+    const change = <T>(work: (tx: Db) => Promise<T>) => (a.action === 'flag' ? bankChange(work) : sql.begin((t) => work(t as unknown as Db)) as Promise<T>);
+    return change(async (tx) => {
       const [it] = await tx<Array<{ stage: string; version: number; question_id: string | null; last_issues: unknown }>>`
         SELECT stage, version, question_id, last_issues FROM harness.items WHERE id = ${a.itemId} FOR UPDATE`;
       if (!it) return { ok: false as const, reason: 'not_found' };

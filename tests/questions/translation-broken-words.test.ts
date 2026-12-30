@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => {
 });
 vi.mock('../../src/core/logger.js', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: h.warned } }));
 vi.mock('../../src/modules/questions/translation.provider.js', () => ({ getTranslationProvider: () => ({ isConfigured: () => true, translateQuestions: h.questions, translateCategories: h.categories }) }));
-vi.mock('../../src/modules/questions/questions.repo.js', () => ({ questionsRepo: { getByIds: async (ids: string[]) => new Map(ids.map((id) => [id, { id, prompt: { en: 'Who won the cup?' }, explanation: null, payload: h.payload }])) } }));
+vi.mock('../../src/modules/questions/questions.repo.js', () => ({ holdAsRead: async () => true, questionsRepo: { getByIds: async (ids: string[]) => new Map(ids.map((id) => [id, { id, prompt: { en: 'Who won the cup?' }, explanation: null, payload: h.payload }])) } }));
 vi.mock('../../src/modules/categories/categories.repo.js', () => ({ categoriesRepo: { listByIds: async (ids: string[]) => ids.map((id) => ({ id, name: { en: 'Moon cups' } })) } }));
 const { translationService } = await import('../../src/modules/questions/translation.service.js');
 

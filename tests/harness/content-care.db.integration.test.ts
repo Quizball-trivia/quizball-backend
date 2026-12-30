@@ -253,13 +253,13 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     }
   });
 
-  it('a copy whose question was taken off meanwhile does not go in, also when a load of the pool put it on the list again', async () => {
+  it.each(['by a person, in the checkers’ window', 'on its own page'])('a copy whose question was taken off meanwhile (%s) does not go in, also when a load of the pool put it on the list again', async (how) => {
     const id = randomUUID();
     const copy = `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
     const payload = { id: copy, category, prompt: L('Which harbour side won the drowned cup?'), options: OPTIONS.map(L), correctIndex: 2 };
     try {
       await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'archived', ${db.sql.json(payload.prompt)})`;
-      await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_at, off_reason, off_by) VALUES (${id}::uuid, now(), now(), now(), 'Taken out by Ada', 'Ada')`;
+      if (how !== 'on its own page') await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_at, off_reason, off_by) VALUES (${id}::uuid, now(), now(), now(), 'Taken out by Ada', 'Ada')`;
       await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${copy}, 'easy', 'f-off', ${db.sql.json(payload)}, ARRAY['mcq'], false)`;
       await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${copy}, ${contentHash(payload)})`;
       await contentCare.runDue(); await answer(() => undefined); await contentCare.runDue();

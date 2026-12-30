@@ -197,6 +197,11 @@ export type ReviewQuestionIdParam = z.infer<typeof reviewQuestionIdParamSchema>;
 // Editor fix-ups: replace the prompt and/or the type-specific payload. The
 // payload is validated loosely — its shape varies per question type and the
 // editor only changes text leaves.
+const versionText = z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d{1,6})?[+-]\d{2}(:\d{2})?$/);
+/** `seen`: what the review queue gave as `seen` with the question that was on the screen. Without it only a change during the approval itself is noticed. */
+export const approveQuestionBodySchema = z.object({ seen: z.object({ questionAt: versionText, payloadAt: versionText.nullable() }).optional() }).default({});
+export type ApproveQuestionBody = z.infer<typeof approveQuestionBodySchema>;
+
 export const updateReviewQuestionBodySchema = z
   .object({
     prompt: z.object({ en: z.string(), ka: z.string() }).optional(),
@@ -206,6 +211,8 @@ export const updateReviewQuestionBodySchema = z
 export type UpdateReviewQuestionBody = z.infer<typeof updateReviewQuestionBodySchema>;
 
 export const agentReviewItemSchema = z.object({
+  /** Sent back with the approval, so that nothing is approved that was not on the screen. */
+  seen: z.object({ questionAt: z.string(), payloadAt: z.string().nullable() }),
   id: z.string(),
   type: z.string(),
   difficulty: z.string(),

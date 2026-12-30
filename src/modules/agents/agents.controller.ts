@@ -16,6 +16,7 @@ import type {
   UpdateScheduleBody,
   ReviewQuestionIdParam,
   UpdateReviewQuestionBody,
+  ApproveQuestionBody,
 } from './agents.schemas.js';
 
 // Admin controller for the CMS Agents section. Thin HTTP ↔ service layer.
@@ -99,7 +100,7 @@ export const agentsController = {
 
   async approveQuestion(req: Request, res: Response): Promise<void> {
     const { questionId } = req.validated.params as ReviewQuestionIdParam;
-    await agentsService.approveQuestion(questionId);
+    await agentsService.approveQuestion(questionId, (req.validated.body as ApproveQuestionBody).seen);
     res.status(204).send();
   },
 

@@ -353,7 +353,9 @@ describe('Questions API', () => {
       expect(response.body.status).toBe('published');
       expect(questionsRepo.updateStatus).toHaveBeenCalledWith(
         mockQuestion.id,
-        'published'
+        'published',
+        // As it was read: nothing goes live that was changed meanwhile.
+        expect.objectContaining({ id: mockQuestion.id })
       );
     });
   });

@@ -512,6 +512,28 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect((await db.sql`SELECT game_id FROM partner_content_pool WHERE active`).map((r) => r.game_id)).toEqual(['true-false']);
   });
 
+  it('a removal by hand that is over is nobody\'s inheritance: the checkers take off, a person keeps, as if it had never been', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qh', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await questionChecker.takeOut(id, 'Ada');
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+    // Doubted three times: a person can still say that it stays.
+    await db.sql`UPDATE harness.question_watch SET doubts = 3, asked_at = now(), seen_at = now() + interval '1 minute' WHERE question_id = ${id}::uuid`;
+    expect((await questionChecker.status()).doubts).toMatchObject([{ id }]);
+    await questionChecker.putBack(id, 'Bo');
+    expect((await questionChecker.status()).doubts).toEqual([]);
+    // Out by hand and published once more, then taken off as doubtful: only that is put back, not the copy of before.
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`DELETE FROM content_checks WHERE item_id = ${id}`;
+    await questionChecker.takeOut(id, 'Ada');
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+    expect(await db.sql.begin((tx) => takeOffDoubted(tx as never, id, 'untrue'))).toBe('off');
+    const [w] = await db.sql<Array<{ off_by: string | null; off_with: { pool: string[] } }>>`SELECT off_by, off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
+    expect(w).toMatchObject({ off_by: null, off_with: { pool: [] } });
+    await questionChecker.putBack(id, 'Bo');
+    expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`)[0]!.enabled).toBe(false);
+  });
+
   it('a repair an older server ordered for a question a person took out never brings it back', async () => {
     const id = ids[0]!;
     const { decideRepair } = await import('../../src/modules/harness/harness.question-repairs.js');

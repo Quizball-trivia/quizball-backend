@@ -247,7 +247,8 @@ async function takeOff(tx: Db, id: string, reason: string, /** A person's name: 
   const partner = await tx<Array<{ partner_slug: string; game_id: string }>>`UPDATE partner_content_pool SET active = false WHERE active AND question_id = ${id}::uuid RETURNING partner_slug, game_id`;
   await warnThin(tx, pool.map((p) => p.item_id));
   // Taken off before and republished by hand in between: what went off with it then still belongs to it.
-  const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
+  // (Not what a person took out by hand: that is over once it was published again, and what stayed off then is theirs.)
+  const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid AND off_by IS NULL`;
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
   // (A copy that goes off only now reads as the question does now, not as it did then.)
   const first = before?.off_with && (before.off_with.pool.length > 0 || pool.length === 0) ? before.off_with : null;
@@ -519,8 +520,6 @@ export const questionChecker = {
       const is = await byHand(tx, id);
       if (!row || !is.can) throw new ConflictError(is.why ?? THERE_ONLY);
       if (!closedQuestion(row)) throw new ConflictError('It has no English text or not exactly one right option: correct it first');
-      // Taken out by hand before and published again on its own page: that removal is over, and what it switched off stays as it is.
-      await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL WHERE question_id = ${id}::uuid AND off_by IS NOT NULL`;
       // Never asked by the checkers: still so, and first in line, once it is back.
       await tx`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${id}::uuid, ${NEVER}, ${NEVER}) ON CONFLICT (question_id) DO NOTHING`;
       if ((await takeOff(tx, id, `Taken out by ${name}`, name)) !== 'off') throw new ConflictError(CHANGED);
@@ -565,6 +564,8 @@ export const questionChecker = {
   /** The same in a transaction of the caller, who calls `forget` once it is in. Says what stayed off, if anything. */
   async putBackIn(tx: Db, id: string, by: string): Promise<string | null> {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+    // Taken out by hand and published again on its own page: that removal is over.
+    await tx`UPDATE harness.question_watch w SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL FROM questions q WHERE w.question_id = ${id}::uuid AND q.id = w.question_id AND w.off_by IS NOT NULL AND q.status = 'published'`;
     const [w] = await tx<Array<{ off_with: OffWith | null; off_at: Date | null; off_by: string | null; seen_at: Date }>>`SELECT off_with, off_at, off_by, seen_at FROM harness.question_watch WHERE question_id = ${id}::uuid AND (off_at IS NOT NULL OR doubts >= ${DOUBTS}) FOR UPDATE`;
     if (!w) throw new NotFoundError('This question does not wait for a person');
     if (w.off_by) throw new ConflictError(`${w.off_by} took it out: it goes back from its own window`);

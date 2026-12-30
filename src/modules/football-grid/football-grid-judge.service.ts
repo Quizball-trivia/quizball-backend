@@ -205,7 +205,7 @@ async function readVersionData(versionId: string, waitedMs: number): Promise<Ver
   const names = await loadFootballGridAnswerListNames(versionId, bases);
   const { aliasesByPlayer } = names;
   // Fully loaded before any verdict: unlike the live index there is no "still loading" window that switches typos off.
-  const namesakes: FootballGridNameUniverse = { holders: (key) => names.namesakes.get(key) ?? [], pending: () => false };
+  const namesakes: FootballGridNameUniverse = { holders: (key) => names.namesakes.get(key) ?? [], pending: () => false, complete: () => true };
   const [canonicalOf, renown] = await Promise.all([
     footballGridEligibilityRepo.getPlayerIdentities(versionId), footballGridEligibilityRepo.getRenown(versionId),
   ]);

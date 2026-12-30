@@ -93,8 +93,9 @@ CREATE TABLE harness.local_desk_questions (
   -- As the game keeps them: [{id, text: {en, ka, …}, is_correct}].
   options jsonb NOT NULL CHECK (jsonb_typeof(options) = 'array'),
   why_local text NOT NULL CHECK (length(btrim(why_local)) BETWEEN 1 AND 500),
-  -- {url, title, quote}: the checker's page and the sentence as code found it there. `passage`: what the page says around
-  -- it, all that the next reader gets.
+  -- {url, title, quote, heading?}: the checker's page and the one sentence or table row as code found it there, a row with the
+  -- line that heads its table. The next reader gets these words alone, and the card shows them. `passage`: what else the page
+  -- says of it, for whoever looks whether the page takes it back.
   proof jsonb,
   passage text CHECK (length(passage) <= 20000),
   checks smallint NOT NULL DEFAULT 0,
@@ -115,7 +116,7 @@ CREATE TABLE harness.local_desk_questions (
   CONSTRAINT local_desk_questions_checked_by_another_maker CHECK (checker_maker <> writer_maker AND prover_maker <> writer_maker AND comparer_maker <> writer_maker),
   CONSTRAINT local_desk_questions_read_by_another_maker CHECK (reader_maker <> translator_maker),
   CONSTRAINT local_desk_questions_refused CHECK ((state = 'refused') = (refused_why IS NOT NULL)),
-  CONSTRAINT local_desk_questions_proof CHECK (proof IS NULL OR coalesce(proof ->> 'url' ~ '^https?://' AND length(proof ->> 'quote') BETWEEN 20 AND 1000 AND position(proof ->> 'quote' IN passage) > 0, false)),
+  CONSTRAINT local_desk_questions_proof CHECK (proof IS NULL OR coalesce(proof ->> 'url' ~ '^https?://' AND length(proof ->> 'quote') BETWEEN 20 AND 1000 AND position(proof ->> 'quote' IN passage) > 0 AND position(coalesce(proof ->> 'heading', '') IN passage) > 0, false)),
   CONSTRAINT local_desk_questions_checked CHECK (state NOT IN ('checked', 'translated', 'ready') OR (checker_maker IS NOT NULL AND prover_maker IS NOT NULL AND comparer_maker IS NOT NULL AND proof IS NOT NULL AND compared IS NOT NULL)),
   CONSTRAINT local_desk_questions_ready CHECK (state <> 'ready' OR (translator_maker IS NOT NULL AND reader_run IS NOT NULL AND reader_maker IS NOT NULL AND harness.local_desk_whole(prompt, options)))
 );
@@ -390,9 +391,9 @@ END $$;
 -- What a step found. 'stale': the job was cancelled or lost its lease, and nothing is kept.
 --   local_ideas      {ideas: [{country, count, difficulty, topic, title: {en, ka}, why: {en, ka}, examples: [{en, ka} x2]}]}
 --   local_write      {questions: [{prompt, options: [{text, is_correct}], difficulty, why_local}]}
---   local_check      {pass, why?, note?, proof?: {url, title, quote}, passage?, why_local?}: answered without knowing our answer
---   local_prove      {pass, note?, quote?}: the right option found in the passage alone, and the sentence that says it
---   local_compare    {pass, note?, compared}: asked before?
+--   local_check      {pass, why?, note?, proof?: {url, title, quote, heading?}, passage?, why_local?}: answered without knowing our answer
+--   local_prove      {pass, note?}: the right option found in the quote alone, as it stands in the proof
+--   local_compare    {pass, why?, note?, compared}: asked before ('repeat'), or taken back elsewhere on the page ('fact')?
 --   local_translate  {texts: {ka: {prompt, options: [4]}, …}}
 --   local_read       {pass, problems?: {ka: "…"}}
 CREATE FUNCTION harness.local_desk_job_done(p_job uuid, p_token uuid, p_result jsonb) RETURNS text
@@ -440,12 +441,12 @@ BEGIN
   SELECT * INTO q FROM harness.local_desk_questions WHERE id = j.question_id FOR UPDATE;
   IF j.kind IN ('local_check', 'local_prove', 'local_compare') THEN
     IF NOT (p_result ->> 'pass')::boolean THEN
-      -- The passage does not say it: another page is looked for, three times in all.
+      -- The words do not say it: another page is looked for, three times in all.
       IF j.kind = 'local_prove' AND q.checks < 3 THEN
         UPDATE harness.local_desk_questions SET proof = NULL, passage = NULL, updated_at = now() WHERE id = q.id;
         v_next := 'local_check'; v_input := jsonb_build_object('failed', p_result ->> 'note');
       ELSE
-        UPDATE harness.local_desk_questions SET state = 'refused', refused_why = CASE j.kind WHEN 'local_prove' THEN 'page' WHEN 'local_compare' THEN 'repeat' ELSE p_result ->> 'why' END,
+        UPDATE harness.local_desk_questions SET state = 'refused', refused_why = CASE j.kind WHEN 'local_prove' THEN 'page' ELSE coalesce(p_result ->> 'why', 'repeat') END,
                note = left(p_result ->> 'note', 600), updated_at = now() WHERE id = q.id;
       END IF;
     ELSIF j.kind = 'local_check' THEN
@@ -454,9 +455,7 @@ BEGIN
       IF (p_result -> 'proof') IS NULL THEN RAISE EXCEPTION 'a check passes only with its page'; END IF;
       v_next := 'local_prove';
     ELSIF j.kind = 'local_prove' THEN
-      -- The card shows what this reader relied on, whatever sentence the first checker had.
-      IF coalesce(p_result ->> 'quote', '') = '' THEN RAISE EXCEPTION 'a reading passes only with its sentence'; END IF;
-      UPDATE harness.local_desk_questions SET proof = jsonb_set(proof, '{quote}', p_result -> 'quote'), prover_run = r.id, prover_maker = r.provider, prover_model = r.model, updated_at = now() WHERE id = q.id;
+      UPDATE harness.local_desk_questions SET prover_run = r.id, prover_maker = r.provider, prover_model = r.model, updated_at = now() WHERE id = q.id;
       v_next := 'local_compare';
     ELSE
       UPDATE harness.local_desk_questions SET state = 'checked', compared = (p_result ->> 'compared')::integer, comparer_run = r.id, comparer_maker = r.provider, comparer_model = r.model, updated_at = now() WHERE id = q.id;
@@ -476,9 +475,9 @@ BEGIN
     v_right := (SELECT o -> 'text' FROM jsonb_array_elements(q.options) AS o WHERE (o ->> 'is_correct')::boolean);
     INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, order_id, difficulty, all_passed, preview_en, preview_ka, proof, checks)
     SELECT q.game, q.country, q.id, q.order_id, q.difficulty, true, seen.en, seen.ka,
-           jsonb_build_object('quote', q.proof ->> 'quote', 'sourceTitle', q.proof ->> 'title', 'sourceUrl', q.proof ->> 'url'),
+           jsonb_build_object('quote', concat_ws(E'\n', q.proof ->> 'heading', q.proof ->> 'quote'), 'sourceTitle', q.proof ->> 'title', 'sourceUrl', q.proof ->> 'url'),
            jsonb_build_array(
-             jsonb_build_object('key', 'a', 'state', 'passed', 'detail', format('%s found our answer in this passage of the page alone', q.prover_model)),
+             jsonb_build_object('key', 'a', 'state', 'passed', 'detail', format('%s found our answer in these words alone', q.prover_model)),
              jsonb_build_object('key', 'b', 'state', 'passed', 'detail', format('%s wrote it, %s answered it alone', q.writer_model, q.checker_model)),
              jsonb_build_object('key', 'c', 'state', 'passed', 'detail', q.why_local),
              jsonb_build_object('key', 'd', 'state', 'passed', 'detail', format('held against %s questions', q.compared)),

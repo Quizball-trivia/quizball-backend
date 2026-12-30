@@ -1467,7 +1467,7 @@ export const dailyChallengesService = {
    * rules and real content but no completion gate and no served-history: they
    * have no users row, and their play must not consume a member's history.
    */
-  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null } = {}) {
+  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null; /** For an attempt that stays on the server and opens its items one by one: it is told which are the local desk's, and what stands in for them. */ kept?: boolean } = {}) {
     const day = getDailyChallengeDay();
     const config = await dailyChallengesRepo.getConfig(challengeType);
     if (!config || !config.is_active) {
@@ -1540,12 +1540,21 @@ export const dailyChallengesService = {
         ({ row }) => row.difficulty
       );
       const local = ownSet && localQuestionsOn() ? await localMoneyDrop(userId) : [];
-      const dealt = local.length === 0 ? selected
-        : orderByDifficultyAscending(withLocal<(typeof selected)[number]>(selected, local), ({ row }) => row.difficulty);
+      const { dealt: mixed, spares } = withLocal<(typeof selected)[number]>(selected, local);
+      const dealt = local.length === 0 ? selected : orderByDifficultyAscending(mixed, ({ row }) => row.difficulty);
       // The history is of the question bank; who had which local question the draw itself has written down.
       await markQuestionsServed(userId, servedEntriesOf(local.length === 0 ? selected : dealt.filter((item) => !local.includes(item as LocalQuestion))));
       const personalBest = await personalBestPromise;
 
+      const shown = ({ row, payload }: (typeof selected)[number]) => ({
+        id: row.id,
+        category: getQuestionCategory(row, locale),
+        difficulty: row.difficulty,
+        prompt: getQuestionPrompt(row, locale),
+        options: payload.options.map((option) => getLocalizedText(option.text as Json, 'Option', locale)),
+        correctAnswerIndex: payload.options.findIndex((option) => option.is_correct),
+        clue: getQuestionClue(row.explanation, locale),
+      });
       return {
         challengeType,
         title: getDefinitionTitle(challengeType, locale),
@@ -1554,15 +1563,10 @@ export const dailyChallengesService = {
         secondsPerQuestion: settings.secondsPerQuestion,
         startingMoney: settings.startingMoney,
         ...personalBestField(personalBest),
-        questions: dealt.map(({ row, payload }) => ({
-          id: row.id,
-          category: getQuestionCategory(row, locale),
-          difficulty: row.difficulty,
-          prompt: getQuestionPrompt(row, locale),
-          options: payload.options.map((option) => getLocalizedText(option.text as Json, 'Option', locale)),
-          correctAnswerIndex: payload.options.findIndex((option) => option.is_correct),
-          clue: getQuestionClue(row.explanation, locale),
-        })),
+        questions: dealt.map((item) => {
+          const spare = options.kept ? spares.get(item) : undefined;
+          return spare ? { ...shown(item), desk: true, spare: shown(spare) } : shown(item);
+        }),
       };
     }
 

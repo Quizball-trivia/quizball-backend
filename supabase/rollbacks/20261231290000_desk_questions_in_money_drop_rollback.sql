@@ -5,7 +5,7 @@
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
-DROP FUNCTION harness.local_desk_draw(uuid), harness.local_desk_country(text), harness.local_country_on(text);
+DROP FUNCTION harness.local_desk_draw(uuid), harness.local_desk_plays(uuid, uuid), harness.local_desk_approved(uuid), harness.local_desk_places(), harness.local_desk_country(text), harness.local_country_on(text);
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
     DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261231290000';

@@ -29,33 +29,56 @@ LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
     WHEN 'BR' THEN 'br' WHEN 'PT' THEN 'pt' WHEN 'AR' THEN 'ar' WHEN 'NL' THEN 'nl' END
 $$;
 
+-- How many of a day's questions may be the country's own; 0 is off.
+CREATE FUNCTION harness.local_desk_places() RETURNS integer
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT coalesce((SELECT CASE WHEN jsonb_typeof(value) = 'number' THEN greatest(0, least(5, floor((value #>> '{}')::numeric)))::integer END FROM harness.policies WHERE key = 'local-content.places.money-drop'), 0)
+$$;
+
+-- Ready, on the desk, called good by a person and by nobody anything else.
+CREATE FUNCTION harness.local_desk_approved(p_question uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT EXISTS (SELECT 1 FROM harness.local_desk_questions q JOIN harness.local_desk_cards c ON c.question_id = q.id AND c.market = q.country AND c.out_at IS NULL
+                  WHERE q.id = p_question AND q.game = 'moneyDrop' AND q.state = 'ready'
+                    AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text AND m.mark = 'good')
+                    AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text AND m.mark <> 'good'))
+$$;
+
+-- Whether this player may still be shown a question that was drawn for them: a game keeps its set for the day, and a question
+-- can be withdrawn, or its country switched off, before it is opened.
+CREATE FUNCTION harness.local_desk_plays(p_user uuid, p_question uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT harness.local_desk_places() > 0 AND harness.local_desk_approved(p_question)
+     AND EXISTS (SELECT 1 FROM harness.local_desk_questions q JOIN public.users u ON u.id = p_user
+                  WHERE q.id = p_question AND q.country = harness.local_desk_country(u.country) AND harness.local_country_on(q.country))
+$$;
+
 -- What this player gets today beside the world's questions, written down as theirs. A hard one only every third day.
 CREATE FUNCTION harness.local_desk_draw(p_user uuid) RETURNS TABLE (id uuid, difficulty text, prompt jsonb, options jsonb)
 LANGUAGE plpgsql SET search_path = '' AS $$
 #variable_conflict use_column
 DECLARE
   v_day date := (now() AT TIME ZONE 'UTC')::date;
-  v_places integer;
+  v_places integer := harness.local_desk_places();
   v_country text := (SELECT harness.local_desk_country(u.country) FROM public.users u WHERE u.id = p_user);
 BEGIN
   IF v_country IS NULL OR NOT harness.local_country_on(v_country) THEN RETURN; END IF;
-  SELECT CASE WHEN jsonb_typeof(value) = 'number' THEN least(5, floor((value #>> '{}')::numeric))::integer END INTO v_places FROM harness.policies WHERE key = 'local-content.places.money-drop';
-  IF coalesce(v_places, 0) < 1 THEN RETURN; END IF;
+  IF v_places < 1 THEN RETURN; END IF;
   -- Two tabs of one player: the second sees what the first took.
   PERFORM pg_advisory_xact_lock(hashtextextended('local-desk-draw:' || p_user, 0));
   v_places := v_places - (SELECT count(*) FROM harness.local_desk_served s WHERE s.user_id = p_user AND s.day = v_day);
   IF v_places < 1 THEN RETURN; END IF;
   RETURN QUERY
   WITH mine AS (
-    SELECT q.id FROM harness.local_desk_questions q JOIN harness.local_desk_cards c ON c.question_id = q.id AND c.market = q.country AND c.out_at IS NULL
-     WHERE q.country = v_country AND q.game = 'moneyDrop' AND q.state = 'ready' AND (q.difficulty <> 'hard' OR (v_day - date '2026-01-01') % 3 = 0)
-       AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text AND m.mark = 'good')
-       AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text AND m.mark <> 'good')
+    SELECT q.id FROM harness.local_desk_questions q
+     WHERE q.country = v_country AND harness.local_desk_approved(q.id) AND (q.difficulty <> 'hard' OR (v_day - date '2026-01-01') % 3 = 0)
        AND NOT EXISTS (SELECT 1 FROM harness.local_desk_served s WHERE s.user_id = p_user AND s.question_id = q.id)
      ORDER BY random() LIMIT v_places
   ), taken AS (
     INSERT INTO harness.local_desk_served (user_id, question_id, day) SELECT p_user, mine.id, v_day FROM mine RETURNING question_id)
   SELECT q.id, q.difficulty, q.prompt, q.options FROM taken t JOIN harness.local_desk_questions q ON q.id = t.question_id;
 END $$;
-REVOKE ALL ON FUNCTION harness.local_desk_draw(uuid), harness.local_country_on(text), harness.local_desk_country(text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION harness.local_desk_draw(uuid), harness.local_country_on(text), harness.local_desk_country(text) TO service_role;
+REVOKE ALL ON FUNCTION harness.local_desk_draw(uuid), harness.local_desk_plays(uuid, uuid), harness.local_desk_approved(uuid), harness.local_desk_places(), harness.local_country_on(text),
+  harness.local_desk_country(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION harness.local_desk_draw(uuid), harness.local_desk_plays(uuid, uuid), harness.local_desk_approved(uuid), harness.local_desk_places(), harness.local_country_on(text),
+  harness.local_desk_country(text) TO service_role;

@@ -185,17 +185,33 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await expect(sql`UPDATE harness.local_desk_questions SET state = 'checked', compared = 9 WHERE id = ${q!.id}`).rejects.toThrow(/local_desk_questions_checked/);
       await expect(w.run(prove, 'claude')).rejects.toThrow(/another maker/);
       await w.run(prove);
-      await expect(w.done(prove, { pass: true })).rejects.toThrow(/only with its sentence/);
-      await expect(w.done(prove, { pass: true, quote: 'A sentence that is nowhere in the passage' })).rejects.toThrow(/local_desk_questions_proof/);
-      // What this reader relied on is what the card will show.
-      await w.done(prove, { pass: true, quote: 'The cup went home by train.' });
-      expect((await questions(prove.order_id!))[0]!.proof.quote).toBe('The cup went home by train.');
+      // The reader says yes or no to the words it was given. It cannot put others on the card.
+      const shown = (await questions(prove.order_id!))[0]!.proof;
+      await w.done(prove, { pass: true, quote: 'The cup went home by train.', proof: { quote: 'The cup went home by train.' } });
+      expect((await questions(prove.order_id!))[0]!.proof).toEqual(shown);
       const compare = (await w.claim())!;
       expect(compare.kind).toBe('local_compare');
       await expect(w.run(compare, 'claude')).rejects.toThrow(/another maker/);
       await w.run(compare);
       await w.done(compare, { pass: false, note: 'asked already' });
       expect((await questions(prove.order_id!))[0]).toMatchObject({ state: 'refused', refused_why: 'repeat' });
+    });
+
+    it('a row of a table is shown with the line that heads it, which has to be of the page too', async () => {
+      const check = await upTo('local_check');
+      await w.run(check);
+      const row = { ...proof('zorp'), heading: 'Year Winner Scorer' };
+      await expect(w.done(check, { pass: true, proof: row, passage: passage('zorp') })).rejects.toThrow(/local_desk_questions_proof/);
+      await w.done(check, { pass: true, proof: row, passage: `Year Winner Scorer\n${passage('zorp')}` });
+      await w.all('zorp');
+      expect((await sql`SELECT proof ->> 'quote' AS q FROM harness.local_desk_cards`)[0]!.q).toBe(`Year Winner Scorer\n${proof('zorp').quote}`);
+    });
+
+    it('a page that takes its own sentence back elsewhere ends the question as a wrong fact, not as a repeat', async () => {
+      const compare = await upTo('local_compare');
+      await w.run(compare);
+      await w.done(compare, { pass: false, why: 'fact', note: 'corrected further down' });
+      expect((await questions(compare.order_id!))[0]).toMatchObject({ state: 'refused', refused_why: 'fact' });
     });
 
     it('a passage from which the answer cannot be read is no proof: another page, three in all, then no card', async () => {
@@ -685,4 +701,17 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 it('these suites run on nothing but a throwaway database of this machine', () => {
   for (const url of ['postgresql://x@db.orvel.example:5432/quizball_room_test_ci_run', 'postgresql://x@127.0.0.1:5432/postgres', 'postgresql://x@127.0.0.1:5432/quizball', 'postgresql://x@127.0.0.1:5432/quizball_room_test_a?host=db.orvel.example']) expect(() => throwaway(url)).toThrow(/Refused/);
   expect(throwaway('postgresql://x@127.0.0.1:5432/quizball_room_test_ci_run')).toContain('ci_run');
+});
+
+it('the migrations pass the release runner\'s rules, and none waits long for a table the game reads', async () => {
+  const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
+  const file = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
+  for (const name of ['20261231280000_desk_orders', '20261231280100_desk_questions_stay_out', '20261231290000_desk_questions_in_money_drop']) {
+    expect(classifyMigration(await file(`migrations/${name}.sql`)).nonTransactional, name).toBe(false);
+  }
+  for (const body of [await file('migrations/20261231280100_desk_questions_stay_out.sql'), await file('rollbacks/20261231280100_desk_questions_stay_out_rollback.sql')]) {
+    expect(body.match(/lock_timeout = '(\w+)'/g)).toEqual(["lock_timeout = '2s'"]);
+    // Before the first statement that takes the lock.
+    expect(body.indexOf('lock_timeout')).toBeLessThan(body.search(/CREATE TRIGGER|DROP TRIGGER/));
+  }
 });

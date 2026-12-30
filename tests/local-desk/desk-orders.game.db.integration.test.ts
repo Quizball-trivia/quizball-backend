@@ -220,6 +220,89 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     } finally { await sql`ALTER FUNCTION harness.local_desk_draw_gone(uuid) RENAME TO local_desk_draw`; }
   });
 
+  describe('a game that keeps its set for the day', () => {
+    type View = { id: string; version: number; items: Array<{ id: string; prompt: string; options: string[] } | null>; itemCount: number };
+    let attempts: typeof import('../../src/modules/daily-challenges/verified/attempt.service.js').dailyChallengeAttempts;
+    beforeAll(async () => { ({ dailyChallengeAttempts: attempts } = await import('../../src/modules/daily-challenges/verified/attempt.service.js')); });
+    const kept = async (id: string) => (await sql<Array<{ items: Array<{ id: string; prompt: string; desk?: boolean; spare?: { id: string; prompt: string; options: string[]; correctAnswerIndex: number } }> }>>`SELECT items FROM daily_challenge_attempts WHERE id = ${id}`)[0]!.items;
+    /** Started, with the place of the desk's question in it, all before that one played. */
+    const upTo = async (user: string) => {
+      const me = { kind: 'member' as const, userId: user };
+      const started = await attempts.start(me, 'moneyDrop', 'ka') as { attempt: View };
+      const at = (await kept(started.attempt.id)).findIndex((x) => x.desk);
+      let view = started.attempt;
+      for (let i = 0; i < at; i += 1) {
+        view = (await attempts.open(me, view.id, i)).attempt as View;
+        view = (await attempts.act(me, view.id, { index: i, version: view.version, action: { type: 'timeout' } })).attempt as View;
+      }
+      return { me, id: started.attempt.id, at, started, open: async () => (await attempts.open(me, started.attempt.id, at)).attempt as View };
+    };
+
+    it('shows it when it is opened, and never tells the browser which one it is or what would stand in', async () => {
+      await made(1, true, 'ge', 'easy'); await allOn();
+      const g = await upTo(await player('GE'));
+      expect(g.at).toBeGreaterThanOrEqual(0);
+      expect(JSON.stringify(g.started)).not.toMatch(/"desk"|"spare"|zorpquax/);
+      const view = await g.open();
+      expect(view.items[g.at]!.prompt).toContain(MARK);
+      expect(JSON.stringify(view)).not.toMatch(/"desk"|"spare"/);
+      // The set that goes to the browser whole is not told either.
+      expect(JSON.stringify(await play(await player('GE')))).not.toMatch(/"desk"|"spare"/);
+    });
+
+    const withdrawn: Array<[string, (id: string) => Promise<unknown>]> = [
+      ['the fact is called wrong', (id) => desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: '' }, OTHER)],
+      ['somebody wants it changed', (id) => desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'change', note: 'Another word' }, OTHER)],
+      ['its country is switched off', () => set('local-content.market.ge.on', false)],
+      ['all of it is switched off', () => set('local-content.on', false)],
+      ['no place is left for it', () => set('local-content.places.money-drop', 0)],
+    ];
+    it.each(withdrawn)('before it was opened %s: the bank\'s question it had displaced comes instead', async (_what, change) => {
+      const [id] = await made(1); await allOn();
+      const user = await player('GE');
+      const g = await upTo(user);
+      const spare = (await kept(g.id))[g.at]!.spare!;
+      await change(id!);
+      const view = await g.open();
+      expect(view.items[g.at]!.prompt).toBe(spare.prompt);
+      expect(view.items[g.at]!.options).toEqual(spare.options);
+      expect(JSON.stringify([view, await kept(g.id)])).not.toContain(MARK);
+      expect(await sql`SELECT 1 FROM daily_challenge_served_questions WHERE user_id = ${user} AND question_id = ${spare.id}`).toHaveLength(1);
+      // Played like any other: its right answer is its own.
+      const out = await attempts.act(g.me, g.id, { index: g.at, version: view.version, action: { type: 'bet', allocations: spare.options.map((_, i) => (i === spare.correctAnswerIndex ? 1000 : 0)), auto: false } });
+      expect((out.attempt as unknown as { reveals: Array<{ correctAnswerIndex: number }> }).reveals[g.at]!.correctAnswerIndex).toBe(spare.correctAnswerIndex);
+    });
+
+    it('once it is open it stays, whatever happens to it', async () => {
+      const [id] = await made(1); await allOn();
+      const g = await upTo(await player('GE'));
+      await g.open();
+      await withdrawn[0]![1](id!);
+      expect((await g.open()).items[g.at]!.prompt).toContain(MARK);
+      expect(((await attempts.get(g.me, g.id)).attempt as View).items[g.at]!.prompt).toContain(MARK);
+    });
+
+    it('when nobody can say, it gives way; a game without one is asked nothing', async () => {
+      await made(1); await allOn();
+      const g = await upTo(await player('GE'));
+      await sql`ALTER FUNCTION harness.local_desk_plays(uuid, uuid) RENAME TO local_desk_plays_gone`;
+      try { expect((await g.open()).items[g.at]!.prompt).not.toContain(MARK); } finally { await sql`ALTER FUNCTION harness.local_desk_plays_gone(uuid, uuid) RENAME TO local_desk_plays`; }
+
+      const local_ = await import('../../src/modules/daily-challenges/local-questions.js');
+      const user = await player('ES');
+      const me = { kind: 'member' as const, userId: user };
+      const { attempt } = await attempts.start(me, 'moneyDrop', 'ka') as { attempt: View };
+      expect((await kept(attempt.id)).some((x) => x.desk || x.spare)).toBe(false);
+      const { items } = (await sql<Array<{ items: unknown[] }>>`SELECT items FROM daily_challenge_attempts WHERE id = ${attempt.id}`)[0]!;
+      expect(items.some(local_.isDeskItem)).toBe(false);
+      // Nothing the database would be asked is even there to be asked.
+      await sql`ALTER FUNCTION harness.local_desk_plays(uuid, uuid) RENAME TO local_desk_plays_gone`;
+      const { logger } = await import('../../src/core/logger.js');
+      const warn = vi.spyOn(logger, 'warn');
+      try { expect(((await attempts.open(me, attempt.id, 0)).attempt as View).items[0]).not.toBeNull(); expect(warn).not.toHaveBeenCalled(); } finally { warn.mockRestore(); await sql`ALTER FUNCTION harness.local_desk_plays_gone(uuid, uuid) RENAME TO local_desk_plays`; }
+    });
+  });
+
   it('with its country on and the question approved, no other way a player has shows it', async () => {
     const [id] = await made(1);
     await allOn();

@@ -1,5 +1,5 @@
 import { logger } from '../../core/logger.js';
-import { sql, withStatementTimeout } from '../../db/index.js';
+import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
 
 // A member's own share of a daily: questions made at the local desk for the player's country, checked, and called good by a
@@ -65,13 +65,33 @@ export async function localMoneyDrop(userId: string): Promise<LocalQuestion[]> {
   }
 }
 
-/** Pure. The set with the local questions in it: each takes the place of one of its level, or of the last one. */
-export function withLocal<T extends { row: { difficulty: string } }>(set: readonly T[], local: readonly T[]): T[] {
+/** Pure. The set with the local questions in it: each takes the place of one of its level, or of the last one. `spares`: which one that was. */
+export function withLocal<T extends { row: { difficulty: string } }>(set: readonly T[], local: readonly T[]): { dealt: T[]; spares: Map<T, T> } {
   const dealt = [...set];
+  const spares = new Map<T, T>();
   for (const item of local) {
     const free = dealt.map((x, i) => ({ x, i })).filter(({ x }) => !local.includes(x));
     const place = free.find(({ x }) => x.row.difficulty === item.row.difficulty) ?? free[free.length - 1];
-    if (place) dealt[place.i] = item;
+    if (!place) continue;
+    spares.set(item, place.x);
+    dealt[place.i] = item;
   }
-  return dealt;
+  return { dealt, spares };
+}
+
+/** What a game that keeps its set for the day keeps beside a local question. Never sent to a browser. */
+export interface DeskItem { id: string; desk: true; spare: { id: string } }
+export const isDeskItem = (item: unknown): item is DeskItem => (item as { desk?: unknown } | null)?.desk === true;
+
+/** Whether a kept local question may still be opened. What cannot be read is a no. */
+export async function mayStillPlay(tx: TransactionSql, userId: string, questionId: string): Promise<boolean> {
+  try {
+    return await tx.savepoint(async (sp) => {
+      const [row] = await (sp as unknown as typeof sql)<Array<{ yes: boolean }>>`SELECT harness.local_desk_plays(${userId}::uuid, ${questionId}::uuid) AS yes`;
+      return row?.yes === true;
+    }) as boolean;
+  } catch (error) {
+    logger.warn({ err: error, userId, questionId }, 'Whether a local question may still be played could not be read; the player gets another one');
+    return false;
+  }
 }

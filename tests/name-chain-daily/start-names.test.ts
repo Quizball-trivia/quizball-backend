@@ -4,6 +4,8 @@ import { buildGreekIndex, buildUniverse, type UniversePlayer } from '../../src/m
 import { judgingUniverse, overlayView } from '../../src/modules/footballers/footballers.overlay.js';
 import { dayForRun } from '../../src/modules/name-chain-daily/name-chain-daily.service.js';
 import { newState } from '../../src/modules/name-chain-daily/name-chain-daily.rules.js';
+import { startMatch } from '../../src/modules/room/games/name-chain/name-chain.engine.js';
+import { nameChainRoomEngine } from '../../src/modules/room/games/name-chain/name-chain.room.js';
 import { draw, letterExhausted, pickStart, startsReady, warmStarts } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 
 // Invented names: syllables put together by number. Every 50th man has a second record under another name.
@@ -75,5 +77,30 @@ describe('name chain: starting names worked out before anybody plays', () => {
     expect(missing).toBeInstanceOf(LoadFirst);
     await (missing as LoadFirst).load();
     expect(await dayForRun(day, newState())).toBe(day);
+  });
+
+  it('never keeps a player on the clock waiting for them', async () => {
+    const day = { day: '2026-01-01', number: 1, contentVersion: 1, release: 'r', seed: 1, universe: buildUniverse('r', rows(500)) };
+    const playing = { ...newState(), open: true, dl: Date.now() + 5_000 };
+    expect(await dayForRun(day, playing)).toBe(day);
+    // Worked out behind the player's back all the same.
+    await warmStarts(day.universe);
+    expect(startsReady(day.universe)).toBe(true);
+    const late = { ...day, universe: buildUniverse('r', rows(500)) };
+    await expect(dayForRun(late, { ...playing, dl: Date.now() - 60_000 })).rejects.toBeInstanceOf(LoadFirst);
+  });
+
+  it('a room waits for them between rounds only', async () => {
+    const pack = { release: 'r', seed: 1 };
+    const at = async (phase: 'intro' | 'turn', tx?: never) => {
+      const wait = () => { const end = performance.now() + 0.1; while (performance.now() < end); };
+      const built = buildUniverse('r', rows(1_000));
+      const universe = { ...built, player: (pid: string) => { wait(); return built.player(pid); } };
+      await nameChainRoomEngine.hydrate!({ pack, universe } as never, { ...startMatch(2, 0), phase } as never, tx);
+      return startsReady(universe);
+    };
+    expect(await at('intro')).toBe(true);
+    expect(await at('turn')).toBe(false);
+    expect(await at('intro', {} as never)).toBe(false);
   });
 });

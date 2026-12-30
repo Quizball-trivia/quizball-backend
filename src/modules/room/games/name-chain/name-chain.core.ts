@@ -1,4 +1,5 @@
 import { inSlices } from '../../../../core/index-build.js';
+import { logger } from '../../../../core/logger.js';
 import { everyRecord, type Universe } from '../../../footballers/footballers.universe.js';
 
 /**
@@ -118,6 +119,11 @@ export function warmStarts(universe: Universe): Promise<void> {
     warming.set(universe, work);
   }
   return work;
+}
+
+/** The same while somebody plays on: nobody waits for it, and a failure only means `pickStart` works it out. */
+export function warmStartsBehind(universe: Universe): void {
+  void warmStarts(universe).catch((error: unknown) => { logger.warn({ err: error }, 'Name chain: starting names not prepared'); });
 }
 
 /**

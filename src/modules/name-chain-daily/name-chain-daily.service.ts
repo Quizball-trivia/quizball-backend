@@ -14,7 +14,7 @@ import { activeRussianVersion, heldRussianIndex, russianIndex } from '../footbal
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
-import { draw, pickStart, startsReady, warmStarts } from '../room/games/name-chain/name-chain.core.js';
+import { draw, pickStart, startsReady, warmStarts, warmStartsBehind } from '../room/games/name-chain/name-chain.core.js';
 import {
   ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
 } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -48,7 +48,7 @@ export const nameChainDailyRepo = createDailyRunsRepo<rules.RunState, NameChainR
 
 /**
  * The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with, its starting names
- * worked out. Under a transaction whatever is missing is asked for in one `LoadFirst`: a second one would fail the move.
+ * worked out before one is needed. Under a transaction whatever is missing is asked for in one `LoadFirst`: a second one would fail the move.
  */
 export async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
   const missing = () => new LoadFirst(() => dayForRun(day, s, true));
@@ -57,8 +57,10 @@ export async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = f
     universe = await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx).catch((error) => { throw error instanceof LoadFirst ? missing() : error; });
   }
   if (!startsReady(universe)) {
-    if (!outsideTx) throw missing();
-    await warmStarts(universe);
+    // A chain on its clock needs no start now, and waiting here would cost the player their time.
+    if (s.open && s.dl !== null && Date.now() <= s.dl + ANSWER_GRACE_MS) warmStartsBehind(universe);
+    else if (!outsideTx) throw missing();
+    else await warmStarts(universe);
   }
   return universe === day.universe ? day : { ...day, universe };
 }
@@ -231,7 +233,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       const arabicVersion = locale === 'ar'
         ? await deps.repo.commonStateValue(dayId, 'oa', { key: 'al', value: 'ar' }).catch(() => null)
         : null;
-      const day = version || greekVersion || arabicVersion ? await dayForRun(closed, rules.newState({ locale, russianVersion: version, greekVersion, arabicVersion }), true) : closed;
+      const day = await dayForRun(closed, version || greekVersion || arabicVersion ? rules.newState({ locale, russianVersion: version, greekVersion, arabicVersion }) : rules.newState(), true);
       const pid = pickStart(day.universe, new Set<string>(), 0, draw(day.seed, 0));
       const name = pid ? day.universe.player(pid)?.name ?? null : null;
       return { day: dayId, starts: name ? [name] : [] };

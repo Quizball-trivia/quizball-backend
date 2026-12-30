@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { untilLoaded } from '../../core/readiness.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { sharedPlayerGap } from '../footballers/footballers.gaps.js';
@@ -13,7 +14,7 @@ import { activeRussianVersion } from '../footballers/footballers.russian.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { sharedPlayerPackSchema, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import {
-  ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
+  CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, PLAYED_NOW_REFRESH_MS, SWEEP_WAIT_MS, withReleases,
 } from '../wordgame-daily/wordgame-daily.shared.js';
 import { refusedForPair, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
@@ -30,15 +31,22 @@ export interface LeaderboardEntry {
   country: string | null; tier: string | null; score: number; speed: number;
 }
 interface IndexedDay { day: string; number: number; contentVersion: number; release: string; pairs: SharedPlayerItem[] }
-type ServedDay = IndexedDay & { universe: Universe };
+/** `universe`: only once a run is read on it (dayForRun). */
+type ServedDay = IndexedDay & { universe?: Universe };
+type PlayedDay = IndexedDay & { universe: Universe };
 
 /**
  * The day as one run sees it: Cyrillic (Greek) answers read with the Russian (Greek) names it froze, shown in Russian
  * (Greek) when it started in that language.
  */
-async function dayForRun(day: ServedDay, s: { ov?: string; ru?: true; oe?: string; oa?: string; ar?: true; gr?: true }, outsideTx = false): Promise<ServedDay> {
-  if (!s.ov && !s.oe && !s.oa) return day;
-  return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
+async function dayForRun(day: ServedDay, s: { ov?: string; ru?: true; oe?: string; oa?: string; ar?: true; gr?: true }, outsideTx = false): Promise<PlayedDay> {
+  return { ...day, universe: await frozenUniverse(day.universe ?? day.release, s, rules.alphabetOf(s), outsideTx) };
+}
+
+/** A move is judged on what `dayForRun` gave it, so the footballers are there. */
+function footballersOf(day: ServedDay): Universe {
+  if (!day.universe) throw new Error('A run was read without its footballers');
+  return day.universe;
 }
 
 export type RunResponse = DailyRunResponse<rules.PublicRunState>;
@@ -81,6 +89,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
       newState: rules.newState,
       project: rules.project,
       rebase: rules.rebase,
+      delayed: rules.delayed,
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.speed(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.pairs ?? null, day?.universe ?? null, now, extra),
       settledAt: rules.settledAt,
@@ -122,8 +131,8 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
         const pair = day.pairs[s.r];
         if (!pair) throw contentChanged();
-        const out = rules.answer(s, pair, day.universe, text, now, rules.raceMsFor(day.day));
-        if (out.result === 'wrong' || out.result === 'ok') seen.gap = safeGap(() => sharedPlayerGap(day.universe, pair, text, s.ov, s.oe, s.oa, out.result === 'ok'));
+        const out = rules.answer(s, pair, footballersOf(day), text, now, rules.raceMsFor(day.day));
+        if (out.result === 'wrong' || out.result === 'ok') seen.gap = safeGap(() => sharedPlayerGap(footballersOf(day), pair, text, s.ov, s.oe, s.oa, out.result === 'ok'));
         seen.locale = s.ru ? 'ru' : s.gr ? 'el' : s.ar ? 'ar' : null;
         return { state: out.state, extra: { result: out.result } };
       });
@@ -162,7 +171,7 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
         : null;
       const day = version ? await dayForRun(closed, { ov: version, ru: true }, true)
         : arabicVersion ? await dayForRun(closed, { oa: arabicVersion, ar: true }, true)
-        : greekVersion ? await dayForRun(closed, { oe: greekVersion, gr: true }, true) : closed;
+        : greekVersion ? await dayForRun(closed, { oe: greekVersion, gr: true }, true) : await dayForRun(closed, {}, true);
       const shown = rules.publicState({ ...rules.newState(), res: day.pairs.map(() => ({ pid: null, left: 0 })), done: true }, dayId, day.pairs, day.universe, 0, { ranked: false, disclose: true });
       return { day: dayId, pairs: shown.results };
     },
@@ -171,19 +180,18 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
 
     /** One pass of the settling sweep: runs whose clock ran out with nobody coming back are settled (and finished, on the last pair). */
     async settleOverdue(): Promise<number> {
-      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), ANSWER_GRACE_MS, SETTLE_BATCH);
+      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), SWEEP_WAIT_MS, SETTLE_BATCH);
       for (const id of ids) await core.settleExpired(id).catch((error: unknown) => logger.warn({ err: error, runId: id }, 'Played for both settle failed'));
       return ids.length;
     },
   };
 }
 
-// Warm the same hydrated days used by requests, including archived releases.
-const playableDays = withUniverses(() => sharedPlayerDailyContent.get());
+const playable = withReleases('shared_player', () => sharedPlayerDailyContent.get());
 
 export const sharedPlayerDailyService = createSharedPlayerDailyService({
   repo: sharedPlayerDailyRepo,
-  content: playableDays,
+  content: playable.days,
   contentStale: () => sharedPlayerDailyContent.invalidate(),
   now: () => new Date(),
   reports: wordgameReportsService,
@@ -208,11 +216,17 @@ export function startSharedPlayerDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startSharedPlayerDailyReadinessCheck(): Promise<void> {
   startSharedPlayerDailySweep();
-  return playableDays().then(
-    (index) => {
-      if (index.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');
-      else logger.info({ days: index.size }, 'Played for both days loaded');
-    },
-    (error: unknown) => logger.warn({ err: error }, 'Played for both days could not be loaded at boot'),
-  );
+  setInterval(() => { void playable.warm().catch(() => undefined); }, PLAYED_NOW_REFRESH_MS).unref();
+  // Not ready before today's footballers are here: a player's first answer would have to wait for them.
+  return untilLoaded(async () => {
+    try {
+      const { days, complete } = await playable.warm();
+      if (days.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');
+      else logger.info({ days: days.size, complete }, 'Played for both days loaded');
+      return complete;
+    } catch (error) {
+      logger.warn({ err: error }, 'Played for both days could not be loaded at boot');
+      return false;
+    }
+  });
 }

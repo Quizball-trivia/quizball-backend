@@ -104,6 +104,9 @@ export const rebase = (s: RunState): RunState => ({
   ...newState(), ...(s.ov ? { ov: s.ov } : {}), ...(s.ru ? { ru: s.ru } : {}), ...(s.oe ? { oe: s.oe } : {}), ...(s.oa ? { oa: s.oa } : {}), ...(s.gr ? { gr: s.gr } : {}), ...(s.ar ? { ar: s.ar } : {}),
 });
 
+/** The clock of a turn the server itself held up. */
+export const delayed = (s: RunState, ms: number): RunState => (s.open && s.dl !== null ? { ...s, dl: s.dl + ms } : s);
+
 /** When `project` settled the pair by time: the instant its clock (with the grace) ran out. */
 export const settledAt = (stored: RunState, projected: RunState): number | null =>
   (stored.open && !projected.open && stored.dl !== null ? stored.dl + ANSWER_GRACE_MS : null);

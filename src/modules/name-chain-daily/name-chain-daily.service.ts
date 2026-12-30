@@ -3,6 +3,7 @@ import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { nameChainGap } from '../footballers/footballers.gaps.js';
 import { logger } from '../../core/logger.js';
+import { untilLoaded } from '../../core/readiness.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
@@ -16,7 +17,7 @@ import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { draw, pickStart } from '../room/games/name-chain/name-chain.core.js';
 import {
-  ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
+  CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, PLAYED_NOW_REFRESH_MS, SWEEP_WAIT_MS, withReleases,
 } from '../wordgame-daily/wordgame-daily.shared.js';
 import { refusedName, type Refusal } from '../wordgame-reports/wordgame-reports.rules.js';
 import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
@@ -35,7 +36,9 @@ export interface LeaderboardEntry {
   country: string | null; tier: string | null; score: number; longest: number;
 }
 interface IndexedDay { day: string; number: number; contentVersion: number; release: string; seed: number }
-type ServedDay = IndexedDay & { universe: Universe };
+/** `universe`: only once a run is read on it (dayForRun). */
+type ServedDay = IndexedDay & { universe?: Universe };
+type PlayedDay = IndexedDay & { universe: Universe };
 
 export type RunResponse = DailyRunResponse<rules.PublicRunState>;
 export type LeaderboardResponse = DailyLeaderboardResponse<LeaderboardEntry>;
@@ -47,9 +50,14 @@ export const nameChainDailyRepo = createDailyRunsRepo<rules.RunState, NameChainR
 );
 
 /** The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with. */
-async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
-  if (!s.ov && !s.oe && !s.oa) return day;
-  return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
+async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<PlayedDay> {
+  return { ...day, universe: await frozenUniverse(day.universe ?? day.release, s, rules.alphabetOf(s), outsideTx) };
+}
+
+/** A move is judged on what `dayForRun` gave it, so the footballers are there. */
+function footballersOf(day: ServedDay): Universe {
+  if (!day.universe) throw new Error('A run was read without its footballers');
+  return day.universe;
 }
 
 /**
@@ -103,6 +111,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       newState: rules.newState,
       project: rules.project,
       rebase: rules.rebase,
+      delayed: rules.delayed,
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.longest(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.universe ?? null, now, extra),
       settledAt: rules.settledAt,
@@ -147,7 +156,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
     next(player: DailyPlayer, runId: string, version: number): Promise<RunResponse> {
       // The last chain's clock ran out before this `next`: the run is finished by the clock; record that.
       return core.mutate(player, runId, version, (s, day, now, stored) =>
-        (s.done && !stored.done ? { state: s, settledAt: rules.settledAt(stored, s) } : { state: rules.next(s, day.universe, day.seed, now) }));
+        (s.done && !stored.done ? { state: s, settledAt: rules.settledAt(stored, s) } : { state: rules.next(s, footballersOf(day), day.seed, now) }));
     },
 
     async answer(player: DailyPlayer, runId: string, version: number, text: string): Promise<RunResponse & { result?: rules.AnswerResult }> {
@@ -156,8 +165,8 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
         seen.gap = null;
         // The clock ran out before this answer arrived: the chain is over (written now) and the answer does not count.
         if (stored.open && !s.open) return { state: s, extra: { result: 'late' }, settledAt: rules.settledAt(stored, s) };
-        const out = rules.answer(s, day.universe, day.seed, text, now);
-        if (out.result === 'unknown' || out.result === 'ok') seen.gap = safeGap(() => nameChainGap(day.universe, text, s.ov, s.oe, s.oa, out.result === 'ok'));
+        const out = rules.answer(s, footballersOf(day), day.seed, text, now);
+        if (out.result === 'unknown' || out.result === 'ok') seen.gap = safeGap(() => nameChainGap(footballersOf(day), text, s.ov, s.oe, s.oa, out.result === 'ok'));
         return { state: out.state, extra: { result: out.result } };
       });
       if (seen.gap) contentGaps.record({ ...seen.gap, mode: 'daily' });
@@ -220,7 +229,8 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       const arabicVersion = locale === 'ar'
         ? await deps.repo.commonStateValue(dayId, 'oa', { key: 'al', value: 'ar' }).catch(() => null)
         : null;
-      const day = version || greekVersion || arabicVersion ? await dayForRun(closed, rules.newState({ locale, russianVersion: version, greekVersion, arabicVersion }), true) : closed;
+      const names = version || greekVersion || arabicVersion ? { locale, russianVersion: version, greekVersion, arabicVersion } : {};
+      const day = await dayForRun(closed, rules.newState(names), true);
       const pid = pickStart(day.universe, new Set<string>(), 0, draw(day.seed, 0));
       const name = pid ? day.universe.player(pid)?.name ?? null : null;
       return { day: dayId, starts: name ? [name] : [] };
@@ -240,19 +250,18 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
 
     /** One pass of the settling sweep: chains whose clock ran out with nobody coming back are ended (and the run finished, on the last one). */
     async settleOverdue(): Promise<number> {
-      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), ANSWER_GRACE_MS, SETTLE_BATCH);
+      const ids = await deps.repo.overdueRuns(await deps.repo.clock(), SWEEP_WAIT_MS, SETTLE_BATCH);
       for (const id of ids) await core.settleExpired(id).catch((error: unknown) => logger.warn({ err: error, runId: id }, 'Name chain settle failed'));
       return ids.length;
     },
   };
 }
 
-// Warm the same hydrated days used by requests, including archived releases.
-const playableDays = withUniverses(() => nameChainDailyContent.get());
+const playable = withReleases('name_chain', () => nameChainDailyContent.get());
 
 export const nameChainDailyService = createNameChainDailyService({
   repo: nameChainDailyRepo,
-  content: playableDays,
+  content: playable.days,
   contentStale: () => nameChainDailyContent.invalidate(),
   now: () => new Date(),
   reports: wordgameReportsService,
@@ -277,11 +286,17 @@ export function startNameChainDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startNameChainDailyReadinessCheck(): Promise<void> {
   startNameChainDailySweep();
-  return playableDays().then(
-    (index) => {
-      if (index.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
-      else logger.info({ days: index.size }, 'Name chain days loaded');
-    },
-    (error: unknown) => logger.warn({ err: error }, 'Name chain days could not be loaded at boot'),
-  );
+  setInterval(() => { void playable.warm().catch(() => undefined); }, PLAYED_NOW_REFRESH_MS).unref();
+  // Not ready before today's footballers are here: a player's first answer would have to wait for them.
+  return untilLoaded(async () => {
+    try {
+      const { days, complete } = await playable.warm();
+      if (days.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
+      else logger.info({ days: days.size, complete }, 'Name chain days loaded');
+      return complete;
+    } catch (error) {
+      logger.warn({ err: error }, 'Name chain days could not be loaded at boot');
+      return false;
+    }
+  });
 }

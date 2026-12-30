@@ -11,6 +11,18 @@ export const footballersRepo = {
     return row ?? null;
   },
 
+  /** Those of these releases that are here and were built for this matcher version. */
+  async playable(ids: readonly string[], matcherVersion: number): Promise<Set<string>> {
+    const rows = await sql<Array<{ id: string }>>`SELECT id FROM wordgame_releases WHERE matcher_version = ${matcherVersion} AND id = ANY(${sql.array([...ids])}::text[])`;
+    return new Set(rows.map((r) => r.id));
+  },
+
+  /** The releases the enabled rooms of a word game are dealt from. */
+  async roomReleases(game: 'name_chain' | 'shared_player'): Promise<string[]> {
+    const rows = await sql<Array<{ id: string }>>`SELECT DISTINCT payload->>'release' AS id FROM room_pool WHERE game = ${game} AND enabled AND payload->>'release' IS NOT NULL`;
+    return rows.map((r) => r.id);
+  },
+
   /** The newest release built for this matcher version, if any. */
   async newestRelease(matcherVersion: number): Promise<string | null> {
     const [row] = await sql<Array<{ id: string }>>`

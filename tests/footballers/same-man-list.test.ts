@@ -38,8 +38,7 @@ const { forgetSameMan, LOAD_AGAIN_REST_MS, needRecordsOfOneMan, recordsOfOneMan,
 const { logger } = await import('../../src/core/logger.js');
 const { LOAD_DEADLINE_MS, MAX_EXTRA, tenableDirectories } = await import('../../src/modules/tenable/tenable.directories.js');
 const { withBoards } = await import('../../src/modules/darts501-daily/darts501-daily.service.js');
-const { withUniverses } = await import('../../src/modules/wordgame-daily/wordgame-daily.shared.js');
-const wordDays = new Map([['d', { release: 'words' }]]);
+const { frozenUniverse } = await import('../../src/modules/wordgame-daily/wordgame-daily.shared.js');
 const { entriesOf, readDart } = await import('../../src/modules/darts501/darts501.rules.js');
 
 beforeEach(() => { vi.useFakeTimers(); forgetSameMan(); tenableDirectories.clear(); db.list = 'ok'; db.asked = 0; db.reads = 0; db.gate = null; });
@@ -259,12 +258,24 @@ describe('today’s Darts board while that list does not answer', () => {
 describe('the daily word games', () => {
   it('take the release that was loaded again, though their days have not changed', async () => {
     db.list = 'fails';
-    const days = withUniverses(async () => wordDays);
-    const before = (await days()).get('d')!.universe;
+    const read = () => frozenUniverse('words', {}, 'latin', true);
+    const before = await read();
     expect(before.player('voro')?.records).toBeUndefined();
-    expect((await days()).get('d')!.universe).toBe(before);
+    expect(await read()).toBe(before);
     db.list = 'ok';
     await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS + 1_000);
-    expect((await days()).get('d')!.universe.player('voro')?.records).toEqual(['voro', 'twin']);
+    expect((await read()).player('voro')?.records).toEqual(['voro', 'twin']);
+    expect((await frozenUniverse('words', {}, 'latin', false)).player('voro')?.records).toEqual(['voro', 'twin']);
+  });
+
+  it('a release let go meanwhile comes back with the records too', async () => {
+    db.list = 'fails';
+    const read = (release: string) => frozenUniverse(release, {}, 'latin', true);
+    const kept = await read('words-a');
+    for (const release of ['words-b', 'words-c']) await read(release);
+    db.list = 'ok';
+    await vi.advanceTimersByTimeAsync(SAME_MAN_AGAIN_MS + 1_000);
+    expect(kept.player('voro')?.records).toBeUndefined();
+    expect((await read('words-a')).player('voro')?.records).toEqual(['voro', 'twin']);
   });
 });

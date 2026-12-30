@@ -273,6 +273,12 @@ export function auction2FormatOf(seatCount: number, chosen?: Partial<Auction2For
 
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */
 export const AUCTION2_FORMATION_PICK_MS = 15_000;
+/**
+ * Ranked: the table settles its pack by blocking (auction2.pack-draft). `gapMs`: a block is seen before the next clock
+ * starts. `revealMs`: the pack left over is shown before the formations. `awayMs`: how long the table waits for a manager
+ * whose connection is gone.
+ */
+export const AUCTION2_PACK_DRAFT = { turnMs: 10_000, gapMs: 900, revealMs: 3_000, botMinMs: 1_700, botMaxMs: 7_000, awayMs: 3_000 } as const;
 /** Once every manager has locked a formation in, the first lot opens this soon instead of waiting the clock out. */
 export const AUCTION2_FORMATION_READY_LEAD_MS = 1_500;
 

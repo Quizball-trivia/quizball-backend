@@ -66,6 +66,15 @@ export function isTeamName(text: string): boolean | null {
   return installed.has('club') ? current.some((teams) => teams.all(text).length > 0) : null;
 }
 
+const CLUB_WORDS = [...EMPTY].filter((word) => word.length >= 2 && !PARTICLES.has(word));
+
+/** Surely no team's name however it is spaced, nor with a club's letters stuck to it ("fcoddmere"). Never sure while the clubs are not loaded. */
+export function isNoTeamName(text: string): boolean {
+  const key = compact(normalizeAnswer(text));
+  const bare = CLUB_WORDS.flatMap((word) => [...(key.startsWith(word) ? [key.slice(word.length)] : []), ...(key.endsWith(word) ? [key.slice(0, -word.length)] : [])]);
+  return [text, key, ...bare.filter((rest) => rest.length >= 3)].every((form) => isTeamName(form) === false);
+}
+
 /** An older release (the loader takes only ids that sort by date) loaded later changes nothing: servers read alike whatever came first. */
 export function installTeamNames(kind: string, names: TeamNames | null, release = ''): void {
   if (names && release && release < (installed.get(kind)?.release ?? '')) return;

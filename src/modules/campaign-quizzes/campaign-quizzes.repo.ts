@@ -548,12 +548,9 @@ async function replaceOwnedSet(
     WHERE question_id = ANY(${sql.array(ids)}::uuid[]) AND quiz_slug <> ${slug}
   `;
   if (taken.length > 0) throw new ConflictError('A question already belongs to another quiz page', { taken });
-  const [usable] = await tx<{ count: number }[]>`
-    SELECT COUNT(*)::int AS count FROM questions q
-    JOIN question_payloads qp ON qp.question_id = q.id
-    WHERE q.id = ANY(${sql.array(ids)}::uuid[]) AND q.status = 'published' AND q.visibility = 'public'
-  `;
-  if ((usable?.count ?? 0) !== new Set(ids).size) {
+  // Locked: nobody takes one out of the games between this look and the page having it.
+  const usable = await lockedQuestionRows(tx, questions);
+  if (new Set(usable.map((row) => row.id)).size !== new Set(ids).size) {
     throw new ConflictError('Every question must exist, be published and public');
   }
   await tx`DELETE FROM campaign_quiz_questions WHERE quiz_slug = ${slug}`;

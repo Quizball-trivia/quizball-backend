@@ -1,0 +1,42 @@
+-- Undoes 20261231280000_desk_orders.sql. Everything made for orders goes: questions, their cards, the morning's ideas. Take
+-- local_desk.orders_on off first and put the older server and worker up; run 20261231280100's rollback before this one.
+BEGIN;
+SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '60s';
+DROP FUNCTION IF EXISTS harness.claim_local_desk_job(text, integer, text[]), harness.start_local_desk_run(uuid, uuid, text, text, text, text, text, text),
+  harness.local_desk_job_done(uuid, uuid, jsonb), harness.local_desk_job_back(uuid, uuid, text, text, timestamptz, jsonb), harness.local_desk_gave_up(uuid),
+  harness.local_desk_settle(uuid), harness.local_desk_next_round(uuid, integer), harness.local_desk_cancel(uuid), harness.local_desk_open();
+DROP TABLE harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs;
+DROP FUNCTION harness.local_desk_whole(jsonb, jsonb);
+
+DELETE FROM harness.local_desk_cards WHERE order_id IS NOT NULL;
+ALTER TABLE harness.local_desk_cards DROP COLUMN order_id;
+
+DROP INDEX harness.idx_local_desk_ideas_new;
+DELETE FROM harness.local_desk_ideas WHERE editor_id IS NULL OR status IN ('new', 'declined', 'expired');
+ALTER TABLE harness.local_desk_ideas
+  DROP CONSTRAINT local_desk_ideas_of_the_agent,
+  DROP CONSTRAINT local_desk_ideas_status_check,
+  ADD CONSTRAINT local_desk_ideas_status_check CHECK (status IN ('no_seat', 'planned', 'ordered', 'cancelled')),
+  DROP COLUMN day, DROP COLUMN country, DROP COLUMN decided_at, DROP COLUMN decline_reason,
+  ALTER COLUMN editor_id SET NOT NULL,
+  ALTER COLUMN editor_name SET NOT NULL;
+
+UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = coalesce(cancelled_at, now()) WHERE state IN ('queued', 'running', 'failed');
+ALTER TABLE harness.local_desk_orders
+  DROP CONSTRAINT local_desk_orders_has_maker,
+  DROP CONSTRAINT local_desk_orders_country,
+  DROP CONSTRAINT local_desk_orders_state_check,
+  ADD CONSTRAINT local_desk_orders_state_check CHECK (state IN ('queued', 'running', 'done', 'cancelled')),
+  DROP COLUMN request_key, DROP COLUMN idea_id, DROP COLUMN built_count, DROP COLUMN started_at, DROP COLUMN finished_at;
+
+-- Their runs stay in the books, so the agents do too.
+UPDATE harness.agents SET status = 'paused' WHERE slug IN ('local-helper', 'local-checker');
+DELETE FROM harness.policies WHERE key = 'local_desk.idea_countries';
+DO $$ BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261231280000';
+  END IF;
+END $$;
+NOTIFY pgrst, 'reload schema';
+COMMIT;

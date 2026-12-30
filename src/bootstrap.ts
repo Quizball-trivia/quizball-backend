@@ -44,4 +44,7 @@ if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT?.trim()) {
   }
 }
 
+const { waitForStartTurn } = await import('./core/start-turn.js');
+await waitForStartTurn();
+
 await import('./main.js');

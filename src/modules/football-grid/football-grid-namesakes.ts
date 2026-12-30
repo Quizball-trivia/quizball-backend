@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { registerBackgroundLoad } from '../../core/readiness.js';
 import {
   footballGridAddNames,
   normalizeFootballGridAnswer,
@@ -77,5 +78,6 @@ export const footballGridNamesakes: FootballGridNameUniverse = {
  */
 export function warmFootballGridNamesakes(): void {
   warmedAt = Date.now();
+  registerBackgroundLoad('grid-namesakes', () => index !== null || Date.now() - warmedAt >= GATE_MS);
   refreshIfDue();
 }

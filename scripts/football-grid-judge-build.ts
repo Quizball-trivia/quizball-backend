@@ -1053,11 +1053,14 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     // In parts, each its own transaction: a list of every footballer is too long for one statement on a small database.
     for (const [from, to] of parts ? COPY_PARTS : [[null, null] as const]) {
       const range = [...(from ? [`base.${parts} >= '${from}'::uuid`] : []), ...(to ? [`base.${parts} < '${to}'::uuid`] : [])].map((part) => ` AND ${part}`).join('');
+      const began = Date.now();
       copied += await sql.begin(async (transaction) => {
         const tx = transaction as unknown as postgres.Sql;
         await tx`SET LOCAL statement_timeout = '900s'`;
         return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} base WHERE judge_version_id = $2::uuid${range}${kept(3)}`, [version.id, base.id, ...values])).count;
       });
+      // The live game reads from the same disk: a third of the time for the copy, the rest for the players.
+      if (parts) await new Promise((done) => { setTimeout(done, Math.min(30_000, Math.max(1_000, 2 * (Date.now() - began)))); });
     }
     const [there] = await sql.unsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${table} base WHERE judge_version_id = $1::uuid${kept(2)}`, [base.id, ...values]);
     if (copied !== there!.n) throw new Error(`${table}: ${copied} rows copied, ${there!.n} expected`);

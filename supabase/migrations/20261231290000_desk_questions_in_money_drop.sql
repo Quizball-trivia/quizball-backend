@@ -35,13 +35,13 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT coalesce((SELECT CASE WHEN jsonb_typeof(value) = 'number' THEN greatest(0, least(5, floor((value #>> '{}')::numeric)))::integer END FROM harness.policies WHERE key = 'local-content.places.money-drop'), 0)
 $$;
 
--- Ready, on the desk, called good by a person and by nobody anything else.
+-- Ready, on the desk, and what a person said of it last for its country is "good", as for the home items of the bank
+-- (home-items.repo.ts): rejected, sent back for an edit or never looked at, it goes to nobody.
 CREATE FUNCTION harness.local_desk_approved(p_question uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT EXISTS (SELECT 1 FROM harness.local_desk_questions q JOIN harness.local_desk_cards c ON c.question_id = q.id AND c.market = q.country AND c.out_at IS NULL
                   WHERE q.id = p_question AND q.game = 'moneyDrop' AND q.state = 'ready'
-                    AND EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text AND m.mark = 'good')
-                    AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text AND m.mark <> 'good'))
+                    AND 'good' = (SELECT m.mark FROM harness.content_marks m WHERE m.game = 'local-moneyDrop' AND m.shelf = 'home:' || q.country AND m.item_id = q.id::text ORDER BY m.marked_at DESC, m.mark LIMIT 1))
 $$;
 
 -- Whether this player may still be shown a question that was drawn for them: a game keeps its set for the day, and a question

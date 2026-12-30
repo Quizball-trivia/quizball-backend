@@ -133,7 +133,19 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     expect(local(await play(await player('GE')))).toHaveLength(third ? 1 : 0);
   });
 
-  it('only what a person called good, nobody called bad and nobody took out', async () => {
+  it('of two people the last word counts', async () => {
+    const [id] = await made(1, false);
+    await allOn();
+    const plays = async () => (await play(await player('GE')).then(local)).map((q) => q.id);
+    const say = (action: 'good' | 'not_good', who: typeof TATO) => desk.review(id!, { game: 'moneyDrop', market: 'ge', action, note: '', ...(action === 'good' ? {} : { reason: 'too_hard' as const }) }, who);
+    await say('not_good', TATO);
+    const { decisionId } = await say('good', OTHER);
+    expect(await plays()).toEqual([id]);
+    await desk.undoDecision(decisionId, OTHER);
+    expect(await plays()).toEqual([]);
+  });
+
+  it('only what a person called good, not one sent back since and none taken out', async () => {
     await made(1, false);
     await allOn();
     const nobody = async () => expect(local(await play(await player('GE')))).toHaveLength(0);

@@ -502,24 +502,26 @@ BEGIN
   RETURN 'ok';
 END $$;
 
--- Back to the queue. A job that started no run was only waiting and loses no try; one that did has used one, whatever it says.
--- p_why: what is missing when this was the last try. False: the job is not this worker's any more.
+-- Back to the queue. A job that started no run was only waiting and loses no try, nor does one whose run went well and that
+-- waits ('waits') before its next; any other has used one, whatever it says. p_why: what is missing when this was the last try. False: the job is not this worker's any more.
 CREATE FUNCTION harness.local_desk_job_back(p_job uuid, p_token uuid, p_error text, p_why text DEFAULT 'broken', p_not_before timestamptz DEFAULT NULL, p_input jsonb DEFAULT NULL) RETURNS boolean
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
   j harness.local_desk_jobs;
+  v_waits boolean;
 BEGIN
   PERFORM 1 FROM harness.local_desk_orders WHERE id = (SELECT order_id FROM harness.local_desk_jobs WHERE id = p_job) FOR UPDATE;
   SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token AND lease_until > now() FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
+  v_waits := j.run_id IS NULL OR (p_why = 'waits' AND EXISTS (SELECT 1 FROM harness.runs WHERE id = j.run_id AND status = 'succeeded'));
   UPDATE harness.local_desk_jobs
-     SET status = CASE WHEN run_id IS NOT NULL AND attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
-         attempts = CASE WHEN run_id IS NULL THEN greatest(attempts - 1, 0) ELSE attempts END,
-         finished_at = CASE WHEN run_id IS NOT NULL AND attempts >= max_attempts THEN now() END,
+     SET status = CASE WHEN NOT v_waits AND attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
+         attempts = CASE WHEN v_waits THEN greatest(attempts - 1, 0) ELSE attempts END,
+         finished_at = CASE WHEN NOT v_waits AND attempts >= max_attempts THEN now() END,
          not_before = greatest(coalesce(p_not_before, now()), now() + interval '1 minute'),
          error = left(p_error, 2000), input = coalesce(p_input, input), lease_owner = NULL, lease_token = NULL, lease_until = NULL
    WHERE id = p_job RETURNING * INTO j;
-  IF j.status = 'failed' THEN PERFORM harness.local_desk_gave_up(p_job, p_why); END IF;
+  IF j.status = 'failed' THEN PERFORM harness.local_desk_gave_up(p_job, CASE p_why WHEN 'waits' THEN 'broken' ELSE p_why END); END IF;
   RETURN true;
 END $$;
 

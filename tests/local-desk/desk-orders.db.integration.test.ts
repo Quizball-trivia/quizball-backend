@@ -408,6 +408,20 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect((await desk.read(TATO)).orders[0]).toMatchObject({ stage: 'trouble', endedBy: 'fault', ready: 0, refused: {} });
     });
 
+    it('waiting between two calls loses no try when the first went well, and does when it did not', async () => {
+      await desk.createOrder(order(1), TATO);
+      await sql`UPDATE harness.local_desk_jobs SET attempts = 2 WHERE kind = 'local_write'`;
+      const last = (await w.claim())!;
+      expect(last.attempts).toBe(3);
+      await w.run(last);
+      await back(last, 'waiting for its turn: the harness is paused', 'waits');
+      expect((await sql`SELECT status, attempts FROM harness.local_desk_jobs WHERE id = ${last.id}`)[0]).toEqual({ status: 'queued', attempts: 2 });
+      const again = (await w.claim())!;
+      await sql`UPDATE harness.runs SET status = 'failed' WHERE id = ${await w.run(again)}`;
+      await back(again, 'waiting for an account: limit', 'waits');
+      expect((await desk.read(TATO)).orders[0]).toMatchObject({ stage: 'trouble', endedBy: 'fault' });
+    });
+
     it('a fault of ours is not called a refusal of the question', async () => {
       const check = await upToCheck();
       for (let i = 0, job = check; i < 3; i += 1) { await w.run(job); await back(job, 'the program stopped'); if (i < 2) job = (await w.claim())!; }

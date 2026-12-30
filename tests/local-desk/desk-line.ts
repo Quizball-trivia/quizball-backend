@@ -29,6 +29,24 @@ export const idea = (n: number, country = 'ge') => ({
   examples: [{ en: 'Who won the first final?', ka: 'ვინ მოიგო პირველი ფინალი?' }, { en: 'Who lost it?', ka: 'ვინ წააგო?' }],
 });
 
+/** A question made by hand as its private file has it. `mark` stands in every text. */
+export const byHand = (mark: string, key: string, over: Record<string, unknown> = {}) => {
+  const id = randomUUID();
+  const said = (en: string) => Object.fromEntries(LANGS.map((l) => [l, l === 'en' ? en : `${l} ${en}`]));
+  return {
+    key, type: 'moneyDrop', market: 'ge', id, difficulty: 'easy', why: 'Tarnwick is a club of the country.',
+    content: {
+      id, type: 'mcq_single', prompt: said(`Who scored twice for Tarnwick in the ${mark} final?`), difficulty: 'easy', explanation: null,
+      payload: { type: 'mcq_single', options: ['Arlan Moss', 'Teo Varga', 'Ilan Bruck', 'Mato Selik'].map((name, i) => ({ id: randomUUID(), text: said(`${name} ${mark}`), is_correct: i === 1 })) },
+    },
+    quotes: [
+      { url: 'https://orvel.example/final', title: 'The final', quote: `Teo Varga ${mark} scored both goals for Tarnwick.`, heading: 'The final > Second half', section: 'Second half' },
+      { url: 'https://orvel.example/squads', title: 'Squads', quote: '9 | Teo Varga | Tarnwick', kind: 'table row', columns: 'No. | Player | Club', heading: 'Squads > Tarnwick' },
+    ], ...over,
+  };
+};
+export const ALL_PASSED = { source: 'passed', blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: 'passed' };
+
 const checks = (job: Job) => !['local_ideas', 'local_write', 'local_translate'].includes(job.kind);
 export function line(sql: typeof Sql, seats: { claude?: string; codex?: string } = {}) {
   const claude = seats.claude ?? 'claude-premium-4';

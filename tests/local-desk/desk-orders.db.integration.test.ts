@@ -722,6 +722,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         + JSON.stringify(await db`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'local_%' ORDER BY 1`);
       try {
         const now = await shape();
+        await db.unsafe(await file('rollbacks/20261231290100_desk_questions_by_hand_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231290000_desk_questions_in_money_drop_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231280100_desk_questions_stay_out_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231280000_desk_orders_rollback.sql'));
@@ -747,6 +748,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231280000_desk_orders.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231280100_desk_questions_stay_out.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290000_desk_questions_in_money_drop.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290100_desk_questions_by_hand.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }
@@ -762,7 +764,7 @@ it('these suites run on nothing but a throwaway database of this machine', () =>
 it('the migrations pass the release runner\'s rules, and none waits long for a table the game reads', async () => {
   const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
   const file = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
-  for (const name of ['20261231280000_desk_orders', '20261231280100_desk_questions_stay_out', '20261231290000_desk_questions_in_money_drop']) {
+  for (const name of ['20261231280000_desk_orders', '20261231280100_desk_questions_stay_out', '20261231290000_desk_questions_in_money_drop', '20261231290100_desk_questions_by_hand']) {
     expect(classifyMigration(await file(`migrations/${name}.sql`)).nonTransactional, name).toBe(false);
   }
   for (const body of [await file('migrations/20261231280100_desk_questions_stay_out.sql'), await file('rollbacks/20261231280100_desk_questions_stay_out_rollback.sql')]) {

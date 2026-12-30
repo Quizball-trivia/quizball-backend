@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { line, noIdeasToday, open, order, question, throwaway } from './desk-line.js';
+import { byHand, line, noIdeasToday, open, order, question, throwaway, ALL_PASSED } from './desk-line.js';
 import { discoverAdminRoutes, startGuardedTestServer, type GuardedTestServer } from './local-desk.test-server.js';
 
 // Players see nothing of a desk question while its country is off: asked of every route that is not the admins', of what
@@ -67,7 +67,12 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     }
     const rows = await sql<Array<{ id: string; state: string }>>`SELECT id, state FROM harness.local_desk_questions`;
     expect(rows.map((r) => r.state).sort()).toEqual(['checked', 'ready', 'ready', 'translated', 'written']);
-    hidden = rows.map((r) => r.id);
+    // Made by hand, checked and not, and called good: nothing but the country's switch is missing.
+    const { importQuestions, readChecks, readQuestions } = await import('../../scripts/desk-questions-import.lib.js');
+    const hand = [byHand(`${MARK} hand`, 'g1'), byHand(`${MARK} hand two`, 'g2')];
+    await importQuestions(sql as never, readQuestions(hand), readChecks({ [hand[0]!.id]: ALL_PASSED, [hand[1]!.id]: { ...ALL_PASSED, blind: 'not done' } }, readQuestions(hand)), { write: true, target: 'local' });
+    await localDesk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    hidden = [...hand.map((q) => q.id), ...rows.map((r) => r.id)];
     // Local content is on for the world and for another country: only this one's switch is missing.
     await sql`INSERT INTO harness.policies (key, value) VALUES ('local-content.on', 'true'), ('local-content.market.fr.on', 'true'), ('local-content.places.money-drop', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   }, 60_000);

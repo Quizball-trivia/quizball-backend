@@ -215,14 +215,14 @@ function shortageFromSummary(s: StoredSummaryRow, floor: number): { wanted: numb
   return { wanted, there, missing: Math.max(0, wanted - there) };
 }
 
-interface DeskMadeRow { market: string; game: LocalDeskGame; soft: number; hard: number }
-/** Pure. Questions made for an order count as stock too; they are not in the counters, which are of the question bank. */
+interface DeskMadeRow { market: string; game: LocalDeskGame; soft: number; hard: number; ready: number; open: number; failed: number }
+/** Pure. Questions of the desk's own shelf, ordered or made by hand, count as stock too; they are not in the counters, which are of the question bank. */
 export function withDeskMade(summaries: readonly StoredSummaryRow[], made: readonly DeskMadeRow[]): StoredSummaryRow[] {
   const known = new Set(summaries.map((s) => `${s.market}:${s.game}`));
   const empty = { places: 1, items_total: 0, items_ready: 0, items_open: 0, items_failed: 0, items_soft: 0, items_hard: 0, days_consecutive: 0, days_stored: 0, owner_live: false };
   return [...summaries, ...made.filter((m) => !known.has(`${m.market}:${m.game}`)).map((m) => ({ market: m.market, game: m.game, ...empty }))].map((s) => {
     const m = made.find((x) => x.market === s.market && x.game === s.game);
-    return m ? { ...s, items_total: s.items_total + m.soft + m.hard, items_ready: s.items_ready + m.soft + m.hard, items_soft: s.items_soft + m.soft, items_hard: s.items_hard + m.hard } : s;
+    return m ? { ...s, items_total: s.items_total + m.ready + m.open + m.failed, items_ready: s.items_ready + m.ready, items_open: s.items_open + m.open, items_failed: s.items_failed + m.failed, items_soft: s.items_soft + m.soft, items_hard: s.items_hard + m.hard } : s;
   });
 }
 
@@ -371,7 +371,7 @@ interface StoredHomeItemPreImage {
   ready_at: string | null;
   all_passed: boolean;
   has_failed: boolean;
-  /** Made for an order: it has no row among the home items and is not in the counters. */
+  /** Made for an order or by hand: it has no row among the home items and is not in the counters. */
   ordered?: boolean;
 }
 
@@ -401,7 +401,7 @@ export const localDesk = {
     const now = Date.now();
     const todayGe = georgiaDay(new Date(now));
 
-    // Cards made for an order are only for whom orders are open.
+    // Cards made for an order are only for whom orders are open; the ones made by hand have no order and are for every editor.
     const ordered = await mayOrder(actor);
     const shown = ordered ? sql`` : sql`AND c.order_id IS NULL`;
     const [policyRows, stored, countRows, todayRow, desk, made] = await Promise.all([
@@ -435,8 +435,9 @@ export const localDesk = {
            AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
       deskOrders.read(actor),
       sql<DeskMadeRow[]>`
-        SELECT market, challenge_type AS game, count(*) FILTER (WHERE difficulty <> 'hard')::int AS soft, count(*) FILTER (WHERE difficulty = 'hard')::int AS hard
-          FROM harness.local_desk_cards WHERE order_id IS NOT NULL AND out_at IS NULL AND ${ordered} GROUP BY 1, 2`,
+        SELECT market, challenge_type AS game, count(*) FILTER (WHERE NOT has_failed AND difficulty <> 'hard')::int AS soft, count(*) FILTER (WHERE NOT has_failed AND difficulty = 'hard')::int AS hard,
+               count(*) FILTER (WHERE all_passed)::int AS ready, count(*) FILTER (WHERE NOT all_passed AND NOT has_failed)::int AS open, count(*) FILTER (WHERE has_failed)::int AS failed
+          FROM harness.local_desk_cards WHERE out_at IS NULL AND (by_hand OR (order_id IS NOT NULL AND ${ordered})) GROUP BY 1, 2`,
     ]);
 
     const summaries = withDeskMade(stored, made);
@@ -678,7 +679,7 @@ export const localDesk = {
 
         // Snapshot all active cards for this (game, question_id) across markets
         const activeCards = await db<Array<{ market: string; difficulty: 'easy' | 'medium' | 'hard'; all_passed: boolean; has_failed: boolean; ready_at: string | null; ordered: boolean }>>`
-          SELECT c.market, c.difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at, c.order_id IS NOT NULL AS ordered
+          SELECT c.market, c.difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at, (c.order_id IS NOT NULL OR c.by_hand) AS ordered
             FROM harness.local_desk_cards c
             LEFT JOIN daily_home_items h
               ON h.challenge_type = c.challenge_type AND h.market = c.market AND h.question_id = c.question_id

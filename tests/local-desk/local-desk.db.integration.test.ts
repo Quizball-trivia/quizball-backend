@@ -119,6 +119,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
 
   beforeEach(async () => {
     setLocalDeskIdeaPlanner(null);
+    await sql`DELETE FROM harness.policies WHERE key = 'local_desk.orders_on'`;
     await sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'local_desk.on'`;
     await sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'local_desk.report_live'`;
     await sql`UPDATE harness.policies SET value = 'null'::jsonb WHERE key = 'local_desk.agent_seat'`;
@@ -449,6 +450,14 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   });
 
   it('Step 3 & Step 4: enforces 5/game+country and 20/night order caps, refuses Missing XI, cancels cleanly, and ideas wait for connected seat', async () => {
+    const wants = { game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'mixed', topic: '' } as const;
+    // Shut until somebody opens them, for editors and for admins.
+    expect(await localDesk.read(actor1)).toMatchObject({ canOrder: false, reportsLive: false, selectedGame: null });
+    await expect(localDesk.createOrder(wants, actor1)).rejects.toThrow(/not open yet/i);
+    await expect(localDesk.createIdea({ prompt: '5 easy Tarnwick questions', country: 'ge' }, actor1)).rejects.toThrow(/not open yet/i);
+    expect((await sql`SELECT 1 FROM harness.local_desk_orders WHERE editor_id = ${EDITOR_1_ID}::uuid`).length + (await sql`SELECT 1 FROM harness.local_desk_ideas WHERE editor_id = ${EDITOR_1_ID}::uuid`).length).toBe(0);
+    await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.orders_on', 'true'::jsonb) ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb`;
+    expect((await localDesk.read(actor1)).canOrder).toBe(true);
     await expect(
       localDesk.createOrder({ game: 'missingXi', market: 'ge', count: 3, difficulty: 'mixed', topic: '' }, actor1),
     ).rejects.toThrow(/no HQ maker/i);

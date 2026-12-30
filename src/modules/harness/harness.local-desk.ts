@@ -92,6 +92,16 @@ async function assertEnabled(db: Db = sql): Promise<void> {
   if (row?.value !== true) throw new NotFoundError('Local desk is switched off.');
 }
 
+/** Orders and own ideas are taken only when somebody has switched them on: until then nothing would build them. */
+async function ordersOn(db: Db = sql): Promise<boolean> {
+  const [row] = await db<Array<{ value: unknown }>>`
+    SELECT value FROM harness.policies WHERE key = 'local_desk.orders_on'`;
+  return row?.value === true;
+}
+async function assertOrdersOn(): Promise<void> {
+  if (!(await ordersOn())) throw new ConflictError('Orders and own ideas are not open yet.');
+}
+
 function relativeTime(date: Date, now: number): { en: string; ka: string } {
   const mins = Math.max(1, Math.round((now - date.getTime()) / 60_000));
   if (mins < 60) return { en: `${mins} min ago`, ka: `${mins} წთ წინ` };
@@ -496,7 +506,7 @@ export const localDesk = {
           : sql``;
 
     // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
-    const [cards, agent] = await Promise.all([
+    const [cards, agent, gameRows] = await Promise.all([
       sql<StoredCardRow[]>`
         SELECT c.challenge_type, c.market, c.question_id, c.difficulty, c.all_passed, c.has_failed,
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
@@ -516,6 +526,18 @@ export const localDesk = {
          ORDER BY c.sort_order, c.question_id
          LIMIT ${REVIEW_PAGE_SIZE}`,
       loadAgent(policies),
+      sql<Array<{ game: string; open_n: number; failed_n: number }>>`
+        SELECT c.challenge_type AS game, count(*) FILTER (WHERE NOT c.has_failed)::int AS open_n, count(*) FILTER (WHERE c.has_failed)::int AS failed_n
+          FROM harness.local_desk_cards c
+         WHERE c.market = ${selectedCountry} AND c.out_at IS NULL
+           AND NOT EXISTS (
+             SELECT 1 FROM harness.content_marks m
+              WHERE m.game = 'local-' || c.challenge_type
+                AND m.shelf = 'home:' || c.market
+                AND m.item_id = c.question_id::text
+                AND m.member_id = ${actor.id}
+           )
+         GROUP BY 1`,
     ]);
 
     const reviewQueue = cards.map((card) => {
@@ -587,6 +609,12 @@ export const localDesk = {
       targetDays: floor,
       alarmDays: alarm,
       selectedCountry,
+      selectedGame: query.game ?? null,
+      /** Whether orders and own ideas are taken, and whether a wrong fact in a question everybody gets is reported. */
+      canOrder: policies.get('local_desk.orders_on') === true,
+      reportsLive: policies.get('local_desk.report_live') === true,
+      openCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
+      failedCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.failed_n])),
       filter,
       pageSize: REVIEW_PAGE_SIZE,
       reviewTotal,
@@ -1110,6 +1138,7 @@ export const localDesk = {
   async createOrder(body: LocalDeskCreateOrderBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
+    await assertOrdersOn();
 
     if (!(ORDERABLE_GAMES as readonly string[]).includes(body.game)) {
       const meta = GAME_META[body.game];
@@ -1214,6 +1243,7 @@ export const localDesk = {
   async createIdea(body: LocalDeskCreateIdeaBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
+    await assertOrdersOn();
 
     const [seatPolicy] = await sql<Array<{ value: unknown }>>`
       SELECT value FROM harness.policies WHERE key = 'local_desk.agent_seat'`;
@@ -1257,6 +1287,7 @@ export const localDesk = {
   async confirmIdea(ideaId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
+    await assertOrdersOn();
 
     const [idea] = await sql<Array<{ id: string; editor_id: string; prompt: string; status: string; plan: LocalDeskIdeaPlan | null }>>`
       SELECT id, editor_id, prompt, status, plan FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid`;

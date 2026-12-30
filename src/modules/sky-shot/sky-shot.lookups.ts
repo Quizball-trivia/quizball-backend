@@ -6,7 +6,7 @@ import type { Matcher } from './sky-shot.match.js';
 import { CHECK_LIFE_MS, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
 
 /**
- * The background check of Longshot answers. A web search takes 7 to 10 seconds, so nobody waits for one: the answer is
+ * The background check of Longshot answers. Its web searches take 10 to 25 seconds, so nobody waits for them: the answer is
  * put in a table and the player plays on. Any server takes it from there, looks it up once for everybody who typed it,
  * and gives the verdict to every run that waits. A server that stops in the middle leaves the row, and another one goes
  * on; a verdict that is stored already is only handed out.

@@ -1592,6 +1592,7 @@ describe('auction 2.0 realtime', () => {
       await service.handleAuction2Deal(io, socket, { matchId: started.matchId, lotId: lot.lotId, pick: 'mystery' });
       expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_lot_closed' } });
       const finished = await runUntil(io, started.matchId, (state) => state?.phase === 'tactics' || state?.phase === 'tournament');
+      expect(['tactics', 'tournament']).toContain(finished?.phase);
       expect(finished!.completedLots.some((entry) => entry.deal?.pick)).toBe(true);
     } finally {
       config.AUCTION_LAST_DEAL_ENABLED = before;

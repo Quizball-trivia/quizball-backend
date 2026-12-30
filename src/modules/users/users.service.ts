@@ -1033,7 +1033,8 @@ export const usersService = {
     // What a Star Pack holds can be refunded at any moment: owned is checked again with the write, under one lock.
     const packParts = Object.entries(data.avatarCustomization ?? {}).flatMap(([slot, partId]) => (typeof partId === 'string' && partId.includes('_star_') ? [{ slot, partId }] : []));
     const writeInTx = async (tx: TransactionSql) => {
-      if (packParts.length > 0) {
+      // (A local admin may preview anything, as in the first check.)
+      if (packParts.length > 0 && !(config.NODE_ENV === 'local' && options?.requesterRole === 'admin')) {
         const missingParts = await usersRepo.unownedPackPartsInTx(tx, id, packParts);
         if (missingParts.length > 0) throw new BadRequestError('Avatar customization includes unowned items', { missingParts });
       }

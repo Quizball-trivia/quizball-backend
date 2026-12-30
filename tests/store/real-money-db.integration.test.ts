@@ -1927,6 +1927,19 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
     });
 
+    it('one broken row is left out, the other packs are still sold', async () => {
+      const me = await user();
+      const [row] = await db.sql<Array<{ metadata: Record<string, unknown> }>>`SELECT metadata FROM store_products WHERE slug = ${PACK}`;
+      const { skipOwned: _, ...broken } = row!.metadata;
+      await db.sql`UPDATE store_products SET metadata = ${db.sql.json(broken as never)} WHERE slug = ${PACK}`;
+      try {
+        const { offers } = await realMoneyService.listStarPacks(me.id, US);
+        expect(offers).toHaveLength(29);
+      } finally {
+        await db.sql`UPDATE store_products SET metadata = ${db.sql.json(row!.metadata as never)} WHERE slug = ${PACK}`;
+      }
+    });
+
     it('an item is never sold inside a bundle that is not its own', async () => {
       const me = await user();
       const [row] = await db.sql<Array<{ metadata: Record<string, unknown> }>>`SELECT metadata FROM store_products WHERE slug = ${PACK}`;

@@ -164,7 +164,7 @@ const RESEND_POLL_MS = 200;
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 /**
- * `off`: no answers are checked here (no model key), the list alone decides. `unsure`: nobody could tell, or nobody
+ * `off`: no answers are checked now, so only a typo of a listed answer counts. `unsure`: nobody could tell, or nobody
  * answered in time. `spent`: the same, but this player's checks for the question are used up. `busy`: another answer of this player is still being checked. `closed`: the question is over.
  */
 export type WlSkyChecked = Verdict | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';

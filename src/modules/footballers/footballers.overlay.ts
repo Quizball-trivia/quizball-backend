@@ -20,6 +20,8 @@ export class RoomContentUnavailable extends Error {
 export interface VersionCache<Index = ScopableIndex> {
   /** The version if this process already holds it: lets a caller under a transaction avoid a database read. */
   held(version: string): Index | undefined;
+  /** The same, not counted as a use: what is let go first stays as the players' own use left it. */
+  peek(version: string): Index | undefined;
   /** One version, loaded once per process (a failed load is not remembered); concurrent callers share the load. */
   get(version: string): Promise<Index>;
   /** Loads a version this process holds once more; the one it holds stays in use until then. */
@@ -51,6 +53,7 @@ export function createVersionCache<Index = ScopableIndex>(load: (version: string
   };
   return {
     held: heldIndex,
+    peek: (version) => held.get(version),
     get(version) {
       const ready = heldIndex(version);
       if (ready) return Promise.resolve(ready);

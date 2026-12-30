@@ -545,9 +545,12 @@ export const questionChecker = {
       if ((await takeOff(tx, id, `Taken out by ${name}`, name)) !== 'off') throw new ConflictError(CHANGED);
       const pending = await tx<Array<{ item_id: string; row: unknown }>>`DELETE FROM content_pending p WHERE game = 'zone_match'
         AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, to_jsonb(p) AS row`;
-      // Off already, so the table's own log says nothing of it: without this line the next load of the pool would let the copy wait, or go in, again.
-      const logged = pending.length === 0 ? [] : await tx<Array<{ id: string }>>`INSERT INTO content_changes (game, item_id, action, actor, reason, payload_md5)
-        SELECT game, item_id, 'switched_off', ${name}, ${`Taken out by ${name}`}, md5(payload::text) FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${pending.map((p) => p.item_id)}::text[]) RETURNING id::text`;
+      // A copy that was off already leaves no line in the table's own log, and the next load of the pool would let it wait, or go in, again.
+      // (No version is named: that would say it had been live as it reads, and a person could switch it on unchecked.)
+      const logged = await tx<Array<{ id: string }>>`INSERT INTO content_changes (game, item_id, action, actor, reason)
+        SELECT game, item_id, 'switched_off', ${name}, ${`Taken out by ${name}`} FROM room_pool p WHERE game = 'zone_match' AND NOT enabled
+          AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)})
+          AND NOT EXISTS (SELECT 1 FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action = 'switched_off' AND c.actor IS NOT NULL AND c.actor <> 'content load') RETURNING id::text`;
       await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('pending', ${sql.json([...pending] as never)}::jsonb, 'logged', ${sql.json(logged.map((l) => l.id))}::jsonb, 'rows', jsonb_build_object(
           'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
           'waiting', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pending.map((p) => p.item_id)}::text[])),

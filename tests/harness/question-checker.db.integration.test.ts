@@ -508,12 +508,19 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
     const first = await out(id, 'Ada');
     expect(await waits()).toEqual([]);
-    // The log knows it, which is what the next load of the pool goes by; the undo takes that back.
+    // The log knows it, which is what the next load of the pool goes by, and names no version that was live; the undo takes that back.
+    expect((await db.sql`SELECT payload_md5 FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.payload_md5)).toEqual([null]);
     const off = async () => (await db.sql`SELECT actor FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.actor);
     expect(await off()).toEqual(['Ada']);
     expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
     expect(await waits()).toEqual(['a'.repeat(32)]); expect(await off()).toEqual([]);
     expect((await questionChecker.byHand(pool)).copyOn).toBe(false);
+    // Off without waiting (an earlier load left it out): it is written down as well.
+    await db.sql`DELETE FROM content_pending WHERE item_id = ${pool}`;
+    const quiet = await out(id, 'Ada');
+    expect(await off()).toEqual(['Ada']);
+    await questionChecker.takeBack(id, quiet.taken!.at, 'Ada'); expect(await off()).toEqual([]);
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${pool}, ${'a'.repeat(32)})`;
     // Changed while it was out: it does not wait again by itself.
     const second = await out(id, 'Ada');
     await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;

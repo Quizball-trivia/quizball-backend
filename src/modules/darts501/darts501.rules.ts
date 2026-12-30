@@ -1,5 +1,5 @@
 import { finishIndex, loadIndex } from '../../core/index-build.js';
-import { boardNamesake, directoryOf, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { type D501Locale } from './darts501.content.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
@@ -474,6 +474,7 @@ function knownInCategory(board: Board, text: string): string | null {
 export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
   const used = everyRecord(thrown, board.directory.entity);
   const read = readOnce(board, used, remaining, text, picked, pro);
+  if (read.verdict === 'unknown') return readInPlace(board, used, remaining, text, pro) ?? read;
   if (picked && board.directory.entity(picked)) return read;
   if (read.free && read.reason === 'board_surname') return read;
   if (read.free ? read.verdict !== 'ambiguous' : read.value !== null) return read;
@@ -483,6 +484,14 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
   if (first.free || !used.has(first.eid) || !board.entries.has(first.eid)) return read;
   const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid)).filter((eid) => board.entries.has(eid));
   return holders.includes(first.eid) && holders.every((eid) => used.has(eid)) ? { free: true, verdict: 'repeat', eid: first.eid } : read;
+}
+
+/** Last, a text nobody is known by, listed for a footballer of the category only (`ownOfBoard`). */
+function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number, text: string, pro: boolean): Read | null {
+  const eid = ownOfBoard(board.directory, board.entries, () => [...board.entries.keys()], text, (typed) => readOnce(board, used, remaining, typed, null, pro).verdict === 'unknown');
+  if (eid === null || used.has(eid) || !board.coverage.has(eid)) return null;
+  const value = board.entries.get(eid)!;
+  return { free: false, eid, value, ...scoreDart(remaining, value, pro) };
 }
 
 function readOnce(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro: boolean): Read {

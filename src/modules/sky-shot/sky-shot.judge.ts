@@ -4,7 +4,7 @@ import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { takeCheck, type CheckStep } from '../open-answers/open-answers.budget.js';
-import { checksEnabled, recall, search, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
+import { checksEnabled, deepSearch, recall, type Check, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import { onSeat } from '../open-answers/open-answers.seat.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
@@ -154,11 +154,13 @@ export interface JudgeDeps {
   store: JudgementStore;
   recall: Check;
   search: Check;
+  /** The longest a background search may take (SEARCH_MS when not given). */
+  searchMs?: number;
   enabled: () => boolean;
   take: (step: CheckStep, pool: CheckPool) => Promise<boolean>;
 }
 const live: JudgeDeps = {
-  store: judgementStore, recall, search, enabled: checksEnabled, take: (step, pool) => takeFrom(pool, step),
+  store: judgementStore, recall, search: deepSearch, searchMs: 45_000, enabled: checksEnabled, take: (step, pool) => takeFrom(pool, step),
 };
 
 /** Nobody waits for a search past `waitMs`; it may still finish and be stored. */
@@ -290,7 +292,7 @@ export async function settleLater(prompt: SkyShotPrompt, matcher: Matcher, typed
     else if (said.verdict || !(await leftOpen(prompt, key, deps))) return said;
   }
   if (!deps.enabled() || !(await deps.take('search', pool))) return null;
-  const found = await deps.search(questionOf(prompt), typed, SEARCH_MS);
+  const found = await deps.search(questionOf(prompt), typed, deps.searchMs ?? SEARCH_MS);
   if (!found) return null;
   return { verdict: await saveReading(prompt, matcher, typed, key, plausible(prompt, matcher, typed, found), true, true, deps) };
 }

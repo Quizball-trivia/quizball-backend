@@ -5,7 +5,7 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 DROP FUNCTION IF EXISTS harness.claim_report_words(text, integer), harness.start_report_words_run(uuid, uuid, text, text, text, text, text, text),
-  harness.report_words_done(uuid, uuid, jsonb), harness.report_words_back(uuid, uuid, text, text, timestamptz), harness.report_words_hand_over(uuid), harness.report_words_shut(), harness.report_words_cents();
+  harness.report_words_done(uuid, uuid, jsonb), harness.report_words_back(uuid, uuid, text, text, timestamptz), harness.report_words_hand_over(uuid), harness.report_words_fit(uuid), harness.report_words_shut(), harness.report_words_cents();
 DROP TABLE IF EXISTS harness.report_words, harness.report_complaints;
 ALTER TABLE harness.report_items DROP CONSTRAINT IF EXISTS report_items_out_why, DROP CONSTRAINT IF EXISTS report_items_covered, DROP COLUMN IF EXISTS words_since, DROP COLUMN IF EXISTS out_why, DROP COLUMN IF EXISTS covered_until, DROP COLUMN IF EXISTS covered_by;
 ALTER TABLE public.game_reports DROP COLUMN IF EXISTS refusal_checked;

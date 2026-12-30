@@ -3,7 +3,7 @@ import '../setup.js';
 
 const { answererOf, claimOf, heardIn, NOT_ABOUT, nextOf, ONLY_ONE, PASSED_ON } = await import('../../src/modules/harness/harness.player-complaints.js');
 const { meantRefusal, passedAs } = await import('../../src/modules/harness/harness.player-refusals.js');
-const { withoutNames } = await import('../../src/modules/harness/harness.player-names.js');
+const { forPeople, withoutNames } = await import('../../src/modules/harness/harness.player-names.js');
 const { EMPTY_TALK, itemText, packetOf, REAL_MISTAKES } = await import('../../src/modules/harness/harness.player-words.js');
 type Row = Parameters<typeof nextOf>[0][number];
 
@@ -101,6 +101,9 @@ describe('what a reader is shown', () => {
     expect(withoutNames('Orlo’nun cevabı', ['Orlo'])).toBe('[player] cevabı');
     expect(withoutNames('Al scored, Alan did not, final', ['Al', 'x'])).toBe('[player] scored, Alan did not, final');
     expect(withoutNames('a (b) c', ['(b)', '$&'])).toBe('a [player] c');
+    // No name is looked for in what stands for another one.
+    expect(withoutNames('Zorp beat player', ['Zorp', 'player'])).toBe('[player] beat [player]');
+    expect([forPeople('Zorp cheats', ['Zorp']), forPeople(null, ['Zorp']), forPeople('fine')]).toEqual(['a player cheats', null, 'fine']);
   });
   it('gets the item as short text with the answer that counts', () => {
     expect(itemText('Who scored?', { lines: [{ text: 'Teo Varga', mark: 'right' }, { text: 'Arlan Moss', mark: 'wrong' }] })).toBe('Who scored?\n- [right answer] Teo Varga\n- Arlan Moss');

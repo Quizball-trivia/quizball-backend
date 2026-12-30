@@ -3,7 +3,7 @@ import { keptText } from '../game-reports/game-reports.service.js';
 import { TYPED_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
 import { kickOffPoolId, kickOffStatPoolId } from '../room/content-checks.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { withoutNames } from './harness.player-names.js';
+import { forPeople, isMatch, namesIn, withoutNames } from './harness.player-names.js';
 import { handOver, meantRefusal, passedAs, refusedThere } from './harness.player-refusals.js';
 
 // Everything players say is wrong with an item, one by one (harness.report_complaints), while their words are read
@@ -28,6 +28,8 @@ export const NOT_READ = 'No reader got to what the player wrote: read it';
 export const ONLY_ONE = 'It does not look like a complaint about the question, but only one of the two readers could read it';
 export const NOT_ABOUT = 'Not about the question: two readers of different makers say so';
 export const PASSED_ON = 'The answer the player means is with the check of refused answers';
+/** "My answer was right" from a way in that asks no game. */
+export const UNCHECKED = 'A player says that this answer was right, and nobody asked the game whether it had refused it';
 export const RIGHT = 'Both checkers call it right';
 const GONE = 'It is no longer in the game';
 const FOR_PERSON: Readonly<Record<Exclude<ComplaintClass, 'earlier'>, string>> = {
@@ -137,8 +139,9 @@ export async function noteHeard(tx: Db, item: Standing, report: { id: string; cr
       VALUES (${item.game}, ${item.shelf}, ${item.item_id}, ${report.id}, ${i + 1}, ${h.class}, ${to.route}, ${to.why}, ${name}, ${clean(h.english, 240)}, ${/^[a-z]{2,3}$/.test(said.language) ? said.language : null}, ${said.maker},
               ${to.closed ? tx`now()` : null}, ${to.closed ?? null}) ON CONFLICT DO NOTHING RETURNING id`;
     if (!row || to.route !== 'refusals') continue;
-    refused ??= name ? await refusedThere(tx, report.id) : [];
-    const ours = name && meantRefusal(name, refused);
+    // (Looked up once a text, for the first name there is: one without a name says nothing about the next.)
+    if (name) refused ??= await refusedThere(tx, report.id);
+    const ours = name && refused && meantRefusal(name, refused);
     const ref = passedAs(report.id, k);
     if (ours) { await handOver(tx, report.id, ref, ours); k += 1; }
     const { count } = await tx`UPDATE harness.report_complaints SET closed_at = now(), closed_by = 'refusals' WHERE id = ${row.id} AND ${Boolean(ours)} AND EXISTS (SELECT 1 FROM game_reports WHERE source_ref = ${ref} AND kind = 'answer_right')`;
@@ -204,29 +207,38 @@ export interface Outstanding { id: string; kind: ReportKind | null; comment: str
 export async function outstandingOf(tx: Db, items: readonly WordItem[], since: Date | null): Promise<Map<string, Outstanding[]>> {
   const out = new Map<string, Outstanding[]>(items.map((i) => [wordKey(i), []]));
   if (items.length === 0) return out;
-  const rows = await tx<Array<WordItem & Omit<Outstanding, 'at'> & { at: Date }>>`
+  const rows = await tx<Array<WordItem & Omit<Outstanding, 'at'> & { at: Date; place: string | null; context: string | null }>>`
     WITH k AS (SELECT i.* FROM jsonb_to_recordset(${tx.json(items.map(({ game, shelf, item_id }) => ({ game, shelf, item_id })) as never)}) AS x(game text, shelf text, item_id text) JOIN harness.report_items i USING (game, shelf, item_id)),
     said AS (SELECT c.game, c.shelf, c.item_id, coalesce(c.report_id, c.id) AS id, c.report_id, min(c.created_at) AS at,
                     jsonb_agg(jsonb_build_object('class', c.class, 'english', c.english, 'name', c.name, 'language', c.language, 'why', c.why) ORDER BY c.n) AS complaints
                FROM k JOIN harness.report_complaints c USING (game, shelf, item_id) WHERE c.closed_at IS NULL GROUP BY 1, 2, 3, 4, 5)
-    SELECT s.game, s.shelf, s.item_id, s.id, r.kind, r.comment, coalesce(r.created_at, s.at) AS at, s.complaints FROM said s LEFT JOIN game_reports r ON r.id = s.report_id
+    SELECT s.game, s.shelf, s.item_id, s.id, r.kind, CASE WHEN r.kind = 'answer_right' THEN r.typed ELSE r.comment END AS comment, coalesce(r.created_at, s.at) AS at, s.complaints, r.place, r.context FROM said s LEFT JOIN game_reports r ON r.id = s.report_id
     UNION ALL
-    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.created_at, '[]' FROM k i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
+    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.created_at, '[]', r.place, r.context FROM k i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
      WHERE r.kind <> 'answer_right' AND r.read_at IS NOT NULL AND ${uncovered(tx)} AND NOT EXISTS (SELECT 1 FROM said s WHERE s.id = r.id)
        AND (r.comment IS NOT NULL AND (i.state IN ('waiting', 'asked', 'person') OR r.created_at >= ${since}::timestamptz) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)
          OR (r.kind <> 'other' OR r.comment IS NULL) AND i.state IN ('waiting', 'asked') AND r.read_at >= coalesce(i.words_since, i.first_at) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n = 0))
      ORDER BY at DESC, id`;
-  for (const { game, shelf, item_id, at, ...r } of rows) out.get(wordKey({ game, shelf, item_id }))!.push({ ...r, at: at.toISOString() });
+  const names = await namesIn(tx, rows.filter(isMatch).map((r) => r.context!));
+  for (const { game, shelf, item_id, at, place: _place, context, ...r } of rows) {
+    const cut = names.get(context ?? '');
+    out.get(wordKey({ game, shelf, item_id }))!.push({ ...r, at: at.toISOString(), comment: forPeople(r.comment, cut), complaints: r.complaints.map((c) => ({ ...c, english: forPeople(c.english) })) });
+  }
   return out;
 }
 
 /**
  * A person has seen these reports and answers them; whatever else is open stays open. The caller holds the item. Returns how much that
  * is. Only when nothing is left has a person covered everything up to now, and that outlives whatever opens the item again.
+ * `upTo`: while nobody reads the words a row is closed as a whole, and what is covered is every report that stood there when the page
+ * was read (null: a page that does not say when), so that none of them is given to a reader once that is switched on again.
  */
-export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], by: string, since: Date | null): Promise<number> {
+export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], by: string, since: Date | null, upTo?: string | null): Promise<number> {
+  // (As text: a time handed over as a time loses its microseconds, and the last report on the page would count as one after it.)
+  const whole = upTo !== undefined, until = upTo ?? null;
   const ids = new Set(seen.map((id) => id.toLowerCase())), who = by.slice(0, 200);
   const open = (await outstandingOf(tx, [item], since)).get(wordKey(item))!;
+  if (whole) for (const { id } of await tx<Array<{ id: string }>>`SELECT o.id FROM unnest(${open.map((o) => o.id)}::uuid[]) AS o(id) LEFT JOIN game_reports r ON r.id = o.id WHERE r.id IS NULL OR ${until}::text::timestamptz IS NULL OR r.read_at <= ${until}::text::timestamptz`) ids.add(id);
   const mine = open.filter((o) => ids.has(o.id)).map((o) => o.id);
   if (mine.length > 0) {
     await tx`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = ${who} WHERE ${sameItem(item)} AND closed_at IS NULL AND coalesce(report_id, id) = ANY(${mine}::uuid[])`;
@@ -242,7 +254,7 @@ export async function coverBy(tx: Db, item: WordItem, seen: readonly string[], b
       OR EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = x.id AND c.n > 0 AND c.closed_at IS NULL))`;
   const left = open.length - mine.length;
   // (Up to the last report that stands here, not up to now: one that is being taken in at this very moment was not shown to them.)
-  if (left === 0) await tx`UPDATE harness.report_items i SET covered_by = ${who}, covered_until = coalesce((SELECT max(r.read_at) FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf AND r.kind <> 'answer_right'), i.first_at)
+  if (left === 0 || whole) await tx`UPDATE harness.report_items i SET covered_by = ${who}, covered_until = greatest(i.covered_until, coalesce((SELECT max(r.read_at) FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf AND r.kind <> 'answer_right' AND (${until}::text::timestamptz IS NULL OR r.read_at <= ${until}::text::timestamptz)), i.first_at))
     WHERE ${sameItem(item)}`;
   return left;
 }

@@ -3,7 +3,7 @@ import { sql } from '../../db/index.js';
 import { keptText } from '../game-reports/game-reports.service.js';
 import { COMMENT_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
 import type { ShelfItem } from './harness.game-shelves.js';
-import { namesIn, withoutNames } from './harness.player-names.js';
+import { isMatch, namesIn, withoutNames } from './harness.player-names.js';
 import { noteHeard, noteUnread, ONLY_ONE, uncovered, WORD_CLASSES, type Heard, type ReachOf, type Standing, type WordItem } from './harness.player-complaints.js';
 
 // What players write with a report (harness.player-reports.ts), read by an AI without tools, in any language. It says of each text
@@ -83,8 +83,8 @@ const ON_ITS_WAY = (tx: Db, reader: 'first' | 'second') => tx`SELECT 1 FROM harn
 
 const TODAY = (tx: Db) => tx`date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`;
 const numberOf = (tx: Db, policy: 'per_day' | 'reports_per_day' | 'cents_per_day') => tx`coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = ${`reports.words.${policy}`}), 0)`;
-/** Different reports the first reader was given today. */
-const GIVEN_TODAY = (tx: Db) => tx`(SELECT count(DISTINCT x.id) FROM harness.report_words w CROSS JOIN LATERAL unnest(w.reports) AS x(id) WHERE w.reader = 'first' AND w.created_at >= ${TODAY(tx)})`;
+/** Different reports the first reader was given today, or is about to be: what was ordered yesterday and still waits is one of today. (The database looks again as a reading is begun.) */
+const GIVEN_TODAY = (tx: Db) => tx`(SELECT count(DISTINCT x.id) FROM harness.report_words w CROSS JOIN LATERAL unnest(w.reports) AS x(id) WHERE w.reader = 'first' AND (w.created_at >= ${TODAY(tx)} OR w.started_at >= ${TODAY(tx)} OR w.status IN ('queued', 'running')))`;
 
 /**
  * Orders what is missing: every text once for the first reader, and what may be closed, alone, for the other maker. Nothing while no
@@ -109,7 +109,7 @@ export async function askReaders(tx: Db, since: Date | null, itemOf: (item: Word
   const packets = new Map<string, Written[]>();
   for (const w of fresh) { const key = `${w.game}|${w.shelf}|${w.item_id}`; packets.set(key, [...(packets.get(key) ?? []), w]); }
   const wanted = [...alone.map((w) => ({ maker: w.maker as string | null, texts: [w as Written] })), ...[...packets.values()].map((texts) => ({ maker: null, texts: texts.slice(0, TEXTS) }))].slice(0, room);
-  const names = await namesIn(tx, wanted.flatMap((w) => w.texts.filter((r) => ['room', 'duel', 'match'].includes(r.place)).map((r) => r.context)));
+  const names = await namesIn(tx, wanted.flatMap((w) => w.texts.filter(isMatch).map((r) => r.context)));
   for (const { maker, texts } of wanted) {
     const item = texts[0]!, shown = await itemOf(item);
     const said = texts.map((r) => ({ report: r.id, text: keptText(withoutNames(r.comment, names.get(r.context) ?? []), COMMENT_MAX) ?? '[nothing left]' }));
@@ -143,7 +143,7 @@ export async function takeReadings(tx: Db, reach: (items: readonly WordItem[]) =
     const reports = await tx<Array<{ id: string; created_at: Date; context: string; place: string }>>`
       SELECT r.id, r.created_at, r.context, r.place FROM game_reports r JOIN harness.report_items i ON i.game = ${w.game} AND i.shelf = ${w.shelf} AND i.item_id = ${w.item_id}
        WHERE r.id = ANY(${w.reports}::uuid[]) AND ${uncovered(tx)} AND (${w.reader === 'second'} OR NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0))`;
-    const names = await namesIn(tx, reports.filter((r) => ['room', 'duel', 'match'].includes(r.place)).map((r) => r.context));
+    const names = await namesIn(tx, reports.filter(isMatch).map((r) => r.context));
     const read = w.status === 'done' ? answersSchema.safeParse(w.answers) : null;
     for (const report of reports) {
       const said = read?.success ? read.data.find((a) => a.n === w.numbers[w.reports.indexOf(report.id)]) : undefined;

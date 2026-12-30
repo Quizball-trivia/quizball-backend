@@ -17,10 +17,6 @@ ALTER TABLE harness.report_items
   ADD CONSTRAINT report_items_out_why CHECK (length(out_why) <= 600) NOT VALID,
   ADD CONSTRAINT report_items_covered CHECK ((covered_until IS NULL) = (covered_by IS NULL) AND length(covered_by) <= 200) NOT VALID;
 
--- "My answer was right": whether the game was asked, as the report came in, if it had refused that answer to that player. Null: an
--- older report, or another kind.
-ALTER TABLE public.game_reports ADD COLUMN refusal_checked boolean;
-
 -- Everything players say is wrong, one by one: what they pressed (n = 0) and up to three things from what they wrote. An item is
 -- closed when none is open. Never a player's own words: the name and the sentence are a reader's, without how to reach anybody
 -- and without the names of the match's players, and both go after 90 days.
@@ -132,6 +128,17 @@ LANGUAGE sql VOLATILE SET search_path = '' AS $$
   END FROM harness.settings s WHERE s.id
 $$;
 
+-- Whether the day still has room for the reports of this reading: of how many different ones the words may be read in a Georgian day,
+-- counted by when a reading was begun, not by when it was ordered. A second reading is of one of those.
+CREATE FUNCTION harness.report_words_fit(p_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT w.reader = 'second' OR (
+    SELECT count(DISTINCT x.id) FROM harness.report_words o CROSS JOIN LATERAL unnest(o.reports) AS x(id)
+     WHERE o.id = w.id OR o.reader = 'first' AND o.started_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'
+  ) <= coalesce((SELECT CASE jsonb_typeof(value) WHEN 'number' THEN (value #>> '{}')::numeric END FROM harness.policies WHERE key = 'reports.words.reports_per_day'), 0)
+    FROM harness.report_words w WHERE w.id = p_id
+$$;
+
 -- A first reading goes to the other maker, at once the first time and later a few minutes apart. A second one has no other.
 CREATE FUNCTION harness.report_words_hand_over(p_id uuid) RETURNS void
 LANGUAGE sql SET search_path = '' AS $$
@@ -170,7 +177,7 @@ BEGIN
   UPDATE harness.report_words x
      SET status = 'running', lease_owner = p_worker, lease_token = gen_random_uuid(), lease_until = now() + make_interval(secs => p_lease_seconds), attempts = attempts + 1, started_at = now(), run_id = NULL
    WHERE x.id = (SELECT c.id FROM harness.report_words c JOIN harness.agents a ON a.slug = c.agent_slug
-                  WHERE c.status = 'queued' AND c.not_before <= now() AND a.status = 'active' ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
+                  WHERE c.status = 'queued' AND c.not_before <= now() AND a.status = 'active' AND harness.report_words_fit(c.id) ORDER BY c.created_at, c.id LIMIT 1 FOR UPDATE OF c SKIP LOCKED)
   RETURNING x.* INTO w;
   IF w.id IS NOT NULL THEN RETURN NEXT w; END IF;
 END $$;
@@ -190,6 +197,8 @@ BEGIN
   SELECT * INTO w FROM harness.report_words WHERE id = p_job AND status = 'running' AND lease_token = p_token AND lease_until > now() FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   v_shut := harness.report_words_shut();
+  -- (Taken before midnight and begun after it, it is one of the new day.)
+  IF v_shut IS NULL AND NOT harness.report_words_fit(p_job) THEN v_shut := 'the reports of the day are used up'; END IF;
   IF v_shut IS NOT NULL THEN RAISE EXCEPTION 'words wait: %', v_shut USING ERRCODE = 'P0001'; END IF;
   SELECT provider, max_parallel INTO v_maker, v_max FROM harness.accounts WHERE id = p_account FOR UPDATE;
   IF v_maker IS DISTINCT FROM p_provider OR p_agent <> w.agent_slug THEN RAISE EXCEPTION 'account % is not of maker %, or % is not the agent of this reading', p_account, p_provider, p_agent; END IF;
@@ -198,7 +207,7 @@ BEGIN
     RAISE EXCEPTION 'seat full: %', p_account USING ERRCODE = 'P0001';
   END IF;
   INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker) VALUES (p_agent, p_account, v_maker, p_model, p_prompt_version, p_worker) RETURNING id INTO v_id;
-  UPDATE harness.report_words SET run_id = v_id WHERE id = p_job;
+  UPDATE harness.report_words SET run_id = v_id, started_at = now() WHERE id = p_job;
   INSERT INTO harness.daily_claims (day, n) VALUES ((now() AT TIME ZONE 'Asia/Tbilisi')::date, 1) ON CONFLICT (day) DO UPDATE SET n = harness.daily_claims.n + 1;
   RETURN v_id;
 END $$;
@@ -289,10 +298,15 @@ DECLARE
   f regprocedure;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace
-             AND p.proname IN ('report_words_shut', 'report_words_cents', 'report_words_hand_over', 'claim_report_words', 'start_report_words_run', 'report_words_done', 'report_words_back') LOOP
+             AND p.proname IN ('report_words_shut', 'report_words_cents', 'report_words_fit', 'report_words_hand_over', 'claim_report_words', 'start_report_words_run', 'report_words_done', 'report_words_back') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
   END LOOP;
 END $$;
+
+-- Last, so that a table players write to is held no longer than this one line takes.
+-- "My answer was right": whether the game was asked, as the report came in, if it had refused that answer to that player. Null: an
+-- older report, a copy made by us, or another kind.
+ALTER TABLE public.game_reports ADD COLUMN refusal_checked boolean;
 
 NOTIFY pgrst, 'reload schema';

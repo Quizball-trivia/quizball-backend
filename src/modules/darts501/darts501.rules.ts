@@ -508,7 +508,10 @@ function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number,
   if (eid === null || !board.coverage.has(eid)) return null;
   const his = new Set(board.directory.entity(eid)?.records ?? [eid]);
   const lacking = (other: string): boolean => !board.coverage.has(heldRecord(board, other)) && !his.has(other) && (board.directory.entity(other)?.fame ?? 0) >= NAME_RULES.heardOf;
-  if (said.free && [...said.eid ? [said.eid] : [], ...[text, compact(normalizeAnswer(text))].flatMap((form) => board.directory.namesakes(form))].some(lacking)) return null;
+  // The list knows the text in one form only, so that form may mean him as well, also where the text as typed was a miss.
+  const form = compact(normalizeAnswer(text));
+  const named = [...(said.free ? [...(said.eid ? [said.eid] : []), ...board.directory.namesakes(text)] : []), ...(said.free || form !== normalizeAnswer(text) ? board.directory.namesakes(form) : [])];
+  if (named.some(lacking)) return null;
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
   const value = board.entries.get(eid)!;
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };

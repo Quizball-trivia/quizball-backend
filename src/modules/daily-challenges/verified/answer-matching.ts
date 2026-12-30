@@ -307,7 +307,7 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   const unseen = accepted.filter((name) => !said(bareName(name)));
   // The shared reader knows nicknames the content does not list: one near a name that was said is read by the listed ones alone.
   const near = seen.some((name) => editDistance(name, bareName(input)) <= 2);
-  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: inClues(input) || saidInOneForm(input, clues) });
+  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: inClues(input) || inClues(compact(oneForm(input))) || saidInOneForm(input, clues) });
 }
 
 /**

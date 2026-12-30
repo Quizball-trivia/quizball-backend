@@ -920,12 +920,12 @@ export async function startAuction2MatchForHumans(
   // The table is on: its deal is written down for its players, for their next tables. Nothing waits on it.
   if (!friendly) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
-    // First the ratings room, so that no page is ever at the table without it.
+    await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
+    // After the table's room (a page opened between the two is in both) and before anything is sent to either.
     if (seesOpenRatings(player.userId)) {
       if (input.sourceSocket?.data.user?.id === player.userId) await input.sourceSocket.join(ratingsRoom(saved.matchId));
       else await io.in(`user:${player.userId}`).socketsJoin(ratingsRoom(saved.matchId));
     }
-    await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
     await bumpPresenceSafe(saved.matchId, player.userId);
   }
   // A matched manager who is already gone starts his grace clock now, not at his first missed lot.

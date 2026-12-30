@@ -22,18 +22,23 @@ describe('long work in slices', () => {
   });
 
   it('reads the days again when they were declared old while being read', async () => {
-    let version = 'a';
+    let started!: () => void, release!: () => void;
+    const loading = new Promise<void>((done) => { started = done; });
+    const gate = new Promise<void>((done) => { release = done; });
+    let fingerprint = 'a';
+    let loads = 0;
     const store = createDailyContentStore<{ day: string }, string>(
-      { fingerprint: async () => version, load: async () => ['1', '2', '3', '4'].map((day) => ({ day })) },
-      (row) => { busy(10); return `${version}${row.day}`; },
+      { fingerprint: async () => fingerprint, load: async () => { loads += 1; started(); if (loads === 1) await gate; return [{ day: '1' }]; } },
+      (row) => `${row.day}, load ${loads}`,
       { refreshMs: 60_000, now: () => 1_000, log: quiet, label: 'test', freshness: { started: () => undefined, succeeded: () => undefined, failed: () => undefined } as never },
     );
     const first = store.get();
-    await new Promise((done) => { setTimeout(done, 15); });
-    version = 'b';
+    await loading;
+    fingerprint = 'b';
     store.invalidate();
-    await first;
-    expect((await store.get()).get('1')).toBe('b1');
+    release();
+    expect((await first).get('1')).toBe('1, load 1');
+    expect((await store.get()).get('1')).toBe('1, load 2');
   });
 });
 

@@ -8,8 +8,8 @@ import { checkoutConfigured } from '../store/stripe-mode.js';
 import { EMOTE_EVERY_MS, EMOTE_FACES, EMOTE_SETS, EMOTES, FREE_WORDS, isEmoteLine, type Emote, type EmoteGame, type MatchEmote } from './emotes.constants.js';
 
 /**
- * The computer players' Toxic Cards (owner 2026-12-27, more of them 12-28: people should see what they could buy): most
- * have the pack, some only its emotes, a few just the free words. Who has what follows from the player's id, so a computer player met twice has the same.
+ * The computer players' Toxic Cards (owner 2026-12-27, more of them 12-28: people should see what they could buy;
+ * fewer again 12-31): a third have the pack, a quarter only some of its emotes, the rest just the free words. Who has what follows from the player's id, so a computer player met twice has the same.
  * They have nothing the Store does not sell: with the pack off sale no computer player shows any of it.
  */
 export interface BotToxic {
@@ -20,7 +20,7 @@ export interface BotToxic {
   chatty: number;
 }
 
-const PACK_SHARE = 0.6;
+const PACK_SHARE = 0.33;
 const EMOTES_SHARE = 0.25;
 
 /** 0–1, always the same for the same parts. */

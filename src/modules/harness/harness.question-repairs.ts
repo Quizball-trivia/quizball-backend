@@ -90,7 +90,7 @@ export async function startRepairs(tx: Db, since: Date): Promise<boolean> {
       FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      CROSS JOIN LATERAL (SELECT count(*)::int AS rounds FROM harness.content_rounds x WHERE x.game = ${GAME} AND x.status = 'failed' AND x.created_at >= w.off_at
                             AND x.error IS DISTINCT FROM ${SWITCHED_OFF} AND x.asked @> jsonb_build_array(jsonb_build_object('id', q.id))) f
-     WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND q.updated_at <= w.off_at AND NOT ${copyTouched()}
+     WHERE w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived' AND q.updated_at <= w.off_at AND NOT ${copyTouched()}
        AND NOT EXISTS (SELECT 1 FROM harness.question_repairs r WHERE r.question_id = q.id AND (r.created_at >= w.off_at OR r.state IN ('writing', 'proposed')))
        AND (SELECT count(*) FROM harness.question_repairs r WHERE r.question_id = q.id) < ${TIMES}
      ORDER BY f.rounds, w.off_at DESC LIMIT ${PER_ROUND}`;
@@ -209,8 +209,8 @@ export const whyOff = (left: string[], moved: boolean, changed: boolean): string
 
 /** Notes what is still off, with the text it is about, so that the next try can bring it back; nothing left ends it. */
 export const noteLeft = (tx: Db, id: string, off: OffWith | null, left: string[]): Promise<unknown> => (left.length > 0
-  ? tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...off, pool: left, partner: [] } as never)}, doubts = 0 WHERE question_id = ${id}::uuid`
-  : tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, doubts = 0 WHERE question_id = ${id}::uuid`);
+  ? tx`UPDATE harness.question_watch SET off_with = ${sql.json({ ...off, pool: left, partner: [] } as never)}, off_by = NULL, doubts = 0 WHERE question_id = ${id}::uuid`
+  : tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL, doubts = 0 WHERE question_id = ${id}::uuid`);
 
 /**
  * Puts a question's new text on its Kick Off copies and plays them again. Returns the copies that are played: a number
@@ -246,7 +246,7 @@ type Said = Array<{ checker: string; model: string | null } & Judged>;
  */
 export async function decideRepair(tx: Db, repairId: string, hash: string, said: Said, roundId: string): Promise<'back' | 'failed' | 'gone'> {
   const [r] = await tx<Array<{ question_id: string; before: Wording; after: Wording; off_with: OffWith | null; category_id: string; prompt: Text; touched: boolean; payload: { options: BankOption[] } }>>`
-    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at AS touched, p.payload
+    SELECT r.question_id, r.before, r.after, w.off_with, q.category_id, q.prompt, q.updated_at > w.off_at OR w.off_by IS NOT NULL AS touched, p.payload
       FROM harness.question_repairs r JOIN questions q ON q.id = r.question_id JOIN question_payloads p ON p.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id AND w.off_at IS NOT NULL
      WHERE r.id = ${repairId}::uuid AND r.state = 'proposed' AND q.status = 'archived' FOR NO KEY UPDATE OF r, q, p`;
   if (!r) return 'gone';

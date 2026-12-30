@@ -157,6 +157,8 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
      ORDER BY p.turn, p.place`;
 }
 
+/** Asked at no time yet, though it has a row. */
+const NEVER = '2000-01-01T00:00:00Z';
 /** Notes that a question had its turn. `doubts`: what it is now, or left as it was. A label corrected in the middle of the round has moved `seen_at` further already. */
 async function noteTurn(db: Db, id: string, seen: Date | string, doubts: number | null): Promise<void> {
   await db`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) SELECT id, now(), ${seen}, ${doubts ?? 0} FROM questions WHERE id = ${id}::uuid
@@ -224,7 +226,7 @@ async function giveUp(tx: Db, round: Round, error: string, status: 'failed' | 'h
  * stays (the page needs its ten, and one written for a page can only be changed there): the page is put up for its own check
  * now, which replaces it, and the question waits for a person. Returns where it was.
  */
-async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'page' | 'gone'> {
+async function takeOff(tx: Db, id: string, reason: string, /** A person's name: then no agent mends it or puts it back. */ by: string | null = null): Promise<'off' | 'page' | 'gone'> {
   const pages = await tx<Array<{ slug: string; agent: boolean }>>`
     SELECT c.slug, (c.question_source = 'existing' AND c.question_set_slug = c.slug AND NOT c.agent_locked) AS agent FROM campaign_quizzes c
      WHERE c.slug IN (SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = ${id}::uuid)
@@ -239,13 +241,14 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
     WHERE q.id = ${id}::uuid AND p.question_id = q.id AND q.status = 'published' RETURNING q.category_id, q.prompt, p.payload->'options' AS options`;
   if (!off) return 'gone';
   const read = closedQuestion(off);
-  await tx`SELECT set_config('quizball.content_actor', ${ACTOR}, true), set_config('quizball.content_reason', ${reason.slice(0, 500)}, true)`;
+  await tx`SELECT set_config('quizball.content_actor', ${by ?? ACTOR}, true), set_config('quizball.content_reason', ${reason.slice(0, 500)}, true)`;
   const pool = await tx<Array<{ item_id: string; version: string }>>`UPDATE room_pool SET enabled = false, updated_at = now()
     WHERE game = 'zone_match' AND enabled AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, ${copyVersion()} AS version`;
   const partner = await tx<Array<{ partner_slug: string; game_id: string }>>`UPDATE partner_content_pool SET active = false WHERE active AND question_id = ${id}::uuid RETURNING partner_slug, game_id`;
   await warnThin(tx, pool.map((p) => p.item_id));
   // Taken off before and republished by hand in between: what went off with it then still belongs to it.
-  const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
+  // (Not what a person took out by hand: that is over once it was published again, and what stayed off then is theirs.)
+  const [before] = await tx<Array<{ off_with: OffWith | null }>>`SELECT off_with FROM harness.question_watch WHERE question_id = ${id}::uuid AND off_by IS NULL`;
   const games = new Map([...(before?.off_with?.partner ?? []), ...partner.map((p) => [p.partner_slug, p.game_id] as [string, string])].map((p) => [p.join('/'), p]));
   // (A copy that goes off only now reads as the question does now, not as it did then.)
   const first = before?.off_with && (before.off_with.pool.length > 0 || pool.length === 0) ? before.off_with : null;
@@ -255,8 +258,8 @@ async function takeOff(tx: Db, id: string, reason: string): Promise<'off' | 'pag
     copies: { ...before?.off_with?.copies, ...Object.fromEntries(newly.map((p) => [p.item_id, p.version])) }, category: first?.category ?? off.category_id,
     text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.
-  await closeRepair(tx, id, 'The question was published by hand meanwhile, and both checkers turned it down again');
-  await tx`UPDATE harness.question_watch SET off_at = now(), off_reason = ${reason.slice(0, 500)}, off_with = ${sql.json(offWith as never)} WHERE question_id = ${id}::uuid`;
+  await closeRepair(tx, id, by ? `${by} took the question out` : 'The question was published by hand meanwhile, and both checkers turned it down again');
+  await tx`UPDATE harness.question_watch SET off_at = now(), off_reason = ${reason.slice(0, 500)}, off_with = ${sql.json(offWith as never)}, off_by = ${by} WHERE question_id = ${id}::uuid`;
   return 'off';
 }
 
@@ -279,6 +282,26 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
+export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null }
+const THERE_ONLY = 'Only questions with options can be taken out here';
+const CHANGED = 'It was put back, taken out again or changed since: look at it anew';
+/** How each row stood when a person took the question out (its last writer, `xmin`): the undo touches only what nobody wrote since. */
+interface HandOff extends OffWith { rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string> } }
+/** What a person sees of a question before taking it out, and after. */
+async function byHand(db: Db, id: string): Promise<ByHand> {
+  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; daily: boolean; pages: string[] }>>`
+    SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
+           q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
+           EXISTS (SELECT 1 FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published') AS daily,
+           ARRAY(SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = q.id UNION SELECT quiz_slug FROM campaign_quiz_questions WHERE question_id = q.id) AS pages
+      FROM questions q LEFT JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid`;
+  if (!q) throw new NotFoundError('The question is no longer there');
+  const taken = q.status === 'archived' && q.same && q.off_by && q.off_at ? { by: q.off_by, at: q.off_at.toISOString() } : null;
+  const why = !q.plays ? THERE_ONLY : q.status !== 'published' ? 'It is not in the games' : q.pages.length > 0 ? `It is on the quiz page ${q.pages.join(', ')}: replace it there first`
+    : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at && !q.off_by ? 'The Question Checker is not finished with it' : null;
+  return { id, status: q.status, can: why === null, why, taken };
+}
+
 /**
  * Those of these questions a person marked Good, themselves or as Kick Off's copy: both checkers against one person is for a person to decide.
  * The copy counts also when it says it in other words: it would go off with the question. No Good mark is written until this transaction ends.
@@ -485,11 +508,69 @@ export const questionChecker = {
     this.forget();
     return { id, left };
   },
+  byHand: (id: string): Promise<ByHand> => byHand(sql, id),
+  /** A person takes a question out of the bank, Kick Off and the partner games. It stays out until a person puts it back. */
+  async takeOut(id: string, by: string): Promise<ByHand> {
+    const name = by.trim().slice(0, 120) || 'HQ';
+    const now = await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await lockBank(tx);
+      // (FOR UPDATE, so that no quiz page gets it meanwhile: its link to the question needs the row.)
+      const [row] = await tx<Row[]>`SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, ${changedAt()} AS updated_at, 0 AS doubts
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, qp`;
+      const is = await byHand(tx, id);
+      if (!row || !is.can) throw new ConflictError(is.why ?? THERE_ONLY);
+      if (!closedQuestion(row)) throw new ConflictError('It has no English text or not exactly one right option: correct it first');
+      // Never asked by the checkers: still so, and first in line, once it is back.
+      await tx`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${id}::uuid, ${NEVER}, ${NEVER}) ON CONFLICT (question_id) DO NOTHING`;
+      if ((await takeOff(tx, id, `Taken out by ${name}`, name)) !== 'off') throw new ConflictError(CHANGED);
+      await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('rows', jsonb_build_object(
+          'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
+          'copies', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool'))),
+          'partner', (SELECT coalesce(jsonb_object_agg(partner_slug || '/' || game_id, xmin::text), '{}') FROM partner_content_pool g
+                       WHERE g.question_id = w.question_id AND w.off_with->'partner' @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))))
+        WHERE w.question_id = ${id}::uuid`;
+      await say(tx, 'info', `${name} took question ${id} out of the games`);
+      return byHand(tx, id);
+    }) as ByHand;
+    this.forget();
+    return now;
+  },
+  /** The undo of exactly that removal: what somebody wrote since stays as they left it. It says nothing about whether the question is right. */
+  async takeBack(id: string, removedAt: string, by: string): Promise<{ id: string; left: string | null }> {
+    const left = await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await lockBank(tx);
+      const [w] = await tx<Array<{ off_with: HandOff; off_at: Date }>>`SELECT off_with, off_at FROM harness.question_watch WHERE question_id = ${id}::uuid AND off_by IS NOT NULL AND off_at IS NOT NULL FOR UPDATE`;
+      if (!w?.off_with?.rows || w.off_at.getTime() !== Date.parse(removedAt)) throw new ConflictError(CHANGED);
+      const { rows, pool, partner } = w.off_with;
+      const [q] = await tx<Array<{ same: boolean }>>`SELECT q.status = 'archived' AND q.xmin::text = ${rows.question} AND qp.xmin::text = ${rows.payload} AS same
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, qp`;
+      if (!q?.same) throw new ConflictError(CHANGED);
+      await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after a person took it out', true)`;
+      await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+      // (The table itself keeps a copy off while another live one asks the same words.)
+      const copies = (await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
+        AND xmin::text = ${tx.json(rows.copies)}::jsonb->>item_id RETURNING enabled`).filter((c) => c.enabled);
+      const games = await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND NOT active
+        AND xmin::text = ${tx.json(rows.partner)}::jsonb->>(partner_slug || '/' || game_id) RETURNING game_id`;
+      await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL WHERE question_id = ${id}::uuid`;
+      await tx`DELETE FROM harness.question_watch WHERE question_id = ${id}::uuid AND asked_at = ${NEVER} AND doubts = 0`;
+      const kept = [copies.length < pool.length && 'Kick Off', games.length < partner.length && 'a partner game'].filter(Boolean).join(' and ');
+      await say(tx, 'info', `${by} put question ${id} back${kept ? `, but not in ${kept}: it was changed there since, or another question asks the same` : ''}`);
+      return kept ? `not in ${kept}: it was changed there since, or another question asks the same` : null;
+    }) as string | null;
+    this.forget();
+    return { id, left };
+  },
   /** The same in a transaction of the caller, who calls `forget` once it is in. Says what stayed off, if anything. */
   async putBackIn(tx: Db, id: string, by: string): Promise<string | null> {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
-    const [w] = await tx<Array<{ off_with: OffWith | null; off_at: Date | null; seen_at: Date }>>`SELECT off_with, off_at, seen_at FROM harness.question_watch WHERE question_id = ${id}::uuid AND (off_at IS NOT NULL OR doubts >= ${DOUBTS}) FOR UPDATE`;
+    // Taken out by hand and published again on its own page: that removal is over.
+    await tx`UPDATE harness.question_watch w SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL FROM questions q WHERE w.question_id = ${id}::uuid AND q.id = w.question_id AND w.off_by IS NOT NULL AND q.status = 'published'`;
+    const [w] = await tx<Array<{ off_with: OffWith | null; off_at: Date | null; off_by: string | null; seen_at: Date }>>`SELECT off_with, off_at, off_by, seen_at FROM harness.question_watch WHERE question_id = ${id}::uuid AND (off_at IS NOT NULL OR doubts >= ${DOUBTS}) FOR UPDATE`;
     if (!w) throw new NotFoundError('This question does not wait for a person');
+    if (w.off_by) throw new ConflictError(`${w.off_by} took it out: it goes back from its own window`);
     const [row] = await tx<Row[]>`SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, ${changedAt()} AS updated_at, 0 AS doubts
       FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR NO KEY UPDATE OF q, qp`;
     if (!row) throw new NotFoundError('The question is no longer there');
@@ -540,12 +621,12 @@ export const questionChecker = {
       LEFT JOIN LATERAL (SELECT state, note FROM harness.question_repairs x WHERE x.question_id = q.id AND x.created_at >= w.off_at ORDER BY created_at DESC LIMIT 1) r ON true
       CROSS JOIN LATERAL (SELECT CASE WHEN r.state IS NOT NULL THEN r.state
         WHEN q.updated_at > w.off_at OR ${copyTouched()} OR (SELECT count(*) FROM harness.question_repairs x WHERE x.question_id = q.id) >= ${TIMES} THEN 'person' END AS repair) s
-     WHERE w.off_at IS NOT NULL AND q.status = 'archived'`;
+     WHERE w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived'`;
     // Still played. `partly`: back (or published by hand), but a Kick Off copy or a partner game that went off with it is still off. Else one
     // objection again and again, or it is on a quiz page; one corrected since is read again by the checkers first.
     const waiting = sql`harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
       CROSS JOIN LATERAL (SELECT w.off_at IS NOT NULL
-        AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')))
+        AND w.off_by IS NULL AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')))
           OR EXISTS (SELECT 1 FROM partner_content_pool g WHERE g.question_id = q.id AND NOT g.active AND w.off_with->'partner' @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))) AS partly) o
      WHERE q.status = 'published' AND (o.partly OR (w.doubts >= ${DOUBTS} AND ${changedAt()} <= w.seen_at))`;
     const [perNight, [run], [bank], [counts], rounds, tested, off, doubts, repaired] = await Promise.all([

@@ -28,9 +28,11 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
   index: (row: Row) => Day | null,
   opts: { refreshMs: number; now: () => number; log: ContentLog; label: string; freshness?: ContentFreshness },
 ): ContentStore<Day> {
-  let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number; asked: number } | null = null;
-  let inflight: { asked: number; days: Promise<ReadonlyMap<string, Day>> } | null = null;
-  /** Counts invalidate(): what was asked before the last one may be out of date, however late it arrives. */
+  let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number } | null = null;
+  /** One check at a time, and at most one waiting behind it, whatever number of players ask. */
+  let running: { began: number; days: Promise<ReadonlyMap<string, Day>> } | null = null;
+  let queued: Promise<ReadonlyMap<string, Day>> | null = null;
+  /** Counts invalidate(): a check begun before the last one may have read what was there before the change. */
   let asked = 0;
   const freshness = opts.freshness ?? contentFreshness;
   /** The moment to remember for a check begun at `began`: none when the days were declared old since. */
@@ -39,7 +41,7 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
   async function refresh(began: number): Promise<ReadonlyMap<string, Day>> {
     const fingerprint = await source.fingerprint();
     if (cached && cached.fingerprint === fingerprint) {
-      cached.checkedAt = Math.max(cached.checkedAt, checked(began));
+      cached.checkedAt = checked(began);
       return cached.index;
     }
     const days = new Map<string, Day>();
@@ -48,9 +50,8 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
       if (day) days.set(row.day, day);
       else opts.log.error({ day: row.day }, `${opts.label} day has malformed content; it is not served`);
     });
-    // One begun earlier never replaces what a later one read.
-    if (!cached || began >= cached.asked) cached = { fingerprint, index: days, checkedAt: checked(began), asked: began };
-    return cached.index;
+    cached = { fingerprint, index: days, checkedAt: checked(began) };
+    return days;
   }
 
   async function tracked(began: number): Promise<ReadonlyMap<string, Day>> {
@@ -65,20 +66,28 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
     }
   }
 
+  /** Days read after everything asked so far: the running check if it began after the last change, else the next one. */
+  function current(): Promise<ReadonlyMap<string, Day>> {
+    if (!running) {
+      const began = asked;
+      running = { began, days: tracked(began).finally(() => { running = null; }) };
+      return running.days;
+    }
+    if (running.began === asked) return running.days;
+    queued ??= running.days.catch(() => undefined).then(() => { queued = null; return current(); });
+    return queued;
+  }
+
   return {
     async get() {
       if (cached && opts.now() - cached.checkedAt < opts.refreshMs) return cached.index;
       const began = asked;
-      if (inflight?.asked !== began) {
-        const mine = { asked: began, days: tracked(began).finally(() => { if (inflight === mine) inflight = null; }) };
-        inflight = mine;
-      }
       try {
-        return await inflight!.days;
+        return await current();
       } catch (error) {
         if (!cached) throw error;
         opts.log.warn({ err: error }, `${opts.label} content refresh failed; serving the previous copy`);
-        cached.checkedAt = Math.max(cached.checkedAt, checked(began));
+        cached.checkedAt = checked(began);
         return cached.index;
       }
     },

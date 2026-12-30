@@ -10,7 +10,7 @@ import { draw, letterExhausted, pickStart, startsReady, warmStarts } from '../..
 let version: string | null = null;
 let index: ScopableIndex | undefined;
 vi.mock('../../src/modules/footballers/footballers.greek.js', async (original) => ({
-  ...(await original<object>()), knownActiveGreekVersion: () => version, heldGreekIndex: (v: string) => (v === version ? index : undefined),
+  ...(await original<object>()), knownActiveGreekVersion: () => version, heldGreekIndex: (v: string) => (v === version ? index : undefined), peekGreekIndex: (v: string) => (v === version ? index : undefined),
 }));
 
 // Invented names: syllables put together by number. Every 50th man has a second record under another name.
@@ -84,7 +84,7 @@ describe('name chain: starting names worked out before anybody plays', () => {
 
     it('prepares what is held, once, and a list loaded anew again; it loads nothing', async () => {
       const universe = buildUniverse('r', rows(500));
-      held = [Promise.reject(new Error('release missing')), Promise.resolve(universe)];
+      held = [new Promise(() => undefined), Promise.reject(new Error('release missing')), Promise.resolve(universe)];
       expect(await prepareStarts()).toBe(1);
       expect(startsReady(universe)).toBe(true);
       expect(await prepareStarts()).toBe(0);

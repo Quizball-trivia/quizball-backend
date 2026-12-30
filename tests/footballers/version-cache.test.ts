@@ -24,4 +24,15 @@ describe('versions kept in memory', () => {
       expect(cache.held('a') !== undefined).toBe(asked);
     }
   });
+
+  it('a look is not a use', async () => {
+    const cache = createVersionCache(async (version: string) => ({ version }) as never, 2);
+    await cache.get('a');
+    await cache.get('b');
+    cache.held('a');
+    expect(cache.peek('b')).toBeDefined();
+    await cache.get('c');
+    expect(cache.peek('a')).toBeDefined();
+    expect(cache.peek('b')).toBeUndefined();
+  });
 });

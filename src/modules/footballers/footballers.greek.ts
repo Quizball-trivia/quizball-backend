@@ -48,6 +48,8 @@ const active = createActiveVersion(async () => {
 
 /** The version if this process already holds it: lets a caller under a transaction avoid a database read. */
 export const heldGreekIndex = (version: string): ScopableIndex | undefined => cache.held(version);
+/** The same without counting it as a use. */
+export const peekGreekIndex = (version: string): ScopableIndex | undefined => cache.peek(version);
 
 /** One version, loaded once per process (a failed load is not remembered); concurrent callers share the load. */
 export const greekIndex = (version: string): Promise<ScopableIndex> => cache.get(version);

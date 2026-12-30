@@ -8,9 +8,9 @@ import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
-import { activeGreekVersion, greekIndex, greekView, heldGreekIndex, knownActiveGreekVersion } from '../footballers/footballers.greek.js';
-import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex, knownActiveArabicVersion } from '../footballers/footballers.arabic.js';
-import { activeRussianVersion, heldRussianIndex, judgingUniverse, knownActiveRussianVersion, russianIndex, russianView } from '../footballers/footballers.russian.js';
+import { activeGreekVersion, greekIndex, greekView, heldGreekIndex, knownActiveGreekVersion, peekGreekIndex } from '../footballers/footballers.greek.js';
+import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex, knownActiveArabicVersion, peekArabicIndex } from '../footballers/footballers.arabic.js';
+import { activeRussianVersion, heldRussianIndex, judgingUniverse, knownActiveRussianVersion, peekRussianIndex, russianIndex, russianView } from '../footballers/footballers.russian.js';
 import { footballersService } from '../footballers/footballers.service.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
@@ -268,10 +268,10 @@ export const nameChainDailyService = createNameChainDailyService({
 export async function prepareStarts(): Promise<number> {
   let prepared = 0;
   for (const loading of footballersService.held()) {
-    const universe = await loading.catch(() => null);
+    const universe = await Promise.race([loading.catch(() => null), new Promise<null>((done) => { setImmediate(done, null); })]);
     if (!universe) continue;
     const [ov, oe, oa] = [knownActiveRussianVersion(), knownActiveGreekVersion(), knownActiveArabicVersion()];
-    const [ru, el, ar] = [ov ? heldRussianIndex(ov) : null, oe ? heldGreekIndex(oe) : null, oa ? heldArabicIndex(oa) : null];
+    const [ru, el, ar] = [ov ? peekRussianIndex(ov) : null, oe ? peekGreekIndex(oe) : null, oa ? peekArabicIndex(oa) : null];
     if (ru === undefined || el === undefined || ar === undefined) continue;
     const [russian, greek, arabic] = [ru && russianView(universe, ru), el && greekView(universe, el), ar && arabicView(universe, ar)];
     // As runs and rooms freeze them: Arabic names only where somebody plays in Arabic.

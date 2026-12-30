@@ -455,6 +455,63 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(seen.map((s) => s.map((id) => ids.indexOf(id)).sort((a, b) => a - b))).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [0, 1, 2, 3]]);
   });
 
+  it('a person takes a question out everywhere; no agent mends it, no list asks about it, and only the undo of that very removal brings it back', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid)`;
+    const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
+    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null });
+    const first = await questionChecker.takeOut(id, 'Ada');
+    expect(first).toMatchObject({ status: 'archived', can: false, taken: { by: 'Ada', at: expect.any(String) } });
+    expect(await on()).toEqual(['archived', false, false]);
+    await expect(questionChecker.takeOut(id, 'Bo')).rejects.toThrow(/not in the games/);
+    // The nights go on without it: nothing is written for it, and it waits for nobody.
+    for (let i = 0; i < 3; i += 1) { await questionChecker.runDue(MIDNIGHT); await answer(); }
+    expect(await db.sql`SELECT 1 FROM harness.question_repairs WHERE question_id = ${id}::uuid`).toHaveLength(0);
+    expect((await questionChecker.status()).off).toEqual([]);
+    expect((await questionChecker.status()).counts).toMatchObject({ off: 0, person: 0 });
+    expect(await on()).toEqual(['archived', false, false]);
+
+    expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
+    expect(await on()).toEqual(['published', true, true]);
+    expect(await questionChecker.byHand(id)).toMatchObject({ can: true, taken: null });
+    // Somebody takes it out again: the undo of the first removal, still open in a window, does nothing.
+    const second = await questionChecker.takeOut(id, 'Bo');
+    await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/taken out again/);
+    expect(await on()).toEqual(['archived', false, false]);
+    expect(await questionChecker.takeBack(id, second.taken!.at, 'Bo')).toEqual({ id, left: null });
+  });
+
+  it('what the checkers took off is no removal of a person, and one they mend later is theirs again', async () => {
+    const id = ids[0]!;
+    await questionChecker.runDue(MIDNIGHT); await answer((_c, q) => (q.id === id ? { wrong: true } : undefined)); await questionChecker.runDue(MIDNIGHT);
+    expect(await questionChecker.byHand(id)).toMatchObject({ status: 'archived', can: false, taken: null });
+    const [{ at }] = await db.sql<Array<{ at: Date }>>`SELECT off_at AS at FROM harness.question_watch WHERE question_id = ${id}::uuid`;
+    await expect(questionChecker.takeBack(id, at.toISOString(), 'Ada')).rejects.toThrow();
+    expect((await questionChecker.status()).off).toMatchObject([{ id }]);
+  });
+
+  it('takes no question of a quiz page out, even one that gets there while a person decides, and only questions with options', async () => {
+    await db.sql`INSERT INTO campaign_quizzes (slug, title, internal_name, question_set_slug, h1, seo_title, breadcrumb_label, status, question_source, next_refresh_at)
+      VALUES ('moon-league', 'Moon', 'Moon', 'moon-league', 'Moon', 'Moon', 'Moon', 'published', 'existing', now() + interval '10 days')`;
+    // The page is being published, with the question locked, when the button is pressed.
+    let pressed: Promise<unknown> | undefined;
+    await db.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM questions WHERE id = ${ids[2]!}::uuid FOR UPDATE`;
+      pressed = questionChecker.takeOut(ids[2]!, 'Ada').then(() => 'out', (e: Error) => e.message);
+      await new Promise((r) => setTimeout(r, 300));
+      await tx`INSERT INTO campaign_quiz_questions (quiz_slug, question_id, difficulty, display_order) VALUES ('moon-league', ${ids[2]!}::uuid, 'easy', 1)`;
+    });
+    expect(await pressed).toMatch(/quiz page moon-league/);
+    expect(await statusOf(ids[2]!)).toBe('published');
+    expect(await questionChecker.byHand(ids[2]!)).toMatchObject({ can: false, why: expect.stringContaining('moon-league') });
+    const list = await add(77);
+    await db.sql`UPDATE questions SET type = 'countdown_list' WHERE id = ${list}::uuid`;
+    expect(await questionChecker.byHand(list)).toMatchObject({ can: false, why: expect.stringContaining('options') });
+    await expect(questionChecker.takeOut(list, 'Ada')).rejects.toThrow(/options/);
+  });
+
   it('leaves a question of a quiz page on, and puts the page up for its own check', async () => {
     await db.sql`INSERT INTO campaign_quizzes (slug, title, internal_name, question_set_slug, h1, seo_title, breadcrumb_label, status, question_source, next_refresh_at)
       VALUES ('moon-league', 'Moon', 'Moon', 'moon-league', 'Moon', 'Moon', 'Moon', 'published', 'existing', now() + interval '10 days')`;

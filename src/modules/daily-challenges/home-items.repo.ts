@@ -7,7 +7,11 @@ export interface HomeItem {
 }
 
 export const homeItemsRepo = {
-  /** The country's items of one daily that passed every check. */
+  /**
+   * The country's items of one daily that passed every check and that a person approved for this very country: what anybody
+   * said last of it there is "good" (harness.content_marks, one row a person; an undo takes the row back). Rejected, sent back
+   * for an edit or never looked at: not in it.
+   */
   listStock(challengeType: string, market: string, questionType: string): Promise<HomeItem[]> {
     return sql<HomeItem[]>`
       SELECT q.id, q.difficulty
@@ -17,6 +21,11 @@ export const homeItemsRepo = {
       WHERE h.challenge_type = ${challengeType} AND h.market = ${market} AND h.out_at IS NULL AND h.ready_at IS NOT NULL
         AND q.type = ${questionType} AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
         AND NOT (qp.payload ? 'image')
+        AND 'good' = (
+          SELECT m.mark FROM harness.content_marks m
+          WHERE m.game = 'local-' || h.challenge_type AND m.shelf = 'home:' || h.market AND m.item_id = h.question_id::text
+          ORDER BY m.marked_at DESC, m.mark LIMIT 1
+        )
       ORDER BY q.id
     `;
   },

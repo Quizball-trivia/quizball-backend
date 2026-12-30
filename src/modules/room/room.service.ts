@@ -140,8 +140,8 @@ const hydrated = async (engine: AnyRoomEngine, content: unknown, state: unknown,
   (engine.hydrate ? engine.hydrate(content, (state ?? null) as EngineState | null, tx) : content);
 
 /** A schema error can quote the content (an answer): callers and logs only ever get a code. */
-function parseContent(engine: AnyRoomEngine, raw: unknown): unknown {
-  const content = engine.parseContent(raw);
+async function parseContent(engine: AnyRoomEngine, raw: unknown): Promise<unknown> {
+  const content = engine.parseContentInSlices ? await engine.parseContentInSlices(raw) : engine.parseContent(raw);
   if (content === null) throw new RoomError('room_content_invalid', 500);
   return content;
 }
@@ -171,7 +171,7 @@ async function contentOf(tx: TransactionSql | undefined, row: Pick<RoomMatchRow,
   }
   const raw = await roomRepo.getContent(tx, row.id);
   if (raw === null) return null;
-  const content = parseContent(engine, raw);
+  const content = await parseContent(engine, raw);
   if (live) {
     contentCache.set(row.id, content);
     if (contentCache.size > CONTENT_CACHE_MAX) contentCache.delete(contentCache.keys().next().value!);
@@ -710,7 +710,7 @@ export const roomService = {
     );
     if (!dealt) throw new RoomError('room_pool_short', 503);
     // Checked before the room is claimed; what is stored is the pack as dealt (an engine may parse it into more).
-    const parsedContent = parseContent(engine, dealt.content);
+    const parsedContent = await parseContent(engine, dealt.content);
     const engineVersion = engine.versionForContent?.(parsedContent) ?? engine.versionFor?.(options) ?? engine.version;
     const created = await roomRepo.withTx(async (tx) => {
       // The room must still hold the options this content was dealt for (the host may have changed them meanwhile).

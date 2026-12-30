@@ -7,14 +7,14 @@ import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { releaseDay } from '../daily/daily.calendar.js';
-import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
+import { createDailyService, LoadFirst, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { activeGreekVersion, greekIndex, heldGreekIndex } from '../footballers/footballers.greek.js';
 import { activeArabicVersion, arabicIndex, heldArabicIndex } from '../footballers/footballers.arabic.js';
 import { activeRussianVersion, heldRussianIndex, russianIndex } from '../footballers/footballers.russian.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
-import { draw, pickStart } from '../room/games/name-chain/name-chain.core.js';
+import { draw, pickStart, startsReady, warmStarts } from '../room/games/name-chain/name-chain.core.js';
 import {
   ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
 } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -46,10 +46,21 @@ export const nameChainDailyRepo = createDailyRunsRepo<rules.RunState, NameChainR
   { runs: 'name_chain_runs', days: 'name_chain_days', payload: 'chain', stat: 'longest' }, { statTiebreak: true, openClockIndex: true, boardPartition: 'al' },
 );
 
-/** The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with. */
-async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
-  if (!s.ov && !s.oe && !s.oa) return day;
-  return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
+/**
+ * The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with, its starting names
+ * worked out. Under a transaction whatever is missing is asked for in one `LoadFirst`: a second one would fail the move.
+ */
+export async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
+  const missing = () => new LoadFirst(() => dayForRun(day, s, true));
+  let universe = day.universe;
+  if (s.ov || s.oe || s.oa) {
+    universe = await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx).catch((error) => { throw error instanceof LoadFirst ? missing() : error; });
+  }
+  if (!startsReady(universe)) {
+    if (!outsideTx) throw missing();
+    await warmStarts(universe);
+  }
+  return universe === day.universe ? day : { ...day, universe };
 }
 
 /**

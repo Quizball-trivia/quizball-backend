@@ -282,7 +282,7 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
-export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question, its options and Kick Off's copies as they were read (their last writers). */ version: string }
+export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question, its options and Kick Off's copies as they were read (their last writers). */ version: string; /** Asked for by the id of Kick Off's copy: how that copy reads, in English. */ reads?: { title: string; options: Array<{ text: string; right: boolean }> } }
 const THERE_ONLY = 'Only questions with options can be taken out here';
 const CHANGED = 'It was put back, taken out again or changed since: look at it anew';
 /** How each row stood when a person took the question out (its last writer, `xmin`): the undo touches only what nobody wrote since. */
@@ -296,12 +296,13 @@ async function ofCopy(copy: string): Promise<string> {
   return id;
 }
 /** What a person sees of a question before taking it out, and after. */
-async function byHand(db: Db, id: string): Promise<ByHand> {
-  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; daily: boolean; pages: string[] }>>`
+async function byHand(db: Db, id: string, copy: string | null = null): Promise<ByHand> {
+  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; copy: { prompt?: Text; options?: Text[]; correctIndex?: number } | null; daily: boolean; pages: string[] }>>`
     SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
            q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
            q.xmin::text || '/' || coalesce(qp.xmin::text, '') || coalesce((SELECT string_agg('/' || c.xmin::text, '' ORDER BY c.item_id) FROM room_pool c
               WHERE c.game = 'zone_match' AND c.item_id IN (${kickOffPoolId(db`${id}::uuid`)}, ${kickOffStatPoolId(db`${id}::uuid`)})), '') AS version,
+           (SELECT c.payload FROM room_pool c WHERE c.game = 'zone_match' AND c.item_id = ${copy}::text) AS copy,
            EXISTS (SELECT 1 FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published') AS daily,
            ARRAY(SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = q.id UNION SELECT quiz_slug FROM campaign_quiz_questions WHERE question_id = q.id) AS pages
       FROM questions q LEFT JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid`;
@@ -309,7 +310,8 @@ async function byHand(db: Db, id: string): Promise<ByHand> {
   const taken = q.status === 'archived' && q.same && q.off_by && q.off_at ? { by: q.off_by, at: q.off_at.toISOString() } : null;
   const why = !q.plays ? THERE_ONLY : q.status !== 'published' ? 'It is not in the games' : q.pages.length > 0 ? `It is on the quiz page ${q.pages.join(', ')}: replace it there first`
     : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at && !q.off_by ? 'The Question Checker is not finished with it' : null;
-  return { id, status: q.status, can: why === null, why, taken, version: q.version };
+  const reads = q.copy && { title: q.copy.prompt?.en ?? '', options: (q.copy.options ?? []).map((o, i) => ({ text: o.en ?? '', right: i === q.copy!.correctIndex })) };
+  return { id, status: q.status, can: why === null, why, taken, version: q.version, ...(reads && { reads }) };
 }
 
 /**
@@ -519,7 +521,7 @@ export const questionChecker = {
     return { id, left };
   },
   /** By its own id, or by the one its copy has in Kick Off's list. */
-  byHand: async (id: string): Promise<ByHand> => byHand(sql, id.startsWith('zq-') ? await ofCopy(id) : id),
+  byHand: async (id: string): Promise<ByHand> => (id.startsWith('zq-') ? byHand(sql, await ofCopy(id), id) : byHand(sql, id)),
   /** A person takes a question out of the bank, Kick Off and the partner games. It stays out until a person puts it back. */
   async takeOut(id: string, by: string, /** What the person had before their eyes; one corrected since stays in. A window from before the servers knew versions reads it again. */ version: string | undefined): Promise<ByHand> {
     const name = by.trim().slice(0, 120) || 'HQ';

@@ -465,7 +465,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
     expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+\/\d+$/) });
     // Kick Off's list knows it by its copy's id; a number question of Kick Off's own has none here.
-    expect(await questionChecker.byHand(pool)).toEqual(await questionChecker.byHand(id));
+    expect(await questionChecker.byHand(pool)).toEqual({ ...(await questionChecker.byHand(id)), reads: { title: 'Which moon club won invented cup 0?', options: OPTIONS.map((text, i) => ({ text, right: i === 1 })) } });
     await expect(questionChecker.byHand('zq-0123456789abcdef')).rejects.toThrow(/in Kick Off only/);
     // Read by a person, corrected by another one, and only then pressed: it stays in.
     const { version } = await questionChecker.byHand(id);

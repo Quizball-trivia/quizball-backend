@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { CHECKER_FAMILY, kickOffPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -881,7 +881,10 @@ async function settle(round: Round): Promise<void> {
           AND (checker = 'person' OR verdict NOT IN ('ok', 'unsure')) AND NOT (checker = ANY(${[...DAILY]}::text[]))`;
         const [twin] = await tx`SELECT 1 FROM room_pool WHERE game = ${GAME} AND enabled AND item_id <> ${r.asked.id}
           AND zone_prompt_key(payload->'prompt'->>'en') = zone_prompt_key(${String((r.asked.candidate.payload.prompt as Record<string, unknown> | undefined)?.en ?? '')})`;
-        if (!waiting) r.turnedDownWhy = 'No longer waiting for the daily check (taken out of the pool load, or decided by a person)';
+        // Its question was taken off meanwhile, by a person or the Question Checker: a load of the pool may have put the copy on the list again.
+        const [off] = await tx`SELECT 1 FROM harness.question_watch w JOIN questions q ON q.id = w.question_id WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND ${kickOffPoolId(sql`w.question_id`)} = ${r.asked.id}`;
+        if (off) r.turnedDownWhy = 'Its question was taken out of the games';
+        else if (!waiting) r.turnedDownWhy = 'No longer waiting for the daily check (taken out of the pool load, or decided by a person)';
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';
         else if (twin) r.turnedDownWhy = 'A live question already asks the same';

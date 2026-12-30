@@ -1375,6 +1375,24 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 12000 + 10000 });
     });
 
+    it('collects the owed match also when the campaign was sent while the refund was waiting its turn', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const c = await draft(a, { budgetCents: 30000 });
+      let refund: Promise<void> | undefined;
+      await db.sql.begin(async (tx) => {
+        await tx`SELECT id FROM ads.topups WHERE id = ${t.topup.id} FOR UPDATE`;
+        refund = t.refund(refunded(20000)); // its transaction starts now, and waits
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await adsCampaigns.submit(a.owner.id, c.id);
+      });
+      await refund;
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 0 });
+      await adsCampaigns.cancel(a.owner.id, c.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+    });
+
     it('lets a cancellation and a Stripe event about the same company run at once', async () => {
       for (let i = 0; i < 12; i += 1) {
         const a = await advertiser();

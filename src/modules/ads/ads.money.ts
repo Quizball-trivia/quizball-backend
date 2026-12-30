@@ -68,12 +68,15 @@ export interface LedgerEntry {
 /**
  * Write one ledger row. With `onConflictSkip` a row refused by one of the "only once" unique indexes (top-up, match,
  * pilot) is skipped instead of failing, and false is returned: the money was already moved.
+ *
+ * The time is the moment of writing, under the advertiser lock, not the start of the transaction (`now()`): rows of one
+ * wallet are then in the order the money moved, which `takeBackOwedMatch` relies on.
  */
 export async function writeLedger(tx: Tx, entry: LedgerEntry, onConflictSkip = false): Promise<boolean> {
   const rows = await tx`
-    INSERT INTO ads.ledger (advertiser_id, kind, cash_cents, credit_cents, campaign_id, topup_id, ref, note, created_by)
+    INSERT INTO ads.ledger (advertiser_id, kind, cash_cents, credit_cents, campaign_id, topup_id, ref, note, created_by, created_at)
     VALUES (${entry.advertiserId}, ${entry.kind}, ${entry.cashCents ?? 0}, ${entry.creditCents ?? 0},
-            ${entry.campaignId ?? null}, ${entry.topupId ?? null}, ${entry.ref ?? null}, ${entry.note.slice(0, 500)}, ${entry.createdBy ?? null})
+            ${entry.campaignId ?? null}, ${entry.topupId ?? null}, ${entry.ref ?? null}, ${entry.note.slice(0, 500)}, ${entry.createdBy ?? null}, clock_timestamp())
     ${onConflictSkip ? tx`ON CONFLICT DO NOTHING` : tx``}
     RETURNING id`;
   return rows.length > 0;

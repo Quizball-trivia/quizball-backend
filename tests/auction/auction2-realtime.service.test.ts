@@ -531,10 +531,10 @@ describe('auction 2.0 realtime', () => {
     };
     const openLot = (state: any) => (state.currentLot && state.currentLot.resolution === null && state.currentLot.positionGroup !== 'MGR' ? state.currentLot : null);
 
-    it('is told the rating of every open lot, and the rest of the table is not', async () => {
+    it.each(['queue', 'lobby'])('is told the rating of every open lot, and the rest of the table is not (%s)', async (origin) => {
       const connected = new Map<string, any[]>([[VIEWER, [makeSocket(VIEWER).raw]], ['u2', [makeSocket('u2').raw]]]);
       const { io, emitted } = makeIo(connected);
-      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans(VIEWER, 'u2'), locale: 'en' });
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans(VIEWER, 'u2'), locale: 'en', ...(origin === 'lobby' ? { origin, sourceLobbyId: 'l1' } : {}) } as never);
       for (const user of [VIEWER, 'u2']) timers.pending.delete(`auction2_disconnect:${started.matchId}:${user}`);
       await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
       const table = `match:${started.matchId}`;
@@ -570,16 +570,6 @@ describe('auction 2.0 realtime', () => {
       expect(rival.sent[0].payload.state.currentLot.footballer.rating).toBeUndefined();
       await service.handleAuction2Forfeit(io, page.socket, started.matchId);
       expect(page.raw.rooms.has(his)).toBe(false);
-    });
-
-    it('is like everyone else at a table that is not ranked', async () => {
-      const { hasRatingViewer, seesOpenRatings } = await import('../../src/modules/auction/v2/auction2.rating-viewers.js');
-      const seats = [{ userId: VIEWER, isBot: false }] as never;
-      expect(hasRatingViewer({ origin: 'queue', seats })).toBe(true);
-      expect(hasRatingViewer({ seats })).toBe(true);
-      for (const origin of ['lobby', 'practice'] as const) expect(hasRatingViewer({ origin, seats })).toBe(false);
-      expect(seesOpenRatings({ origin: 'queue' }, 'u2')).toBe(false);
-      expect(seesOpenRatings({ origin: 'queue' }, null)).toBe(false);
     });
   });
 

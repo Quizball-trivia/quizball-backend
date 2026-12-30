@@ -229,7 +229,7 @@ function emitQuietChange(io: QuizballServer, state: Auction2MatchState, exceptUs
 
 /** The table as this one manager may see it. */
 const stateFor = (state: Auction2MatchState, userId: string | null | undefined) => (
-  toPublicAuction2MatchState(state, { openRatings: seesOpenRatings(state, userId) })
+  toPublicAuction2MatchState(state, { openRatings: seesOpenRatings(userId) })
 );
 
 function emitError(socket: QuizballSocket, error: unknown, context?: { action?: string; matchId?: string }): void {
@@ -919,7 +919,7 @@ export async function startAuction2MatchForHumans(
   if (!friendly) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
     // First the ratings room, so that no page is ever at the table without it.
-    if (seesOpenRatings(saved, player.userId)) {
+    if (seesOpenRatings(player.userId)) {
       if (input.sourceSocket?.data.user?.id === player.userId) await input.sourceSocket.join(ratingsRoom(saved.matchId));
       else await io.in(`user:${player.userId}`).socketsJoin(ratingsRoom(saved.matchId));
     }
@@ -1351,7 +1351,7 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
 
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
-  if (seesOpenRatings(seen, userId)) await socket.join(ratingsRoom(matchId));
+  if (seesOpenRatings(userId)) await socket.join(ratingsRoom(matchId));
   await socket.join(room(matchId));
   await bumpPresenceSafe(matchId, userId);
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);

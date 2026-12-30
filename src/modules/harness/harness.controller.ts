@@ -36,9 +36,10 @@ import {
   type LocalDeskEditorParam,
 } from './harness.local-desk-editors.js';
 import type {
-  LocalDeskCreateIdeaBody,
+  LocalDeskConfirmIdeaBody,
   LocalDeskCreateOrderBody,
   LocalDeskDecisionParam,
+  LocalDeskDeclineIdeaBody,
   LocalDeskIdeaParam,
   LocalDeskOrderParam,
   LocalDeskReadQuery,
@@ -553,14 +554,11 @@ export const harnessController = {
   async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
   },
-  async localDeskCreateIdea(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await localDesk.createIdea(req.validated.body as LocalDeskCreateIdeaBody, localDeskActor(req)));
-  },
   async localDeskConfirmIdea(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+    res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskConfirmIdeaBody, localDeskActor(req)));
   },
-  async localDeskCancelIdea(req: Request, res: Response): Promise<void> {
-    res.json(await localDesk.cancelIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+  async localDeskDeclineIdea(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.declineIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskDeclineIdeaBody, localDeskActor(req)));
   },
   /** Admin-only management of people who can open /hq/local. */
   async localDeskEditorsList(_req: Request, res: Response): Promise<void> {

@@ -147,6 +147,8 @@ export async function startGuardedTestServer(
         req = req.send(body ?? {});
       }
       const res = await req;
+      // A big answer can be here before its request is written down.
+      for (let i = 0; i < 50 && !records.has(reqId); i += 1) await new Promise((r) => { setTimeout(r, 2); });
       const record = assertOwnServerAnswer({
         runId,
         reqId,
@@ -210,6 +212,8 @@ interface ExpressLayerLike {
 export function discoverAdminRoutes(root: Router): {
   adminRoutes: DiscoveredRoute[];
   localDeskRoutes: DiscoveredRoute[];
+  /** Everything else that is mounted: what players, guests and partners can ask. */
+  playerRoutes: DiscoveredRoute[];
 } {
   const all: DiscoveredRoute[] = [];
   const seen = new Set<string>();
@@ -246,5 +250,6 @@ export function discoverAdminRoutes(root: Router): {
       (r) => r.template.startsWith('/api/v1/admin') && !r.template.startsWith('/api/v1/admin/harness/local-desk'),
     ),
     localDeskRoutes: all.filter((r) => r.template.startsWith('/api/v1/admin/harness/local-desk')),
+    playerRoutes: all.filter((r) => !r.template.startsWith('/api/v1/admin')),
   };
 }

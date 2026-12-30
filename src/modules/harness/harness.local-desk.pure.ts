@@ -9,8 +9,9 @@ export const LOCAL_DESK_GAMES = ['moneyDrop', 'careerPath', 'missingXi', 'countd
 export type LocalDeskGame = (typeof LOCAL_DESK_GAMES)[number];
 export type LocalDeskGameOrDay = LocalDeskGame | 'ticTacToe';
 
-export const ORDERABLE_GAMES = ['moneyDrop', 'careerPath', 'countdown'] as const;
-export type OrderableGame = (typeof ORDERABLE_GAMES)[number];
+/** The games something makes for an order, by what the agents' worker writes down that it can do (harness.worker_skills). */
+export const DESK_MAKERS = { moneyDrop: 'local_desk:moneyDrop' } as const;
+export type OrderableGame = keyof typeof DESK_MAKERS;
 
 export const MAX_ITEMS_PER_NIGHT = 20;
 export const MAX_ITEMS_PER_GAME_COUNTRY_NIGHT = 5;
@@ -63,31 +64,42 @@ export const localDeskReviewBodySchema = z
   });
 export type LocalDeskReviewBody = z.infer<typeof localDeskReviewBodySchema>;
 
+const level = z.enum(['easy', 'medium', 'hard', 'mixed']);
+const count = z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT);
+const line = (max: number) => z.string().trim().min(1).max(max);
+const inBoth = (max: number) => z.object({ en: line(max), ka: line(max) });
+
 export const localDeskCreateOrderBodySchema = z.object({
   game: z.enum(['moneyDrop', 'careerPath', 'missingXi', 'countdown', 'ticTacToe']),
   market: z.string().regex(/^[a-z]{2,8}$/),
-  count: z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
-  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']).default('mixed'),
-  name: z.string().trim().min(2).max(160).optional(),
-  topic: z.string().trim().max(500).default(''),
+  count,
+  difficulty: level.default('mixed'),
+  topic: z.string().trim().max(300).default(''),
+  /** One for each press of the button. */
+  requestKey: z.string().uuid(),
 });
 export type LocalDeskCreateOrderBody = z.infer<typeof localDeskCreateOrderBodySchema>;
 
-export const localDeskCreateIdeaBodySchema = z.object({
-  prompt: z.string().trim().min(3).max(500),
-  country: z.string().regex(/^[a-z]{2,8}$/).optional(),
-});
-export type LocalDeskCreateIdeaBody = z.infer<typeof localDeskCreateIdeaBodySchema>;
+/** Accepting an idea, as it is or changed. */
+export const localDeskConfirmIdeaBodySchema = z.object({ count: count.optional(), difficulty: level.optional(), wish: z.string().trim().max(200).optional() });
+export type LocalDeskConfirmIdeaBody = z.infer<typeof localDeskConfirmIdeaBodySchema>;
+export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_history', 'wrong_timing', 'not_local', 'wrong_level']).optional() });
+export type LocalDeskDeclineIdeaBody = z.infer<typeof localDeskDeclineIdeaBodySchema>;
 
-export const localDeskIdeaPlanSchema = z.object({
-  country: z.string().regex(/^[a-z]{2,8}$/),
-  game: z.enum(ORDERABLE_GAMES),
-  count: z.number().int().min(1).max(MAX_ITEMS_PER_GAME_COUNTRY_NIGHT),
-  difficulty: z.enum(['easy', 'medium', 'hard', 'mixed']),
-  examples: z.array(z.object({ en: z.string().min(3).max(300), ka: z.string().min(3).max(300) })).length(2),
-  question: z.string().max(300).nullable(),
+/** An idea of the morning's agent. The two examples show the direction: nobody has checked them. */
+export const deskIdeaPlanSchema = z.object({
+  country: z.string().regex(/^[a-z]{2,8}$/), game: z.literal('moneyDrop'), count, difficulty: level, topic: line(250),
+  title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });
-export type LocalDeskIdeaPlan = z.infer<typeof localDeskIdeaPlanSchema>;
+export type DeskIdeaPlan = z.infer<typeof deskIdeaPlanSchema>;
+
+export type OrderStage = 'waiting' | 'making' | 'done' | 'short' | 'nothing' | 'cancelled';
+/** Pure. What an order is doing, from what is really there. */
+export function orderStage(o: { state: string; working: boolean; built_count: number; wanted: number }): OrderStage {
+  if (o.state === 'cancelled') return 'cancelled';
+  if (o.state === 'queued' || o.state === 'running') return o.working ? 'making' : 'waiting';
+  return o.built_count >= o.wanted ? 'done' : o.built_count > 0 ? 'short' : 'nothing';
+}
 
 export interface CountryMeta {
   name: string;
@@ -134,11 +146,11 @@ export const GAME_META: Readonly<
     unitKa: 'სია',
     whereEn: (c) => `1 of 2 rounds in ${c}'s daily Countdown.`,
     whereKa: (c) => `2 რაუნდიდან 1 ${c}-ს ყოველდღიურ ათვლაში.`,
-    readyTime: 'Ready tomorrow morning',
-    readyTimeKa: 'მზად იქნება ხვალ დილით',
-    makerAvailable: true,
-    makerNote: null,
-    makerNoteKa: null,
+    readyTime: 'Cannot be ordered yet',
+    readyTimeKa: 'ჯერ ვერ შეუკვეთავ',
+    makerAvailable: false,
+    makerNote: 'Cannot be ordered yet.',
+    makerNoteKa: 'ჯერ ვერ შეუკვეთავ.',
   },
   missingXi: {
     name: 'Missing XI',
@@ -160,11 +172,11 @@ export const GAME_META: Readonly<
     unitKa: 'კარიერა',
     whereEn: (c) => `1 of 3 footballers in ${c}'s daily Career Path.`,
     whereKa: (c) => `3 ფეხბურთელიდან 1 ${c}-ს ყოველდღიურ კარიერის გზაში.`,
-    readyTime: 'Ready tomorrow morning',
-    readyTimeKa: 'მზად იქნება ხვალ დილით',
-    makerAvailable: true,
-    makerNote: null,
-    makerNoteKa: null,
+    readyTime: 'Cannot be ordered yet',
+    readyTimeKa: 'ჯერ ვერ შეუკვეთავ',
+    makerAvailable: false,
+    makerNote: 'Cannot be ordered yet.',
+    makerNoteKa: 'ჯერ ვერ შეუკვეთავ.',
   },
   moneyDrop: {
     name: 'Money Drop',
@@ -173,8 +185,8 @@ export const GAME_META: Readonly<
     unitKa: 'კითხვა',
     whereEn: (c) => `1 of 5 questions in ${c}'s daily Money Drop.`,
     whereKa: (c) => `5 კითხვიდან 1 ${c}-ს ყოველდღიურ Money Drop-ში.`,
-    readyTime: 'Ready tomorrow morning',
-    readyTimeKa: 'მზად იქნება ხვალ დილით',
+    readyTime: 'Comes to this desk when every check has passed',
+    readyTimeKa: 'ამ გვერდზე მოვა, როცა ყველა შემოწმებას გაივლის',
     makerAvailable: true,
     makerNote: null,
     makerNoteKa: null,

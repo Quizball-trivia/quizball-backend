@@ -2,28 +2,24 @@ import { AuthorizationError, ConflictError, NotFoundError, ValidationError } fro
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
+import { deskOrders } from './harness.local-desk-orders.js';
 import { TITLE } from './harness.marks.js';
 import {
   COUNTRY_META,
   GAME_META,
   MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
-  MAX_ITEMS_PER_NIGHT,
-  ORDERABLE_GAMES,
-  checkNightlyOrderCap,
   contentMarkGame,
   contentMarkShelf,
-  localDeskIdeaPlanSchema,
   mapReviewToMark,
   reportTargetForGame,
-  type LocalDeskCreateIdeaBody,
+  type LocalDeskConfirmIdeaBody,
   type LocalDeskCreateOrderBody,
+  type LocalDeskDeclineIdeaBody,
   type LocalDeskGame,
   type LocalDeskGameOrDay,
-  type LocalDeskIdeaPlan,
   type LocalDeskNeed,
   type LocalDeskReadQuery,
   type LocalDeskReviewBody,
-  type OrderableGame,
   type PlayerPreviewText,
 } from './harness.local-desk.pure.js';
 
@@ -44,24 +40,12 @@ export const REVIEW_PAGE_SIZE = 20;
 const DEFAULT_FLOOR = 30;
 const DEFAULT_ALARM = 10;
 const HARD_EVERY = 3;
-const ORDER_LOCK = 'local-desk-orders';
 const COUNTRY_ORDER = ['ge', 'tr', 'es', 'it', 'uk', 'fr', 'de', 'br'] as const;
 
 export interface LocalDeskActor {
   id: string;
   name: string;
   isAdmin: boolean;
-}
-
-export type IdeaPlanner = (input: {
-  prompt: string;
-  country?: string;
-  seatId: string;
-}) => Promise<LocalDeskIdeaPlan>;
-
-let registeredIdeaPlanner: IdeaPlanner | null = null;
-export function setLocalDeskIdeaPlanner(planner: IdeaPlanner | null): void {
-  registeredIdeaPlanner = planner;
 }
 
 function assertActor(actor: LocalDeskActor | null | undefined): LocalDeskActor {
@@ -90,16 +74,6 @@ async function assertEnabled(db: Db = sql): Promise<void> {
   const [row] = await db<Array<{ value: unknown }>>`
     SELECT value FROM harness.policies WHERE key = 'local_desk.on'`;
   if (row?.value !== true) throw new NotFoundError('Local desk is switched off.');
-}
-
-/** Orders and own ideas are taken only when somebody has switched them on: until then nothing would build them. */
-async function ordersOn(db: Db = sql): Promise<boolean> {
-  const [row] = await db<Array<{ value: unknown }>>`
-    SELECT value FROM harness.policies WHERE key = 'local_desk.orders_on'`;
-  return row?.value === true;
-}
-async function assertOrdersOn(): Promise<void> {
-  if (!(await ordersOn())) throw new ConflictError('Orders and own ideas are not open yet.');
 }
 
 function relativeTime(date: Date, now: number): { en: string; ka: string } {
@@ -203,6 +177,9 @@ interface StoredCardRow {
   live_for_all: boolean;
   out_at: Date | null;
   created_at: Date;
+  order_id?: string | null;
+  order_topic?: string | null;
+  order_by?: string | null;
 }
 
 interface StoredSummaryRow {
@@ -238,21 +215,18 @@ function shortageFromSummary(s: StoredSummaryRow, floor: number): { wanted: numb
   return { wanted, there, missing: Math.max(0, wanted - there) };
 }
 
-interface StoredOrderRow {
-  id: string;
-  name: string;
-  game: OrderableGame;
-  market: string;
-  wanted: number;
-  difficulty: string;
-  topic: string;
-  state: 'queued' | 'running' | 'done' | 'cancelled';
-  night_day: string;
-  editor_name: string;
-  created_at: Date;
+interface DeskMadeRow { market: string; game: LocalDeskGame; soft: number; hard: number }
+/** Pure. Questions made for an order count as stock too; they are not in the counters, which are of the question bank. */
+export function withDeskMade(summaries: readonly StoredSummaryRow[], made: readonly DeskMadeRow[]): StoredSummaryRow[] {
+  const known = new Set(summaries.map((s) => `${s.market}:${s.game}`));
+  const empty = { places: 1, items_total: 0, items_ready: 0, items_open: 0, items_failed: 0, items_soft: 0, items_hard: 0, days_consecutive: 0, days_stored: 0, owner_live: false };
+  return [...summaries, ...made.filter((m) => !known.has(`${m.market}:${m.game}`)).map((m) => ({ market: m.market, game: m.game, ...empty }))].map((s) => {
+    const m = made.find((x) => x.market === s.market && x.game === s.game);
+    return m ? { ...s, items_total: s.items_total + m.soft + m.hard, items_ready: s.items_ready + m.soft + m.hard, items_soft: s.items_soft + m.soft, items_hard: s.items_hard + m.hard } : s;
+  });
 }
 
-function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: number): LocalDeskNeed[] {
+function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: number, makers: readonly string[]): LocalDeskNeed[] {
   const candidates = summaries
     .map((s) => ({ s, ...shortageFromSummary(s, floor) }))
     .filter((x) => x.missing > 0)
@@ -307,7 +281,7 @@ function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: 
     whereKa: gMeta.whereKa(cMeta.nameKa),
     readyTime: gMeta.readyTime,
     readyTimeKa: gMeta.readyTimeKa,
-    makerAvailable: gMeta.makerAvailable,
+    makerAvailable: makers.includes(s.game),
     makerNote: gMeta.makerNote,
     makerNoteKa: gMeta.makerNoteKa,
     ownerLive: s.owner_live,
@@ -397,6 +371,8 @@ interface StoredHomeItemPreImage {
   ready_at: string | null;
   all_passed: boolean;
   has_failed: boolean;
+  /** Made for an order: it has no row among the home items and is not in the counters. */
+  ordered?: boolean;
 }
 
 interface StoredCheckPreImage {
@@ -425,7 +401,7 @@ export const localDesk = {
     const now = Date.now();
     const todayGe = georgiaDay(new Date(now));
 
-    const [policyRows, summaries, countRows, todayRow, orderRows, capRows] = await Promise.all([
+    const [policyRows, stored, countRows, todayRow, desk, made] = await Promise.all([
       sql<PolicyRow[]>`
         SELECT key, value FROM harness.policies
          WHERE key LIKE 'local_desk.%' OR key IN ('local-content.floor', 'local-content.alarm')`,
@@ -454,19 +430,13 @@ export const localDesk = {
          WHERE editor_id = ${actor.id}::uuid
            AND undone_at IS NULL
            AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
-      sql<StoredOrderRow[]>`
-        SELECT id, name, game, market, wanted, difficulty, topic, state, night_day::text AS night_day, editor_name, created_at
-          FROM harness.local_desk_orders
-         WHERE created_at > now() - interval '14 days'
-         ORDER BY created_at DESC
-         LIMIT 40`,
-      sql<Array<{ game: string; market: string; total: number }>>`
-        SELECT game, market, coalesce(sum(wanted), 0)::int AS total
-          FROM harness.local_desk_orders
-         WHERE night_day = ${todayGe}::date AND state <> 'cancelled'
-         GROUP BY game, market`,
+      deskOrders.read(actor),
+      sql<DeskMadeRow[]>`
+        SELECT market, challenge_type AS game, count(*) FILTER (WHERE difficulty <> 'hard')::int AS soft, count(*) FILTER (WHERE difficulty = 'hard')::int AS hard
+          FROM harness.local_desk_cards WHERE order_id IS NOT NULL AND out_at IS NULL GROUP BY 1, 2`,
     ]);
 
+    const summaries = withDeskMade(stored, made);
     const policies = new Map(policyRows.map((r) => [r.key, r.value]));
     const floor = typeof policies.get('local-content.floor') === 'number'
       ? Math.floor(policies.get('local-content.floor') as number)
@@ -510,8 +480,8 @@ export const localDesk = {
       sql<StoredCardRow[]>`
         SELECT c.challenge_type, c.market, c.question_id, c.difficulty, c.all_passed, c.has_failed,
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
-               c.live_for_all, c.out_at, c.created_at
-          FROM harness.local_desk_cards c
+               c.live_for_all, c.out_at, c.created_at, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
+          FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
          WHERE c.market = ${selectedCountry}
            AND c.out_at IS NULL
            ${failedClause}
@@ -554,6 +524,7 @@ export const localDesk = {
         where: gMeta.whereEn(cMeta?.name ?? card.market.toUpperCase()),
         whereKa: gMeta.whereKa(cMeta?.nameKa ?? card.market.toUpperCase()),
         madeBy: 'HQ local pipeline',
+        ...(card.order_id ? { order: { by: card.order_by ?? '', topic: card.order_topic ?? '' } } : {}),
         madeAt: rel.en,
         madeAtKa: rel.ka,
         ...(card.blocked_reason ? { blockedReason: card.blocked_reason } : {}),
@@ -586,7 +557,7 @@ export const localDesk = {
       };
     });
 
-    const needs = buildNeedsFromSummaries(summaries, floor);
+    const needs = buildNeedsFromSummaries(summaries, floor, desk.makers);
     const madeBatches = buildMadeBatchesFromSummaries(summaries);
 
     const liveDays = summaries.filter((s) => s.owner_live).reduce((sum, s) => sum + s.days_consecutive, 0);
@@ -600,18 +571,15 @@ export const localDesk = {
       .filter((s) => s.game !== 'ticTacToe')
       .reduce((sum, s) => sum + s.items_failed, 0);
 
-    const usedTotalTonight = capRows.reduce((s, r) => s + r.total, 0);
-    const usedByGameCountry: Record<string, number> = {};
-    for (const r of capRows) usedByGameCountry[`${r.game}:${r.market}`] = r.total;
-
     return {
       takenAt: new Date(now).toISOString(),
       targetDays: floor,
       alarmDays: alarm,
       selectedCountry,
       selectedGame: query.game ?? null,
-      /** Whether orders and own ideas are taken, and whether a wrong fact in a question everybody gets is reported. */
-      canOrder: policies.get('local_desk.orders_on') === true,
+      /** `canOrder`: orders are open. `makers`: the games something that runs now can make. */
+      ...desk,
+      /** Whether a wrong fact in a question everybody gets is reported. */
       reportsLive: policies.get('local_desk.report_live') === true,
       openCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
       failedCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.failed_n])),
@@ -629,29 +597,6 @@ export const localDesk = {
       countries,
       needs,
       reviewQueue,
-      orders: orderRows.map((r) => ({
-        id: r.id,
-        name: r.name,
-        game: r.game,
-        gameName: GAME_META[r.game].name,
-        gameNameKa: GAME_META[r.game].nameKa,
-        market: r.market,
-        wanted: r.wanted,
-        difficulty: r.difficulty,
-        topic: r.topic,
-        state: r.state,
-        nightDay: r.night_day,
-        by: r.editor_name,
-        createdAt: r.created_at.toISOString(),
-      })),
-      nightlyCap: {
-        nightDay: todayGe,
-        maxTotal: MAX_ITEMS_PER_NIGHT,
-        usedTotal: usedTotalTonight,
-        remainingTotal: Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight),
-        maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
-        usedByGameCountry,
-      },
       madeSummary: {
         liveDays,
         builtSwitchedOffDays,
@@ -728,8 +673,8 @@ export const localDesk = {
         appliedOutAt = decisionTs;
 
         // Snapshot all active cards for this (game, question_id) across markets
-        const activeCards = await db<Array<{ market: string; difficulty: 'easy' | 'medium' | 'hard'; all_passed: boolean; has_failed: boolean; ready_at: string | null }>>`
-          SELECT c.market, c.difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at
+        const activeCards = await db<Array<{ market: string; difficulty: 'easy' | 'medium' | 'hard'; all_passed: boolean; has_failed: boolean; ready_at: string | null; ordered: boolean }>>`
+          SELECT c.market, c.difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at, c.order_id IS NOT NULL AS ordered
             FROM harness.local_desk_cards c
             LEFT JOIN daily_home_items h
               ON h.challenge_type = c.challenge_type AND h.market = c.market AND h.question_id = c.question_id
@@ -744,6 +689,7 @@ export const localDesk = {
           ready_at: r.ready_at,
           all_passed: r.all_passed,
           has_failed: r.has_failed,
+          ordered: r.ordered,
         }));
 
         await db`
@@ -762,6 +708,7 @@ export const localDesk = {
 
         // Decision 6D: update ONLY inventory counters in O(1); shortages are computed on read from these counters.
         for (const r of activeCards) {
+          if (r.ordered) continue;
           const dReady = r.all_passed ? 1 : 0;
           const dFailed = !r.all_passed && r.has_failed ? 1 : 0;
           const dOpen = !r.all_passed && !r.has_failed ? 1 : 0;
@@ -975,22 +922,23 @@ export const localDesk = {
           if (curCards.length !== markets.length || curCards.some((c) => !c.same)) {
             throw new ConflictError('Changed since, not undone.');
           }
+          const counted = marketsToRestore.filter((m) => !m.ordered).map((m) => m.market);
           // Every touched daily_home_items row MUST still exist and carry this decision's out_at.
           const curItems = await db<Array<{ same: boolean }>>`
             SELECT (out_at = ${dec.applied_out_at}::timestamptz) AS same
               FROM daily_home_items
              WHERE challenge_type = ${dec.game} AND question_id = ${dec.question_id}::uuid
-               AND market = ANY(${db.array(markets)}::text[])
+               AND market = ANY(${db.array(counted)}::text[])
              FOR UPDATE`;
-          if (curItems.length !== markets.length || curItems.some((r) => !r.same)) {
+          if (curItems.length !== counted.length || curItems.some((r) => !r.same)) {
             throw new ConflictError('Changed since, not undone.');
           }
           // Every touched summary row MUST still exist before incrementing.
           const curSummaries = await db<Array<{ market: string }>>`
             SELECT market FROM harness.local_desk_summaries
-             WHERE game = ${dec.game} AND market = ANY(${db.array(markets)}::text[])
+             WHERE game = ${dec.game} AND market = ANY(${db.array(counted)}::text[])
              FOR UPDATE`;
-          if (curSummaries.length !== markets.length) {
+          if (curSummaries.length !== counted.length) {
             throw new ConflictError('Changed since, not undone.');
           }
         }
@@ -1075,6 +1023,7 @@ export const localDesk = {
                AND market = ${h.market}
                AND question_id = ${dec.question_id}::uuid`;
 
+          if (h.ordered) continue;
           const dReady = h.all_passed ? 1 : 0;
           const dFailed = !h.all_passed && h.has_failed ? 1 : 0;
           const dOpen = !h.all_passed && !h.has_failed ? 1 : 0;
@@ -1134,197 +1083,38 @@ export const localDesk = {
     };
   },
 
-  /** Step 3: "Make these" order creation with strict nightly caps (5/game+country, 20/night). */
   async createOrder(body: LocalDeskCreateOrderBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
-    await assertOrdersOn();
-
-    if (!(ORDERABLE_GAMES as readonly string[]).includes(body.game)) {
-      const meta = GAME_META[body.game];
-      throw new ValidationError(meta?.makerNote ?? `${body.game} cannot be started from HQ yet.`);
-    }
-    const game = body.game as OrderableGame;
-    const nightDay = georgiaDay();
-    const cMeta = COUNTRY_META[body.market];
-    const gMeta = GAME_META[game];
-    const orderName = body.name?.trim() || `${cMeta?.name ?? body.market.toUpperCase()} · ${body.count} ${gMeta.unit}`;
-
-    const created = await withStatementTimeout(async (tx) => {
-      const db = tx as unknown as Db;
-      await db`SELECT pg_advisory_xact_lock(hashtext(${ORDER_LOCK}))`;
-
-      const [totals] = await db<Array<{ total: number; pair: number }>>`
-        SELECT coalesce(sum(wanted), 0)::int AS total,
-               coalesce(sum(wanted) FILTER (WHERE game = ${game} AND market = ${body.market}), 0)::int AS pair
-          FROM harness.local_desk_orders
-         WHERE night_day = ${nightDay}::date AND state <> 'cancelled'`;
-
-      const capErr = checkNightlyOrderCap({
-        wanted: body.count,
-        usedTotalTonight: totals?.total ?? 0,
-        usedForGameCountryTonight: totals?.pair ?? 0,
-      });
-      if (capErr) throw new ValidationError(capErr);
-
-      const [order] = await db<StoredOrderRow[]>`
-        INSERT INTO harness.local_desk_orders (
-          name, game, market, wanted, difficulty, topic, state, night_day, brief_id, editor_id, editor_name
-        )
-        VALUES (
-          ${orderName.slice(0, 160)}, ${game}, ${body.market}, ${body.count}, ${body.difficulty},
-          ${body.topic.slice(0, 500)}, 'queued', ${nightDay}::date, NULL, ${actor.id}::uuid, ${actor.name}
-        )
-        RETURNING id, name, game, market, wanted, difficulty, topic, state, night_day::text AS night_day, editor_name, created_at`;
-
-      const row = order!;
-      return {
-        id: row.id,
-        name: row.name,
-        game: row.game,
-        gameName: gMeta.name,
-        gameNameKa: gMeta.nameKa,
-        market: row.market,
-        wanted: row.wanted,
-        difficulty: row.difficulty,
-        topic: row.topic,
-        state: row.state,
-        nightDay: row.night_day,
-        briefId: null,
-        by: row.editor_name,
-        createdAt: row.created_at.toISOString(),
-      };
-    }, READ_MS);
-
-    let desk: Awaited<ReturnType<typeof this.read>> | null = null;
-    try {
-      desk = await this.read(actor, { country: body.market });
-    } catch (err) {
-      logger.warn({ err, country: body.market, editorId: actor.id }, 'Local desk post-commit view refresh failed after createOrder');
-    }
-    return { ...created, desk, refreshFailed: desk === null };
+    return this.withDesk(actor, body.market, await deskOrders.create(body, actor));
   },
 
   async cancelOrder(orderId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);
+    const cancelled = await deskOrders.cancel(orderId, actor);
+    return this.withDesk(actor, cancelled.market, cancelled);
+  },
 
-    const cancelled = await withStatementTimeout(async (tx) => {
-      const db = tx as unknown as Db;
-      await db`SELECT pg_advisory_xact_lock(hashtext(${ORDER_LOCK}))`;
+  async confirmIdea(ideaId: string, change: LocalDeskConfirmIdeaBody, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    const actor = assertActor(actorInput);
+    const done = await deskOrders.confirmIdea(ideaId, change, actor);
+    return this.withDesk(actor, done.order.market, done);
+  },
 
-      const [existing] = await db<Array<{ id: string; market: string; state: string; editor_id: string }>>`
-        SELECT id, market, state, editor_id FROM harness.local_desk_orders WHERE id = ${orderId}::uuid FOR UPDATE`;
-      if (!existing) throw new NotFoundError('Order not found.');
-      if (!actor.isAdmin && existing.editor_id !== actor.id) {
-        throw new AuthorizationError('You can only cancel your own orders.');
-      }
-      if (existing.state === 'cancelled') return { id: orderId, state: 'cancelled' as const, market: existing.market };
-      if (existing.state === 'done') throw new ValidationError('Completed orders cannot be cancelled.');
+  async declineIdea(ideaId: string, body: LocalDeskDeclineIdeaBody, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    return deskOrders.declineIdea(ideaId, body, assertActor(actorInput));
+  },
 
-      await db`
-        UPDATE harness.local_desk_orders
-           SET state = 'cancelled', cancelled_at = now()
-         WHERE id = ${orderId}::uuid`;
-
-      return { id: orderId, state: 'cancelled' as const, market: existing.market };
-    }, READ_MS);
-
-    let desk: Awaited<ReturnType<typeof this.read>> | null = null;
+  /** The saved change with the page as it is after it. It stays saved when the page cannot be read again. */
+  async withDesk<T>(actor: LocalDeskActor, country: string, saved: T) {
     try {
-      desk = await this.read(actor, { country: cancelled.market });
+      return { ...saved, desk: await this.read(actor, { country }), refreshFailed: false };
     } catch (err) {
-      logger.warn({ err, country: cancelled.market, editorId: actor.id }, 'Local desk post-commit view refresh failed after cancelOrder');
+      logger.warn({ err, country, editorId: actor.id }, 'Local desk: saved, but the page could not be read again');
+      return { ...saved, desk: null, refreshFailed: true };
     }
-    return { ...cancelled, desk, refreshFailed: desk === null };
-  },
-
-  /** Step 4: "My own idea" — without a connected AI seat, makes zero AI calls and returns honest message. */
-  async createIdea(body: LocalDeskCreateIdeaBody, actorInput: LocalDeskActor | null | undefined) {
-    await assertEnabled();
-    const actor = assertActor(actorInput);
-    await assertOrdersOn();
-
-    const [seatPolicy] = await sql<Array<{ value: unknown }>>`
-      SELECT value FROM harness.policies WHERE key = 'local_desk.agent_seat'`;
-    const seatId = typeof seatPolicy?.value === 'string' && seatPolicy.value.trim() ? seatPolicy.value.trim() : null;
-
-    if (!seatId || !registeredIdeaPlanner) {
-      const [row] = await sql<Array<{ id: string; created_at: Date }>>`
-        INSERT INTO harness.local_desk_ideas (editor_id, editor_name, prompt, status)
-        VALUES (${actor.id}::uuid, ${actor.name}, ${body.prompt}, 'no_seat')
-        RETURNING id, created_at`;
-      return {
-        id: row!.id,
-        seatConnected: false as const,
-        status: 'no_seat' as const,
-        message: 'Your agent has no AI account yet',
-        messageKa: 'შენს აგენტს AI ანგარიში ჯერ არ აქვს',
-        plan: null,
-        createdAt: row!.created_at.toISOString(),
-      };
-    }
-
-    const rawPlan = await registeredIdeaPlanner({ prompt: body.prompt, country: body.country, seatId });
-    const plan = localDeskIdeaPlanSchema.parse(rawPlan);
-
-    const [row] = await sql<Array<{ id: string; created_at: Date }>>`
-      INSERT INTO harness.local_desk_ideas (editor_id, editor_name, prompt, status, plan)
-      VALUES (${actor.id}::uuid, ${actor.name}, ${body.prompt}, 'planned', ${sql.json(plan as never)})
-      RETURNING id, created_at`;
-
-    return {
-      id: row!.id,
-      seatConnected: true as const,
-      status: 'planned' as const,
-      message: null,
-      messageKa: null,
-      plan,
-      createdAt: row!.created_at.toISOString(),
-    };
-  },
-
-  async confirmIdea(ideaId: string, actorInput: LocalDeskActor | null | undefined) {
-    await assertEnabled();
-    const actor = assertActor(actorInput);
-    await assertOrdersOn();
-
-    const [idea] = await sql<Array<{ id: string; editor_id: string; prompt: string; status: string; plan: LocalDeskIdeaPlan | null }>>`
-      SELECT id, editor_id, prompt, status, plan FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid`;
-    if (!idea) throw new NotFoundError('Idea not found.');
-    if (!actor.isAdmin && idea.editor_id !== actor.id) {
-      throw new AuthorizationError('You can only confirm your own ideas.');
-    }
-    if (idea.status !== 'planned' || !idea.plan) {
-      throw new ValidationError('This idea does not have an AI plan ready to order yet.');
-    }
-
-    const plan = localDeskIdeaPlanSchema.parse(idea.plan);
-    const orderResult = await this.createOrder(
-      { game: plan.game, market: plan.country, count: plan.count, difficulty: plan.difficulty, topic: idea.prompt },
-      actor,
-    );
-
-    await sql`
-      UPDATE harness.local_desk_ideas
-         SET status = 'ordered', order_id = ${orderResult.id}::uuid
-       WHERE id = ${ideaId}::uuid`;
-
-    return { ideaId, status: 'ordered' as const, order: orderResult, desk: orderResult.desk };
-  },
-
-  async cancelIdea(ideaId: string, actorInput: LocalDeskActor | null | undefined) {
-    await assertEnabled();
-    const actor = assertActor(actorInput);
-
-    const [idea] = await sql<Array<{ id: string; editor_id: string }>>`
-      SELECT id, editor_id FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid`;
-    if (!idea) throw new NotFoundError('Idea not found.');
-    if (!actor.isAdmin && idea.editor_id !== actor.id) {
-      throw new AuthorizationError('You can only cancel your own ideas.');
-    }
-
-    await sql`UPDATE harness.local_desk_ideas SET status = 'cancelled' WHERE id = ${ideaId}::uuid`;
-    return { ideaId, status: 'cancelled' as const };
   },
 };

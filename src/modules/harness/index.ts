@@ -21,9 +21,10 @@ export { startReportsLoop, stopReportsLoop } from './harness.reports.js';
 export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-count.js';
 export { startTryAgainLoop, stopTryAgainLoop } from './harness.try-again.js';
 export {
-  localDeskCreateIdeaBodySchema,
+  localDeskConfirmIdeaBodySchema,
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,
+  localDeskDeclineIdeaBodySchema,
   localDeskIdeaParamSchema,
   localDeskOrderParamSchema,
   localDeskReadQuerySchema,

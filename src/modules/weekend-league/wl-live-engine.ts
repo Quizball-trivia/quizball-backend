@@ -1340,7 +1340,7 @@ async function acceptSkyShot(
         if (prior) return prior;
         return refused('unsure', 0, false);
       }
-      return admit(null, checked === 'off' ? 'wrong' : 'unsure', until);
+      return admit(null, checked === 'off' && !question.prompt.open ? 'wrong' : 'unsure', until);
     }
     if (!checked.fits) return admit(null, 'wrong', until);
     return admit(checked.answer !== null ? listed(checked.answer) : { answer: wlSkyJudgedAnswer(checked.name, checked.tier), points: wlSkyTierPoints(checked.tier) }, 'wrong', until);

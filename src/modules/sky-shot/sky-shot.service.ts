@@ -190,7 +190,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
       const checked = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
       const found = checked !== null && checked !== 'later' && checked.fits;
       // Typed again: only a "right" is told now. A "wrong" reaches the run by itself, without blocking the box.
-      let verdict = held.again && !found ? 'later' : checked === null && deps.checking && !deps.checking() ? undefined : checked;
+      // No check runs right now: a typo of a listed answer counts, and what the list lacks is a doubt, never wrong, unless the list is complete.
+      const off = checked === null && !!deps.checking && !deps.checking();
+      const guessed = off && (!prompt?.open || matcher?.find(text) != null);
+      let verdict = held.again && !found ? 'later' : guessed ? undefined : checked;
       // In line before the run says it waits: a server that stops in between leaves a lookup nobody needs, never a player
       // who waits for nothing. A verdict that is faster than the write below finds the run held, and comes again.
       if (verdict === 'later' && prompt && !held.again) {

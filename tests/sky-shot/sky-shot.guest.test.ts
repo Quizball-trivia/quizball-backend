@@ -165,6 +165,19 @@ it('takes a typo of a listed answer only on a server without the live check; wit
   expect(await kick(true)).toBe('wrong');
 });
 
+it('says an answer could not be confirmed while the live check is off, and calls it wrong only when the list is complete', async () => {
+  const kick = async (open: boolean, typed: string) => {
+    const { service } = fixture(vi.fn(async () => null), open, undefined, () => false);
+    const guest = { kind: 'guest', guestId: 'guest' } as const;
+    const run = (await service.start(day, guest)).run;
+    const at = await service.next(guest, run.id, run.version);
+    return service.answer(guest, at.run.id, at.run.version, typed);
+  };
+  expect(await kick(true, 'Brenmoor')).toMatchObject({ result: 'unsure', state: { score: 0, open: true } });
+  expect((await kick(false, 'Brenmoor')).result).toBe('wrong');
+  expect((await kick(true, 'Northfeild')).result).toBe('ok');
+});
+
 it('keeps a refused answer with the question and the language of the run, once its move is saved', async () => {
   const kept = vi.spyOn(contentGaps, 'record').mockImplementation(() => undefined);
   try {

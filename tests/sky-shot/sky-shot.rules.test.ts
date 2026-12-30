@@ -1,7 +1,7 @@
 import { FOOTBALLER_NAMES_LOADING, footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { describe, expect, it, vi } from 'vitest';
-import { judge, SEAT_WAIT_MS, standing, type JudgeDeps, type JudgeOptions, type NewJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { judge, judgeNow, settleLater, standing, type JudgeDeps, type JudgeOptions, type NewJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { answerKey, buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
 import { mergeAnswer, problemsOf, slugOf, type QuestionContent } from '../../src/modules/sky-shot/sky-shot.library.js';
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
@@ -192,6 +192,55 @@ describe('sky shot rules', () => {
     expect(after).toMatchObject({ dl: deadline + 2_500, gb: 2_500, lock: deadline - 10_000 + rules.WRONG_LOCK_MS + 2_500 });
     // A second hold has only what is left of the cap.
     expect(rules.hold(after, deadline - 5_000, deadline + 8_000, true)).toMatchObject({ jp: rules.GIVE_BACK_MS - 2_500, gb: rules.GIVE_BACK_MS });
+  });
+
+  describe('an answer looked up while the player plays on', () => {
+    const right = { fits: true as const, answer: null, name: 'Brenmoor', tier: 3 };
+    const T = 1_000;
+    const waiting = (s = open()) => rules.answer(s, prompt(0, true), matcher, 'brenmoor', T + 5_000, 'later').state;
+
+    it('leaves the kick open, costs no time, and is told as unconfirmed', () => {
+      const out = rules.answer(open(), prompt(0, true), matcher, 'brenmoor', T + 5_000, 'later');
+      expect(out).toMatchObject({ result: 'unsure', state: { open: true, lock: 0, ck: [{ k: 0, key: 'brenmoor', left: 200, at: T + 5_000 }] } });
+      // Typed again later: the first time counts.
+      expect(rules.answer(out.state, prompt(0, true), matcher, 'Brenmoor', T + 9_000, 'later').state.ck).toEqual(out.state.ck);
+      expect(rules.publicState(out.state, 'd', prompts, T + 6_000, { ranked: true, disclose: false }).checks).toEqual([{ kick: 0, text: 'brenmoor', status: 'waiting', points: 0 }]);
+      expect(rules.publicState(out.state, 'd', prompts, T + 5_001 + rules.CHECK_LIFE_MS, { ranked: true, disclose: false }).checks[0].status).toBe('unsure');
+    });
+
+    it('a right one settles the open kick with the time that was left when it was typed', () => {
+      const s = rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), right);
+      expect(s).toMatchObject({ open: false, end: 'found', last: { kind: 'ok', text: 'Brenmoor' }, res: [{ aid: 'j:brenmoor', pts: 85, left: 200 }], ck: [{ st: 'yes', pts: 85 }] });
+      expect(rules.confirm(s, 0, 'brenmoor', prompt(0, true), right)).toBe(s);
+    });
+
+    it('a right one brings a kick lost to the clock back, also when the player is further on', () => {
+      const lost = rules.project(waiting(), T + 60_000);
+      expect(lost).toMatchObject({ end: 'time', res: [{ aid: null }] });
+      expect(rules.confirm(lost, 0, 'brenmoor', prompt(0, true), right)).toMatchObject({ end: 'found', res: [{ pts: 85, left: 200 }] });
+      const further = rules.next(lost, T + 61_000);
+      const s = rules.confirm(further, 0, 'brenmoor', prompt(0, true), right);
+      expect(s).toMatchObject({ r: 1, open: true, end: null, last: null, dl: further.dl, res: [{ pts: 85, left: 200 }] });
+      expect([rules.score(s), rules.speed(s)]).toEqual([85, 200]);
+    });
+
+    it('counts instead of an easier answer typed after it, never instead of one worth as much or more', () => {
+      const scored = rules.answer(waiting(), prompt(0, true), matcher, 'Varen City', T + 8_000).state;
+      const better = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), right);
+      expect(better).toMatchObject({ end: 'found', last: { kind: 'ok', text: 'Brenmoor' }, res: [{ aid: 'j:brenmoor', tier: 3, pts: 85, left: 200 }], ck: [{ st: 'yes', pts: 55 }] });
+      expect(rules.score(better)).toBe(85);
+      for (const tier of [0, 1]) {
+        const s = rules.confirm(scored, 0, 'brenmoor', prompt(0, true), { ...right, tier });
+        expect(s.res).toEqual(scored.res);
+        expect(s.ck).toMatchObject([{ st: 'yes' }]);
+        expect(s.ck![0].pts).toBeUndefined();
+      }
+    });
+
+    it('a wrong or unsettled one changes nothing', () => {
+      expect(rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), { fits: false })).toMatchObject({ open: true, lock: 0, ck: [{ st: 'no' }] });
+      expect(rules.confirm(waiting(), 0, 'brenmoor', prompt(0, true), null)).toMatchObject({ open: true, ck: [{ st: 'unsure' }] });
+    });
   });
 
   it('gives the wait for a verdict back to the clock, but only so much a kick', () => {
@@ -445,175 +494,8 @@ describe('sky shot judge', () => {
     config.ANSWER_CHECKER_URL = 'http://checker.test';
     const { deps } = fixture({ recall: says('unsure'), search: async () => { await new Promise((r) => setTimeout(r, 60)); return { verdict: 'yes', name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' }; } });
     try {
-      expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: SEAT_WAIT_MS }, deps)).toMatchObject({ fits: true, tier: 4 });
-      expect(SEAT_WAIT_MS).toBeLessThanOrEqual(rules.GIVE_BACK_MS);
+      expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 9_500 }, deps)).toMatchObject({ fits: true, tier: 4 });
     } finally { config.ANSWER_CHECKER_URL = undefined; }
-  });
-
-  describe('on a question the model mostly does not know, the search starts beside its memory', () => {
-    const FULL: JudgeOptions = { ...WAIT, waitMs: SEAT_WAIT_MS };
-    const after = <T>(ms: number, value: T) => new Promise<T>((resolve) => { setTimeout(() => resolve(value), ms); });
-    const found = { verdict: 'yes' as const, name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' };
-    const beside = async (over: Partial<JudgeDeps>, run: (f: ReturnType<typeof fixture>) => Promise<void>) => {
-      config.ANSWER_CHECKER_URL = 'http://checker.test';
-      try { await run(fixture({ doubtful: async () => true, ...over })); } finally { config.ANSWER_CHECKER_URL = undefined; }
-    };
-
-    it('and the player waits only for the search', async () => {
-      const search = vi.fn(() => after(120, found));
-      await beside({ recall: () => after(100, { ...found, verdict: 'unsure', source: null }), search }, async ({ deps, rows, asked }) => {
-        const began = Date.now();
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits: true, tier: 4 });
-        expect(Date.now() - began).toBeLessThan(200);
-        expect(search).toHaveBeenCalledTimes(1);
-        expect(rows.get('clubs-0|brenmoor')).toMatchObject({ searched: true });
-        expect(asked.get('clubs-0|brenmoor')).toBe(1);
-      });
-    });
-
-    it('what memory settles answers at once, and stands', async () => {
-      await beside({ recall: says('no'), search: () => after(40, found) }, async ({ deps, rows, asked }) => {
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toEqual({ fits: false });
-        await after(80, null);
-        expect(rows.get('clubs-0|brenmoor')).toMatchObject({ fits: false, unsure: false, searched: false });
-        expect(asked.get('clubs-0|brenmoor')).toBe(1);
-      });
-    });
-
-    it('a search that fails first stores nothing, so memory still settles it; and a doubt is kept for the learner', async () => {
-      await beside({ recall: () => after(30, { ...found, source: null }), search: async () => null }, async ({ deps }) => {
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits: true });
-      });
-      await beside({ recall: () => after(30, { ...found, verdict: 'unsure', source: null }), search: async () => null }, async ({ deps, rows }) => {
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toBeNull();
-        expect(rows.get('clubs-0|brenmoor')).toMatchObject({ unsure: true, searched: false });
-      });
-    });
-
-    it('a search that settles nothing does not stand in the way of what memory knows, and is stored when it knows nothing', async () => {
-      const open = { ...found, verdict: 'unsure' as const, name: '', source: null };
-      for (const recall of [says('yes'), says('no')]) {
-        await beside({ recall: async (...args) => { await after(60, null); return recall(...args); }, search: async () => open }, async ({ deps, rows, asked }) => {
-          const fits = (await recall(null as never, '', 0, undefined as never))!.verdict === 'yes';
-          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits });
-          expect(rows.get('clubs-0|brenmoor')).toMatchObject({ fits, unsure: false, searched: false });
-          expect(asked.get('clubs-0|brenmoor')).toBe(1);
-        });
-      }
-      for (const recall of [says('unsure'), async () => null]) {
-        await beside({ recall, search: () => after(30, open) }, async ({ deps, rows, asked }) => {
-          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toBeNull();
-          expect(rows.get('clubs-0|brenmoor')).toMatchObject({ unsure: true, searched: true });
-          expect(asked.get('clubs-0|brenmoor')).toBe(1);
-        });
-      }
-    });
-
-    it('counts two players of different pools whose searches were both turned away', async () => {
-      const take = async (step: string) => step === 'recall';
-      await beside({ recall: () => after(30, { ...found, source: null }), take }, async ({ deps, asked }) => {
-        await Promise.all((['ranked', 'practice'] as const).map((pool) => judge(prompt(0, true), matcher, 'brenmoor', { ...FULL, pool }, deps)));
-        expect(asked.get('clubs-0|brenmoor')).toBe(2);
-      });
-    });
-
-    it('a search allowance that fails leaves a player of the other pool what the model says', async () => {
-      const take = async (step: string) => { if (step === 'recall') return true; await after(40, null); throw new Error('allowance table is locked'); };
-      await beside({ recall: () => after(120, { ...found, source: null }), take }, async ({ deps }) => {
-        const first = judge(prompt(0, true), matcher, 'brenmoor', { ...FULL, pool: 'ranked' }, deps);
-        await after(20, null);
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...FULL, pool: 'practice' }, deps)).toMatchObject({ fits: true });
-        expect(await first).toMatchObject({ fits: true });
-      });
-    });
-
-    it('counts a player who stopped waiting before the search was stored', async () => {
-      await beside({ recall: says('unsure'), search: () => after(500, found) }, async ({ deps, asked }) => {
-        const first = judge(prompt(0, true), matcher, 'brenmoor', FULL, deps);
-        await after(20, null);
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 300 }, deps)).toBeNull();
-        expect(await first).toMatchObject({ fits: true });
-        await after(20, null);
-        expect(asked.get('clubs-0|brenmoor')).toBe(2);
-      });
-    });
-
-    it('memory that says nothing leaves it to the search', async () => {
-      await beside({ recall: async () => null, search: () => after(40, found) }, async ({ deps }) => {
-        expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits: true, tier: 4 });
-      });
-    });
-
-    it('a search that settles it before a slow or silent memory is the answer', async () => {
-      for (const recall of [() => after(400, { ...found, verdict: 'unsure' as const, source: null }), () => new Promise<null>(() => {})]) {
-        await beside({ recall, search: () => after(30, found) }, async ({ deps }) => {
-          const began = Date.now();
-          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits: true, tier: 4 });
-          expect(Date.now() - began).toBeLessThan(300);
-        });
-      }
-    });
-
-    it('a search allowance that fails breaks nothing: memory answers, or its doubt is kept', async () => {
-      const lost = vi.fn();
-      process.on('unhandledRejection', lost);
-      try {
-        const take = async (step: string) => { if (step === 'search') throw new Error('down'); return true; };
-        await beside({ recall: () => after(30, { ...found, source: null }), take }, async ({ deps }) => {
-          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toMatchObject({ fits: true });
-        });
-        await beside({ recall: says('unsure'), take }, async ({ deps, rows }) => {
-          expect(await judge(prompt(0, true), matcher, 'brenmoor', FULL, deps)).toBeNull();
-          expect(rows.get('clubs-0|brenmoor')).toMatchObject({ unsure: true, searched: false });
-        });
-        await after(20, null);
-        expect(lost).not.toHaveBeenCalled();
-      } finally { process.off('unhandledRejection', lost); }
-    });
-
-    it('whoever types the same meanwhile gets what memory settles, not a wait for the search, from either pool', async () => {
-      for (const [pool, typed] of [['ranked', 'brenmoor'], ['practice', 'brenmoor fc']] as const) {
-        await beside({ recall: () => after(60, { ...found, source: null }), search: () => after(500, null) }, async ({ deps, asked }) => {
-          const first = judge(prompt(0, true), matcher, typed, FULL, deps);
-          await after(20, null);
-          const began = Date.now();
-          expect(await judge(prompt(0, true), matcher, typed, { ...FULL, pool }, deps)).toMatchObject({ fits: true });
-          expect(Date.now() - began).toBeLessThan(300);
-          expect(await first).toMatchObject({ fits: true });
-          await after(10, null);
-          expect(asked.get(`clubs-0|${answerKey(typed)}`)).toBe(2);
-        });
-      }
-    });
-
-    it('a player of the other pool still gets what memory brings after the search failed', async () => {
-      await beside({ recall: () => after(120, { ...found, source: null }), search: () => after(50, null) }, async ({ deps }) => {
-        const first = judge(prompt(0, true), matcher, 'brenmoor afc', FULL, deps);
-        await after(20, null);
-        expect(await judge(prompt(0, true), matcher, 'brenmoor afc', { ...FULL, pool: 'practice' }, deps)).toMatchObject({ fits: true });
-        expect(await first).toMatchObject({ fits: true });
-      });
-    });
-
-    it('not while the names of footballers load: a typo refused for now must not be stored', async () => {
-      const search = vi.fn(async () => found);
-      const people = { ...prompt(0, true), kind: 'footballer' as const };
-      installFootballerNames(FOOTBALLER_NAMES_LOADING);
-      try {
-        await beside({ recall: says('no', ''), search }, async ({ deps }) => { await judge(people, matcher, 'brenmoor', FULL, deps); });
-        expect(search).not.toHaveBeenCalled();
-      } finally { installFootballerNames(null); }
-    });
-
-    it('never for a finite list, a short wait, or when its past cannot be read', async () => {
-      const search = vi.fn(async () => found);
-      await beside({ recall: says('no'), search }, async ({ deps }) => {
-        await judge(prompts[0], matcher, 'brenmoor', FULL, deps);
-        await judge(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 6_000 }, deps);
-        await judge(prompt(0, true), matcher, 'tarnwick', FULL, { ...deps, doubtful: async () => { throw new Error('slow'); } });
-      });
-      expect(search).not.toHaveBeenCalled();
-    });
   });
 
   it('what nobody could settle stays unsettled for the next player, without asking again', async () => {
@@ -730,6 +612,119 @@ describe('sky shot judge', () => {
     }
     const { deps } = fixture({ recall: says('unsure'), take: async (step) => step === 'recall' });
     expect(await judge(prompt(0, true), matcher, 'anything', WAIT, deps)).toBeNull();
+  });
+
+  describe('in the daily game nobody waits for a search', () => {
+    const found = { verdict: 'yes' as const, name: 'Brenmoor FC', rarity: 4, source: 'https://example.test/a' };
+    const settle = (deps: JudgeDeps, typed = 'brenmoor', question = prompt(0, true)) => settleLater(question, matcher, typed, 'ranked', deps);
+
+    it('what the model knows is the verdict; what it does not know is for later, and it is asked once', async () => {
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, fixture().deps)).toMatchObject({ fits: true, tier: 3 });
+      const recall = vi.fn(says('unsure'));
+      const admitted = vi.fn();
+      const { rows, asked, deps } = fixture({ recall });
+      for (let n = 0; n < 2; n += 1) expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, admitted }, deps)).toBe('later');
+      expect(recall).toHaveBeenCalledTimes(1);
+      expect(admitted).toHaveBeenCalledTimes(2);
+      expect(rows.get('clubs-0|brenmoor')).toMatchObject({ unsure: true, searched: false });
+      expect(asked.get('clubs-0|brenmoor')).toBe(2);
+    });
+
+    it('a model too slow to answer is for later too, also on a finite list; without a check there is no later', async () => {
+      const slow = fixture({ recall: async () => null });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, slow.deps)).toBe('later');
+      expect(await judgeNow(prompts[0], matcher, 'brenmoor', WAIT, slow.deps)).toBe('later');
+      for (const over of [{ enabled: () => false }, { take: async () => false }] as Array<Partial<JudgeDeps>>) {
+        expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, fixture({ recall: never, ...over }).deps)).toBeNull();
+      }
+      const { rows, deps } = fixture({ recall: never });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 0 }, deps)).toBeNull();
+      expect(rows.size).toBe(0);
+    });
+
+    it('the search settles it for everybody; an answer it leaves open is not looked up again', async () => {
+      const { asked, deps } = fixture({ recall: says('unsure'), search: async () => found });
+      await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, deps);
+      expect(await settle(deps)).toMatchObject({ verdict: { fits: true, tier: 4 } });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, deps)).toMatchObject({ fits: true, tier: 4 });
+      const open = fixture({ recall: says('unsure'), search: says('unsure') });
+      await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, open.deps);
+      expect(await settle(open.deps)).toEqual({ verdict: null });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, open.deps)).toBeNull();
+      expect(asked.get('clubs-0|brenmoor')).toBeGreaterThan(0);
+    });
+
+    it('gives the search as long as its caller allows (the show less than the daily game)', async () => {
+      for (const [searchMs, given] of [[45_000, 45_000], [undefined, 25_000]] as const) {
+        const search = vi.fn(async (..._: Parameters<JudgeDeps['search']>) => found);
+        await settle(fixture({ recall: says('unsure'), search, ...(searchMs ? { searchMs } : {}) }).deps);
+        expect(search.mock.calls[0]![2]).toBe(given);
+      }
+    });
+
+    it('asks the model first when it was too slow before, and searches a finite list never', async () => {
+      const search = vi.fn(async () => found);
+      expect(await settle(fixture({ recall: says('no'), search }).deps)).toEqual({ verdict: { fits: false } });
+      expect(await settle(fixture({ recall: says('unsure'), search }).deps, 'brenmoor', prompts[0])).toEqual({ verdict: { fits: false } });
+      expect(search).not.toHaveBeenCalled();
+    });
+
+    it('asks the model once for players who type it at the same moment, and counts each of them', async () => {
+      const recall = vi.fn(async (...args: Parameters<ReturnType<typeof says>>) => { await new Promise((r) => setTimeout(r, 30)); return says('yes')(...args); });
+      const take = vi.fn(async () => true);
+      const admitted = vi.fn();
+      const { asked, deps } = fixture({ recall, take });
+      const three = await Promise.all([1, 2, 3].map(() => judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, admitted }, deps)));
+      expect(three).toEqual(Array(3).fill(expect.objectContaining({ fits: true, tier: 3 })));
+      expect([recall, take, admitted].map((fn) => fn.mock.calls.length)).toEqual([1, 1, 1]);
+      await vi.waitFor(() => expect(asked.get('clubs-0|brenmoor')).toBe(3));
+    });
+
+    it('a question slower than the player waits is not asked again: the background check goes on with its answer', async () => {
+      for (const verdict of ['no', 'unsure'] as const) {
+        const search = vi.fn(async () => found);
+        let answer = (): void => undefined;
+        const answered = new Promise<void>((resolve) => { answer = resolve; });
+        const recall = vi.fn(async (...args: Parameters<ReturnType<typeof says>>) => { await answered; return says(verdict)(...args); });
+        const { deps } = fixture({ recall, search });
+        expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_600 }, deps)).toBe('later');
+        const background = settle(deps);
+        answer();
+        expect(await background).toMatchObject({ verdict: { fits: verdict === 'unsure' } });
+        expect(recall).toHaveBeenCalledTimes(1);
+        expect(search).toHaveBeenCalledTimes(verdict === 'unsure' ? 1 : 0);
+      }
+    });
+
+    it('counts a check of the kick also when the allowance is slower than the player', async () => {
+      const admitted = vi.fn();
+      const { deps } = fixture({ take: async () => { await new Promise((r) => setTimeout(r, 1_700)); return true; } });
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', { ...WAIT, waitMs: 1_550, admitted }, deps)).toBe('later');
+      expect(admitted).toHaveBeenCalled();
+      expect(await settle(deps)).toMatchObject({ verdict: { fits: true } });
+    });
+
+    it('still searches when somebody else\'s doubt was stored while the model was asked', async () => {
+      const search = vi.fn(async () => found);
+      const race = (): JudgeDeps => {
+        const { rows, deps } = fixture({ search });
+        return { ...deps, recall: async (...args) => {
+          rows.set('clubs-0|brenmoor', { typed: 'brenmoor', fits: false, name: null, tier: null, answerId: null, refused: false, unsure: true, searched: false, source: null, model: null } as unknown as NewJudgement);
+          return says('yes')(...args);
+        } };
+      };
+      expect(await judgeNow(prompt(0, true), matcher, 'brenmoor', WAIT, race())).toBe('later');
+      expect(await settle(race())).toMatchObject({ verdict: { fits: true, tier: 4 } });
+      expect(search).toHaveBeenCalledTimes(1);
+    });
+
+    it('says "not now" and keeps the doubt while the checker is busy, away or out of searches', async () => {
+      for (const over of [{ search: async () => null }, { take: async (step: string) => step === 'recall' }] as Array<Partial<JudgeDeps>>) {
+        const { rows, deps } = fixture({ recall: says('unsure'), ...over });
+        expect(await settle(deps)).toBeNull();
+        expect(rows.get('clubs-0|brenmoor')).toMatchObject({ unsure: true, searched: false });
+      }
+    });
   });
 
   it('reads only a whole reply, and accepts nothing without a name', () => {

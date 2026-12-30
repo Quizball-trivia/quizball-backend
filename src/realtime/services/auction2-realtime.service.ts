@@ -34,6 +34,7 @@ import {
   AUCTION2_FORMATION_PICK_MS,
   AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
+  AUCTION2_PACK_DRAFT,
   AUCTION2_SILENT,
   AUCTION2_SEAT_COUNT,
   auction2FormatOf,
@@ -64,6 +65,7 @@ import {
   toPublicAuction2MatchState,
 } from '../../modules/auction/v2/auction2.public.js';
 import { hasRatingViewer, seesOpenRatings } from '../../modules/auction/v2/auction2.rating-viewers.js';
+import { applyPackBan, packBanFor, packDraftOpen, packDraftSeat, packTurnDueMs, startPackDraftAt, withPackDraft, type PackDraftClocks } from '../../modules/auction/v2/auction2.pack-draft.js';
 import { diffState } from '../../modules/auction/v2/auction2.patch.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
@@ -85,6 +87,7 @@ import { startSweepInterval } from '../../core/sweep-interval.js';
 import { prepareTransferWindow, warmTransferMarket } from './auction2-transfer-market.js';
 import { Auction2TransferError, chooseTransfer, closeTransferWindow } from '../../modules/auction/v2/auction2.transfers.js';
 import type {
+  Auction2BanPackPayload,
   Auction2BidPayload,
   Auction2ReactPayload,
   Auction2SpeedPayload,
@@ -151,6 +154,15 @@ const FIRST_LOT_DELAY_MS = harnessDelayMs(AUCTION2_FIRST_LOT_DELAY_MS, 60);
 /** Time to pick a formation, after the pre-match sequence and before the first lot. */
 const FORMATION_PICK_MS = FAST ? 0 : AUCTION2_FORMATION_PICK_MS;
 const FORMATION_READY_LEAD_MS = FAST ? 0 : AUCTION2_FORMATION_READY_LEAD_MS;
+const DRAFT_CLOCKS: PackDraftClocks = {
+  turnMs: harnessDelayMs(AUCTION2_PACK_DRAFT.turnMs, 60),
+  gapMs: FAST ? 0 : AUCTION2_PACK_DRAFT.gapMs,
+  revealMs: FAST ? 0 : AUCTION2_PACK_DRAFT.revealMs,
+  pickMs: FORMATION_PICK_MS,
+  readyLeadMs: FORMATION_READY_LEAD_MS,
+};
+/** Timers can fire a poll early relative to a deadline that moved; never cut a screen short. */
+const TIMER_SLACK_MS = FAST ? 30 : 150;
 const BOT_TIMING = FAST ? { minDelayMs: 40, maxDelayMs: 160 } : AUCTION2_BOT_TIMING;
 /** A bot never plans a bid inside the last moments of the clock: it must land before the deadline. */
 const BOT_CLOCK_MARGIN_MS = FAST ? 120 : 900;
@@ -334,6 +346,11 @@ export async function scheduleAuction2Timers(
   );
   switch (state.phase) {
     case 'created':
+      // The turn now being played. (Set anew at every block: a timer left over from an earlier turn fires, sees that, and waits on.)
+      if (packDraftOpen(state)) {
+        await advanceAt(packTurnDueMs(state, BID_GRACE_MS), options.backup === true ? 'absent' : undefined);
+        return;
+      }
       // The first lot is only ever brought forward (a ready table). Two formation saves can reach this
       // point out of order, so neither may push the timer back to the longer wait.
       await advanceAt(firstLotAtMs(state), options.backup === true ? 'absent' : 'earlier');
@@ -605,6 +622,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
   warmTransferMarket();
   const peek = await auction2StateStore.load(payload.matchId);
   if (!peek || peek.phase === 'finished' || peek.phase === 'bidding') return;
+  if (packDraftOpen(peek)) return playPackTurn(io, payload.matchId, context);
   // Read outside the match lock: the pool is cached and never depends on the match's own state.
   // A match from before the deck rules were numbered carries none: it keeps the deal it began with (rule 1).
   const pool = await auction2ContentService.getPoolByCategoryId(peek.category?.id, context.now(), payload.matchId, peek.seats.length, dealOf(peek));
@@ -613,8 +631,7 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
     { kind: 'saved'; before: Auction2MatchState; saved: Auction2MatchState } | { kind: 'early'; state: Auction2MatchState } | null
   >(payload.matchId, (current) => {
     const nowMs = context.now().getTime();
-    // Timers can fire a poll early relative to a deadline that moved; never cut a result screen short.
-    const slack = FAST ? 30 : 150;
+    const slack = TIMER_SLACK_MS;
     if (current.phase === 'created' || current.phase === 'lot_result') {
       const dueAt = current.phase === 'created'
         ? firstLotAtMs(current)
@@ -649,6 +666,29 @@ export async function runAuction2AdvanceTimer(io: QuizballServer, payload: Advan
     return;
   }
   await afterSave(io, result.saved, eventAfter(result.before, result.saved, { type: 'sync' }));
+}
+
+/** The turn's time has come and its manager has not blocked a pack himself: a computer seat makes its choice, a clock that ran out makes one for him. */
+async function playPackTurn(io: QuizballServer, matchId: string, context: ResolvedAuctionEngineContext): Promise<void> {
+  const result = await auction2StateStore.mutate<{ saved: Auction2MatchState } | { waiting: Auction2MatchState } | null>(matchId, (current) => {
+    const ban = packBanFor(current);
+    if (!ban || context.now().getTime() + TIMER_SLACK_MS < packTurnDueMs(current, BID_GRACE_MS)) return skipAuction2({ waiting: current });
+    return saveAuction2(applyPackBan(current, ban.seatId, ban.slug, DRAFT_CLOCKS, context), (saved) => ({ saved }));
+  }, { now: context.now, onMissingState: () => null, op: 'pack_turn' });
+  if (!result) return;
+  if ('waiting' in result) {
+    // Blocked meanwhile, or not due yet: whatever the match waits for now.
+    await scheduleAuction2Timers(result.waiting);
+    return;
+  }
+  await afterPackBan(io, result.saved);
+}
+
+async function afterPackBan(io: QuizballServer, saved: Auction2MatchState): Promise<void> {
+  await afterSave(io, saved, { type: 'sync' });
+  if (packDraftOpen(saved)) return;
+  // The pack is settled, and with it the deck: written down for its players' next tables. Nothing waits on it.
+  void writeDownDeal(saved, saved.seats.flatMap((seat) => (!seat.isBot && seat.userId ? [seat.userId] : [])), new Date());
 }
 
 async function getPresenceStrict(matchId: string, userId: string): Promise<number | null> {
@@ -806,6 +846,8 @@ export async function startAuction2MatchForHumans(
   // Throws when no category can fill four squads: the caller reports "content unavailable".
   // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
   let category: Auction2ResolvedPool['category'] & { drawnFrom?: string[] };
+  /** Ranked and practice: the packs the table settles between (auction2.pack-draft). */
+  let draftPacks: Auction2ResolvedPool['category'][] | null = null;
   // What these players were dealt in their last matches: the table is dealt another pack, and its deck around those
   // cards. A friendly table plays what its host chose, as it is.
   const humanUserIds = input.humanPlayers.map((player) => player.userId);
@@ -816,8 +858,14 @@ export async function startAuction2MatchForHumans(
     category = chosen.category;
   } else {
     const members = await auction2ContentService.listAudienceMembers(humanUserIds);
-    const drawn = await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent?.lastPackIds);
-    category = { ...drawn.category, ...(drawn.drawnFrom?.length ? { drawnFrom: drawn.drawnFrom } : {}) };
+    draftPacks = await auction2ContentService.pickDraftPacks(seatCount + 1, context.random, context.now(), members, recent?.lastPackIds);
+    if (draftPacks) {
+      [category] = draftPacks;
+    } else {
+      // Fewer packs live than a draft needs: one is drawn for the table.
+      const drawn = await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent?.lastPackIds);
+      category = { ...drawn.category, ...(drawn.drawnFrom?.length ? { drawnFrom: drawn.drawnFrom } : {}) };
+    }
   }
   const matchId = context.createId('match');
   const botCount = seatCount - input.humanPlayers.length;
@@ -856,7 +904,9 @@ export async function startAuction2MatchForHumans(
       // A rated table shows a computer player's rank as anybody's: none until its placement games are played.
       rated && !options.anonymousBots ? withAuctionRank(managers) : managers,
     ]);
-    const created = createAuction2Match({
+    // Managers are auctioned only when the pack has one for every seat.
+    const hasManagers = async (packId: string) => (await auction2ContentService.listManagers(packId, context.now())).length >= seatCount;
+    const made = createAuction2Match({
       matchId,
       humans,
       bots: dressedBots,
@@ -865,8 +915,7 @@ export async function startAuction2MatchForHumans(
       sourceLobbyId: input.sourceLobbyId,
       avoidCardKeys: recent?.avoidCardKeys,
       category: { id: category.id, slug: category.slug, title: category.title, ...(category.drawnFrom ? { drawnFrom: category.drawnFrom } : {}) },
-      // Managers are auctioned only when the pack has one for every seat.
-      managers: (friendly ? friendly.managers : true) && (await auction2ContentService.listManagers(category.id, context.now())).length >= seatCount,
+      managers: (friendly ? friendly.managers : true) && await hasManagers(category.id),
       seatCount,
       silentAuction: friendly ? friendly.silentAuction : true,
       ...(friendly ? { hostUserId: friendly.hostUserId } : {}),
@@ -877,6 +926,15 @@ export async function startAuction2MatchForHumans(
       ...(friendly ? { format: auction2FormatOf(seatCount, friendly.format) } : {}),
       context,
     });
+    const created = draftPacks
+      ? withPackDraft(
+        made,
+        await Promise.all(draftPacks.map(async ({ id, slug, title }) => ({ id, slug, title, managers: await hasManagers(id) }))),
+        context.now().getTime() + FIRST_LOT_DELAY_MS,
+        DRAFT_CLOCKS,
+        context
+      )
+      : made;
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
     const guests = new Set(input.humanPlayers.filter((player) => player.isGuest).map((player) => player.userId));
     const [emotes, moments] = await Promise.all([
@@ -918,7 +976,8 @@ export async function startAuction2MatchForHumans(
 
   await countRatedBots();
   // The table is on: its deal is written down for its players, for their next tables. Nothing waits on it.
-  if (!friendly) void writeDownDeal(saved, humanUserIds, context.now());
+  // (A table that settles its pack first has no deal yet: see afterPackBan.)
+  if (!friendly && !packDraftOpen(saved)) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
     // After the table's room (a page opened between the two is in both) and before anything is sent to either.
@@ -935,7 +994,9 @@ export async function startAuction2MatchForHumans(
   if (prematch && Number.isFinite(prematch.countdownEndsAtMs) && !FAST) {
     // The clients are introducing the managers: the first lot waits for it to end.
     saved = await auction2StateStore.mutate(saved.matchId, (current) => saveAuction2(
-      { ...current, firstLotAt: new Date(prematch.countdownEndsAtMs + FORMATION_PICK_MS).toISOString() },
+      packDraftOpen(current)
+        ? startPackDraftAt(current, prematch.countdownEndsAtMs, DRAFT_CLOCKS)
+        : { ...current, firstLotAt: new Date(prematch.countdownEndsAtMs + FORMATION_PICK_MS).toISOString() },
       (next) => next
     ), { now: context.now, op: 'prematch_countdown' });
   }
@@ -1081,10 +1142,41 @@ async function refuseChoiceFromElsewhere(matchId: string, userId: string, code: 
  * still plays in full, and only on the "ready" that completes the table.
  */
 function openFirstLotEarly(before: Auction2MatchState, picked: Auction2MatchState, nowMs: number): Auction2MatchState {
-  if (everyoneFormationReady(before) || !everyoneFormationReady(picked)) return picked;
+  // While the packs are being blocked nobody's "ready" opens anything: the last block looks at who is.
+  if (packDraftOpen(picked) || everyoneFormationReady(before) || !everyoneFormationReady(picked)) return picked;
   const dueAt = firstLotAtMs(picked);
   const earlyAt = Math.max(nowMs, dueAt - FORMATION_PICK_MS) + FORMATION_READY_LEAD_MS;
   return earlyAt < dueAt ? { ...picked, firstLotAt: new Date(earlyAt).toISOString() } : picked;
+}
+
+export async function handleAuction2BanPack(
+  io: QuizballServer,
+  socket: QuizballSocket,
+  input: Auction2BanPackPayload
+): Promise<void> {
+  try {
+    const userId = requireUserId(socket);
+    const context = engineContext();
+    const saved = await auction2StateStore.mutate(input.matchId, (current) => {
+      const seat = requireSeat(current, userId);
+      // A second tap, or one the clock was faster than: the table has moved on, and he is shown how.
+      if (packDraftSeat(current)?.seatId !== seat.seatId || !packDraftOpen(current)) {
+        throw new Auction2ActionError('auction2_pack_not_your_turn', 'It is not your turn to block a pack');
+      }
+      if (context.now().getTime() + TIMER_SLACK_MS < Date.parse(current.packDraft.turnStartsAt)) {
+        throw new Auction2ActionError('auction2_pack_not_your_turn', 'It is not your turn to block a pack');
+      }
+      return saveAuction2(applyPackBan(back(current, seat, context, socket), seat.seatId, input.slug, DRAFT_CLOCKS, context), (next) => next);
+    }, {
+      now: context.now,
+      lockWaitMs: AUCTION2_PLAYER_LOCK_WAIT_MS,
+      onMissingState: () => { throw new Auction2ActionError('auction2_match_not_found', 'Auction match not found'); },
+      op: 'ban_pack',
+    });
+    await afterPackBan(io, saved);
+  } catch (error) {
+    emitError(socket, error, { action: 'ban_pack', matchId: input.matchId });
+  }
 }
 
 export async function handleAuction2Formation(

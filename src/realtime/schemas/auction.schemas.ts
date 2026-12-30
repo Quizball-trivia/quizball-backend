@@ -86,6 +86,11 @@ export const auction2MatchRefSchema = z.object({
   matchId: z.string().min(1).max(64),
 });
 
+export const auction2BanPackSchema = z.object({
+  matchId: z.string().min(1).max(64),
+  slug: z.string().min(1).max(128),
+});
+
 export const auction2FormationSchema = z.object({
   matchId: z.string().min(1).max(64),
   formation: z.enum(['4-3-3', '4-4-2', '3-5-2']),

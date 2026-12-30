@@ -148,6 +148,32 @@ export function rosterLookupNames(roster: Roster): string[] {
 
 export type ClubRef = string | { club: string; clubId?: string | null };
 
+/**
+ * Short club spellings used on Football Treble rosters -> canonical `club_id`s of `public.leaderboard_club_aliases`.
+ * Kept only for Treble (never added to `leaderboard_club_aliases`, where short names like "inter" are ambiguous globally).
+ */
+export const TREBLE_CLUB_ALIASES: Readonly<Record<string, string>> = {
+  'man city': 'manchester-city',
+  'man united': 'manchester-united',
+  'atlético': 'atletico-de-madrid',
+  atletico: 'atletico-de-madrid',
+  'atlético madrid': 'atletico-de-madrid',
+  'atletico madrid': 'atletico-de-madrid',
+  inter: 'inter-milan',
+  napoli: 'ssc-napoli',
+  milan: 'ac-milan',
+  bayern: 'fc-bayern-munich',
+  dortmund: 'borussia-dortmund',
+  leverkusen: 'bayer-04-leverkusen',
+  psg: 'paris-saint-germain',
+  santos: 'santos-fc',
+  racing: 'racing-club',
+  'al ittihad': 'wl-al-ittihad',
+  'al hilal': 'al-hilal',
+  'al ahli': 'wl-al-ahli',
+  ajax: 'afc-ajax',
+};
+
 const CLUB_NOISE = new Set(['fc', 'cf', 'sc', 'ac', 'afc', 'cd', 'rc', 'sv', 'as', 'ss', 'ud', 'us', 'sk', 'fk', 'nk', 'bk', 'ca', 'ec', 'se', 'cr', 'club', 'de', 'football', 'futbol']);
 const clubCore = (club: string): string => {
   const words = searchName(club).split(' ').filter((w) => w && !CLUB_NOISE.has(w));
@@ -155,11 +181,14 @@ const clubCore = (club: string): string => {
 };
 
 /**
- * Indexes `public.leaderboard_club_aliases` (`alias -> club_id`) for lookup on both sides:
- * exact `lower(trim)` first (same rule as `leaderboardClubs.resolve`), then unambiguous folded (`searchName`)
- * and noise-stripped (`clubCore`) matches within the same table — never a second hardcoded alias list.
+ * Indexes `public.leaderboard_club_aliases` (`alias -> club_id`) plus `TREBLE_CLUB_ALIASES` for lookup on both sides:
+ * exact `lower(trim)` from `leaderboard_club_aliases` first, then `TREBLE_CLUB_ALIASES`, then unambiguous folded
+ * (`searchName`) and noise-stripped (`clubCore`) matches within `leaderboard_club_aliases`.
  */
-export function buildClubIndex(aliases?: ClubAliases): ClubIndex {
+export function buildClubIndex(
+  aliases?: ClubAliases,
+  trebleAliases: Readonly<Record<string, string>> = TREBLE_CLUB_ALIASES,
+): ClubIndex {
   const exact = new Map<string, string>();
   const foldedSets = new Map<string, Set<string>>();
   const coreSets = new Map<string, Set<string>>();
@@ -183,6 +212,11 @@ export function buildClubIndex(aliases?: ClubAliases): ClubIndex {
       }
     }
   }
+  for (const [rawAlias, rawId] of Object.entries(trebleAliases)) {
+    const alias = rawAlias.trim().toLowerCase();
+    const clubId = rawId.trim().toLowerCase();
+    if (alias && clubId && !exact.has(alias)) exact.set(alias, clubId);
+  }
   const byFolded = new Map<string, string>();
   for (const [k, s] of foldedSets) if (s.size === 1) byFolded.set(k, [...s][0]!);
   const byCore = new Map<string, string>();
@@ -192,6 +226,17 @@ export function buildClubIndex(aliases?: ClubAliases): ClubIndex {
     else if (s.size > 1) ambiguousCores.add(k);
   }
   return { exact, byFolded, byCore, ambiguousCores };
+}
+
+/** Pure: lists every non-legend footballer on a Treble roster whose club cannot be placed in `leaderboard_club_aliases` + `TREBLE_CLUB_ALIASES`. */
+export function unplacedRosterClubs(roster: Roster, aliases?: ClubAliases | ClubIndex): Array<{ id: string; name: string; league: string; club: string }> {
+  const index = toClubIndex(aliases);
+  const out: Array<{ id: string; name: string; league: string; club: string }> = [];
+  for (const p of roster.players) {
+    if (p.league === 'LEG') continue;
+    if (!resolveClubId(p, index)) out.push({ id: p.id, name: p.name, league: p.league, club: p.club });
+  }
+  return out;
 }
 
 const isClubIndex = (value: ClubAliases | ClubIndex | undefined): value is ClubIndex =>
@@ -371,6 +416,12 @@ export function checkRosterClubs(
           unplaced.push({ id: p.id, name: p.name, league: p.league, club: p.club, otherClub: fp.currentClub.trim(), why: 'could not check' });
         }
       }
+      continue;
+    }
+
+    // Even when no transfer or current_club row exists yet, an unplaceable roster club is a blind spot: surface it quietly.
+    if (index && !resolveClubId(p, index)) {
+      unplaced.push({ id: p.id, name: p.name, league: p.league, club: p.club, otherClub: '', why: 'could not check' });
     }
   }
   return { moved, unplaced };

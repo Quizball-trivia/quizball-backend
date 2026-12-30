@@ -521,17 +521,29 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
       : [];
   const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
   const dailyPoolAlerts: Alarm[] = b.dailyPools ? dailyPoolAlarms(b.dailyPools) : [];
-  const trebleStaleAlarms: Alarm[] =
-    b.trebleStale && b.trebleStale.moved.length > 0
+  const trebleUnplaced = b.trebleStale?.unplaced ?? [];
+  const trebleStaleAlarms: Alarm[] = [
+    ...(b.trebleStale && b.trebleStale.moved.length > 0
       ? [{
           key: 'treble-stale-men',
           name: 'Football Treble',
-          level: b.trebleStale.moved.length >= 3 ? 'red' : 'orange',
+          level: (b.trebleStale.moved.length >= 3 ? 'red' : 'orange') as 'red' | 'orange',
           ...same(
             `Football Treble: ${many(b.trebleStale.moved.length, ['footballer on sale changed club', 'footballers on sale changed club'])} (${b.trebleStale.moved.slice(0, 3).map((m) => `${m.name}: ${m.club} → ${m.nowClub}`).join(', ')}${b.trebleStale.moved.length > 3 ? `, and ${b.trebleStale.moved.length - 3} more` : ''}). Send a new list in HQ`,
           ),
         }]
-      : [];
+      : []),
+    ...(trebleUnplaced.length > 0
+      ? [{
+          key: 'treble-unplaced-clubs',
+          name: 'Football Treble',
+          level: 'orange' as const,
+          ...same(
+            `Football Treble: could not check: ${trebleUnplaced.slice(0, 3).map((u) => (u.otherClub ? `${u.name} (${u.club} / ${u.otherClub})` : `${u.name} (${u.club})`)).join(', ')}${trebleUnplaced.length > 3 ? `, and ${trebleUnplaced.length - 3} more` : ''}`,
+          ),
+        }]
+      : []),
+  ];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
   return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }

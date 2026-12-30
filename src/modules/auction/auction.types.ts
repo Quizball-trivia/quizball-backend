@@ -91,6 +91,9 @@ export interface AuctionFootballer {
   placed?: { slotIndex: number; slot: import('./v2/auction2.positions.js').Auction2Position; penalty: number };
   /** Auction 2.0: which version of the player this card is: at his peak, or as he is today. */
   version?: 'prime' | 'today' | null;
+  /** Auction 2.0, for the last deal's clues; neither leaves the server. */
+  bornYear?: number;
+  stillPlaying?: boolean;
   /**
    * Career seasons, chronological. First entry = the anonymised clue season;
    * last entry = the scoring season, whose valueEur is forced equal to

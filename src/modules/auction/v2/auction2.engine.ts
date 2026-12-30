@@ -37,6 +37,8 @@ import {
   auction2ChangeWindows,
   AUCTION2_LEAGUE_SPEEDS,
   AUCTION2_SILENT,
+  AUCTION2_BID_CLOCK_MS,
+  AUCTION2_LAST_DEAL,
   AUCTION2_LAST_BUYER_STAR_CHANCE,
   AUCTION2_LATE_STAR_CHANCE,
   AUCTION2_SQUAD_SIZE,
@@ -62,8 +64,11 @@ import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
 import { fieldLineup } from './auction2.positions.js';
 import { AUCTION2_TITLE_CHANCE_BUDGET_MS, playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
 import { openTransferWindow } from './auction2.transfers.js';
+import { drawLastDeal } from './auction2.last-deal.js';
 import type {
   Auction2CardPool,
+  Auction2DealPick,
+  Auction2LastDeal,
   Auction2LotPosition,
   Auction2LotResolution,
   Auction2LotState,
@@ -128,6 +133,8 @@ export interface CreateAuction2MatchInput {
   duelClockMs?: number;
   /** Silent auctions in the match (ranked: always; a friendly table: its host's choice). */
   silentAuction?: boolean;
+  /** The last manager of a line chooses between two cards instead of being handed one. */
+  lastDeal?: boolean;
   /** A friendly table's host. */
   hostUserId?: string;
   /** A friendly table's tournament format. Absent: the default for the table's size. */
@@ -200,6 +207,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     ...(input.format ? { format: input.format } : {}),
     ...(input.hostUserId ? { hostUserId: input.hostUserId } : {}),
     ...(input.silentAuction ? { silent: planSilent(context) } : {}),
+    ...(input.lastDeal ? { lastDeal: true as const } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -377,6 +385,8 @@ export function openNextLotOrFinish(
   // Only one manager still needs this position: nobody to bid against, so the
   // player is his for the minimum price, whoever comes up. His reserve always covers it.
   const lone = needers.length === 1 ? needers[0] : null;
+  const dealt = lone && next.lastDeal ? openLastDeal(next, cards, position, lone, context) : null;
+  if (dealt) return dealt;
   // A silent auction is held over a good player: once one is due, the draw is made among those still in the pack.
   const worthy = !lone && silentDue(next, position, needers) ? options.filter((card) => (card.rating ?? 0) >= AUCTION2_SILENT.minRating) : [];
   const draw = worthy.length > 0 ? worthy : options;
@@ -424,6 +434,70 @@ export function openNextLotOrFinish(
     ...opened,
     phase: 'bidding',
     currentLot: { ...lot, clockEndsAt: addMs(context.now(), clockMs), clockMs },
+  }, context);
+}
+
+/** The last manager of a line and his two cards. Null when the pack has not two players left for it. */
+function openLastDeal(
+  state: Auction2MatchState,
+  cards: Auction2CardPool,
+  position: PositionGroup,
+  seat: AuctionPlayer,
+  context: ResolvedAuctionEngineContext
+): Auction2MatchState | null {
+  let options = availableCards(state, cards, position);
+  if (options.length === 1) {
+    // One card left of the deck: the other comes from the rest of the pack.
+    const seen = { ...state, usedCardIds: [...state.usedCardIds, cardKeyOf(options[0])] };
+    options = [...options, ...availableCards(seen, cards, position)];
+  }
+  const deal = drawLastDeal({
+    seatId: seat.seatId, line: position, options, mostHePays: maxBidFor(seat),
+    startingBudget: seat.startingBudget ?? AUCTION2_STARTING_BUDGET, packLevel: state.packLevel,
+    year: context.now().getUTCFullYear(), random: context.random,
+  });
+  if (!deal) return null;
+  const drawn: Auction2MatchState = {
+    ...state,
+    usedCardIds: [...new Set([...state.usedCardIds, cardKeyOf(deal.named.footballer), cardKeyOf(deal.mystery.footballer)])],
+  };
+  // A table on faster clocks (the harness) deals faster too; a host's longer clock counts here as well.
+  const clockMs = Math.max(state.bidClockMs ?? 0, Math.round(AUCTION2_LAST_DEAL.clockMs * context.bidClockMs / AUCTION2_BID_CLOCK_MS));
+  return touch({
+    ...drawn,
+    phase: 'bidding',
+    market: marketOf(drawn, cards, position),
+    currentLot: {
+      ...openLot(state, position, deal.named.footballer, [seat], context.nowIso(), context),
+      deal, clockEndsAt: addMs(context.now(), clockMs), clockMs,
+    },
+  }, context);
+}
+
+/** The last deal: he takes one of his two cards, for the price on it. */
+export function applyDeal(
+  state: Auction2MatchState,
+  seatId: string,
+  pick: Auction2DealPick,
+  contextInput?: AuctionEngineContext
+): Auction2MatchState {
+  const context = resolveAuctionContext(contextInput);
+  const lot = requireOpenLot(state);
+  if (!lot.deal) throw new AuctionInvalidActionError('There is nothing to choose between');
+  requireLiveBidder(state, lot, seatId);
+  return settleDeal(state, lot, lot.deal, pick, context);
+}
+
+function settleDeal(
+  state: Auction2MatchState,
+  lot: Auction2LotState,
+  deal: Auction2LastDeal,
+  pick: Auction2DealPick,
+  context: ResolvedAuctionEngineContext
+): Auction2MatchState {
+  const { footballer, price } = deal[pick];
+  return settle(state, { ...lot, footballer, deal: { ...deal, pick } }, {
+    resolution: 'assigned', winnerSeatId: deal.seatId, price,
   }, context);
 }
 
@@ -501,6 +575,7 @@ export function applyBid(
   const context = resolveAuctionContext(contextInput);
   const lot = requireOpenLot(state);
   const seat = requireLiveBidder(state, lot, seatId);
+  if (lot.deal) throw new AuctionInvalidActionError('There is nobody to bid against');
   if (lot.silentFrom) return applySealed(state, seat, amount, context);
   if (lot.highestBidderSeatId === seatId) {
     throw new AuctionInvalidActionError('Current high bidder cannot bid against themselves');
@@ -582,6 +657,8 @@ export function applyOut(
   const context = resolveAuctionContext(contextInput);
   const lot = requireOpenLot(state);
   const seat = requireLiveBidder(state, lot, seatId);
+  // He will not have the player he sees: the other card is his.
+  if (lot.deal) return settleDeal(state, lot, lot.deal, 'mystery', context);
   if (lot.silentFrom) return applySealed(state, seat, 0, context);
   if (lot.highestBidderSeatId === seatId) {
     throw new AuctionInvalidActionError('The highest bidder cannot drop out');
@@ -639,6 +716,8 @@ export function applyClockExpiry(
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
   const lot = requireOpenLot(state);
+  // The last deal: no choice is the mystery player, for the minimum price.
+  if (lot.deal) return settleDeal(state, lot, lot.deal, 'mystery', context);
   // The silent auction: whoever has written nothing by now has no number in it.
   if (lot.silentFrom) return openSealed(state, lot, context);
   if (lot.highestBidderSeatId) {
@@ -681,6 +760,9 @@ export function applyForfeit(
   if (takeover || state.phase !== 'bidding' || !lot || !lot.eligibleSeatIds.includes(seatId)) {
     return touch(next, context);
   }
+
+  // It was his to choose and nobody else wants a player here: the lot closes, and costs no one anything.
+  if (lot.deal) return settle(next, lot, { resolution: 'unsold', winnerSeatId: null, price: 0 }, context);
 
   if (lot.silentFrom) {
     // His number goes with him; the others may all have written theirs.

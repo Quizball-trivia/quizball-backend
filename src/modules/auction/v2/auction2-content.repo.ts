@@ -319,11 +319,12 @@ export const auction2ContentRepo = {
     return ifPacksExist(async () => {
       const rows = await sql<{
         football_player_id: string; name: string; image_url: string | null; nationality: string | null;
-        current_club: string | null; position_group: string | null; prime: number | null; today: number | null; today_card: boolean;
+        current_club: string | null; position_group: string | null; prime: number | null; today: number | null; today_card: boolean; born_year: number | null;
       }[]>`
         SELECT fp.id AS football_player_id, fp.name, fp.image_url, fp.nationality, fp.current_club,
                COALESCE(c.position_group, fp.position_group) AS position_group,
-               fp.auction_prime_rating AS prime, fp.auction_rating AS today, c.today_card
+               fp.auction_prime_rating AS prime, fp.auction_rating AS today, c.today_card,
+               EXTRACT(YEAR FROM fp.date_of_birth)::int AS born_year
         FROM auction_pack_cards c
         JOIN football_players fp ON fp.id = c.football_player_id
         WHERE c.pack_id = ${packId}
@@ -343,6 +344,7 @@ export const auction2ContentRepo = {
         todayCard: row.today_card,
         position: positions.get(row.football_player_id)?.position ?? null,
         altPositions: positions.get(row.football_player_id)?.altPositions ?? [],
+        bornYear: row.born_year ?? null,
       }));
     }, []);
   },

@@ -57,6 +57,24 @@ export const AUCTION2_LAST_BUYER_STAR_CHANCE = 0.2;
 export const AUCTION2_LATE_STAR_CHANCE = 0.3;
 
 /**
+ * The last deal (owner 2026-12-30): the last manager of a line chooses between a player he sees, at a real price, and a
+ * mystery player for the minimum price with two very general clues.
+ */
+export const AUCTION2_LAST_DEAL = {
+  /** Time to read two cards and choose. When it runs out the mystery player is his. */
+  clockMs: 12_000,
+  /** The chosen card is turned over, then the other one is shown. */
+  resultMs: 5_000,
+  /** The named player comes from this best share of the players left in the line. */
+  namedShare: 0.6,
+  /** The mystery player comes from this weakest share of the plain ones, and this often he is a star instead. */
+  mysteryShare: 0.6,
+  mysteryStarChance: 0.05,
+  /** How far a price may lie from the market's, either way. */
+  priceSwing: 0.18,
+} as const;
+
+/**
  * The silent auction (owner 2026-12-25): two lots a match, never of the same line, on which every manager writes one number, unseen by the
  * others; all are shown at once and the highest takes the player for what he wrote.
  */

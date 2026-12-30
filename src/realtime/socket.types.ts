@@ -1354,6 +1354,13 @@ export interface Auction2LotActionPayload {
   lotId: string;
 }
 
+/** The last deal: which of his two cards the last manager of a line takes. */
+export interface Auction2DealPayload {
+  matchId: string;
+  lotId: string;
+  pick: 'named' | 'mystery';
+}
+
 export interface Auction2MatchRefPayload {
   matchId: string;
 }
@@ -1734,6 +1741,7 @@ export interface ClientToServerEvents {
   'auction:bid': (data: AuctionBidPayload) => void;
   'auction2:bid': (data: Auction2BidPayload) => void;
   'auction2:out': (data: Auction2LotActionPayload) => void;
+  'auction2:deal': (data: Auction2DealPayload) => void;
   'auction2:ban_pack': (data: Auction2BanPackPayload) => void;
   'auction2:formation': (data: Auction2FormationPayload) => void;
   'auction2:tactic': (data: Auction2TacticPayload) => void;

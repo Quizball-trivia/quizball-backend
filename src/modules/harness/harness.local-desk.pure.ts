@@ -74,15 +74,20 @@ export const localDeskCreateOrderBodySchema = z.object({
   market: z.string().regex(/^[a-z]{2,8}$/),
   count,
   difficulty: level.default('mixed'),
+  /** The web is searched for this. */
   topic: z.string().trim().max(300).default(''),
+  /** For the writer alone: it never goes into a search. */
+  note: z.string().trim().max(300).default(''),
   /** One for each press of the button. */
   requestKey: z.string().uuid(),
 });
 export type LocalDeskCreateOrderBody = z.infer<typeof localDeskCreateOrderBodySchema>;
 
 /** Accepting an idea, as it is or changed. */
-export const localDeskConfirmIdeaBodySchema = z.object({ count: count.optional(), difficulty: level.optional(), wish: z.string().trim().max(200).optional() });
+export const localDeskConfirmIdeaBodySchema = z.object({ count: count.optional(), difficulty: level.optional(), note: z.string().trim().max(300).optional() });
 export type LocalDeskConfirmIdeaBody = z.infer<typeof localDeskConfirmIdeaBodySchema>;
+export const localDeskPressParamSchema = z.object({ requestKey: z.string().uuid() });
+export type LocalDeskPressParam = z.infer<typeof localDeskPressParamSchema>;
 export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_history', 'wrong_timing', 'not_local', 'wrong_level']).optional() });
 export type LocalDeskDeclineIdeaBody = z.infer<typeof localDeskDeclineIdeaBodySchema>;
 

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { discoverAdminRoutes, startGuardedTestServer } from './local-desk.test-server.js';
 import { LANGS, line, noIdeasToday, open, order, question, throwaway, wipe } from './desk-line.js';
 
 // The step into the game: a question made at the desk in a player's Money Drop, and all the ways it must not get there.
@@ -16,7 +17,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
   let sql: typeof import('../../src/db/index.js').sql;
   let desk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
   let daily: typeof import('../../src/modules/daily-challenges/daily-challenges.service.js').dailyChallengesService;
-  let switches: typeof import('../../src/modules/daily/daily.countries.settings.js').countryDailySwitches;
+  let switches: typeof import('../../src/modules/daily-challenges/local-questions.js');
   let w: ReturnType<typeof line>;
   const category = randomUUID();
 
@@ -27,7 +28,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
   };
   const set = async (key: string, value: unknown) => {
     await sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-    switches.forget();
+    await switches.readLocalSwitch();
   };
   const allOn = async () => { await set('local-content.on', true); await set('local-content.market.ge.on', true); await set('local-content.places.money-drop', 1); };
   /** Made by the real line; `good`: a person said so. */
@@ -53,7 +54,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     ({ sql } = await import('../../src/db/index.js'));
     ({ localDesk: desk } = await import('../../src/modules/harness/harness.local-desk.js'));
     ({ dailyChallengesService: daily } = await import('../../src/modules/daily-challenges/daily-challenges.service.js'));
-    ({ countryDailySwitches: switches } = await import('../../src/modules/daily/daily.countries.settings.js'));
+    switches = await import('../../src/modules/daily-challenges/local-questions.js');
     w = line(sql);
     await sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${category}, 'tarnwick-ordinary', '{"en": "Tarnwick"}', true)`;
     for (let i = 0; i < 30; i += 1) {
@@ -65,7 +66,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
   beforeEach(async () => {
     await wipe(sql); await open(sql); await noIdeasToday(sql);
     await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.%on' OR key = 'local-content.places.money-drop'`;
-    switches.forget();
+    switches.forgetLocalSwitch();
   });
   afterAll(async () => { vi.restoreAllMocks(); await (await import('../../src/db/index.js')).disconnectDb(); });
 
@@ -147,14 +148,37 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     await nobody();
   });
 
-  it('nobody but members of that country gets one: not another country, not none, not a guest', async () => {
-    await made(3);
+  it('a desk country is one country of players: Austria is not Germany, Belgium not the Netherlands, and nobody else has one', async () => {
+    const all = { ge: 'GE', tr: 'TR', uk: 'GB', de: 'DE', es: 'ES', it: 'IT', fr: 'FR', br: 'BR' };
     await allOn();
-    await set('local-content.market.tr.on', true);
-    for (const country of ['TR', 'ES', null]) expect(local(await play(await player(country)))).toHaveLength(0);
+    for (const market of Object.keys(all)) { await sql`UPDATE harness.local_desk_orders SET night_day = night_day - 1`; await made(1, true, market); await set(`local-content.market.${market}.on`, true); }
+    const got = async (country: string | null) => local(await play(await player(country)));
+    for (const [market, country] of Object.entries(all)) {
+      const [q] = await got(country);
+      expect((await sql`SELECT country FROM harness.local_desk_questions WHERE id = ${q!.id}`)[0]!.country, country).toBe(market);
+    }
+    for (const country of ['AT', 'CH', 'BE', 'IE', 'CY', 'AD', 'AZ', 'US', null]) expect(await got(country), String(country)).toHaveLength(0);
+    // Only Germany on, and an Austrian.
+    for (const market of Object.keys(all)) if (market !== 'de') await set(`local-content.market.${market}.on`, false);
+    expect([(await got('AT')).length, (await got('DE')).length, (await got('GE')).length]).toEqual([0, 1, 0]);
+    expect((await sql`SELECT string_agg(coalesce(harness.local_desk_country(c), '-'), ' ' ORDER BY n) AS m FROM unnest(ARRAY['PT', 'AR', 'NL', ' ge ', 'gb', 'XK', 'GB-NIR', 'GB-ENG', 'UK', '', NULL]) WITH ORDINALITY AS x (c, n)`)[0]!.m).toBe('pt ar nl ge uk - - - - - -');
     const guest = await daily.getGuestChallengeSession('moneyDrop', 'ka');
     expect(JSON.stringify(guest)).not.toContain(MARK);
-    expect(await sql`SELECT 1 FROM harness.local_desk_served`).toHaveLength(0);
+  });
+
+  it('whether it is on stands in memory: a player\'s way asks nobody, not read yet or not for long is off, and the timer holds up nothing', async () => {
+    await made(3);
+    await allOn();
+    switches.forgetLocalSwitch();
+    expect(local(await play(await player('GE')))).toHaveLength(0);
+    await switches.readLocalSwitch();
+    expect([switches.localQuestionsOn(), switches.localQuestionsOn(Date.now() + 4 * 60_000), switches.localQuestionsOn(Date.now() + 6 * 60_000)]).toEqual([true, true, false]);
+    const every = vi.spyOn(globalThis, 'setInterval');
+    switches.startLocalQuestionsTimer(); switches.startLocalQuestionsTimer();
+    expect(every).toHaveBeenCalledTimes(1);
+    expect((every.mock.results[0]!.value as NodeJS.Timeout).hasRef()).toBe(false);
+    switches.stopLocalQuestionsTimer();
+    every.mockRestore();
   });
 
   it('with any switch off the answer is the same, byte for byte, and nothing is asked or written', async () => {
@@ -178,7 +202,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
       expect(await answer(), off).toBe(before);
       expect(await local_.localMoneyDrop(user), off).toEqual([]);
       // The database says no by itself, whatever a server believes.
-      expect(await sql`SELECT * FROM harness.local_desk_draw(${user}, 'ge')`, off).toHaveLength(0);
+      expect(await sql`SELECT * FROM harness.local_desk_draw(${user})`, off).toHaveLength(0);
     }
     expect(await sql`SELECT 1 FROM harness.local_desk_served`).toHaveLength(0);
     await allOn();
@@ -189,12 +213,41 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
   it('when the desk cannot be read the daily is the world\'s', async () => {
     await made(1);
     await allOn();
-    await sql`ALTER FUNCTION harness.local_desk_draw(uuid, text) RENAME TO local_desk_draw_gone`;
+    await sql`ALTER FUNCTION harness.local_desk_draw(uuid) RENAME TO local_desk_draw_gone`;
     try {
       const s = await play(await player('GE'));
       expect([s.questions.length, local(s).length]).toEqual([s.questionCount, 0]);
-    } finally { await sql`ALTER FUNCTION harness.local_desk_draw_gone(uuid, text) RENAME TO local_desk_draw`; }
+    } finally { await sql`ALTER FUNCTION harness.local_desk_draw_gone(uuid) RENAME TO local_desk_draw`; }
   });
+
+  it('with its country on and the question approved, no other way a player has shows it', async () => {
+    const [id] = await made(1);
+    await allOn();
+    const user = await player('GE');
+    expect(local(await play(user))).toHaveLength(1);
+    const { routes } = await import('../../src/http/routes/index.js');
+    const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+    const auth = await import('../../src/modules/auth/index.js');
+    const { usersService } = await import('../../src/modules/users/index.js');
+    const spies = [
+      vi.spyOn(auth, 'getAuthProvider').mockReturnValue({ verifyToken: async (token: string) => ({ provider: 'supabase', subject: token }) } as never),
+      vi.spyOn(usersService, 'getOrCreateFromIdentity').mockResolvedValue({ id: user, email: 'p@example.invalid', role: 'user', nickname: 'P', country: 'GE', preferred_language: 'ka', onboarding_complete: true, total_xp: 0, created_at: new Date().toISOString(), partner_slug: null } as never),
+    ];
+    const server = await startGuardedTestServer(routes, errorHandler);
+    try {
+      const seen: string[] = [];
+      let answered = 0;
+      for (const r of discoverAdminRoutes(routes).playerRoutes.filter((x) => x.method === 'GET' && x.template.startsWith('/api/v1') && !/\/(stream|events)$/.test(x.template))) {
+        const path = r.template.replace(/:[A-Za-z0-9_]*id[A-Za-z0-9_]*(\([^)]*\))?/gi, id!).replace(/:([A-Za-z0-9_]+)(\([^)]*\))?/g, 'moneyDrop');
+        const res = await server.send({ method: 'GET', path, token: 'p' });
+        if (res.status === 200) answered += 1;
+        if (res.text.includes(MARK)) seen.push(path);
+      }
+      expect(seen).toEqual([]);
+      expect(answered).toBeGreaterThan(50);
+      expect((await server.send({ method: 'POST', path: '/api/v1/daily-challenges/moneyDrop/session', token: 'p', body: { locale: 'ka' } })).status).toBe(200);
+    } finally { await server.close(); for (const x of spies) x.mockRestore(); }
+  }, 60_000);
 
   it('it stays out of the question bank also while its country is on', async () => {
     const [id] = await made(1);

@@ -45,9 +45,21 @@ describe('levels in the daily challenges', () => {
   it('an empty table changes nothing: the same set as a plain draw, nothing asked about the player', async () => {
     for (let seed = 0; seed < 20; seed += 1) expect(await set(seed)).toEqual(await set(seed, true));
     expect(playerMarkets).not.toHaveBeenCalled();
-    // The levels, and the switches of the countries' own questions: each kept, so read once for all of these.
-    expect(readLevels).toHaveBeenCalledTimes(2);
+    expect(readLevels).toHaveBeenCalledTimes(1);
     expect(repo.listPublishedQuestionsByTypeAndCategories).toHaveBeenCalledWith('mcq_single', [], expect.objectContaining({ limit: 48 }));
+  });
+
+  it('the switches of the countries\' own questions cost a player nothing: not a question to the database, not a random number', async () => {
+    const { forgetLocalSwitch, localQuestionsOn } = await import('../../src/modules/daily-challenges/local-questions.js');
+    forgetLocalSwitch();
+    await set(1);
+    readLevels.mockClear();
+    const random = vi.mocked(Math.random);
+    const drawn = async (guest: boolean) => { random.mockClear(); await set(7, guest); return random.mock.calls.length; };
+    // A guest's draw has no such step in it at all.
+    expect(await drawn(false)).toBe(await drawn(true));
+    expect(readLevels).not.toHaveBeenCalled();
+    expect(localQuestionsOn()).toBe(false);
   });
 
   it('gives a member more of what their country is set to more of, out of a wider sample, and keeps the difficulties', async () => {

@@ -60,7 +60,7 @@ import type {
   QuestionContentRow,
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
-import { localMoneyDrop, withLocal, type LocalQuestion } from './local-questions.js';
+import { localMoneyDrop, localQuestionsOn, withLocal, type LocalQuestion } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
@@ -1539,11 +1539,11 @@ export const dailyChallengesService = {
         ),
         ({ row }) => row.difficulty
       );
-      const local = ownSet ? await localMoneyDrop(userId) : [];
+      const local = ownSet && localQuestionsOn() ? await localMoneyDrop(userId) : [];
       const dealt = local.length === 0 ? selected
         : orderByDifficultyAscending(withLocal<(typeof selected)[number]>(selected, local), ({ row }) => row.difficulty);
       // The history is of the question bank; who had which local question the draw itself has written down.
-      await markQuestionsServed(userId, servedEntriesOf(dealt.filter((item) => !local.includes(item as LocalQuestion))));
+      await markQuestionsServed(userId, servedEntriesOf(local.length === 0 ? selected : dealt.filter((item) => !local.includes(item as LocalQuestion))));
       const personalBest = await personalBestPromise;
 
       return {

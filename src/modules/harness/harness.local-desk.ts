@@ -1093,6 +1093,11 @@ export const localDesk = {
     return this.withDesk(actor, body.market, await deskOrders.create(body, actor));
   },
 
+  async press(requestKey: string, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    return deskOrders.press(requestKey, assertActor(actorInput));
+  },
+
   async cancelOrder(orderId: string, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);

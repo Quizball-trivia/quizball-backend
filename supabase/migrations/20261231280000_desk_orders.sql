@@ -11,6 +11,8 @@ ALTER TABLE harness.local_desk_orders
   -- Made by the page for one press: the same press again is the same order.
   ADD COLUMN request_key uuid,
   ADD COLUMN idea_id uuid,
+  -- What the editor says to the writer alone. `topic` is what the web is searched for; this never goes there.
+  ADD COLUMN note text NOT NULL DEFAULT '' CHECK (length(note) <= 500),
   ADD COLUMN built_count integer NOT NULL DEFAULT 0 CHECK (built_count BETWEEN 0 AND wanted),
   ADD COLUMN started_at timestamptz,
   ADD COLUMN finished_at timestamptz,
@@ -25,6 +27,14 @@ ALTER TABLE harness.local_desk_orders
   ADD CONSTRAINT local_desk_orders_country UNIQUE (id, market);
 CREATE UNIQUE INDEX local_desk_orders_one_per_press ON harness.local_desk_orders (editor_id, request_key);
 CREATE UNIQUE INDEX local_desk_orders_one_per_idea ON harness.local_desk_orders (idea_id);
+
+-- A press whose answer got lost and that was looked for and not found: from then on it can place nothing, however late it comes.
+CREATE TABLE harness.local_desk_void_presses (
+  editor_id uuid NOT NULL,
+  request_key uuid NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (editor_id, request_key)
+);
 
 ALTER TABLE harness.local_desk_ideas
   ALTER COLUMN editor_id DROP NOT NULL,
@@ -53,6 +63,7 @@ CREATE TABLE harness.local_desk_briefs (
   wanted smallint NOT NULL CHECK (wanted BETWEEN 1 AND 5),
   difficulty text NOT NULL CHECK (difficulty IN ('easy', 'medium', 'hard', 'mixed')),
   topic text NOT NULL DEFAULT '',
+  note text NOT NULL DEFAULT '',
   created_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (order_id, round),
   UNIQUE (id, order_id, country),
@@ -130,6 +141,7 @@ CREATE TABLE harness.local_desk_jobs (
   lease_owner text,
   lease_token uuid,
   lease_until timestamptz,
+  lease_seconds integer,
   not_before timestamptz NOT NULL DEFAULT now(),
   run_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -160,7 +172,7 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
 $$;
 
 -- A press or an idea becomes an order with its first round, or the order it became before. The caller has looked at the
--- night's limits and at who is asking. {market, count, difficulty, topic, key} or {idea, count?, difficulty?, wish?}.
+-- night's limits and at who is asking. {market, count, difficulty, topic, note?, key} or {idea, count?, difficulty?, note?}.
 CREATE FUNCTION harness.local_desk_place(p_editor uuid, p_name text, p_order jsonb) RETURNS uuid
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
@@ -172,14 +184,16 @@ BEGIN
     SELECT * INTO i FROM harness.local_desk_ideas WHERE id = (p_order ->> 'idea')::uuid FOR UPDATE;
     IF i.status = 'ordered' THEN RETURN i.order_id; END IF;
     IF i.status IS DISTINCT FROM 'new' THEN RAISE EXCEPTION 'This idea is no longer open.' USING ERRCODE = 'P0002'; END IF;
-    o := jsonb_build_object('market', i.country, 'count', coalesce(p_order -> 'count', i.plan -> 'count'), 'difficulty', coalesce(p_order ->> 'difficulty', i.plan ->> 'difficulty'),
-           'topic', (i.plan ->> 'topic') || coalesce(E'\nThe editor''s wish: ' || nullif(btrim(p_order ->> 'wish'), ''), ''));
+    o := jsonb_build_object('market', i.country, 'count', coalesce(p_order -> 'count', i.plan -> 'count'), 'difficulty', coalesce(p_order ->> 'difficulty', i.plan ->> 'difficulty'), 'topic', i.plan ->> 'topic');
   ELSE
     SELECT id INTO v_id FROM harness.local_desk_orders WHERE editor_id = p_editor AND request_key = (p_order ->> 'key')::uuid;
     IF FOUND THEN RETURN v_id; END IF;
+    IF EXISTS (SELECT 1 FROM harness.local_desk_void_presses WHERE editor_id = p_editor AND request_key = (p_order ->> 'key')::uuid) THEN
+      RAISE EXCEPTION 'This press was given up already.' USING ERRCODE = 'P0002';
+    END IF;
   END IF;
-  INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, night_day, editor_id, editor_name, request_key, idea_id)
-  VALUES (format('%s · %s', o ->> 'market', o ->> 'count'), 'moneyDrop', o ->> 'market', (o ->> 'count')::integer, o ->> 'difficulty', left(o ->> 'topic', 500), (now() AT TIME ZONE 'Asia/Tbilisi')::date,
+  INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, note, night_day, editor_id, editor_name, request_key, idea_id)
+  VALUES (format('%s · %s', o ->> 'market', o ->> 'count'), 'moneyDrop', o ->> 'market', (o ->> 'count')::integer, o ->> 'difficulty', left(o ->> 'topic', 500), left(coalesce(btrim(p_order ->> 'note'), ''), 500), (now() AT TIME ZONE 'Asia/Tbilisi')::date,
           p_editor, p_name, (p_order ->> 'key')::uuid, i.id) RETURNING id INTO v_id;
   IF i.id IS NOT NULL THEN
     UPDATE harness.local_desk_ideas SET status = 'ordered', order_id = v_id, editor_id = p_editor, editor_name = p_name, decided_at = now() WHERE id = i.id;
@@ -188,11 +202,23 @@ BEGIN
   RETURN v_id;
 END $$;
 
+-- What became of a press: its order, or null, and then nothing will ever come of it. The caller holds the order lock, as
+-- whoever places an order does.
+CREATE FUNCTION harness.local_desk_press(p_editor uuid, p_key uuid) RETURNS uuid
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  v_id uuid;
+BEGIN
+  SELECT id INTO v_id FROM harness.local_desk_orders WHERE editor_id = p_editor AND request_key = p_key;
+  IF v_id IS NULL THEN INSERT INTO harness.local_desk_void_presses (editor_id, request_key) VALUES (p_editor, p_key) ON CONFLICT DO NOTHING; END IF;
+  RETURN v_id;
+END $$;
+
 CREATE FUNCTION harness.local_desk_next_round(p_order uuid, p_wanted integer) RETURNS void
 LANGUAGE sql SET search_path = '' AS $$
   WITH b AS (
-    INSERT INTO harness.local_desk_briefs (order_id, country, game, round, wanted, difficulty, topic)
-    SELECT o.id, o.market, o.game, (SELECT count(*) + 1 FROM harness.local_desk_briefs x WHERE x.order_id = o.id), p_wanted, o.difficulty, o.topic
+    INSERT INTO harness.local_desk_briefs (order_id, country, game, round, wanted, difficulty, topic, note)
+    SELECT o.id, o.market, o.game, (SELECT count(*) + 1 FROM harness.local_desk_briefs x WHERE x.order_id = o.id), p_wanted, o.difficulty, o.topic, o.note
       FROM harness.local_desk_orders o WHERE o.id = p_order
     RETURNING *)
   INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, order_id, country, brief_id)
@@ -259,13 +285,26 @@ BEGIN
   RETURN false;
 END $$;
 
+-- Why no desk run may start now; null when one may. What the ordinary queue asks when it hands out a job, asked here again
+-- before every run. The caller holds the claim lock, so nobody else takes the last place meanwhile.
+CREATE FUNCTION harness.local_desk_shut() RETURNS text
+LANGUAGE sql VOLATILE SET search_path = '' AS $$
+  SELECT CASE
+    WHEN harness.local_desk_orders_for() = 'off' THEN 'orders are off'
+    WHEN s.paused THEN 'the harness is paused'
+    WHEN coalesce((SELECT n FROM harness.daily_claims WHERE day = (now() AT TIME ZONE 'Asia/Tbilisi')::date), 0) >= s.daily_run_limit THEN 'the runs of the day are used up'
+    WHEN (SELECT count(*) FROM harness.jobs WHERE status = 'running')
+       + (SELECT count(*) FROM harness.runs r WHERE r.status = 'running' AND r.started_at > now() - interval '15 minutes'
+             AND NOT EXISTS (SELECT 1 FROM harness.jobs x WHERE x.id = r.job_id AND x.status = 'running')) >= s.max_concurrent_runs THEN 'as many runs as may be are under way'
+  END FROM harness.settings s WHERE s.id
+$$;
+
 -- The next desk job for a worker that can make one of p_games. Pause, the day's limit and the number of runs at once hold as
 -- for every other job; the day's count goes up when a run starts, so a job that only waits costs nothing and a call that was
 -- made is never given back. The morning's ideas are asked for here, once a day from seven o'clock in Georgia.
 CREATE FUNCTION harness.claim_local_desk_job(p_worker text, p_lease_seconds integer, p_games text[]) RETURNS SETOF harness.local_desk_jobs
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
-  s harness.settings;
   v_local timestamp := now() AT TIME ZONE 'Asia/Tbilisi';
   e record;
   j harness.local_desk_jobs;
@@ -289,12 +328,7 @@ BEGIN
     PERFORM harness.local_desk_end(e.id, 'waited');
   END LOOP;
 
-  SELECT * INTO s FROM harness.settings WHERE id;
-  IF s.paused OR coalesce((SELECT n FROM harness.daily_claims WHERE day = v_local::date), 0) >= s.daily_run_limit THEN RETURN; END IF;
-  IF (SELECT count(*) FROM harness.jobs WHERE status = 'running')
-     + (SELECT count(*) FROM harness.runs r WHERE r.status = 'running' AND r.started_at > now() - interval '15 minutes'
-           AND NOT EXISTS (SELECT 1 FROM harness.jobs x WHERE x.id = r.job_id AND x.status = 'running'))
-     >= s.max_concurrent_runs THEN RETURN; END IF;
+  IF harness.local_desk_shut() IS NOT NULL THEN RETURN; END IF;
 
   IF extract(hour FROM v_local) >= 7 AND 'moneyDrop' = ANY (p_games) THEN
     INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day) VALUES ('local_ideas', 'local-helper', 'moneyDrop', v_local::date) ON CONFLICT (idea_day) DO NOTHING;
@@ -307,7 +341,7 @@ BEGIN
      ORDER BY c.created_at LIMIT 20
   LOOP
     IF NOT harness.local_desk_goes_on(e.order_id) THEN CONTINUE; END IF;
-    UPDATE harness.local_desk_jobs SET status = 'running', lease_owner = p_worker, lease_token = gen_random_uuid(), lease_until = now() + make_interval(secs => p_lease_seconds),
+    UPDATE harness.local_desk_jobs SET status = 'running', lease_owner = p_worker, lease_token = gen_random_uuid(), lease_until = now() + make_interval(secs => p_lease_seconds), lease_seconds = p_lease_seconds,
            attempts = attempts + 1, started_at = now(), run_id = NULL
      WHERE id = e.id AND status = 'queued' RETURNING * INTO j;
     CONTINUE WHEN NOT FOUND;
@@ -317,7 +351,8 @@ BEGIN
 END $$;
 
 -- The run of a desk job. Its maker is the account's, a check never starts on the maker whose work it checks, and a seat takes
--- no more runs at once than for any other job (harness.start_run). Null: the job was cancelled or given to somebody else.
+-- no more runs at once than for any other job (harness.start_run). Every run asks for the limits and begins the lease anew: a
+-- job may have two. 'desk waits: …': not now. Null: the job was cancelled, ran out of its lease or was given to somebody else.
 CREATE FUNCTION harness.start_local_desk_run(p_job uuid, p_token uuid, p_agent text, p_account text, p_provider text, p_model text, p_prompt_version text, p_worker text) RETURNS uuid
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
@@ -325,11 +360,16 @@ DECLARE
   q harness.local_desk_questions;
   v_maker text;
   v_max integer;
+  v_shut text;
   v_id uuid;
 BEGIN
+  -- The claim lock before the order, as where jobs are handed out.
+  PERFORM pg_advisory_xact_lock(hashtext('harness.claim_job'));
   IF NOT harness.local_desk_goes_on((SELECT order_id FROM harness.local_desk_jobs WHERE id = p_job)) THEN RETURN NULL; END IF;
-  SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token FOR UPDATE;
+  SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token AND lease_until > now() FOR UPDATE;
   IF NOT FOUND THEN RETURN NULL; END IF;
+  v_shut := coalesce(harness.local_desk_shut(), (SELECT 'its agent is paused' FROM harness.agents WHERE slug = j.agent_slug AND status <> 'active'));
+  IF v_shut IS NOT NULL THEN RAISE EXCEPTION 'desk waits: %', v_shut USING ERRCODE = 'P0001'; END IF;
   SELECT provider, max_parallel INTO v_maker, v_max FROM harness.accounts WHERE id = p_account FOR UPDATE;
   IF v_maker IS DISTINCT FROM p_provider OR p_agent <> j.agent_slug THEN RAISE EXCEPTION 'account % is not of maker %, or % is not the agent of this job', p_account, p_provider, p_agent; END IF;
   SELECT * INTO q FROM harness.local_desk_questions WHERE id = j.question_id;
@@ -340,7 +380,7 @@ BEGIN
     RAISE EXCEPTION 'seat full: %', p_account USING ERRCODE = 'P0001';
   END IF;
   INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker) VALUES (p_agent, p_account, v_maker, p_model, p_prompt_version, p_worker) RETURNING id INTO v_id;
-  UPDATE harness.local_desk_jobs SET run_id = v_id WHERE id = p_job;
+  UPDATE harness.local_desk_jobs SET run_id = v_id, lease_until = now() + make_interval(secs => lease_seconds) WHERE id = p_job;
   INSERT INTO harness.daily_claims (day, n) VALUES ((now() AT TIME ZONE 'Asia/Tbilisi')::date, 1) ON CONFLICT (day) DO UPDATE SET n = harness.daily_claims.n + 1;
   -- From here on the order has cost something: it counts for the night, also when it is cancelled.
   UPDATE harness.local_desk_orders SET state = 'running', started_at = coalesce(started_at, now()) WHERE id = j.order_id;
@@ -351,7 +391,7 @@ END $$;
 --   local_ideas      {ideas: [{country, count, difficulty, topic, title: {en, ka}, why: {en, ka}, examples: [{en, ka} x2]}]}
 --   local_write      {questions: [{prompt, options: [{text, is_correct}], difficulty, why_local}]}
 --   local_check      {pass, why?, note?, proof?: {url, title, quote}, passage?, why_local?}: answered without knowing our answer
---   local_prove      {pass, note?}: the right option found in the passage alone
+--   local_prove      {pass, note?, quote?}: the right option found in the passage alone, and the sentence that says it
 --   local_compare    {pass, note?, compared}: asked before?
 --   local_translate  {texts: {ka: {prompt, options: [4]}, …}}
 --   local_read       {pass, problems?: {ka: "…"}}
@@ -367,7 +407,7 @@ DECLARE
   v_right jsonb;
 BEGIN
   IF NOT harness.local_desk_goes_on((SELECT order_id FROM harness.local_desk_jobs WHERE id = p_job)) THEN RETURN 'stale'; END IF;
-  SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token FOR UPDATE;
+  SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token AND lease_until > now() FOR UPDATE;
   IF NOT FOUND THEN RETURN 'stale'; END IF;
   SELECT * INTO r FROM harness.runs WHERE id = j.run_id AND status = 'succeeded';
   IF NOT FOUND THEN RAISE EXCEPTION 'no finished run stands behind this result'; END IF;
@@ -414,7 +454,9 @@ BEGIN
       IF (p_result -> 'proof') IS NULL THEN RAISE EXCEPTION 'a check passes only with its page'; END IF;
       v_next := 'local_prove';
     ELSIF j.kind = 'local_prove' THEN
-      UPDATE harness.local_desk_questions SET prover_run = r.id, prover_maker = r.provider, prover_model = r.model, updated_at = now() WHERE id = q.id;
+      -- The card shows what this reader relied on, whatever sentence the first checker had.
+      IF coalesce(p_result ->> 'quote', '') = '' THEN RAISE EXCEPTION 'a reading passes only with its sentence'; END IF;
+      UPDATE harness.local_desk_questions SET proof = jsonb_set(proof, '{quote}', p_result -> 'quote'), prover_run = r.id, prover_maker = r.provider, prover_model = r.model, updated_at = now() WHERE id = q.id;
       v_next := 'local_compare';
     ELSE
       UPDATE harness.local_desk_questions SET state = 'checked', compared = (p_result ->> 'compared')::integer, comparer_run = r.id, comparer_maker = r.provider, comparer_model = r.model, updated_at = now() WHERE id = q.id;
@@ -468,7 +510,7 @@ DECLARE
   j harness.local_desk_jobs;
 BEGIN
   PERFORM 1 FROM harness.local_desk_orders WHERE id = (SELECT order_id FROM harness.local_desk_jobs WHERE id = p_job) FOR UPDATE;
-  SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token FOR UPDATE;
+  SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token AND lease_until > now() FOR UPDATE;
   IF NOT FOUND THEN RETURN false; END IF;
   UPDATE harness.local_desk_jobs
      SET status = CASE WHEN run_id IS NOT NULL AND attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
@@ -544,14 +586,15 @@ ON CONFLICT (key) DO NOTHING;
 ALTER TABLE harness.local_desk_briefs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE harness.local_desk_questions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE harness.local_desk_jobs ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON harness.local_desk_briefs, harness.local_desk_questions, harness.local_desk_jobs FROM PUBLIC, anon, authenticated;
-GRANT ALL ON harness.local_desk_briefs, harness.local_desk_questions, harness.local_desk_jobs TO service_role;
+ALTER TABLE harness.local_desk_void_presses ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON harness.local_desk_briefs, harness.local_desk_questions, harness.local_desk_jobs, harness.local_desk_void_presses FROM PUBLIC, anon, authenticated;
+GRANT ALL ON harness.local_desk_briefs, harness.local_desk_questions, harness.local_desk_jobs, harness.local_desk_void_presses TO service_role;
 DO $$
 DECLARE
   f regprocedure;
 BEGIN
   FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace
-             AND p.proname IN ('local_desk_whole', 'local_desk_orders_for', 'local_desk_place', 'local_desk_goes_on', 'local_desk_end', 'local_desk_asked', 'local_desk_next_round', 'local_desk_settle', 'local_desk_gave_up', 'claim_local_desk_job', 'start_local_desk_run', 'local_desk_job_done', 'local_desk_job_back', 'local_desk_cancel') LOOP
+             AND p.proname IN ('local_desk_whole', 'local_desk_orders_for', 'local_desk_place', 'local_desk_press', 'local_desk_shut', 'local_desk_goes_on', 'local_desk_end', 'local_desk_asked', 'local_desk_next_round', 'local_desk_settle', 'local_desk_gave_up', 'claim_local_desk_job', 'start_local_desk_run', 'local_desk_job_done', 'local_desk_job_back', 'local_desk_cancel') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
   END LOOP;

@@ -42,6 +42,7 @@ import type {
   LocalDeskDeclineIdeaBody,
   LocalDeskIdeaParam,
   LocalDeskOrderParam,
+  LocalDeskPressParam,
   LocalDeskReadQuery,
   LocalDeskReviewBody,
   LocalDeskReviewParam,
@@ -550,6 +551,9 @@ export const harnessController = {
   },
   async localDeskCreateOrder(req: Request, res: Response): Promise<void> {
     res.status(201).json(await localDesk.createOrder(req.validated.body as LocalDeskCreateOrderBody, localDeskActor(req)));
+  },
+  async localDeskPress(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.press((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
   },
   async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));

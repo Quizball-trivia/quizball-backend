@@ -52,12 +52,12 @@ const usedOn = (db: Db, day: string) => db<UsedRow[]>`
    WHERE night_day = ${day}::date AND (state <> 'cancelled' OR started_at IS NOT NULL) GROUP BY game, market`;
 
 interface OrderRow {
-  id: string; name: string; game: OrderableGame; market: string; wanted: number; difficulty: string; topic: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  id: string; name: string; game: OrderableGame; market: string; wanted: number; difficulty: string; topic: string; note: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   night_day: string; editor_id: string; editor_name: string; built_count: number; ended_by: 'fault' | 'waited' | null; created_at: Date; finished_at: Date | null; working: boolean; refused: Record<string, number> | null;
-  request_key: string | null; waits: string | null;
+  waits: string | null;
 }
 const ordersWhere = (db: Db, where: ReturnType<Db>) => db<OrderRow[]>`
-  SELECT o.id, o.name, o.game, o.market, o.wanted, o.difficulty, o.topic, o.state, o.night_day::text AS night_day, o.editor_id, o.editor_name, o.built_count, o.ended_by, o.created_at, o.finished_at, o.request_key,
+  SELECT o.id, o.name, o.game, o.market, o.wanted, o.difficulty, o.topic, o.note, o.state, o.night_day::text AS night_day, o.editor_id, o.editor_name, o.built_count, o.ended_by, o.created_at, o.finished_at,
          (SELECT j.error FROM harness.local_desk_jobs j WHERE j.order_id = o.id AND j.status = 'queued' AND j.error IS NOT NULL ORDER BY j.created_at LIMIT 1) AS waits,
          EXISTS (SELECT 1 FROM harness.local_desk_jobs j WHERE j.order_id = o.id AND j.status = 'running' AND j.run_id IS NOT NULL AND j.lease_until > now()) AS working,
          (SELECT jsonb_object_agg(why, n) FROM (SELECT refused_why AS why, count(*)::int AS n FROM harness.local_desk_questions q WHERE q.order_id = o.id AND q.state = 'refused' AND q.refused_why <> 'cancelled' GROUP BY 1) r) AS refused
@@ -68,11 +68,9 @@ const waitsFor = (error: string | null): 'account' | 'login' | null => (error?.s
 
 const shownOrder = (r: OrderRow, actor: Actor) => ({
   id: r.id, name: r.name, game: r.game, gameName: GAME_META[r.game].name, gameNameKa: GAME_META[r.game].nameKa, market: r.market,
-  wanted: r.wanted, difficulty: r.difficulty, topic: r.topic, state: r.state,
+  wanted: r.wanted, difficulty: r.difficulty, topic: r.topic, note: r.note, state: r.state,
   /** What is really going on: work counts only while a run is under way, "done" only with what came. */
   stage: orderStage(r), ready: r.built_count, refused: r.refused ?? {}, endedBy: r.ended_by, waitsFor: r.state === 'queued' || r.state === 'running' ? waitsFor(r.waits) : null,
-  /** Of one's own press, so that the page finds an order whose answer was lost. */
-  ...(r.editor_id === actor.id && r.request_key ? { requestKey: r.request_key } : {}),
   canCancel: (r.state === 'queued' || r.state === 'running') && (actor.isAdmin || r.editor_id === actor.id),
   nightDay: r.night_day, by: r.editor_name, createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null,
 });
@@ -85,8 +83,14 @@ async function assertRoom(db: Db, market: string, count: number): Promise<void> 
   });
   if (over) throw new ValidationError(over);
 }
-const place = async (db: Db, actor: Actor, order: Record<string, unknown>): Promise<string> =>
-  (await db<Array<{ id: string }>>`SELECT harness.local_desk_place(${actor.id}::uuid, ${actor.name}, ${db.json(order as never)}) AS id`)[0]!.id;
+async function place(db: Db, actor: Actor, order: Record<string, unknown>): Promise<string> {
+  try {
+    return (await db<Array<{ id: string }>>`SELECT harness.local_desk_place(${actor.id}::uuid, ${actor.name}, ${db.json(order as never)}) AS id`)[0]!.id;
+  } catch (error) {
+    if ((error as { code?: string }).code === 'P0002') throw new ConflictError((error as Error).message);
+    throw error;
+  }
+}
 
 function assertCountry(market: string): void {
   if (!Object.hasOwn(COUNTRY_META, market)) throw new ValidationError(`No local content for ${market}.`);
@@ -122,7 +126,8 @@ export const deskOrders = {
     ]);
     const total = used.reduce((n, r) => n + r.total, 0);
     return {
-      canOrder: true, makers,
+      // Whose presses these are: the page keeps an unanswered one in the browser, which somebody else may use next.
+      editorId: actor.id, canOrder: true, makers,
       ideas: ideas.flatMap((i) => { const plan = deskIdeaPlanSchema.safeParse(i.plan); return plan.success ? [{ id: i.id, day: i.day, ...plan.data }] : []; }),
       orders: orders.map((r) => shownOrder(r, actor)),
       nightlyCap: {
@@ -141,9 +146,19 @@ export const deskOrders = {
       const [had] = await db<Array<{ id: string }>>`SELECT id FROM harness.local_desk_orders WHERE editor_id = ${actor.id}::uuid AND request_key = ${body.requestKey}::uuid`;
       if (had) return had.id;
       await assertRoom(db, body.market, body.count);
-      return place(db, actor, { market: body.market, count: body.count, difficulty: body.difficulty, topic: body.topic, key: body.requestKey });
+      return place(db, actor, { market: body.market, count: body.count, difficulty: body.difficulty, topic: body.topic, note: body.note, key: body.requestKey });
     });
     return orderOf(id, actor);
+  },
+
+  /**
+   * What became of a press whose answer got lost: the order, or null, and then it can place none any more, however late it
+   * arrives. So the page knows, and may order again.
+   */
+  async press(requestKey: string, actor: Actor) {
+    await assertOpen(actor);
+    const id = await locked(async (db) => (await db<Array<{ id: string | null }>>`SELECT harness.local_desk_press(${actor.id}::uuid, ${requestKey}::uuid) AS id`)[0]!.id);
+    return { order: id ? await orderOf(id, actor) : null };
   },
 
   async cancel(orderId: string, actor: Actor) {

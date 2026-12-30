@@ -27,6 +27,7 @@ export {
   localDeskDeclineIdeaBodySchema,
   localDeskIdeaParamSchema,
   localDeskOrderParamSchema,
+  localDeskPressParamSchema,
   localDeskReadQuerySchema,
   localDeskReviewBodySchema,
   localDeskReviewParamSchema,

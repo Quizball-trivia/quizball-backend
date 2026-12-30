@@ -48,6 +48,7 @@ export function line(sql: typeof Sql, seats: { claude?: string; codex?: string }
       case 'local_ideas': return { ideas: [idea(1), idea(2), idea(3, 'tr')] };
       case 'local_write': return { questions: Array.from({ length: wanted }, (_, i) => question(`${mark}${i}`)) };
       case 'local_check': return { pass: true, proof: proof(mark), passage: passage(mark) };
+      case 'local_prove': return { pass: true, quote: proof(mark).quote };
       case 'local_compare': return { pass: true, compared: 9000 };
       case 'local_translate': return { texts: texts(mark) };
       default: return { pass: true };

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
+import { brokenNote, brokenWords } from '../questions/broken-words.js';
 import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { fuzzyMatchesAnswerV2 } from '../../realtime/possession-answer-matching.js';
 import { evidenceUrl } from '../room/content-checks.js';
@@ -223,6 +224,8 @@ export function shapeFaults(d: TypeDraft): string[] {
   if (texts.some((s) => !s.text.en)) faults.push('A text is missing in English');
   for (const s of texts) {
     const t = s.text.en ?? '';
+    const broken = brokenWords(t, 'en');
+    if (broken.length > 0) faults.push(`In English ${brokenNote(broken)}`);
     if (t.length > s.max) faults.push(`Too long for a phone (${t.length} characters, at most ${s.max}): “${cut(t, 60)}”`);
     if (s.role === 'name' && BARE.test(t)) faults.push(`A name with an explanation behind it: “${cut(t, 60)}”`);
     if (s.role === 'sentence' && needsPicture(t)) faults.push('It needs a picture');
@@ -899,6 +902,8 @@ export function languageFaults(d: TypeDraft): Array<{ key: string; lang: string;
     }
     const year = s.role === 'sentence' || s.key === 'match' ? yearLost(english, here) : null;
     if (year) add(s.key, lang, `the year ${year} is missing`);
+    const broken = brokenWords(here, lang, english);
+    if (broken.length > 0) add(s.key, lang, brokenNote(broken));
     if (here.length > roomFor(s.role, s.max)) add(s.key, lang, `too long: ${here.length} characters, at most ${roomFor(s.role, s.max)}`);
     if (d.kind === 'clue_chain' && s.key.startsWith('c')) {
       const told = namedInClue(here, names);

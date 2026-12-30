@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ENTITY_KINDS, TENABLE_MATCHER_VERSION, type Directory, type EntityKind } from '../tenable/tenable.identify.js';
 import { listProblems, tenableListSchema, tenDifferent, TENABLE_LOCALES, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
@@ -29,11 +30,15 @@ export interface TopList { key: string; family: string; about: string[]; list: P
 export interface NearList { day: string; kind: EntityKind; tier: Level; family: string | null; about: string[]; eids: string[] }
 
 /** What a waiting list holds: everything of a stored one except what is only known on the day it is used, in every language. */
-export const topListSchema = tenableListSchema.innerType().omit({ id: true, release: true, matcher: true, topicKey: true }).superRefine((list, ctx) => {
+export const waitingListSchema = tenableListSchema.innerType().omit({ id: true, release: true, matcher: true, topicKey: true }).superRefine((list, ctx) => {
   for (const [name, text] of [['title', list.title], ['note', list.note]] as const) {
     if (text) for (const locale of TENABLE_LOCALES) if (!text[locale]) ctx.addIssue({ code: 'custom', message: `no ${locale}`, path: [name] });
   }
   tenDifferent(list, ctx);
+});
+/** One that may go in: without a broken word. Whoever takes a list out reads it as it is. */
+export const topListSchema = waitingListSchema.superRefine((list, ctx) => {
+  for (const { path, words } of brokenTexts({ title: list.title, note: list.note })) ctx.addIssue({ code: 'custom', message: brokenNote(words), path: [path] });
 });
 
 /** Another list with this many of the same names, ever, is nearly the same list. */
@@ -259,7 +264,10 @@ export function swapClash(lists: readonly NearList[]): Unfit {
 export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
-  if (all.length < stored.length) logger.warn({ unreadable: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
+  if (all.length < stored.length) {
+    const why = stored.flatMap((r) => (listRow.safeParse(r).error?.issues ?? []).slice(0, 1).map((i) => `${r.key}: ${i.path.join('.')} ${i.message}`));
+    logger.warn({ unreadable: why.slice(0, 20), count: stored.length - all.length }, 'Top 10 lists that cannot be read are left out');
+  }
   const used = await usedLists(tx);
   const near = await listsAround(tx, days[0]!, days[days.length - 1]!);
   const turn = pacer();

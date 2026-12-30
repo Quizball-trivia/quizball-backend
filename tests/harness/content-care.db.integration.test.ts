@@ -24,7 +24,7 @@ const { wlSourcesTakenElsewhere, wlInsertTournamentSlots } = await import('../..
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
-const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} ${en}` : en]));
+const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} “${en}”` : en]));
 const CAT = '77777777-7777-4777-8777-777777777777';
 const category = { id: CAT, name: L('Moon League'), imageUrl: null, icon: null };
 const OPTIONS = ['Crater City', 'Dust United', 'Orbit Town', 'Rover FC'];
@@ -666,7 +666,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     const [{ payload: was }] = await db.sql<Array<{ payload: Record<string, unknown> }>>`SELECT payload FROM room_pool WHERE item_id = 'live-5'`;
     await kickOffHq.setEnabled('live-5', false, 'Ann', await hashOf('live-5'), await revOf('live-5'));
     // A load rewrites it while it is off: the history of the old wording does not vouch for the new one.
-    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,en}', '"Which moon club won the invented Ember Cup?"') WHERE item_id = 'live-5'`;
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt}', ${db.sql.json(L('Which moon club won the invented Ember Cup?'))}) WHERE item_id = 'live-5'`;
     await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).rejects.toThrow('never live');
     // The old wording back: that very version was live, so it may go back on.
     await db.sql`UPDATE room_pool SET payload = ${db.sql.json(was as never)} WHERE item_id = 'live-5'`;

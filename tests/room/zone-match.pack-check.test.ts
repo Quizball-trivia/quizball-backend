@@ -4,8 +4,9 @@ import type { ZoneMatchContent } from '../../src/modules/room/games/zone-match/z
 import { ROOM_LOCALES } from '../../src/modules/room/room.types.js';
 
 // Invented content only (the repo is public). Each language gets words in its own letters.
-const MARK: Record<string, string> = { ka: 'ქართ', ru: 'рус', el: 'ελλ', ar: 'عرب' };
-const all = (t: string) => Object.fromEntries(ROOM_LOCALES.map((l) => [l, `${MARK[l] ?? l} ${t}`]));
+const LETTERS: Record<string, string> = { ka: 'აბგდევზთიკლმნოპჟრსტუფქღყშ', ru: 'абвгдежзиклмнопрстуфхцчшю', el: 'αβγδεζηθικλμνξοπρστυφχψωά', ar: 'ابتثجحخدذرزسشصضطظعغفقكلمن' };
+const inLetters = (l: string, t: string) => (LETTERS[l] ? t.toLowerCase().replace(/[a-z]/g, (c) => LETTERS[l]![(c.charCodeAt(0) - 97) % 25]!) : `${l} ${t}`);
+const all = (t: string) => Object.fromEntries(ROOM_LOCALES.map((l) => [l, inLetters(l, t)]));
 const cat = (i: number) => ({ id: `cat${i}`, name: all(`Group ${i}`), imageUrl: null, icon: null });
 const mcqs = (c: string, n = 10) => Array.from({ length: n }, (_, q) => ({
   id: `${c}-q${q}`, categoryId: c, prompt: all(`Invented question ${q}`), options: ['one', 'two', 'three', 'four'].map((o) => all(o)), correctIndex: 0,

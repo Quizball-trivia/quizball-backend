@@ -52105,10 +52105,29 @@
                   "properties": {
                     "updated": {
                       "type": "number"
+                    },
+                    "refused": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "why": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "why"
+                        ]
+                      }
                     }
                   },
                   "required": [
-                    "updated"
+                    "updated",
+                    "refused"
                   ]
                 }
               }

@@ -72,6 +72,7 @@ import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
 import { createApp } from './app.js';
 import { config } from './core/config.js';
 import { startContentFreshnessCheck } from './core/content-freshness.js';
+import { startAllowedWords } from './modules/questions/broken-words.allowed.js';
 import { logger } from './core/logger.js';
 import { shutdownLokiLogStream } from './core/loki.js';
 import { shutdownTelemetry } from './core/otel.js';
@@ -268,6 +269,7 @@ if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
 startContentFreshnessCheck();
+startAllowedWords();
 
 // Names what makes this server stand still. It begins once the loading at start, which is known to be busy, is over.
 if (config.NODE_ENV !== 'local' && config.STALL_RECORDER_ENABLED) {

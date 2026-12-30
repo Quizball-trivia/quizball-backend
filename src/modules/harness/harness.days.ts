@@ -5,6 +5,7 @@ import { addDays, dayNumber } from '../pistas/pistas.days.js';
 import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
 import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js';
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
@@ -137,6 +138,9 @@ export function storedRound(checked: CheckedRound, localized: LocalizedRound, ch
   const third = foot ?? decade ?? ((checked.foot === 'left' || checked.foot === 'right') ? chip('foot', checked.foot) : null);
   if (!third) return fail('no wording for the foot or the decade');
   const profile = third.kind === 'foot' ? [third, confed, position] : [confed, position, third];
+  // The chips come from older days: they are read with the rest.
+  const broken = brokenTexts({ display, facts, profile })[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   const accepted = [...new Set([...checked.accepted, ...(Array.isArray(localized.accepted) ? localized.accepted : []), ...Object.values(display)].map((a) => (typeof a === 'string' ? a.trim() : '')).filter((a) => normalizeAnswer(a).length > 0))];
   return {
     ok: true as const,

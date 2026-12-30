@@ -73,6 +73,12 @@ describe('the texts of a goal', () => {
     expect(R.languagesMissing({ ...g, options: (g.options as J[]).map((o, i) => (i ? o : { ...o, text: noGeorgian })) })).toEqual(['ka']);
     expect(R.languagesMissing(goal({ fun_fact: noGerman }))).toEqual(['de']);
   });
+  it('names a text with a broken word, which is no fault of the drawing', () => {
+    expect(R.brokenIn(goal())).toEqual([]);
+    const g = goal({ fun_fact: { ...all('He won the cup'), ka: 'მან თაsი მოიგო' } });
+    expect(R.brokenIn(g)).toEqual([expect.stringMatching(/^fun_fact\.ka: .*"თაsი"/)]);
+    expect(R.ownFaults(g)).toEqual([]);
+  });
   it('knows a goal no drawing can put right', () => {
     expect(R.ownFaults(goal())).toEqual([]);
     expect(R.ownFaults(goal({ video_url: 'not an address' }))).toHaveLength(1);

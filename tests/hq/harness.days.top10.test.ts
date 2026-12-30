@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { betterOrder, clash, fromTopic, mostShared, nearOf, pickList, standingOf, topDay, topListSchema, unrest } = await import('../../src/modules/harness/harness.days.top10.js');
+const { betterOrder, clash, fromTopic, mostShared, nearOf, pickList, standingOf, topDay, topListSchema, unrest, waitingListSchema } = await import('../../src/modules/harness/harness.days.top10.js');
 const { listRecordProblems, TENABLE_LOCALES, tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
 type TopList = Parameters<typeof pickList>[1][number];
 
@@ -23,6 +23,9 @@ describe('Top 10 days', () => {
     expect(topListSchema.safeParse(list).success).toBe(true);
     expect(topListSchema.safeParse({ ...list, title: { ...list.title, ar: undefined } }).success).toBe(false);
     expect(topListSchema.safeParse({ ...list, note: { en: 'Only English' } }).success).toBe(false);
+    expect(topListSchema.safeParse({ ...list, title: { ...list.title, ru: 'Лунaра' } }).success).toBe(false);
+    // An undo only takes it out: it reads the list as it is.
+    expect(waitingListSchema.safeParse({ ...list, title: { ...list.title, ru: 'Лунaра' } }).success).toBe(true);
     expect(topListSchema.safeParse({ ...list, slots: [...list.slots.slice(0, 9), list.slots[0]] }).success).toBe(false);
     // A second name for an answer must not be another answer: the game would refuse to store the day.
     const also = (eid: string) => ({ ...list, slots: [{ ...list.slots[0]!, also: [eid] }, ...list.slots.slice(1)] });

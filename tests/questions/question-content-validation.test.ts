@@ -220,3 +220,19 @@ describe('validateQuestionContent', () => {
     });
   });
 });
+
+describe('broken words', () => {
+  const question = (explanation: Record<string, string>, ka = 'ვორტაკი') => ({
+    type: 'mcq_single', prompt: { en: 'Who scored for Lunara?', ka: 'ვინ გაიტანა ლუნარაში?' }, explanation,
+    payload: { options: [{ text: { en: 'Vortak', ka }, is_correct: true }, { text: { en: 'Morlak', ka: 'მორლაკი' }, is_correct: false }] },
+  });
+  const broken = (input: Parameters<typeof validateQuestionContent>[0]) => validateQuestionContent(input).filter((i) => i.code === 'broken-word');
+  it('keeps a question with a word half in another alphabet from going live, wherever it stands', () => {
+    expect(broken(question({ en: 'Vortak won the treble.', ka: 'ვორტაკმა требლი მოიგო.' }))).toMatchObject([{ path: 'explanation.ka', severity: 'block', message: expect.stringContaining('"требლი"') }]);
+    expect(broken(question({ en: 'Vortak.', ka: 'ვორტაკი.' }, 'ვორtაკი'))).toMatchObject([{ path: 'payload.options[0].text.ka' }]);
+    expect(broken(question({ en: 'It made it 3-1.', ru: 'Гол made it 3:1.' }))).toMatchObject([{ path: 'explanation.ru', message: expect.stringContaining('"made", "it"') }]);
+  });
+  it('lets names, short names and quoted originals through', () => {
+    expect(broken(question({ en: 'VAR ruled it out at FC Lunara, "Més que una lluna".', ka: 'VARის გამო არ ჩაითვალა, FC ლუნარა, „Més que una lluna“.', el: 'Το play-off με το VAR.' }))).toEqual([]);
+  });
+});

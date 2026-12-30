@@ -23,4 +23,11 @@ describe('languageGaps', () => {
     const twin = [{ ...options[0]!, fr: 'Caf\u00e9  Rovers' }, { ...options[1]!, fr: 'Cafe\u0301 Rovers' }, options[2]!, options[3]!];
     expect(languageGaps({ sentences: [prompt], options: twin })).toEqual(['Two options read the same in: fr']);
   });
+
+  it('names the broken words, in a sentence or in an option', () => {
+    const sentence = { ...prompt, ka: 'რომელმა клубმა მოიგო?' };
+    expect(languageGaps({ sentences: [sentence], options }).join()).toMatch(/Broken words in: .*ka/);
+    const broken = [{ ...options[0]!, el: 'Ορλαν Γιουνάιтед' }, ...options.slice(1)];
+    expect(languageGaps({ sentences: [prompt], options: broken }).join()).toMatch(/Broken words in: .*el/);
+  });
 });

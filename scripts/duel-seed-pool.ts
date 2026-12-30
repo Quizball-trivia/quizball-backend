@@ -17,6 +17,7 @@ import postgres from 'postgres';
 import { findDailyOverlap, parsePoolFile, writePool } from '../src/modules/duel/duel.seed.js';
 import { DUEL_GAMES, type DuelGameId } from '../src/modules/duel/duel.types.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 interface Args { game?: DuelGameId; file?: string; target?: PistasSeedTarget; write: boolean; allowOverlap: boolean }
 
@@ -52,6 +53,7 @@ async function main(): Promise<void> {
   if (!args.game) throw new Error('--game is required');
   if (!args.file) throw new Error('--file <pool.json> is required');
   if (args.allowOverlap && target.kind !== 'local') throw new Error('--allow-overlap is for --target local only');
+  await stopOnBrokenWords(target, args.file);
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(resolve(args.file), 'utf8'));

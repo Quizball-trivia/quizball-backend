@@ -20,6 +20,7 @@ import { clueConflicts } from '../src/modules/codenames/codenames.check.js';
 import { dayBoardSchema } from '../src/modules/codenames/codenames.types.js';
 import { CONTENT_START, dayNumber, LAST_DAY } from '../src/modules/codenames/codenames.days.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const CODENAMES_CONTENT_LOCK = 'codenames_content';
 const fileSchema = z.object({
@@ -53,6 +54,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
+  await stopOnBrokenWords(target, args.file);
   const file = fileSchema.parse(JSON.parse(readFileSync(resolve(args.file), 'utf8')));
   const days = file.days.map((d) => {
     const board = dayBoardSchema.safeParse(d.board);

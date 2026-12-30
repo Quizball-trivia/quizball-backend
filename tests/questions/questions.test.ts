@@ -246,6 +246,46 @@ describe('Questions API', () => {
       expect(response.body.message).toContain('Edit it from Quiz Pages');
       expect(questionsRepo.update).not.toHaveBeenCalled();
     });
+
+    // Invented clubs and names only.
+    const text = (en: string, ka: string) => ({ en, ka });
+    const live = (over: object = {}) => ({
+      ...mockQuestion, type: 'mcq_single', status: 'published', prompt: text('Who scored for Lunara?', 'ვინ გაიტანა ლუნარაში?'), explanation: text('Vortak won the cup.', 'ვორტაკმა თაsი მოიგო, გoლი გაიტანა.'),
+      payload: { type: 'mcq_single', options: [['Vortak', 'ვორტაკი'], ['Morlak', 'მორლაკი'], ['Dorvan', 'დორვანი'], ['Pellak', 'პელაკი']].map(([en, ka], i) => ({ id: `${i}`, text: text(en!, ka!), is_correct: i === 0 })) }, ...over,
+    });
+    const put = (stored: object, change: object) => {
+      (questionsRepo.getById as Mock).mockResolvedValue(stored);
+      (questionsRepo.update as Mock).mockResolvedValue(stored);
+      return request(app).put(`/api/v1/questions/${mockQuestion.id}`).send(change);
+    };
+
+    it('an explanation with a broken word can be cleared', async () => {
+      expect((await put(live({ status: 'draft' }), { status: 'published' })).body.message).toContain('"თაsი"');
+      expect((await put(live({ status: 'draft' }), { status: 'published', explanation: null })).status).toBe(200);
+    });
+
+    it('an old broken word of a live question does not stop a correction, a new one does', async () => {
+      expect((await put(live(), { prompt: text('Who scored for Lunara?', 'ვინ გაიტანა გოლი ლუნარაში?') })).status).toBe(200);
+      expect((await put(live(), { explanation: text('Vortak won the cup.', 'ვორტაკმა თასი მოიგო, გoლი გაიტანა.') })).status).toBe(200);
+      const worse = await put(live(), { prompt: text('Who scored for Lunara?', 'ვინ გაიტანა ლუнარაში?') });
+      expect(worse.status).toBe(400);
+      expect(worse.body.message).toContain('"ლუнარაში"');
+      expect(worse.body.message).not.toContain('თაsი');
+    });
+
+    it('an old broken word may move to another text, but not spread to one more', async () => {
+      const cup = text('Who won the cup for Lunara?', 'ვინ მოიგო თაsი ლუნარაში?');
+      expect((await put(live(), { prompt: cup })).body.message).toContain('prompt.ka');
+      expect((await put(live(), { prompt: cup, explanation: null })).status).toBe(200);
+      // Twice in the same text is more than once.
+      expect((await put(live(), { explanation: text('Vortak won the cup.', 'ვორტაკმა თაsი მოიგო. თაsი!') })).body.message).toContain('explanation.ka');
+    });
+
+    it('an old broken word in a payload stored as a string stops no correction either', async () => {
+      const stored = live({ explanation: null });
+      stored.payload.options[1]!.text.ka = 'მორლაkი';
+      expect((await put({ ...stored, payload: JSON.stringify(stored.payload) }, { prompt: text('Who scored for Lunara?', 'ვინ გაიტანა გოლი ლუნარაში?') })).status).toBe(200);
+    });
   });
 
   describe('DELETE /api/v1/questions/:id', () => {

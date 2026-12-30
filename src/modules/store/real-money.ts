@@ -94,6 +94,8 @@ export const chestMetadataSchema = z.object({
   fanKit: z.literal(true).optional(),
   /** Toxic Cards (owner 12-25): what the buyer already owns is left out, never paid as coins; owning all of it, it is not sold. */
   skipOwned: z.literal(true).optional(),
+  /** One of the Star Packs (owner 12-30): a whole look, every item of it that pack's alone; listed by `listStarPacks`, not with the other offers. */
+  starPack: z.literal(true).optional(),
   /** A lower price until this moment, then `price_cents` / `reducedPriceCents`. */
   launch: z.object({ priceCents: reducedPriceSchema, reducedPriceCents: reducedPriceSchema, until: z.string().datetime() }).optional(),
 });
@@ -120,6 +122,12 @@ export function isFanKitRow(product: Pick<StoreProductRow, 'type' | 'metadata'>)
   if (product.type !== 'chest') return false;
   const parsed = chestMetadataSchema.safeParse(product.metadata);
   return parsed.success && parsed.data.fanKit === true;
+}
+
+export function isStarPackRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  if (product.type !== 'chest') return false;
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  return parsed.success && parsed.data.starPack === true;
 }
 
 export function isSeason3RealMoneyRow(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
@@ -306,6 +314,7 @@ export function parseChest(product: StoreProductRow): ChestMetadata {
   if (data.pass && (data.contents.length > 0 || data.choice || data.coins !== 0 || data.limit !== 'season')) throw invalid(product, 'season pass metadata');
   if ((data.fanKit === true) !== (data.limit === 'club') || (data.fanKit && (data.pass || data.choice))) throw invalid(product, 'fan kit metadata');
   if (data.skipOwned && (data.pass || data.choice || data.fanKit || data.coins !== 0)) throw invalid(product, 'pack metadata');
+  if (data.starPack && (!data.skipOwned || data.limit !== 'account' || data.launch)) throw invalid(product, 'star pack metadata');
   return data;
 }
 
@@ -390,6 +399,20 @@ export function isBundleJersey(row: Pick<StoreProductRow, 'type' | 'metadata'>):
   return parsed.success && parsed.data.slot === 'jersey';
 }
 
+/** Any part of the avatar: a Star Pack's hair, beard, earring, shirts and boots. */
+function isAvatarPart(row: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
+  if (row.type !== 'avatar') return false;
+  const parsed = avatarMetadataSchema.safeParse(row.metadata);
+  return parsed.success && Boolean(parsed.data.slot && parsed.data.avatarPartId);
+}
+
+/** Whether this bundle is the one its cash-only item is sold in. */
+function soldInside(row: StoreProductRow, metadata: ChestMetadata): boolean {
+  const { buyVia } = itemMetaOf(row.metadata);
+  if (buyVia === 'star_packs') return metadata.starPack === true && (row.metadata as { pack?: unknown }).pack === metadata.chestId;
+  return buyVia !== null && buyVia === metadata.chestId;
+}
+
 export function buildFreezePackQuote(product: StoreProductRow): RealMoneyQuote {
   const meta = parseChest(product);
   if (product.slug !== FREEZE_PACK || meta.limit || meta.choice || meta.pass || meta.coins || meta.contents.length) throw invalid(product, 'freeze pack');
@@ -418,6 +441,20 @@ export async function buildChestQuoteInTx(
   tier: PriceTier,
   choice: string | null
 ): Promise<RealMoneyQuote> {
+  const slugs = chestLinesOf(product);
+  const rows = await storeRepo.getProductsBySlugsInTx(tx, slugs, { forShare: true });
+  const owned = userId ? await storeRepo.getInventoryQuantitiesInTx(tx, userId, rows.map((row) => row.id)) : new Map<string, number>();
+  return buildChestQuote(product, tier, choice, new Map(rows.map((row) => [row.slug, row])), owned);
+}
+
+/** Every item a bundle names: its fixed lines, then its pick's options. */
+export function chestLinesOf(product: StoreProductRow): string[] {
+  const { contents, choice } = parseChest(product);
+  return [...contents.map((line) => line.slug), ...(choice?.options ?? [])];
+}
+
+/** The same quote from rows and an inventory already read (`owned`: by product id). */
+export function buildChestQuote(product: StoreProductRow, tier: PriceTier, choice: string | null, bySlug: ReadonlyMap<string, StoreProductRow>, owned: ReadonlyMap<string, number>): RealMoneyQuote {
   const metadata = parseChest(product);
   if (metadata.fanKit) throw invalid(product, 'a Fan Kit is quoted from its stock');
   const quote = baseQuote(product, 'chest', tier, metadata.coins);
@@ -430,18 +467,16 @@ export async function buildChestQuoteInTx(
   } else if (choice) {
     throw new AppError('This product has no options', 400, ErrorCode.VALIDATION_ERROR, { slug: product.slug });
   }
-  const lineSlugs = [...metadata.contents.map((line) => line.slug), ...options];
+  const lineSlugs = chestLinesOf(product);
   if (new Set(lineSlugs).size !== lineSlugs.length) throw invalid(product, 'duplicate content line');
 
-  const rows = await storeRepo.getProductsBySlugsInTx(tx, lineSlugs, { forShare: true });
-  const bySlug = new Map(rows.map((row) => [row.slug, row]));
   const grantSlugs = [...metadata.contents.map((line) => line.slug), ...(quote.choice ? [quote.choice] : [])];
   const missing: string[] = [];
   for (const slug of lineSlugs) {
     const row = bySlug.get(slug);
     // A line is a game cosmetic or an avatar jersey: both are held once in the inventory and sold for coins on their
-    // own. No other avatar part is bundled (a jersey is the one the store shows as a kit).
-    if (row && row.type !== 'cosmetic' && !isBundleJersey(row)) throw invalid(product, `content type ${row.type}`);
+    // own. Other avatar parts come only in a Star Pack (a jersey is the one the store shows as a kit).
+    if (row && row.type !== 'cosmetic' && !(metadata.starPack ? isAvatarPart(row) : isBundleJersey(row))) throw invalid(product, `content type ${row.type}`);
     if (row && row.type === 'cosmetic' && !parseGameItemMetadata('cosmetic', row.metadata)) throw invalid(product, `cosmetic ${slug}`);
     if (row && (row.currency !== 'coins' || ownedConversionCoins(row.price_cents) <= 0)) throw invalid(product, `cosmetic price ${slug}`);
     const meta = row ? itemMetaOf(row.metadata) : null;
@@ -451,20 +486,20 @@ export async function buildChestQuoteInTx(
     }
     // An item sold only through one cash product (buyVia, e.g. the Season Set's ball) is never in another one.
     // An option the buyer didn't pick never blocks the others (the misconfigured line itself is unavailable).
-    if (meta?.buyVia && meta.buyVia !== metadata.chestId) {
+    const inside = row !== undefined && soldInside(row, metadata);
+    if (meta?.buyVia && !inside) {
       logger.error({ slug: product.slug, item: slug, buyVia: meta.buyVia }, 'Cash bundle line is sold only through another bundle');
       if (grantSlugs.includes(slug)) throw unavailable(product, [slug]);
       continue;
     }
     // Only what this quote grants must be on sale; an off-sale option the buyer didn't pick doesn't block it. An item
     // sold only through this bundle is never listed on its own, so it stays inactive: its own bundle may still grant it.
-    const onSale = row !== undefined && (row.is_active || meta?.buyVia === metadata.chestId);
+    const onSale = row !== undefined && (row.is_active || inside);
     if (!onSale && grantSlugs.includes(slug)) missing.push(slug);
   }
   if (missing.length > 0) throw unavailable(product, missing);
 
   const granted = grantSlugs.map((slug) => bySlug.get(slug)!);
-  const owned = userId ? await storeRepo.getInventoryQuantitiesInTx(tx, userId, granted.map((row) => row.id)) : new Map<string, number>();
   for (const row of granted) {
     if (owned.has(row.id)) {
       if (!metadata.skipOwned) quote.converted.push({ slug: row.slug, productId: row.id, coins: ownedConversionCoins(row.price_cents) });

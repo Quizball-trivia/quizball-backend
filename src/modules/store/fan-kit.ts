@@ -175,16 +175,21 @@ export function shirtsOf(kit: FanKit, pick: string | null): string[] | null {
   return next === picked.length ? shirts : null;
 }
 
-/** The buyer's club and country as their account says now (the club's free text through its aliases). */
-export async function fanKitOfUserInTx(tx: TransactionSql, userId: string | null): Promise<FanKit> {
-  if (!userId) return fanKitFor(null, null);
+/** The buyer's club (canonical id) and country as their account says now (the club's free text through its aliases). */
+export async function clubAndCountryInTx(tx: TransactionSql, userId: string): Promise<{ club: string | null; country: string | null }> {
   const [row] = await tx.unsafe<Array<{ club: string | null; country: string | null }>>(
     `SELECT a.club_id AS club, upper(btrim(u.country)) AS country
      FROM users u LEFT JOIN leaderboard_club_aliases a ON a.alias = lower(btrim(u.favorite_club))
      WHERE u.id = $1`,
     [userId]
   );
-  return fanKitFor(row?.club ?? null, row?.country ?? null);
+  return { club: row?.club ?? null, country: row?.country ?? null };
+}
+
+export async function fanKitOfUserInTx(tx: TransactionSql, userId: string | null): Promise<FanKit> {
+  if (!userId) return fanKitFor(null, null);
+  const { club, country } = await clubAndCountryInTx(tx, userId);
+  return fanKitFor(club, country);
 }
 
 export interface FanKitStock {

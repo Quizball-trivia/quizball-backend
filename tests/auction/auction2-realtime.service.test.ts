@@ -193,7 +193,7 @@ function makeIo(connected: Map<string, { id: string; data: Record<string, unknow
     }),
     in: (target: string) => ({
       fetchSockets: async () => (target.startsWith('user:') ? connected.get(target.slice(5)) ?? [] : []),
-      socketsLeave: () => undefined,
+      socketsLeave: (left: string) => { emitted.push({ target, event: 'socketsLeave', payload: left }); },
       socketsJoin: async () => undefined,
     }),
   } as unknown as QuizballServer;
@@ -542,6 +542,8 @@ describe('auction 2.0 realtime', () => {
 
       const shared = emitted.filter((e) => e.target === table && isState(e));
       const own = emitted.filter((e) => e.target === his && isState(e));
+      // His room is closed by its own name: a friendly table's teardown has emptied the shared one by then.
+      expect(emitted).toContainEqual({ target: his, event: 'socketsLeave', payload: his });
       expect(own).toHaveLength(shared.length);
       // Nobody is sent both: the shared copy skips his room every time.
       for (const { except } of shared) expect(except).toContain(his);

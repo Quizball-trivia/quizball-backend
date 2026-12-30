@@ -18,6 +18,10 @@ vi.mock('../../src/modules/auction/v2/auction2.rank.js', async (importOriginal) 
 const closeTable = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/realtime/services/auction-lobby-teardown.service.js', () => ({ teardownFinishedLobbyAuction: closeTable }));
 
+// The accounts shown an open lot's rating (AUCTION_RATING_VIEWERS): one no other test seats.
+const VIEWER = 'a1111111-1111-4111-8111-111111111111';
+vi.hoisted(() => { process.env.AUCTION_RATING_VIEWERS = ' A1111111-1111-4111-8111-111111111111 '; });
+
 const store = vi.hoisted(() => {
   const states = new Map<string, unknown>();
   const userIndex = new Map<string, string>();
@@ -178,14 +182,14 @@ function makePool(perSeatMultiple = 2): Auction2CardPool {
   return out;
 }
 
-interface Emitted { target: string; event: string; payload: any; except?: string }
+interface Emitted { target: string; event: string; payload: any; except?: string | string[] }
 
 function makeIo(connected: Map<string, { id: string; data: Record<string, unknown>; leave: () => void }[]>) {
   const emitted: Emitted[] = [];
   const io = {
     to: (target: string) => ({
       emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload }); },
-      except: (except: string) => ({ emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload, except }); } }),
+      except: (except: string | string[]) => ({ emit: (event: string, payload: unknown) => { emitted.push({ target, event, payload, except }); } }),
     }),
     in: (target: string) => ({
       fetchSockets: async () => (target.startsWith('user:') ? connected.get(target.slice(5)) ?? [] : []),
@@ -392,7 +396,7 @@ describe('auction 2.0 realtime', () => {
         patched += JSON.stringify(wire).length;
         continue;
       }
-      expect(except).toBe('auction2:patch-readers');
+      expect(except).toEqual(['auction2:patch-readers']);
       expect(held).toEqual(JSON.parse(JSON.stringify(payload.state)));
       whole += JSON.stringify(payload).length;
     }
@@ -502,6 +506,81 @@ describe('auction 2.0 realtime', () => {
     await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
     const patches = emitted.filter((e) => e.event === 'auction2:patch').map((e) => e.payload);
     for (let index = 1; index < patches.length; index++) expect(patches[index].fromVersion).toBe(patches[index - 1].stateVersion);
+  });
+
+  describe('an account that sees ratings early', () => {
+    const isState = (e: Emitted) => e.event === 'auction2:state' || e.event === 'auction2:patch';
+    /** Rebuilds what a page in `target` holds, checking the whole state sent beside each patch against it. */
+    const follow = (sent: Emitted[], look: (state: any) => void) => {
+      let held: any = null;
+      for (const { event, payload } of sent) {
+        const wire = JSON.parse(JSON.stringify(payload));
+        if (event === 'auction2:state') {
+          if (held) expect(held).toEqual(wire.state);
+          held = wire.state;
+        } else {
+          expect(wire.fromVersion).toBe(held.version);
+          for (const { path, ...op } of wire.ops) {
+            const parent = path.slice(0, -1).reduce((node: any, key: string | number) => node[key], held);
+            if ('value' in op) parent[path.at(-1)] = op.value;
+            else delete parent[path.at(-1)];
+          }
+        }
+        look(held);
+      }
+    };
+    const openLot = (state: any) => (state.currentLot && state.currentLot.resolution === null && state.currentLot.positionGroup !== 'MGR' ? state.currentLot : null);
+
+    it('is told the rating of every open lot, and the rest of the table is not', async () => {
+      const connected = new Map<string, any[]>([[VIEWER, [makeSocket(VIEWER).raw]], ['u2', [makeSocket('u2').raw]]]);
+      const { io, emitted } = makeIo(connected);
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans(VIEWER, 'u2'), locale: 'en' });
+      for (const user of [VIEWER, 'u2']) timers.pending.delete(`auction2_disconnect:${started.matchId}:${user}`);
+      await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+      const table = `match:${started.matchId}`;
+      const his = `${table}:ratings`;
+
+      const shared = emitted.filter((e) => e.target === table && isState(e));
+      const own = emitted.filter((e) => e.target === his && isState(e));
+      expect(own).toHaveLength(shared.length);
+      // Nobody is sent both: the shared copy skips his room every time.
+      for (const { except } of shared) expect(except).toContain(his);
+
+      let lots = 0;
+      follow(own, (state) => { const lot = openLot(state); if (lot) { lots += 1; expect(typeof lot.footballer.rating).toBe('number'); } });
+      expect(lots).toBeGreaterThan(20);
+      follow(shared, (state) => { const lot = openLot(state); if (lot) expect(lot.footballer.rating).toBeUndefined(); });
+    });
+
+    it('puts only his page in the ratings room, sends it the rating on a return, and takes it out when he leaves', async () => {
+      const connected = new Map<string, any[]>();
+      const { io } = makeIo(connected);
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans(VIEWER, 'u2'), locale: 'en' });
+      await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+      const his = `match:${started.matchId}:ratings`;
+      const page = makeSocket(VIEWER);
+      const rival = makeSocket('u2');
+      connected.set(VIEWER, [page.raw]);
+      connected.set('u2', [rival.raw]);
+      await service.handleAuction2Sync(io, page.socket, started.matchId, true);
+      await service.handleAuction2Sync(io, rival.socket, started.matchId, true);
+      expect(page.raw.rooms.has(his)).toBe(true);
+      expect(rival.raw.rooms.has(his)).toBe(false);
+      expect(typeof page.sent[0].payload.state.currentLot.footballer.rating).toBe('number');
+      expect(rival.sent[0].payload.state.currentLot.footballer.rating).toBeUndefined();
+      await service.handleAuction2Forfeit(io, page.socket, started.matchId);
+      expect(page.raw.rooms.has(his)).toBe(false);
+    });
+
+    it('is like everyone else at a table that is not ranked', async () => {
+      const { hasRatingViewer, seesOpenRatings } = await import('../../src/modules/auction/v2/auction2.rating-viewers.js');
+      const seats = [{ userId: VIEWER, isBot: false }] as never;
+      expect(hasRatingViewer({ origin: 'queue', seats })).toBe(true);
+      expect(hasRatingViewer({ seats })).toBe(true);
+      for (const origin of ['lobby', 'practice'] as const) expect(hasRatingViewer({ origin, seats })).toBe(false);
+      expect(seesOpenRatings({ origin: 'queue' }, 'u2')).toBe(false);
+      expect(seesOpenRatings({ origin: 'queue' }, null)).toBe(false);
+    });
   });
 
   it('never tells a client a rating before the sale, or which seats are bots', async () => {

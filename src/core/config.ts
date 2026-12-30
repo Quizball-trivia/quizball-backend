@@ -625,6 +625,14 @@ const configSchema = z.object({
   // separated. `all` (everybody, guests and computer players too) counts only when NODE_ENV=local. Default: nobody.
   DARK_ARTS_TESTERS: z.string().optional(),
 
+  // Accounts that see a player's rating from the start of his lot in ranked Auction, before anybody else at the
+  // table does: user ids, comma separated. Default: nobody.
+  AUCTION_RATING_VIEWERS: z
+    .string()
+    .default("")
+    .transform((value) => value.split(",").map((part) => part.trim().toLowerCase()).filter(Boolean))
+    .pipe(z.array(z.string().uuid()).max(5)),
+
   // Load-testing rate-limit bypass. When set (NON-PROD ONLY), a request whose
   // `x-chaos-bypass` header matches this secret skips the API rate limiter so
   // the chaos harness can drive real RPS. Hard-disabled when NODE_ENV==='prod'.

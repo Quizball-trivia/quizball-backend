@@ -264,6 +264,8 @@ async function main(): Promise<void> {
       // Kick Off: stored off only for want of agreement, nobody objecting: the daily check's to ask about (content_pending).
       let pending: Array<{ item_id: string; hash: string }> = [];
       let heldCount = 0;
+      /** Rows of a file from before a correction, whose questions stay as the pool has them. */
+      let leftAsTheyAre: string[] = [];
       let freed: string[] = [];
       let retiredOld = 0;
       let before: { live: Set<string>; playable: string[] } = { live: new Set(), playable: [] };
@@ -313,6 +315,11 @@ async function main(): Promise<void> {
           return isOldText(r.payload, copy.payload, bank, b.corrected);
         }).map((r) => r.item_id));
         if (old.size > 0) console.log(`${old.size} question(s) of the file are older than a correction of the question bank: left as they are in the pool. Build the file anew.`);
+        // But what a show or a weekend holds now goes off, however old its text in the file is. The corrected text stays.
+        const heldOld = [...old].filter((id) => reserved.has(id));
+        leftAsTheyAre = [...old].filter((id) => !reserved.has(id));
+        heldCount += heldOld.length;
+        if (heldOld.length > 0) await tx`UPDATE room_pool SET enabled = false, updated_at = now() WHERE game = 'zone_match' AND enabled AND item_id = ANY(${tx.array(heldOld)}::text[])`;
         const inFile = rows.map((r) => r.item_id);
         rows = rows.filter((r) => !old.has(r.item_id));
         for (const r of rows) {
@@ -339,7 +346,7 @@ async function main(): Promise<void> {
         // of them off by the order the rows come in.
         const off = new Set(unchecked);
         const goingLive = rows.filter((r) => !off.has(r.item_id)).map((r) => String((r.payload.prompt as Text).en ?? ''));
-        const staying = [...others.filter((o) => !retire.includes(o.item_id)), ...[...current.values()].filter((c) => c.enabled && old.has(c.item_id))].map((o) => String((o.payload.prompt as Text | undefined)?.en ?? ''));
+        const staying = [...others.filter((o) => !retire.includes(o.item_id)), ...[...current.values()].filter((c) => c.enabled && leftAsTheyAre.includes(c.item_id))].map((o) => String((o.payload.prompt as Text | undefined)?.en ?? ''));
         const [{ twice, taken }] = await tx<Array<{ twice: number; taken: number }>>`
           WITH f AS (SELECT zone_prompt_key(en) AS k FROM unnest(${tx.array(goingLive)}::text[]) AS f(en)),
                s AS (SELECT zone_prompt_key(en) AS k FROM unnest(${tx.array(staying)}::text[]) AS s(en))
@@ -397,7 +404,8 @@ async function main(): Promise<void> {
       if (args.game === 'zone_match') {
         // The list is this load's: what it no longer holds, or holds live, is not waiting any more. A row switched off
         // by the daily check or a person stays off and is not on it.
-        await tx`DELETE FROM content_pending WHERE game = 'zone_match'`;
+        // (One left as it is keeps waiting, if it did.)
+        await tx`DELETE FROM content_pending WHERE game = 'zone_match' AND NOT (item_id = ANY(${tx.array(leftAsTheyAre)}::text[]))`;
         if (pending.length > 0) {
           await tx`
             INSERT INTO content_pending (game, item_id, content_hash)

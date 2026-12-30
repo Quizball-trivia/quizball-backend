@@ -99,6 +99,9 @@ export interface AgentReviewRow {
   verdicts: Json;
   warnings: Json;
   payload: Json;
+  /** The versions of what the list shows, as text. */
+  questionAt: string;
+  payloadAt: string | null;
 }
 
 export interface AgentDraft { type: string; prompt: Json; explanation: Json | null; payload: Json | null; /** As text: a date read here would lose its last digits. */ questionAt: string; payloadAt: string | null }
@@ -383,7 +386,9 @@ export const agentsRepo = {
         t.id     AS task_id,
         t.verdicts,
         t.warnings,
-        p.payload
+        p.payload,
+        q.updated_at::text AS "questionAt",
+        p.updated_at::text AS "payloadAt"
       FROM public.questions q
       JOIN agents.tasks t ON t.published_question_id = q.id
       JOIN agents.jobs  j ON j.id = t.job_id

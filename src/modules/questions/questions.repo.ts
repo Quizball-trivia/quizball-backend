@@ -1,6 +1,7 @@
 import { sql } from '../../db/index.js';
 import type { Question, QuestionWithPayload, I18nField, Json } from '../../db/types.js';
 import { logger } from '../../core/logger.js';
+import { ConflictError } from '../../core/errors.js';
 import { bankChange } from '../room/content-checks.js';
 
 /**
@@ -46,6 +47,21 @@ export interface CreateQuestionData {
   explanation?: I18nField | null;
   payload?: Json;
   createdBy?: string;
+}
+
+/** The versions a question and its answers had when they were read, as text: a date read here would lose its last digits. */
+export interface AsRead { questionAt: string; payloadAt: string | null }
+export type QuestionAsRead = QuestionWithPayload & AsRead;
+/** Under the publish lock: holds a question and its answers, and says whether both still are as they were read (a new status is a new version too). */
+export async function holdAsRead(tx: typeof sql, id: string, read: AsRead): Promise<boolean> {
+  const [q] = await tx<Array<{ same: boolean }>>`SELECT updated_at = ${read.questionAt}::text::timestamptz AS same FROM questions WHERE id = ${id} FOR UPDATE`;
+  if (!q?.same) return false;
+  const [p] = await tx<Array<{ same: boolean }>>`SELECT updated_at IS NOT DISTINCT FROM ${read.payloadAt}::text::timestamptz AS same FROM question_payloads WHERE question_id = ${id} FOR UPDATE`;
+  return p ? p.same : read.payloadAt === null;
+}
+/** What was checked is what is written over: else nothing is. */
+async function onlyAsRead(tx: typeof sql, id: string, read: AsRead | undefined): Promise<void> {
+  if (read && !(await holdAsRead(tx, id, read))) throw new ConflictError('It was changed by somebody else in the meantime: load it again');
 }
 
 export interface UpdateQuestionData {
@@ -217,9 +233,9 @@ export const questionsRepo = {
     return { questions, total };
   },
 
-  async getById(id: string): Promise<QuestionWithPayload | null> {
-    const [question] = await sql<QuestionWithPayload[]>`
-      SELECT q.*, qp.payload
+  async getById(id: string): Promise<QuestionAsRead | null> {
+    const [question] = await sql<QuestionAsRead[]>`
+      SELECT q.*, qp.payload, q.updated_at::text AS "questionAt", qp.updated_at::text AS "payloadAt"
       FROM questions q
       LEFT JOIN question_payloads qp ON qp.question_id = q.id
       WHERE q.id = ${id}
@@ -232,11 +248,11 @@ export const questionsRepo = {
    * More efficient than calling getById in a loop (avoids N+1 queries).
    * Returns a Map for O(1) lookup by ID (unordered).
    */
-  async getByIds(ids: string[]): Promise<Map<string, QuestionWithPayload>> {
+  async getByIds(ids: string[]): Promise<Map<string, QuestionAsRead>> {
     if (ids.length === 0) return new Map();
 
-    const results = await sql<QuestionWithPayload[]>`
-      SELECT q.*, qp.payload
+    const results = await sql<QuestionAsRead[]>`
+      SELECT q.*, qp.payload, q.updated_at::text AS "questionAt", qp.updated_at::text AS "payloadAt"
       FROM questions q
       LEFT JOIN question_payloads qp ON qp.question_id = q.id
       WHERE q.id = ANY(${sql.array(ids)}::uuid[])
@@ -312,11 +328,14 @@ export const questionsRepo = {
     `;
   },
 
-  async update(id: string, data: UpdateQuestionData): Promise<Question | null> {
-    const [question] = await bankChange((tx) => tx<Question[]>`
+  /** `read`: written only while the question is as it was read then. */
+  async update(id: string, data: UpdateQuestionData, read?: AsRead): Promise<Question | null> {
+    const [question] = await bankChange(async (tx) => {
+      await onlyAsRead(tx, id, read);
+      return tx<Question[]>`
       UPDATE questions
       SET
-        category_id = CASE WHEN ${data.categoryId !== undefined} THEN ${data.categoryId ?? ''} ELSE category_id END,
+        ${data.categoryId !== undefined ? tx`category_id = ${data.categoryId},` : tx``}
         type = CASE WHEN ${data.type !== undefined} THEN ${data.type ?? ''} ELSE type END,
         difficulty = CASE WHEN ${data.difficulty !== undefined} THEN ${data.difficulty ?? ''} ELSE difficulty END,
         status = CASE WHEN ${data.status !== undefined} THEN ${data.status ?? ''} ELSE status END,
@@ -326,7 +345,8 @@ export const questionsRepo = {
         updated_at = NOW()
       WHERE id = ${id}
       RETURNING *
-    `);
+    `;
+    });
     return question ?? null;
   },
 
@@ -348,9 +368,11 @@ export const questionsRepo = {
   async updateWithPayload(
     id: string,
     data: UpdateQuestionData,
-    payload: Json
+    payload: Json,
+    read?: AsRead
   ): Promise<QuestionWithPayload | null> {
     return bankChange(async (tx) => {
+      await onlyAsRead(tx, id, read);
       // Only bind category_id when provided so an empty-string uuid is never
       // cast (which errors); other columns keep the preserve-when-undefined CASE.
       const categoryIdSet = data.categoryId !== undefined
@@ -390,13 +412,16 @@ export const questionsRepo = {
     });
   },
 
-  async updateStatus(id: string, status: string): Promise<Question | null> {
-    const [question] = await bankChange((tx) => tx<Question[]>`
+  async updateStatus(id: string, status: string, read?: AsRead): Promise<Question | null> {
+    const [question] = await bankChange(async (tx) => {
+      await onlyAsRead(tx, id, read);
+      return tx<Question[]>`
       UPDATE questions
       SET status = ${status}, updated_at = NOW()
       WHERE id = ${id}
       RETURNING *
-    `);
+    `;
+    });
     return question ?? null;
   },
 

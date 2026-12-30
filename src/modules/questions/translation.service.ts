@@ -1,8 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import type { I18nField, Json } from '../../db/types.js';
-import { isDeepStrictEqual } from 'node:util';
-import { questionsRepo } from './questions.repo.js';
+import { holdAsRead, questionsRepo, type AsRead } from './questions.repo.js';
 import { categoriesRepo } from '../categories/categories.repo.js';
 import {
   getTranslationProvider,
@@ -47,6 +46,19 @@ function stripEmptyTranslations(node: Json): Json {
     return out as Json;
   }
   return node;
+}
+
+/** Pure: `raw` with the texts in one language that `done` has and it lacks (and the answers accepted in it), all else as it is. */
+export function withLanguage(raw: Json, done: Json, language: string): Json {
+  if (Array.isArray(raw) && Array.isArray(done)) {
+    const more = done.length > raw.length && done.every((x) => typeof x === 'string') ? done.slice(raw.length) : [];
+    return [...raw.map((x, i) => (done[i] === undefined ? x : withLanguage(x as Json, done[i] as Json, language))), ...more] as Json;
+  }
+  if (!raw || !done || typeof raw !== 'object' || typeof done !== 'object' || Array.isArray(raw) || Array.isArray(done)) return raw;
+  const out: Record<string, Json> = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, withLanguage(v as Json, (done as Record<string, Json>)[k] ?? null, language)]));
+  const text = (done as Record<string, Json>)[language];
+  if (typeof text === 'string' && typeof out.en === 'string' && !out[language]) out[language] = text;
+  return out as Json;
 }
 
 function parseQuestionPayload(raw: Json | null): QuestionPayload | null {
@@ -332,6 +344,8 @@ export const translationService = {
       prompt: I18nField;
       explanation: I18nField | null;
       payload: QuestionPayload | null;
+      raw: Json | null;
+      read: AsRead;
       translationDescriptors: TranslationFieldDescriptor[];
     }> = [];
 
@@ -362,6 +376,8 @@ export const translationService = {
         prompt,
         explanation,
         payload,
+        raw: q.payload,
+        read: { questionAt: q.questionAt, payloadAt: q.payloadAt },
         translationDescriptors: descriptors,
       });
     }
@@ -391,7 +407,10 @@ export const translationService = {
 
           try {
             const refused = await applyTranslation(original, t);
-            if (refused.length === 0) translated++;
+            if (refused === 'changed') {
+              skipped++;
+              logger.info({ questionId: t.id }, 'A question changed while it was translated: nothing was stored, the next round translates it as it is now');
+            } else if (refused.length === 0) translated++;
             else {
               failed++;
               logger.warn({ questionId: t.id, refused }, 'A Georgian translation with a broken or missing text was not stored');
@@ -576,8 +595,8 @@ export const translationService = {
       return node;
     };
 
-    const rows = await sql<{ id: string; prompt: Json | null; explanation: Json | null; payload: Json | null; payload_is_string: boolean }[]>`
-      SELECT DISTINCT ON (q.id) q.id, q.prompt, q.explanation, qp.payload,
+    const rows = await sql<Array<AsRead & { id: string; prompt: Json | null; explanation: Json | null; payload: Json | null; payload_is_string: boolean }>>`
+      SELECT DISTINCT ON (q.id) q.id, q.prompt, q.explanation, qp.payload, q.updated_at::text AS "questionAt", qp.updated_at::text AS "payloadAt",
              (qp.payload IS NOT NULL AND jsonb_typeof(qp.payload) = 'string') AS payload_is_string
       FROM questions q
       JOIN agents.tasks t ON t.published_question_id = q.id
@@ -588,20 +607,24 @@ export const translationService = {
     for (const row of rows) {
       const prompt = wipeKa(parseI18nField(row.prompt));
       const explanation = row.explanation ? wipeKa(parseI18nField(row.explanation)) : null;
-      await sql`UPDATE questions SET prompt = ${sql.json(prompt as Json)}, explanation = ${explanation ? sql.json(explanation as Json) : null}, updated_at = now() WHERE id = ${row.id}`;
-      if (row.payload != null) {
-        let payload = row.payload as unknown;
-        if (row.payload_is_string) {
-          try { payload = JSON.parse(payload as string); } catch { payload = null; }
-        }
-        if (payload) {
-          const wiped = wipeKa(payload);
-          // write back in the SAME encoding the row used (some June rows are double-encoded)
-          const out = row.payload_is_string ? JSON.stringify(wiped) : wiped;
-          await sql`UPDATE question_payloads SET payload = ${sql.json(out as Json)} WHERE question_id = ${row.id}`;
-        }
+      let payload = row.payload as unknown;
+      if (row.payload_is_string) {
+        try { payload = JSON.parse(payload as string); } catch { payload = null; }
       }
-      ids.push(row.id);
+      const wiped = payload ? wipeKa(payload) : null;
+      // write back in the SAME encoding the row used (some June rows are double-encoded)
+      const out = wiped && row.payload_is_string ? JSON.stringify(wiped) : wiped;
+      // One statement asks and writes: walking all of them takes a while, and one that was published or corrected meanwhile
+      // keeps its Georgian.
+      const done = await bankChange((tx) => tx`
+        WITH still AS (
+          SELECT q.id FROM questions q LEFT JOIN question_payloads p ON p.question_id = q.id
+           WHERE q.id = ${row.id} AND q.status = 'draft' AND q.updated_at = ${row.questionAt}::text::timestamptz AND p.updated_at IS NOT DISTINCT FROM ${row.payloadAt}::text::timestamptz
+             FOR UPDATE OF q),
+        answers AS (
+          UPDATE question_payloads p SET payload = ${sql.json(out as Json)} FROM still WHERE p.question_id = still.id AND ${out !== null})
+        UPDATE questions q SET prompt = ${sql.json(prompt as Json)}, explanation = ${explanation ? sql.json(explanation as Json) : null}, updated_at = now() FROM still WHERE q.id = still.id RETURNING q.id`);
+      if (done.length > 0) ids.push(row.id);
     }
     return ids;
   },
@@ -664,10 +687,12 @@ async function applyTranslation(
     prompt: I18nField;
     explanation: I18nField | null;
     payload: QuestionPayload | null;
+    raw: Json | null;
+    read: AsRead;
     translationDescriptors: TranslationFieldDescriptor[];
   },
   translation: TranslationOutput
-): Promise<string[]> {
+): Promise<string[] | 'changed'> {
   /** Broken words and missing texts: with one of them nothing of the question is stored, half a language is worse than none. */
   const refused: string[] = [];
   // The provider response crosses a JSON boundary — a malformed reply can put an
@@ -890,33 +915,16 @@ async function applyTranslation(
     }
   }
 
-  // Execute both updates in a single transaction for atomicity
-  await bankChange(async (tx) => {
-    await tx.unsafe(
-      `UPDATE questions
-       SET prompt = $1::jsonb,
-           explanation = $2::jsonb,
-           updated_at = NOW()
-       WHERE id = $3`,
-      [
-        // pass OBJECTS — the driver JSON-serializes params bound to jsonb once;
-        // pre-stringifying double-encodes and stores a jsonb STRING (the bug
-        // behind every double-encoded prompt/payload row)
-        newPrompt,
-        newExplanation ?? null,
-        original.id,
-      ]
-    );
-
-    if (newPayload && !isDeepStrictEqual(newPayload, original.payload)) {
-      await tx.unsafe(
-        `UPDATE question_payloads
-         SET payload = $1::jsonb,
-             updated_at = NOW()
-         WHERE question_id = $2`,
-        [newPayload, original.id]
-      );
+  // The translator took a while: what somebody corrected or published meanwhile is not written over. And only the
+  // new texts are added to what is stored, which may hold more than the schema here knows.
+  const raw = typeof original.raw === 'string' ? JSON.parse(original.raw) as Json : original.raw;
+  const stored = await bankChange(async (tx) => {
+    if (!(await holdAsRead(tx, original.id, original.read))) return false;
+    await tx`UPDATE questions SET prompt = ${sql.json(newPrompt as Json)}, explanation = ${newExplanation ? sql.json(newExplanation as Json) : null}, updated_at = NOW() WHERE id = ${original.id}`;
+    if (raw && newPayload && translatedEntries.length > 0) {
+      await tx`UPDATE question_payloads SET payload = ${sql.json(withLanguage(raw, newPayload as unknown as Json, TARGET_LOCALE))}, updated_at = NOW() WHERE question_id = ${original.id}`;
     }
+    return true;
   });
-  return refused;
+  return stored ? refused : 'changed';
 }

@@ -19,6 +19,7 @@ import type {
   QuestionType,
   AgentSchedule,
   AgentReviewItem,
+  ApproveQuestionBody,
 } from './agents.schemas.js';
 
 // A group of review items sharing a source + topic (e.g. "daily · Juventus").
@@ -400,6 +401,7 @@ export const agentsService = {
       topic: r.topic,
       feedsChallenges: feedsFor(r.type, r.category_id, r.payload),
       createdAt: r.created_at,
+      seen: { questionAt: r.questionAt, payloadAt: r.payloadAt },
     }));
     // group by source then topic, so the editor sees "Daily · Juventus (3)" etc.
     const byKey = new Map<string, ReviewGroup>();
@@ -420,7 +422,8 @@ export const agentsService = {
     return { count: await agentsRepo.reviewQueueCount() };
   },
 
-  async approveQuestion(questionId: string): Promise<void> {
+  /** `seen`: the versions the person had on the screen, as the review queue gave them. A screen from before does not say; then what is read here counts. */
+  async approveQuestion(questionId: string, seen?: ApproveQuestionBody['seen']): Promise<void> {
     // Review approval is a publish path — it must pass the same deterministic
     // gate as every other status flip to published.
     const question = await agentsRepo.draftAsRead(questionId);
@@ -435,7 +438,7 @@ export const agentsService = {
       throw new BadRequestError(`Question fails publish validation: ${formatIssues(issues)}`);
     }
     // Only as it was read here: what somebody changed meanwhile passed no gate.
-    const ok = await agentsRepo.publishAsRead(questionId, question);
+    const ok = await agentsRepo.publishAsRead(questionId, seen ?? question);
     if (!ok) throw new ConflictError('It was changed or reviewed while you approved it: look at it again');
   },
 

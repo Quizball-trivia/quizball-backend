@@ -1,4 +1,5 @@
 import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { BROKEN_NOTE } from '../questions/broken-words.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addDays, dayNumber } from '../pistas/pistas.days.js';
@@ -256,7 +257,9 @@ async function assemble(game: DayGame): Promise<string[]> {
         SELECT id, number, game, status, difficulty, subject, checked, localized, note, used_on, created_at, updated_at
           FROM harness.day_rounds WHERE game = ${game} AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
       const drop = async (row: { id: string }, why: string) => {
-        await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
+        // A word that looks broken can be a false stop: the round stays, with the reason, until the word is allowed (words.allowed) or corrected.
+        if (why.includes(BROKEN_NOTE)) await tx`UPDATE harness.day_rounds SET note = ${why.slice(0, 1000)} WHERE id = ${row.id} AND note IS DISTINCT FROM ${why.slice(0, 1000)}`;
+        else await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
       };
       // Minuto: a round is one goal, stored through Minuto's own seed.
       if (game === 'minuto') {

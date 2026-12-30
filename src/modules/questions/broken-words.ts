@@ -27,12 +27,12 @@ const PRESS: Record<string, Set<string>> = {
 /** Abbreviations a language may put its own ending or prefix on (VARის, الـVAR). Any other capitals in front of its letters are a broken word. */
 const SHORT = words(
   'UEFA FIFA FA FC PSG PSV MLS AC PFA DFB CF AS CP EURO RB HSV MVP VAR AFC FWA BBC BVB DFL VfB MSN SC CONCACAF FK CAF QPR ACF KNVB OGC RC LOSC VfL BSC CONMEBOL ' +
-    'SPAL SSC WSL UNFP SV CA EFL AIC AZ IFFHS UCL NASL COVID QSI RCD RCDE UNAM CD LAFC ESPN OFC LDU AFA CBF FIGC CAS IFK PL USA DC NFL NBA UNICEF ISL TSV TV TFF USMNT AIK NWSL AFCON CEO CSKA IFAB',
+    'SPAL SSC WSL UNFP SV CA EFL AIC AZ IFFHS UCL NASL COVID QSI RCD RCDE UNAM CD LAFC ESPN OFC LDU AFA CBF FIGC CAS IFK PL USA DC NFL NBA UNICEF ISL TSV TV TFF USMNT AIK NWSL AFCON CEO CSKA IFAB UEL UECL EPL',
 );
 /** Clubs the Arabic press writes in Latin letters, with a prefix, also where the English sentence calls them something else. */
 const CLUBS = words('ajax arsenal atalanta barcelona bayern benfica celtic chelsea everton feyenoord inter juventus lazio liverpool milan napoli porto rangers roma sevilla sporting valencia villarreal');
 const PREFIX_AR = /^[وفبكل]{0,2}(?:ال|لل)?ـ*$/;
-const ENDING: Record<string, RegExp> = { ka: /^(?:ი|ს|ის|მა|მ|ში|ზე|ით|ად|თან|სთან|დან|იდან|გან|ისგან|თვის|ისთვის|ც)$/u, ru: /^(?:а|у|е|ы|ом|ов|ам|ами|ах)$/u };
+const ENDING: Record<string, RegExp> = { ka: /^(?:ი|ს|ის|მა|მ|ში|ზე|ით|ად|თან|სთან|დან|იდან|გან|ისგან|თვის|სთვის|ისთვის|სთან|სგან|სკენ|ც)$/u, ru: /^(?:а|у|е|ы|ом|ов|ам|ами|ах)$/u };
 /** Quoted and bracketed text may be the foreign original: a slogan, a nickname, a title. */
 const ORIGINAL = /«[^»]*»|„[^“”"]*[“”"]|“[^”]*”|"[^"]*"|\([^)]*\)|‘[^’]*’|(?<!(?!ـ)\p{L})'(?:[^']|'(?=\p{L}))*'(?!\p{L})/gu;
 const WORD = /[\p{L}\p{M}]+/gu;
@@ -41,7 +41,7 @@ const LATIN_PHRASE = /(?<![\p{L}\p{M}])[\p{Script=Latin}\p{M}]+(?:(?:[’'-]|\s+
 const NOT_WORDS = /[\w.-]+\.(?:com|net|org|io)\b|\b[\w.-]+\/[\w.-]*_[\w./-]*|\d-on-\d/gi;
 /** Terms the press leaves as they are: only where the English sentence has them too. The last ones in Greek only. */
 const TERMS: ReadonlyArray<[term: RegExp, english: RegExp, lang?: string]> = [
-  [/\bfair play\b/gi, /\bfair[ -]play\b/], [/\bcum laude\b/gi, /\bcum laude\b/],
+  [/\bfair[ -]play\b/gi, /\bfair[ -]play\b/], [/\bhat[ -]?tricks?\b/gi, /\bhat[ -]?tricks?\b/], [/\bcum laude\b/gi, /\bcum laude\b/],
   [/\bfair catch\b/gi, /\bfair catch\b/, 'el'], [/\bfish and chips\b/gi, /\bfish and chips\b/, 'el'], [/\bjuniors\b/gi, /\bjuniors?\b/, 'el'],
   [/(?<=\d )(?:not out|runs)\b/gi, /\d+(?: not out|[ -]runs?)\b/, 'el'],
 ];
@@ -69,6 +69,8 @@ const spoiled = (text: string, lang: string, english: string): string[] => text.
 /** The round of a cup in English: translators into languages with Latin letters left it in the titles of matches. */
 const ROUND = /\b(?:semi|quarter)-?finals\b|\b(?:1st|2nd) leg\b/giu;
 
+/** "Mbappé" and "Mbappe" are one name. */
+const bare = (w: string): string => w.normalize('NFD').replace(/\p{M}/gu, '').normalize('NFC');
 const wordsOf = (s: string): string[] => s.normalize('NFC').match(WORD) ?? [];
 
 /** Words a person passed after a false stop (`words.allowed` in harness.policies), in every language. */
@@ -81,7 +83,7 @@ const mixed = (w: string): boolean => (LATIN.test(w) && strange(w)) || Object.va
 function glued(w: string, lang: string, english: ReadonlySet<string>): boolean {
   const latin = w.replace(/[^\p{Script=Latin}]/gu, '');
   if (lang === 'ar') return w.endsWith(latin) && PREFIX_AR.test(w.slice(0, -latin.length).replace(/\p{M}/gu, ''))
-    && (ANYWHERE.has(latin) || (/^\p{Lu}/u.test(latin) && (latin.length === 1 || SHORT.has(latin) || english.has(latin.toLowerCase()) || CLUBS.has(latin.toLowerCase()))));
+    && (ANYWHERE.has(latin) || (/^\p{Lu}/u.test(latin) && (latin.length === 1 || SHORT.has(latin) || english.has(latin.toLowerCase()) || [...english].some((e) => bare(e) === bare(latin.toLowerCase())) || CLUBS.has(latin.toLowerCase()))));
   return w.startsWith(latin) && SHORT.has(latin) && Boolean(ENDING[lang]?.test(w.slice(latin.length)));
 }
 
@@ -115,9 +117,10 @@ export function everyBrokenWord(text: string, lang: string, en = ''): string[] {
 /** Each of them once. */
 export const brokenWords = (text: string, lang: string, en = ''): string[] => [...new Set(everyBrokenWord(text, lang, en))];
 
+export const BROKEN_NOTE = 'not a word of the language';
 /** What is said to a person or an agent about them. */
 export const brokenNote = (words: readonly string[]): string =>
-  `not a word of the language: ${[...new Set(words)].slice(0, 5).map((w) => `"${w}"`).join(', ')} (letters of another alphabet, or a foreign word left in the sentence)`;
+  `${BROKEN_NOTE}: ${[...new Set(words)].slice(0, 5).map((w) => `"${w}"`).join(', ')} (letters of another alphabet, or a foreign word left in the sentence)`;
 
 /** The broken words of every translated text inside a question, a day or a pool entry, with the place of each. */
 export function brokenTexts(node: unknown, path = '', look = brokenWords): Array<{ path: string; words: string[] }> {

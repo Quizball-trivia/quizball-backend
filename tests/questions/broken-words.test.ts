@@ -129,5 +129,16 @@ test('known limit: English left beside a name in Latin letters passes, since a s
 test('the rule is the one the agents have', () => {
   // Changed it? Change the copy of the agents (src/harness/broken-words.ts) alike, and this mark in both tests.
   const shared = readFileSync('src/modules/questions/broken-words.ts', 'utf8').split('\n').filter((line, i) => i !== 1).join('\n').split('\n/** The broken words by language')[0]!.trim();
-  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('fc4778b0d109');
+  expect(createHash('sha256').update(shared).digest('hex').slice(0, 12)).toBe('b066c5683332');
+});
+
+test('press words with a hyphen, long Georgian endings, and names written with other accents or a prefix stay', () => {
+  for (const [text, lang, en] of [
+    ['Ο Μορλάκης πέτυχε hat-trick.', 'el', 'Morlakis scored a hat-trick.'],
+    ['Вортак получил приз fair-play.', 'ru', 'Vortak won the fair play award.'],
+    ['ეს UEFAსთვის პირველია.', 'ka', 'A first for UEFA.'],
+    ['سجل فورتاك وVortaké هدفين.', 'ar', 'Two goals by Vortak and Vortake.'],
+    ['في الدوري والـUEL.', 'ar', 'In the league and the Europa League.'],
+  ] as const) expect(brokenWords(text, lang, en), text).toEqual([]);
+  expect(brokenWords('Вортак сделал hat-trick.', 'ru', 'Vortak scored three.')).toEqual(['hat', 'trick']);
 });

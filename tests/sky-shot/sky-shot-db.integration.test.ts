@@ -97,6 +97,15 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
     expect(days.map((d) => d.day)).toEqual(['2026-12-21', '2026-12-22', '2026-12-23']);
   });
 
+  it('fills what it can when fewer questions are ready than the days ahead need, and says how many are missing', async () => {
+    for (let n = 0; n < 16; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
+    const ahead = () => buildDays(db.sql as never, { count: 0, ahead: 30, dryRun: false, now: NOW });
+    expect(await ahead()).toMatchObject({ built: 2, from: '2026-12-21', through: '2026-12-22', left: 2, missing: 28 });
+    expect(await ahead()).toMatchObject({ built: 0, ready: 2, left: 2, missing: 28 });
+    for (let n = 16; n < 21; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
+    expect(await ahead()).toMatchObject({ built: 1, from: '2026-12-23', left: 0, missing: 27 });
+  });
+
   it('never deals a builder question nobody reviewed, even one Ready since before the review rule', async () => {
     for (let n = 0; n < 7; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);
     expect(await hq().buildDays(5)).toMatchObject({ built: 1 });

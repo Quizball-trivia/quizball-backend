@@ -786,7 +786,7 @@ const configSchema = z.object({
   ANSWER_CHECK_DAILY_RECALLS: z.coerce.number().int().min(0).default(20_000),
   ANSWER_CHECK_DAILY_SEARCHES: z.coerce.number().int().min(0).default(500),
   /** Sky Shot days kept built ahead from today, every hour, from reviewed questions in the library; 0 = off (HQ builds them). */
-  SKY_SHOT_DAYS_AHEAD: z.coerce.number().int().min(0).max(60).default(14),
+  SKY_SHOT_DAYS_AHEAD: z.coerce.number().int().min(0).max(60).default(30),
   /** Whether checked answers are looked at again and added to the lists by themselves. Off: they wait for HQ. */
   ANSWER_LEARNING_ENABLED: z.enum(['true', 'false']).default('true').transform((value) => value === 'true'),
 

@@ -58,7 +58,8 @@ export async function lockContent(tx: Sql): Promise<void> {
   await tx`SELECT pg_advisory_xact_lock(hashtext(${SKY_SHOT_CONTENT_LOCK}))`;
 }
 
-export interface BuildOutcome { ready: number; from: string | null; through: string | null; built: number; stored: number }
+/** `left`: ready questions no day has used after this. `missing`: days that were asked for and are not there, for want of questions. */
+export interface BuildOutcome { ready: number; from: string | null; through: string | null; built: number; stored: number; left: number; missing: number }
 
 /**
  * Pure: the first day to build: the day after the last stored one, but never a day that is already over. `from` names a
@@ -91,7 +92,7 @@ async function storedAmong(sql: Sql, days: readonly string[]): Promise<Set<strin
 export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean; now: Date; from?: string; ahead?: number }): Promise<BuildOutcome> {
   const today = releaseDay(opts.now);
   const wanted = opts.ahead === undefined ? null : aheadDays(today, opts.ahead);
-  if (wanted && (await storedAmong(sql, wanted)).size === wanted.length) return { ready: 0, from: null, through: null, built: 0, stored: -1 };
+  if (wanted && (await storedAmong(sql, wanted)).size === wanted.length) return { ready: 0, from: null, through: null, built: 0, stored: -1, left: 0, missing: 0 };
   return sql.begin(async (transaction) => {
     const tx = transaction as unknown as Sql;
     await lockContent(tx);
@@ -104,7 +105,7 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       const first = nextBuildDay(last, today, opts.from);
       days = Array.from({ length: opts.count }, (_, i) => addDays(first, i));
     }
-    const outcome: BuildOutcome = { ready: 0, from: null, through: null, built: 0, stored };
+    const outcome: BuildOutcome = { ready: 0, from: null, through: null, built: 0, stored, left: 0, missing: 0 };
     // Another server stored the missing day first.
     if (days.length === 0) return wanted ? { ...outcome, stored: -1 } : outcome;
     // Unused ready questions only (used ones are matched in the database), the owner's first, then in library order.
@@ -128,6 +129,8 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       outcome.through = day;
       outcome.built += 1;
     }
+    outcome.left = ready.length - outcome.built * KICKS_PER_DAY;
+    outcome.missing = days.length - outcome.built;
     return outcome;
   }) as Promise<BuildOutcome>;
 }

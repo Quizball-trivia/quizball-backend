@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
 const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
@@ -167,6 +167,12 @@ describe('a day that is not there', () => {
 });
 
 describe('days ahead', () => {
+  it('Sky Shot wants questions when its days and its unused questions together last less than three weeks', () => {
+    expect(skyQuestionsWanted(13, 56)).toBeNull();
+    expect(skyQuestionsWanted(13, 55)).toBe(56);
+    expect(skyQuestionsWanted(26, 2)).toBeNull();
+    expect(skyQuestionsWanted(20, 6)).toBe(7);
+  });
   it('wants what the policy says, never past the end of the calendar', () => {
     expect(wantedDays('pistas', { calendarEnds: null }, 30, '2099-03-10')).toBe(30);
     expect(wantedDays('pistas', { calendarEnds: null }, undefined, '2099-03-10')).toBe(21);

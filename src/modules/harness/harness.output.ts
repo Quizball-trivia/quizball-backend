@@ -161,8 +161,13 @@ const NAMES: Readonly<Record<string, string>> = { conexiones: 'Connections', 'da
 const DAY_AGENTS: Readonly<Record<string, readonly string[]>> = { pistas: ['day-builder', 'fact-checker', 'localizer', 'locale-checker'], minuto: ['day-builder', 'fact-checker', 'localizer', 'locale-checker'] };
 const MAKER_OF: Readonly<Record<string, string>> = { darts501: 'darts-days', 'sky-shot': 'sky-shot-days' };
 const DARTS_AHEAD = 30;
-/** Questions Sky Shot should have ready beside its stored days: a week. */
-const SKY_LIBRARY = 7 * KICKS_PER_DAY;
+/** Sky Shot is short of questions when its stored days and its unused questions together last less than this. */
+const SKY_SUPPLY_DAYS = 21;
+/** Pure: how many unused questions Sky Shot should have beside the days it has stored; null: enough is there. */
+export function skyQuestionsWanted(daysLeft: number, unused: number): number | null {
+  const want = Math.max(0, SKY_SUPPLY_DAYS - daysLeft) * KICKS_PER_DAY;
+  return unused < want ? want : null;
+}
 
 /** Pure: how many days ahead a game should have, never past the end of its calendar. */
 export function wantedDays(game: string, row: Pick<RunwayRow, 'calendarEnds'>, policy: unknown, today: string): number {
@@ -617,19 +622,23 @@ async function look(now: Date): Promise<OutputBoard> {
     const row = runway.find((r) => r.key === g.key)!;
     const d = days.get(g.key);
     const want = wantedDays(g.key, row, policy.get(`days.${g.key}.ahead`), today);
+    // Too few questions for one more day of Sky Shot is said of its questions, below, and only once that is near.
+    const waits = g.key === 'sky-shot' && row.library !== undefined && row.library.unused < KICKS_PER_DAY;
     return {
-      ...base, key: g.key, name: NAMES[g.key] ?? g.label, unit: ['day', 'days'], quietHours: 36, lastAt: d?.last ?? null, have: row.daysLeft, want, wantedSince: shortSince(row.daysLeft, want, today, latest(setAt.get(`days.${g.key}.ahead`) ?? null, setAt.get(`days.${g.key}.store`) ?? null)),
+      ...base, key: g.key, name: NAMES[g.key] ?? g.label, unit: ['day', 'days'], quietHours: 36, lastAt: d?.last ?? null, have: row.daysLeft, want, wantedSince: waits ? null : shortSince(row.daysLeft, want, today, latest(setAt.get(`days.${g.key}.ahead`) ?? null, setAt.get(`days.${g.key}.store`) ?? null)),
       waiting: d?.open ?? 0, waitingSince: d?.oldest ?? null, turnedDown: d?.down ?? 0, agents: DAY_AGENTS[g.key] ?? [], byHq: !(g.key in MAKER_OF), maker: MAKER_OF[g.key], says: words(MAKER_OF[g.key]),
       on: hqMakesDays(g.key, policy.get(`days.${g.key}.store`)),
     };
   });
   const [kick, types, goals, person, refused, ttt, duels, sky] = ['kick-off', 'types', 'goals', 'goals-person', 'refused', 'ttt', 'duels', 'sky'].map((k) => line.get(k));
-  const library = runway.find((r) => r.key === 'sky-shot')?.library;
+  const skyDays = runway.find((r) => r.key === 'sky-shot');
+  const library = skyDays?.library;
+  const skyWant = skyQuestionsWanted(skyDays?.daysLeft ?? 0, library?.unused ?? 0);
   const wants: Record<string, boolean> = {
     'kick-off': (on('classic.kick_off.on') || on('content_write.zone_match.on')) && (stock.kickOff > 0 || (kick?.waiting ?? 0) > 0),
     'daily-challenges': on('types.on') && (stock.types > 0 || (types?.waiting ?? 0) > 0),
     'guess-the-goal': on('goals.on') && (stock.goals > 0 || (goals?.waiting ?? 0) > 0),
-    'sky-shot-questions': (library?.unused ?? 0) < SKY_LIBRARY,
+    'sky-shot-questions': skyWant !== null,
     'football-grid': (ttt?.waiting ?? 0) > 0,
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
@@ -647,7 +656,7 @@ async function look(now: Date): Promise<OutputBoard> {
     of('kick-off', kick, { name: 'Kick Off', unit: ['question', 'questions'], quietHours: 36, on: on('classic.kick_off.on') || on('content_write.zone_match.on'), byHq: true, agents: ['content-planner', 'question-maker', 'quality-judge', 'fact-checker', 'localizer', 'locale-checker'] }),
     of('daily-challenges', types, { name: 'Daily Challenges', unit: ['question', 'questions'], quietHours: 48, on: on('types.on'), byHq: true, agents: ['quality-reader', 'answer-checker-claude', 'fact-checker', 'localizer', 'locale-checker'] }),
     of('guess-the-goal', goals, { name: 'Guess the Goal', unit: ['goal', 'goals'], quietHours: 72, on: on('goals.on'), byHq: true, agents: ['goal-analyst', 'goal-checker', 'fact-checker'], forPerson: person?.waiting && person.oldest ? { n: person.waiting, since: person.oldest } : null }),
-    of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: SKY_LIBRARY, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
+    of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: skyWant, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
     of('football-grid', ttt, { name: 'Tic Tac Toe answers', unit: ['answer', 'answers'], quietHours: 96, maker: 'ttt-morning-live', says: words('ttt-morning-live') }),
     of('refused-answers', refused, { name: 'Answers players typed', unit: ['answer', 'answers'], quietHours: 48, on: on('refusals.on'), byHq: true, agents: ['refusal-reader-codex', 'refusal-reader-claude'], maker: 'refused-answers', says: words('refused-answers') }),
     { ...base, key: 'football-treble', name: 'Football Treble', unit: ['list of footballers', 'lists of footballers'], maker: 'treble-men', on: isRoomGameEnabled('football_treble'), agents: ['quality-reader'],

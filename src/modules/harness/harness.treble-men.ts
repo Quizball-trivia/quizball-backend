@@ -176,7 +176,7 @@ export const trebleMen = {
       active.roster,
       transfers.map((t) => ({ name: t.name, fromClub: t.from_club, toClub: t.to_club, day: t.day, dayKind: t.day_kind, state: t.state, sentAt: t.sent_at.toISOString() })),
       clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status, updatedAt: c.updated_at.toISOString() })),
-      { rosterDay, today, aliases },
+      { rosterDay, rosterAt: active.at.toISOString(), today, aliases },
     );
     return { listId: active.id, moved, unplaced };
   },

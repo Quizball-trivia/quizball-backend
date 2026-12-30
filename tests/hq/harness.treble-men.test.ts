@@ -339,6 +339,17 @@ describe('a new list of footballers', () => {
       { id: 'ENG-2', name: 'Vento ENG 2', league: 'ENG', club: 'Al Zorb', nowClub: 'CF Quarn', day: null, why: 'now at CF Quarn' },
     ]);
     expect(agedRes.unplaced).toEqual([]);
+    // With the moment the list came in, a row changed later on the same day speaks as well.
+    const sameDay = checkRosterClubs(
+      agedRoster,
+      [],
+      [
+        { name: 'Vento ENG 0', currentClub: 'CF Quarn', activeStatus: 'active', updatedAt: '2026-12-28T11:59:00Z' },
+        { name: 'Vento ENG 1', currentClub: 'CF Quarn', activeStatus: 'active', updatedAt: '2026-12-28T20:00:00Z' },
+      ],
+      { rosterDay: '2026-12-28', rosterAt: '2026-12-28T12:00:00Z', today: '2026-12-30', aliases },
+    );
+    expect(sameDay.moved.map((m) => m.id)).toEqual(['ENG-1']);
   });
 });
 
@@ -476,10 +487,11 @@ describe.skipIf(!url)('the lists, on real Postgres', () => {
       leaderboardClubs.resetForTests();
       // Before transfer date (2026-12-29): future transfer is NO alarm and every club on the roster is placed
       expect(await trebleMen.staleClubs(db.sql as never, '2026-12-29')).toEqual({ listId: 'roster-2026-12-28', moved: [], unplaced: [] });
-      // Stale football_players row (updated_at before roster-2026-12-28) -> silence; newer row -> alarm
+      // Stale football_players row (updated_at before the list came in) -> silence; newer row -> alarm
+      await db.sql`UPDATE room_pool SET created_at = '2026-12-29T09:00:00Z' WHERE game = 'football_treble' AND item_id = 'roster-2026-12-28'`;
       await db.sql`
         INSERT INTO public.football_players (name, current_club, active_status, updated_at) VALUES
-          ('Vento GER 0', 'Velmar City', 'active', '2026-09-20T12:00:00Z'),
+          ('Vento GER 0', 'Velmar City', 'active', '2026-12-29T08:59:00Z'),
           ('Vento GER 1', 'Velmar City', 'active', '2026-12-29T10:00:00Z')`;
       const fpRes = await trebleMen.staleClubs(db.sql as never, '2026-12-30');
       expect(fpRes.moved).toEqual([

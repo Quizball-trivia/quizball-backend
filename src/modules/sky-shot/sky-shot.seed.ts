@@ -60,12 +60,12 @@ export async function countUnused(db: Sql): Promise<number> {
     SELECT q.id, md5(q.content::text) AS hash FROM sky_shot_questions q WHERE q.status = 'ready'
       AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
   const unread = rows.filter((row) => !verdicts.has(keyOf(row))).map((row) => row.id);
-  let read: Hashed[] = [];
+  const read: Array<Pick<Hashed, 'id' | 'hash'>> = [];
   for (let at = 0; at < unread.length; at += CHECK_AT_ONCE) {
     const questions = await db<Hashed[]>`
       SELECT id, content, md5(content::text) AS hash FROM sky_shot_questions WHERE id = ANY(${unread.slice(at, at + CHECK_AT_ONCE)}) AND status = 'ready'`;
     for (const question of questions) await playableNow(question);
-    read = [...read, ...questions.map(({ id, hash }) => ({ id, hash, content: null }))];
+    read.push(...questions.map(({ id, hash }) => ({ id, hash })));
   }
   // What no row names any more is forgotten.
   const keys = new Set([...rows, ...read].map(keyOf));
@@ -158,6 +158,7 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       ORDER BY (q.source = 'owner') DESC, q.seq`;
     const ready: SkyShotPrompt[] = [];
     for (const row of rows) {
+      await yieldToGames();
       const prompt = reviewedEnough(row) && (await playableNow(row)) ? promptOf(row) : null;
       if (prompt) ready.push(prompt);
     }

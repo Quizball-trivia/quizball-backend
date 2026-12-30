@@ -66,7 +66,12 @@ export function* problemSteps(id: string, given: QuestionContent): Generator<voi
     const example = content.answers.find((a) => missing.some((locale) => !a.name[locale]));
     problems.push(`Missing in ${missing.join(', ')}${example ? ` (for example "${example.name.en}")` : ' (the question)'}`);
   }
-  const broken = brokenTexts({ question: content.question, answers: content.answers.map((a) => a.name) })[0];
+  let [broken] = brokenTexts(content.question, 'question');
+  for (const [at, a] of content.answers.entries()) {
+    if (broken) break;
+    if (at % ANSWERS_AT_ONCE === ANSWERS_AT_ONCE - 1) yield;
+    [broken] = brokenTexts(a.name, `answers[${at}]`);
+  }
   if (broken) problems.push(`${broken.path}: ${brokenNote(broken.words)}`);
   if (!content.answers.some((a) => a.tier === 0)) problems.push('No answer is marked as the obvious one (rarity 0)');
   return problems.slice(0, 12);

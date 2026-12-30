@@ -40,15 +40,13 @@ export function listedSpelling<T>(names: FootballerNames | null, given: string, 
   if (!names || key.length < LISTED_MIN_LETTERS) return null;
   const own = names[from]?.(key) ?? [];
   if (own.length === 0) return null;
-  // Listed for another man everywhere, or a club's or a country's own name: never his only here.
-  if (from === 'inPlace') {
-    const records = new Set(own.flatMap((pid) => names.player?.(pid)?.records ?? [pid]));
-    if ((names.spelled?.(key) ?? []).some((pid) => !records.has(pid)) || isTeamName(given)) return null;
-  }
+  if (from === 'inPlace' && (isTeamName(given) || isTeamName(key))) return null;
   const his = new Set(mine(own));
   if (his.size !== 1) return null;
   const [him] = his;
   for (const other of called(key)) if (other !== him) return null;
-  if (holdersOfText(names, key).some((pid) => !own.includes(pid))) return null;
+  // Whoever else the text is listed for here is not on the list, but it may still be his name, or his everywhere.
+  const records = new Set(own.filter((pid) => [...mine([pid])].includes(him!)).flatMap((pid) => names.player?.(pid)?.records ?? [pid]));
+  if ([...holdersOfText(names, key), ...(from === 'inPlace' ? names.spelled?.(key) ?? [] : [])].some((pid) => !records.has(pid))) return null;
   return unread(given) && unread(key) ? him! : null;
 }

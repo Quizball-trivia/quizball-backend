@@ -68,6 +68,7 @@ export const footballGridNamesakes: FootballGridNameUniverse = {
   },
   // Only a process that warms the index waits for it (tests and tools read the Grid releases alone, as before).
   pending: () => warmedAt > 0 && index === null && Date.now() - warmedAt < GATE_MS,
+  complete: () => index !== null,
 };
 
 /**

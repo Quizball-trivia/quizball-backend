@@ -88,6 +88,16 @@ describe('a text that means a footballer only in his own question', () => {
       expect(read(text), text).not.toMatchObject({ eid: 'mine' });
       expect(judge(directory, ['mine'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
     }
+    // His only here for two men, one of whom has it everywhere: it is that one's.
+    const two = listed([{ pid: 'mine', spellings: [], in_place: ['olik', 'xyzo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: ['xyzo'] }]);
+    installFootballerNames(two);
+    expect(judge(directory, ['mine'], new Set(), 'xyzo')).not.toMatchObject({ kind: 'right' });
+    installFootballerNames(list);
+    // Spaces say no more than the plain text.
+    for (const text of ['pe ru', 'odd mere', 'p e r u']) {
+      expect(read(text), text).not.toMatchObject({ eid: 'mine' });
+      expect(judge(directory, ['mine'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
+    }
     expect(read('olik')).toMatchObject({ eid: 'mine', value: 20 });
     installTeamNames('club', null);
     expect(read('olik')).toMatchObject({ free: true, verdict: 'unknown' });
@@ -115,6 +125,9 @@ describe('a text that means a footballer only in his own question', () => {
     expect(square(ROWS, { dov: ['Olo Varnik'] }).say(['g-dov'], 'olik').outcome).toBe('wrong');
     expect(square(ROWS, { dov: ['Olo Varnik'] }).say(['g-dov', 'g-mine'], 'olik')).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
     expect(square([...ROWS, man('twin', 'Olo Varnik', 20)]).say(['g-mine'], 'olik').outcome).toBe('wrong');
+    // Somebody of that name beyond the board, and names of the world that never loaded.
+    expect(square(ROWS, {}, { complete: true, also: 'olo varnik' }).say(['g-mine'], 'olik').outcome).toBe('wrong');
+    expect(square(ROWS, {}, { complete: false }).say(['g-mine'], 'olik').outcome).toBe('wrong');
     const zurf = '\u0632\u0648\u0631\u0641';
     const arabic = listed([{ pid: 'mine', spellings: [], in_place: [zurf] }]);
     expect(square().say(['g-mine'], zurf, { ...arabic, arabic: () => true }).outcome).toBe('correct');
@@ -123,11 +136,13 @@ describe('a text that means a footballer only in his own question', () => {
 });
 
 /** A square of Tic Tac Toe over the invented men of ROWS. */
-function square(rows = ROWS, nicknames: Record<string, string[]> = {}) {
+function square(rows = ROWS, nicknames: Record<string, string[]> = {}, beyond: { complete: boolean; also?: string } = { complete: true }) {
   const all = rows.map((r) => ({ playerId: `g-${r.pid}`, nameEn: r.name, nameKa: null }));
   const grid = footballGridNameUniverse([new Map(all.map(({ playerId, nameEn }): [string, FootballGridAliasRecord[]] => [playerId, [nameEn, ...(nicknames[playerId.slice(2)] ?? [])].map((alias, i) => ({
     id: `a${i}:${playerId}`, playerId, alias, normalizedAlias: normalizeFootballGridAnswer(alias), locale: 'en', acceptancePolicy: 'exact',
-  }))]))]);
+  }))]))], {
+    holders: (key) => (key === beyond.also ? [{ playerId: 'g-far', raw: key }] : []), complete: () => beyond.complete,
+  });
   const say = (valid: string[], submittedText: string, by = names, usedPlayerIds: string[] = []) => resolveFootballGridAnswer({
     submittedText, aliases: [], validPlayerIds: valid, boardPlayerIds: valid, usedPlayerIds, universe: grid, names: by,
     validPlayerNames: all.filter((p) => valid.includes(p.playerId)), boardPlayerNames: all, renown: new Map(rows.map((r) => [`g-${r.pid}`, r.fame])),

@@ -179,6 +179,8 @@ export interface FootballGridNameUniverse {
   isWholeName?(playerId: string, matchKey: string): boolean;
   /** True while footballers beyond the board are still loading: a typo cannot be told from their names, so none is forgiven. */
   pending?(): boolean;
+  /** True once every footballer's name is loaded: only then can a name be said to be one man's. */
+  complete?(): boolean;
 }
 
 /** Who has a name, by its key. */
@@ -271,6 +273,7 @@ function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameLookup 
 export function footballGridUniverseSnapshot(universe: FootballGridNameUniverse): FootballGridNameUniverse {
   const seen = new Map<string, readonly FootballGridNamesake[]>();
   const pending = universe.pending?.() ?? false;
+  const complete = universe.complete?.() ?? false;
   return {
     holders(matchKey) {
       let holders = seen.get(matchKey);
@@ -280,6 +283,7 @@ export function footballGridUniverseSnapshot(universe: FootballGridNameUniverse)
     spellingsOf: (playerId) => universe.spellingsOf?.(playerId) ?? [],
     isWholeName: (playerId, matchKey) => universe.isWholeName?.(playerId, matchKey) ?? false,
     pending: () => pending,
+    complete: () => complete,
   };
 }
 
@@ -301,6 +305,7 @@ export function footballGridNameUniverse(
     spellingsOf: (playerId) => lists.flatMap((aliases) => aliases.get(playerId) ?? []),
     isWholeName: (playerId, matchKey) => (more?.holders(matchKey) ?? []).some((holder) => holder.playerId === playerId),
     pending: () => more?.pending?.() ?? false,
+    complete: () => more?.complete?.() ?? false,
   };
 }
 
@@ -621,7 +626,7 @@ const madeNothing = (read: FootballGridResolvedAnswer): boolean => read.outcome 
 /** A text nobody is known by, listed for a footballer only where he is right (`listedSpelling`): among all who are right for the square, used ones too. */
 function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
   const { universe } = input;
-  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || universe.pending?.() || namesPending(names, input.submittedText)) return read;
+  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || !universe.complete?.() || namesPending(names, input.submittedText)) return read;
   const valid = new Set(input.validPlayerIds);
   const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => valid.has(player.playerId));
   const keyOf = (name: string): string => footballGridMatchKey(normalizeFootballGridAnswer(name));

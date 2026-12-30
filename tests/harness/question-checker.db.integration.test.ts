@@ -496,6 +496,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     const first = await questionChecker.takeOut(id, 'Ada');
     await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`; await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}::uuid`;
     await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/changed since/);
+    expect(await questionChecker.byHand(id)).toMatchObject({ status: 'archived', can: false, taken: null });
     expect(await statusOf(id)).toBe('archived');
     // Published on its own page: that removal is over, no list asks about it, and it can be taken out anew.
     await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;

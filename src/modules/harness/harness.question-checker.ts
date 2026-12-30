@@ -289,13 +289,14 @@ const CHANGED = 'It was put back, taken out again or changed since: look at it a
 interface HandOff extends OffWith { rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string> } }
 /** What a person sees of a question before taking it out, and after. */
 async function byHand(db: Db, id: string): Promise<ByHand> {
-  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; daily: boolean; pages: string[] }>>`
+  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; daily: boolean; pages: string[] }>>`
     SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
+           q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
            EXISTS (SELECT 1 FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published') AS daily,
            ARRAY(SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = q.id UNION SELECT quiz_slug FROM campaign_quiz_questions WHERE question_id = q.id) AS pages
       FROM questions q LEFT JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid`;
   if (!q) throw new NotFoundError('The question is no longer there');
-  const taken = q.status === 'archived' && q.off_by && q.off_at ? { by: q.off_by, at: q.off_at.toISOString() } : null;
+  const taken = q.status === 'archived' && q.same && q.off_by && q.off_at ? { by: q.off_by, at: q.off_at.toISOString() } : null;
   const why = !q.plays ? THERE_ONLY : q.status !== 'published' ? 'It is not in the games' : q.pages.length > 0 ? `It is on the quiz page ${q.pages.join(', ')}: replace it there first`
     : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at && !q.off_by ? 'The Question Checker is not finished with it' : null;
   return { id, status: q.status, can: why === null, why, taken };

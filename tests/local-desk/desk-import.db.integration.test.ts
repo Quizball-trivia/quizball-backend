@@ -1,5 +1,11 @@
-import { readFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import tls from 'node:tls';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ImportUndo } from '../../scripts/desk-questions-import.lib.js';
@@ -11,7 +17,7 @@ import { ALL_PASSED, LANGS, byHand, line, noIdeasToday, open, order, question, t
 const TEST_DB = process.env.DESK_IMPORT_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
 // Only now: what it brings along reads the address of the database once.
-const { importQuestions, readChecks, readQuestions, undoImport } = await import('../../scripts/desk-questions-import.lib.js');
+const { importQuestions, lineTo, readChecks, readQuestions, refusedByDatabase, undoImport } = await import('../../scripts/desk-questions-import.lib.js');
 
 const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', isAdmin: false };
 type Hand = ReturnType<typeof byHand>;
@@ -42,6 +48,90 @@ describe('the two files', () => {
     expect(() => readChecks({ [q[0]!.id]: ALL_PASSED, [randomUUID()]: ALL_PASSED }, q)).toThrow(/no question here/);
     expect(() => readChecks({ [q[0]!.id]: { source: 'passed', blind: 'yes', language: 'passed' } }, q)).toThrow(/blind/);
     expect(() => readChecks({ [q[0]!.id]: { source: 'passed', blind: 'passed' } }, q)).toThrow(/language/);
+  });
+});
+
+describe('what the checks of the pull request found', () => {
+  const shouted = (q: Hand): Hand => ({ ...q, id: q.id.toUpperCase(), content: { ...q.content, id: q.id.toUpperCase() } });
+
+  it('capital letters in an id are the same id, in both files, and a key that is there twice is said', () => {
+    const q = byHand('zorp', 'g01');
+    const [one] = readQuestions([shouted(q)]);
+    expect([one!.id, one!.content.id]).toEqual([q.id, q.id]);
+    for (const key of [q.id, q.id.toUpperCase()]) expect([...readChecks({ [key]: ALL_PASSED }, [one!]).keys()]).toEqual([q.id]);
+    expect(() => readChecks({ [q.id]: ALL_PASSED, [q.id.toUpperCase()]: { ...ALL_PASSED, source: 'failed' } }, [one!])).toThrow(/Twice in the file of checks/);
+    const two = byHand('quax', 'g02'); two.id = q.id.toUpperCase(); two.content.id = two.id;
+    expect(() => readQuestions([q, two])).toThrow(/Twice in the file of questions/);
+    const mixed = byHand('zorp', 'g01'); mixed.content.payload.options[0]!.id = mixed.content.payload.options[1]!.id.toUpperCase();
+    expect(() => readQuestions([mixed])).toThrow(/two options with one id/);
+  });
+
+  it('a proof longer than the shelf takes is refused when the file is read, so in a dry run too, with its length', () => {
+    const long = byHand('zorp', 'g01');
+    long.quotes = Array.from({ length: 10 }, () => ({ url: 'https://orvel.example/final', title: 'x', heading: 'h'.repeat(1000), columns: 'c'.repeat(1000), quote: 'q'.repeat(1000) })) as never;
+    expect(() => readQuestions([long])).toThrow(/30038 letters together, the shelf takes 20000/);
+  });
+
+  it('only the database itself can say that nothing was written', () => {
+    const said = (code: string) => Object.assign(new postgres.PostgresError({ message: 'x' } as never), { code });
+    for (const code of ['23505', '23514', 'P0001', '40001', '40P01', '55P03', '57014', '42501', '25006', '25P03']) expect(refusedByDatabase(said(code)), code).toBe(true);
+    // The server went down, the pooler lost it, or it says itself that it does not know.
+    for (const code of ['57P01', '57P02', '08006', '08P01', 'XX000', '40003', '53100', '58030']) expect(refusedByDatabase(said(code)), code).toBe(false);
+    for (const code of ['EPIPE', 'ECONNRESET', 'ETIMEDOUT', 'EPERM', 'CONNECTION_CLOSED', 'CONNECTION_ENDED', undefined, 23505]) expect(refusedByDatabase(Object.assign(new Error('x'), { code })), String(code)).toBe(false);
+    expect([refusedByDatabase(null), refusedByDatabase('EPIPE')]).toEqual([false, false]);
+  });
+
+  describe('the certificate of the database', () => {
+    let dir: string;
+    const make = (name: string) => {
+      execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=localhost', '-addext', 'subjectAltName=DNS:localhost', '-keyout', path.join(dir, `${name}.key`), '-out', path.join(dir, `${name}.pem`)], { stdio: 'ignore' });
+      return { key: readFileSync(path.join(dir, `${name}.key`), 'utf8'), cert: readFileSync(path.join(dir, `${name}.pem`), 'utf8') };
+    };
+    let ours: ReturnType<typeof make>;
+    let theirs: ReturnType<typeof make>;
+    beforeAll(() => { dir = mkdtempSync(path.join(tmpdir(), 'desk-ca-')); ours = make('ours'); theirs = make('theirs'); });
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+    it('is asked for when an issuer is set, as text or as a file; without one all is as before, and said', () => {
+      expect(lineTo('local', { DATABASE_CA: 'x' })).toEqual({ ssl: false, say: null });
+      for (const env of [{}, { DATABASE_CA: ' ' }]) expect(lineTo('production', env)).toEqual({ ssl: 'require', say: expect.stringMatching(/DATABASE_CA is not set/) });
+      for (const set of [ours.cert, ours.cert.replaceAll('\n', '\\n'), path.join(dir, 'ours.pem')]) {
+        const { ssl, say } = lineTo('staging', { DATABASE_CA: set });
+        expect([say, (ssl as { rejectUnauthorized: boolean }).rejectUnauthorized, (ssl as { ca: string }).ca.trim()]).toEqual([null, true, ours.cert.trim()]);
+      }
+      // Set and not to be read: never in silence back to the unchecked line.
+      for (const set of ['/nowhere/orvel.pem', 'yes', path.join(dir, 'ours.key')]) expect(() => lineTo('production', { DATABASE_CA: set })).toThrow(/neither a certificate nor a file/);
+    });
+
+    it('a server with another certificate gets no word of ours', async () => {
+      // As much of a database as it takes to be spoken to: yes to encryption, then its certificate.
+      let words = 0;
+      const server = net.createServer((socket) => {
+        socket.on('error', () => undefined);
+        socket.once('data', () => {
+          socket.write('S');
+          const safe = new tls.TLSSocket(socket, { isServer: true, key: ours.key, cert: ours.cert });
+          safe.on('error', () => undefined);
+          safe.on('data', () => {
+            words += 1;
+            const no = Buffer.from('SFATAL\0C28P01\0Mwho are you\0\0');
+            const length = Buffer.alloc(4); length.writeInt32BE(no.length + 4);
+            safe.end(Buffer.concat([Buffer.from('E'), length, no]));
+          });
+        });
+      });
+      await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+      const ask = async (env: NodeJS.ProcessEnv): Promise<string> => {
+        words = 0;
+        const one = postgres(`postgres://x:y@localhost:${(server.address() as net.AddressInfo).port}/x`, { max: 1, connect_timeout: 5, ssl: lineTo('staging', env).ssl, onnotice: () => undefined });
+        try { await one`SELECT 1`; return 'answered'; } catch (error) { return String((error as { code?: string }).code); } finally { await one.end({ timeout: 1 }); }
+      };
+      try {
+        expect([await ask({ DATABASE_CA: theirs.cert }), words]).toEqual([expect.stringMatching(/SELF_SIGNED|UNABLE_TO|CERT/), 0]);
+        // The right one, and none at all as today: both come to the point of saying who we are.
+        for (const env of [{ DATABASE_CA: ours.cert }, {}]) { expect(await ask(env)).toBe('28P01'); expect(words).toBeGreaterThan(0); }
+      } finally { server.close(); }
+    });
   });
 });
 
@@ -107,6 +197,89 @@ describe('the two files', () => {
     expect((await queue()).map((c) => c.id)).toEqual([0, 1, 2, 4].map((i) => hand[i]!.id));
     expect(await have()).toBe(before + 4);
   });
+
+  it('a second import stands before the first, in every country by itself, also before what the bank has there', async () => {
+    await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, sort_order, all_passed, has_failed, preview_en, preview_ka, proof, checks) VALUES ('moneyDrop', 'tr', ${randomUUID()}, 'easy', -40, false, false, '{}', '{}', '{}', '[]')`;
+    const first = Array.from({ length: 5 }, (_, i) => byHand(`zorp ${i}`, `g0${i}`));
+    await load(first);
+    const second = [byHand('quax a', 'g10'), byHand('quax t', 't10', { market: 'tr' }), byHand('quax b', 'g11')];
+    // The first ones again in the same file: they stay where they are.
+    await load([first[2]!, ...second]);
+    expect((await queue()).map((c) => c.id)).toEqual([second[0]!, second[2]!, ...first].map((q) => q.id));
+    expect((await queue('open', 'tr'))[0]!.id).toBe(second[1]!.id);
+    const last = byHand('quax c', 'g12');
+    await load([last]);
+    expect((await queue())[0]!.id).toBe(last.id);
+    expect((await sql`SELECT count(*)::int AS n, count(DISTINCT sort_order)::int AS places FROM harness.local_desk_cards WHERE market = 'ge'`)[0]).toEqual({ n: 8, places: 8 });
+  });
+
+  it('a file with capital letters: again it changes nothing, and its undo takes it back', async () => {
+    const empty = await everything();
+    const q = byHand('zorp', 'g01');
+    const shouted = { ...q, id: q.id.toUpperCase(), content: { ...q.content, id: q.id.toUpperCase() } };
+    expect((await load([shouted])).added).toEqual([q.id]);
+    expect(undo!.added[0]!.id).toBe(q.id);
+    expect(await load([shouted])).toMatchObject({ added: [], rechecked: [], same: [q.id] });
+    expect(await load([q])).toMatchObject({ added: [], same: [q.id] });
+    expect(await undoImport(raw, { ...undo!, added: undo!.added.map((a) => ({ ...a, id: a.id.toUpperCase() })) }, { write: true, target: 'local' })).toEqual({ removed: 1, rechecked: 0 });
+    expect(await everything()).toBe(empty);
+  });
+
+  it('the longest proof that is let through is one that the shelf takes, whole', async () => {
+    const q = byHand('zorp', 'g01');
+    q.quotes = Array.from({ length: 10 }, (_, i) => ({ url: 'https://orvel.example/final', title: 'x', heading: 'h'.repeat(998), quote: (i < 9 ? '𝕢' : 'q').repeat(i < 9 ? 500 : 1000) })) as never;
+    // 9 × (998 + 1 + 500) + 998 + 1 + 1000 letters and 9 gaps of two; the column names fill it up to the last letter.
+    const room = 20_000 - (9 * 1499 + 1999 + 18);
+    for (let left = room, i = 0; left > 0; i += 1) { const n = Math.min(1000, left - 1); (q.quotes[i] as { columns?: string }).columns = 'c'.repeat(n); left -= n + 1; }
+    await load([q]);
+    expect((await sql`SELECT length(passage) AS n FROM harness.local_desk_questions`)[0]!.n).toBe(20_000);
+    const more = structuredClone(q); (more.quotes[0] as { heading: string }).heading += 'h';
+    expect(() => readQuestions([more])).toThrow(/20001 letters/);
+  });
+
+  it('the line breaks behind the last word: the questions are there, and nobody says they are not', async () => {
+    const to = new URL(TEST_DB!);
+    const proxy = net.createServer((client) => {
+      const server = net.connect(Number(to.port || 5432), to.hostname);
+      let over = false;
+      for (const s of [client, server]) s.on('error', () => undefined);
+      client.on('data', (d) => { if (/commit/i.test(d.toString('latin1'))) over = true; server.write(d); });
+      // The database has done it; its answer never comes through.
+      server.on('data', (d) => { if (over) { client.destroy(); server.end(); } else client.write(d); });
+      client.on('close', () => server.end());
+    });
+    await new Promise<void>((resolve) => { proxy.listen(0, '127.0.0.1', resolve); });
+    const via = new URL(TEST_DB!); via.hostname = '127.0.0.1'; via.port = String((proxy.address() as net.AddressInfo).port);
+    const one = postgres(via.href, { max: 1, prepare: false, onnotice: () => undefined });
+    const q = readQuestions([byHand('zorp', 'g01')]);
+    try {
+      const error = await importQuestions(one, q, readChecks({ [q[0]!.id]: ALL_PASSED }, q), { write: true, target: 'local' }).then(() => null, (e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(refusedByDatabase(error)).toBe(false);
+      expect(await sql`SELECT 1 FROM harness.local_desk_questions`).toHaveLength(1);
+    } finally { await one.end({ timeout: 1 }); proxy.close(); }
+  });
+
+  it('the script itself: a refusal of the database sets the undo file aside, a good end keeps it', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'desk-import-'));
+    const q = byHand('zorp', 'g01');
+    writeFileSync(path.join(dir, 'q.json'), JSON.stringify([q]));
+    writeFileSync(path.join(dir, 'c.json'), JSON.stringify({ [q.id]: ALL_PASSED }));
+    const script = () => spawnSync('npx', ['tsx', 'scripts/desk-questions-import.ts', '--file', path.join(dir, 'q.json'), '--checks', path.join(dir, 'c.json'), '--target', 'local', '--write', '--undo', path.join(dir, 'undo.json')], { encoding: 'utf8', env: { ...process.env, DATABASE_URL: TEST_DB! } });
+    try {
+      await sql.unsafe(`CREATE FUNCTION harness.zorp_no() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'zorp says no'; END $f$; CREATE TRIGGER zorp_no BEFORE INSERT ON harness.local_desk_cards FOR EACH ROW EXECUTE FUNCTION harness.zorp_no()`);
+      const no = script();
+      expect([no.status, no.stderr]).toEqual([1, expect.stringContaining('zorp says no')]);
+      expect(no.stderr).not.toContain('not known');
+      expect(readdirSync(dir).filter((f) => f.startsWith('undo'))).toEqual(['undo.json.not-written']);
+      await sql.unsafe('DROP TRIGGER zorp_no ON harness.local_desk_cards');
+      expect(script()).toMatchObject({ status: 0, stdout: expect.stringContaining('New: 1.') });
+      expect(readdirSync(dir)).toContain('undo.json');
+    } finally {
+      await sql.unsafe('DROP FUNCTION IF EXISTS harness.zorp_no() CASCADE');
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 
   it('dry run writes nothing; the same files again change nothing; a wrong number of new ones stops it', async () => {
     const hand = three();

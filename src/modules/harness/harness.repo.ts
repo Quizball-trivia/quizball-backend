@@ -3,6 +3,7 @@ import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
 import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js';
 import { gptGap } from './harness.gpt-gap.js';
+import { notImportedItemSql } from './harness.import-origin.js';
 import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
 
 type Db = typeof sql;
@@ -274,11 +275,11 @@ export const harnessRepo = {
     return rows.length === 1;
   },
 
-  /** Questions that reached the game per category in the last 7 days: the fill rate. */
+  /** Questions that reached the game per category in the last 7 days: the fill rate (excluding imports). */
   async liveLast7d() {
     return sql<Array<{ category_id: string; n: string }>>`
       SELECT category_id, count(*) AS n FROM harness.items
-       WHERE stage = 'live' AND released_at > now() - interval '7 days' AND category_id IS NOT NULL
+       WHERE stage = 'live' AND ${notImportedItemSql(sql)} AND released_at > now() - interval '7 days' AND category_id IS NOT NULL
        GROUP BY 1`;
   },
 

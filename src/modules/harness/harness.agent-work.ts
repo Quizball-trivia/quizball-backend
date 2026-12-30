@@ -143,7 +143,7 @@ async function findings(jobs: readonly DoneJob[]): Promise<Found> {
   const found: Found = { ...NOTHING };
   await boundedAll([
     async () => { found.items = await read([...items, ...made], () => sql<Found['items']>`
-      SELECT i.id, i.brief_id, i.stage, i.difficulty, i.payload, i.question_id, i.created_at, i.revise_count, c.name ->> 'en' AS category FROM harness.items i LEFT JOIN categories c ON c.id = i.category_id
+      SELECT i.id, i.brief_id, i.stage, i.difficulty, i.payload, i.question_id, i.created_at, i.revise_count, i.scope, c.name ->> 'en' AS category FROM harness.items i LEFT JOIN categories c ON c.id = i.category_id
        WHERE i.id = ANY(${items}::uuid[]) ${made.length ? sql`OR i.brief_id = ANY(${made}::uuid[])` : sql``} ORDER BY i.created_at DESC LIMIT 60`); },
     async () => { found.verdicts = await read(items, () => sql<Found['verdicts']>`SELECT job_id, decision, score, issues FROM harness.verdicts WHERE item_id = ANY(${items}::uuid[])`); },
     async () => { found.briefs = await read(plans, () => sql<Found['briefs']>`SELECT b.id, b.difficulty, b.count, b.plan, c.name ->> 'en' AS category FROM harness.briefs b LEFT JOIN categories c ON c.id = b.category_id WHERE b.id = ANY(${plans}::uuid[])`); },

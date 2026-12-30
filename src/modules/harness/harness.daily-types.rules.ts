@@ -10,6 +10,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { needsPicture } from './harness.content-care.js';
 import { pacer } from './harness.days.facts.js';
 import { DAILY_MAKER, questionLines, questionTitle, type ShelfItem } from './harness.game-shelves.js';
+import { IMPORTED_MAKER, isImported } from './harness.import-origin.js';
 import { readText } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 
@@ -1042,7 +1043,7 @@ export function draftItem(r: DraftRow): { shelf: 'types' | 'stopped' | null; ite
   const live = r.state === 'published';
   return {
     shelf: live ? 'types' : OUT.includes(r.state) ? 'stopped' : null,
-    item: { id: r.question_id, ...asItem({ kind: r.kind, difficulty: String(obj(r.before).difficulty ?? ''), prompt: text.prompt, payload: text.payload }), missing: [], madeBy: DAILY_MAKER, madeAt: null, live, sources: list(obj(r.said).sources), note: '' },
+    item: { id: r.question_id, ...asItem({ kind: r.kind, difficulty: String(obj(r.before).difficulty ?? ''), prompt: text.prompt, payload: text.payload }), missing: [], madeBy: isImported(r.said) ? IMPORTED_MAKER : DAILY_MAKER, madeAt: null, live, sources: list(obj(r.said).sources), note: '' },
   };
 }
 

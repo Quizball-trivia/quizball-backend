@@ -455,17 +455,27 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(seen.map((s) => s.map((id) => ids.indexOf(id)).sort((a, b) => a - b))).toEqual([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [0, 1, 2, 3]]);
   });
 
+  /** Read, then pressed. */
+  const out = async (id: string, by: string) => questionChecker.takeOut(id, by, (await questionChecker.byHand(id)).version);
   it('a person takes a question out everywhere; no agent mends it, no list asks about it, and only the undo of that very removal brings it back', async () => {
     const id = ids[0]!;
     const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
     await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid)`;
     const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
-    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null });
-    const first = await questionChecker.takeOut(id, 'Ada');
+    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+\/\d+$/) });
+    // Kick Off's list knows it by its copy's id; a number question of Kick Off's own has none here.
+    expect(await questionChecker.byHand(pool)).toEqual({ ...(await questionChecker.byHand(id)), reads: { title: 'Which moon club won invented cup 0?', options: OPTIONS.map((text, i) => ({ text, right: i === 1 })) }, copyOn: true });
+    await expect(questionChecker.byHand('zq-0123456789abcdef')).rejects.toThrow(/in Kick Off only/);
+    // Read by a person, corrected by another one, and only then pressed: it stays in.
+    const { version } = await questionChecker.byHand(id);
+    await db.sql`UPDATE question_payloads SET payload = payload WHERE question_id = ${id}::uuid`;
+    await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
+    await expect(questionChecker.takeOut(id, 'Ada', undefined)).rejects.toThrow(/read it again first/);
+    const first = await questionChecker.takeOut(id, 'Ada', (await questionChecker.byHand(id)).version);
     expect(first).toMatchObject({ status: 'archived', can: false, taken: { by: 'Ada', at: expect.any(String) } });
     expect(await on()).toEqual(['archived', false, false]);
-    await expect(questionChecker.takeOut(id, 'Bo')).rejects.toThrow(/not in the games/);
+    await expect(out(id, 'Bo')).rejects.toThrow(/not in the games/);
     // The nights go on without it: nothing is written for it, and it waits for nobody.
     for (let i = 0; i < 3; i += 1) { await questionChecker.runDue(MIDNIGHT); await answer(); }
     expect(await db.sql`SELECT 1 FROM harness.question_repairs WHERE question_id = ${id}::uuid`).toHaveLength(0);
@@ -481,10 +491,41 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await on()).toEqual(['published', true, true]);
     expect(await questionChecker.byHand(id)).toMatchObject({ can: true, taken: null });
     // Somebody takes it out again: the undo of the first removal, still open in a window, does nothing.
-    const second = await questionChecker.takeOut(id, 'Bo');
+    const second = await out(id, 'Bo');
     await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/taken out again/);
     expect(await on()).toEqual(['archived', false, false]);
     expect(await questionChecker.takeBack(id, second.taken!.at, 'Bo')).toEqual({ id, left: null });
+  });
+
+  it('a copy that waits for its final check waits no more, until the undo; a copy corrected since it was read keeps the question in', async () => {
+    const id = ids[0]!;
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qw', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, false, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${pool}, ${'a'.repeat(32)})`;
+    const waits = async () => (await db.sql`SELECT content_hash FROM content_pending WHERE item_id = ${pool}`).map((r) => r.content_hash);
+    const { version } = await questionChecker.byHand(pool);
+    await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;
+    await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
+    const first = await out(id, 'Ada');
+    expect(await waits()).toEqual([]);
+    // The log knows it, which is what the next load of the pool goes by, and names no version that was live; the undo takes that back.
+    expect((await db.sql`SELECT payload_md5 FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.payload_md5)).toEqual([null]);
+    const off = async () => (await db.sql`SELECT actor FROM content_changes WHERE item_id = ${pool} AND action = 'switched_off'`).map((r) => r.actor);
+    expect(await off()).toEqual(['Ada']);
+    expect(await questionChecker.takeBack(id, first.taken!.at, 'Ada')).toEqual({ id, left: null });
+    expect(await waits()).toEqual(['a'.repeat(32)]); expect(await off()).toEqual([]);
+    expect((await questionChecker.byHand(pool)).copyOn).toBe(false);
+    // Off without waiting (an earlier load left it out): it is written down as well.
+    await db.sql`DELETE FROM content_pending WHERE item_id = ${pool}`;
+    const quiet = await out(id, 'Ada');
+    expect(await off()).toEqual(['Ada']);
+    await questionChecker.takeBack(id, quiet.taken!.at, 'Ada'); expect(await off()).toEqual([]);
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${pool}, ${'a'.repeat(32)})`;
+    // Changed while it was out: it does not wait again by itself.
+    const second = await out(id, 'Ada');
+    await db.sql`UPDATE room_pool SET payload = payload WHERE item_id = ${pool}`;
+    await questionChecker.takeBack(id, second.taken!.at, 'Ada');
+    expect(await waits()).toEqual([]);
   });
 
   it('the undo leaves alone what somebody else did since: the question, its Kick Off copy, a partner game', async () => {
@@ -493,7 +534,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qp', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
     await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid), ('moonbet', 'true-false', ${id}::uuid)`;
     // Put back and retired through the ordinary page of a question: the old undo is over.
-    const first = await questionChecker.takeOut(id, 'Ada');
+    const first = await out(id, 'Ada');
     await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`; await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}::uuid`;
     await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/changed since/);
     expect(await questionChecker.byHand(id)).toMatchObject({ status: 'archived', can: false, taken: null });
@@ -504,7 +545,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await questionChecker.byHand(id)).toMatchObject({ can: true, taken: null });
     // Only what nobody touched comes back.
     await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE partner_content_pool SET active = true`;
-    const again = await questionChecker.takeOut(id, 'Ada');
+    const again = await out(id, 'Ada');
     await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ${pool}`;
     await db.sql`UPDATE partner_content_pool SET active = false WHERE game_id = 'countdown'`;
     expect((await questionChecker.takeBack(id, again.taken!.at, 'Ada')).left).toMatch(/not in Kick Off and a partner game/);
@@ -513,7 +554,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect((await db.sql`SELECT game_id FROM partner_content_pool WHERE active`).map((r) => r.game_id)).toEqual(['true-false']);
     // Another live question asks the same words by now: Kick Off keeps this copy off, and the undo says so.
     await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`;
-    const third = await questionChecker.takeOut(id, 'Ada');
+    const third = await out(id, 'Ada');
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'zq-0000000000000abc', 'easy', 'fp-same', ${db.sql.json({ id: 'zq-0000000000000abc', prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
     expect((await questionChecker.takeBack(id, third.taken!.at, 'Ada')).left).toMatch(/not in Kick Off: .*asks the same/);
   });
@@ -522,7 +563,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     const id = ids[0]!;
     const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${id}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qh', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
-    await questionChecker.takeOut(id, 'Ada');
+    await out(id, 'Ada');
     await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
     // Doubted three times: a person can still say that it stays.
     await db.sql`UPDATE harness.question_watch SET doubts = 3, asked_at = now(), seen_at = now() + interval '1 minute' WHERE question_id = ${id}::uuid`;
@@ -531,7 +572,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect((await questionChecker.status()).doubts).toEqual([]);
     // Out by hand and published once more, then taken off as doubtful: only that is put back, not the copy of before.
     await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`DELETE FROM content_checks WHERE item_id = ${id}`;
-    await questionChecker.takeOut(id, 'Ada');
+    await out(id, 'Ada');
     await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
     expect(await db.sql.begin((tx) => takeOffDoubted(tx as never, id, 'untrue'))).toBe('off');
     const [w] = await db.sql<Array<{ off_by: string | null; off_with: { pool: string[] } }>>`SELECT off_by, off_with FROM harness.question_watch WHERE question_id = ${id}::uuid`;
@@ -543,7 +584,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   it('a repair an older server ordered for a question a person took out never brings it back', async () => {
     const id = ids[0]!;
     const { decideRepair } = await import('../../src/modules/harness/harness.question-repairs.js');
-    await questionChecker.takeOut(id, 'Ada');
+    await out(id, 'Ada');
     const [q] = await db.sql<Array<{ prompt: Record<string, string>; options: Array<{ text: Record<string, string> }> }>>`SELECT q.prompt, p.payload->'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}::uuid`;
     const before = { prompt: q!.prompt, options: q!.options.map((o) => o.text), correctIndex: 1 };
     const [r] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.question_repairs (question_id, state, before, after) VALUES (${id}::uuid, 'proposed', ${db.sql.json(before)}, ${db.sql.json({ ...before, prompt: L('Which moon club won in 2041?') })}) RETURNING id`;
@@ -568,7 +609,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     let pressed: Promise<unknown> | undefined;
     await db.sql.begin(async (tx) => {
       await tx`SELECT 1 FROM questions WHERE id = ${ids[2]!}::uuid FOR UPDATE`;
-      pressed = questionChecker.takeOut(ids[2]!, 'Ada').then(() => 'out', (e: Error) => e.message);
+      pressed = out(ids[2]!, 'Ada').then(() => 'out', (e: Error) => e.message);
       await new Promise((r) => setTimeout(r, 300));
       await tx`INSERT INTO campaign_quiz_questions (quiz_slug, question_id, difficulty, display_order) VALUES ('moon-league', ${ids[2]!}::uuid, 'easy', 1)`;
     });
@@ -577,13 +618,13 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await questionChecker.byHand(ids[2]!)).toMatchObject({ can: false, why: expect.stringContaining('moon-league') });
     // A page that is not open yet counts too, and so does a question a daily game made.
     await db.sql`UPDATE campaign_quizzes SET status = 'preview' WHERE slug = 'moon-league'`;
-    await expect(questionChecker.takeOut(ids[2]!, 'Ada')).rejects.toThrow(/moon-league/);
+    await expect(out(ids[2]!, 'Ada')).rejects.toThrow(/moon-league/);
     await db.sql`INSERT INTO harness.type_drafts (question_id, kind, state, words, before) VALUES (${ids[3]!}::uuid, 'countdown_list', 'published', '{}', '{}')`;
-    await expect(questionChecker.takeOut(ids[3]!, 'Ada')).rejects.toThrow(/daily game/);
+    await expect(out(ids[3]!, 'Ada')).rejects.toThrow(/daily game/);
     const list = await add(77);
     await db.sql`UPDATE questions SET type = 'countdown_list' WHERE id = ${list}::uuid`;
     expect(await questionChecker.byHand(list)).toMatchObject({ can: false, why: expect.stringContaining('options') });
-    await expect(questionChecker.takeOut(list, 'Ada')).rejects.toThrow(/options/);
+    await expect(out(list, 'Ada')).rejects.toThrow(/options/);
   });
 
   it('leaves a question of a quiz page on, and puts the page up for its own check', async () => {

@@ -2,6 +2,7 @@ import { rng } from '../../draft/draft.rules.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../auction.types.js';
 import { AUCTION2_DEFAULT_RATING, AUCTION2_DRAMA } from './auction2.constants.js';
+import { headed as isHeaded, type Auction2Chance, type Auction2ChanceKind, type Auction2SimMatch } from './auction2.match-engine.js';
 import type {
   Auction2Awards,
   Auction2Fixture,
@@ -20,6 +21,9 @@ import type {
  * a mark out of ten for every player. Drawn on its own random stream AFTER the
  * result, so nothing here can change a score, a table or a champion. The
  * client turns the events into movement on the pitch.
+ *
+ * A match of the chance engine brings its chances with it: who shot, who made it and what became of it are then taken from
+ * them, and only the dressing (reviews, own goals, fouls, cards, a bicycle kick) is drawn here.
  */
 
 const ratingOf = (footballer: AuctionFootballer) => footballer.rating ?? AUCTION2_DEFAULT_RATING;
@@ -60,6 +64,13 @@ export interface MatchStory {
 
 /** Earlier first; inside added time, by the added minute. */
 export const byMinute = (a: { minute: number; extra?: number }, b: { minute: number; extra?: number }) => a.minute - b.minute || (a.extra ?? 0) - (b.extra ?? 0);
+/** How a chance of the engine is told. */
+export const CHANCE_HOW: Record<Auction2ChanceKind, NonNullable<Auction2Goal['how']>> = {
+  through_ball: 'open_play', box: 'open_play', cutback: 'open_play', cross: 'open_play',
+  long_shot: 'long_shot', corner: 'corner', free_kick: 'free_kick', penalty: 'penalty',
+};
+/** The chances that stayed out, a side, that are told one by one: the best ones. All of them count on the stats sheet. */
+const CHANCES_TOLD = 6;
 const OWN_GOAL: Record<PositionGroup, number> = { GK: 0.35, DEF: 0.6, MID: 0.17, FWD: 0 };
 
 export function tellMatch(input: {
@@ -73,8 +84,13 @@ export function tellMatch(input: {
   reds?: readonly Auction2RedCard[];
   /** 1 for an ordinary match; more for a grudge match: that many times the fouls. */
   heat?: number;
+  /** The match as the chance engine played it. */
+  played?: Auction2SimMatch;
 }): MatchStory {
-  const { fixture, home, away, homeLines, awayLines } = input;
+  const { fixture, home, away, homeLines, awayLines, played } = input;
+  const chanceAt = (goal: Auction2Goal): Auction2Chance | null => played?.chances.find((chance) => (
+    chance.outcome === 'goal' && chance.seatId === goal.seatId && chance.minute === goal.minute && (chance.extra ?? 0) === (goal.extra ?? 0)
+  )) ?? null;
   const reds = input.reds ?? [];
   const heat = input.heat ?? 1;
   const draw = rng(`${input.seed}|${fixture.fixtureId}|story`);
@@ -103,7 +119,9 @@ export function tellMatch(input: {
   const stats: Auction2MatchStats[] = [];
 
   // Possession follows the midfield, with a little of the day's luck.
-  const homePossession = Math.round(clamp(50 + (homeLines.mid - awayLines.mid) * 1.3 + (draw() - 0.5) * 12, 30, 70));
+  const homePossession = played
+    ? Math.round(clamp(played.stats.home.possession + (draw() - 0.5) * 8, 25, 75))
+    : Math.round(clamp(50 + (homeLines.mid - awayLines.mid) * 1.3 + (draw() - 0.5) * 12, 30, 70));
 
   sides.forEach((side, index) => {
     const opponent = sides[1 - index];
@@ -131,12 +149,14 @@ export function tellMatch(input: {
     for (const scored of fixture.goals.filter((entry) => entry.seatId === side.seat.seatId)) {
       const roll = draw();
       let how: Auction2Goal['how'] = roll < 0.1 ? 'penalty' : roll < 0.16 ? 'free_kick' : roll < 0.3 ? 'corner' : roll < 0.4 ? 'long_shot' : 'open_play';
+      const chance = chanceAt(scored);
+      if (chance) how = CHANCE_HOW[chance.kind];
       let goal = scored;
       // One goal down in the last minutes, everyone goes up for the corner, the goalkeeper included. Now and then he scores.
       const before = fixture.goals.filter((entry) => byMinute(entry, scored) < 0);
       const own = before.filter((entry) => entry.seatId === side.seat.seatId).length;
       const keeperUp = scored.minute >= AUCTION2_DRAMA.keeperFromMinute && own - (before.length - own) === -1
-        && ownKeeper !== null && drama() < AUCTION2_DRAMA.keeperGoal;
+        && ownKeeper !== null && !(chance && (how === 'penalty' || how === 'free_kick')) && drama() < AUCTION2_DRAMA.keeperGoal;
       if (keeperUp && ownKeeper) {
         how = 'corner';
         goal = { ...scored, footballerId: ownKeeper.footballer.id, scorerName: ownKeeper.footballer.name };
@@ -150,7 +170,8 @@ export function tellMatch(input: {
         ? pick(culprits, culprits.map((player) => OWN_GOAL[player.position] * (1 + Math.max(0, 85 - ratingOf(player.footballer)) * 0.03)), drama)
         : null;
       if (culprit) {
-        how = drama() < 0.3 ? 'corner' : 'open_play';
+        const fromCorner = drama() < 0.3;
+        if (!chance) how = fromCorner ? 'corner' : 'open_play';
         goal = { ...scored, footballerId: culprit.footballer.id, scorerName: culprit.footballer.name };
       }
 
@@ -160,20 +181,24 @@ export function tellMatch(input: {
       if (by && open) {
         const { special, keeperError, scramble, header } = AUCTION2_DRAMA;
         const rating = ratingOf(by.footballer);
+        const headedIn = chance !== null && isHeaded(chance.kind);
         const kinds: NonNullable<Auction2Goal['style']>[] = ['screamer'];
         if (rating >= special.chipFrom) kinds.push('chip');
         if (by.position === 'FWD' || by.position === 'MID') kinds.push('bicycle');
         if ((by.position === 'FWD' || by.position === 'MID') && rating >= special.soloFrom) kinds.push('solo');
+        // The engine knows where the shot came from: a screamer is from distance, the rest are not, and a header is a header.
+        const fitting = chance ? kinds.filter((kind) => !headedIn && (kind === 'screamer') === (how === 'long_shot')) : kinds;
         const roll = drama(), which = drama(), scrappy = drama(), headed = drama();
         const slip = keeper
           ? clamp(keeperError.worst - (ratingOf(keeper.footballer) - 70) * ((keeperError.worst - keeperError.best) / 15), keeperError.best, keeperError.worst)
           : keeperError.worst;
-        if (roll < clamp(special.base + (rating - 75) * special.perPoint, special.base, special.cap)) {
-          style = kinds[Math.floor(which * kinds.length)];
-          how = style === 'screamer' ? 'long_shot' : style === 'bicycle' && how === 'corner' ? 'corner' : 'open_play';
-        } else if (how !== 'corner' && scrappy < slip) style = 'keeper_error';
+        if (fitting.length > 0 && roll < clamp(special.base + (rating - 75) * special.perPoint, special.base, special.cap)) {
+          style = fitting[Math.floor(which * fitting.length)];
+          if (!chance) how = style === 'screamer' ? 'long_shot' : style === 'bicycle' && how === 'corner' ? 'corner' : 'open_play';
+        } else if (headedIn) style = 'header';
+        else if (how !== 'corner' && scrappy < slip) style = 'keeper_error';
         else if (how !== 'long_shot' && scrappy < slip + scramble) style = 'scramble';
-        else if (how !== 'long_shot' && headed < (how === 'corner' ? header.corner : by.position === 'DEF' ? header.defender : header.other)) style = 'header';
+        else if (!chance && how !== 'long_shot' && headed < (how === 'corner' ? header.corner : by.position === 'DEF' ? header.defender : header.other)) style = 'header';
       }
       const deflected = Boolean(by) && open && !style && drama() < AUCTION2_DRAMA.deflected;
       // A review only where there is something to look at: a goal from open play. Never after a penalty, a free kick or a
@@ -188,7 +213,8 @@ export function tellMatch(input: {
       const spectacular = style === 'bicycle' || style === 'solo' || style === 'chip' || style === 'screamer';
 
       const alone = culprit || style === 'solo' || style === 'keeper_error' || how === 'penalty' || how === 'free_kick';
-      const assist = alone || (!keeperUp && draw() < 0.18) ? null : creator(goal.footballerId, scored.minute);
+      const made = chance && chance.assistId !== goal.footballerId ? side.squad.find((player) => player.footballer.id === chance.assistId) ?? null : null;
+      const assist = alone ? null : chance ? made : !keeperUp && draw() < 0.18 ? null : creator(goal.footballerId, scored.minute);
       goals.push({
         ...goal, how, assistId: assist?.footballer.id ?? null, assistName: assist?.footballer.name ?? null,
         ...(reviewed ? { var: true, reason: reviewReason } : {}), ...(keeperUp ? { keeperUp: true } : {}),
@@ -208,9 +234,27 @@ export function tellMatch(input: {
 
     // Chances that stayed out: more of them for the side on top.
     const edge = (side.lines.att + side.lines.mid) / 2 - (side.other.def + side.other.mid) / 2;
-    const missed = Math.round(clamp(5.5 + edge * 0.35 + (draw() - 0.5) * 5, 2, 13));
+    const stayedOut = played?.chances.filter((chance) => chance.seatId === side.seat.seatId && chance.outcome !== 'goal') ?? null;
+    const missed = stayedOut ? stayedOut.length : Math.round(clamp(5.5 + edge * 0.35 + (draw() - 0.5) * 5, 2, 13));
     let saves = 0, off = 0, blocked = 0, woodwork = 0;
-    for (let n = 0; n < missed; n++) {
+    if (stayedOut) {
+      const told = new Set([...stayedOut].sort((a, b) => b.expected - a.expected || byMinute(a, b)).slice(0, CHANCES_TOLD));
+      for (const chance of stayedOut) {
+        const type = chance.outcome as Exclude<Auction2Chance['outcome'], 'goal'>;
+        if (type === 'save') { saves++; const stopper = mark(keeper?.footballer.id); if (stopper) stopper.saves++; }
+        else if (type === 'block') blocked++;
+        const shot = mark(chance.shooterId);
+        if (shot) shot.shots++;
+        if (!told.has(chance)) continue;
+        taken.add(chance.minute);
+        events.push({
+          minute: chance.minute, ...(chance.extra ? { extra: chance.extra } : {}), seatId: side.seat.seatId, type,
+          playerId: chance.shooterId, playerName: chance.shooterName, how: CHANCE_HOW[chance.kind],
+          ...(type === 'save' ? { otherId: keeper?.footballer.id ?? null, otherName: keeper?.footballer.name ?? '' } : {}),
+        });
+      }
+    }
+    for (let n = 0; !stayedOut && n < missed; n++) {
       const minute = freeMinute();
       const by = shooter(minute);
       const roll = draw();
@@ -247,7 +291,7 @@ export function tellMatch(input: {
       });
     }
 
-    const corners = Math.round(clamp(2 + blocked + saves * 0.5 + (draw() - 0.3) * 4, 0, 12));
+    const corners = stayedOut ? Math.round(clamp(1 + blocked * 0.7 + saves * 0.5 + (draw() - 0.3) * 4, played!.chances.filter((chance) => chance.seatId === side.seat.seatId && chance.kind === 'corner').length, 12)) : Math.round(clamp(2 + blocked + saves * 0.5 + (draw() - 0.3) * 4, 0, 12));
     for (let n = 0; n < Math.min(corners, 3); n++) {
       const minute = freeMinute();
       events.push({ minute, seatId: side.seat.seatId, type: 'corner', ...named(creator(null, minute)) });
@@ -305,8 +349,9 @@ export function tellMatch(input: {
   stats.forEach((row, index) => {
     const lines = index === 0 ? homeLines : awayLines;
     const scored = index === 0 ? fixture.homeGoals : fixture.awayGoals;
-    row.expectedGoals = Math.round(clamp(row.shotsOnTarget * 0.27 + (row.shots - row.shotsOnTarget) * 0.06 + (draw() - 0.5) * 0.5, 0.1, 6) * 10) / 10;
-    row.bigChances = Math.min(row.shotsOnTarget, scored + Math.floor(draw() * 3));
+    const engine = played && (index === 0 ? played.stats.home : played.stats.away);
+    row.expectedGoals = engine ? Math.round(engine.expectedGoals * 10) / 10 : Math.round(clamp(row.shotsOnTarget * 0.27 + (row.shots - row.shotsOnTarget) * 0.06 + (draw() - 0.5) * 0.5, 0.1, 6) * 10) / 10;
+    row.bigChances = engine ? engine.bigChances : Math.min(row.shotsOnTarget, scored + Math.floor(draw() * 3));
     row.passes = Math.round(row.possession * (7 + draw() * 2.5));
     row.passAccuracy = Math.round(clamp(72 + (lines.mid - 75) * 0.6 + (draw() - 0.5) * 8, 60, 95));
     row.tackles = Math.round(clamp(11 + (100 - row.possession) * 0.14 + (draw() - 0.5) * 6, 5, 30));
@@ -333,7 +378,7 @@ export function tellMatch(input: {
       const line: NonNullable<ReturnType<typeof tally.get>> = tally.get(player.footballer.id) ?? { goals: 0, assists: 0, saves: 0, shots: 0, yellow: false };
       const back = player.position === 'GK' ? 1 : player.position === 'DEF' ? 0.6 : player.position === 'MID' ? 0.2 : 0;
       const score = 6.2 + (ratingOf(player.footballer) - 80) * 0.035 + result
-        + line.goals * 1.05 + line.assists * 0.6 + line.saves * 0.28 + Math.min(line.shots, 4) * 0.05
+        + line.goals * 1.05 + line.assists * 0.6 + line.saves * (played ? 0.2 : 0.28) + Math.min(line.shots, 4) * 0.05
         + (conceded === 0 ? 0.9 : -0.28 * conceded) * back - (line.yellow ? 0.25 : 0) + (draw() - 0.5) * 0.8
         // A hat-trick, a goal to remember; an own goal, a red card.
         + (line.goals >= 3 ? 0.5 : 0) + (line.special ?? 0) * 0.3 - (line.ownGoals ?? 0) * 1 - (line.red ? 1.5 : 0);

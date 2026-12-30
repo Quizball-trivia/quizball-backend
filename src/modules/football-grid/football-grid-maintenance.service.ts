@@ -108,7 +108,7 @@ export const footballGridMaintenanceService = {
     startupTimer = setTimeout(() => {
       startupTimer = null;
       tick();
-    }, settledIn(20, 40));
+    }, settledIn(6, 12));
     startupTimer.unref?.();
     intervalTimer = setInterval(tick, INTERVAL_MS);
     intervalTimer.unref?.();

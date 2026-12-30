@@ -194,7 +194,7 @@ export const duelRealtimeService = {
   /** Slow housekeeping: the age cap (a bug net) and retention. Safe on every replica (row locks, bounded batches). */
   startMaintenance(io: QuizballServer): void {
     if (maintenanceTimer) return;
-    let nextPurge = Date.now() + settledIn(10, 30);
+    let nextPurge = Date.now() + settledIn(5, 11);
     void duelService.anyLive().then((live) => { liveDuelsMayExist = live; }).catch(() => {});
     maintenanceTimer = setInterval(() => {
       void (async () => {

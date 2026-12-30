@@ -11,6 +11,7 @@ import { config } from '../../core/config.js';
 import { toAccountDeletionResponse, toAchievementsResponse, toUserResponse, toPublicProfileResponse, type AdminBanUserBody, type AdminSetProgressionBody, type AdminUsersListQuery, type UpdateProfileRequest, type UserIdParam, type UserSearchQuery } from './users.schemas.js';
 import { maybeIdentifyUserProfile } from '../../core/analytics.js';
 import { logger } from '../../core/logger.js';
+import { seesAccountKinds } from './account-kinds.js';
 import { karmaOn, karmaService } from '../karma/karma.service.js';
 
 const COOKIE_OPTIONS = {
@@ -49,7 +50,8 @@ export const usersController = {
       logger.warn({ error, userId: user.id }, 'maybeIdentifyUserProfile failed');
     });
     const nicknameQuota = await usersService.getNicknameQuotaForResponse(user.id);
-    res.json(toUserResponse(user, nicknameQuota));
+    // (Named only to an account that may ask: nobody else's answer carries the word.)
+    res.json({ ...toUserResponse(user, nicknameQuota), ...(seesAccountKinds(user.id) ? { account_kinds: true } : {}) });
   },
 
   /**

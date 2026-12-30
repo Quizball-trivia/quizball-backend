@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, kickOffPoolId, kickOffStatPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { CHECKER_FAMILY, isBankCopy, kickOffPoolId, kickOffStatPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -603,7 +603,7 @@ export async function kickOffChecked(db: Db): Promise<Map<string, Date>> {
 
 /**
  * Copies that read differently from their question in the bank, not read by both checkers since that was found: so many a day
- * are asked before others, the English first. Nobody corrects them here: the checkers read the copy as it is.
+ * are asked before others: a right answer that reads differently first, then the other English ones. Nobody corrects them here: the checkers read the copy as it is.
  */
 async function listedCopies(db: Db, hashes: ReadonlyMap<string, string>): Promise<Set<string>> {
   const settings = new Map((await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('copies.mode', 'copies.checks_per_day')`).map((p) => [p.key, p.value]));
@@ -614,8 +614,8 @@ async function listedCopies(db: Db, hashes: ReadonlyMap<string, string>): Promis
   if (left <= 0) return new Set();
   const rows = await db<Array<{ item_id: string; content_hash: string }>>`
     SELECT c.item_id, c.content_hash FROM harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled
-     WHERE c.found IN ('texts', 'unclear') AND (SELECT count(*) FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = c.item_id AND k.checker = ANY(${DAILY}::text[]) AND k.content_hash = c.content_hash AND k.checked_at >= c.found_at) < ${CHECKERS.length}
-     ORDER BY 'en' = ANY(c.languages) DESC, c.found_at, c.item_id LIMIT ${left}`;
+     WHERE c.found IN ('wording', 'texts', 'unclear') AND (SELECT count(*) FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = c.item_id AND k.checker = ANY(${DAILY}::text[]) AND k.content_hash = c.content_hash AND k.checked_at >= c.found_at) < ${CHECKERS.length}
+     ORDER BY c.found = 'wording' DESC, 'en' = ANY(c.languages) DESC, c.found_at, c.item_id LIMIT ${left}`;
   return new Set(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).map((r) => r.item_id));
 }
 
@@ -788,10 +788,11 @@ export async function warnThin(tx: Db, off: readonly string[]): Promise<void> {
   }
 }
 
-/** Those of these Kick Off copies whose question is not in the games now. (A copy's id is made from its question's: all that are off are read once, for all of them.) */
-async function questionsOff(tx: Db, copies: readonly string[]): Promise<Set<string>> {
-  const rows = await tx<Array<{ item_id: string }>>`SELECT m.item_id FROM (SELECT unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions WHERE type IN ('mcq_single', 'true_false') AND status <> 'published') m WHERE m.item_id = ANY(${copies as string[]}::text[])`;
-  return new Set(rows.map((r) => r.item_id));
+/** Those of these Kick Off copies whose question is not in the games now, or not in the bank any more. (A copy's id is made from its question's: the ids of the bank are read once, for all of them.) */
+async function questionsOff(tx: Db, copies: ReadonlyArray<{ id: string; payload: Record<string, unknown> }>): Promise<Set<string>> {
+  const rows = await tx<Array<{ item_id: string; status: string }>>`SELECT m.item_id, m.status FROM (SELECT status, unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions) m WHERE m.item_id = ANY(${copies.map((c) => c.id)}::text[])`;
+  const status = new Map(rows.map((r) => [r.item_id, r.status]));
+  return new Set(copies.filter((c) => (status.get(c.id) ?? (isBankCopy(c.id, c.payload) ? 'deleted' : 'published')) !== 'published').map((c) => c.id));
 }
 
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
@@ -913,7 +914,7 @@ async function settle(round: Round): Promise<void> {
         const [twin] = await tx`SELECT 1 FROM room_pool WHERE game = ${GAME} AND enabled AND item_id <> ${r.asked.id}
           AND zone_prompt_key(payload->'prompt'->>'en') = zone_prompt_key(${String((r.asked.candidate.payload.prompt as Record<string, unknown> | undefined)?.en ?? '')})`;
         // Its question is off, whoever took it off: a load of the pool may have put the copy on the list again.
-        if ((offInBank ??= await questionsOff(tx, results.flatMap((x) => (x.asked.candidate?.pooled ? [x.asked.id] : [])))).has(r.asked.id)) r.turnedDownWhy = 'Its question was taken out of the games';
+        if ((offInBank ??= await questionsOff(tx, results.flatMap((x) => (x.asked.candidate?.pooled ? [{ id: x.asked.id, payload: x.asked.candidate.payload }] : [])))).has(r.asked.id)) r.turnedDownWhy = 'Its question was taken out of the games';
         else if (!waiting) r.turnedDownWhy = 'No longer waiting for the daily check (taken out of the pool load, or decided by a person)';
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';

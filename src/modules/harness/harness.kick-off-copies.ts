@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, takePublishLock } from '../room/content-checks.js';
@@ -7,16 +8,18 @@ import { sameNumber, warnThin } from './harness.content-care.js';
 import { holdMarks } from './harness.marks.js';
 
 // Kick Off plays copies of the bank's questions. Every few minutes this round holds the live copies whose question or
-// whose own text moved against the bank, and once a night all of them, a page at a time, one server at a time.
+// whose own text moved against the bank, and once a night all of them, a page at a time. One server does a whole round.
 //
 // It does two things by itself, and both only switch a copy off:
-//   its question is out of the games (archived, a draft, deleted)
-//   the right answer is another one, however the question is worded
+//   its question is out of the games (archived, a draft, deleted; a deleted one is found by the night's walk)
+//   the answers are turned round, however the question is worded: what is right here is wrong there
+// A right answer that only reads differently can be the same one, so that goes on the list, before everything else on it.
 // Off is for good: nothing here switches a copy on, writes a text or takes an approval away. A copy comes back only by the
 // ordinary ways, a person or two checkers who read it as it is. What else differs goes on a list, and the daily check
 // (harness.content-care.ts) reads a few of those a day before others.
 //
-// A copy a person called good stays. More than copies.most in 24 hours: it switches itself off and HQ raises an alarm.
+// A copy a person called good stays. More than copies.most in 24 hours: it switches itself off and HQ raises an alarm. Those
+// 24 hours count whatever the switch did in between; only copies.count_from, set by a person, begins the count anew.
 // The switch is copies.mode: off, dry (looks and counts, changes nothing) or on. Off is also the way back.
 
 type Db = typeof sql;
@@ -29,11 +32,13 @@ const PAGE = 200;
 const PAGES = 5;
 /** A change bears the time its transaction began, so the round looks back a little further than its last mark. The night's walk finds what was longer on its way. */
 const BACK_MINUTES = 15;
+/** For so long a round belongs to the server that began it, counted from its last page. Every server comes by every three minutes. */
+const TURN_SECONDS = 150;
 /** The walk through all of them begins in these hours, Tbilisi time. */
 const NIGHT = { from: 2, to: 7 };
 const MOST = 25;
 
-export type Found = 'gone' | 'off' | 'answer' | 'texts' | 'unclear';
+export type Found = 'gone' | 'off' | 'answer' | 'wording' | 'texts' | 'unclear';
 const TAKES_OFF: readonly Found[] = ['gone', 'off', 'answer'];
 export interface Bank { status: string; prompt: Text; options: Array<{ text?: Text; is_correct?: boolean }> | null }
 interface Copy { prompt?: Text; options?: Text[]; correctIndex?: number; value?: number; precision?: number }
@@ -49,7 +54,7 @@ export function numberIn(text: string | null | undefined): number | null {
   return found && !SCALED.test(found[3] ?? '') ? Number(found[1]!.replaceAll(',', '') + (found[2] ?? '')) : null;
 }
 
-/** Pure: how a copy differs from its question, or null. `bank` null: the question is deleted. */
+/** Pure: how a copy differs from its question, or null. `bank` null: the question is deleted. `answer`: what is right in one is wrong in the other; `wording`: the two right answers read differently, and neither is wrong in the other. */
 export function differs(bank: Bank | null, copy: Copy): Difference | null {
   if (!bank) return { found: 'gone', says: 'Its question was deleted', languages: [] };
   if (bank.status !== 'published') return { found: 'off', says: `Its question is ${bank.status === 'archived' ? 'archived' : `a ${bank.status}`}`, languages: [] };
@@ -63,13 +68,16 @@ export function differs(bank: Bank | null, copy: Copy): Difference | null {
     const mine = copy.options![copy.correctIndex ?? -1]?.en;
     if (!folded(says) || !folded(mine)) return unclear('One of the two right answers has no English text');
     if (folded(says) !== folded(mine)) {
-      const other = options.some((o) => !o.is_correct && folded(o.text?.en) === folded(mine));
-      return { found: 'answer', says: `${other ? 'Another option is right' : 'The right answer is another'}: the bank says ${quote(says!)}, Kick Off ${quote(mine!)}`, languages: [] };
+      const turned = options.some((o) => !o.is_correct && folded(o.text?.en) === folded(mine)) || copy.options!.some((o, i) => i !== copy.correctIndex && folded(o?.en) === folded(says));
+      return { found: turned ? 'answer' : 'wording', says: `${turned ? 'Another option is right' : 'The right answer reads differently'}: the bank says ${quote(says!)}, Kick Off ${quote(mine!)}`, languages: ['en'] };
     }
   } else {
     const n = numberIn(says);
     if (n === null || typeof copy.value !== 'number') return unclear(`The bank's right answer is no plain number: ${quote(says ?? '')}`);
-    if (!sameNumber(copy.value, n, copy.precision ?? 0)) return { found: 'answer', says: `The right answer is another: the bank says ${n}, Kick Off ${copy.value}`, languages: [] };
+    if (!sameNumber(copy.value, n, copy.precision ?? 0)) {
+      const turned = options.some((o) => { const x = o.is_correct ? null : numberIn(o.text?.en); return x !== null && sameNumber(copy.value!, x, copy.precision ?? 0); });
+      return { found: turned ? 'answer' : 'wording', says: `${turned ? 'Another option is right' : 'The right answer reads differently'}: the bank says ${n}, Kick Off ${copy.value}`, languages: ['en'] };
+    }
   }
   if (four && options.length !== copy.options!.length) return unclear('It has another number of options');
   const languages = [...new Set(textsApart(bank, copy).map((t) => t.language))];
@@ -82,15 +90,15 @@ export function textsApart(bank: Bank, copy: Copy): Array<{ language: string; ba
   return ROOM_LOCALES.flatMap((language) => pairs.flatMap(([b, c]) => (plain(b?.[language]) !== '' && plain(b?.[language]) !== plain(c?.[language]) ? [{ language, bank: plain(b?.[language]), copy: plain(c?.[language]) }] : [])));
 }
 
-/** `mark`: every change until then was looked at. `sweep`, `walk`: how far a look at the changes, and the night's at all of them, has come. `stopped`: it switched itself off. */
-interface State { mark?: string; sweep?: { to: string; after: string }; walk?: { night: string; after: string; done: boolean }; stopped?: { at: string; off: number; more: number }; resumed?: string }
+/** `mark`: every change until then was looked at. `sweep`, `walk`: how far a look at the changes, and the night's at all of them, has come. `turn`: whose round it is, and when that server wrote its last page. `stopped`: it switched itself off. */
+interface State { mark?: string; sweep?: { from: string; to: string; after: string }; walk?: { night: string; after: string; done: boolean }; turn?: { id: string; at: string }; stopped?: { at: string; off: number; more: number } }
 const STATE = 'copies.state';
 const setting = async (db: Db, key: string): Promise<unknown> => (await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`)[0]?.value;
 const say = (db: Db, level: 'info' | 'warn', message: string) => db`INSERT INTO harness.events (type, level, message) VALUES ('content_check', ${level}, ${message.slice(0, 1000)})`;
 const local = (now: Date) => new Date(now.getTime() + 4 * 3_600_000);
 
-interface Row { item_id: string; question_id: string; here: boolean; bank: Bank; copy: Copy & Record<string, unknown> }
-const row = (r: { item_id: string; question_id: string; status: string | null; prompt: Text | null; options: Bank['options']; payload: Row['copy'] }): Row =>
+interface Row { item_id: string; question_id: string | null; here: boolean; bank: Bank; copy: Copy & Record<string, unknown> }
+const row = (r: { item_id: string; question_id: string | null; status: string | null; prompt: Text | null; options: Bank['options']; payload: Row['copy'] }): Row =>
   ({ item_id: r.item_id, question_id: r.question_id, here: r.status !== null, bank: { status: r.status ?? '', prompt: r.prompt ?? {}, options: r.options }, copy: r.payload });
 const columns = () => sql`c.item_id, c.question_id::text AS question_id, q.status, q.prompt, CASE WHEN jsonb_typeof(qp.payload->'options') = 'array' THEN qp.payload->'options' END AS options, p.payload`;
 const joined = () => sql`harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled
@@ -106,32 +114,60 @@ async function calledGood(db: Db, rows: readonly Row[]): Promise<Set<string>> {
 }
 
 /** Switches these off, read again under the lock of every Kick Off publisher; what somebody writes just then waits for the next round. Returns how many went, and how many there was no room for. */
-async function switchOff(tx: Db, ids: readonly string[], since: string | undefined): Promise<{ off: string[]; more: number }> {
+async function switchOff(tx: Db, ids: readonly string[]): Promise<{ off: string[]; more: number }> {
   await takePublishLock(tx);
-  const questions = (await tx<Array<{ id: string }>>`SELECT DISTINCT question_id::text AS id FROM harness.kick_off_copies WHERE item_id = ANY(${ids as string[]}::text[])`).map((r) => r.id);
+  const questions = (await tx<Array<{ id: string }>>`SELECT DISTINCT question_id::text AS id FROM harness.kick_off_copies WHERE question_id IS NOT NULL AND item_id = ANY(${ids as string[]}::text[])`).map((r) => r.id);
   // Never waited for: a script may hold one of them and want the lock we have.
   const held = new Set((await tx<Array<{ id: string }>>`SELECT id::text AS id FROM questions WHERE id = ANY(${questions}::uuid[]) ORDER BY id FOR SHARE SKIP LOCKED`).map((r) => r.id));
   const answers = new Set((await tx<Array<{ id: string }>>`SELECT question_id::text AS id FROM question_payloads WHERE question_id = ANY(${questions}::uuid[]) ORDER BY question_id FOR SHARE SKIP LOCKED`).map((r) => r.id));
   const all = (await tx<Array<Parameters<typeof row>[0] & { answers: boolean }>>`SELECT ${columns()}, qp.question_id IS NOT NULL AS answers FROM ${joined()} WHERE c.item_id = ANY(${ids as string[]}::text[]) ORDER BY c.item_id FOR UPDATE OF p`)
-    .filter((r) => (r.status === null || held.has(r.question_id)) && (!r.answers || answers.has(r.question_id))).map(row);
+    .filter((r) => (r.status === null || held.has(r.question_id!)) && (!r.answers || answers.has(r.question_id!))).map(row);
   await holdMarks(tx);
   const good = await calledGood(tx, all);
   const go = all.flatMap((r) => { const d = differs(r.here ? r.bank : null, r.copy); return d && TAKES_OFF.includes(d.found) && !good.has(r.item_id) ? [{ id: r.item_id, says: d.says }] : []; });
   const most = Number(await setting(tx, 'copies.most') ?? MOST);
-  const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM content_changes WHERE game = ${GAME} AND actor = ${COPIES_ACTOR} AND action = 'switched_off' AND at > now() - interval '24 hours' AND at > coalesce(${since ?? null}::text::timestamptz, '-infinity')`;
+  const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM content_changes WHERE game = ${GAME} AND actor = ${COPIES_ACTOR} AND action = 'switched_off' AND at > now() - interval '24 hours'
+    AND at > coalesce((SELECT least((value #>> '{}')::timestamptz, updated_at) FROM harness.policies WHERE key = 'copies.count_from' AND value #>> '{}' <> ''), '-infinity')`;
   const now = go.slice(0, Math.max(0, most - n));
   for (const { id, says } of now) {
     await tx`SELECT set_config('quizball.content_actor', ${COPIES_ACTOR}, true), set_config('quizball.content_reason', ${says.slice(0, 500)}, true)`;
     await tx`UPDATE room_pool SET enabled = false, updated_at = now() WHERE game = ${GAME} AND item_id = ${id} AND enabled`;
   }
   const off = now.map((g) => g.id);
+  if (off.length) await tx`UPDATE harness.kick_off_copies SET off_at = now() WHERE item_id = ANY(${off}::text[])`;
   await warnThin(tx, off);
   if (off.length) await say(tx, 'warn', `Kick Off: ${off.length} ${off.length === 1 ? 'copy is' : 'copies are'} off, not as in the question bank any more (${off.slice(0, 10).join(', ')})`);
   return { off, more: go.length - now.length };
 }
 
-/** One page, in a transaction of its own. Null: another server is at it, it is switched off, or there is nothing left to look at. */
-async function page(now: Date, swept: boolean): Promise<{ looked: number; off: string[]; sweptNow: boolean; stopped: boolean } | null> {
+/** Which question each of these copies is of (all: null), and whether it was made from one (content-checks.ts, isBankCopy). Its id tells, and looking that up reads the ids of the whole bank. */
+const link = (tx: Db, ids: readonly string[] | null) => tx`
+  INSERT INTO harness.kick_off_copies AS c (item_id, question_id, of_bank)
+  SELECT p.item_id, m.id, p.item_id ~ '^z[qs]-' AND coalesce(nullif(btrim(p.payload->>'source'), ''), 'Question bank') = 'Question bank'
+    FROM room_pool p LEFT JOIN (SELECT id, unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions) m ON m.item_id = p.item_id
+   WHERE p.game = ${GAME} ${ids ? sql`AND p.item_id = ANY(${ids as string[]}::text[])` : sql``} AND NOT EXISTS (SELECT 1 FROM harness.kick_off_copies k WHERE k.item_id = p.item_id AND k.question_id IS NOT NULL)
+  ON CONFLICT (item_id) DO UPDATE SET question_id = excluded.question_id, of_bank = excluded.of_bank WHERE c.question_id IS NULL`;
+
+/**
+ * The copies that something happened to since `from`, by id after `after`, a page of them. Each list is read from its own index:
+ * the questions and their answers by when they were written, the copies themselves from their log. `found`: also those found
+ * wrong before and still there (somebody held them, or it was only looking then). A deleted question leaves no trace here.
+ */
+async function changedSince(tx: Db, from: string, after: string, found: boolean): Promise<{ ids: string[]; last: boolean }> {
+  const lists = [
+    await tx<Array<{ id: string }>>`WITH q AS MATERIALIZED (SELECT id FROM questions WHERE updated_at >= ${from}::text::timestamptz)
+      SELECT c.item_id AS id FROM q JOIN harness.kick_off_copies c ON c.question_id = q.id WHERE c.item_id COLLATE "C" > ${after} ORDER BY c.item_id COLLATE "C" LIMIT ${PAGE}`,
+    await tx<Array<{ id: string }>>`WITH a AS MATERIALIZED (SELECT question_id FROM question_payloads WHERE updated_at >= ${from}::text::timestamptz)
+      SELECT c.item_id AS id FROM a JOIN harness.kick_off_copies c ON c.question_id = a.question_id WHERE c.item_id COLLATE "C" > ${after} ORDER BY c.item_id COLLATE "C" LIMIT ${PAGE}`,
+    await tx<Array<{ id: string }>>`SELECT item_id AS id FROM content_changes WHERE game = ${GAME} AND at >= ${from}::text::timestamptz AND action IN ('added', 'switched_on', 'rewritten') AND item_id COLLATE "C" > ${after} GROUP BY item_id ORDER BY item_id COLLATE "C" LIMIT ${PAGE}`,
+    found ? await tx<Array<{ id: string }>>`SELECT item_id AS id FROM harness.kick_off_copies WHERE found IN ('gone', 'off', 'answer') AND off_at IS NULL AND NOT kept AND item_id COLLATE "C" > ${after} ORDER BY item_id COLLATE "C" LIMIT ${PAGE}` : [],
+  ];
+  const all = [...new Set(lists.flatMap((l) => l.map((r) => r.id)))].sort((a, b) => (a < b ? -1 : 1));
+  return { ids: all.slice(0, PAGE), last: all.length <= PAGE && lists.every((l) => l.length < PAGE) };
+}
+
+/** One page, in a transaction of its own. Null: it is another server's turn, it is switched off, or there is nothing left to look at. */
+async function page(now: Date, turn: string, swept: boolean): Promise<{ looked: number; off: string[]; sweptNow: boolean; stopped: boolean } | null> {
   return await sql.begin(async (t) => {
     const tx = t as unknown as Db;
     await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '20s', true)`;
@@ -142,51 +178,55 @@ async function page(now: Date, swept: boolean): Promise<{ looked: number; off: s
     if (mode !== 'dry' && mode !== 'on') return null;
     const state = ((await setting(tx, STATE)) as State | undefined) ?? {};
     const [{ clock }] = await tx<[{ clock: string }]>`SELECT clock_timestamp()::text AS clock`;
-    // It had stopped itself, and a person has switched it on again: from here it counts anew.
-    if (state.stopped) { delete state.stopped; state.resumed = clock; }
+    if (state.turn && state.turn.id !== turn) {
+      const [{ his }] = await tx<[{ his: boolean }]>`SELECT ${state.turn.at}::text::timestamptz > ${clock}::text::timestamptz - make_interval(secs => ${TURN_SECONDS}) AS his`;
+      if (his) return null;
+    }
+    state.turn = { id: turn, at: clock };
+    if (mode === 'on') delete state.stopped;
 
-    // Which question a copy is of is told by its id, and looking that up reads the whole bank: once for each copy, and again at night for those without one.
     const here = local(now);
     const night = here.toISOString().slice(0, 10);
     const due = !state.walk || (state.walk.done && state.walk.night !== night && here.getUTCHours() >= NIGHT.from && here.getUTCHours() < NIGHT.to);
     if (due) state.walk = { night, after: '', done: false };
-    const [{ unknown }] = await tx<[{ unknown: boolean }]>`SELECT EXISTS (SELECT 1 FROM room_pool p WHERE p.game = ${GAME} AND NOT EXISTS (SELECT 1 FROM harness.kick_off_copies c WHERE c.item_id = p.item_id)) AS unknown`;
-    if (unknown || due) {
-      await tx`
-        INSERT INTO harness.kick_off_copies AS c (item_id, question_id)
-        SELECT p.item_id, m.id FROM room_pool p LEFT JOIN (SELECT id, unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions) m ON m.item_id = p.item_id
-         WHERE p.game = ${GAME} AND NOT EXISTS (SELECT 1 FROM harness.kick_off_copies k WHERE k.item_id = p.item_id AND k.question_id IS NOT NULL)
-        ON CONFLICT (item_id) DO UPDATE SET question_id = excluded.question_id WHERE c.question_id IS NULL AND excluded.question_id IS NOT NULL`;
-    }
+    if (due) await link(tx, null);
 
     // What changed comes first; then the walk goes on. (Before the first walk everything is new, and the walk brings it.)
     const changes = !swept && state.mark !== undefined;
     if (!changes && state.walk!.done) return null;
-    if (changes) state.sweep ??= { to: clock, after: '' };
-    const after = changes ? state.sweep!.after : state.walk!.after;
-    const from = sql`${state.mark ?? null}::text::timestamptz - make_interval(mins => ${BACK_MINUTES})`;
-    const rows = (await tx<Array<Parameters<typeof row>[0]>>`
-      SELECT ${columns()} FROM ${joined()}
-       WHERE c.question_id IS NOT NULL AND c.item_id > ${after}
-         AND ${changes ? sql`(q.id IS NULL OR (c.seen_at IS NULL AND ${state.walk!.done}) OR q.updated_at >= ${from} OR qp.updated_at >= ${from} OR p.updated_at >= ${from} OR (${mode === 'on'} AND c.found = ANY(${TAKES_OFF as string[]}::text[]) AND NOT c.kept))` : sql`true`}
-       ORDER BY c.item_id LIMIT ${PAGE}`).map(row);
+    if (changes && !state.sweep) {
+      const [{ from }] = await tx<[{ from: string }]>`SELECT (${state.mark!}::text::timestamptz - make_interval(mins => ${BACK_MINUTES}))::text AS from`;
+      state.sweep = { from, to: clock, after: '' };
+    }
+    const read = async (which: ReturnType<typeof sql>) => (await tx<Array<Parameters<typeof row>[0]>>`SELECT ${columns()} FROM ${joined()} WHERE (c.question_id IS NOT NULL OR c.of_bank) AND ${which} ORDER BY c.item_id LIMIT ${PAGE}`).map(row);
+    let rows: Row[];
+    let last: boolean;
+    let at: string;
+    if (changes) {
+      const moved = await changedSince(tx, state.sweep!.from, state.sweep!.after, mode === 'on');
+      const fresh = moved.ids.length ? await tx<Array<{ id: string }>>`SELECT x.id FROM unnest(${moved.ids}::text[]) AS x(id) WHERE NOT EXISTS (SELECT 1 FROM harness.kick_off_copies c WHERE c.item_id = x.id)` : [];
+      if (fresh.length) await link(tx, fresh.map((f) => f.id));
+      rows = moved.ids.length ? await read(sql`c.item_id = ANY(${moved.ids}::text[])`) : [];
+      last = moved.last; at = moved.ids.at(-1) ?? state.sweep!.after;
+    } else {
+      rows = await read(sql`c.item_id > ${state.walk!.after}`);
+      last = rows.length < PAGE; at = rows.at(-1)?.item_id ?? state.walk!.after;
+    }
     const said = rows.map((r) => ({ r, d: differs(r.here ? r.bank : null, r.copy) }));
     const out = said.filter(({ d }) => d && TAKES_OFF.includes(d.found)).map(({ r }) => r);
     const good = await calledGood(tx, out);
     if (rows.length) await tx`
-      UPDATE harness.kick_off_copies c SET found = x.found, says = x.says, languages = x.languages, kept = x.kept, content_hash = x.hash, seen_at = now(),
+      UPDATE harness.kick_off_copies c SET found = x.found, says = x.says, languages = x.languages, kept = x.kept, content_hash = x.hash, seen_at = now(), off_at = NULL,
              found_at = CASE WHEN x.found IS NULL THEN NULL WHEN (c.found, c.says, c.content_hash) IS NOT DISTINCT FROM (x.found, x.says, x.hash) THEN c.found_at ELSE now() END
         FROM jsonb_to_recordset(${tx.json(said.map(({ r, d }) => ({ item_id: r.item_id, found: d?.found ?? null, says: d?.says ?? null, languages: d?.languages ?? [], kept: good.has(r.item_id), hash: contentHash(r.copy) })) as never)}::jsonb)
           AS x(item_id text, found text, says text, languages text[], kept boolean, hash text) WHERE c.item_id = x.item_id`;
     const go = mode === 'on' ? out.filter((r) => !good.has(r.item_id)).map((r) => r.item_id) : [];
-    const { off, more } = go.length ? await switchOff(tx, go, state.resumed) : { off: [], more: 0 };
+    const { off, more } = go.length ? await switchOff(tx, go) : { off: [], more: 0 };
     if (more > 0) {
       state.stopped = { at: clock, off: off.length, more };
       await tx`UPDATE harness.policies SET value = '"off"'::jsonb, updated_at = now() WHERE key = 'copies.mode'`;
       await say(tx, 'warn', `Kick Off copies: too many are not as in the question bank at once, so no more go off and the round has switched itself off. Look at the list first`);
     }
-    const last = rows.length < PAGE;
-    const at = rows.at(-1)?.item_id ?? after;
     const first = state.mark === undefined;
     if (changes) {
       if (last) { state.mark = state.sweep!.to; delete state.sweep; } else state.sweep!.after = at;
@@ -199,16 +239,17 @@ async function page(now: Date, swept: boolean): Promise<{ looked: number; off: s
   }) as { looked: number; off: string[]; sweptNow: boolean; stopped: boolean } | null;
 }
 
-export const copiesQuerySchema = z.object({ found: z.enum(['gone', 'off', 'answer', 'texts', 'unclear', 'alone']).optional(), after: z.string().max(64).default(''), limit: z.coerce.number().int().min(1).max(200).default(100) });
+export const copiesQuerySchema = z.object({ found: z.enum(['gone', 'off', 'answer', 'wording', 'texts', 'unclear', 'alone']).optional(), after: z.string().max(64).default(''), limit: z.coerce.number().int().min(1).max(200).default(100) });
 export type CopiesQuery = z.infer<typeof copiesQuerySchema>;
 
 export const kickOffCopies = {
-  /** Every three minutes, on whichever server comes first. */
+  /** Every three minutes, on whichever server comes first: the round is that server's to the end. */
   async runDue(now = new Date(), pages = PAGES): Promise<{ looked: number; off: string[]; stopped: boolean }> {
     const did = { looked: 0, off: [] as string[], stopped: false };
+    const turn = randomUUID();
     let swept = false;
     for (let i = 0; i < pages && !did.stopped; i += 1) {
-      const p = await page(now, swept);
+      const p = await page(now, turn, swept);
       if (!p) break;
       swept ||= p.sweptNow;
       did.looked += p.looked; did.off.push(...p.off); did.stopped = p.stopped;
@@ -217,22 +258,26 @@ export const kickOffCopies = {
     return did;
   },
 
-  /** For HQ: how it stands, how many live copies differ in which way, and a page of them with both texts. `alone`: the bank has no question for these. */
+  /** For HQ: how it stands, how many live copies differ in which way, and a page of them with both texts. `alone`: number and written questions that never were in the bank. `counting`: the numbers are not those of all copies yet. */
   async status({ found, after, limit }: CopiesQuery) {
     const db = sql;
     const live = db`harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled`;
-    const [state, counts, [{ off24 }], rows] = [
+    const [state, counts, [{ off24 }], [{ looked, all }], rows] = [
       ((await setting(db, STATE)) as State | undefined) ?? {},
-      await db<Array<{ found: string | null; kept: boolean; n: number }>>`SELECT CASE WHEN c.question_id IS NULL THEN 'alone' ELSE c.found END AS found, c.kept, count(*)::int AS n FROM ${live} GROUP BY 1, 2 ORDER BY 1 NULLS FIRST, 2`,
+      await db<Array<{ found: string; kept: boolean; n: number }>>`SELECT CASE WHEN c.question_id IS NULL AND NOT c.of_bank THEN 'alone' WHEN c.seen_at IS NULL THEN 'not looked at yet' ELSE coalesce(c.found, 'same') END AS found, c.kept, count(*)::int AS n FROM ${live} GROUP BY 1, 2 ORDER BY 1, 2`,
       await db<[{ off24: number }]>`SELECT count(*)::int AS off24 FROM content_changes WHERE game = ${GAME} AND actor = ${COPIES_ACTOR} AND action = 'switched_off' AND at > now() - interval '24 hours'`,
+      await db<[{ looked: number; all: number }]>`SELECT (count(*) FILTER (WHERE c.item_id <= coalesce((SELECT value->'walk'->>'after' FROM harness.policies WHERE key = ${STATE}), '')))::int AS looked, count(*)::int AS all FROM ${live} WHERE c.question_id IS NOT NULL OR c.of_bank`,
       found ? await db<Array<{ item_id: string; question_id: string | null; found: Found | null; says: string | null; languages: string[]; kept: boolean; found_at: Date | null; status: string | null; prompt: Text | null; options: Bank['options']; payload: Copy }>>`
         SELECT c.item_id, c.question_id::text AS question_id, c.found, c.says, c.languages, c.kept, c.found_at, q.status, q.prompt, CASE WHEN jsonb_typeof(qp.payload->'options') = 'array' THEN qp.payload->'options' END AS options, p.payload
           FROM ${live} LEFT JOIN questions q ON q.id = c.question_id LEFT JOIN question_payloads qp ON qp.question_id = q.id
-         WHERE ${found === 'alone' ? db`c.question_id IS NULL` : db`c.question_id IS NOT NULL AND c.found = ${found}`} AND c.item_id > ${after} ORDER BY c.item_id LIMIT ${limit}` : [],
+         WHERE ${found === 'alone' ? db`c.question_id IS NULL AND NOT c.of_bank` : db`c.found = ${found}`} AND c.item_id > ${after} ORDER BY c.item_id LIMIT ${limit}` : [],
     ] as const;
+    const counting = state.walk?.done !== true;
     return {
+      counting,
+      says: !counting ? `All ${all} copies looked at` : state.walk ? `Still counting: ${looked} of ${all} copies looked at` : 'Nothing counted yet',
       mode: (await setting(db, 'copies.mode')) ?? 'off', most: Number(await setting(db, 'copies.most') ?? MOST), markedAt: state.mark ?? null, walk: state.walk ?? null, stopped: state.stopped ?? null, off24,
-      counts: counts.map((c) => ({ found: c.found ?? 'same', kept: c.kept, n: c.n })),
+      counts: counts.map((c) => ({ found: c.found, kept: c.kept, n: c.n })),
       copies: rows.map((r) => ({
         id: r.item_id, questionId: r.question_id, found: r.found, says: r.says, languages: r.languages, kept: r.kept, foundAt: r.found_at?.toISOString() ?? null, question: r.payload.prompt?.en ?? '',
         texts: r.status !== null && r.prompt ? textsApart({ status: r.status, prompt: r.prompt, options: r.options }, r.payload) : [],
@@ -245,6 +290,6 @@ export const kickOffCopies = {
   async alarm(): Promise<string | null> {
     const { stopped } = ((await setting(sql, STATE)) as State | undefined) ?? {};
     return stopped && (await setting(sql, 'copies.mode')) === 'off'
-      ? `Kick Off: too many questions are not as in the question bank at once. ${stopped.off + stopped.more} were found together, ${stopped.off} of them went off, and nothing more goes off by itself. A person has to look at the list and switch the round on again` : null;
+      ? `Kick Off: too many questions are not as in the question bank at once. ${stopped.off + stopped.more} were found together, ${stopped.off} of them went off, and nothing more goes off by itself. A person has to look at the list and switch the round on again. Within 24 hours more go off only when copies.count_from is set too` : null;
   },
 };

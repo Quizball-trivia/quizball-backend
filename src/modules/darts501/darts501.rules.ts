@@ -7,7 +7,7 @@ import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { earFor, heardAs, isGeorgian } from '../name-reader/name-ear.js';
 import { NAME_RULES, nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
-import { normalizeAnswer } from '../name-reader/name-text.js';
+import { compact as plainText, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, isCyrillicText, isGreekText, normalizeName, normalizeNameArabic, surnameOf, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
@@ -508,9 +508,8 @@ function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number,
   if (eid === null || !board.coverage.has(eid)) return null;
   const his = new Set(board.directory.entity(eid)?.records ?? [eid]);
   const lacking = (other: string): boolean => !board.coverage.has(heldRecord(board, other)) && !his.has(other) && (board.directory.entity(other)?.fame ?? 0) >= NAME_RULES.heardOf;
-  // The list knows the text in one form only, so that form may mean him as well, also where the text as typed was a miss.
-  const form = compact(normalizeAnswer(text));
-  const named = [...(said.free ? [...(said.eid ? [said.eid] : []), ...board.directory.namesakes(text)] : []), ...(said.free || form !== normalizeAnswer(text) ? board.directory.namesakes(form) : [])];
+  // Whoever the text was read as: a man of that name whose numbers we lack may be the one who is meant, however it is written.
+  const named = [...(said.eid ? [said.eid] : []), ...[text, plainText(normalizeAnswer(text))].flatMap((form) => board.directory.namesakes(form))];
   if (named.some(lacking)) return null;
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
   const value = board.entries.get(eid)!;

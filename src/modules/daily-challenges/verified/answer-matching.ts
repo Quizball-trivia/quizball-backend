@@ -2,8 +2,7 @@ import { foldArabic } from '../../../lib/arabic-fold.js';
 import { editDistance } from '../../../lib/edit-distance.js';
 import { foldLatin } from '../../../lib/latin-fold.js';
 import { namesFootballer } from '../../name-reader/accepted-answer.js';
-import { isPartOfName } from '../../name-reader/listed-spelling.js';
-import { compact, JUNIOR, normalizeAnswer as oneForm } from '../../name-reader/name-text.js';
+import { JUNIOR } from '../../name-reader/name-text.js';
 import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
 
 /**
@@ -276,12 +275,6 @@ function clueSays(clue: { text: string; bends: boolean }, name: string): boolean
   });
 }
 
-/** A text listed as his only here is looked up without spaces, hyphens and capitals, so that is also how a clue has said it. */
-const saidInOneForm = (input: string, clues: readonly string[]): boolean => {
-  const key = compact(oneForm(input));
-  return key !== '' && clues.some((clue) => isPartOfName(clue, key));
-};
-
 /**
  * Who Am I's check: a nickname answers until an open clue says it. "They call me the Night Heron" gives that name away,
  * so typing it back names nobody. His own name, whole or in part or one letter off, always counts.
@@ -305,9 +298,11 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   // Another listed spelling of a name that was said ("Heronn") goes with it.
   const said = (bare: string) => seen.some((name) => name === bare || (name.length > 4 && editDistance(name, bare) <= 1)) && !ownWords.includes(bare);
   const unseen = accepted.filter((name) => !said(bareName(name)));
+  // A text listed as his only where he is the answer is never taken here (`said`): most are nicknames, and a clue can say one in
+  // more ways, bent or in other letters, than can be compared.
   // The shared reader knows nicknames the content does not list: one near a name that was said is read by the listed ones alone.
   const near = seen.some((name) => editDistance(name, bareName(input)) <= 2);
-  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: inClues(input) || inClues(compact(oneForm(input))) || saidInOneForm(input, clues) });
+  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: true });
 }
 
 /**

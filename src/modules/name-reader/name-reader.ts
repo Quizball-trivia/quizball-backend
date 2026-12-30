@@ -631,19 +631,13 @@ export function namedInPlace(list: NameList, given: string, names: FootballerNam
 }
 
 /**
- * Which one footballer the names of a hidden answer are of, by all his ids. Two men can share a whole name: then he is the
- * only one who has one more whole name of the list, and it is nobody without such a name, for a text of the one must not be
- * the other's. Told by the Latin names alone: the others may still be loading, and the verdict would change when they come.
+ * Which one footballer the names of a hidden answer are of, by all his ids: nobody when two men are called so, for a text of
+ * the one must not be the other's. Told by the Latin names, for the others may still be loading.
  */
 function theOneMan(names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> {
-  const whole = [...entry.names, ...(entry.aliases ?? [])].filter((name) => scriptOf(name) === 'latin' && isLong(name));
-  const men = new Map<string, Set<string>>();
-  for (const pid of whole.length === 0 ? [] : identity(names, text, entry)) { const of = names.player?.(pid)?.records?.[0] ?? pid; men.set(of, (men.get(of) ?? new Set()).add(pid)); }
-  const all = [...men.values()];
-  if (all.length < 2) return all[0] ?? new Set();
-  const has = (pids: ReadonlySet<string>, name: string) => names.holders(name).some((pid) => pids.has(pid));
-  const told = all.filter((pids) => whole.some((name) => has(pids, name) && all.every((others) => others === pids || !has(others, name))));
-  return told.length === 1 ? told[0]! : new Set();
+  if (![...entry.names, ...(entry.aliases ?? [])].some((name) => scriptOf(name) === 'latin' && isLong(name))) return new Set();
+  const him = identity(names, text, entry);
+  return new Set([...him].map((pid) => names.player?.(pid)?.records?.[0] ?? pid)).size === 1 ? him : new Set();
 }
 
 /** Who of a list is called what, for texts in one script: every word of his names and every run of them, without spaces. */

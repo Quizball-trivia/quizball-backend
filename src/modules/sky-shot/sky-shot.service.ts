@@ -12,12 +12,13 @@ import { ANSWER_GRACE_MS, CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_
 import { RANKED_START, skyShotCalendar } from './sky-shot.days.js';
 import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
-import { onSeat } from '../open-answers/open-answers.seat.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapVerdict } from '../content-gaps/content-gaps.buffer.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
-import { judge, SEAT_WAIT_MS, type JudgeOptions } from './sky-shot.judge.js';
-import { buildMatcher, type Matcher } from './sky-shot.match.js';
+import type { Sql } from 'postgres';
+import { judgeNow, NOW_WAIT_MS, settleLater, type JudgeOptions } from './sky-shot.judge.js';
+import { createLookups, type Lookup } from './sky-shot.lookups.js';
+import { answerKey, buildMatcher, type Matcher } from './sky-shot.match.js';
 import * as rules from './sky-shot.rules.js';
 import { buildDays } from './sky-shot.seed.js';
 import { STREAK_WINDOW_DAYS, streakOf, type Streak } from './sky-shot.streak.js';
@@ -82,10 +83,12 @@ export interface SkyShotDeps {
   contentStale: () => void;
   now: () => Date;
   finishedDays: (userId: string, from: string) => Promise<string[]>;
-  /** The longest a player waits for one verdict. */
+  /** The longest a player waits for one verdict (their clock stands still meanwhile). */
   judgeWaitMs: () => number;
-  /** The verdict on an answer the stored list does not know; null when nobody could judge it. */
-  judge: (prompt: rules.SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions) => Promise<rules.Verdict | null>;
+  /** The verdict on an answer the stored list does not know; null when nobody could judge it, 'later' when it is looked up in the background. */
+  judge: (prompt: rules.SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions) => Promise<rules.Verdict | null | 'later'>;
+  /** Puts an answer in line for the background check (sky-shot.lookups.ts). */
+  lookUp?: (lookup: Lookup) => Promise<void>;
   /** Whether this server runs the live check at all (a model key). Without it a typo of a listed answer counts, as before. */
   checking?: () => boolean;
 }
@@ -114,7 +117,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
       completion: (s) => (s.done ? { score: rules.score(s), stat: rules.speed(s) } : null),
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day?.prompts ?? null, now, extra),
       settledAt: rules.settledAt,
-      pending: rules.pending,
+      pending: rules.undecided,
     },
     {
       // Reaching the end of all seven kicks counts even if every answer was wrong.
@@ -138,10 +141,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
      * An answer the stored list knows is settled at once. One it does not know goes to the judge: a first write (owner,
      * version and clock checked under the run's lock) holds the kick's clock, the model is asked outside any
      * transaction, and a second write settles the answer as of the moment it arrived, so the time the judge took is
-     * not the player's.
+     * not the player's. One the model does not know at once waits in the run while the player goes on (`confirm`).
      */
     async answer(player: DailyPlayer, runId: string, version: number, text: string): Promise<RunResponse & { result?: rules.AnswerResult }> {
-      type Extra = { result?: rules.AnswerResult; held?: { index: number; at: number; waitMs: number } };
+      type Extra = { result?: rules.AnswerResult; held?: { index: number; at: number; waitMs: number; again: boolean } };
       // The wait is counted from here, before the first write: lookups and locks take from it too, never add to it.
       const started = Date.now();
       let said: Said | null = null;
@@ -158,8 +161,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
         if (s.open && now >= s.lock && matcher.exact(text) === null) {
           // Never longer than the clock can give back. Out of checks, or of waiting time: only a stored verdict answers.
           const room = rules.GIVE_BACK_MS - (s.gb ?? 0);
-          const waitMs = (s.ja ?? 0) < JUDGED_PER_KICK ? Math.max(0, Math.min(deps.judgeWaitMs(), room)) : 0;
-          return { state: rules.hold(s, now, now + waitMs + HOLD_MARGIN_MS, waitMs > 0), extra: { held: { index: s.r, at: now, waitMs } } };
+          // Typed again while it is looked up: neither a check nor a wait of its own.
+          const again = rules.waitsFor(s, text);
+          const waitMs = !again && (s.ja ?? 0) < JUDGED_PER_KICK ? Math.max(0, Math.min(deps.judgeWaitMs(), room)) : 0;
+          return { state: rules.hold(s, now, now + waitMs + HOLD_MARGIN_MS, waitMs > 0), extra: { held: { index: s.r, at: now, waitMs, again } } };
         }
         const out = rules.answer(s, prompt, matcher, text, now);
         said = { prompt, result: out.result, locale: s.lc };
@@ -183,7 +188,22 @@ export function createSkyShotService(deps: SkyShotDeps) {
         : Promise.resolve(null);
       // The whole check, stored lookups included, ends inside the hold: a verdict after it would be thrown away.
       const checked = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
-      const verdict = checked === null && deps.checking && !deps.checking() ? undefined : checked;
+      // No check runs right now: a typo of a listed answer counts, and what the list lacks is a doubt, wrong only when the list is complete.
+      const off = checked === null && !!deps.checking && !deps.checking();
+      const near = off ? matcher?.find(text) ?? null : null;
+      const settled = !off ? checked : near !== null ? { fits: true as const, answer: near, name: '', tier: 0 } : prompt?.open ? null : { fits: false as const };
+      const found = settled !== null && settled !== 'later' && settled.fits;
+      // Typed again: only a "right" is told now. A "wrong" reaches the run by itself, without blocking the box.
+      let verdict = held.again && !found ? 'later' : settled;
+      // In line before the run says it waits: a server that stops in between leaves a lookup nobody needs, never a player
+      // who waits for nothing. A verdict that is faster than the write below finds the run held, and comes again.
+      if (verdict === 'later' && prompt && !held.again) {
+        verdict = await (deps.lookUp?.({ questionId: prompt.id, key: answerKey(text), typed: text.trim().slice(0, 60), day: first.state.day, runId, ranked: first.state.ranked }) ?? Promise.resolve())
+          .then(() => 'later' as const, (error: unknown) => {
+            logger.warn({ err: error, runId }, 'Sky Shot answer was not put in line');
+            return null;
+          });
+      }
       const response = await core.mutate<{ result: rules.AnswerResult }>(player, runId, first.run.version, (s, served, now, stored) => {
         said = null;
         // The hold ran out before the verdict came: the clock has decided.
@@ -194,7 +214,10 @@ export function createSkyShotService(deps: SkyShotDeps) {
         if (s.jh !== held.at || !rules.pending(s, now)) return { state: s, extra: { result: 'unsure' } };
         // Judged as of the moment it was typed, against the clock as it was then (the hold's time taken off again).
         const released = rules.release(s);
-        const out = rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
+        // Found out while it was typed again: the first time counts, it had more time left.
+        const out = held.again && verdict && verdict !== 'later'
+          ? { state: rules.confirm(released, s.r, answerKey(text), current, verdict), result: 'ok' as const }
+          : rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
         said = { prompt: current, result: out.result, locale: s.lc };
         const back = rules.giveBack(out.state, now - held.at);
         // Not settled by the verdict, and less time was left to give back than the check took: the clock ran out meanwhile,
@@ -206,6 +229,28 @@ export function createSkyShotService(deps: SkyShotDeps) {
       }, new Date(held.at));
       recordAnswer(said, text);
       return response;
+    },
+
+    /** The verdict of a background check, for one run that waits for it. 'held': an answer of the kick (maybe this very one) is with the judge right now. */
+    async confirm(runId: string, questionId: string, key: string, verdict: rules.Verdict | null): Promise<'done' | 'held'> {
+      let held = false;
+      await core.amend(runId, (s, day, now) => {
+        held = false;
+        const waits = s.ck?.find((c) => !c.st && c.key === key && day.prompts[c.k]?.id === questionId);
+        if (!waits) {
+          held = rules.pending(s, now) && day.prompts[s.r]?.id === questionId;
+          return null;
+        }
+        const open = rules.kickOpen(s, waits.k);
+        if (open && rules.pending(s, now)) {
+          held = true;
+          return null;
+        }
+        const state = rules.confirm(s, waits.k, key, day.prompts[waits.k], verdict);
+        // Only a kick it settles under the player's hands makes their page read the run again.
+        return { state, at: waits.at, bump: open && !rules.kickOpen(state, waits.k) };
+      });
+      return held ? 'held' : 'done';
     },
 
     current: (player: DailyPlayer, dayId: string | undefined) => core.current(player, dayId),
@@ -243,10 +288,21 @@ export const skyShotService = createSkyShotService({
   contentStale: () => skyShotContent.invalidate(),
   now: () => new Date(),
   finishedDays,
-  // The setting is also the Monday show's, where everybody shares one clock.
-  judgeWaitMs: () => (onSeat() ? SEAT_WAIT_MS : config.ANSWER_CHECK_WAIT_MS),
-  judge: (prompt, matcher, typed, opts) => judge(prompt, matcher, typed, opts),
+  judgeWaitMs: () => NOW_WAIT_MS,
+  judge: (prompt, matcher, typed, opts) => judgeNow(prompt, matcher, typed, opts),
+  lookUp: (lookup) => lookups.add(lookup),
   checking: checksEnabled,
+});
+
+const lookups = createLookups({
+  sql: sql as unknown as Sql,
+  question: async (dayId, questionId) => {
+    const day = (await skyShotContent.get()).get(dayId);
+    const at = day?.prompts.findIndex((p) => p.id === questionId) ?? -1;
+    return day && at !== -1 ? { prompt: day.prompts[at], matcher: day.matchers[at] } : null;
+  },
+  settle: (prompt, matcher, typed, pool) => settleLater(prompt, matcher, typed, pool),
+  give: (runId, questionId, key, verdict) => skyShotService.confirm(runId, questionId, key, verdict),
 });
 
 let settleTimer: NodeJS.Timeout | null = null;
@@ -303,6 +359,7 @@ function startKeepingDays(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export function startSkyShotReadinessCheck(): void {
   startSkyShotSweep();
+  lookups.start();
   startKeepingDays();
   void skyShotContent.get().then(
     (index) => {

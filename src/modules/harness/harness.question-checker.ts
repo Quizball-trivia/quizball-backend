@@ -282,16 +282,17 @@ export async function takeOffDoubted(tx: Db, id: string, reason: string): Promis
   await noteTurn(tx, id, row.updated_at, null);
   return takeOff(tx, id, reason);
 }
-export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null }
+export interface ByHand { id: string; status: string; /** May a person take it out here, and if not why. */ can: boolean; why: string | null; taken: { by: string; at: string } | null; /** The question and its options as they were read (their last writers). */ version: string }
 const THERE_ONLY = 'Only questions with options can be taken out here';
 const CHANGED = 'It was put back, taken out again or changed since: look at it anew';
 /** How each row stood when a person took the question out (its last writer, `xmin`): the undo touches only what nobody wrote since. */
 interface HandOff extends OffWith { rows: { question: string; payload: string; copies: Record<string, string>; partner: Record<string, string> } }
 /** What a person sees of a question before taking it out, and after. */
 async function byHand(db: Db, id: string): Promise<ByHand> {
-  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; daily: boolean; pages: string[] }>>`
+  const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; daily: boolean; pages: string[] }>>`
     SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
            q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
+           q.xmin::text || '/' || coalesce(qp.xmin::text, '') AS version,
            EXISTS (SELECT 1 FROM harness.type_drafts d WHERE d.question_id = q.id AND d.state = 'published') AS daily,
            ARRAY(SELECT quiz_slug FROM campaign_quiz_manual_questions WHERE question_id = q.id UNION SELECT quiz_slug FROM campaign_quiz_questions WHERE question_id = q.id) AS pages
       FROM questions q LEFT JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid`;
@@ -299,7 +300,7 @@ async function byHand(db: Db, id: string): Promise<ByHand> {
   const taken = q.status === 'archived' && q.same && q.off_by && q.off_at ? { by: q.off_by, at: q.off_at.toISOString() } : null;
   const why = !q.plays ? THERE_ONLY : q.status !== 'published' ? 'It is not in the games' : q.pages.length > 0 ? `It is on the quiz page ${q.pages.join(', ')}: replace it there first`
     : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at && !q.off_by ? 'The Question Checker is not finished with it' : null;
-  return { id, status: q.status, can: why === null, why, taken };
+  return { id, status: q.status, can: why === null, why, taken, version: q.version };
 }
 
 /**
@@ -510,7 +511,7 @@ export const questionChecker = {
   },
   byHand: (id: string): Promise<ByHand> => byHand(sql, id),
   /** A person takes a question out of the bank, Kick Off and the partner games. It stays out until a person puts it back. */
-  async takeOut(id: string, by: string): Promise<ByHand> {
+  async takeOut(id: string, by: string, /** What the person had before their eyes; one corrected since stays in. */ version?: string): Promise<ByHand> {
     const name = by.trim().slice(0, 120) || 'HQ';
     const now = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -520,6 +521,7 @@ export const questionChecker = {
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, qp`;
       const is = await byHand(tx, id);
       if (!row || !is.can) throw new ConflictError(is.why ?? THERE_ONLY);
+      if (version !== undefined && version !== is.version) throw new ConflictError('Somebody corrected it a moment ago: read it again first');
       if (!closedQuestion(row)) throw new ConflictError('It has no English text or not exactly one right option: correct it first');
       // Never asked by the checkers: still so, and first in line, once it is back.
       await tx`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${id}::uuid, ${NEVER}, ${NEVER}) ON CONFLICT (question_id) DO NOTHING`;

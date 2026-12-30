@@ -461,8 +461,12 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
     await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${id}::uuid)`;
     const on = async () => [await statusOf(id), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
-    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null });
-    const first = await questionChecker.takeOut(id, 'Ada');
+    expect(await questionChecker.byHand(id)).toEqual({ id, status: 'published', can: true, why: null, taken: null, version: expect.stringMatching(/^\d+\/\d+$/) });
+    // Read by a person, corrected by another one, and only then pressed: it stays in.
+    const { version } = await questionChecker.byHand(id);
+    await db.sql`UPDATE question_payloads SET payload = payload WHERE question_id = ${id}::uuid`;
+    await expect(questionChecker.takeOut(id, 'Ada', version)).rejects.toThrow(/corrected it a moment ago/);
+    const first = await questionChecker.takeOut(id, 'Ada', (await questionChecker.byHand(id)).version);
     expect(first).toMatchObject({ status: 'archived', can: false, taken: { by: 'Ada', at: expect.any(String) } });
     expect(await on()).toEqual(['archived', false, false]);
     await expect(questionChecker.takeOut(id, 'Bo')).rejects.toThrow(/not in the games/);

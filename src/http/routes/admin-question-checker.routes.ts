@@ -31,13 +31,14 @@ router.post('/questions/:id/back', validate({ params: itemSchema }), async (req,
 });
 
 // By hand: what the window of a question asks before it offers the button, the button, and the undo of that very removal.
+const outSchema = z.object({ version: z.string().max(60).optional() }).strict();
 const undoSchema = z.object({ removedAt: z.string().datetime() }).strict();
 router.get('/questions/:id', validate({ params: itemSchema }), async (req, res) => {
   res.json(await questionChecker.byHand((req.validated.params as z.infer<typeof itemSchema>).id));
 });
-router.post('/questions/:id/out', validate({ params: itemSchema }), async (req, res) => {
+router.post('/questions/:id/out', validate({ params: itemSchema, body: outSchema }), async (req, res) => {
   const by = await member(req, 'take questions out');
-  res.json(await questionChecker.takeOut((req.validated.params as z.infer<typeof itemSchema>).id, by));
+  res.json(await questionChecker.takeOut((req.validated.params as z.infer<typeof itemSchema>).id, by, (req.validated.body as z.infer<typeof outSchema>).version));
 });
 router.post('/questions/:id/undo-out', validate({ params: itemSchema, body: undoSchema }), async (req, res) => {
   const by = await member(req, 'put questions back');

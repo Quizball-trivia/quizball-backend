@@ -243,8 +243,19 @@ export function afterReds(side: Auction2Side, reds: readonly { seatId: string; f
   return index < 0 ? side : without(side, index);
 }
 
-/** The same side without one of its players. */
-const without = (side: Auction2Side, index: number): Auction2Side => totalsOf(side.seatId, side.tactic, side.style, side.players.filter((_, at) => at !== index), side.shape);
+/**
+ * The same side without one of its players. His men are gone and nothing gets better for it: when he was the weakest there,
+ * the average of those who are left would rise, so no area counts for more than it did with him.
+ */
+function without(side: Auction2Side, index: number): Auction2Side {
+  const left = totalsOf(side.seatId, side.tactic, side.style, side.players.filter((_, at) => at !== index), side.shape);
+  const most = (now: number[], before: number[]) => now.map((value, c) => Math.min(value, before[c]));
+  return {
+    ...left,
+    quality: { attack: most(left.quality.attack, side.quality.attack), defence: most(left.quality.defence, side.quality.defence), control: Math.min(left.quality.control, side.quality.control) },
+    pace: { attack: most(left.pace.attack, side.pace.attack), defence: most(left.pace.defence, side.pace.defence) },
+  };
+}
 
 const BEATS: Partial<Record<AuctionTactic, AuctionTactic>> = { aggressive: 'balanced', balanced: 'counter', counter: 'aggressive' };
 

@@ -347,7 +347,11 @@ function engineSquads(seats: readonly AuctionPlayer[], academySeatId?: string): 
   return { sides: new Map(seats.map((seat) => [seat.seatId, engineSide(seat, { academy: seat.seatId === academySeatId })])), quick: new Map() };
 }
 
-/** A fixture played chance by chance: the score, the scorers and the numbers all come from the same chances. */
+/**
+ * A fixture played chance by chance: the score, the scorers and the numbers all come from the same chances. Who is in form
+ * is shown and nothing more: here a likelier scorer would mean another score, and form must not change a side's strength
+ * (owner 2026-12-07).
+ */
 function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auction2Fixture {
   const { fixtureId, stage, matchday, home, away, engine } = input;
   const seed = `${input.seed}|${fixtureId}`;

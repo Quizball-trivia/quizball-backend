@@ -101,6 +101,18 @@ describe('auction 2.0 chance engine', () => {
     expect(afterReds(whole, [{ seatId: 'a', footballerId: 'h-DEF-1' }]).players).toHaveLength(11);
   });
 
+  it('never makes a side better by sending its weakest man off', () => {
+    for (const slot of ['CB', 'CM', 'ST'] as const) {
+      let weakest = '';
+      const seat = squad('h', 85);
+      for (const line of POSITION_GROUPS) for (const card of seat.team.slots[line]) if (!weakest && card.position === slot) { card.rating = 60; weakest = card.id; }
+      const whole = engineSide(seat), away = side('a', 85), ten = afterReds(whole, [{ seatId: 'h', footballerId: weakest }]);
+      expect(weakest).not.toBe('');
+      expect(engineOdds(ten, away).home, slot).toBeLessThan(engineOdds(whole, away).home);
+      expect(engineExpectation(ten, away)[1], slot).toBeGreaterThanOrEqual(engineExpectation(whole, away)[1]);
+    }
+  });
+
   it('leaves the first half as it was when a half-time talk changes the second', () => {
     const input = { home: side('h', 85), away: side('a', 85), seed: 'talk' };
     const before = playEngineMatch(input), after = playEngineMatch({ ...input, halfTime: { home: 'aggressive', seed: 'secret' } });

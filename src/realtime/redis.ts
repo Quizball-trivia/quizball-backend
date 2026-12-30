@@ -7,14 +7,20 @@ let pubClient: RedisClientType | null = null;
 let subClient: RedisClientType | null = null;
 let adapterSubClient: RedisClientType | null = null;
 
-type TrackedSubscription = {
+type LostSubscription = {
   method: 'subscribe' | 'pSubscribe';
-  channels: string | string[];
+  channel: string;
   listener: Parameters<RedisClientType['subscribe']>[1];
   bufferMode: boolean | undefined;
 };
 
-const trackedSubClientSubscriptions: TrackedSubscription[] = [];
+/**
+ * Channels the adapter asked for and did not get, although the subscriber may answer PING. What it did get, the library
+ * subscribes again by itself before a new connection counts as ready.
+ */
+const lostSubscriptions: LostSubscription[] = [];
+// Asked for, no answer yet: one that is given up meanwhile must not count as lost when it fails.
+const pendingSubscriptions = new Set<LostSubscription>();
 
 // Named error handlers for Redis clients
 const handleCommandError = (err: Error) => {
@@ -81,7 +87,7 @@ export async function initRedisClients(): Promise<{
   }
   if (!subClient) {
     subClient = pubClient.duplicate();
-    adapterSubClient = trackSubClientSubscriptions(subClient);
+    adapterSubClient = keepLostSubscriptions(subClient);
   }
 
   // Attach error handlers (remove specific handler first to avoid duplicates on re-init)
@@ -111,7 +117,7 @@ let ignoredFailures = 0;
 let ignoredFailuresLoggedAt = 0;
 const IGNORED_FAILURE_LOG_MS = 5_000;
 
-function logIgnoredFailure(err: unknown, command: 'publish' | 'unsubscribe'): void {
+function logIgnoredFailure(err: unknown, command: 'publish' | 'subscribe' | 'unsubscribe'): void {
   ignoredFailures += 1;
   if (Date.now() - ignoredFailuresLoggedAt < IGNORED_FAILURE_LOG_MS) return;
   ignoredFailuresLoggedAt = Date.now();
@@ -150,13 +156,16 @@ export function getRedisClient(): RedisClientType | null {
 /** Less than the time the shutdown gives this whole step (main.ts), so the other two clients still get to close. */
 export const SUBSCRIBER_QUIT_MS = 2_000;
 
-async function quitWithin(client: RedisClientType, ms: number): Promise<void> {
+async function within(what: string, work: Promise<unknown>, ms: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error('redis quit timed out')), ms); });
-  const quit = client.quit();
-  quit.catch(() => undefined);
-  await Promise.race([quit, late]).finally(() => clearTimeout(timer));
+  const late = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error(`redis ${what} timed out`)), ms); });
+  work.catch(() => undefined);
+  await Promise.race([work, late]).finally(() => clearTimeout(timer));
 }
+
+/** A client that is reconnecting would keep its QUIT for a connection that never comes, so its connection is dropped. */
+const sayGoodbye = (client: RedisClientType, quit: () => Promise<unknown>): Promise<unknown> =>
+  (client.isReady === false ? client.disconnect() : quit());
 
 export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Promise<void> {
   stopWatchdog();
@@ -170,17 +179,18 @@ export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Prom
     pubClient = null;
     subClient = null;
     adapterSubClient = null;
-    trackedSubClientSubscriptions.length = 0;
+    lostSubscriptions.length = 0;
+    pendingSubscriptions.clear();
     return;
   }
 
   // The subscriber first: a request from another server that still comes in is answered through the publisher.
   const results: PromiseSettledResult<unknown>[] = [];
   if (subClient?.isOpen) {
-    results.push(...await Promise.allSettled([quitWithin(subClient, subscriberMs)]));
+    results.push(...await Promise.allSettled([sayGoodbye(subClient, () => within('quit', subClient!.quit(), subscriberMs))]));
     await new Promise((resolve) => { setImmediate(resolve); });
   }
-  results.push(...await Promise.allSettled(clients.filter((client) => client !== subClient).map((client) => client.quit())));
+  results.push(...await Promise.allSettled(clients.filter((client) => client !== subClient && client.isOpen).map((client) => sayGoodbye(client, () => client.quit()))));
 
   // Log any quit failures but continue with cleanup
   results.forEach((result, index) => {
@@ -196,7 +206,8 @@ export async function closeRedisClients(subscriberMs = SUBSCRIBER_QUIT_MS): Prom
   pubClient = null;
   subClient = null;
   adapterSubClient = null;
-  trackedSubClientSubscriptions.length = 0;
+  lostSubscriptions.length = 0;
+  pendingSubscriptions.clear();
 
   logger.info('Redis clients disconnected');
 }
@@ -233,6 +244,16 @@ function stopWatchdog(): void {
   stalledRounds = 0;
 }
 
+// A client whose replies are shifted against its commands still answers PING,
+// just with another command's reply. The reply itself is never logged: it can be
+// another user's data. Subscribed clients answer 'pong', possibly as a Buffer.
+function assertPong(reply: unknown): void {
+  const text = typeof reply === 'string' || Buffer.isBuffer(reply) ? reply.toString().toUpperCase() : null;
+  if (text !== 'PONG') {
+    throw new Error('redis ping got a reply that is not PONG');
+  }
+}
+
 function pingWithTimeout(client: RedisClientType, timeoutMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     let settled = false;
@@ -244,6 +265,7 @@ function pingWithTimeout(client: RedisClientType, timeoutMs: number): Promise<vo
 
     Promise.resolve()
       .then(() => client.ping())
+      .then(assertPong)
       .then(
         () => {
           if (settled) return;
@@ -261,25 +283,27 @@ function pingWithTimeout(client: RedisClientType, timeoutMs: number): Promise<vo
   });
 }
 
-function trackSubClientSubscriptions(client: RedisClientType): RedisClientType {
+function keepLostSubscriptions(client: RedisClientType): RedisClientType {
   return new Proxy(client, {
     get(target, property) {
       if (property === 'subscribe' || property === 'pSubscribe') {
         const subscribe = property === 'subscribe'
           ? target.subscribe.bind(target)
           : target.pSubscribe.bind(target);
-        return (
+        return async (
           channels: string | string[],
-          listener: TrackedSubscription['listener'],
+          listener: LostSubscription['listener'],
           bufferMode?: boolean
         ) => {
-          trackedSubClientSubscriptions.push({
-            method: property,
-            channels: Array.isArray(channels) ? [...channels] : channels,
-            listener,
-            bufferMode,
-          });
-          return subscribe(channels, listener as never, bufferMode as never);
+          const asked = [channels].flat().map((channel): LostSubscription => ({ method: property, channel, listener, bufferMode }));
+          for (const one of asked) pendingSubscriptions.add(one);
+          // The adapter does not look at the result (see neverRejectingPublish): the watchdog asks again.
+          try { await subscribe(channels, listener as never, bufferMode as never); } catch (error) {
+            lostSubscriptions.push(...asked.filter((one) => pendingSubscriptions.has(one)));
+            logIgnoredFailure(error, 'subscribe');
+          } finally {
+            for (const one of asked) pendingSubscriptions.delete(one);
+          }
         };
       }
 
@@ -290,12 +314,12 @@ function trackSubClientSubscriptions(client: RedisClientType): RedisClientType {
         const method = property === 'unsubscribe' ? 'subscribe' : 'pSubscribe';
         return async (
           channels?: string | string[],
-          listener?: TrackedSubscription['listener'],
+          listener?: LostSubscription['listener'],
           bufferMode?: boolean
         ) => {
+          forgetLostSubscriptions(method, channels, listener, bufferMode);
           // The adapter does not look at the result when it closes (see neverRejectingPublish).
           try { await unsubscribe(channels, listener as never, bufferMode as never); } catch (error) { logIgnoredFailure(error, 'unsubscribe'); }
-          removeTrackedSubClientSubscriptions(method, channels, listener, bufferMode);
         };
       }
 
@@ -305,67 +329,28 @@ function trackSubClientSubscriptions(client: RedisClientType): RedisClientType {
   }) as RedisClientType;
 }
 
-function removeTrackedSubClientSubscriptions(
-  method: TrackedSubscription['method'],
-  channels?: string | string[],
-  listener?: TrackedSubscription['listener'],
-  bufferMode?: boolean
-): void {
-  if (!channels) {
-    for (let index = trackedSubClientSubscriptions.length - 1; index >= 0; index -= 1) {
-      if (trackedSubClientSubscriptions[index].method === method) {
-        trackedSubClientSubscriptions.splice(index, 1);
-      }
-    }
-    return;
-  }
-
-  const removedChannels = new Set(Array.isArray(channels) ? channels : [channels]);
-  for (let index = trackedSubClientSubscriptions.length - 1; index >= 0; index -= 1) {
-    const subscription = trackedSubClientSubscriptions[index];
-    if (
-      subscription.method !== method
-      || (listener && subscription.listener !== listener)
-      || (bufferMode !== undefined && subscription.bufferMode !== bufferMode)
-    ) {
-      continue;
-    }
-
-    const remainingChannels = (Array.isArray(subscription.channels)
-      ? subscription.channels
-      : [subscription.channels]
-    ).filter((channel) => !removedChannels.has(channel));
-
-    if (remainingChannels.length === 0) {
-      trackedSubClientSubscriptions.splice(index, 1);
-    } else {
-      subscription.channels = remainingChannels.length === 1
-        ? remainingChannels[0]
-        : remainingChannels;
-    }
-  }
+function forgetLostSubscriptions(method: LostSubscription['method'], channels?: string | string[], listener?: LostSubscription['listener'], bufferMode?: boolean): void {
+  const removed = channels ? new Set([channels].flat()) : null;
+  // As the library does: with a listener, only that listener in that mode.
+  const givenUp = (one: LostSubscription) => one.method === method && (!removed || removed.has(one.channel))
+    && (!listener || (one.listener === listener && Boolean(one.bufferMode) === Boolean(bufferMode)));
+  lostSubscriptions.splice(0, Infinity, ...lostSubscriptions.filter((one) => !givenUp(one)));
+  for (const one of pendingSubscriptions) if (givenUp(one)) pendingSubscriptions.delete(one);
 }
 
-async function restoreSubClientSubscriptions(client: RedisClientType): Promise<void> {
-  for (const subscription of trackedSubClientSubscriptions) {
-    const unsubscribe = subscription.method === 'subscribe'
-      ? client.unsubscribe.bind(client)
-      : client.pUnsubscribe.bind(client);
-    const subscribe = subscription.method === 'subscribe'
-      ? client.subscribe.bind(client)
-      : client.pSubscribe.bind(client);
-
-    await unsubscribe(
-      subscription.channels,
-      subscription.listener as never,
-      subscription.bufferMode as never
-    );
-    await subscribe(
-      subscription.channels,
-      subscription.listener as never,
-      subscription.bufferMode as never
-    );
-  }
+/** Each channel on its own: one that is refused again stays lost and does not keep the others from coming back. */
+async function restoreLostSubscriptions(client: RedisClientType, ms: number): Promise<void> {
+  const results = await Promise.allSettled([...lostSubscriptions].map(async (lost) => {
+    const { method, channel, listener, bufferMode } = lost;
+    // Bounded, so a connection that goes silent meanwhile does not stop the watchdog that would find it.
+    await within('subscribe', client[method](channel, listener as never, bufferMode as never), ms);
+    const at = lostSubscriptions.indexOf(lost);
+    if (at >= 0) lostSubscriptions.splice(at, 1);
+    // The adapter gave it up meanwhile.
+    else await within('unsubscribe', client[method === 'subscribe' ? 'unsubscribe' : 'pUnsubscribe'](channel, listener as never, bufferMode as never), ms);
+  }));
+  const failed = results.find((result) => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 // Force a full reconnect cycle on a client whose socket is (probably) silently
@@ -373,7 +358,10 @@ async function restoreSubClientSubscriptions(client: RedisClientType): Promise<v
 // and flushes the command queue WITHOUT sending a QUIT (which would itself hang
 // on a dead socket); connect() then re-establishes. This is the recycle v4's
 // own reconnectStrategy never triggers for a stalled-but-not-closed connection.
-async function forceReconnect(named: NamedClient): Promise<void> {
+// Safe while v4's own reconnect is still running only because of
+// patches/@redis+client: unpatched, both loops connect and two sockets answer
+// one command queue, handing replies to the wrong callers.
+async function forceReconnect(named: NamedClient, shouldContinue: () => boolean = () => true): Promise<void> {
   const { name, client } = named;
   try {
     if (client.isOpen) {
@@ -382,10 +370,10 @@ async function forceReconnect(named: NamedClient): Promise<void> {
   } catch (err) {
     logger.error({ err, client: name }, 'Redis watchdog disconnect failed');
   }
+  // The server may have begun to close meanwhile: a connection opened now would never be closed.
+  if (!shouldContinue()) return;
   await client.connect();
-  if (name === 'sub') {
-    await restoreSubClientSubscriptions(client);
-  }
+  if (!shouldContinue() && client.isOpen) await client.disconnect();
 }
 
 export async function runWatchdogTick(
@@ -412,11 +400,21 @@ export async function runWatchdogTick(
       clients.map((named) => pingWithTimeout(named.client, pingTimeoutMs))
     );
 
-    const stalled = results
-      .map((result, index) => ({ result, named: clients[index]! }))
-      .filter(({ result }) => result.status === 'rejected');
+    const stalled = results.flatMap((result, index) => result.status === 'rejected'
+      ? [{ named: clients[index]!, reason: (result.reason as Error).message }]
+      : []);
 
     if (!shouldContinue()) return;
+
+    // The connection is fine, so this is no stall and never a reason to exit: it is tried again on the next tick.
+    const sub = clients.find(({ name }, index) => name === 'sub' && results[index]!.status === 'fulfilled');
+    if (sub && lostSubscriptions.length > 0) {
+      await restoreLostSubscriptions(sub.client, pingTimeoutMs).then(
+        () => logger.info('Redis subscriptions restored'),
+        (err: unknown) => logger.error({ err }, 'Redis subscriptions could not be restored; retrying')
+      );
+      if (!shouldContinue()) return;
+    }
 
     if (stalled.length === 0) {
       stalledRounds = 0;
@@ -428,6 +426,7 @@ export async function runWatchdogTick(
     logger.error(
       {
         stalledClients: stalled.map(({ named }) => named.name),
+        reasons: stalled.map(({ reason }) => reason),
         stalledRounds,
         maxStalledRounds,
       },
@@ -445,9 +444,14 @@ export async function runWatchdogTick(
     }
 
     if (!shouldContinue()) return;
-    await Promise.allSettled(
-      stalled.map(({ named }) => forceReconnect(named))
+    const reconnected = await Promise.allSettled(
+      stalled.map(({ named }) => forceReconnect(named, shouldContinue))
     );
+    reconnected.forEach((result, index) => {
+      if (result.status === 'rejected' && shouldContinue()) {
+        logger.error({ err: result.reason, client: stalled[index]!.named.name }, 'Redis watchdog reconnect failed');
+      }
+    });
   } finally {
     if (shouldContinue()) {
       watchdogTickInFlight = false;
@@ -460,9 +464,10 @@ export const __watchdogTestHooks = {
     stalledRounds = 0;
     watchdogTickInFlight = false;
     watchdogGeneration = 0;
-    trackedSubClientSubscriptions.length = 0;
+    lostSubscriptions.length = 0;
+    pendingSubscriptions.clear();
   },
   getStalledRounds: () => stalledRounds,
   forceReconnect,
-  trackSubClientSubscriptions,
+  keepLostSubscriptions,
 };

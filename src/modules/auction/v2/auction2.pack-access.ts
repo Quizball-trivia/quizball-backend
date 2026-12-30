@@ -3,6 +3,7 @@ import { sql, type TransactionSql } from '../../../db/index.js';
 import { logger } from '../../../core/logger.js';
 import type { StoreProductRow } from '../../store/store.types.js';
 import { auctionPackMetadataSchema } from '../../store/real-money.js';
+import { holdsAllItems } from '../../store/all-items.js';
 
 /**
  * Who may play which Auction 2.0 pack (owner 2026-12-16). With the switch off every pack is free, as before. With it
@@ -92,9 +93,16 @@ export async function auctionPackCatalogue(): Promise<AuctionPackCatalogue> {
   return catalogue;
 }
 
+/** For a test account that holds everything (store/all-items): every pack there is. */
+async function everyPack(q: TransactionSql | typeof sql): Promise<Set<string>> {
+  const rows = await q.unsafe<{ slug: string }[]>(`SELECT slug FROM auction_packs WHERE status = 'active'`);
+  return new Set(rows.map((row) => row.slug));
+}
+
 export const auctionPackEntitlementsRepo = {
   /** The paid packs a member holds (an unrevoked row from any purchase). */
   async heldBy(userId: string): Promise<Set<string>> {
+    if (holdsAllItems(userId)) return everyPack(sql);
     const rows = await sql<{ pack_slug: string }[]>`
       SELECT DISTINCT pack_slug FROM auction_pack_entitlements WHERE user_id = ${userId} AND revoked_at IS NULL
     `;
@@ -102,6 +110,7 @@ export const auctionPackEntitlementsRepo = {
   },
 
   async heldByInTx(tx: TransactionSql, userId: string): Promise<Set<string>> {
+    if (holdsAllItems(userId)) return everyPack(tx);
     const rows = await tx.unsafe<{ pack_slug: string }[]>(
       `SELECT DISTINCT pack_slug FROM auction_pack_entitlements WHERE user_id = $1 AND revoked_at IS NULL`,
       [userId]
@@ -114,6 +123,7 @@ export const auctionPackEntitlementsRepo = {
    * undone, which restores the pack, and a second copy would have been paid for twice).
    */
   async notForSaleToInTx(tx: TransactionSql | typeof sql, userId: string): Promise<Set<string>> {
+    if (holdsAllItems(userId)) return everyPack(tx);
     const rows = await tx.unsafe<{ pack_slug: string }[]>(
       `SELECT DISTINCT e.pack_slug FROM auction_pack_entitlements e
        LEFT JOIN store_purchases p ON p.id = e.purchase_id
@@ -125,6 +135,10 @@ export const auctionPackEntitlementsRepo = {
 
   /** Held and not-for-sale packs from one statement (one snapshot): a grant landing between two reads can't skew them. */
   async packStatesOf(userId: string): Promise<{ held: Set<string>; notForSale: Set<string> }> {
+    if (holdsAllItems(userId)) {
+      const packs = await everyPack(sql);
+      return { held: packs, notForSale: packs };
+    }
     const rows = await sql.unsafe<{ pack_slug: string; held: boolean }[]>(
       `SELECT e.pack_slug, bool_or(e.revoked_at IS NULL) AS held FROM auction_pack_entitlements e
        LEFT JOIN store_purchases p ON p.id = e.purchase_id

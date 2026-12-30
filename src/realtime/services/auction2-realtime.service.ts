@@ -63,6 +63,7 @@ import {
   findAuction2SeatByUserId,
   toPublicAuction2MatchState,
 } from '../../modules/auction/v2/auction2.public.js';
+import { hasRatingViewer, seesOpenRatings } from '../../modules/auction/v2/auction2.rating-viewers.js';
 import { diffState } from '../../modules/auction/v2/auction2.patch.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
@@ -177,6 +178,8 @@ function engineContext(input?: AuctionEngineContext): ResolvedAuctionEngineConte
 }
 
 const room = (matchId: string) => `match:${matchId}`;
+/** Beside the table's own room: the pages at it that are shown an open lot's rating (auction2.rating-viewers). */
+const ratingsRoom = (matchId: string) => `match:${matchId}:ratings`;
 
 /** The pre-match sequence's own end when the caller ran one; a short fixed pause otherwise. */
 const firstLotAtMs = (state: Auction2MatchState): number => (
@@ -191,28 +194,43 @@ const tacticsEndAtMs = (state: Auction2MatchState): number => (
 const PATCH_READERS = 'auction2:patch-readers';
 
 function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction2StateEvent): void {
-  const next = toPublicAuction2MatchState(state);
   const meta = { matchId: state.matchId, stateVersion: state.version, serverNow: new Date().toISOString(), event };
   // At the start nobody holds a state to change.
   const before = event.type === 'match_started' ? undefined : auction2StateStore.before(state);
-  if (before) {
+  const tell = (target: string, except: string[], options: { openRatings?: boolean }): void => {
+    const to = (skip: string[]) => (skip.length ? io.to(target).except(skip) : io.to(target));
+    const next = toPublicAuction2MatchState(state, options);
+    if (!before) {
+      to(except).emit('auction2:state', { ...meta, state: next });
+      return;
+    }
     // To the whole table: a page that does not know the message ignores it, and it is small.
-    io.to(room(state.matchId)).emit('auction2:patch', { ...meta, fromVersion: before.version, ops: diffState(toPublicAuction2MatchState(before), next) });
-    io.to(room(state.matchId)).except(PATCH_READERS).emit('auction2:state', { ...meta, state: next });
+    to(except).emit('auction2:patch', { ...meta, fromVersion: before.version, ops: diffState(toPublicAuction2MatchState(before, options), next) });
+    to([...except, PATCH_READERS]).emit('auction2:state', { ...meta, state: next });
+  };
+  if (!hasRatingViewer(state)) {
+    tell(room(state.matchId), [], {});
     return;
   }
-  io.to(room(state.matchId)).emit('auction2:state', { ...meta, state: next });
+  tell(room(state.matchId), [ratingsRoom(state.matchId)], {});
+  tell(ratingsRoom(state.matchId), [], { openRatings: true });
 }
 
 /** Keeps the pages that follow patches in step with a save the table is not told about; `exceptUserId` is no longer at it. */
 function emitQuietChange(io: QuizballServer, state: Auction2MatchState, exceptUserId: string): void {
   const before = auction2StateStore.before(state);
   if (!before) return;
+  // (Made while the league is shown, when no lot is open: the same for a manager who sees the ratings early.)
   io.to(room(state.matchId)).except(`user:${exceptUserId}`).emit('auction2:patch', {
     matchId: state.matchId, fromVersion: before.version, stateVersion: state.version, serverNow: new Date().toISOString(), event: { type: 'sync' },
     ops: diffState(toPublicAuction2MatchState(before), toPublicAuction2MatchState(state)),
   });
 }
+
+/** The table as this one manager may see it. */
+const stateFor = (state: Auction2MatchState, userId: string | null | undefined) => (
+  toPublicAuction2MatchState(state, { openRatings: seesOpenRatings(userId) })
+);
 
 function emitError(socket: QuizballSocket, error: unknown, context?: { action?: string; matchId?: string }): void {
   if (error instanceof Auction2ActionError) {
@@ -546,6 +564,8 @@ async function detachRoom(io: QuizballServer, matchId: string): Promise<void> {
       if (socket.data.matchId === matchId) socket.data.matchId = undefined;
     }
     io.in(room(matchId)).socketsLeave(room(matchId));
+    // Asked of the room itself: a friendly table's teardown may have emptied the other one already.
+    io.in(ratingsRoom(matchId)).socketsLeave(ratingsRoom(matchId));
   } catch (error) {
     logger.warn({ error, matchId }, 'Auction 2.0: failed to detach sockets from finished match');
   }
@@ -901,6 +921,11 @@ export async function startAuction2MatchForHumans(
   if (!friendly) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
+    // After the table's room (a page opened between the two is in both) and before anything is sent to either.
+    if (seesOpenRatings(player.userId)) {
+      if (input.sourceSocket?.data.user?.id === player.userId) await input.sourceSocket.join(ratingsRoom(saved.matchId));
+      else await io.in(`user:${player.userId}`).socketsJoin(ratingsRoom(saved.matchId));
+    }
     await bumpPresenceSafe(saved.matchId, player.userId);
   }
   // A matched manager who is already gone starts his grace clock now, not at his first missed lot.
@@ -934,7 +959,7 @@ export async function startAuction2MatchForHumans(
   for (const seat of saved.seats) {
     if (seat.emotes?.length && seat.userId) {
       io.to(`user:${seat.userId}`).emit('auction2:state', {
-        matchId: saved.matchId, state: toPublicAuction2MatchState(saved), stateVersion: saved.version,
+        matchId: saved.matchId, state: stateFor(saved, seat.userId), stateVersion: saved.version,
         serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(saved, seat),
       });
     }
@@ -1145,7 +1170,7 @@ function confirmChoice(socket: QuizballSocket, saved: Auction2MatchState, seatId
   const seat = saved.seats.find((entry) => entry.seatId === seatId);
   if (!seat) return;
   socket.emit('auction2:state', {
-    matchId: saved.matchId, state: toPublicAuction2MatchState(saved), stateVersion: saved.version,
+    matchId: saved.matchId, state: stateFor(saved, seat.userId), stateVersion: saved.version,
     serverNow: new Date().toISOString(), event: { type: 'sync' }, own: ownChoices(saved, seat),
   });
 }
@@ -1328,6 +1353,7 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
 
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
+  if (seesOpenRatings(userId)) await socket.join(ratingsRoom(matchId));
   await socket.join(room(matchId));
   await bumpPresenceSafe(matchId, userId);
   await cancelRealtimeTimer('auction2_disconnect', `${matchId}:${userId}`);
@@ -1337,11 +1363,12 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
   if (!state || !seat) {
     if (socket.data.matchId === matchId) socket.data.matchId = undefined;
     await socket.leave(room(matchId));
+    await socket.leave(ratingsRoom(matchId));
     return false;
   }
   socket.emit('auction2:state', {
     matchId,
-    state: toPublicAuction2MatchState(state),
+    state: stateFor(state, userId),
     stateVersion: state.version,
     serverNow: new Date().toISOString(),
     event: { type: 'sync' },
@@ -1602,6 +1629,7 @@ export async function forfeitAuction2Seat(
       for (const socket of sockets) {
         if (socket.data.matchId === matchId) socket.data.matchId = undefined;
         if (socket.rooms.has(room(matchId))) socket.leave(room(matchId));
+        if (socket.rooms.has(ratingsRoom(matchId))) socket.leave(ratingsRoom(matchId));
       }
     } catch (error) {
       logger.warn({ error, matchId, userId }, 'Auction 2.0: failed to detach leaving sockets');
@@ -1620,6 +1648,7 @@ export async function forfeitAuction2Seat(
     for (const socket of sockets) {
       if (socket.data.matchId === matchId) socket.data.matchId = undefined;
       if (socket.rooms.has(room(matchId))) socket.leave(room(matchId));
+      if (socket.rooms.has(ratingsRoom(matchId))) socket.leave(ratingsRoom(matchId));
     }
   } catch (error) {
     logger.warn({ error, matchId, userId }, 'Auction 2.0: failed to detach forfeiting sockets');

@@ -7,6 +7,7 @@ import { usersController, updateProfileSchema, userIdParamSchema, userSearchQuer
 import { eventAwardsController, awardIdParamSchema } from '../../modules/event-awards/event-awards.controller.js';
 import { recapSeenBodySchema, seasonAwardsController, seasonParamSchema } from '../../modules/season-awards/season-awards.api.js';
 import { collectionFor, collectionQuerySchema, playStatsResponse, type CollectionQuery } from '../../modules/profile-items/profile-collection.service.js';
+import { accountKindsBodySchema, accountKindViewersOnly, postAccountKinds } from '../../modules/users/account-kinds.js';
 
 const router = Router();
 
@@ -73,6 +74,12 @@ router.get('/me/season-recap', seasonAwardsController.myRecap);
  * Acknowledge the season recap (and its board trophies) so it never replays.
  */
 router.post('/me/season-recap/:season/seen', validate({ params: seasonParamSchema, body: recapSeenBodySchema }), seasonAwardsController.markSeen);
+
+/**
+ * POST /api/v1/users/kinds
+ * People or computer players, for the accounts in ACCOUNT_KIND_VIEWERS; not there for anybody else.
+ */
+router.post('/kinds', accountKindViewersOnly, validate({ body: accountKindsBodySchema }), postAccountKinds);
 
 /**
  * PUT /api/v1/users/me

@@ -32,6 +32,7 @@ import { startContentGapsSweeper, stopContentGapsSweeper } from './modules/conte
 import { stopAppTelemetry } from './modules/app-telemetry/app-telemetry.queue.js';
 import { startAppTelemetrySweeper, stopAppTelemetrySweeper } from './modules/app-telemetry/app-telemetry.sweeper.js';
 import { startItemOwnershipSweeper, stopItemOwnershipSweeper } from './modules/items/items.ownership.js';
+import { startAllItemsSweeper, stopAllItemsSweeper } from './modules/store/all-items.js';
 import { startRealMoneyReconciler, stopRealMoneyReconciler } from './modules/store/real-money.reconcile.js';
 import { startTriviaMinesSweeper, stopTriviaMinesSweeper, startTriviaMinesBots, stopTriviaMinesBots } from './modules/trivia-mines/index.js';
 import { startFreeKicksSweeper, stopFreeKicksSweeper, startFreeKicksBots, stopFreeKicksBots } from './modules/free-kicks/index.js';
@@ -168,6 +169,7 @@ startSquadSpinSweeper();
 startContentGapsSweeper();
 startAppTelemetrySweeper();
 startItemOwnershipSweeper();
+startAllItemsSweeper();
 startRealMoneyReconciler();
 startSquadSpinBots();
 startTriviaMinesSweeper();
@@ -403,7 +405,7 @@ const shutdown = async (signal: string) => {
   phase = 'dependencies';
   // Requests are done: drain the content-gap and analytics-event buffers and let a running sweep finish, before the pool closes.
   await bounded('buffers', 5_000, allOf([
-    stopContentGapsRecorder(), stopContentGapsSweeper(), stopAppTelemetry(), stopItemOwnershipSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
+    stopContentGapsRecorder(), stopContentGapsSweeper(), stopAppTelemetry(), stopItemOwnershipSweeper(), stopAllItemsSweeper(), stopRealMoneyReconciler(), shutdownAnalyticsEvents(),
   ]));
   await bounded('connections', 7_000, allOf([closeRedisClients(SUBSCRIBER_QUIT_MS * CLOSE_SCALE), shutdownPostHog(), shutdownTelemetry(), disconnectDb()]));
   logger.info({ ...handover, botSeats, totalMs: Date.now() - startedAt }, 'Server closed');

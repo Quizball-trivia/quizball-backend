@@ -14,7 +14,9 @@ import { checkoutConfigured, verifyStripeAccount } from '../store/stripe-mode.js
 import { assertNotBlocked, assertVerified, requireMember } from './ads.access.js';
 import { adsSiteUrl } from './ads.config.js';
 import { adsEmails } from './ads.emails.js';
-import { balanceOf, grantCredit, lockAdvertiser, sweepExpiredCredit, walletOf, writeLedger } from './ads.money.js';
+import {
+  balanceOf, extendCredit, grantCredit, lockAdvertiser, RETURNED_CREDIT_GRACE_DAYS, sweepExpiredCredit, walletOf, writeLedger,
+} from './ads.money.js';
 import { splitPayment } from './ads.pricing.js';
 import { getRateCard, inTx, loadRateCard, type Db } from './ads.rate-card.js';
 import type { TopupBody } from './ads.schemas.js';
@@ -43,7 +45,13 @@ export function cardGate(input: { hasClient: boolean; webhookSecret: string | un
 /** Dispute states in which the bank has taken the money back (an inquiry, `warning_*`, has not; `won` returned it). */
 const DISPUTE_WITHDRAWN: ReadonlySet<string> = new Set(['needs_response', 'under_review', 'lost']);
 
-type ReversalClient = {
+/** Reads of one payment that lost the race to a newer one are made again this often before Stripe is asked to retry. */
+const MAX_REVERSAL_READS = 5;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** The parts of Stripe a top-up is reconciled with. */
+export type PaymentClient = {
+  paymentIntents: { retrieve(id: string): Promise<{ metadata?: Record<string, string> | null }> };
   charges: { list(params: { payment_intent: string; limit: number }): Promise<{ data: Array<{ status: string; amount_refunded: number }> }> };
   disputes: { list(params: { payment_intent: string; limit: number }): Promise<{ data: Array<{ status: string; amount: number }> }> };
 };
@@ -136,6 +144,102 @@ export async function settleTopupInTx(
     }
   }
   return { topup: paid, credited: true, matchCents };
+}
+
+/** What the card got back in total, as Stripe has it now: refunds, plus disputes that took the money. */
+async function readReversedCents(paymentIntentId: string, client: PaymentClient): Promise<number> {
+  const [charges, disputes] = await Promise.all([
+    client.charges.list({ payment_intent: paymentIntentId, limit: 20 }),
+    client.disputes.list({ payment_intent: paymentIntentId, limit: 20 }),
+  ]);
+  const refunded = charges.data.filter((c) => c.status === 'succeeded').reduce((n, c) => n + c.amount_refunded, 0);
+  const disputed = disputes.data.filter((d) => DISPUTE_WITHDRAWN.has(d.status)).reduce((n, d) => n + d.amount, 0);
+  return Math.max(0, refunded + disputed);
+}
+
+/**
+ * Move the ledger of a credited top-up to "this much was returned", with one `refund` row for the difference.
+ * The caller holds the top-up row lock. Null when there is nothing to move.
+ */
+async function reverseTopupInTx(tx: Db, topup: TopupRow, reversedCents: number, today: string) {
+  const advertiser = await lockAdvertiser(tx, topup.advertiser_id);
+  const reversed = Math.min(topup.amount_cents, reversedCents);
+  const [done] = await tx<Array<{ cash: number; credit: number }>>`
+    SELECT coalesce(-sum(cash_cents), 0)::float8 AS cash, coalesce(-sum(credit_cents), 0)::float8 AS credit
+      FROM ads.ledger WHERE topup_id = ${topup.id} AND kind = 'refund'`;
+  const [match] = await tx<Array<{ cents: number }>>`
+    SELECT coalesce(sum(credit_cents), 0)::float8 AS cents FROM ads.ledger WHERE topup_id = ${topup.id} AND kind = 'match_credit'`;
+  const cashDelta = reversed - done.cash;
+  let creditDelta = Math.round((match.cents * reversed) / topup.amount_cents) - done.credit;
+  // Credit past its end date goes first: it can neither pay for the reversal nor come back to life with a restored part.
+  if (creditDelta !== 0) await sweepExpiredCredit(tx, advertiser.id, today);
+  if (creditDelta > 0) creditDelta = Math.min(creditDelta, Math.max(0, (await balanceOf(tx, advertiser.id)).creditCents));
+  if (cashDelta === 0 && creditDelta === 0) return null;
+  await writeLedger(tx, {
+    advertiserId: advertiser.id, kind: 'refund', cashCents: -cashDelta, creditCents: -creditDelta, topupId: topup.id,
+    note: cashDelta >= 0 ? `Card payment returned (${topup.reference})` : `Card dispute won, payment restored (${topup.reference})`,
+  });
+  // Restored credit keeps the end date it had; when that has passed or was cleared it gets the short grace, never no end.
+  if (creditDelta < 0 && (!advertiser.credit_expires_on || advertiser.credit_expires_on < today)) {
+    await extendCredit(tx, advertiser.id, today, RETURNED_CREDIT_GRACE_DAYS);
+  }
+  const balance = await balanceOf(tx, advertiser.id);
+  return { topup, advertiserName: advertiser.name, cashDelta, creditDelta, reversed, cashBalance: balance.cashCents };
+}
+
+/**
+ * Bring a card top-up in line with Stripe: credit it when its Checkout session was paid (`paidSessionId`), and take back
+ * what the card got back, both in one transaction, so a payment refunded before we heard of it is never spendable.
+ *
+ * Stripe is read outside the transaction, so a slow read may arrive after a newer one. Every applied read raises the
+ * top-up's `reversal_version`; a read that began at an older version is thrown away and made again. A refund that
+ * arrives before the top-up is credited raises it too, so a credit being worked out at that moment looks again.
+ */
+async function syncTopup(
+  event: Pick<Stripe.Event, 'id' | 'type'>, topupId: string, paymentIntentId: string, client: PaymentClient,
+  now: Date, paidSessionId: string | null,
+): Promise<void> {
+  const today = adsToday(now);
+  for (let read = 0; read < MAX_REVERSAL_READS; read += 1) {
+    const [before] = await sql<Array<{ version: number }>>`SELECT reversal_version AS version FROM ads.topups WHERE id = ${topupId}`;
+    if (!before) {
+      logger.error({ eventId: event.id, eventType: event.type, topupId, paymentIntentId }, 'Ads top-up known to Stripe but unknown here');
+      return;
+    }
+    const reversedCents = await readReversedCents(paymentIntentId, client);
+    const result = await inTx(async (tx) => {
+      const [locked] = await tx<Array<TopupRow & { version: number; payment_intent: string | null }>>`
+        SELECT ${topupColumns(tx)}, t.reversal_version AS version, t.stripe_payment_intent_id AS payment_intent
+          FROM ads.topups t WHERE t.id = ${topupId} FOR UPDATE`;
+      if (!locked || locked.version !== before.version) return 'stale' as const;
+      if (locked.payment_intent && locked.payment_intent !== paymentIntentId) return 'other_payment' as const;
+      await tx`
+        UPDATE ads.topups SET reversal_version = reversal_version + 1, stripe_payment_intent_id = ${paymentIntentId} WHERE id = ${topupId}`;
+      const settled = paidSessionId === null ? null : await settleTopupInTx(tx, topupId, {
+        allowCancelled: true, paidBy: null, note: 'Card payment', stripeSessionId: paidSessionId, stripePaymentIntentId: paymentIntentId, now,
+      });
+      const topup = settled?.topup ?? locked;
+      // Not credited yet: nothing to take back. Its Checkout event reads the refund when it credits the payment.
+      const moved = topup.status === 'paid' ? await reverseTopupInTx(tx, topup, reversedCents, today) : null;
+      return { settled, moved };
+    });
+    if (result === 'stale') continue;
+    if (result === 'other_payment') {
+      logger.error({ eventId: event.id, eventType: event.type, topupId, paymentIntentId }, 'Ads top-up is already linked to another payment; ignored');
+      return;
+    }
+    if (result.settled?.credited) logger.info({ topupId, matchCents: result.settled.matchCents }, 'Ads top-up credited from Stripe');
+    const { moved } = result;
+    if (moved) {
+      logger.warn({ eventId: event.id, eventType: event.type, topupId, cashDelta: moved.cashDelta, creditDelta: moved.creditDelta }, 'Ads top-up reversed');
+      adsEmails.staffTopupReversed({
+        topupId, advertiserName: moved.advertiserName, reference: moved.topup.reference,
+        cashCents: -moved.cashDelta, creditCents: -moved.creditDelta, totalReversedCents: moved.reversed, cashBalanceCents: moved.cashBalance,
+      });
+    }
+    return;
+  }
+  throw new ConflictError('The payment kept changing while it was read; retry');
 }
 
 function definitelyNotCreated(error: unknown): boolean {
@@ -239,9 +343,9 @@ export const adsBilling = {
    * A Stripe Checkout event for a session marked `kind=ads_topup`. Idempotent: Stripe repeats events.
    * Throws only when the event should be retried.
    */
-  async handleStripeEvent(event: Pick<Stripe.Event, 'id' | 'type'>, session: Stripe.Checkout.Session): Promise<void> {
+  async handleStripeEvent(event: Pick<Stripe.Event, 'id' | 'type'>, session: Stripe.Checkout.Session, client: PaymentClient, now: Date = new Date()): Promise<void> {
     const topupId = session.metadata?.topupId;
-    if (!topupId || !/^[0-9a-f-]{36}$/i.test(topupId)) {
+    if (!topupId || !UUID.test(topupId)) {
       logger.warn({ eventId: event.id, sessionId: session.id }, 'Ads top-up event without a top-up id; ignored');
       return;
     }
@@ -259,11 +363,11 @@ export const adsBilling = {
         adsEmails.staffTopupMismatch({ topupId, sessionId: session.id, expectedCents: topup.amount_cents, paidAmount: session.amount_total ?? null, currency: session.currency ?? null });
         return;
       }
-      const result = await inTx((tx) => settleTopupInTx(tx, topupId, {
-        allowCancelled: true, paidBy: null, note: 'Card payment', stripeSessionId: session.id,
-        stripePaymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id ?? null,
-      }));
-      if (result.credited) logger.info({ topupId, matchCents: result.matchCents }, 'Ads top-up credited from Stripe');
+      const paymentIntentId = typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
+      // A paid session always has a payment. Without one a later refund could never be matched to this top-up.
+      if (!paymentIntentId) throw new ExternalServiceError('Paid Checkout session without a payment');
+      // Also on a repeat of the event: a refund may have arrived in between.
+      await syncTopup(event, topupId, paymentIntentId, client, now, session.id);
       return;
     }
     if (event.type === 'checkout.session.expired' || event.type === 'checkout.session.async_payment_failed') {
@@ -292,14 +396,16 @@ export const adsBilling = {
     return { topup: topupView(topup) };
   },
 
-  /** Whether a Stripe payment is an ads top-up. Never throws: when in doubt the event stays on the player path. */
-  async ownsPayment(paymentIntentId: string): Promise<boolean> {
-    try {
-      const rows = await sql`SELECT 1 FROM ads.topups WHERE stripe_payment_intent_id = ${paymentIntentId}`;
-      return rows.length > 0;
-    } catch {
-      return false;
-    }
+  /**
+   * The top-up a Stripe payment belongs to, or null when it is not an ads payment. A refund can arrive before the
+   * payment is linked here (that happens when the top-up is credited), so an unknown payment is looked up by the
+   * metadata Checkout put on it. Throws when it cannot tell: the event is then retried, never filed as somebody else's.
+   */
+  async topupOfPayment(paymentIntentId: string, client: PaymentClient): Promise<string | null> {
+    const [linked] = await sql<Array<{ id: string }>>`SELECT id FROM ads.topups WHERE stripe_payment_intent_id = ${paymentIntentId}`;
+    if (linked) return linked.id;
+    const { metadata } = await client.paymentIntents.retrieve(paymentIntentId);
+    return metadata?.kind === ADS_TOPUP_KIND && UUID.test(metadata.topupId ?? '') ? metadata.topupId : null;
   },
 
   /**
@@ -311,46 +417,8 @@ export const adsBilling = {
    * Cash goes down by what was returned (it may go below zero when the money was already spent: staff are told).
    * The match credit that top-up earned is taken back in the same proportion, but never below zero credit.
    */
-  async handleStripeReversal(event: Pick<Stripe.Event, 'id' | 'type'>, paymentIntentId: string, client: ReversalClient, now: Date = new Date()): Promise<void> {
-    const [charges, disputes] = await Promise.all([
-      client.charges.list({ payment_intent: paymentIntentId, limit: 20 }),
-      client.disputes.list({ payment_intent: paymentIntentId, limit: 20 }),
-    ]);
-    const refunded = charges.data.filter((c) => c.status === 'succeeded').reduce((n, c) => n + c.amount_refunded, 0);
-    const disputed = disputes.data.filter((d) => DISPUTE_WITHDRAWN.has(d.status)).reduce((n, d) => n + d.amount, 0);
-    const today = adsToday(now);
-    const moved = await inTx(async (tx) => {
-      const [topup] = await tx<TopupRow[]>`
-        SELECT ${topupColumns(tx)} FROM ads.topups t WHERE t.stripe_payment_intent_id = ${paymentIntentId} FOR UPDATE`;
-      // Not ours, or never credited: nothing to take back.
-      if (!topup || topup.status !== 'paid') return null;
-      const advertiser = await lockAdvertiser(tx, topup.advertiser_id);
-      const reversed = Math.min(topup.amount_cents, Math.max(0, refunded + disputed));
-      const [done] = await tx<Array<{ cash: number; credit: number }>>`
-        SELECT coalesce(-sum(cash_cents), 0)::float8 AS cash, coalesce(-sum(credit_cents), 0)::float8 AS credit
-          FROM ads.ledger WHERE topup_id = ${topup.id} AND kind = 'refund'`;
-      const [match] = await tx<Array<{ cents: number }>>`
-        SELECT coalesce(sum(credit_cents), 0)::float8 AS cents FROM ads.ledger WHERE topup_id = ${topup.id} AND kind = 'match_credit'`;
-      const cashDelta = reversed - done.cash;
-      let creditDelta = Math.round((match.cents * reversed) / topup.amount_cents) - done.credit;
-      if (creditDelta > 0) {
-        await sweepExpiredCredit(tx, advertiser.id, today);
-        creditDelta = Math.min(creditDelta, Math.max(0, (await balanceOf(tx, advertiser.id)).creditCents));
-      }
-      if (cashDelta === 0 && creditDelta === 0) return null;
-      await writeLedger(tx, {
-        advertiserId: advertiser.id, kind: 'refund', cashCents: -cashDelta, creditCents: -creditDelta, topupId: topup.id,
-        note: cashDelta >= 0 ? `Card payment returned (${topup.reference})` : `Card dispute won, payment restored (${topup.reference})`,
-      });
-      const balance = await balanceOf(tx, advertiser.id);
-      return { topup, advertiserName: advertiser.name, cashDelta, creditDelta, reversed, cashBalance: balance.cashCents };
-    });
-    if (!moved) return;
-    logger.warn({ eventId: event.id, eventType: event.type, topupId: moved.topup.id, cashDelta: moved.cashDelta, creditDelta: moved.creditDelta }, 'Ads top-up reversed');
-    adsEmails.staffTopupReversed({
-      topupId: moved.topup.id, advertiserName: moved.advertiserName, reference: moved.topup.reference,
-      cashCents: -moved.cashDelta, creditCents: -moved.creditDelta, totalReversedCents: moved.reversed, cashBalanceCents: moved.cashBalance,
-    });
+  async handleStripeReversal(event: Pick<Stripe.Event, 'id' | 'type'>, topupId: string, paymentIntentId: string, client: PaymentClient, now: Date = new Date()): Promise<void> {
+    await syncTopup(event, topupId, paymentIntentId, client, now, null);
   },
 
   // ── proposals ──

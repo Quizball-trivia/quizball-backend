@@ -211,12 +211,17 @@ export function quote(card: RateCard, input: QuoteInput, today: string, others: 
   };
 }
 
-/** Credit pays first, then cash. `shortCents` > 0 when the two together do not cover the amount. */
+/**
+ * Credit pays first, then cash. `shortCents` > 0 when the two together do not cover the amount: it is the cash to add
+ * before it can be paid. Cash below zero (a refunded top-up that was already spent) is a debt to clear first; ad credit
+ * is a gift and cannot stand in for it, so a wallet in debt buys nothing.
+ */
 export function splitPayment(priceCents: number, balance: { cashCents: number; creditCents: number }): { creditCents: number; cashCents: number; shortCents: number } {
   const creditCents = Math.min(priceCents, Math.max(0, balance.creditCents));
   const rest = priceCents - creditCents;
   const cashCents = Math.min(rest, Math.max(0, balance.cashCents));
-  return { creditCents, cashCents, shortCents: rest - cashCents };
+  const debtCents = priceCents > 0 ? Math.max(0, -balance.cashCents) : 0;
+  return { creditCents, cashCents, shortCents: rest - cashCents + debtCents };
 }
 
 /**

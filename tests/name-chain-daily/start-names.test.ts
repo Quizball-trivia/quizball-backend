@@ -8,9 +8,13 @@ import { prepareStarts } from '../../src/modules/name-chain-daily/name-chain-dai
 import { draw, letterExhausted, pickStart, startsReady, warmStarts } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 
 let version: string | null = null;
+let arabicVersion: string | null = null;
 let index: ScopableIndex | undefined;
 vi.mock('../../src/modules/footballers/footballers.greek.js', async (original) => ({
   ...(await original<object>()), knownActiveGreekVersion: () => version, heldGreekIndex: (v: string) => (v === version ? index : undefined), peekGreekIndex: (v: string) => (v === version ? index : undefined),
+}));
+vi.mock('../../src/modules/footballers/footballers.arabic.js', async (original) => ({
+  ...(await original<object>()), knownActiveArabicVersion: () => arabicVersion, peekArabicIndex: () => undefined,
 }));
 
 // Invented names: syllables put together by number. Every 50th man has a second record under another name.
@@ -80,7 +84,7 @@ describe('name chain: starting names worked out before anybody plays', () => {
     let held: Array<Promise<Universe>> = [];
     vi.spyOn(footballersService, 'held').mockImplementation(() => held);
     const load = vi.spyOn(footballersService, 'universe');
-    afterEach(() => { version = null; index = undefined; });
+    afterEach(() => { version = arabicVersion = null; index = undefined; });
 
     it('prepares what is held, once, and a list loaded anew again; it loads nothing', async () => {
       const universe = buildUniverse('r', rows(500));
@@ -93,6 +97,12 @@ describe('name chain: starting names worked out before anybody plays', () => {
       held = [Promise.resolve(buildUniverse('r', rows(500)))];
       expect(await prepareStarts()).toBe(1);
       expect(load).not.toHaveBeenCalled();
+    });
+
+    it('prepares the others while the Arabic names are not here', async () => {
+      held = [Promise.resolve(buildUniverse('r', rows(300)))];
+      arabicVersion = 'a-1';
+      expect(await prepareStarts()).toBe(1);
     });
 
     it('prepares the very names a Greek run is judged with, and waits for names that are on their way', async () => {

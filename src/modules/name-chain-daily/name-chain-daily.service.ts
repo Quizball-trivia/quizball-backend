@@ -272,7 +272,8 @@ export async function prepareStarts(): Promise<number> {
     if (!universe) continue;
     const [ov, oe, oa] = [knownActiveRussianVersion(), knownActiveGreekVersion(), knownActiveArabicVersion()];
     const [ru, el, ar] = [ov ? peekRussianIndex(ov) : null, oe ? peekGreekIndex(oe) : null, oa ? peekArabicIndex(oa) : null];
-    if (ru === undefined || el === undefined || ar === undefined) continue;
+    // Every set of letters is read with the Russian and Greek names; the Arabic ones are missed by their own set only.
+    if (ru === undefined || el === undefined) continue;
     const [russian, greek, arabic] = [ru && russianView(universe, ru), el && greekView(universe, el), ar && arabicView(universe, ar)];
     // As runs and rooms freeze them: Arabic names only where somebody plays in Arabic.
     const played = [judgingUniverse(universe, russian, 'latin', greek), ...(russian ? [judgingUniverse(universe, russian, 'cyrillic', greek)] : []),

@@ -28,7 +28,7 @@ import { basisOf, skyShotHq, type Basis } from './sky-shot.questions.js';
  */
 const EVERY_MS = 60 * 60_000;
 const BATCH = 40;
-const SEARCH_MS = 60_000;
+const SEARCH_MS = 45_000;
 const TRIES = 3;
 /** Players who typed the same refused answer before the refusal is looked at again. */
 const DOUBTED = 3;

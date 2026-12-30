@@ -54,6 +54,7 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })})`;
     for (const key of ['hurt.auto', 'hurt.darts501', 'days.pistas.store']) await switchTo(key, true);
     await switchTo('hurt.most', 25);
+    await switchTo('hurt.pistas_orders', 3);
   });
   afterAll(async () => {
     if (!db.sql) return;
@@ -144,7 +145,18 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     expect(await look('pistas', NOW)).toEqual({ days: 2, wrong: 0 });
 
     const seen = await only();
-    await hurtDays.undo({ ...seen, plan: seen.plan! }, 'Test', NOW);
+    const undo = () => hurtDays.undo({ ...seen, plan: seen.plan! }, 'Test', NOW);
+    // Another day, or a duel, has the old footballer by now: he does not come back beside himself.
+    const after = await everything();
+    const his = (id: string) => ({ ...round(men[1]!, '2027-04-20', 1), id });
+    await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds) VALUES ('2027-04-20', ${dayNumber('2027-04-20')}, 1, ${db.sql.json([his('2027-04-20-r2')] as never)})`;
+    await expect(undo()).rejects.toThrow('the old footballer has a round in another day or in a duel by now');
+    await db.sql`DELETE FROM pistas_days WHERE day = '2027-04-20'`;
+    await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('pistas', 'invented', 'medium', 'invented', ${db.sql.json({ answer: answer(men[1]!) } as never)})`;
+    await expect(undo()).rejects.toThrow('in a duel by now');
+    await db.sql`DELETE FROM duel_pool`;
+    expect(await everything()).toBe(after);
+    await undo();
     expect(await everything()).toBe(before);
   });
 
@@ -192,7 +204,25 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await db.sql`UPDATE harness.hurt_days SET state = 'asked'`;
     expect(await orders()).toHaveLength(1);
     expect((await db.sql`SELECT message FROM harness.events WHERE type = 'day_build' ORDER BY created_at DESC LIMIT 1`)[0]!.message).toContain('a stored day has to change a footballer, asked for');
+
+    // An order that comes to nothing frees no room for another: three in any seven days, and no more.
+    const nothing = () => db.sql`UPDATE harness.jobs SET status = 'failed' WHERE kind = 'round_plan'`;
+    for (const n of [2, 3, 3, 3]) { await nothing(); expect(await orders()).toHaveLength(n); }
+    expect((await db.sql`SELECT message FROM harness.events WHERE type = 'day_build' AND level = 'warn' AND message LIKE '%no more are asked for: 3 of 3%'`)).toHaveLength(1);
+    // The oldest is a week old now; and with another number there is room at once.
+    await db.sql`UPDATE harness.jobs SET created_at = now() - interval '169 hours' WHERE id = (SELECT id FROM harness.jobs WHERE kind = 'round_plan' ORDER BY created_at LIMIT 1)`;
+    expect(await orders()).toHaveLength(4);
+    await nothing();
+    expect(await orders()).toHaveLength(4);
+    await switchTo('hurt.pistas_orders', 4);
+    expect(await orders()).toHaveLength(5);
+    // Days that are missing are ordered for as always, and those orders do not count.
+    await nothing();
+    await switchTo('days.pistas.ahead', 400);
+    expect(await orders()).toHaveLength(6);
+    expect((await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.jobs WHERE kind = 'round_plan' AND input->'replaces' = 'true'::jsonb`)[0]!.n).toBe(5);
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'round_plan'`;
+    await db.sql`DELETE FROM harness.events WHERE type = 'day_build'`;
   });
 
   it('takes no namesake for him, and counts a footballer it cannot find', async () => {
@@ -227,14 +257,20 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     expect(await look('darts501', NOW)).toEqual({ days: 1, wrong: 0 });
     // Nobody has said a word yet: that is not "nothing wrong".
     expect(await darts()).toMatchObject({ label: 'Darts 501', remake: true, unseen: 60, unread: 1, parts: 'number' });
-    expect(await say([{ day: DAY, version, checked: 60, unsure: 9, wrong: [] }, { day: LATER, version: '5', checked: 1, unsure: 0, wrong: [] }])).toEqual({ kept: 1, changed: [LATER] });
+    expect(await say([{ day: DAY, version, checked: 60, unsure: 9, wrong: [] }, { day: LATER, version: '5', checked: 1, unsure: 0, wrong: [] }])).toEqual({ kept: 1, changed: [LATER], ignored: [] });
     await look('darts501', NOW);
     expect(await darts()).toMatchObject({ unseen: 9, unread: 0 });
 
     const said = { day: DAY, version, checked: 60, unsure: 9, wrong: [fault(), fault({ kind: 'missing', eid: w.players[70]!.id, name: w.players[70]!.name, has: undefined, is: 171 })] };
     await say([said], { readAt: '2027-03-01T10:00:00Z' });
     // An older word that comes late changes nothing.
-    await say([{ ...said, wrong: [] }], { readAt: '2027-02-28T20:00:00Z' });
+    expect(await say([{ ...said, wrong: [] }], { readAt: '2027-02-28T20:00:00Z' })).toEqual({ kept: 0, changed: [], ignored: [DAY] });
+    // Sent twice it is one word, and not a new one; another word read at the very same time does not take its place.
+    const words = () => db.sql`SELECT *, xmin::text AS written FROM harness.fact_days`;
+    const word = await words();
+    expect(await say([said], { readAt: '2027-03-01T10:00:00Z' })).toEqual({ kept: 1, changed: [], ignored: [] });
+    expect(await say([{ ...said, wrong: [] }], { readAt: '2027-03-01T10:00:00Z' })).toEqual({ kept: 0, changed: [], ignored: [DAY] });
+    expect(await words()).toEqual(word);
     expect(await look('darts501', NOW)).toEqual({ days: 1, wrong: 1 });
     expect((await only()).what).toEqual([`${w.players[3]!.name}: the board has 174, the football database has 170 (moss, fern)`, `${w.players[70]!.name} is missing: the football database has 171 for this board (moss, fern)`]);
     const before = await dart();
@@ -290,13 +326,16 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await word([fault()], '2027-03-01T01:00:00Z');
     await look('darts501', NOW);
     await hurtDays.ask(await only(), 'Test', NOW);
-    const own = DARTS.guard;
-    const late = vi.spyOn(DARTS, 'facts').mockResolvedValueOnce('what it was').mockResolvedValueOnce('something else');
-    await work(NOW);
-    late.mockRestore();
-    expect(DARTS.guard).toBe(own);
-    expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('the facts moved on') });
-    expect((await dart()).version).toBe(version);
+    // Right after the plan was made another number is said to be right, or the same one is said again: either way it was not made from that.
+    const own = DARTS.plan;
+    for (const [is, at] of [[168, '2027-03-01T01:10:00Z'], [168, '2027-03-01T01:20:00Z']] as const) {
+      const late = vi.spyOn(DARTS, 'plan').mockImplementationOnce(async (...a) => { const made = await own(...a); await word([fault({ is })], at); return made; });
+      await work(NOW);
+      late.mockRestore();
+      expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('the facts moved on') });
+      expect((await dart()).version).toBe(version);
+      await db.sql`UPDATE harness.hurt_days SET busy_until = NULL`;
+    }
     await word([], '2027-03-01T02:00:00Z');
     await db.sql`UPDATE harness.hurt_days SET busy_until = NULL`;
     await work(NOW);
@@ -309,6 +348,31 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await say([{ day: DAY, version: '7', checked: 10, unsure: 0, wrong: [fault({ eid: 'invented-0', has: 40, is: 39 })] }], { game: 'tenable' });
     expect(await look('tenable', NOW)).toEqual({ days: 1, wrong: 1 });
     expect(await only()).toMatchObject({ game: 'tenable', canRemake: false, what: [expect.stringContaining('the football database has 39')] });
+  });
+
+  it('changes nothing by a word that is more than three days old, neither in the plan nor at the moment of the change', async () => {
+    const version = await storeBoard(DAY);
+    const old = (hours: number) => db.sql`UPDATE harness.fact_days SET read_at = ${new Date(NOW.getTime() - hours * 3_600_000)}`;
+    await say([{ day: DAY, version, checked: 60, unsure: 0, wrong: [fault()] }], { readAt: '2027-03-01T01:00:00Z' });
+    await look('darts501', NOW);
+    await old(72.1);
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('more than three days ago') });
+    expect((await dart()).version).toBe(version);
+    // Fresh when it was planned; the seconds until the change make it too old. The row itself is the same.
+    await old(71.9);
+    await db.sql`UPDATE harness.hurt_days SET busy_until = NULL`;
+    const own = DARTS.facts;
+    const late = vi.spyOn(DARTS, 'facts').mockImplementationOnce((db_, d, held, now) => own(db_, d, held, new Date(now.getTime() + 720_000)));
+    await work(NOW);
+    expect(late).toHaveBeenCalledWith(expect.anything(), expect.anything(), true, NOW);
+    late.mockRestore();
+    expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('the facts moved on') });
+    expect((await dart()).version).toBe(version);
+    await db.sql`UPDATE harness.hurt_days SET busy_until = NULL`;
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'done' });
   });
 
   // ── how many, and when ──
@@ -350,6 +414,70 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     expect(await askedFor()).toEqual([]);
     await hurtDays.runDue(NIGHT);
     expect(await askedFor()).toEqual(['pistas 2027-03-04']);
+  });
+
+  it('does nothing by itself on a night a look failed, nor before every game was looked at, and says so', async () => {
+    const men = await storeDay(DAY, 0);
+    await readyRound(w.players[33]!, 'medium');
+    await correct(men[1]!);
+    await look('pistas', NIGHT);
+    const before = await everything();
+    const evening = new Date('2027-02-28T15:00:00Z');
+    const hours = (n: number) => new Date(NIGHT.getTime() + n * 3_600_000);
+    const tonight = async (at: Date) => (await hurtDays.board(at)).tonight;
+    const asked = () => db.sql`UPDATE harness.hurt_days SET state = 'asked', asked_by = 'HQ', asked_at = now(), busy_until = NULL WHERE game = 'pistas'`;
+    const state = async () => (await db.sql`SELECT state, asked_by, note FROM harness.hurt_days WHERE game = 'pistas'`)[0];
+    // Looked at the evening before is not tonight: what HQ asked for then waits, and keeps its place.
+    await lookedAt(evening);
+    await asked();
+    await work(NIGHT);
+    expect(await state()).toMatchObject({ state: 'asked', asked_by: 'HQ', note: expect.stringContaining('until every game was looked at') });
+    expect(await tonight(NIGHT)).toEqual({ failed: [], left: expect.arrayContaining(['Top 10', 'Darts 501']) });
+
+    // One look fails, all others work.
+    await lookedAt(NIGHT, ALL_GAMES.filter((g) => g !== 'tenable'));
+    const broken = vi.spyOn(db.sql, 'begin').mockRejectedValueOnce(new Error('invented'));
+    await db.sql`UPDATE harness.hurt_days SET busy_until = '2100-01-01'`;
+    await expect(hurtDays.runDue(NIGHT)).rejects.toThrow('invented');
+    broken.mockRestore();
+    await db.sql`UPDATE harness.hurt_days SET state = 'found', asked_at = NULL, asked_by = NULL, busy_until = NULL`;
+    // The rounds that follow find no game due for two hours, then the look works: still a night with a hole in it.
+    for (const n of [0.5, 1, 2.5, 3, 12]) {
+      await hurtDays.runDue(hours(n));
+      expect(await state()).toMatchObject({ state: 'found', asked_by: null });
+      expect(await tonight(hours(n))).toEqual({ failed: ['Top 10'], left: [] });
+    }
+    await asked();
+    await work(NOW);
+    expect(await state()).toMatchObject({ state: 'asked', note: expect.stringContaining('waits for the next night') });
+    expect(await everything()).toBe(before);
+    // The next night every look works; at the very moment of the change one does not.
+    const next = hours(24);
+    await lookedAt(next);
+    expect(await tonight(next)).toBeNull();
+    await db.sql`UPDATE harness.hurt_days SET busy_until = NULL`;
+    const own = WHO_AM_I.facts;
+    const late = vi.spyOn(WHO_AM_I, 'facts').mockImplementationOnce(async (...a) => { await db.sql`UPDATE harness.policies SET value = jsonb_set(value, '{minuto,failed}', ${db.sql.json(next.toISOString())}) WHERE key = 'hurt.looks'`; return own(...a); });
+    await work(next);
+    late.mockRestore();
+    expect(await state()).toMatchObject({ state: 'asked', asked_by: 'HQ', note: expect.stringContaining('waits for the next night') });
+    expect(await everything()).toBe(before);
+    // A person who asks does not wait for the looks.
+    await db.sql`UPDATE harness.hurt_days SET state = 'found'`;
+    await hurtDays.ask((await hurtDays.board(next)).days[0]!, 'Test', next);
+    await work(next);
+    expect((await state())!.state).toBe('done');
+  });
+
+  it('says of each game whether HQ changes its days by itself', async () => {
+    const byItself = async () => (await hurtDays.board(NOW)).games.filter((g) => g.byItself).map((g) => g.game);
+    for (const g of ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race']) await switchTo(`days.${g}.store`, false);
+    expect(await byItself()).toEqual(['pistas', 'darts501']);
+    await switchTo('hurt.darts501', false);
+    expect(await byItself()).toEqual(['pistas']);
+    await switchTo('hurt.auto', false);
+    expect(await byItself()).toEqual([]);
+    expect((await hurtDays.board(NOW)).tonight).toBeNull();
   });
 
   it('stops everything when too many days are wrong at once, also what it asked for before, and still does what a person asks for', async () => {

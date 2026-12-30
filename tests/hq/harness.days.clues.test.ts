@@ -52,8 +52,8 @@ describe('what a clue says of a footballer', () => {
   });
 
   it('reads caps with their country, and no milestone', () => {
-    expect(capsSaid('I won 64 caps for Zorland between 2006 and 2012.')).toEqual({ n: 64, least: false, country: 'Zorland' });
-    expect([capsSaid('I won 34 caps for Zorland without ever scoring.')?.country, capsSaid('I won 34 caps for the Republic of Zorland.')?.country]).toEqual(['Zorland', 'Republic of Zorland']);
+    expect(capsSaid('I won 64 caps for Zorland.')).toEqual({ n: 64, least: false, country: 'Zorland' });
+    expect([capsSaid('I won 34 senior caps for Zorland.')?.country, capsSaid('I won 34 caps for the Republic of Zorland.')?.country]).toEqual(['Zorland', 'Republic of Zorland']);
     expect(capsSaid('I earned more than 100 caps.')).toEqual({ n: 100, least: true, country: null });
     expect([capsSaid('I won my 100th cap for Zorland.'), capsSaid('I won 12 caps for the under-21 side.'), capsSaid('My brother won 12 caps.')]).toEqual([null, null, null]);
   });
@@ -71,6 +71,16 @@ describe('what a clue says of a footballer', () => {
     // One half that is wrong makes the clue wrong; one that is not sure makes it unsure.
     expect([says('I joined Quibzor in 2004; I played for Vlemtrax in 2010.'), says('I joined Quibzor in 2004; I joined Plondref Rovers in 2010.')]).toEqual([false, null]);
     expect(says('I have a famous left foot.')).toBeNull();
+  });
+
+  it('never takes caps of a year, a spell or a milestone for all he has', () => {
+    const many = man({ nations: [{ name: 'Zorland', caps: 60, from: 2006, to: 2018 }] });
+    expect(says('I won 10 caps for Zorland.', many)).toBe(false);
+    expect([
+      'I earned 10 caps for Zorland in 2008.', 'I won 10 caps for Zorland between 2006 and 2008.', 'I won 10 caps for Zorland before I turned 21.', 'I won 10 caps for Zorland as captain.', 'I won 10 caps for Zorland that season.',
+      'In 2008, I won 10 caps for Zorland.', 'By the age of 20 I had won 10 caps for Zorland.', 'At 20 I won 10 caps for Zorland.', 'I won 10 caps and scored 12 goals for Zorland.', 'I won 10 caps for Zorland under Ollo Brindle.',
+      'I made my debut in 2006. I won 10 caps for Zorland.', 'I joined Quibzor in 2004; I won 10 caps for Zorland.', 'I scored 12 goals for Zorland in 2008.', 'I scored my 10th goal for Zorland.', 'I won my 10th cap for Zorland in 2008.',
+    ].map((s) => says(s, many)).filter((is) => is === false)).toEqual([]);
   });
 
   it('allows for caps that are counted differently, and for those won since his page was read', () => {

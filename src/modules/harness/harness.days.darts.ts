@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { d501CategorySchema, finishWithin, MAX_VALUE, type D501Category } from '../darts501/darts501.content.js';
 import { conflict, D501_CONTENT_LOCK, keysOf, pairsComparable, sharedFinish, versionOf, type Item, type LedgerRow } from '../darts501/darts501.seed.js';
@@ -110,6 +110,7 @@ export const DARTS: OwnGame = {
     const twice = (await twiceOn(db, [{ day, eids: board.entries.map((e) => e.eid) }])).get(day);
     if (twice) return { person: `${twice[0]}: which of the two numbers is right, a person has to say` };
     const said = (await saidOf(db, 'darts501', [{ day, version: row.version }], now)).get(day);
+    if (said?.wrong.length && !said.fresh) return { waits: 'The football database last spoke of this board more than three days ago: it has to check it again first' };
     const right = corrected(board, said?.wrong ?? []);
     if ('why' in right) return { person: right.why };
     const come = said!.wrong.filter((f) => f.kind === 'missing').map((f) => f.eid);
@@ -124,15 +125,16 @@ export const DARTS: OwnGame = {
     const plan: Plan = {
       id: `darts501-${now.toISOString().slice(0, 19)}-${randomBytes(3).toString('hex')}`, game: 'darts501', madeAt: now.toISOString(), rooms: '', left: [],
       days: [{
-        day, before: { number: row.number, version: row.version, content: row.content, apart: null }, after: { day, number: row.number, contentVersion: versionOf(right.board), content: right.board }, state: 'good',
+        day, before: { number: row.number, version: row.version, content: row.content, apart: null }, after: { day, number: row.number, contentVersion: versionOf(right.board), content: right.board }, state: 'good', word: said!.row,
         items: { before: [{ key: board.id, text: text(board) }], after: [{ key: board.id, text: text(right.board) }] },
       }],
     };
     return { plan };
   },
-  async facts(db, d, held) {
-    const said = (await saidOf(db, 'darts501', [{ day: d.day, version: d.before.version }], new Date(), held)).get(d.day);
-    return createHash('md5').update(JSON.stringify(said?.wrong ?? [])).digest('hex');
+  // A word that has grown old meanwhile is none.
+  async facts(db, d, held, now) {
+    const said = (await saidOf(db, 'darts501', [{ day: d.day, version: d.before.version }], now, held)).get(d.day);
+    return said?.fresh ? said.row : '';
   },
   // A room or a day loaded since could be given away by it.
   guard: async (tx, d) => (givesAway(d.day, d501CategorySchema.parse(d.before.content), d501CategorySchema.parse(d.after.content), await ledger(tx)) ? 'other boards were loaded since: plan it again' : null),

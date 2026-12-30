@@ -28,6 +28,7 @@ END $$;
 
 INSERT INTO harness.policies (key, value, note) VALUES
   ('hurt.most', '25'::jsonb, 'Stored days with an old mistake: when more than this many are called wrong at once, HQ makes none again by itself until a person has looked at the facts.'),
-  ('hurt.darts501', 'true'::jsonb, 'Stored Darts 501 days: true lets HQ put right the numbers two families of sources prove wrong. It works only while hurt.auto is on.')
+  ('hurt.darts501', 'true'::jsonb, 'Stored Darts 501 days: true lets HQ put right the numbers two families of sources prove wrong. It works only while hurt.auto is on.'),
+  ('hurt.pistas_orders', '3'::jsonb, 'Stored Who Am I? days: how often in seven days new footballers are ordered only because a stored day has to change one. Failed orders count too. 0 orders none.')
 ON CONFLICT (key) DO NOTHING;
 UPDATE harness.policies SET note = 'Stored days with an old mistake: true makes them again without anybody asking, those of the next 10 days the same night and three later ones a day.' WHERE key = 'hurt.auto';

@@ -36,8 +36,8 @@ interface Stored { number: number; version: string; content: object; apart: Reco
 type Item = JudgedItem & { said?: Said };
 /** A footballer of Who Am I? who comes in: his line in harness.day_rounds as it was read, his place in the day, and the name of the one who leaves. */
 export interface Swap { place: number; id: string; at: string; out: string }
-/** `beside`: the other stored days it was made to stand among (besidesOf). `from`: the day whose list comes here (Top 10 only). `state`: the judge's word on the day; one that needs none is good. */
-export interface PlannedDay { day: string; before: Stored; after: MadeDay; beside?: string; from?: string; items: { before: JudgedItem[]; after: Item[] }; state: 'new' | 'reading' | 'good' | 'back'; reading?: string; swaps?: Swap[] }
+/** `beside`: the other stored days it was made to stand among (besidesOf). `from`: the day whose list comes here (Top 10 only). `word`: the very report it was made from. `state`: the judge's word on the day; one that needs none is good. */
+export interface PlannedDay { day: string; before: Stored; after: MadeDay; beside?: string; from?: string; items: { before: JudgedItem[]; after: Item[] }; state: 'new' | 'reading' | 'good' | 'back'; reading?: string; swaps?: Swap[]; word?: string }
 /** `rooms`: what the rooms asked when it was made: the new days repeat nothing of that. `other`: Top 10 days get lists they never had. */
 export interface Plan { other?: true; id: string; game: RemadeGame; madeAt: string; rooms: string; days: PlannedDay[]; left: string[] }
 
@@ -356,7 +356,7 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         const items = changedItems(game, o.day, here?.content, o.content);
         const held = (await heldDays(tx, game, [o.day], items)).get(o.day);
         const gone = game === 'card-detective' && (await givenAway(tx, o.id, o.day, o.content)) ? 'one of its old cards was given to another day since' : undefined;
-        const stop = held ?? gone ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : null) ?? (await hooks.guard?.(tx)) ?? (await played(tx, game, o.day));
+        const stop = held ?? gone ?? (own?.back && here ? await own.back(tx, here.content, o.content) : null) ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : null) ?? (await hooks.guard?.(tx)) ?? (await played(tx, game, o.day));
         if (stop) return { day: o.day, done: false, why: stop };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };
         await takeOut(tx, game, o.day, items);

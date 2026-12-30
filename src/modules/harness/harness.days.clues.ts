@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
-import { parseDayFile, repeatedPlayers } from '../pistas/pistas.seed.js';
+import { canonical, parseDayFile, repeatedPlayers } from '../pistas/pistas.seed.js';
 import type { PistasDayRow, PistasDifficulty, StoredRound } from '../pistas/pistas.types.js';
 import { careers, withoutNamesakes, type Career } from './harness.days.careers.js';
 import { answerSet, clues, factsInUse, foldText, footballers, mergeClubs, newestRelease, pacer, type Clue, type Footballer, type Held } from './harness.days.facts.js';
@@ -20,7 +20,7 @@ import { listInUse } from './harness.lists.js';
 //   confed     by the national teams on his page, and his nationality
 //   position   only whether he is a goalkeeper
 //   fact       where the sentence says in plain words that he played for or joined a club, played in a league, won one of twelve
-//              trophies or won so many caps. A "no" needs the two proofs every maker asks for (claimIs): his career rules it
+//              trophies or won so many caps in all (a sentence with anything else in it is unsure). A "no" needs the two proofs every maker asks for (claimIs): his career rules it
 //              out, and his page does not mention it.
 //
 // Everything else (his foot, fees, dates, stories) is counted, never taken for right. And first of all he has to be found: by
@@ -101,10 +101,10 @@ export function trophiesSaid(clause: string): string[] {
   });
 }
 
-/** Pure: how many caps a sentence gives him, for which country, and whether it says "more than". */
+/** Pure: how many caps a sentence gives him in all, for which country, and whether it says "more than". With one word more it may tell of a year, a spell or a milestone. */
 export function capsSaid(clause: string): { n: number; least: boolean; country: string | null } | null {
   if (NOT_AS_PLAYER.test(clause)) return null;
-  const found = /\bI(?:'ve| have)? (?:won|earned|collected|made|have|got|finished with|retired with|ended with) (more than |over |at least )?(\d{1,3}) (?:senior |full |international )*caps\b(?: for (?:the )?(\p{Lu}[\p{L}'-]*(?: (?:and |of )?\p{Lu}[\p{L}'-]*)*))?/u.exec(clause);
+  const found = /^\s*I(?:'ve| have)? (?:won|earned|collected|made|have|got|finished with|retired with|ended with) (more than |over |at least )?(\d{1,3}) (?:senior |full |international )*caps(?: for (?:the )?(\p{Lu}[\p{L}'-]*(?: (?:and |of )?\p{Lu}[\p{L}'-]*)*))?[.!]?\s*$/u.exec(clause);
   return found ? { n: Number(found[2]), least: !!found[1], country: found[3]?.trim() ?? null } : null;
 }
 
@@ -142,14 +142,16 @@ export function clueWord(clue: Pick<Stored, 'kind' | 'icon'> & { text: { en: str
     return says === man.keeper ? word(says ? true : null, '') : word(false, says ? 'the clue says he is a goalkeeper, and he is none' : 'he is a goalkeeper, and the clue says otherwise');
   }
   if (clue.kind !== 'fact') return unsure;
-  const words = clausesOf(clue.text.en).flatMap((clause): Word[] => {
+  const clauses = clausesOf(clue.text.en);
+  const words = clauses.flatMap((clause): Word[] => {
     const said = (kind: Kind, t: Thing | undefined): Word[] => {
       if (!t) return [];
       const is = claimIs(kind, t, man.id, career, known.squads);
       return [word(is, `the clue says he ${LABEL[kind]} ${kind === 'trophies' ? `the ${TROPHIES[t.key]!.name}` : kind === 'leagues' ? LEAGUE_WORD[t.key] ?? t.key : t.names[0]}, and his career page rules it out`)];
     };
     const league = NOT_AS_PLAYER.test(clause) ? undefined : /\bI (?:also |later |then )?(?:played|scored) in (?:the |Spain's |Italy's |England's |Germany's |France's )?(.{3,20})/i.exec(clause)?.[1];
-    const caps = capsSaid(clause);
+    // What stands beside it can say when that was.
+    const caps = clauses.length === 1 ? capsSaid(clause) : null;
     return [
       ...clubsSaid(clause, known.topics.clubs).flatMap((c) => said('clubs', c)),
       ...trophiesSaid(clause).flatMap((ref) => said('trophies', known.topics.trophies.find((t) => t.key === ref))),
@@ -253,6 +255,12 @@ const isFree = (round: StoredRound, taken: ReadonlyArray<ReturnType<typeof answe
 const repeatsOf = (stored: readonly PistasDayRow[], rounds: StoredRound[]): Set<number> => new Set(repeatedPlayers(stored, [{ day: 'x', number: 1, contentVersion: 1, rounds }]).map((r) => Number(/ r(\d+)$/.exec(r)![1]) - 1));
 const storedDays = async (tx: Db): Promise<PistasDayRow[]> => (await tx<Array<{ day: string; number: number; rounds: StoredRound[] }>>`SELECT day::text AS day, number, rounds FROM pistas_days`).map((r) => ({ ...r, contentVersion: 0 }));
 
+/** Whether somebody of these has a round in a stored day or a duel now. */
+const inUse = async (tx: Db, rounds: StoredRound[]): Promise<boolean> => {
+  const taken = await takenPlayers(tx);
+  return repeatsOf(await storedDays(tx), rounds).size > 0 || !rounds.every((r) => isFree(r, taken));
+};
+
 const TOOK = (plan: string) => `It took the place of a round with an old mistake, plan ${plan}`;
 const LEFT = (day: string, plan: string) => `It left ${day}: today's facts call a clue wrong, plan ${plan}`;
 
@@ -316,9 +324,11 @@ export const WHO_AM_I: OwnGame = {
     const swaps = d.swaps ?? [];
     const rows = await tx<Array<{ id: string; at: string }>>`SELECT id::text AS id, updated_at::text AS at FROM harness.day_rounds WHERE id = ANY(${tx.array(swaps.map((s) => s.id))}::uuid[]) AND status = 'ready' ORDER BY number FOR UPDATE`;
     if (swaps.some((s) => !rows.some((r) => r.id === s.id && r.at === s.at))) return 'the footballer who was to come in has gone elsewhere since: plan it again';
-    const taken = await takenPlayers(tx);
-    const come = swaps.map((s) => (d.after.content as StoredRound[])[s.place]!);
-    return repeatsOf(await storedDays(tx), come).size === 0 && come.every((r) => isFree(r, taken)) ? null : 'the footballer who was to come in has a round elsewhere since: plan it again';
+    return (await inUse(tx, swaps.map((s) => (d.after.content as StoredRound[])[s.place]!))) ? 'the footballer who was to come in has a round elsewhere since: plan it again' : null;
+  },
+  async back(tx, now, old) {
+    const here = new Set(roundsOf(now).map(canonical));
+    return (await inUse(tx, roundsOf(old).filter((r) => !here.has(canonical(r))))) ? 'the old footballer has a round in another day or in a duel by now' : null;
   },
   async stored(tx, plan, d) {
     for (const s of d.swaps ?? []) {

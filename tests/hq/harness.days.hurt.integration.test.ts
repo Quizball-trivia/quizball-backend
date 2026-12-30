@@ -367,6 +367,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await correct('2027-03-04');
     await look(GAME, NOW);
     const before = await everything();
+    await db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race', 'pistas', 'darts501', 'tenable', 'minuto'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
     const byItself = async () => {
       await switchTo('hurt.auto', true);
       await switchTo('days.conexiones.store', true);

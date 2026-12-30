@@ -21,12 +21,14 @@ export interface OwnGame extends Required<Pick<DayMaker, 'label' | 'table' | 'co
   hold?(tx: Db): Promise<void>;
   /** Reads only. */
   plan(db: Db, day: string, now: Date): Promise<Mended>;
-  /** What the two days are held against: the same words twice mean that nothing was corrected in between. */
-  facts(db: Db, d: Pick<PlannedDay, 'day' | 'before' | 'after'>, held: boolean): Promise<string>;
+  /** What the two days are held against: the same words twice mean that nothing was corrected in between. A plan that says itself what it was made from (`word`) is held against that. */
+  facts(db: Db, d: Pick<PlannedDay, 'day' | 'before' | 'after'>, held: boolean, now: Date): Promise<string>;
   /** Asked in the transaction that changes the day; a sentence stops it. */
   guard(tx: Db, d: PlannedDay): Promise<string | null>;
   /** What else is written with the day, and what is taken back with it. */
   stored(tx: Db, plan: string, d: PlannedDay): Promise<void>;
+  /** Asked in the transaction that puts the old day back; a sentence stops it. */
+  back?(tx: Db, now: object, old: object): Promise<string | null>;
   undone?(tx: Db, plan: string, day: string): Promise<void>;
 }
 

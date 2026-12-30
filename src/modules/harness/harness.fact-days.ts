@@ -50,13 +50,16 @@ export const factDaysSchema = z.object({
 export type FactDays = z.infer<typeof factDaysSchema>;
 
 const KEEP_DAYS = 30;
-/** After this long without a word the board counts as not looked at: the records moved on. What was wrong stays wrong. */
+/** After this long without a word the board counts as not looked at: the records moved on. What was wrong is still shown, but nothing is changed by it. */
 const FRESH_HOURS = 72;
 const CLOCKS_APART_MS = 10 * 60_000;
 
 export const factDays = {
-  /** `changed`: days that are not stored any more as they were read. Nothing is kept of them; the next night reads them anew. */
-  async receive({ game, readAt, days }: FactDays, now: Date = new Date()): Promise<{ kept: number; changed: string[] }> {
+  /**
+   * `kept`: days whose word is the one said here, now or already (the same word may be sent twice). `changed`: days that are
+   * not stored any more as they were read; the next night reads them anew. `ignored`: days with another word that was read later, or at the very same time.
+   */
+  async receive({ game, readAt, days }: FactDays, now: Date = new Date()): Promise<{ kept: number; changed: string[]; ignored: string[] }> {
     if (Date.parse(readAt) > now.getTime() + CLOCKS_APART_MS) throw new BadRequestError('readAt is still to come');
     return await sql.begin(async (t: TransactionSql) => {
       const tx = t as unknown as Db;
@@ -66,28 +69,33 @@ export const factDays = {
       const mine = days.filter((d) => live.get(d.day) === d.version);
       await tx`
         INSERT INTO harness.fact_days AS f (game, day, version, checked, unsure, wrong, read_at)
-        SELECT ${game}, x.day, x.version, x.checked, x.unsure, x.wrong, ${readAt}::timestamptz
+        SELECT ${game}, x.day, x.version, x.checked, x.unsure, x.wrong, ${readAt}::text::timestamptz
           FROM jsonb_to_recordset(${tx.json(mine as never)}::jsonb) AS x(day date, version bigint, checked int, unsure int, wrong jsonb)
         ON CONFLICT (game, day, version) DO UPDATE SET checked = excluded.checked, unsure = excluded.unsure, wrong = excluded.wrong, read_at = excluded.read_at, said_at = now()
-          WHERE f.read_at <= excluded.read_at`;
+          WHERE f.read_at < excluded.read_at`;
+      const said = new Set((await tx<Array<{ day: string }>>`
+        SELECT f.day::text AS day FROM harness.fact_days f JOIN jsonb_to_recordset(${tx.json(mine as never)}::jsonb) AS x(day date, version bigint, checked int, unsure int, wrong jsonb)
+            ON f.day = x.day AND f.version = x.version AND f.checked = x.checked AND f.unsure = x.unsure AND f.wrong = x.wrong
+         WHERE f.game = ${game} AND f.read_at = ${readAt}::text::timestamptz`).map((r) => r.day));
       await tx`DELETE FROM harness.fact_days WHERE day < ${now.toISOString().slice(0, 10)}::date - ${KEEP_DAYS}::int`;
-      return { kept: mine.length, changed: days.filter((d) => !mine.includes(d)).map((d) => d.day) };
-    }) as { kept: number; changed: string[] };
+      return { kept: said.size, changed: days.filter((d) => !mine.includes(d)).map((d) => d.day), ignored: mine.filter((d) => !said.has(d.day)).map((d) => d.day) };
+    }) as { kept: number; changed: string[]; ignored: string[] };
   },
 };
 
-/** `fresh`: said lately enough to count as looked at. */
-export interface Said { checked: number; unsure: number; wrong: FactFault[]; fresh: boolean }
+/** `fresh`: said lately enough to count as looked at. `row`: this very word; one that comes later is another, also when it says the same. */
+export interface Said { checked: number; unsure: number; wrong: FactFault[]; fresh: boolean; row: string }
 /** What the machine said of these stored days, by day. A day without a word of it, in this version, is not there. `held`: its word stays as it is until the transaction ends. */
 export async function saidOf(tx: Db, game: FactGame, rows: ReadonlyArray<{ day: string; version?: string }>, now: Date = new Date(), held = false): Promise<Map<string, Said>> {
   const asked = rows.filter((r) => r.version !== undefined);
   if (asked.length === 0) return new Map();
-  const found = await tx<Array<{ day: string; checked: number; unsure: number; wrong: unknown; read_at: Date }>>`
-    SELECT f.day::text AS day, f.checked, f.unsure, f.wrong, f.read_at FROM harness.fact_days f
+  const found = await tx<Array<{ day: string; checked: number; unsure: number; wrong: unknown; read_at: Date; row: string }>>`
+    SELECT f.day::text AS day, f.checked, f.unsure, f.wrong, f.read_at,
+           md5(concat_ws('|', f.version, f.checked, f.unsure, f.wrong::text, extract(epoch FROM f.read_at), extract(epoch FROM f.said_at))) AS row FROM harness.fact_days f
       JOIN unnest(${tx.array(asked.map((r) => r.day))}::text[], ${tx.array(asked.map((r) => r.version!))}::text[]) AS x(day, version) ON f.day = x.day::date AND f.version = x.version::bigint
      WHERE f.game = ${game} ORDER BY f.day ${held ? tx`FOR SHARE OF f` : tx``}`;
   return new Map(found.map((r) => [r.day, {
-    checked: r.checked, unsure: r.unsure, wrong: z.array(faultSchema).parse(r.wrong), fresh: now.getTime() - r.read_at.getTime() < FRESH_HOURS * 3_600_000,
+    checked: r.checked, unsure: r.unsure, wrong: z.array(faultSchema).parse(r.wrong), fresh: now.getTime() - r.read_at.getTime() < FRESH_HOURS * 3_600_000, row: r.row,
   }]));
 }
 

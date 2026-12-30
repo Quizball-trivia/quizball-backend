@@ -4,8 +4,9 @@ BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 DROP FUNCTION IF EXISTS harness.claim_local_desk_job(text, integer, text[]), harness.start_local_desk_run(uuid, uuid, text, text, text, text, text, text),
-  harness.local_desk_job_done(uuid, uuid, jsonb), harness.local_desk_job_back(uuid, uuid, text, text, timestamptz, jsonb), harness.local_desk_gave_up(uuid),
-  harness.local_desk_settle(uuid), harness.local_desk_next_round(uuid, integer), harness.local_desk_cancel(uuid), harness.local_desk_open();
+  harness.local_desk_job_done(uuid, uuid, jsonb), harness.local_desk_job_back(uuid, uuid, text, text, timestamptz, jsonb), harness.local_desk_gave_up(uuid, text),
+  harness.local_desk_place(uuid, text, jsonb), harness.local_desk_goes_on(uuid), harness.local_desk_end(uuid, text), harness.local_desk_asked(text, text, integer),
+  harness.local_desk_settle(uuid), harness.local_desk_next_round(uuid, integer), harness.local_desk_cancel(uuid), harness.local_desk_orders_for();
 DROP TABLE harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs;
 DROP FUNCTION harness.local_desk_whole(jsonb, jsonb);
 
@@ -22,13 +23,16 @@ ALTER TABLE harness.local_desk_ideas
   ALTER COLUMN editor_id SET NOT NULL,
   ALTER COLUMN editor_name SET NOT NULL;
 
-UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = coalesce(cancelled_at, now()) WHERE state IN ('queued', 'running', 'failed');
+-- The rules go before the rows are touched: an order from before the migration keeps none of them.
 ALTER TABLE harness.local_desk_orders
   DROP CONSTRAINT local_desk_orders_has_maker,
+  DROP CONSTRAINT local_desk_orders_from_a_press,
   DROP CONSTRAINT local_desk_orders_country,
-  DROP CONSTRAINT local_desk_orders_state_check,
+  DROP CONSTRAINT local_desk_orders_state_check;
+UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = coalesce(cancelled_at, now()) WHERE state IN ('queued', 'running', 'failed');
+ALTER TABLE harness.local_desk_orders
   ADD CONSTRAINT local_desk_orders_state_check CHECK (state IN ('queued', 'running', 'done', 'cancelled')),
-  DROP COLUMN request_key, DROP COLUMN idea_id, DROP COLUMN built_count, DROP COLUMN started_at, DROP COLUMN finished_at;
+  DROP COLUMN request_key, DROP COLUMN idea_id, DROP COLUMN built_count, DROP COLUMN started_at, DROP COLUMN finished_at, DROP COLUMN ended_by;
 
 -- Their runs stay in the books, so the agents do too.
 UPDATE harness.agents SET status = 'paused' WHERE slug IN ('local-helper', 'local-checker');

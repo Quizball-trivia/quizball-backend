@@ -2,7 +2,7 @@ import { AuthorizationError, ConflictError, NotFoundError, ValidationError } fro
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
-import { deskOrders } from './harness.local-desk-orders.js';
+import { deskOrders, mayOrder } from './harness.local-desk-orders.js';
 import { TITLE } from './harness.marks.js';
 import {
   COUNTRY_META,
@@ -401,6 +401,9 @@ export const localDesk = {
     const now = Date.now();
     const todayGe = georgiaDay(new Date(now));
 
+    // Cards made for an order are only for whom orders are open.
+    const ordered = await mayOrder(actor);
+    const shown = ordered ? sql`` : sql`AND c.order_id IS NULL`;
     const [policyRows, stored, countRows, todayRow, desk, made] = await Promise.all([
       sql<PolicyRow[]>`
         SELECT key, value FROM harness.policies
@@ -414,7 +417,7 @@ export const localDesk = {
                count(*) FILTER (WHERE NOT c.has_failed)::int AS open_n,
                count(*) FILTER (WHERE c.has_failed)::int AS failed_n
           FROM harness.local_desk_cards c
-         WHERE c.out_at IS NULL
+         WHERE c.out_at IS NULL ${shown}
            ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
            AND NOT EXISTS (
              SELECT 1 FROM harness.content_marks m
@@ -433,7 +436,7 @@ export const localDesk = {
       deskOrders.read(actor),
       sql<DeskMadeRow[]>`
         SELECT market, challenge_type AS game, count(*) FILTER (WHERE difficulty <> 'hard')::int AS soft, count(*) FILTER (WHERE difficulty = 'hard')::int AS hard
-          FROM harness.local_desk_cards WHERE order_id IS NOT NULL AND out_at IS NULL GROUP BY 1, 2`,
+          FROM harness.local_desk_cards WHERE order_id IS NOT NULL AND out_at IS NULL AND ${ordered} GROUP BY 1, 2`,
     ]);
 
     const summaries = withDeskMade(stored, made);
@@ -483,7 +486,7 @@ export const localDesk = {
                c.live_for_all, c.out_at, c.created_at, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
          WHERE c.market = ${selectedCountry}
-           AND c.out_at IS NULL
+           AND c.out_at IS NULL ${shown}
            ${failedClause}
            ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
            AND NOT EXISTS (
@@ -499,7 +502,7 @@ export const localDesk = {
       sql<Array<{ game: string; open_n: number; failed_n: number }>>`
         SELECT c.challenge_type AS game, count(*) FILTER (WHERE NOT c.has_failed)::int AS open_n, count(*) FILTER (WHERE c.has_failed)::int AS failed_n
           FROM harness.local_desk_cards c
-         WHERE c.market = ${selectedCountry} AND c.out_at IS NULL
+         WHERE c.market = ${selectedCountry} AND c.out_at IS NULL ${shown}
            AND NOT EXISTS (
              SELECT 1 FROM harness.content_marks m
               WHERE m.game = 'local-' || c.challenge_type
@@ -629,6 +632,7 @@ export const localDesk = {
            AND challenge_type = ${body.game}
            AND question_id = ${itemId}::uuid
            AND out_at IS NULL
+           ${await mayOrder(actor, db) ? db`` : db`AND order_id IS NULL`}
          FOR UPDATE`;
       if (!card) throw new NotFoundError('Item not found.');
 

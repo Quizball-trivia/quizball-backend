@@ -2,19 +2,20 @@ import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { line, noIdeasToday, open, order, question } from './desk-line.js';
+import { line, noIdeasToday, open, order, question, throwaway } from './desk-line.js';
 import { discoverAdminRoutes, startGuardedTestServer, type GuardedTestServer } from './local-desk.test-server.js';
 
 // Players see nothing of a desk question while its country is off: asked of every route that is not the admins', of what
 // deals questions, of the caches, and of every table a player's request can reach.
 
 const TEST_DB = process.env.DESK_PLAYERS_TEST_DATABASE_URL;
-if (TEST_DB) process.env.DATABASE_URL = TEST_DB;
+if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
 
 /** Stands in every text and every language of the desk's questions, and nowhere else. */
 const MARK = 'zorpquax';
 /** The same of ordinary questions: a route that shows none of these proves nothing. */
 const KNOWN = 'glimtharn';
+const JOURNEYS = ['/api/v1/questions', '/api/v1/questions/:id', '/api/v1/categories', '/api/v1/daily-challenges', '/api/v1/daily-challenges/recommendations', '/api/v1/lobbies/public', '/api/v1/campaign-quizzes', '/api/v1/guest/zone-match/categories', '/api/v1/zone-match/categories/me', '/api/v1/users/me'];
 const PLAYER = '00000000-0000-4000-8000-00000000b001';
 const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', isAdmin: false };
 
@@ -59,8 +60,8 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     const w = line(sql);
     await localDesk.createOrder(order(2, { topic: MARK }), TATO);
     await w.all(MARK, 2);
-    for (const steps of [1, 2, 3]) {
-      await localDesk.createOrder(order(1, { topic: MARK, market: ['tr', 'es', 'it'][steps - 1] }), TATO);
+    for (const steps of [1, 4, 5]) {
+      await localDesk.createOrder(order(1, { topic: MARK, market: ['tr', 'es', 'it'][[1, 4, 5].indexOf(steps)] }), TATO);
       for (let i = 0; i < steps; i += 1) await w.step(`${MARK} ${steps}`);
       await sql`UPDATE harness.local_desk_jobs SET status = 'cancelled' WHERE status = 'queued'`;
     }
@@ -93,16 +94,16 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     const gets = playerRoutes.filter((r) => r.method === 'GET' && r.template.startsWith('/api/v1') && !/\/(stream|events)$/.test(r.template));
     expect(gets.length).toBeGreaterThan(100);
     const leaks: string[] = [];
-    let answered = 0;
+    const answered = new Set<string>();
     const shown: string[] = [];
     for (let time = 0; time < 2; time += 1) {
       for (const route of gets) {
-        for (const id of [undefined, hidden[0]!]) {
+        for (const id of [undefined, hidden[0]!, ordinary]) {
           const path = id ? route.template.replace(/:[A-Za-z0-9_]*id[A-Za-z0-9_]*(\([^)]*\))?/gi, id).replace(/:([A-Za-z0-9_]+)(\([^)]*\))?/g, 'moneyDrop') : route.samplePath;
           if (id && path === route.template) continue;
           for (const token of ['player', undefined]) {
             const res = await server.send({ method: 'GET', path, token });
-            if (res.status === 200) answered += 1;
+            if (res.status === 200) answered.add(route.template);
             if (res.text.includes(KNOWN)) shown.push(route.template);
             if (res.text.includes(MARK) || (res.status === 200 && !clean(res.text))) leaks.push(`${route.template} (${res.status})`);
           }
@@ -110,7 +111,9 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
       }
     }
     expect(leaks).toEqual([]);
-    expect(answered).toBeGreaterThan(80);
+    // A sweep of refusals would prove nothing: these are the ways a player really goes.
+    for (const way of JOURNEYS) expect(answered, way).toContain(way);
+    expect(answered.size).toBeGreaterThan(60);
     expect([...new Set(shown)]).toEqual(expect.arrayContaining(['/api/v1/questions', '/api/v1/categories']));
   }, 240_000);
 

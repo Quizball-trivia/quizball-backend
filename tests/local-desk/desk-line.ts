@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { sql as Sql } from '../../src/db/index.js';
 
+/** These suites truncate tables and turn switches: nothing but a throwaway database on this machine. */
+export function throwaway(url: string): string {
+  const u = new URL(url);
+  if (!['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) || !/^\/quizball_room_test_[a-z0-9_]+$/.test(u.pathname) || u.search) throw new Error('Refused: not a throwaway quizball_room_test_ database on this machine');
+  return url;
+}
+
 // Plays the agents' worker with its own database functions, with invented football: clubs of Tarnwick and Orvel.
 
 export const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -14,19 +21,22 @@ export const question = (mark: string, over: Record<string, unknown> = {}) => ({
   difficulty: 'easy', why_local: 'Tarnwick is a club of the country.', ...over,
 });
 export const proof = (mark: string) => ({ url: 'https://orvel.example/final', title: 'The final', quote: `Teo Varga ${mark} scored both goals for Tarnwick in the final` });
+/** What the page says around the sentence: all that the reader after the checker gets. */
+export const passage = (mark: string) => `It rained that day. ${proof(mark).quote}. The cup went home by train.`;
 export const texts = (mark: string) => Object.fromEntries(LANGS.filter((l) => l !== 'en').map((l) => [l, { prompt: `${l} ${mark}?`, options: [1, 2, 3, 4].map((n) => `${l} ${mark} ${n}`) }]));
 export const idea = (n: number, country = 'ge') => ({
   country, count: 3, difficulty: 'easy', topic: `Tarnwick cup finals ${n}`, title: { en: `Cup finals ${n}`, ka: `ფინალები ${n}` }, why: { en: 'The cup starts on Friday.', ka: 'თასი პარასკევს იწყება.' },
   examples: [{ en: 'Who won the first final?', ka: 'ვინ მოიგო პირველი ფინალი?' }, { en: 'Who lost it?', ka: 'ვინ წააგო?' }],
 });
 
+const checks = (job: Job) => !['local_ideas', 'local_write', 'local_translate'].includes(job.kind);
 export function line(sql: typeof Sql, seats: { claude?: string; codex?: string } = {}) {
   const claude = seats.claude ?? 'claude-premium-4';
   const codex = seats.codex ?? 'codex-1';
   const claim = async (games = GAMES, worker = 'test'): Promise<Job | undefined> => (await sql<Job[]>`SELECT * FROM harness.claim_local_desk_job(${worker}, 600, ${games}::text[])`)[0];
-  const run = async (job: Job, provider: 'claude' | 'codex' = job.kind === 'local_check' || job.kind === 'local_read' ? 'codex' : 'claude'): Promise<string | null> => {
+  const run = async (job: Job, provider: 'claude' | 'codex' = checks(job) ? 'codex' : 'claude'): Promise<string | null> => {
     const [{ id }] = await sql<Array<{ id: string | null }>>`
-      SELECT harness.start_local_desk_run(${job.id}, ${job.lease_token}, ${job.kind === 'local_check' || job.kind === 'local_read' ? 'local-checker' : 'local-helper'}, ${provider === 'claude' ? claude : codex}, ${provider},
+      SELECT harness.start_local_desk_run(${job.id}, ${job.lease_token}, ${checks(job) ? 'local-checker' : 'local-helper'}, ${provider === 'claude' ? claude : codex}, ${provider},
         ${provider === 'claude' ? 'claude-test' : 'gpt-test'}, 'test', 'test') AS id`;
     if (id) await sql`UPDATE harness.runs SET status = 'succeeded', ended_at = now() WHERE id = ${id}`;
     return id;
@@ -37,7 +47,8 @@ export function line(sql: typeof Sql, seats: { claude?: string; codex?: string }
     switch (job.kind) {
       case 'local_ideas': return { ideas: [idea(1), idea(2), idea(3, 'tr')] };
       case 'local_write': return { questions: Array.from({ length: wanted }, (_, i) => question(`${mark}${i}`)) };
-      case 'local_check': return { pass: true, proof: proof(mark), compared: 9000 };
+      case 'local_check': return { pass: true, proof: proof(mark), passage: passage(mark) };
+      case 'local_compare': return { pass: true, compared: 9000 };
       case 'local_translate': return { texts: texts(mark) };
       default: return { pass: true };
     }
@@ -59,9 +70,9 @@ export function line(sql: typeof Sql, seats: { claude?: string; codex?: string }
 }
 
 /** Opens the orders in a disposable database, with a worker that can make them. */
-export async function open(sql: typeof Sql): Promise<void> {
+export async function open(sql: typeof Sql, who: 'admins' | 'editors' = 'editors'): Promise<void> {
   await sql`UPDATE harness.settings SET paused = false, daily_run_limit = 100000, max_concurrent_runs = 50`;
-  await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.on', 'true'), ('local_desk.orders_on', 'true') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+  await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.on', 'true'), ('local_desk.orders_on', ${sql.json(who)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   await sql`INSERT INTO harness.worker_skills (skill) VALUES ('local_desk:moneyDrop') ON CONFLICT (skill) DO UPDATE SET seen_at = now()`;
 }
 /** The morning's ideas are made already: an order's own jobs come first. */

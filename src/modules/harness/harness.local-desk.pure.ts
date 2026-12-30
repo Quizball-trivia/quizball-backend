@@ -93,12 +93,15 @@ export const deskIdeaPlanSchema = z.object({
 });
 export type DeskIdeaPlan = z.infer<typeof deskIdeaPlanSchema>;
 
-export type OrderStage = 'waiting' | 'making' | 'done' | 'short' | 'nothing' | 'cancelled';
+/** 'nothing': the checks let none through. 'trouble': it ended for a reason that is not the questions', with `ready` of them there. */
+export type OrderStage = 'waiting' | 'making' | 'done' | 'short' | 'nothing' | 'trouble' | 'cancelled';
 /** Pure. What an order is doing, from what is really there. */
-export function orderStage(o: { state: string; working: boolean; built_count: number; wanted: number }): OrderStage {
+export function orderStage(o: { state: string; working: boolean; built_count: number; wanted: number; ended_by?: string | null; refused?: Record<string, number> | null }): OrderStage {
   if (o.state === 'cancelled') return 'cancelled';
   if (o.state === 'queued' || o.state === 'running') return o.working ? 'making' : 'waiting';
-  return o.built_count >= o.wanted ? 'done' : o.built_count > 0 ? 'short' : 'nothing';
+  if (o.built_count >= o.wanted) return 'done';
+  if (o.ended_by || o.refused?.broken) return 'trouble';
+  return o.built_count > 0 ? 'short' : 'nothing';
 }
 
 export interface CountryMeta {

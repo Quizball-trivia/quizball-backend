@@ -4,6 +4,7 @@ import { Server as SocketIoServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { throwaway } from './desk-line.js';
 import {
   assertOwnServerAnswer,
   discoverAdminRoutes,
@@ -13,7 +14,7 @@ import {
 
 const TEST_DB = process.env.LOCAL_DESK_TEST_DATABASE_URL;
 if (TEST_DB) {
-  process.env.DATABASE_URL = TEST_DB;
+  process.env.DATABASE_URL = throwaway(TEST_DB);
 }
 
 const describeDb = TEST_DB ? describe : describe.skip;

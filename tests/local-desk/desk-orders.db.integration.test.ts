@@ -566,7 +566,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect((await sql`SELECT value = 'true' AS opens FROM harness.policies WHERE key = 'local_desk.orders_on'`)[0]!.opens).toBe(false);
     });
 
-    it('both migrations go back and forth, with work in them and with orders from before', async () => {
+    it('the migrations go back and forth, with work in them and with orders from before', async () => {
       await desk.createOrder(order(1), TATO);
       await w.all('zorp');
       const file = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
@@ -578,6 +578,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         + JSON.stringify(await db`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'local_%' ORDER BY 1`);
       try {
         const now = await shape();
+        await db.unsafe(await file('rollbacks/20261231290000_desk_questions_in_money_drop_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231280100_desk_questions_stay_out_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231280000_desk_orders_rollback.sql'));
         expect((await db`SELECT to_regclass('harness.local_desk_questions') AS t`)[0]!.t).toBeNull();
@@ -595,6 +596,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect((await db`SELECT count(*)::int AS n FROM harness.local_desk_orders`)[0]!.n).toBe(6);
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231280000_desk_orders.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231280100_desk_questions_stay_out.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290000_desk_questions_in_money_drop.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }

@@ -45,7 +45,8 @@ describe('levels in the daily challenges', () => {
   it('an empty table changes nothing: the same set as a plain draw, nothing asked about the player', async () => {
     for (let seed = 0; seed < 20; seed += 1) expect(await set(seed)).toEqual(await set(seed, true));
     expect(playerMarkets).not.toHaveBeenCalled();
-    expect(readLevels).toHaveBeenCalledTimes(1);
+    // The levels, and the switches of the countries' own questions: each kept, so read once for all of these.
+    expect(readLevels).toHaveBeenCalledTimes(2);
     expect(repo.listPublishedQuestionsByTypeAndCategories).toHaveBeenCalledWith('mcq_single', [], expect.objectContaining({ limit: 48 }));
   });
 

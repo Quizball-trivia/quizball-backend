@@ -79,7 +79,7 @@ export async function open(sql: typeof Sql, who: 'admins' | 'editors' = 'editors
 export const noIdeasToday = (sql: typeof Sql) => sql`
   INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, status) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date, 'done') ON CONFLICT (idea_day) DO NOTHING`;
 export const wipe = async (sql: typeof Sql) => {
-  await sql`TRUNCATE harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs, harness.local_desk_ideas, harness.local_desk_cards, harness.local_desk_decisions, harness.local_desk_fact_flags, harness.content_marks CASCADE`;
+  await sql`TRUNCATE harness.local_desk_served, harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs, harness.local_desk_ideas, harness.local_desk_cards, harness.local_desk_decisions, harness.local_desk_fact_flags, harness.content_marks CASCADE`;
   await sql`DELETE FROM harness.local_desk_orders`;
 };
 export const order = (count: number, over: Record<string, unknown> = {}) => ({ game: 'moneyDrop' as const, market: 'ge', count, difficulty: 'easy' as const, topic: 'Tarnwick', requestKey: randomUUID(), ...over });

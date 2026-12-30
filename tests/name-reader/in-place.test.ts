@@ -169,6 +169,8 @@ describe('a text that means a footballer only in his own question', () => {
     // It would have cost the dart as somebody who is not in the category; a man in it who is called so stops it, thrown or not.
     expect(read(board('mine'), [], 'Olo')).toMatchObject({ free: false, eid: 'mine', value: 20 });
     expect([read(both, [], 'Olo'), read(both, ['other'], 'Olo'), read(board('star'), [], 'Olo')]).toEqual(before);
+    // Somebody outside the category thrown before does not take the text from him.
+    expect(read(board('mine'), ['alone'], 'Olo')).toMatchObject({ free: false, eid: 'mine', value: 20 });
   });
 
   it('Darts waits where the text may mean a known man whose numbers we lack, and counts him as if his name were typed', () => {
@@ -179,6 +181,7 @@ describe('a text that means a footballer only in his own question', () => {
     const read = (text: string, value: number, coverage = ['mine'], remaining = 501) =>
       readDart({ directory, coverage: new Set(coverage), entries: entriesOf({ entries: [{ eid: 'mine', value }] }) }, new Set(), remaining, text, null);
     expect(read('Xyzo', 20)).toEqual({ free: true, verdict: 'uncovered', eid: 'known' });
+    for (const text of ['X-yzo', 'x y z o']) expect(read(text, 20), text).not.toMatchObject({ eid: 'mine' });
     expect(read('Quazo', 20)).toMatchObject({ free: false, eid: 'mine', value: 20 });
     // With his numbers he is known not to be in the category.
     expect(read('Xyzo', 20, ['mine', 'known'])).toMatchObject({ free: false, eid: 'mine', value: 20 });
@@ -258,6 +261,10 @@ describe('a text that means a footballer only in his own question', () => {
     expect(say(['g-mine', 'g-dov'], 'Olo', plain).outcome).toBe('wrong');
     expect(say(['g-mine', 'g-dov'], 'Olo')).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
     expect(say(['g-mine', 'g-alone'], 'Olo')).toEqual(say(['g-mine', 'g-alone'], 'Olo', plain));
+    // One who has it everywhere is played already: he may be meant again, so more is asked for.
+    const shared = listed([{ pid: 'mine', spellings: [], in_place: ['xyzo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
+    expect(say(['g-mine', 'g-star'], 'xyzo', shared)).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    expect(say(['g-mine', 'g-dov'], 'xyzo', shared, ['g-dov']).outcome).not.toBe('correct');
   });
 
   it('Tic Tac Toe: another right answer of that name does not stop it, one who is played already asks for more', () => {
@@ -299,12 +306,23 @@ describe('a text that means a footballer only in his own question', () => {
     expect(countdownMatchV2(list as never, 'Junior', new Set())?.id).not.toBe('k0');
   });
 
+  it('of two men with the same whole name it is only the one the hidden answer is of', () => {
+    const by = footballerNamesOf(buildUniverse('rel', [...ROWS, { ...man('twin', 'Olo Varnik', 44), aliases: ['Olo Varnik Junior'] }, ]), null, { spellings: spellingsOf('v8', [{ pid: 'mine', spellings: [], in_place: ['olik'] }, { pid: 'twin', spellings: [], in_place: ['zuk'] }]) });
+    const read = (text: string, ...accepted: string[]) => [namesFootballer(text, accepted, by), isAcceptedGuess(accepted, text, by)];
+    expect(read('zuk', 'Olo Varnik', 'Olo Varnik Junior')).toEqual([true, true]);
+    expect(read('olik', 'Olo Varnik', 'Olo Varnik Junior')).toEqual([false, false]);
+    // Which of the two cannot be told.
+    for (const text of ['zuk', 'olik']) expect(read(text, 'Olo Varnik'), text).toEqual([false, false]);
+  });
+
   it('Who Am I does not take it when a clue has said it', () => {
     const by = listed([{ pid: 'mine', spellings: [], in_place: ['zuk', 'olik'] }]);
     const read = (text: string, ...clues: string[]) => matchesUnseenName(text, ['Olo Varnik'], 'Olo Varnik', clues, { names: by });
     for (const text of ['Zuk', 'Olik']) {
       expect(read(text, 'He won three cups'), text).toBe(true);
       expect(read(text, `They call him ${text}`), text).toBe(false);
+      // However it is written: the list knows one form only.
+      for (const same of [text.toLowerCase(), `${text[0]}-${text.slice(1)}`, text.split('').join(' ')]) expect(read(same, `They call him ${text}`), same).toBe(false);
     }
   });
 

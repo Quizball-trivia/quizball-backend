@@ -2,7 +2,8 @@ import { foldArabic } from '../../../lib/arabic-fold.js';
 import { editDistance } from '../../../lib/edit-distance.js';
 import { foldLatin } from '../../../lib/latin-fold.js';
 import { namesFootballer } from '../../name-reader/accepted-answer.js';
-import { JUNIOR } from '../../name-reader/name-text.js';
+import { isPartOfName } from '../../name-reader/listed-spelling.js';
+import { compact, JUNIOR, normalizeAnswer as oneForm } from '../../name-reader/name-text.js';
 import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
 
 /**
@@ -275,6 +276,12 @@ function clueSays(clue: { text: string; bends: boolean }, name: string): boolean
   });
 }
 
+/** A text listed as his only here is looked up without spaces, hyphens and capitals, so that is also how a clue has said it. */
+const saidInOneForm = (input: string, clues: readonly string[]): boolean => {
+  const key = compact(oneForm(input));
+  return key !== '' && clues.some((clue) => isPartOfName(clue, key));
+};
+
 /**
  * Who Am I's check: a nickname answers until an open clue says it. "They call me the Night Heron" gives that name away,
  * so typing it back names nobody. His own name, whole or in part or one letter off, always counts.
@@ -300,7 +307,7 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   const unseen = accepted.filter((name) => !said(bareName(name)));
   // The shared reader knows nicknames the content does not list: one near a name that was said is read by the listed ones alone.
   const near = seen.some((name) => editDistance(name, bareName(input)) <= 2);
-  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: inClues(input) });
+  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: inClues(input) || saidInOneForm(input, clues) });
 }
 
 /**

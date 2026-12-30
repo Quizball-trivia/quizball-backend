@@ -621,9 +621,25 @@ export function namedInPlace(list: NameList, given: string, names: FootballerNam
     return said.kind === 'one' ? [said.index] : said.kind === 'several' ? said.indexes : [];
   };
   return listedInPlace(names, given, {
-    mine: (pids) => { const entries = listedAs(list, names, given); return pids.flatMap((pid) => entries.get(pid) ?? []); },
+    mine: (pids) => {
+      const entries = listedAs(list, names, given);
+      const alone = list.entries.length === 1 && !list.entries[0]!.pid ? theOneMan(names, given, list.entries[0]!) : null;
+      return pids.flatMap((pid) => (alone && !alone.has(pid) ? [] : entries.get(pid) ?? []));
+    },
     ...(anyone || list.entries.length === 1 ? {} : { others: (key: string) => [given, key].flatMap((text) => [...read(text), ...(takes?.(text) ?? [])]).concat(calledSo(list, names, given, key)) }),
   });
+}
+
+/**
+ * Which one footballer the names of a hidden answer are of, by all his ids. Two men can share a whole name: then he is the one
+ * who has more of the listed names, and nobody when both have as many, for a text of the one must not be the other's.
+ */
+function theOneMan(names: FootballerNames, text: string, entry: NameEntry): ReadonlySet<string> {
+  const men = new Map<string, Set<string>>();
+  for (const pid of identity(names, text, entry)) { const of = names.player?.(pid)?.records?.[0] ?? pid; men.set(of, (men.get(of) ?? new Set()).add(pid)); }
+  const forms = [...new Set([...entry.names, ...(entry.aliases ?? [])].map(normalizeAnswer))].map((form) => new Set(names.holders(form)));
+  const by = [...men.values()].map((pids) => ({ pids, n: forms.filter((held) => [...pids].some((pid) => held.has(pid))).length })).sort((a, b) => b.n - a.n);
+  return by.length === 0 || (by.length > 1 && by[0]!.n === by[1]!.n) ? new Set() : by[0]!.pids;
 }
 
 /** Who of a list is called what, for texts in one script: every word of his names and every run of them, without spaces. */

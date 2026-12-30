@@ -7,6 +7,7 @@ import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { earFor, heardAs, isGeorgian } from '../name-reader/name-ear.js';
 import { NAME_RULES, nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
+import { normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, isCyrillicText, isGreekText, normalizeName, normalizeNameArabic, surnameOf, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
@@ -497,7 +498,8 @@ function saidAgain(board: Board, used: ReadonlySet<string>, remaining: number, t
  * people have heard of whose numbers we lack: he may be in it too. Said again, he is "already thrown".
  */
 function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number, text: string, said: Read, pro: boolean): Read | null {
-  if (said.verdict === 'repeat' || (!said.free && said.value !== null)) return null;
+  // (A repeat of somebody outside the category, thrown before, does not stop it: the text is still his here.)
+  if ((said.verdict === 'repeat' && (!said.eid || board.entries.has(heldRecord(board, said.eid)))) || (!said.free && said.value !== null)) return null;
   const eids = () => [...board.entries.keys()];
   const eid = ownOfBoard(board.directory, board.entries, eids, text, (typed) => {
     const read = readOnce(board, new Set(), remaining, typed, null, pro);
@@ -506,7 +508,7 @@ function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number,
   if (eid === null || !board.coverage.has(eid)) return null;
   const his = new Set(board.directory.entity(eid)?.records ?? [eid]);
   const lacking = (other: string): boolean => !board.coverage.has(heldRecord(board, other)) && !his.has(other) && (board.directory.entity(other)?.fame ?? 0) >= NAME_RULES.heardOf;
-  if (said.free && [...said.eid ? [said.eid] : [], ...board.directory.namesakes(text)].some(lacking)) return null;
+  if (said.free && [...said.eid ? [said.eid] : [], ...[text, compact(normalizeAnswer(text))].flatMap((form) => board.directory.namesakes(form))].some(lacking)) return null;
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
   const value = board.entries.get(eid)!;
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };

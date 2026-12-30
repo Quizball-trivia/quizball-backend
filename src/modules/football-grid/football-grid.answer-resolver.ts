@@ -644,14 +644,16 @@ function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedA
       .filter((id) => universe.isWholeName?.(id, key) || board.some((player) => player.playerId === id && keyOf(player.nameEn) === key));
     return called.length === 1 && valid.has(called[0]!) ? called[0]! : null;
   };
-  const his = listedInPlace(names, input.submittedText, { mine: (pids) => pids.flatMap((pid) => (valid.has(pid) ? pid : theOneCalled(keyOf(names.player!(pid)?.name ?? '')) ?? [])) });
+  const mine = (pids: readonly string[]) => pids.flatMap((pid) => (valid.has(pid) ? pid : theOneCalled(keyOf(names.player!(pid)?.name ?? '')) ?? []));
+  const his = listedInPlace(names, input.submittedText, { mine });
   if (his.length === 0) return read;
   // Written without its spaces it may be the name of another one who is right here: then it means him, not this one.
   const text = compact(normalizeAnswer(input.submittedText));
   const plain = readAnywhere({ ...input, submittedText: text }, names);
   if (plain.playerId !== null && !his.includes(plain.playerId)) return read;
+  const everywhere = new Set(mine((names.spelled?.(text) ?? []).flatMap((pid) => names.player!(pid)?.records ?? [pid])));
   const played = board.filter((player) => used.has(player.playerId) && valid.has(player.playerId)
-    && [...ownNames(player), ...(universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)].some((name) => mayBePartOfName(name, text)));
+    && (everywhere.has(player.playerId) || [...ownNames(player), ...(universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)].some((name) => mayBePartOfName(name, text))));
   const meant = new Set([...his, ...played.map((player) => player.playerId)]);
   return classifyCandidates({
     candidates: [...meant].map((playerId) => universeRecord({ playerId, raw: read.normalizedInput })),

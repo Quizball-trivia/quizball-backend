@@ -52,6 +52,9 @@ router.post(
  */
 router.get('/real-money/offers', authMiddleware, validate({ query: realMoneyOffersQuerySchema }), storeController.listRealMoneyOffers);
 
+/** GET /api/v1/store/real-money/star-packs: the Star Packs on sale, with this buyer's quote for each. Never in the phone app. */
+router.get('/real-money/star-packs', authMiddleware, validate({ query: realMoneyOffersQuerySchema }), storeController.listStarPacks);
+
 /**
  * GET /api/v1/store/real-money/purchases/:sessionId
  * The caller's own Season 3 purchase by its Checkout session id (the success page polls it).

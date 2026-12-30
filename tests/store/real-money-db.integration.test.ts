@@ -1886,6 +1886,15 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       await expect(usersService.updateProfile(me.id, { avatarCustomization: look } as never)).rejects.toMatchObject({ statusCode: 400 });
       spy.mockRestore();
       expect(Object.values(await stored(me.id)).join()).not.toContain('_star_');
+      // Nothing of a refused save stays: a new name sent with it neither.
+      const third = await user();
+      await fulfil(stripe.paid((await buy(third)).sessionId));
+      const nameOf = async () => (await db.sql<Array<{ nickname: string }>>`SELECT nickname FROM users WHERE id = ${third.id}`)[0]!.nickname;
+      const name = await nameOf();
+      const refused = vi.spyOn(usersRepo, 'unownedPackPartsInTx').mockResolvedValueOnce([{ slot: 'hair', partId: look.hair }]);
+      await expect(usersService.updateProfile(third.id, { nickname: `sp${randomUUID().slice(0, 8)}`, avatarCustomization: look } as never)).rejects.toMatchObject({ statusCode: 400 });
+      refused.mockRestore();
+      expect(await nameOf()).toBe(name);
       // Both at once, whichever the database serves first.
       for (let round = 0; round < 6; round += 1) {
         const other = await user();

@@ -1039,14 +1039,15 @@ export const usersService = {
       }
       return usersRepo.update(id, updateData, tx);
     };
-    const renameWithAffiliation = nicknameChange !== null && updateData.enforceAffiliationLock === true && hasFields;
+    // A look with pack items can be refused at write time too.
+    const renameWithAffiliation = nicknameChange !== null && hasFields && (updateData.enforceAffiliationLock === true || packParts.length > 0);
     try {
       if (renameWithAffiliation) {
         const prepared = await prepareNicknameChange(id, currentUser!, nicknameChange!);
         user = await sql.begin(async (tx) => {
           await applyNicknameChange(id, currentUser!, nicknameChange!, prepared, tx);
           const updated = await writeInTx(tx);
-          if (!updated) throw new AffiliationLockedError();
+          if (!updated && updateData.enforceAffiliationLock) throw new AffiliationLockedError();
           return updated;
         });
       } else {

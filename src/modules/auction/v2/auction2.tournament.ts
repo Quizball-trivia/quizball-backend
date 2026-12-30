@@ -358,14 +358,15 @@ function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auct
   const homeSide = engine.sides.get(home.seatId)!, awaySide = engine.sides.get(away.seatId)!;
   let homeGoals: number, awayGoals: number;
   let played: Auction2SimMatch | null = null;
+  let reds: readonly Auction2RedCard[];
   if (input.scoreOnly) {
     const key = `${home.seatId}|${away.seatId}`;
     let meet = engine.quick.get(key);
     if (!meet) engine.quick.set(key, meet = quickMatches(homeSide, awaySide));
-    [homeGoals, awayGoals] = meet(rng(seed));
+    [homeGoals, awayGoals, reds] = meet(rng(seed));
   } else {
     played = playEngineMatch({ home: homeSide, away: awaySide, seed });
-    ({ homeGoals, awayGoals } = played);
+    ({ homeGoals, awayGoals, reds } = played);
   }
 
   let penalties: Auction2Fixture['penalties'] = null;
@@ -373,7 +374,6 @@ function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auct
   let winnerSeatId = homeGoals === awayGoals ? null : homeGoals > awayGoals ? home.seatId : away.seatId;
   if (stage !== 'league' && winnerSeatId === null) {
     // Whoever was sent off takes no penalty.
-    const reds = played?.reds ?? [];
     const result = engineShootout(afterReds(homeSide, reds), afterReds(awaySide, reds), seed);
     penalties = { home: result.home, away: result.away };
     winnerSeatId = result.home > result.away ? home.seatId : away.seatId;

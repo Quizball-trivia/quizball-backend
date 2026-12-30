@@ -632,11 +632,13 @@ export function engineOdds(home: Auction2Side, away: Auction2Side): { home: numb
   return odds;
 }
 
+const NO_REDS: readonly Auction2EngineRed[] = [];
+
 /**
  * Two sides met many times over (the title chances): only the score, from the same rates as the match itself but without
  * asking who shot. Prepared once a pairing; only a match with a sending-off is walked through minute by minute.
  */
-export function quickMatches(home: Auction2Side, away: Auction2Side): (draw: () => number) => [number, number] {
+export function quickMatches(home: Auction2Side, away: Auction2Side): (draw: () => number) => [home: number, away: number, reds: readonly Auction2EngineRed[]] {
   let sum = 0;
   const upTo = scoreGrid(valued(home, away)).map((chance) => (sum += chance));
   return (draw) => {
@@ -645,7 +647,7 @@ export function quickMatches(home: Auction2Side, away: Auction2Side): (draw: () 
       const at = draw() * sum;
       let low = 0, high = upTo.length - 1;
       while (low < high) { const middle = (low + high) >> 1; if (upTo[middle] > at) high = middle; else low = middle + 1; }
-      return [Math.floor(low / GRID), low % GRID];
+      return [Math.floor(low / GRID), low % GRID, NO_REDS];
     }
     const goals: [number, number] = [0, 0];
     const off: [boolean, boolean] = [false, false];
@@ -663,7 +665,7 @@ export function quickMatches(home: Auction2Side, away: Auction2Side): (draw: () 
       if (roll < homeGoal) goals[0]++;
       else if (roll < homeGoal + rateAt(pair, 1, -lead, minute) * pair.worth![1]) goals[1]++;
     }
-    return goals;
+    return [goals[0], goals[1], reds.filter((red) => red !== null)];
   };
 }
 

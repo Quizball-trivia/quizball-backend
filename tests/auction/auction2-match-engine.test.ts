@@ -122,6 +122,13 @@ describe('auction 2.0 chance engine', () => {
     expect(after.chances).not.toEqual(before.chances);
   });
 
+  it('says who was sent off in a quick match too, so he takes no penalty', () => {
+    const play = quickMatches(side('h', 85), side('a', 85)), draw = rng('quick-reds');
+    const reds = Array.from({ length: 2000 }, () => play(draw)[2]).flat();
+    expect(reds.length).toBeGreaterThan(120);
+    for (const red of reds) expect(afterReds(side(red.seatId, 85), [red]).players).toHaveLength(10);
+  });
+
   it('stops a shootout when it is decided, always with a winner', () => {
     for (let index = 0; index < 500; index++) {
       const { home, away, kicks } = engineShootout(side('h', 85), side('a', 85), `p-${index}`);

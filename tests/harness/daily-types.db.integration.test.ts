@@ -772,4 +772,65 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       await s()`DELETE FROM categories WHERE id = ANY(${[MARKET_ONLY, FEATURED]}::uuid[])`;
     }
   });
+
+  it('refuses daily undo with a clear reason when a question category changed after publication, preserving the editor category', async () => {
+    const EDITED_CAT = '7a7a7a7a-7777-4777-8777-7777777a7a06';
+    await s()`INSERT INTO categories (id, slug, name, is_active) VALUES (${EDITED_CAT}, 'moon-editor-cat', ${s().json({ en: 'Moon Editor Cat' })}, true) ON CONFLICT (id) DO NOTHING`;
+
+    const seedAndPublish = async (label: string) => {
+      const d = countdown([`${label} A`, `${label} B`, `${label} C`, `${label} D`, `${label} E`, `${label} F`], `Which clubs won ${label} Shield?`);
+      const id = await add(d, { category: CLOSED });
+      const orig = await question(id);
+      const localizedPrompt = inAll((d.prompt as J).en);
+      const localizedPayload = {
+        ...(d.payload as J),
+        prompt: localizedPrompt,
+        answer_groups: ((d.payload as J).answer_groups as J[]).map((g) => ({ ...g, display: inAll(g.display.en) })),
+      };
+      await s()`
+        INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, said)
+        VALUES (
+          ${id}, 'countdown_list', 'ready', ${wordsOf(d)},
+          ${s().json({ prompt: orig.prompt, payload: orig.payload, explanation: orig.explanation, category_id: CLOSED, difficulty: d.difficulty })},
+          ${s().json({ prompt: localizedPrompt, payload: localizedPayload })},
+          ${s().json({ import_origin: { source: 'moon-archive', original_category_id: CLOSED, target_category_id: OPEN } })}
+        )`;
+      return { id, orig };
+    };
+
+    try {
+      const moved = await seedAndPublish('Crater Drift');
+      const untouched = await seedAndPublish('Orbit Keep');
+      expect(await dailyTypes.publish()).toEqual(['countdown_list', 'countdown_list']);
+
+      // An editor moves the first published question to another category.
+      await s()`UPDATE questions SET category_id = ${EDITED_CAT} WHERE id = ${moved.id}`;
+
+      // Single-item undo refuses the category-changed question with a reason and leaves it untouched.
+      const single = await dailyTypes.undo({ ids: [moved.id] }, 'Nino');
+      expect(single).toEqual({
+        undone: 0,
+        heldBack: 0,
+        note: '',
+        refused: [{ id: moved.id, reason: expect.stringMatching(/Category changed after publication/i) }],
+      });
+      expect(await question(moved.id)).toMatchObject({ status: 'published', category_id: EDITED_CAT });
+      expect(await line(moved.id)).toMatchObject({ state: 'published' });
+
+      // Mixed batch undo restores the untouched question while refusing only the category-changed one.
+      const mixed = await dailyTypes.undo({ ids: [moved.id, untouched.id] }, 'Nino');
+      expect(mixed).toMatchObject({
+        undone: 1,
+        heldBack: 0,
+        refused: [{ id: moved.id, reason: expect.stringMatching(/Category changed after publication/i) }],
+      });
+      expect(await question(moved.id)).toMatchObject({ status: 'published', category_id: EDITED_CAT });
+      expect(await line(moved.id)).toMatchObject({ state: 'published' });
+      expect(await question(untouched.id)).toEqual(untouched.orig);
+      expect(await line(untouched.id)).toMatchObject({ state: 'undone', undone_by: 'Nino' });
+    } finally {
+      await s()`DELETE FROM questions WHERE category_id = ${EDITED_CAT}`;
+      await s()`DELETE FROM categories WHERE id = ${EDITED_CAT}`;
+    }
+  });
 });

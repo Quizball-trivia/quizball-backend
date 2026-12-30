@@ -285,25 +285,45 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   return { kind: row.kind, out: false };
 }
 
-/** Puts a question back as it was before the line published it (a chain is only put away), and takes it out of the partners' pools. */
-async function takeBack(tx: Db, row: Pick<Row, 'id' | 'question_id' | 'kind' | 'before' | 'after'> & { partner: PartnerRow[] | null }, by: string, partnerOnly = false): Promise<void> {
+/** Puts a question back as it was before the line published it (a chain is only put away), and takes it out of the partners' pools.
+ *  Returns a refusal reason (leaving the question untouched) when `refuseCategoryDrift` is set and the current category no longer matches `after.category_id`. */
+async function takeBack(
+  tx: Db,
+  row: Pick<Row, 'id' | 'question_id' | 'kind' | 'before' | 'after'> & { partner: PartnerRow[] | null },
+  by: string,
+  partnerOnly = false,
+  refuseCategoryDrift = false,
+): Promise<string | null> {
+  if (partnerOnly) {
+    if (row.partner?.length) await tx`
+      UPDATE partner_content_pool p SET active = false FROM jsonb_to_recordset(${json(tx, row.partner)}::jsonb) AS r(slug text, game text)
+       WHERE p.partner_slug = r.slug AND p.game_id = r.game AND p.question_id = ${row.question_id} AND p.source = 'bank_copy' AND p.active`;
+    await tx`UPDATE harness.type_drafts SET partner = '[]', updated_at = now() WHERE id = ${row.id}`;
+    return null;
+  }
+  const [now] = await tx<Array<{ prompt: unknown; payload: unknown; status: string; category_id: string }>>`
+    SELECT q.prompt, q.status, q.category_id::text AS category_id, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${row.question_id} FOR UPDATE OF q, p`;
+  const afterCategory = typeof row.after?.category_id === 'string' ? row.after.category_id : null;
+  const categoryMatches = now
+    ? (afterCategory !== null ? now.category_id === afterCategory : now.category_id === row.before.category_id)
+    : true;
+  if (refuseCategoryDrift && row.kind !== 'pass_chain' && now?.status === 'published' && !categoryMatches) {
+    return afterCategory !== null
+      ? `Category changed after publication (${now.category_id} != ${afterCategory}); refusing to undo and overwrite it.`
+      : `Category differs from original (${now.category_id} != ${row.before.category_id}) with no recorded published category; refusing to undo and overwrite it.`;
+  }
   if (row.partner?.length) await tx`
     UPDATE partner_content_pool p SET active = false FROM jsonb_to_recordset(${json(tx, row.partner)}::jsonb) AS r(slug text, game text)
      WHERE p.partner_slug = r.slug AND p.game_id = r.game AND p.question_id = ${row.question_id} AND p.source = 'bank_copy' AND p.active`;
-  if (partnerOnly) {
-    await tx`UPDATE harness.type_drafts SET partner = '[]', updated_at = now() WHERE id = ${row.id}`;
-    return;
-  }
-  const [now] = await tx<Array<{ prompt: unknown; payload: unknown; status: string }>>`
-    SELECT q.prompt, q.status, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${row.question_id} FOR UPDATE OF q, p`;
   // A chain is asked for again with every name a player types: whoever has it in the day he was given plays it to its end.
   if (row.kind === 'pass_chain') await tx`UPDATE questions SET status = 'archived' WHERE id = ${row.question_id} AND status = 'published'`;
-  // Whatever a person has changed since is kept; the question leaves the game all the same.
-  else if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {})) {
+  // Whatever a person has changed since (prompt, payload, or category) is kept; the question leaves the game all the same.
+  else if (now?.status === 'published' && wholeOf(now) === wholeOf(row.after ?? {}) && categoryMatches) {
     await tx`UPDATE question_payloads SET payload = ${json(tx, row.before.payload)} WHERE question_id = ${row.question_id}`;
     await tx`UPDATE questions SET status = 'draft', prompt = ${json(tx, row.before.prompt)}, explanation = ${row.before.explanation == null ? null : json(tx, row.before.explanation)}, category_id = ${row.before.category_id} WHERE id = ${row.question_id}`;
   } else if (now?.status === 'published') await tx`UPDATE questions SET status = 'draft' WHERE id = ${row.question_id}`;
   await tx`UPDATE harness.type_drafts SET state = 'undone', undone_by = ${by}, seen_at = now(), updated_at = now() WHERE id = ${row.id}`;
+  return null;
 }
 
 interface PartnerRow { slug: string; game: string }
@@ -495,7 +515,7 @@ export const dailyTypes = {
    * Takes published ones out in one step and puts the drafts back as they were. None of them is offered again. Out of the
    * partner games only: those not shared yet stay out of them too (`heldBack`). `note`: what a person has to know after it.
    */
-  async undo(what: Undo, by: string): Promise<{ undone: number; heldBack: number; note: string }> {
+  async undo(what: Undo, by: string): Promise<{ undone: number; heldBack: number; note: string; refused?: Array<{ id: string; reason: string }> }> {
     if (!what.all && !what.day && !what.ids?.length) throw new BadRequestError('Say which questions: ids, a day, or all.');
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -504,12 +524,29 @@ export const dailyTypes = {
         SELECT * FROM harness.type_drafts WHERE state = 'published' ${what.partnerOnly ? tx`AND (partner IS NULL OR jsonb_array_length(partner) > 0)` : tx``}
           ${what.all ? tx`` : what.day ? tx`AND (published_at AT TIME ZONE 'Asia/Tbilisi')::date = ${what.day}::date` : tx`AND question_id = ANY(${what.ids!}::uuid[])`} FOR UPDATE`;
       if (rows.length === 0) throw new ConflictError('The Daily questions maker has published none of these.');
-      for (const r of rows) await takeBack(tx, r, by, what.partnerOnly);
-      const heldBack = what.partnerOnly ? rows.filter((r) => r.partner === null).length : 0;
-      const undone = rows.length - heldBack;
-      await event(tx, 'warn', `Daily Challenges: ${by} took ${undone} of the maker’s questions out of ${what.partnerOnly ? `the partner games${heldBack ? ` and kept ${heldBack} from getting there` : ''}` : 'the game'}`);
-      return { undone, heldBack, note: what.partnerOnly ? '' : GUESTS_TODAY };
-    }) as Promise<{ undone: number; heldBack: number; note: string }>;
+      const refused: Array<{ id: string; reason: string }> = [];
+      let heldBack = 0;
+      let undone = 0;
+      for (const r of rows) {
+        const reason = await takeBack(tx, r, by, what.partnerOnly, !what.partnerOnly);
+        if (reason) {
+          refused.push({ id: r.question_id, reason });
+        } else if (what.partnerOnly && r.partner === null) {
+          heldBack += 1;
+        } else {
+          undone += 1;
+        }
+      }
+      if (undone + heldBack > 0) {
+        await event(tx, 'warn', `Daily Challenges: ${by} took ${undone} of the maker’s questions out of ${what.partnerOnly ? `the partner games${heldBack ? ` and kept ${heldBack} from getting there` : ''}` : 'the game'}`);
+      }
+      return {
+        undone,
+        heldBack,
+        note: !what.partnerOnly && undone > 0 ? GUESTS_TODAY : '',
+        ...(refused.length ? { refused } : {}),
+      };
+    }) as Promise<{ undone: number; heldBack: number; note: string; refused?: Array<{ id: string; reason: string }> }>;
   },
 
   /** How many of each kind wait, are being checked, went in and were turned down, for the stock page. */

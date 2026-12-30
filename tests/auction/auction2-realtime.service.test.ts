@@ -101,6 +101,8 @@ vi.mock('../../src/realtime/realtime-timer-scheduler.js', async (importOriginal)
 });
 vi.mock('../../src/modules/auction/v2/auction2-content.service.js', () => ({
   auction2ContentService: {
+    // Too few packs for a draft, unless a test puts five on the table.
+    pickDraftPacks: vi.fn(async (): Promise<unknown[] | null> => null),
     pickRankedPool: vi.fn(async () => ({
       category: { id: 'cat-1', slug: 'current-stars', title: { en: 'Today\'s stars' } },
       pool: pool.value,
@@ -325,6 +327,148 @@ describe('auction 2.0 realtime', () => {
     const rebuilds = vi.mocked(content.getPoolByCategoryId).mock.calls;
     expect(rebuilds.length).toBeGreaterThan(0);
     for (const call of rebuilds) expect(call[4]).toEqual({ rule: 1, avoid: undefined });
+  });
+
+  describe('the table blocks packs in turns', () => {
+    const FIVE = ['la-liga', 'serie-a', 'champions-league', 'the-1990s', 'bundesliga'].map((slug) => ({ id: `id-${slug}`, slug, title: { en: slug } }));
+    const HUMANS = humans('u1', 'u2', 'u3', 'u4');
+    const drafting = async (ids: ReturnType<typeof humans>, prematch = false) => {
+      const content = (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
+      vi.mocked(content.pickDraftPacks).mockResolvedValueOnce(FIVE as never);
+      vi.mocked(content.getPoolByCategoryId).mockClear();
+      const connected = new Map(ids.map(({ userId }) => [userId, [{ id: `s-${userId}`, data: {} as Record<string, unknown>, leave: () => undefined }]]));
+      const { io, emitted } = makeIo(connected);
+      const opensAtMs = Date.now() + 6_000;
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: ids, locale: 'en' }, prematch ? { beforeStartEvents: () => ({ countdownEndsAtMs: opensAtMs }) } : {});
+      for (const { userId } of ids) {
+        connected.get(userId)![0].data.matchId = started.matchId;
+        timers.pending.delete(`auction2_disconnect:${started.matchId}:${userId}`);
+      }
+      const now = () => store.states.get(started.matchId) as Auction2MatchState;
+      return { io, emitted, started, now, opensAtMs, content };
+    };
+    const turnOf = (state: Auction2MatchState) => state.seats.find((seat) => seat.seatId === state.packDraft!.order[state.packDraft!.bans.length])!;
+
+    it('four people each block one, in the drawn order, and the auction is held on the pack left over', async () => {
+      const { io, emitted, started, now, opensAtMs, content } = await drafting(HUMANS, true);
+      expect(started.packDraft!.packs.map((pack) => pack.slug)).toEqual(FIVE.map((pack) => pack.slug));
+      expect(new Set(started.packDraft!.order)).toEqual(new Set(started.seats.map((seat) => seat.seatId)));
+      // The first turn starts when the table has been introduced.
+      expect(started.packDraft!.turnStartsAt).toBe(new Date(opensAtMs).toISOString());
+
+      const blocked: string[] = [];
+      for (let turn = 0; turn < 4; turn += 1) {
+        vi.setSystemTime(Date.parse(now().packDraft!.turnStartsAt) + 1_500);
+        const mine = turnOf(now());
+        const other = makeSocket(now().seats.find((seat) => seat !== mine && seat.userId !== mine.userId)!.userId!);
+        await service.handleAuction2BanPack(io, other.socket, { matchId: started.matchId, slug: FIVE[turn].slug });
+        expect(other.sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_pack_not_your_turn' } });
+        await service.handleAuction2BanPack(io, makeSocket(mine.userId!).socket, { matchId: started.matchId, slug: FIVE[turn].slug });
+        blocked.push(FIVE[turn].slug);
+        expect(now().packDraft!.bans.map((ban) => ban.slug)).toEqual(blocked);
+      }
+      const settled = now();
+      expect(settled.category).toMatchObject({ id: 'id-bundesliga', slug: 'bundesliga', drawnFrom: FIVE.map((pack) => pack.slug) });
+      // Shown for three seconds, then fifteen to pick a formation.
+      expect(Date.parse(settled.firstLotAt!) - Date.now()).toBe(18_000);
+      await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+      expect(now().phase).toBe('bidding');
+      expect(Date.now()).toBeGreaterThanOrEqual(Date.parse(settled.firstLotAt!) - 200);
+      expect(new Set(vi.mocked(content.getPoolByCategoryId).mock.calls.map((call) => call[0]))).toEqual(new Set(['id-bundesliga']));
+
+      // Never told: which pack stands in while the draft is open, or anything of the server's own about a pack.
+      const states = emitted.filter((entry) => entry.event === 'auction2:state').map((entry) => entry.payload.state);
+      expect(states[0]).toMatchObject({ category: null, packDraft: { turnSeatId: started.packDraft!.order[0], bans: [] } });
+      expect(Object.keys(states[0].packDraft.packs[0]).sort()).toEqual(['slug', 'title']);
+      expect(states.find((state) => state.category)).toMatchObject({ category: { slug: 'bundesliga' }, packDraft: { turnSeatId: null } });
+    });
+
+    it('takes no block once the turn has run out, and a late save never gives a turn its full clock back', async () => {
+      const { io, started, now } = await drafting(HUMANS);
+      const mine = turnOf(now());
+      const key = `auction2_advance:${started.matchId}`;
+      const full = now();
+      await service.scheduleAuction2Timers(full);
+      const due = timers.pending.get(key)!.dueAt;
+      // He is marked away, which shortens his turn; then a save from before that reaches the timers.
+      await service.scheduleAuction2Timers({ ...full, packDraft: { ...full.packDraft!, turnEndsAt: new Date(Date.parse(full.packDraft!.turnEndsAt) - 5_000).toISOString() } });
+      const shorter = timers.pending.get(key)!.dueAt;
+      expect(shorter).toBeLessThan(due);
+      await service.scheduleAuction2Timers(full);
+      expect(timers.pending.get(key)!.dueAt).toBe(shorter);
+
+      vi.setSystemTime(Date.parse(now().packDraft!.turnEndsAt) + 2_000);
+      const late = makeSocket(mine.userId!);
+      await service.handleAuction2BanPack(io, late.socket, { matchId: started.matchId, slug: FIVE[0].slug });
+      expect(late.sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_pack_not_your_turn' } });
+      expect(now().packDraft!.bans).toEqual([]);
+    });
+
+    it('computer seats block for themselves and a clock that runs out blocks for a person', async () => {
+      const { io, started, now } = await drafting(humans('u1'));
+      const before = Date.now();
+      await runUntil(io, started.matchId, (state) => (state?.packDraft?.bans.length ?? 0) === 4);
+      const settled = now();
+      expect(settled.packDraft!.bans.map((ban) => ban.seatId)).toEqual(started.packDraft!.order);
+      expect(new Set(settled.packDraft!.bans.map((ban) => ban.slug)).size).toBe(4);
+      expect(settled.packDraft!.bans.map((ban) => ban.slug)).not.toContain(settled.category!.slug);
+      expect(Date.now() - before).toBeLessThan(5_000 + 4 * 11_300);
+      const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+      expect(final?.phase).toBe('finished');
+    });
+
+    it('nobody blocks twice, a blocked pack, or before the table has been introduced', async () => {
+      const { io, started, now } = await drafting(HUMANS, true);
+      const first = makeSocket(turnOf(now()).userId!);
+      await service.handleAuction2BanPack(io, first.socket, { matchId: started.matchId, slug: 'la-liga' });
+      expect(now().packDraft!.bans).toEqual([]);
+      vi.setSystemTime(Date.parse(now().packDraft!.turnStartsAt) + 500);
+      await service.handleAuction2BanPack(io, first.socket, { matchId: started.matchId, slug: 'nothing-like-it' });
+      expect(now().packDraft!.bans).toEqual([]);
+      await service.handleAuction2BanPack(io, first.socket, { matchId: started.matchId, slug: 'la-liga' });
+      await service.handleAuction2BanPack(io, first.socket, { matchId: started.matchId, slug: 'serie-a' });
+      expect(now().packDraft!.bans.map((ban) => ban.slug)).toEqual(['la-liga']);
+      vi.setSystemTime(Date.parse(now().packDraft!.turnStartsAt) + 500);
+      await service.handleAuction2BanPack(io, makeSocket(turnOf(now()).userId!).socket, { matchId: started.matchId, slug: 'la-liga' });
+      expect(now().packDraft!.bans).toHaveLength(1);
+    });
+
+    it('a table ready before the packs are settled waits for them, and then starts at once', async () => {
+      const { io, started, now } = await drafting(HUMANS);
+      const planned = now().firstLotAt;
+      for (const { userId } of HUMANS) await service.handleAuction2Formation(io, makeSocket(userId).socket, { matchId: started.matchId, formation: '4-4-2', ready: true });
+      expect(now().firstLotAt).toBe(planned);
+      await runUntil(io, started.matchId, (state) => (state?.packDraft?.bans.length ?? 0) === 4);
+      expect(Date.parse(now().firstLotAt!) - Date.now()).toBeLessThanOrEqual(4_500);
+      expect(now().phase).toBe('created');
+    });
+
+    it('a manager who quits in his turn does not hold the table up', async () => {
+      rank.on = true;
+      try {
+        const { io, started, now } = await drafting(HUMANS);
+        vi.setSystemTime(Date.parse(now().packDraft!.turnStartsAt) + 1_000);
+        const seat = turnOf(now());
+        await service.forfeitAuction2Seat(io, started.matchId, seat.userId!, 'quit');
+        await runUntil(io, started.matchId, (state) => (state?.packDraft?.bans.length ?? 0) === 1);
+        expect(now().packDraft!.bans[0].seatId).toBe(seat.seatId);
+        expect(Date.now()).toBeLessThan(Date.parse(started.packDraft!.turnEndsAt));
+      } finally { rank.on = false; }
+    });
+
+    it('auctions managers only when the pack left over has one for every seat', async () => {
+      const content = (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
+      vi.mocked(content.listManagers).mockImplementation(async (id) => (id === 'id-bundesliga' ? [] : [1, 2, 3, 4]) as never);
+      try {
+        const { io, started, now } = await drafting(HUMANS);
+        for (let turn = 0; turn < 4; turn += 1) {
+          vi.setSystemTime(Date.parse(now().packDraft!.turnStartsAt) + 1_000);
+          await service.handleAuction2BanPack(io, makeSocket(turnOf(now()).userId!).socket, { matchId: started.matchId, slug: FIVE[turn].slug });
+        }
+        expect(started.seats.every((seat) => seat.needsManager)).toBe(true);
+        expect(now().seats.some((seat) => seat.needsManager)).toBe(false);
+      } finally { vi.mocked(content.listManagers).mockImplementation(async () => (pool.value.managers ?? []) as never); }
+    });
   });
 
   it('begins closing a friendly table before slow reward writes can block Play Again', async () => {

@@ -8,7 +8,7 @@
  *
  * `recordEvents` is public and unauthenticated, so it trusts nothing:
  *   - a report counts only with a token `serve` signed in the last six hours, and only for lines running today in the
- *     token's market;
+ *     token's market, of a campaign that has not been closed (its money is settled then);
  *   - a viewable impression counts once per line per game session, and one address or one token can only start so
  *     many sessions a day;
  *   - shows, seconds and taps count only for a session that has its impression, up to what one real session can hold;
@@ -357,12 +357,24 @@ export const adsServe = {
       eventsInFlight += 1;
       try {
         const counted = await sql<Array<{ line_id: string }>>`
-          WITH input AS (
+          WITH reported AS (
             SELECT * FROM unnest(
               ${rows.map((r) => r.line.lineId)}::uuid[], ${rows.map((r) => r.line.campaignId)}::uuid[], ${rows.map((r) => r.line.placementId)}::text[],
               ${rows.map((r) => (r.impression ? 1 : 0))}::int[], ${rows.map((r) => r.shows)}::int[], ${rows.map((r) => r.seconds)}::int[],
               ${rows.map((r) => r.clicks)}::int[], ${rows.map((r) => r.codes)}::int[]
             ) AS t(line_id, campaign_id, placement_id, imp, shows, seconds, clicks, codes)
+          ),
+          -- Closing a campaign locks its row, adds up what was delivered and returns the rest of the money. This lock
+          -- makes a report either finish before that sum or, having waited, find the campaign closed and count nothing:
+          -- the snapshot that let the report in can be a minute old. It does not get in the way of anything else that
+          -- updates campaigns, and reports lock in one order.
+          open AS MATERIALIZED (
+            SELECT c.id FROM ads.campaigns c
+             WHERE c.id IN (SELECT campaign_id FROM reported) AND c.status IN ('running', 'paused') AND c.settled_at IS NULL
+             ORDER BY c.id FOR KEY SHARE
+          ),
+          input AS MATERIALIZED (
+            SELECT r.* FROM reported r JOIN open o ON o.id = r.campaign_id
           ),
           -- A session's first impression of a line: refused once this address or this token has started its share.
           -- The row keeps the running totals the session has reported (uncapped); what counts is capped below.

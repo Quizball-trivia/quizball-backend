@@ -526,6 +526,11 @@ export const adsCampaigns = {
         FROM ads.delivery d LEFT JOIN ads.bookings b ON b.line_id = d.line_id AND b.market = d.market
        WHERE d.campaign_id = ${campaignId} GROUP BY d.day ORDER BY d.day DESC LIMIT ${REPORT_DAYS}`;
     daily.reverse();
+    // Over the whole flight: `daily` stops at REPORT_DAYS.
+    const [totals] = await sql<Array<{ impressions: number; shows: number; seconds: number; clicks: number; codes: number }>>`
+      SELECT coalesce(sum(impressions), 0)::float8 AS impressions, coalesce(sum(shows), 0)::float8 AS shows,
+             coalesce(sum(seconds_in_view), 0)::float8 AS seconds, coalesce(sum(clicks), 0)::float8 AS clicks, coalesce(sum(code_copies), 0)::float8 AS codes
+        FROM ads.delivery WHERE campaign_id = ${campaignId}`;
     const by = async (column: 'game' | 'device') => {
       const rows = await sql<Array<{ key: string; impressions: number }>>`
         SELECT ${sql(column)} AS key, sum(impressions)::float8 AS impressions
@@ -560,16 +565,15 @@ export const adsCampaigns = {
     const daysElapsed = started ? Math.min(daysTotal, daysBetween(campaign.starts_on!, today) + 1) : 0;
     const flightStart = campaign.starts_on ? Date.parse(`${campaign.starts_on}T00:00:00Z`) : 0;
     const flightMs = campaign.starts_on && campaign.ends_on ? endOfDay(campaign.ends_on) - flightStart : 0;
-    const sum = (pick: (r: (typeof daily)[number]) => number) => daily.reduce((a, r) => a + pick(r), 0);
-    const impressions = sum((r) => r.impressions);
+    const { impressions } = totals;
     return {
       totals: {
         people,
         impressions,
-        shows: sum((r) => r.shows),
-        secondsInView: sum((r) => r.seconds),
-        clicks: sum((r) => r.clicks),
-        codeCopies: sum((r) => r.codes),
+        shows: totals.shows,
+        secondsInView: totals.seconds,
+        clicks: totals.clicks,
+        codeCopies: totals.codes,
       },
       budgetCents: view.budgetCents,
       spentCents: view.spentCents,

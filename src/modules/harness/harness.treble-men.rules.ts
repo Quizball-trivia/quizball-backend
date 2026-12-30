@@ -28,8 +28,11 @@ export const MOST_OF_A_CLUB = 3;
 
 const sorted = (points: number[]): string => [...points].sort((a, b) => a - b).join(',');
 const nameOf = (r: Roster, league: string): string => r.leagues.find((l) => l.id === league)?.name.en ?? league;
+/** Two lists naming a club the same way mean the same club, also where the table cannot place that name for certain. */
+const sameListClub = (a: Man, b: Man, index?: ClubIndex): boolean =>
+  sameClub(a, b, index) || (searchName(a.club) === searchName(b.club) && !resolveClubId(a, index) && !resolveClubId(b, index));
 /** Same footballer at the same club in the same league; a club or league change goes through the same checks as a newcomer. */
-const sameMan = (a: Man | undefined, b: Man, index?: ClubIndex): boolean => !!a && searchName(a.name) === searchName(b.name) && sameClub(a, b, index) && a.league === b.league;
+const sameMan = (a: Man | undefined, b: Man, index?: ClubIndex): boolean => !!a && searchName(a.name) === searchName(b.name) && sameListClub(a, b, index) && a.league === b.league;
 
 /** Pure: whether two lists sell the same men, at the same clubs and points, in the same leagues. */
 export function sameList(a: Roster, b: Roster): boolean {
@@ -78,7 +81,7 @@ export function menTroubles(next: Roster, now: Roster | null, changes: readonly 
     if (a !== b) out.push(`${nameOf(next, league)} would have other points than now (${a || 'none'} instead of ${b || 'none'})`);
   }
   for (const p of fresh) {
-    if (next.players.filter((x) => x.league === p.league && sameClub(x, p, index)).length > MOST_OF_A_CLUB) out.push(`${p.name} would be one of more than ${MOST_OF_A_CLUB} of ${p.club} in ${nameOf(next, p.league)}`);
+    if (next.players.filter((x) => x.league === p.league && sameListClub(x, p, index)).length > MOST_OF_A_CLUB) out.push(`${p.name} would be one of more than ${MOST_OF_A_CLUB} of ${p.club} in ${nameOf(next, p.league)}`);
     const said = changes.find((c) => c.id === p.id);
     const old = before.get(p.id);
     if (!said) out.push(`Nobody says why ${p.name} is new`);

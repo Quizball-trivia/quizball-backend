@@ -7,7 +7,7 @@
  * orchestrator only ever talks to this interface.
  */
 
-import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyChecksPending } from './wl-sky-check.js';
+import { WL_SKY_CLOSE_MS, WL_SKY_GRACE_MS, wlSkyChecksPending, WL_SKY_HAND_OUT_MS, wlSkyClaims } from './wl-sky-check.js';
 import { WL_SKY_REVEAL_HOLD_MS } from './wl-sky-shot.js';
 import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
@@ -507,6 +507,9 @@ export const wlEngineLive: WlEngine = {
             return;
           }
         }
+        // The points of a background check can still change who stays in or who wins: a cut and the final result wait for them.
+        const cuts = crossesRound && wlConfigFrom(t.config).show_rounds?.[slot.roundIndex]?.cut != null;
+        if ((isLast || cuts) && (await wlSkyClaims(t.id)).some((claim) => claim.until + WL_SKY_HAND_OUT_MS > redisNow)) return;
         if (isLast) {
           await finalizeGame(t, gameIndex, redisNow);
           return;

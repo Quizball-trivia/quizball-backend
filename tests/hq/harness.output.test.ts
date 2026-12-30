@@ -383,6 +383,11 @@ describe('hung makers, silent data jobs, and bank repeat alarms', () => {
       why: `joined Velmar ${i} on 2099-01-12`,
     });
     expect(alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [] } }, [], now)).toEqual([]);
+    // Unplaced club names ("could not check") stay quiet and never trigger a "changed club" alarm
+    expect(alarmsOf({
+      paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS,
+      trebleStale: { listId: 'roster-2099-01-01', moved: [], unplaced: [{ id: 'ENG-0', name: 'Vento 1', league: 'ENG', club: 'Short Moss', otherClub: 'Mossford City', why: 'could not check' }] },
+    }, [], now)).toEqual([]);
     const two = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [move(1), move(2)] } }, [], now);
     expect(two).toMatchObject([{ key: 'treble-stale-men', name: 'Football Treble', level: 'orange', text: expect.stringContaining('2 footballers on sale changed club') }]);
     const four = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, trebleStale: { listId: 'roster-2099-01-01', moved: [move(1), move(2), move(3), move(4)] } }, [], now);

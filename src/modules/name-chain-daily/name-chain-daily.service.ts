@@ -7,14 +7,14 @@ import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { releaseDay } from '../daily/daily.calendar.js';
-import { createDailyService, LoadFirst, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
+import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { activeGreekVersion, greekIndex, heldGreekIndex } from '../footballers/footballers.greek.js';
 import { activeArabicVersion, arabicIndex, heldArabicIndex } from '../footballers/footballers.arabic.js';
 import { activeRussianVersion, heldRussianIndex, russianIndex } from '../footballers/footballers.russian.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
-import { draw, pickStart, startsReady, warmStarts, warmStartsBehind } from '../room/games/name-chain/name-chain.core.js';
+import { draw, pickStart, startsReady, warmStarts } from '../room/games/name-chain/name-chain.core.js';
 import {
   ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
 } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -46,23 +46,10 @@ export const nameChainDailyRepo = createDailyRunsRepo<rules.RunState, NameChainR
   { runs: 'name_chain_runs', days: 'name_chain_days', payload: 'chain', stat: 'longest' }, { statTiebreak: true, openClockIndex: true, boardPartition: 'al' },
 );
 
-/**
- * The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with, its starting names
- * worked out before one is needed. Under a transaction whatever is missing is asked for in one `LoadFirst`: a second one would fail the move.
- */
-export async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
-  const missing = () => new LoadFirst(() => dayForRun(day, s, true));
-  let universe = day.universe;
-  if (s.ov || s.oe || s.oa) {
-    universe = await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx).catch((error) => { throw error instanceof LoadFirst ? missing() : error; });
-  }
-  if (!startsReady(universe)) {
-    // A chain on its clock needs no start now, and waiting here would cost the player their time.
-    if (s.open && s.dl !== null && Date.now() <= s.dl + ANSWER_GRACE_MS) warmStartsBehind(universe);
-    else if (!outsideTx) throw missing();
-    else await warmStarts(universe);
-  }
-  return universe === day.universe ? day : { ...day, universe };
+/** The day as one run sees it: with the Russian and Greek names it froze, on the letters it plays with. */
+async function dayForRun(day: ServedDay, s: rules.RunState, outsideTx = false): Promise<ServedDay> {
+  if (!s.ov && !s.oe && !s.oa) return day;
+  return { ...day, universe: await frozenUniverse(day.universe, s, rules.alphabetOf(s), outsideTx) };
 }
 
 /**
@@ -233,7 +220,7 @@ export function createNameChainDailyService(deps: NameChainDailyDeps) {
       const arabicVersion = locale === 'ar'
         ? await deps.repo.commonStateValue(dayId, 'oa', { key: 'al', value: 'ar' }).catch(() => null)
         : null;
-      const day = await dayForRun(closed, version || greekVersion || arabicVersion ? rules.newState({ locale, russianVersion: version, greekVersion, arabicVersion }) : rules.newState(), true);
+      const day = version || greekVersion || arabicVersion ? await dayForRun(closed, rules.newState({ locale, russianVersion: version, greekVersion, arabicVersion }), true) : closed;
       const pid = pickStart(day.universe, new Set<string>(), 0, draw(day.seed, 0));
       const name = pid ? day.universe.player(pid)?.name ?? null : null;
       return { day: dayId, starts: name ? [name] : [] };
@@ -271,6 +258,45 @@ export const nameChainDailyService = createNameChainDailyService({
   reports: wordgameReportsService,
 });
 
+/** A run started now in each of these plays with letters of its own. */
+const START_LOCALES = ['en', 'ru', 'el', 'ar'] as const;
+/**
+ * Works out the starting names of today's release before a player needs them: the first one to start a chain (here or in a
+ * room) held everybody on the server up for a second. Never on a player's way: whoever comes first still gets the same name.
+ * Again at every tick, since a list loaded anew (or a new version of names) starts from nothing; ready ones cost nothing.
+ */
+export async function prepareStarts(days: () => Promise<ReadonlyMap<string, ServedDay>> = playableDays, now = new Date()): Promise<number> {
+  const served = await days();
+  const today = releaseDay(now);
+  const day = served.get([...served.keys()].filter((id) => id <= today).sort().at(-1) ?? '');
+  let prepared = 0;
+  for (const locale of day ? START_LOCALES : []) {
+    const s = rules.newState({ locale, ...(await overlaysForStart(locale)) });
+    const universe = await frozenUniverse(day!.universe, s, rules.alphabetOf(s), true);
+    if (startsReady(universe)) continue;
+    await warmStarts(universe);
+    prepared += 1;
+  }
+  return prepared;
+}
+
+const PREPARE_EVERY_MS = 30_000;
+let prepareTimer: NodeJS.Timeout | null = null;
+let preparing = false;
+function keepStartsPrepared(): void {
+  if (prepareTimer) return;
+  const run = () => {
+    if (preparing) return;
+    preparing = true;
+    void prepareStarts()
+      .catch((error: unknown) => logger.warn({ err: error }, 'Name chain: starting names not prepared'))
+      .finally(() => { preparing = false; });
+  };
+  prepareTimer = setInterval(run, PREPARE_EVERY_MS);
+  prepareTimer.unref?.();
+  run();
+}
+
 let settleTimer: NodeJS.Timeout | null = null;
 let settling = false;
 
@@ -294,6 +320,7 @@ export async function startNameChainDailyReadinessCheck(): Promise<void> {
     (index) => {
       if (index.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');
       else logger.info({ days: index.size }, 'Name chain days loaded');
+      keepStartsPrepared();
     },
     (error: unknown) => logger.warn({ err: error }, 'Name chain days could not be loaded at boot'),
   );

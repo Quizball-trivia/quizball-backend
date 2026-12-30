@@ -7,7 +7,6 @@ import { roomArabicView } from '../../../footballers/footballers.arabic.js';
 import { roomRussianView } from '../../../footballers/footballers.russian.js';
 import { footballersService } from '../../../footballers/footballers.service.js';
 import type { RoomEngine } from '../../room.engine.js';
-import { warmStarts, warmStartsBehind } from './name-chain.core.js';
 import { refusedName } from '../../../wordgame-reports/wordgame-reports.rules.js';
 import {
   afterOutage, applyCommand, judgingFor, nameChainCommandSchema, nameChainPackSchema, seatsChanged, standings, startMatch, tick, viewOf,
@@ -44,15 +43,7 @@ export const nameChainRoomEngine: RoomEngine<NameChainContent, NameChainState, N
     const russian = state?.ov ? await roomRussianView(universe, content.russian, state.ov, tx !== undefined) : null;
     const greek = state?.oe ? await roomGreekView(universe, content.greek, state.oe, tx !== undefined) : null;
     const arabic = state?.oa ? await roomArabicView(universe, content.arabic, state.oa, tx !== undefined) : null;
-    const ready = { pack: content.pack, universe, russian, greek, arabic };
-    // Waited for only between rounds and outside the match lock: a turn is on its clock. A match that starts under the lock
-    // has its intro to finish this in.
-    if (state) {
-      const judging = judgingFor(state, ready);
-      if (tx === undefined && state.phase !== 'turn') await warmStarts(judging);
-      else warmStartsBehind(judging);
-    }
-    return ready;
+    return { pack: content.pack, universe, russian, greek, arabic };
   },
 
   start: (seats, _content, nowMs, context) => startMatch(seats, nowMs, context),

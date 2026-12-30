@@ -1,5 +1,4 @@
 import { inSlices } from '../../../../core/index-build.js';
-import { logger } from '../../../../core/logger.js';
 import { everyRecord, type Universe } from '../../../footballers/footballers.universe.js';
 
 /**
@@ -80,6 +79,8 @@ function startPool(universe: Universe, bucket: StartBucket | null, minFame: numb
   return pool;
 }
 
+/** Short: nobody waits for it, and others play meanwhile. */
+const WARM_SLICE_MS = 5;
 const warmed = new WeakSet<Universe>();
 const warming = new WeakMap<Universe, Promise<void>>();
 export const startsReady = (universe: Universe): boolean => warmed.has(universe);
@@ -106,7 +107,7 @@ export function warmStarts(universe: Universe): Promise<void> {
       await inSlices(all(), ([letter, pid]) => {
         if (answersFor(universe, letter, pid)) answers.get(letter)!.add(pid);
         if (universe.player(pid)!.fame >= START_MIN_FAME) known[startBucket(pid)].add(pid);
-      });
+      }, WARM_SLICE_MS);
       for (const [letter, found] of answers) if (!letters.has(letter)) letters.set(letter, found);
       let pools = startPools.get(universe);
       if (!pools) startPools.set(universe, (pools = new Map()));
@@ -119,11 +120,6 @@ export function warmStarts(universe: Universe): Promise<void> {
     warming.set(universe, work);
   }
   return work;
-}
-
-/** The same while somebody plays on: nobody waits for it, and a failure only means `pickStart` works it out. */
-export function warmStartsBehind(universe: Universe): void {
-  void warmStarts(universe).catch((error: unknown) => { logger.warn({ err: error }, 'Name chain: starting names not prepared'); });
 }
 
 /**

@@ -187,6 +187,9 @@ async function contentOf(tx: TransactionSql | undefined, row: Pick<RoomMatchRow,
   }
   const raw = await roomRepo.getContent(tx, row.id);
   if (raw === null) return null;
+  // Somebody else may have read and parsed it meanwhile.
+  const meanwhile = live ? contentCache.get(row.id) : undefined;
+  if (meanwhile !== undefined) return meanwhile;
   const content = tx ? parseContent(engine, raw) : await parseOnce(row.id, engine, raw);
   if (live) {
     contentCache.set(row.id, content);

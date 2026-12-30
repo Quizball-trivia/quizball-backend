@@ -1,12 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import { LoadFirst } from '../../src/modules/daily/daily.service.js';
+import { describe, expect, it, vi } from 'vitest';
 import { buildGreekIndex, buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { judgingUniverse, overlayView } from '../../src/modules/footballers/footballers.overlay.js';
-import { dayForRun } from '../../src/modules/name-chain-daily/name-chain-daily.service.js';
-import { newState } from '../../src/modules/name-chain-daily/name-chain-daily.rules.js';
-import { startMatch } from '../../src/modules/room/games/name-chain/name-chain.engine.js';
-import { nameChainRoomEngine } from '../../src/modules/room/games/name-chain/name-chain.room.js';
+import { prepareStarts } from '../../src/modules/name-chain-daily/name-chain-daily.service.js';
 import { draw, letterExhausted, pickStart, startsReady, warmStarts } from '../../src/modules/room/games/name-chain/name-chain.core.js';
+
+// No names in other alphabets switched on: nothing is read from a database.
+vi.mock('../../src/modules/wordgame-daily/wordgame-daily.shared.js', async (original) => ({ ...(await original<object>()), overlaysForStart: async () => ({ russianVersion: null, greekVersion: null }) }));
 
 // Invented names: syllables put together by number. Every 50th man has a second record under another name.
 const PARTS = ['ba', 'ko', 'ri', 'nu', 'te', 'lo', 'mi', 'sa', 'du', 've', 'zor', 'kin', 'pal', 'gest', 'hum'];
@@ -71,36 +70,16 @@ describe('name chain: starting names worked out before anybody plays', () => {
     expect(ticks).toBeGreaterThan(2);
   });
 
-  it('under a move asks for them once, and the second try has them', async () => {
+  it('prepares today\'s release for every set of letters, and does nothing when all is ready', async () => {
     const day = { day: '2026-01-01', number: 1, contentVersion: 1, release: 'r', seed: 1, universe: buildUniverse('r', rows(500)) };
-    const missing = await dayForRun(day, newState()).catch((error: unknown) => error);
-    expect(missing).toBeInstanceOf(LoadFirst);
-    await (missing as LoadFirst).load();
-    expect(await dayForRun(day, newState())).toBe(day);
-  });
-
-  it('never keeps a player on the clock waiting for them', async () => {
-    const day = { day: '2026-01-01', number: 1, contentVersion: 1, release: 'r', seed: 1, universe: buildUniverse('r', rows(500)) };
-    const playing = { ...newState(), open: true, dl: Date.now() + 5_000 };
-    expect(await dayForRun(day, playing)).toBe(day);
-    // Worked out behind the player's back all the same.
-    await warmStarts(day.universe);
+    const days = async () => new Map([['2025-12-31', { ...day, universe: buildUniverse('old', rows(10)) }], ['2026-01-01', day]]);
+    expect(startsReady(day.universe)).toBe(false);
+    expect(await prepareStarts(days, new Date('2026-01-01T12:00:00Z'))).toBe(1);
     expect(startsReady(day.universe)).toBe(true);
-    const late = { ...day, universe: buildUniverse('r', rows(500)) };
-    await expect(dayForRun(late, { ...playing, dl: Date.now() - 60_000 })).rejects.toBeInstanceOf(LoadFirst);
-  });
-
-  it('a room waits for them between rounds only', async () => {
-    const pack = { release: 'r', seed: 1 };
-    const at = async (phase: 'intro' | 'turn', tx?: never) => {
-      const wait = () => { const end = performance.now() + 0.1; while (performance.now() < end); };
-      const built = buildUniverse('r', rows(1_000));
-      const universe = { ...built, player: (pid: string) => { wait(); return built.player(pid); } };
-      await nameChainRoomEngine.hydrate!({ pack, universe } as never, { ...startMatch(2, 0), phase } as never, tx);
-      return startsReady(universe);
-    };
-    expect(await at('intro')).toBe(true);
-    expect(await at('turn')).toBe(false);
-    expect(await at('intro', {} as never)).toBe(false);
+    expect(await prepareStarts(days, new Date('2026-01-01T12:00:00Z'))).toBe(0);
+    // A list loaded anew is another one.
+    day.universe = buildUniverse('r', rows(500));
+    expect(await prepareStarts(days, new Date('2026-01-01T12:00:00Z'))).toBe(1);
+    expect(await prepareStarts(async () => new Map())).toBe(0);
   });
 });

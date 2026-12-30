@@ -128,8 +128,9 @@ describe('readDart: who first, then the category', () => {
     ]);
     const cov = new Set(['big', 'small']);
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', null)).toMatchObject({ verdict: 'score', eid: 'small', value: 40 });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(), 501, 'Mett', null)).toMatchObject({ verdict: 'score', eid: 'big' });
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(['big']), 501, 'Mett', null)).toMatchObject({ verdict: 'repeat', eid: 'big' });
+    // Two holders on the board: free "please choose" even when one is much better known or already thrown (owner rule 2026-12-30).
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(), 501, 'Mett', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['big', 30], ['small', 40]]) }, new Set(['big']), 501, 'Mett', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map() }, new Set(), 501, 'Mett', null)).toMatchObject({ verdict: 'miss', eid: 'big' });
     // An uncovered release reading stays free and is never rescued: otherwise a free guess could score.
     expect(readDart({ directory: named, coverage: new Set(['small']), entries: new Map([['small', 40]]) }, new Set(), 501, 'Mett', null)).toEqual({ free: true, verdict: 'uncovered', eid: 'big' });
@@ -156,8 +157,9 @@ describe('readDart: who first, then the category', () => {
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(), 501, 'Vask', null)).toMatchObject({ verdict: 'score', eid: 'b' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['b', 40]]) }, new Set(['b']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'b' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map() }, new Set(), 501, 'Vask', null)).toMatchObject({ free: false, verdict: 'miss' });
-    // Its best-known holder already thrown: the next try scores the other one when in the category, else it is said again.
-    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(['a']), 501, 'Vask', null)).toMatchObject({ verdict: 'score', eid: 'b' });
+    // Two holders on the board: free "please choose", also after one is thrown (never collects a second man by itself).
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(), 501, 'Vask', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
+    expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30], ['b', 40]]) }, new Set(['a']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'ambiguous', eid: null, reason: 'board_surname' });
     expect(readDart({ directory: named, coverage: cov, entries: new Map([['a', 30]]) }, new Set(['a']), 501, 'Vask', null)).toEqual({ free: true, verdict: 'repeat', eid: 'a' });
     const part = new Set(['b']);
     // An uncovered holder: the one holder in the category scores, none stays free.

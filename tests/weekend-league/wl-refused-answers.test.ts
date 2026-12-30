@@ -4,8 +4,9 @@ import '../setup.js';
 const redis = vi.hoisted(() => ({ eval: vi.fn(), sIsMember: vi.fn(async () => false), hGet: vi.fn(async () => null), pTTL: vi.fn(async () => -2), get: vi.fn(async () => null), set: vi.fn(async (_key: string, _value: string, _opts?: { NX?: boolean; PX?: number; EX?: number }): Promise<string | null> => 'OK') }));
 const check = vi.hoisted(() => ({ said: { fits: false } as unknown, handed: null as unknown }));
 const record = vi.hoisted(() => vi.fn());
+const line = vi.hoisted(() => vi.fn(async () => undefined));
 vi.mock('../../src/modules/weekend-league/wl-redis.js', async (original) => ({ ...(await original<object>()), wlRedis: () => redis, wlRedisNowMs: async () => 2_000 }));
-vi.mock('../../src/modules/weekend-league/wl-sky-check.js', async (original) => ({ ...(await original<object>()), wlSkyCheckRunning: async () => false,
+vi.mock('../../src/modules/weekend-league/wl-sky-check.js', async (original) => ({ ...(await original<object>()), wlSkyCheckRunning: async () => false, wlSkyClaim: line,
   // `handed`: another server settled this guess, and this one only passes its result on.
   wlSkyCheck: async (_seat: unknown, _question: unknown, settle: (checked: unknown) => unknown) => check.handed ?? settle(check.said) }));
 vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record, recordAll: vi.fn() } }));
@@ -62,6 +63,18 @@ describe('what a player typed in the show is kept', () => {
     expect(await say('Pim Farran')).toEqual({ accepted: false, reason: 'unsure', lock_ms: 0 });
     expect(record).toHaveBeenCalledTimes(1);
     expect(record.mock.lastCall?.[0]).toMatchObject({ verdict: 'unknown', text: 'Pim Farran' });
+  });
+
+  it('an answer that is checked later is put in line, not refused; a typo of a listed one still counts at once', async () => {
+    show('sky_shot', { people: true, answers: [{ n: { en: 'Tomas Varnik' }, t: 1 }] });
+    check.said = 'later';
+    expect(await say('Pim Farran')).toEqual({ accepted: false, reason: 'later', lock_ms: 0 });
+    expect(line).toHaveBeenCalledTimes(1);
+    expect(line).toHaveBeenCalledWith('t', { attemptId: 'a', questionId: 'q1', userId: 'u', typed: 'Pim Farran', elapsedMs: 1_000, until: 40_000 });
+    expect(record).not.toHaveBeenCalled();
+    redis.eval.mockResolvedValueOnce([1]);
+    expect(await say('Tomas Varnikk')).toMatchObject({ accepted: true, points: 30 });
+    expect(line).toHaveBeenCalledTimes(1);
   });
 
   it('a doubtful guess sent again is not kept twice, also when the checks have run out or the judge knows better by then', async () => {

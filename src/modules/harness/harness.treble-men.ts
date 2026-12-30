@@ -156,7 +156,7 @@ export const trebleMen = {
     if (!active) return { listId: null, moved: [], unplaced: [] };
     const names = rosterLookupNames(active.roster);
     if (names.length === 0) return { listId: active.id, moved: [], unplaced: [] };
-    const rosterDay = /^roster-(\d{4}-\d{2}-\d{2})/.exec(active.id)?.[1];
+    const rosterDay = /^roster-(\d{4}-\d{2}-\d{2})/.exec(active.id)?.[1] ?? releaseDay(active.at);
     const aliases = await leaderboardClubs.aliasMap(db);
     const transfers = await db<Array<{ name: string; from_club: string; to_club: string; day: string | null; day_kind: 'moved' | 'news' | null; state: 'counted' | 'missing' | 'waits'; sent_at: Date }>>`
       SELECT name, from_club, to_club, day::text AS day, day_kind, state, sent_at
@@ -167,15 +167,15 @@ export const trebleMen = {
          AND day IS NOT NULL
          AND day <= ${today}::date
          AND lower(btrim(name)) = ANY(${names}::text[])`;
-    const clubs = await db<Array<{ name: string; current_club: string | null; active_status: string }>>`
-      SELECT name, current_club, active_status
+    const clubs = await db<Array<{ name: string; current_club: string | null; active_status: string; updated_at: Date }>>`
+      SELECT name, current_club, active_status, updated_at
         FROM public.football_players
        WHERE lower(btrim(name)) = ANY(${names}::text[])
          AND (active_status = 'retired' OR nullif(btrim(current_club), '') IS NOT NULL)`;
     const { moved, unplaced } = checkRosterClubs(
       active.roster,
       transfers.map((t) => ({ name: t.name, fromClub: t.from_club, toClub: t.to_club, day: t.day, dayKind: t.day_kind, state: t.state, sentAt: t.sent_at.toISOString() })),
-      clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status })),
+      clubs.map((c) => ({ name: c.name, currentClub: c.current_club, activeStatus: c.active_status, updatedAt: c.updated_at.toISOString() })),
       { rosterDay, today, aliases },
     );
     return { listId: active.id, moved, unplaced };

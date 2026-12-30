@@ -117,7 +117,7 @@ export interface TransferMove {
   sentAt?: string | null;
 }
 /** A player row from public.football_players. */
-export interface PlayerClub { name: string; currentClub: string | null; currentClubId?: string | null; activeStatus: string }
+export interface PlayerClub { name: string; currentClub: string | null; currentClubId?: string | null; activeStatus: string; updatedAt?: string | null }
 /** A footballer on Football Treble's active board whose club is out of date. */
 export interface MovedMan { id: string; name: string; league: string; club: string; nowClub: string; day: string | null; why: string }
 /** A footballer whose club could not be checked because one or both club names are missing from `leaderboard_club_aliases`. */
@@ -132,6 +132,7 @@ export interface ClubIndex {
 export type ClubComparison = 'same' | 'different' | 'unplaced';
 
 const CONFIRMED_TRANSFER_STATES = new Set(['counted', 'missing', 'waits']);
+const isoDay = (value: string | null | undefined): string | null => /^(\d{4}-\d{2}-\d{2})/.exec((value ?? '').trim())?.[1] ?? null;
 
 /** Bounded lookup keys (lowercase raw + folded) for the non-legend footballers on a Treble roster (at most 200 players). */
 export function rosterLookupNames(roster: Roster): string[] {
@@ -406,17 +407,24 @@ export function checkRosterClubs(
     const candidates = clubMatches.get(key);
     if (candidates?.length === 1) {
       const fp = candidates[0]!;
-      if (fp.activeStatus === 'retired') {
-        moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: 'retired', day: null, why: 'retired' });
-      } else if (fp.currentClub?.trim()) {
-        const cmp = compareClubs({ club: fp.currentClub, clubId: fp.currentClubId }, p, index);
-        if (cmp === 'different') {
-          moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: fp.currentClub.trim(), day: null, why: `now at ${fp.currentClub.trim()}` });
-        } else if (cmp === 'unplaced') {
-          unplaced.push({ id: p.id, name: p.name, league: p.league, club: p.club, otherClub: fp.currentClub.trim(), why: 'could not check' });
+      const updatedDay = isoDay(fp.updatedAt);
+      // A football_players row may only speak against the roster when updated strictly AFTER the roster's day.
+      const rowFresh = !rosterDay || (!!updatedDay && updatedDay > rosterDay);
+      if (rowFresh) {
+        if (fp.activeStatus === 'retired') {
+          moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: 'retired', day: null, why: 'retired' });
+          continue;
+        }
+        if (fp.currentClub?.trim()) {
+          const cmp = compareClubs({ club: fp.currentClub, clubId: fp.currentClubId }, p, index);
+          if (cmp === 'different') {
+            moved.push({ id: p.id, name: p.name, league: p.league, club: p.club, nowClub: fp.currentClub.trim(), day: null, why: `now at ${fp.currentClub.trim()}` });
+          } else if (cmp === 'unplaced') {
+            unplaced.push({ id: p.id, name: p.name, league: p.league, club: p.club, otherClub: fp.currentClub.trim(), why: 'could not check' });
+          }
+          continue;
         }
       }
-      continue;
     }
 
     // Even when no transfer or current_club row exists yet, an unplaceable roster club is a blind spot: surface it quietly.

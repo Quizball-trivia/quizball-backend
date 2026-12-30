@@ -1,4 +1,4 @@
--- Undoes 20261231280000_desk_orders.sql. Everything made for orders goes: questions, their cards, the morning's ideas. Take
+-- Undoes 20261231280000_desk_orders.sql. Everything made for orders goes: questions, their cards, what people said of them, the morning's ideas. Take
 -- local_desk.orders_on off first, then put the older server and worker up; run the rollbacks of 20261231290000 and
 -- 20261231280100 before this one. Only here is forgotten who had which question. The orders stay, and which of them are of the
 -- trial is written down in harness.desk_trial_orders before the columns that tell go.
@@ -9,6 +9,12 @@ DROP FUNCTION IF EXISTS harness.claim_local_desk_job(text, integer, text[]), har
   harness.local_desk_job_done(uuid, uuid, jsonb), harness.local_desk_job_back(uuid, uuid, text, text, timestamptz, jsonb), harness.local_desk_gave_up(uuid, text),
   harness.local_desk_place(uuid, text, jsonb), harness.local_desk_press(uuid, uuid), harness.local_desk_give_up_press(uuid, uuid), harness.local_desk_shut(), harness.local_desk_goes_on(uuid), harness.local_desk_end(uuid, text), harness.local_desk_asked(text, text, integer),
   harness.local_desk_settle(uuid), harness.local_desk_next_round(uuid, integer), harness.local_desk_cancel(uuid), harness.local_desk_orders_for();
+-- What people said of the trial's questions goes with them, and of nothing else.
+DELETE FROM harness.local_desk_fact_flags WHERE game = 'moneyDrop' AND question_id IN (SELECT id FROM harness.local_desk_questions);
+DELETE FROM harness.local_desk_decisions WHERE game = 'moneyDrop' AND question_id IN (SELECT id FROM harness.local_desk_questions);
+DELETE FROM harness.content_marks WHERE game = 'local-moneyDrop' AND item_id IN (SELECT id::text FROM harness.local_desk_questions);
+DELETE FROM harness.home_item_checks WHERE challenge_type = 'moneyDrop' AND question_id IN (SELECT id FROM harness.local_desk_questions);
+
 DROP TABLE IF EXISTS harness.local_desk_served;
 DROP TABLE harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs, harness.local_desk_void_presses;
 DROP FUNCTION harness.local_desk_whole(jsonb, jsonb);

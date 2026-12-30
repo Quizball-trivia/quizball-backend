@@ -695,6 +695,19 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     it('the migrations go back and forth, with work in them and with orders from before', async () => {
       const trial = await desk.createOrder(order(1), TATO);
       await w.all('zorp');
+      // Said of the trial's question, and of one of the bank.
+      const [asked] = await questions(trial.id);
+      const wrong = await desk.review(asked!.id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: '' }, TATO);
+      await desk.undoDecision(wrong.decisionId, TATO);
+      await desk.review(asked!.id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'fact_wrong', note: '' }, TATO);
+      const bank = '00000000-0000-4000-8000-0000000000aa';
+      await sql`INSERT INTO harness.local_desk_decisions (editor_id, editor_name, game, market, question_id, action) VALUES (${TATO.id}, 'x', 'moneyDrop', 'ge', ${bank}, 'good')`;
+      await sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES ('local-moneyDrop', 'home:ge', ${bank}, 'good', 'x', 'x')`;
+      await sql`INSERT INTO harness.home_item_checks (challenge_type, question_id, point, passed, checked_by, seen) VALUES ('moneyDrop', ${bank}, 'b', true, 'x', ${'0'.repeat(32)}) ON CONFLICT DO NOTHING`;
+      const said = async () => (await sql`
+        SELECT (SELECT array_agg(DISTINCT question_id::text) FROM harness.local_desk_decisions) AS decisions, (SELECT array_agg(DISTINCT question_id::text) FROM harness.local_desk_fact_flags) AS flags,
+               (SELECT array_agg(item_id) FROM harness.content_marks) AS marks, (SELECT array_agg(question_id::text) FROM harness.home_item_checks WHERE question_id IN (${bank}, ${asked!.id})) AS checks`)[0]!;
+      expect((await said()).checks).toHaveLength(2);
       // From before the migration, whose rules are for new rows only.
       await sql`ALTER TABLE harness.local_desk_orders DROP CONSTRAINT local_desk_orders_from_a_press`;
       const before = (await sql<Array<{ id: string }>>`INSERT INTO harness.local_desk_orders (name, game, market, wanted, night_day, editor_id, editor_name, state)
@@ -714,6 +727,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.unsafe(await file('rollbacks/20261231280000_desk_orders_rollback.sql'));
         for (const gone of ['questions', 'jobs', 'briefs', 'void_presses', 'served']) expect((await db`SELECT to_regclass(${`harness.local_desk_${gone}`}) AS t`)[0]!.t, gone).toBeNull();
         expect(await db`SELECT 1 FROM harness.local_desk_cards`).toHaveLength(0);
+        expect(await said()).toEqual({ decisions: [bank], flags: null, marks: [bank], checks: [bank] });
         // The orders of the trial are known by name, and the ones from before stay when those go: the line of the runbook.
         expect(await db`SELECT id FROM harness.local_desk_orders ORDER BY id`).toHaveLength(3);
         expect((await db`SELECT order_id FROM harness.desk_trial_orders`).map((x) => x.order_id)).toEqual([trial.id]);

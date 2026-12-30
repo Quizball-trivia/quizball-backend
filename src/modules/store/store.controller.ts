@@ -3,7 +3,6 @@ import { config as deviceConfig } from '../../core/config.js';
 import { NotFoundError } from '../../core/errors.js';
 import { assertCapability } from '../users/capabilities.js';
 import type { Request, Response } from 'express';
-import { ttlCache } from '../hq/hq.cache.js';
 import { storeService } from './store.service.js';
 import { cratesService, crateRequestCountry } from './crates.service.js';
 import { assertRealMoneyEnabled, realMoneyService } from './real-money.service.js';
@@ -32,14 +31,11 @@ function nativeCatalogue(req: Request) {
   return new Set(mapped.map((p) => p.slug));
 }
 
-/** The same list for everybody; a purchase reads its product and price again itself. */
-export const productList = ttlCache<string, Awaited<ReturnType<typeof storeService.listProducts>>>(10_000);
-
 export const storeController = {
   async listProducts(_req: Request, res: Response): Promise<void> {
     res.vary('x-quizball-platform');
     const catalog = nativeCatalogue(_req);
-    const result = await productList.get(catalog ? [...catalog].sort().join(',') : 'web', () => (catalog ? storeService.listProducts(catalog) : storeService.listProducts()));
+    const result = catalog ? await storeService.listProducts(catalog) : await storeService.listProducts();
     res.json(result);
   },
 

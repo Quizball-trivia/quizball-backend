@@ -381,7 +381,7 @@ export const roomRealtimeService = {
 
   startMaintenance(io: QuizballServer): void {
     if (maintenanceTimer) return;
-    let nextPurge = Date.now() + settledIn(10, 30);
+    let nextPurge = Date.now() + settledIn(5, 11);
     // A restart: bot seats of live zone matches get a driver again without waiting a whole maintenance period.
     setTimeout(() => void recoverBotsAndStats(io), 5_000).unref?.();
     void roomService.anyLive().then((live) => { liveRoomsMayExist = live; }).catch(() => {});

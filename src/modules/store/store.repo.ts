@@ -113,14 +113,28 @@ const baseLogsWhereClause = (
   AND (${query.to ?? null}::timestamptz IS NULL OR l.created_at <= ${query.to ?? null}::timestamptz)
 `;
 
+let activeProducts: { version: string | null; rows: StoreProductRow[] } | null = null;
+
 export const storeRepo = {
+  /**
+   * The products on sale. Every visitor asks for the same few hundred, so the rows are kept, but never on trust: each call
+   * asks the database whether any of them changed (a changed row is a new version of it, whoever wrote it), for a
+   * price shown must be the price charged.
+   */
   async listActiveProducts(): Promise<StoreProductRow[]> {
-    return sql<StoreProductRow[]>`
-      SELECT *
-      FROM store_products
-      WHERE is_active = true
-      ORDER BY sort_order ASC, created_at ASC
-    `;
+    const [{ version }] = await sql<Array<{ version: string | null }>>`
+      SELECT md5(string_agg(id::text || ctid::text || xmin::text, ',' ORDER BY id)) AS version FROM store_products WHERE is_active = true`;
+    if (activeProducts?.version !== version) {
+      const rows = await sql<StoreProductRow[]>`
+        SELECT *
+        FROM store_products
+        WHERE is_active = true
+        ORDER BY sort_order ASC, created_at ASC
+      `;
+      // Read after the version: at worst they are newer than it, and are read once more.
+      activeProducts = { version, rows: rows.map((row) => Object.freeze(row)) };
+    }
+    return [...activeProducts!.rows];
   },
 
   async getProductBySlug(slug: string, includeInactive = false): Promise<StoreProductRow | null> {

@@ -54,11 +54,18 @@ export function readinessState(uptimeMs: number): { ready: boolean; waiting: str
   return { ready: waiting.length === 0, waiting };
 }
 
+const backgroundLoads = new Map<string, () => boolean>();
+/** A heavy load players need not wait for, but the next server should. */
+export function registerBackgroundLoad(name: string, isDone: () => boolean): void {
+  backgroundLoads.set(name, isDone);
+}
+
 /** Everything a start loads is there. Not before the server has said what that is: 'boot' (main.ts) settles after the last gate is registered. */
-export const everythingLoaded = (): boolean => gates.has('boot') && readinessState(0).waiting.length === 0;
+export const everythingLoaded = (): boolean => gates.has('boot') && readinessState(0).waiting.length === 0 && [...backgroundLoads.values()].every((isDone) => isDone());
 
 /** Tests only. */
 export function resetReadinessGates(): void {
   gates.clear();
+  backgroundLoads.clear();
   openedCold = false;
 }

@@ -40,6 +40,56 @@ describe('long work in slices', () => {
     expect((await first).get('1')).toBe('1, load 1');
     expect((await store.get()).get('1')).toBe('1, load 2');
   });
+
+  /** A store whose reads the test lets go one by one. */
+  const held = () => {
+    const state = { fingerprint: 'a', reads: [] as Array<{ kind: 'version' | 'days'; go: (failed?: boolean) => void }> };
+    const read = <T>(kind: 'version' | 'days', value: () => T) => new Promise<T>((resolve, reject) => {
+      const now = value();
+      state.reads.push({ kind, go: (failed) => (failed ? reject(new Error('database away')) : resolve(now)) });
+    });
+    const store = createDailyContentStore<{ day: string; from: string }, string>(
+      { fingerprint: () => read('version', () => state.fingerprint), load: () => read('days', () => [{ day: '1', from: state.fingerprint }]) },
+      (row) => row.from,
+      { refreshMs: 60_000, now: () => 1_000, log: quiet, label: 'test', freshness: { started: () => undefined, succeeded: () => undefined, failed: () => undefined } as never },
+    );
+    const next = async (failed?: boolean) => { await new Promise((done) => { setImmediate(done); }); state.reads.shift()!.go(failed); await new Promise((done) => { setImmediate(done); }); };
+    const filled = async () => { const first = store.get(); await next(); await next(); await first; };
+    return { state, store, next, filled };
+  };
+
+  it('does not hand a caller days read before the change he asks after', async () => {
+    const { state, store, next } = held();
+    const early = store.get();
+    await next();
+    state.fingerprint = 'b';
+    store.invalidate();
+    const late = store.get();
+    // The later reading ends first; the earlier one must not put the old days back.
+    const [oldDays] = state.reads.splice(0, 1);
+    await next();
+    await next();
+    expect((await late).get('1')).toBe('b');
+    oldDays.go();
+    await early;
+    expect((await store.get()).get('1')).toBe('b');
+  });
+
+  it.each([['nothing had changed yet', false], ['the check failed', true]])('checks again after a change during a check when %s', async (_name, failed) => {
+    const { state, store, next, filled } = held();
+    await filled();
+    store.invalidate();
+    const checking = store.get();
+    await new Promise((done) => { setImmediate(done); });
+    state.fingerprint = 'b';
+    store.invalidate();
+    await next(failed);
+    expect((await checking).get('1')).toBe('a');
+    const after = store.get();
+    await next();
+    await next();
+    expect((await after).get('1')).toBe('b');
+  });
 });
 
 describe('what changed at the auction table', () => {

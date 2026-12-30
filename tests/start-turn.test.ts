@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import './setup.js';
 import { logger } from '../src/core/logger.js';
-import { everythingLoaded, READINESS_CAP_MS, registerReadinessGate, resetReadinessGates } from '../src/core/readiness.js';
+import { everythingLoaded, READINESS_CAP_MS, readinessState, registerBackgroundLoad, registerReadinessGate, resetReadinessGates } from '../src/core/readiness.js';
 import { settledIn } from '../src/core/sweep-interval.js';
 import { takeStartTurn, TURN_HELD_MS, TURN_TTL_MS, TURN_WAIT_MS, type TurnStore } from '../src/core/start-turn.js';
 
@@ -99,4 +99,15 @@ it('a clock set back lengthens nothing, and the connection closes even when Redi
   void takeStartTurn(async () => ({ ...turn.store(), take: async () => false }), () => true).then(() => { began = true; });
   await vi.advanceTimersByTimeAsync(TURN_WAIT_MS + 2_000);
   expect([began, first.closed]).toEqual([true, true]);
+});
+
+it('a list players need not wait for still keeps the next server waiting', () => {
+  resetReadinessGates();
+  let names = false;
+  registerReadinessGate('boot', () => true);
+  registerBackgroundLoad('names', () => names);
+  expect([readinessState(0).ready, everythingLoaded()]).toEqual([true, false]);
+  names = true;
+  expect(everythingLoaded()).toBe(true);
+  resetReadinessGates();
 });

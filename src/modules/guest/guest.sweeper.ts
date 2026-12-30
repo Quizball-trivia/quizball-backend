@@ -64,7 +64,7 @@ export function startGuestSweeper(): void {
   };
   timer = setInterval(run, SWEEP_INTERVAL_MS);
   timer.unref();
-  startupTimer = setTimeout(() => { startupTimer = null; run(); }, settledIn(20, 40));
+  startupTimer = setTimeout(() => { startupTimer = null; run(); }, settledIn(6, 12));
   startupTimer.unref();
 }
 

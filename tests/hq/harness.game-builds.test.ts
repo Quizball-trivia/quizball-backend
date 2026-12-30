@@ -91,13 +91,13 @@ describe('building a game change', () => {
   });
 
   it("finds the website's preview, not the host's dashboard", async () => {
-    const status = (url: string) => ({ status: 200, data: [{ state: 'success', environment_url: url }] });
+    const status = (...urls: string[]) => ({ status: 200, data: urls.map((url) => ({ state: 'success', environment_url: url })) });
     const { gh } = fake([
       [/\/deployments\?sha=/, { status: 200, data: [{ id: 3, environment: 'web-previews / web-pr-900' }, { id: 4, environment: 'preview' }] }],
       [/\/deployments\/3\/statuses/, status('https://railway.com/project/p1?environmentId=e1')],
-      [/\/deployments\/4\/statuses/, status('https://web-web-pr-900.up.railway.app')],
+      [/\/deployments\/4\/statuses/, status('https://web-web-pr-901.up.railway.app', 'https://web-web-pr-900.up.railway.app')],
     ]);
-    expect(await advance(gh, { state: 'ready', headSha: SHA }, ctx('web'))).toMatchObject({ previewUrl: 'https://web-web-pr-900.up.railway.app' });
+    expect(await advance(gh, { state: 'ready', headSha: SHA, prNumber: 900 }, ctx('web'))).toMatchObject({ previewUrl: 'https://web-web-pr-900.up.railway.app' });
   });
 
   it('says where a failed run stopped', async () => {

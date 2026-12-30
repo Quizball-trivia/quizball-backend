@@ -39,6 +39,13 @@ export const leaderboardClubs = {
     return (await load()).clubs.has(club) ? club : null;
   },
 
+  /** Full `alias -> club_id` map from `leaderboard_club_aliases` (reuses the cached table unless a caller transaction `db` is given). */
+  async aliasMap(db?: typeof sql): Promise<ReadonlyMap<string, string>> {
+    if (!db || db === sql) return (await load()).aliases;
+    const rows = await db<{ alias: string; club_id: string }[]>`SELECT alias, club_id FROM leaderboard_club_aliases`;
+    return new Map(rows.map((row) => [row.alias.trim().toLowerCase(), row.club_id]));
+  },
+
   /** Test hook: forget the in-process copy. */
   resetForTests() {
     local = null;

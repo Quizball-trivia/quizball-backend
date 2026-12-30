@@ -597,7 +597,7 @@ export async function generateAuctionBotProfiles(
  * Fill in each human's real avatar (avatar_customization) from the DB so the
  * other players see their actual avatar — not a random one. Best-effort: a
  * lookup failure leaves avatarCustomization null and the client falls back.
- * Skips users that already carry an avatar.
+ * A guest that already carries an avatar keeps it.
  */
 export async function resolveHumanAvatars(
   players: readonly AuctionMatchHumanPlayer[]
@@ -612,7 +612,8 @@ export async function resolveHumanAvatars(
         if (!player.isGuest || resolved.avatarCustomization == null) {
           const user = await usersRepo.getById(player.userId);
           resolved = {
-            ...resolved, avatarCustomization: resolved.avatarCustomization ?? user?.avatar_customization ?? null,
+            // What a member wears now, not what their connection remembers: a look put on or refunded since shows.
+            ...resolved, avatarCustomization: user && !player.isGuest ? user.avatar_customization ?? null : resolved.avatarCustomization ?? user?.avatar_customization ?? null,
             country: user?.country ?? null, favoriteClub: user?.favorite_club ?? null,
           };
         }

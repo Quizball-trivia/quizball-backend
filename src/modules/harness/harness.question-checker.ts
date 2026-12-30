@@ -511,7 +511,7 @@ export const questionChecker = {
   },
   byHand: (id: string): Promise<ByHand> => byHand(sql, id),
   /** A person takes a question out of the bank, Kick Off and the partner games. It stays out until a person puts it back. */
-  async takeOut(id: string, by: string, /** What the person had before their eyes; one corrected since stays in. */ version?: string): Promise<ByHand> {
+  async takeOut(id: string, by: string, /** What the person had before their eyes; one corrected since stays in. A window from before the servers knew versions reads it again. */ version: string | undefined): Promise<ByHand> {
     const name = by.trim().slice(0, 120) || 'HQ';
     const now = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -521,7 +521,7 @@ export const questionChecker = {
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, qp`;
       const is = await byHand(tx, id);
       if (!row || !is.can) throw new ConflictError(is.why ?? THERE_ONLY);
-      if (version !== undefined && version !== is.version) throw new ConflictError('Somebody corrected it a moment ago: read it again first');
+      if (version !== is.version) throw new ConflictError('Somebody corrected it a moment ago: read it again first');
       if (!closedQuestion(row)) throw new ConflictError('It has no English text or not exactly one right option: correct it first');
       // Never asked by the checkers: still so, and first in line, once it is back.
       await tx`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${id}::uuid, ${NEVER}, ${NEVER}) ON CONFLICT (question_id) DO NOTHING`;

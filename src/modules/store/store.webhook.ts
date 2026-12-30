@@ -75,13 +75,14 @@ export function createStoreWebhookRouter(stripeClient: Stripe) {
       // player-purchase code below; every other event is handled exactly as before.
       try {
         if (checkoutId && (event.data.object as Stripe.Checkout.Session).metadata?.kind === ADS_TOPUP_KIND) {
-          await adsBilling.handleStripeEvent(event, event.data.object as Stripe.Checkout.Session);
+          await adsBilling.handleStripeEvent(event, event.data.object as Stripe.Checkout.Session, stripeClient);
           res.status(200).json({ received: true });
           return;
         }
         const reversedPayment = reversalPaymentIntent(event);
-        if (reversedPayment && await adsBilling.ownsPayment(reversedPayment)) {
-          await adsBilling.handleStripeReversal(event, reversedPayment, stripeClient);
+        const topupId = reversedPayment ? await adsBilling.topupOfPayment(reversedPayment, stripeClient) : null;
+        if (reversedPayment && topupId) {
+          await adsBilling.handleStripeReversal(event, topupId, reversedPayment, stripeClient);
           res.status(200).json({ received: true });
           return;
         }

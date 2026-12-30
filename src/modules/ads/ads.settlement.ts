@@ -17,7 +17,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { adsSettlementEnabled } from './ads.config.js';
-import { lockAdvertiser, sweepExpiredCredit } from './ads.money.js';
+import { lockAdvertiser, lockAdvertiserForRelease, sweepExpiredCredit } from './ads.money.js';
 import { releaseUnreviewed, settleInTx } from './ads.campaigns.js';
 import { inTx, refreshInventorySoon } from './ads.rate-card.js';
 import { addDays, adsToday } from './ads.weeks.js';
@@ -56,7 +56,7 @@ async function finishOne(campaignId: string, today: string, now: Date): Promise<
        WHERE id = ${campaignId} AND status IN ('running', 'paused') AND ends_on < ${today}::date
          FOR UPDATE`;
     if (!campaign) return null;
-    const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+    const advertiser = await lockAdvertiserForRelease(tx, campaign.advertiser_id);
     const closed = await settleInTx(tx, campaign, advertiser, 'done', now, null);
     return { returned: closed.returnedCents > 0 };
   });

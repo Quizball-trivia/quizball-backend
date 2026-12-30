@@ -176,7 +176,10 @@ describe('ads money maths', () => {
     expect(splitPayment(10000, { cashCents: 50000, creditCents: 4000 })).toEqual({ creditCents: 4000, cashCents: 6000, shortCents: 0 });
     expect(splitPayment(10000, { cashCents: 0, creditCents: 25000 })).toEqual({ creditCents: 10000, cashCents: 0, shortCents: 0 });
     expect(splitPayment(10000, { cashCents: 1000, creditCents: 2000 })).toEqual({ creditCents: 2000, cashCents: 1000, shortCents: 7000 });
-    expect(splitPayment(10000, { cashCents: -500, creditCents: -1 })).toEqual({ creditCents: 0, cashCents: 0, shortCents: 10000 });
+    expect(splitPayment(10000, { cashCents: -500, creditCents: -1 })).toEqual({ creditCents: 0, cashCents: 0, shortCents: 10500 });
+    // Cash below zero is owed first, however much ad credit there is; something free stays free.
+    expect(splitPayment(5000, { cashCents: -10000, creditCents: 5000 })).toEqual({ creditCents: 5000, cashCents: 0, shortCents: 10000 });
+    expect(splitPayment(0, { cashCents: -500, creditCents: 0 }).shortCents).toBe(0);
   });
 
   it('charges a cell its delivered impressions at its CPM, never more than its budget', () => {

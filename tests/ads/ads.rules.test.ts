@@ -304,7 +304,7 @@ describe('ads inventory and catalogue', () => {
 
 describe('the ads migration files', () => {
   const directory = join(__dirname, '../../supabase/migrations');
-  const FILES = ['20261227100000_ads_manager.sql', '20261228100000_ads_cpm.sql'];
+  const FILES = ['20261227100000_ads_manager.sql', '20261228100000_ads_cpm.sql', '20261231150000_ads_topup_reversal_version.sql'];
 
   it('are accepted by the migration runner as one transaction each, with local timeouts only', () => {
     for (const file of FILES) {
@@ -318,7 +318,8 @@ describe('the ads migration files', () => {
   it('follow each other, in order, and the runner checks the ads schema', () => {
     const { readdirSync } = require('node:fs') as typeof import('node:fs');
     const files = readdirSync(directory).filter((f) => f.endsWith('.sql')).sort();
-    expect(files.slice(files.indexOf(FILES[0]!), files.indexOf(FILES[0]!) + 2)).toEqual(FILES);
+    expect(files.slice(files.indexOf(FILES[0]!), files.indexOf(FILES[0]!) + 2)).toEqual(FILES.slice(0, 2));
+    expect(files.filter((f) => FILES.includes(f))).toEqual(FILES);
     expect(readFileSync(join(__dirname, '../../scripts/run-migrations.mjs'), 'utf8')).toContain("'harness','ads')");
   });
 

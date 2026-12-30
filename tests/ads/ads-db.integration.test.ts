@@ -38,6 +38,7 @@ const { cellSpendCents } = await import('../../src/modules/ads/ads.pricing.js');
 
 const MIGRATION = join(__dirname, '../../supabase/migrations/20261227100000_ads_manager.sql');
 const CPM_MIGRATION = join(__dirname, '../../supabase/migrations/20261228100000_ads_cpm.sql');
+const REVERSAL_MIGRATION = join(__dirname, '../../supabase/migrations/20261231150000_ads_topup_reversal_version.sql');
 const FIXTURE = `
   DROP SCHEMA IF EXISTS ads CASCADE;
   DROP TABLE IF EXISTS public.users CASCADE;
@@ -119,6 +120,12 @@ async function deliver(campaignId: string, placement: string, market: string, im
 const ledgerOf = (advertiserId: string) => db.sql<Array<{ kind: string; cash_cents: number; credit_cents: number; campaign_id: string | null }>>`
   SELECT kind, cash_cents, credit_cents, campaign_id FROM ads.ledger WHERE advertiser_id = ${advertiserId} ORDER BY created_at, id`;
 const releasesOf = async (advertiserId: string) => (await ledgerOf(advertiserId)).filter((l) => l.kind === 'release');
+/** Stripe with a payment that nothing was returned from. */
+const noReversals = {
+  paymentIntents: { retrieve: async () => ({ metadata: {} as Record<string, string> }) },
+  charges: { list: async () => ({ data: [] as Array<{ status: string; amount_refunded: number }> }) },
+  disputes: { list: async () => ({ data: [] as Array<{ status: string; amount: number }> }) },
+};
 const code = (promise: Promise<unknown>) => promise.then(() => 'ok', (e: { code?: string; statusCode?: number }) => `${e.statusCode}:${e.code}`);
 
 describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
@@ -144,6 +151,7 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
     const [finished, scheduled] = [await weekly('done', true), await weekly('scheduled', false)];
     await db.sql.begin((tx) => tx.unsafe(readFileSync(CPM_MIGRATION, 'utf8')));
     await db.sql.begin((tx) => tx.unsafe(readFileSync(CPM_MIGRATION, 'utf8')));
+    for (let run = 0; run < 2; run += 1) await db.sql.begin((tx) => tx.unsafe(readFileSync(REVERSAL_MIGRATION, 'utf8')));
     legacy.cells = await db.sql`
       SELECT market, week_start, units::int AS units, price_cents, cpm_cents, planned_impressions FROM ads.bookings WHERE campaign_id = ${scheduled} ORDER BY market`;
     legacy.spent = await db.sql`SELECT status, spent_cents FROM ads.campaigns WHERE id IN (${finished}, ${scheduled}) ORDER BY status`;
@@ -950,28 +958,28 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const session = (over: object = {}) => ({ id: 'cs_test_1', metadata: params.metadata, payment_status: 'paid', amount_total: 7500, currency: 'usd', payment_intent: `pi_${topup.id}`, ...over }) as never;
       const completed = { id: 'evt_1', type: 'checkout.session.completed' } as const;
       // Unpaid, or not the amount we asked for: nothing.
-      await adsBilling.handleStripeEvent(completed, session({ payment_status: 'unpaid' }));
-      await adsBilling.handleStripeEvent(completed, session({ amount_total: 100 }));
-      await adsBilling.handleStripeEvent(completed, session({ currency: 'eur' }));
+      await adsBilling.handleStripeEvent(completed, session({ payment_status: 'unpaid' }), noReversals);
+      await adsBilling.handleStripeEvent(completed, session({ amount_total: 100 }), noReversals);
+      await adsBilling.handleStripeEvent(completed, session({ currency: 'eur' }), noReversals);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
       // Paid, but not what we asked for: not credited, and staff are told (not only a log line).
       expect(mail.staffTopupMismatch).toHaveBeenCalledTimes(2);
       expect(mail.staffTopupMismatch).toHaveBeenCalledWith(expect.objectContaining({ topupId: topup.id, expectedCents: 7500, paidAmount: 100 }));
-      await Promise.all([1, 2, 3, 4].map(() => adsBilling.handleStripeEvent(completed, session())));
-      await adsBilling.handleStripeEvent({ id: 'evt_2', type: 'checkout.session.async_payment_succeeded' }, session());
+      await Promise.all([1, 2, 3, 4].map(() => adsBilling.handleStripeEvent(completed, session(), noReversals)));
+      await adsBilling.handleStripeEvent({ id: 'evt_2', type: 'checkout.session.async_payment_succeeded' }, session(), noReversals);
       // A late "expired" never un-pays it.
-      await adsBilling.handleStripeEvent({ id: 'evt_3', type: 'checkout.session.expired' }, session());
+      await adsBilling.handleStripeEvent({ id: 'evt_3', type: 'checkout.session.expired' }, session(), noReversals);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 7500, creditCents: 17500 });
       expect((await ledgerOf(a.id)).filter((l) => l.kind === 'topup' || l.kind === 'match_credit')).toHaveLength(2);
       expect((await adsBilling.view(a.owner.id, a.id)).topups[0]).toMatchObject({ status: 'paid' });
       // Staff cannot mark a card top-up paid by hand; an expired session closes a pending one.
       const second = await adsBilling.createTopup(a.owner, a.id, { amountCents: 5000, method: 'card' }, stripe);
       expect(await code(adsAdmin.markTopupPaid(staffId, second.topup.id))).toBe('409:CONFLICT');
-      await adsBilling.handleStripeEvent({ id: 'evt_4', type: 'checkout.session.expired' }, session({ metadata: { ...params.metadata, topupId: second.topup.id } }));
+      await adsBilling.handleStripeEvent({ id: 'evt_4', type: 'checkout.session.expired' }, session({ metadata: { ...params.metadata, topupId: second.topup.id } }), noReversals);
       expect((await adsAdmin.topups('cancelled')).topups.map((t) => t.id)).toEqual([second.topup.id]);
       // Events without a usable id are ignored, not retried.
-      await adsBilling.handleStripeEvent(completed, session({ metadata: { kind: 'ads_topup', topupId: 'nope' } }));
-      await adsBilling.handleStripeEvent(completed, session({ metadata: { kind: 'ads_topup', topupId: randomUUID() } }));
+      await adsBilling.handleStripeEvent(completed, session({ metadata: { kind: 'ads_topup', topupId: 'nope' } }), noReversals);
+      await adsBilling.handleStripeEvent(completed, session({ metadata: { kind: 'ads_topup', topupId: randomUUID() } }), noReversals);
     });
 
     it('releases the pilot credit once: the invite amount, or the default, never twice', async () => {
@@ -1125,15 +1133,16 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const stripe = { checkout: { sessions: { create: vi.fn(async () => ({ id: `cs_${randomUUID()}`, url: 'https://checkout.stripe.test/pay' })) } } } as never;
       const { topup } = await adsBilling.createTopup(a.owner, a.id, { amountCents: 20000, method: 'card' }, stripe);
       const pi = `pi_${randomUUID()}`;
-      expect(await adsBilling.ownsPayment(pi)).toBe(false);
+      expect(await adsBilling.topupOfPayment(pi, noReversals)).toBeNull();
       await adsBilling.handleStripeEvent({ id: 'evt_paid', type: 'checkout.session.completed' }, {
         id: 'cs_x', metadata: { kind: 'ads_topup', topupId: topup.id }, payment_status: 'paid', amount_total: 20000, currency: 'usd', payment_intent: pi,
-      } as never);
-      expect(await adsBilling.ownsPayment(pi)).toBe(true);
-      expect(await adsBilling.ownsPayment('pi_some_player_purchase')).toBe(false);
+      } as never, noReversals);
+      expect(await adsBilling.topupOfPayment(pi, noReversals)).toBe(topup.id);
+      expect(await adsBilling.topupOfPayment('pi_some_player_purchase', noReversals)).toBeNull();
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 30000 }); // $200 cash, $100 pilot + $200 match
       const state = { refunded: 0, disputes: [] as Array<{ status: string; amount: number }> };
       const client = {
+        paymentIntents: noReversals.paymentIntents,
         charges: { list: vi.fn(async () => ({ data: [{ status: 'succeeded', amount_refunded: state.refunded }, { status: 'failed', amount_refunded: 99999 }] })) },
         disputes: { list: vi.fn(async () => ({ data: state.disputes })) },
       };
@@ -1141,33 +1150,33 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const refunds = async () => (await ledgerOf(a.id)).filter((l) => l.kind === 'refund').map((l) => [l.cash_cents, l.credit_cents]);
 
       // Nothing returned yet: nothing written.
-      await adsBilling.handleStripeReversal(event('refund.created'), pi, client);
+      await adsBilling.handleStripeReversal(event('refund.created'), topup.id, pi, client);
       expect(await refunds()).toEqual([]);
       // A quarter refunded: a quarter of the cash and of the match credit it earned, however often Stripe says so.
       state.refunded = 5000;
-      await Promise.all([1, 2, 3].map(() => adsBilling.handleStripeReversal(event('charge.refunded'), pi, client)));
-      await adsBilling.handleStripeReversal(event('refund.updated'), pi, client);
+      await Promise.all([1, 2, 3].map(() => adsBilling.handleStripeReversal(event('charge.refunded'), topup.id, pi, client)));
+      await adsBilling.handleStripeReversal(event('refund.updated'), topup.id, pi, client);
       expect(await refunds()).toEqual([[-5000, -5000]]);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 15000, creditCents: 25000 });
       expect(mail.staffTopupReversed).toHaveBeenCalledTimes(1);
       expect(mail.staffTopupReversed).toHaveBeenCalledWith(expect.objectContaining({ topupId: topup.id, cashCents: -5000, creditCents: -5000, totalReversedCents: 5000, cashBalanceCents: 15000 }));
       // The rest is disputed: an inquiry takes nothing, an open dispute takes the money.
       state.disputes = [{ status: 'warning_needs_response', amount: 15000 }];
-      await adsBilling.handleStripeReversal(event('charge.dispute.created'), pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.created'), topup.id, pi, client);
       expect(await refunds()).toEqual([[-5000, -5000]]);
       state.disputes = [{ status: 'needs_response', amount: 15000 }];
-      await adsBilling.handleStripeReversal(event('charge.dispute.funds_withdrawn'), pi, client);
-      await adsBilling.handleStripeReversal(event('charge.dispute.updated'), pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.funds_withdrawn'), topup.id, pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.updated'), topup.id, pi, client);
       expect(await refunds()).toEqual([[-5000, -5000], [-15000, -15000]]);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
       // Never more than the top-up, whatever Stripe adds up to.
       state.disputes = [{ status: 'lost', amount: 999999 }];
-      await adsBilling.handleStripeReversal(event('charge.dispute.closed'), pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.closed'), topup.id, pi, client);
       expect(await refunds()).toHaveLength(2);
       // The dispute is won: the money, and the match credit, come back.
       state.disputes = [{ status: 'won', amount: 15000 }];
-      await adsBilling.handleStripeReversal(event('charge.dispute.funds_reinstated'), pi, client);
-      await adsBilling.handleStripeReversal(event('charge.dispute.closed'), pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.funds_reinstated'), topup.id, pi, client);
+      await adsBilling.handleStripeReversal(event('charge.dispute.closed'), topup.id, pi, client);
       expect(await refunds()).toEqual([[-5000, -5000], [-15000, -15000], [15000, 15000]]);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 15000, creditCents: 25000 });
     });
@@ -1179,13 +1188,13 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const pi = `pi_${randomUUID()}`;
       await adsBilling.handleStripeEvent({ id: 'evt_paid', type: 'checkout.session.completed' }, {
         id: 'cs_y', metadata: { kind: 'ads_topup', topupId: topup.id }, payment_status: 'paid', amount_total: 20000, currency: 'usd', payment_intent: pi,
-      } as never);
+      } as never, noReversals);
       // Spend all of it: $300 credit and $155 of the $200 cash on a takeover.
       const c = await draft(a, { budgetCents: 45500 });
       await adsCampaigns.submit(a.owner.id, c.id);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000 - 15500, creditCents: 0 });
-      const client = { charges: { list: async () => ({ data: [{ status: 'succeeded', amount_refunded: 20000 }] }) }, disputes: { list: async () => ({ data: [] }) } };
-      await adsBilling.handleStripeReversal({ id: 'evt_r', type: 'charge.refunded' }, pi, client);
+      const client = { ...noReversals, charges: { list: async () => ({ data: [{ status: 'succeeded', amount_refunded: 20000 }] }) }, disputes: { list: async () => ({ data: [] }) } };
+      await adsBilling.handleStripeReversal({ id: 'evt_r', type: 'charge.refunded' }, topup.id, pi, client);
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: -15500, creditCents: 0 });
       expect(mail.staffTopupReversed).toHaveBeenCalledWith(expect.objectContaining({ cashCents: -20000, creditCents: -0, cashBalanceCents: -15500 }));
       // In debt, nothing more can be ordered, with or without credit.
@@ -1193,8 +1202,264 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
       expect(await code(adsCampaigns.submit(a.owner.id, next.id))).toBe('409:INSUFFICIENT_FUNDS');
       // A payment that is not an ads top-up changes nothing.
-      await adsBilling.handleStripeReversal({ id: 'evt_o', type: 'charge.refunded' }, 'pi_unknown', client);
+      await adsBilling.handleStripeReversal({ id: 'evt_o', type: 'charge.refunded' }, randomUUID(), 'pi_unknown', client);
       expect((await ledgerOf(a.id)).filter((l) => l.kind === 'refund')).toHaveLength(1);
+    });
+
+    // ── what the second review found (30 Dec 2026) ──
+    /** A pending card top-up, with the Checkout event that pays it. */
+    async function cardTopup(a: { id: string; owner: { id: string; email: string } }, amountCents = 20000) {
+      const stripe = { checkout: { sessions: { create: vi.fn(async () => ({ id: `cs_${randomUUID()}`, url: 'https://checkout.stripe.test/pay' })) } } } as never;
+      const { topup } = await adsBilling.createTopup(a.owner, a.id, { amountCents, method: 'card' }, stripe);
+      const pi = `pi_${randomUUID()}`;
+      const metadata = { kind: 'ads_topup', topupId: topup.id };
+      const paid = (client: typeof noReversals) => adsBilling.handleStripeEvent({ id: `evt_${randomUUID()}`, type: 'checkout.session.completed' }, {
+        id: `cs_${topup.id}`, metadata, payment_status: 'paid', amount_total: amountCents, currency: 'usd', payment_intent: pi,
+      } as never, client);
+      const refund = (client: typeof noReversals, now?: Date) => adsBilling.handleStripeReversal({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, topup.id, pi, client, now);
+      return { topup, pi, metadata, paid, refund };
+    }
+    const refunded = (cents: number) => ({ ...noReversals, charges: { list: async () => ({ data: [{ status: 'succeeded', amount_refunded: cents }] }) } });
+    const refundRows = async (advertiserId: string) => (await ledgerOf(advertiserId)).filter((l) => l.kind === 'refund').map((l) => [l.cash_cents, l.credit_cents]);
+
+    it('recognises a refund that arrives before the payment, and never leaves the refunded money in the balance', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      const client = { ...refunded(20000), paymentIntents: { retrieve: vi.fn(async () => ({ metadata: t.metadata })) } };
+      expect(await adsBilling.topupOfPayment(t.pi, client)).toBe(t.topup.id);
+      await t.refund(client);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      await t.paid(client);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      expect(await refundRows(a.id)).toEqual([[-20000, -20000]]);
+      // Repeats change nothing.
+      await t.paid(client);
+      await t.refund(client);
+      expect(await refundRows(a.id)).toHaveLength(1);
+      // Once linked, Stripe is not asked whose payment it is.
+      client.paymentIntents.retrieve.mockClear();
+      expect(await adsBilling.topupOfPayment(t.pi, client)).toBe(t.topup.id);
+      expect(client.paymentIntents.retrieve).not.toHaveBeenCalled();
+      // When Stripe cannot say whose payment it is, the event must be retried, not taken for a player's.
+      const down = { ...noReversals, paymentIntents: { retrieve: async () => { throw new Error('stripe down'); } } };
+      await expect(adsBilling.topupOfPayment('pi_not_seen', down)).rejects.toThrow('stripe down');
+    });
+
+    it('sees a refund made while the payment is being credited', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      let reads = 0;
+      const client = { ...noReversals, charges: { list: async () => {
+        reads += 1;
+        if (reads > 1) return { data: [{ status: 'succeeded', amount_refunded: 20000 }] };
+        // The refund is made, and its event handled, after this answer left Stripe and before the credit is written.
+        await t.refund(refunded(20000));
+        return { data: [{ status: 'succeeded', amount_refunded: 0 }] };
+      } } };
+      await t.paid(client);
+      expect(reads).toBe(2);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+    });
+
+    it('throws an old read away: a slow answer from before a refund never restores the refunded money', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      let reads = 0;
+      let release = () => {};
+      let asked = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const waiting = new Promise<void>((resolve) => { asked = resolve; });
+      // Answers "nothing refunded", but only after the refund below was applied; asked again, it knows better.
+      const slow = { ...noReversals, charges: { list: async () => {
+        reads += 1;
+        if (reads > 1) return { data: [{ status: 'succeeded', amount_refunded: 5000 }] };
+        asked();
+        await held;
+        return { data: [{ status: 'succeeded', amount_refunded: 0 }] };
+      } } };
+      const old = t.refund(slow);
+      await waiting;
+      await t.refund(refunded(5000));
+      release();
+      await old;
+      expect(reads).toBe(2);
+      expect(await refundRows(a.id)).toEqual([[-5000, -5000]]);
+      expect((await balanceOf(db.sql, a.id)).cashCents).toBe(15000);
+    });
+
+    it('does not let ad credit buy anything while a refunded top-up is still owed', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const c = await draft(a, { budgetCents: 45500 });
+      await adsCampaigns.submit(a.owner.id, c.id);
+      await t.refund(refunded(20000));
+      await adsAdmin.credit(staffId, a.id, 20000, 'test');
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: -15500, creditCents: 20000 });
+      const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await expect(adsCampaigns.submit(a.owner.id, next.id)).rejects.toMatchObject({ code: 'INSUFFICIENT_FUNDS', details: { shortCents: 15500 } });
+      // The debt paid off, the credit works again.
+      await addCash(a.owner, a.id, 15500);
+      await adsCampaigns.submit(a.owner.id, next.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 13000 });
+    });
+
+    it('takes the matched credit of a refunded top-up back when the campaign that held it gives it back, once', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      // $100 pilot and $200 match, all held, with $155 of the cash; then the card payment is disputed.
+      const c = await draft(a, { budgetCents: 45500 });
+      await adsCampaigns.submit(a.owner.id, c.id);
+      const disputed = (status: string) => ({ ...noReversals, disputes: { list: async () => ({ data: [{ status, amount: 20000 }] }) } });
+      await t.refund(disputed('needs_response'));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: -15500, creditCents: 0 });
+      await adsCampaigns.cancel(a.owner.id, c.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      expect(await refundRows(a.id)).toEqual([[-20000, 0], [0, -20000]]);
+      // Stripe's events again, and another campaign sent and cancelled: nothing more is taken.
+      await t.refund(disputed('lost'));
+      const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await adsCampaigns.submit(a.owner.id, next.id);
+      await adsCampaigns.cancel(a.owner.id, next.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      // The dispute won after all: cash and match come back in full.
+      await t.refund(disputed('won'));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 30000 });
+    });
+
+    it('takes back only the matched part of what a settled campaign did not spend, and leaves credit given later alone', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const c = await live(a, { budgetCents: 30000 }); // the $100 pilot and the $200 match
+      await t.refund(refunded(10000)); // half of the payment: half of the match is owed
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 0 });
+      await deliver(c.id, 'boards', 'tr', 10000); // $240
+      await runAdsSettlement(at(END, 1));
+      // $60 of credit came back, all of it owed; $40 of the match was already used on impressions.
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 0 });
+      await adsAdmin.credit(staffId, a.id, 7000, 'test');
+      const next = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await adsCampaigns.submit(a.owner.id, next.id);
+      await adsCampaigns.cancel(a.owner.id, next.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 7000 });
+    });
+
+    it('never takes the owed match from credit given after the refund, whatever comes back first', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      // Rejected once before the refund, so its first hold is old; its next one is not.
+      const again = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await adsCampaigns.submit(a.owner.id, again.id);
+      await adsCampaigns.reject(staffId, again.id, 'logo');
+      const first = await draft(a, { budgetCents: 20000 }); // of the $300 credit
+      const second = await draft(a, { markets: ['gb'], budgetCents: 10000 }); // the rest of it
+      await adsCampaigns.submit(a.owner.id, first.id);
+      await adsCampaigns.submit(a.owner.id, second.id);
+      await t.refund(refunded(20000)); // $200 of match owed, all credit held
+      await adsAdmin.credit(staffId, a.id, 12000, 'test');
+      const later = await draft(a, { markets: ['ge'], budgetCents: 5000 });
+      await adsCampaigns.submit(a.owner.id, later.id);
+      await adsCampaigns.patch(a.owner.id, again.id, { name: 'Without the logo' });
+      await adsCampaigns.submit(a.owner.id, again.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 0 });
+      // $100 of the debt is collected; the campaigns paid with the new credit still come back whole.
+      await adsCampaigns.cancel(a.owner.id, second.id);
+      await adsCampaigns.cancel(a.owner.id, later.id);
+      await adsCampaigns.cancel(a.owner.id, again.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 12000 });
+      await adsCampaigns.cancel(a.owner.id, first.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 12000 + 10000 });
+    });
+
+    it('collects the owed match also when the campaign was sent while the refund was waiting its turn', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const c = await draft(a, { budgetCents: 30000 });
+      let refund: Promise<void> | undefined;
+      await db.sql.begin(async (tx) => {
+        await tx`SELECT id FROM ads.topups WHERE id = ${t.topup.id} FOR UPDATE`;
+        refund = t.refund(refunded(20000)); // its transaction starts now, and waits
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        await adsCampaigns.submit(a.owner.id, c.id);
+      });
+      await refund;
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 0 });
+      await adsCampaigns.cancel(a.owner.id, c.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+    });
+
+    it('lets a cancellation and a Stripe event about the same company run at once', async () => {
+      for (let i = 0; i < 12; i += 1) {
+        const a = await advertiser();
+        const t = await cardTopup(a);
+        await t.paid(noReversals);
+        const c = await draft(a, { budgetCents: 30000 });
+        await adsCampaigns.submit(a.owner.id, c.id);
+        await t.refund(refunded(10000));
+        await Promise.all([t.refund(refunded(20000)), adsCampaigns.cancel(a.owner.id, c.id), t.refund(refunded(20000))]);
+        expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      }
+    });
+
+    it('gives match credit restored by a won dispute an end date when its own has passed', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const disputed = (status: string) => ({ ...noReversals, disputes: { list: async () => ({ data: [{ status, amount: 20000 }] }) } });
+      await t.refund(disputed('needs_response'));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      const [{ expires }] = await db.sql<Array<{ expires: string }>>`SELECT credit_expires_on::text AS expires FROM ads.advertisers WHERE id = ${a.id}`;
+      const later = at(expires, 5);
+      await runAdsSettlement(later);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 0 });
+      await t.refund(disputed('won'), later);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 20000 });
+      const [row] = await db.sql<Array<{ expires: string | null }>>`SELECT credit_expires_on::text AS expires FROM ads.advertisers WHERE id = ${a.id}`;
+      expect(row.expires).toBe(addDays(adsToday(later), RETURNED_CREDIT_GRACE_DAYS));
+      await runAdsSettlement(at(row.expires!, 1));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 0 });
+    });
+
+    it('counts nothing for a campaign that is closed or being closed, even while the game still thinks it runs', async () => {
+      const a = await advertiser({ cashCents: 50000 });
+      const c = await live(a);
+      const [line] = await db.sql<Array<{ id: string }>>`SELECT id FROM ads.campaign_lines WHERE campaign_id = ${c.id}`;
+      clearServeCache();
+      const send = () => adsServe.recordEvents({
+        token: signServeToken('tr', NOW), session: randomUUID(), viewer: randomUUID(), game: 'kickoff', device: 'phone',
+        events: [{ type: 'impression', lineId: line.id }],
+      } as never, '10.0.0.1', NOW);
+      const delivered = async () => (await db.sql<Array<{ n: number }>>`SELECT coalesce(sum(impressions), 0)::int AS n FROM ads.delivery WHERE campaign_id = ${c.id}`)[0].n;
+      expect(await send()).toBe(1);
+      // A report that arrives while the campaign is being closed waits for it, then finds it closed.
+      let report: Promise<number> | undefined;
+      await db.sql.begin(async (tx) => {
+        await tx`SELECT 1 FROM ads.campaigns WHERE id = ${c.id} FOR UPDATE`;
+        report = send();
+        const first = await Promise.race([report, new Promise((resolve) => setTimeout(() => resolve('waiting'), 300))]);
+        expect(first).toBe('waiting');
+        await tx`UPDATE ads.campaigns SET status = 'cancelled', settled_at = now() WHERE id = ${c.id}`;
+      });
+      expect(await report).toBe(0);
+      // And with the minute-old list of running campaigns still in memory.
+      expect(await send()).toBe(0);
+      expect(await delivered()).toBe(1);
+    });
+
+    it('adds up the whole flight in a report, also when it is longer than the days it lists', async () => {
+      const a = await advertiser({ cashCents: 50000 });
+      const c = await live(a);
+      for (let i = 0; i < 130; i += 1) await deliver(c.id, 'boards', 'tr', 10, addDays(START, i));
+      const report = await adsCampaigns.report(a.owner.id, c.id, at(START, 129));
+      expect(report.daily).toHaveLength(120);
+      expect(report.totals.impressions).toBe(1300);
+      expect(report.spentCents).toBe(3120);
+      expect(report.effectiveCpmCents).toBe(2400);
     });
 
     it('grants goodwill credit once per key, and keeps money records when an advertiser row is deleted', async () => {

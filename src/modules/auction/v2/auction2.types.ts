@@ -391,6 +391,8 @@ export interface Auction2MatchState {
   silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
   /** The last manager of a line chooses between two cards. Absent (matches from before it): he is handed whoever comes up. */
   lastDeal?: true;
+  /** The league and the final are played chance by chance (auction2.match-engine.ts). Absent: by the score model of the line averages. */
+  chanceEngine?: true;
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
   tournament: Auction2Tournament | null;

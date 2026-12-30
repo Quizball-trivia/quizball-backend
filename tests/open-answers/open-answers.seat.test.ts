@@ -9,7 +9,7 @@ vi.mock('@anthropic-ai/sdk', () => {
 vi.mock('../../src/db/index.js', () => ({ sql: db }));
 
 import { config } from '../../src/core/config.js';
-import { checksConfigured, checksEnabled, readEvidence, readFootballers, recall, search } from '../../src/modules/open-answers/open-answers.check.js';
+import { checksConfigured, checksEnabled, deepSearch, readEvidence, readFootballers, recall, search } from '../../src/modules/open-answers/open-answers.check.js';
 import { cardOfSeat, jsonIn, readSeat, seatOpen } from '../../src/modules/open-answers/open-answers.seat.js';
 
 const question = { question: 'Name a player of Lumen FC', rule: 'senior games', kind: 'a footballer' };
@@ -52,6 +52,20 @@ it('a searched yes needs a page the search returned', async () => {
   expect(await search(question, 'ivo', 9_000)).toMatchObject({ verdict: 'unsure', source: null });
   reply(said({ ...yes, source: url }));
   expect(await search(question, 'ivo', 9_000)).toBeNull();
+});
+it('the deeper search is another task, with the same proof asked of it', async () => {
+  reply(said({ ...yes, source: url }, [url]));
+  await search(question, 'ivo', 9_000);
+  const quick = JSON.parse(net.mock.calls.at(-1)![1].body);
+  reply(said({ ...yes, source: url }, ['https://example.test/other', url]));
+  expect(await deepSearch(question, 'ivo', 45_000)).toMatchObject({ verdict: 'yes', source: url });
+  const deep = JSON.parse(net.mock.calls.at(-1)![1].body);
+  expect(deep).toMatchObject({ search: true, timeoutMs: 44_900, user: quick.user });
+  expect(deep.system).not.toBe(quick.system);
+  // The checker takes no longer task.
+  expect(deep.system.length).toBeLessThan(8_000);
+  reply(said({ ...yes, source: 'https://made.up/x' }, [url]));
+  expect(await deepSearch(question, 'ivo', 45_000)).toMatchObject({ verdict: 'unsure', source: null });
 });
 it('reads names and evidence', async () => {
   reply(said({ footballers: [{ name: 'Ivo Lumen', born: 1990 }] }));

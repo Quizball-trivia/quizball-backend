@@ -84,3 +84,62 @@ export function listProblems(list: TenableList, directory: Directory): string[] 
   });
   return problems;
 }
+
+export interface TenableRecord { value: number; unit: FigureUnit }
+
+/**
+ * Compares a Top 10 list's claimed entities, figures, units, ranking order and 10th-place cutoff against the football
+ * records for that topic. Joined answers (`also`) sum their constituent entities' figures. Returns every factual
+ * disagreement, empty when the list matches the records.
+ */
+export function listRecordProblems(
+  list: Pick<TenableList, 'slots'>,
+  records: ReadonlyMap<string, TenableRecord>,
+): string[] {
+  const problems: string[] = [];
+  const listed = new Set<string>();
+  const recorded: Array<{ eid: string; value: number; unit: FigureUnit } | null> = [];
+
+  list.slots.forEach((slot, i) => {
+    const ids = [slot.eid, ...(slot.also ?? [])];
+    for (const id of ids) listed.add(id);
+    const missing = ids.filter((id) => !records.has(id));
+    if (missing.length) {
+      problems.push(`slot ${i + 1} (${slot.eid}): ${missing.join(', ')} not in our records`);
+      recorded.push(null);
+      return;
+    }
+    const entries = ids.map((id) => records.get(id)!);
+    const wrongUnit = entries.find((e) => e.unit !== slot.figure.unit);
+    if (wrongUnit) {
+      problems.push(`slot ${i + 1} (${slot.eid}): unit ${slot.figure.unit} does not match record unit ${wrongUnit.unit}`);
+      recorded.push(null);
+      return;
+    }
+    const expected = slot.figure.unit === 'none' ? 0 : entries.reduce((sum, e) => sum + e.value, 0);
+    if (slot.figure.unit !== 'none' && slot.figure.value !== expected) {
+      problems.push(`slot ${i + 1} (${slot.eid}): claims ${slot.figure.value} ${slot.figure.unit}, records say ${expected}`);
+    }
+    recorded.push({ eid: slot.eid, value: expected, unit: slot.figure.unit });
+  });
+
+  for (let i = 0; i + 1 < recorded.length; i += 1) {
+    const cur = recorded[i];
+    const next = recorded[i + 1];
+    if (cur && next && cur.unit !== 'none' && cur.unit === next.unit && cur.value < next.value) {
+      problems.push(`slot ${i + 1} (${cur.eid}, ${cur.value}) ranks below slot ${i + 2} (${next.eid}, ${next.value})`);
+    }
+  }
+
+  const tenth = recorded[recorded.length - 1];
+  if (tenth && tenth.unit !== 'none') {
+    for (const [eid, rec] of records) {
+      if (listed.has(eid) || rec.unit !== tenth.unit) continue;
+      if (rec.value >= tenth.value) {
+        problems.push(`${eid} (${rec.value} ${rec.unit}) is outside the top 10 but matches or beats 10th place (${tenth.value})`);
+      }
+    }
+  }
+
+  return problems;
+}

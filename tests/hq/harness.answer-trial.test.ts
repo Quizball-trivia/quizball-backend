@@ -1,5 +1,5 @@
-import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loopbackRequest } from '../http/loopback-server.js';
 import '../setup.js';
 
 vi.mock('../../src/core/geo.js', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/core/geo.js')>()), detectCountryFromRequest: vi.fn(async () => null) }));
@@ -80,10 +80,10 @@ it('takes a question and a text and nothing else, and a day is Georgia’s', () 
 });
 
 it('is closed to everybody but admins: these are the answers of days to come', async () => {
-  const app = createApp();
+  const agent = await loopbackRequest(createApp());
   const base = '/api/v1/admin/harness';
-  for (const path of [`${base}/answer-checks/games`, `${base}/answer-checks/games/tenable/questions`, `${base}/answer-tester`]) expect([path, (await request(app).get(path)).status]).toEqual([path, 401]);
-  expect((await request(app).post(`${base}/answer-checks/games/tenable/try`).send({ question: 'q', typed: 'x' })).status).toBe(401);
+  for (const path of [`${base}/answer-checks/games`, `${base}/answer-checks/games/tenable/questions`, `${base}/answer-tester`]) expect([path, (await agent.get(path)).status]).toEqual([path, 401]);
+  expect((await agent.post(`${base}/answer-checks/games/tenable/try`).send({ question: 'q', typed: 'x' })).status).toBe(401);
 });
 
 it('says which footballer a Pass Chain question means: several have one name', async () => {

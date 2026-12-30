@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { roomEngineFor } from '../../src/modules/room/room.registry.js';
 import { onlyBotsPlaying, TREBLE_ONLINE_VERSION, trebleBotPolicy, trebleOnlineEngine } from '../../src/modules/room/games/football-treble/football-treble.bot.js';
-import { AWAY_DECIDE_MS, tableLang, toCard, TREBLE_QUESTIONS, TREBLE_SCOUTING, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
+import { AWAY_DECIDE_MS, drawnCard, tableLang, toCard, TREBLE_QUESTIONS, TREBLE_SCOUTING, trebleRoomEngine, type TrebleContent, type TrebleOptions } from '../../src/modules/room/games/football-treble/football-treble.room.js';
 import { botMove, rightChance } from '../../src/modules/room/games/football-treble/engine/board.bots.js';
 import { act, canAct, indexPack, leave, type Action, type BoardPack, type Challenge } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
 import { NAMES } from '../footballers/names-fixture.js';
@@ -112,6 +112,25 @@ describe('Football Treble room engine', () => {
       }
     });
     expect(checked).toBeGreaterThan(20);
+  });
+
+  it('knows which cards were drawn, and which question of the deal each one was', () => {
+    const c = content({ length: 'quick', extras: false }, 33);
+    const seen = new Set<string>();
+    const g = playOnline(3, 33, (s) => { const p = s.game.game.phase; if (p.k === 'challenge' || p.k === 'scout') seen.add(p.card); }).game.game;
+    expect(seen.size).toBeGreaterThan(3);
+    const items = ['roster', ...c.pack.challenges.map((x) => x.id), ...c.pack.scouting.map((x) => x.id)];
+    for (const id of seen) expect(items[drawnCard(g, c, id)!]).toBe(id);
+    expect(drawnCard(g, c, g.deck[0]!)).toBeNull();
+    expect(drawnCard(g, c, 'c-made-up')).toBeNull();
+    expect(drawnCard(trebleRoomEngine.start(2, c, 1_000).game, c, g.deck[0]!)).toBeNull();
+    expect(drawnCard(null, c, 'q1')).toBeNull();
+    expect(drawnCard(g, null, 'q1')).toBeNull();
+  });
+
+  it('never deals a question that is typed', () => {
+    const c = content();
+    expect(trebleRoomEngine.parseContent({ ...c, pack: { ...c.pack, challenges: [{ id: 'l1', kind: 'list', prompt: { en: 'Invented list' }, need: 2, accepted: [['Someone']] }] } })).toBeNull();
   });
 
   it('refuses a move from an old window and a move from a computer seat', () => {

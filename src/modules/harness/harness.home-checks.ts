@@ -1,0 +1,246 @@
+import { ValidationError } from '../../core/errors.js';
+import { sql, withStatementTimeout } from '../../db/index.js';
+import { HOME_GAMES, NEEDS_SEARCH, isHomeGame, lettersTrouble, seenOf, statesOf, shownOf, typedTrouble, type CheckRow, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
+
+// The checks of the home items (daily_home_items), kept a point at a time (harness.home_item_checks). Whoever checks
+// something, an agent, a script or a person, hands it in here; the letters and the typed answers are checked here. An
+// item whose every point is passed for its text of now is ready, and only a ready one reaches a player.
+
+type Db = typeof sql;
+const READ_MS = 30_000;
+const LOAD_MS = 120_000;
+/** A hand-in is read in pieces: a line-up in twelve languages is long. */
+const PIECE = 200;
+export const BY_CODE = 'code';
+const BY_PERSON = /^person:/;
+
+export interface NewCheck {
+  game: string; questionId: string; point: Point;
+  /** For point c only. */
+  market?: string;
+  passed: boolean; by: string; guess?: boolean; note?: string | null; url?: string | null;
+  /** seenOf the text it was made on. */
+  seen: string;
+}
+export interface NewItem { game: string; market: string; questionId: string; why: string }
+export interface Saved { saved: number; /** Made on another text than today's. */ old: number; unknown: number }
+interface ItemRow extends HomeQuestion { game: HomeGame; market: string; ready: boolean }
+
+const GAMES = Object.keys(HOME_GAMES);
+
+async function questionsOf(db: Db, ids: readonly string[]): Promise<Map<string, HomeQuestion>> {
+  const found = new Map<string, HomeQuestion>();
+  for (let i = 0; i < ids.length; i += PIECE) {
+    const rows = await db<HomeQuestion[]>`
+      SELECT q.id, q.difficulty, q.prompt, qp.payload FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+       WHERE q.id = ANY(${db.array(ids.slice(i, i + PIECE))}::uuid[]) AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible`;
+    for (const row of rows) found.set(row.id, row);
+  }
+  return found;
+}
+
+/** An approval has to say what it rests on. */
+function weigh(c: NewCheck): string | null {
+  if (!isHomeGame(c.game) || !(HOME_GAMES[c.game].points as readonly Point[]).includes(c.point)) return `${c.game} has no point ${c.point}`;
+  if ((c.point === 'c') !== Boolean(c.market)) return 'point c, and only c, is about one country';
+  if (c.passed && c.point === 'a' && !c.url && !c.note?.trim()) return 'point a needs its page or its record';
+  if (c.guess && c.point !== 'e') return 'only a level can be a guess';
+  if (c.by === BY_CODE) return 'code hands in nothing from outside';
+  return null;
+}
+
+async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<void> {
+  if (rows.length === 0) return;
+  await db`
+    INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen)
+    SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen
+      FROM jsonb_to_recordset(${db.json(rows.map((c) => ({
+    game: c.game, question_id: c.questionId, point: c.point, market: c.market ?? '', passed: c.passed, checked_by: c.by, guess: c.guess ?? false,
+    note: c.note?.trim().slice(0, 600) || null, url: c.url ?? null, seen: c.seen,
+  })))}::jsonb) AS r (game text, question_id uuid, point text, market text, passed boolean, checked_by text, guess boolean, note text, url text, seen text)
+    ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
+      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, checked_at = now()`;
+}
+
+/** Points f and g of these questions. What a person decided on the same text stays. */
+async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: HomeQuestion }>, had: ReadonlyMap<string, CheckRow[]>): Promise<void> {
+  const rows: NewCheck[] = [];
+  const undone: Array<{ game: string; questionId: string }> = [];
+  for (const { game, question } of items) {
+    for (const [point, trouble] of [['f', lettersTrouble], ['g', typedTrouble]] as const) {
+      if (!(HOME_GAMES[game].points as readonly Point[]).includes(point)) continue;
+      const seen = seenOf(point, question);
+      if (!seen) continue;
+      const kept = had.get(`${game}|${question.id}`)?.find((c) => c.point === point && c.seen === seen);
+      if (kept && (BY_PERSON.test(kept.checked_by) || kept.checked_by === BY_CODE)) continue;
+      const found = trouble(question);
+      if (found.length > 0) rows.push({ game, questionId: question.id, point, passed: false, by: BY_CODE, note: found.slice(0, 8).join('; '), seen });
+      else if (point === 'g' && NEEDS_SEARCH.has(game)) { if (!kept) undone.push({ game, questionId: question.id }); } else rows.push({ game, questionId: question.id, point, passed: true, by: BY_CODE, seen });
+    }
+  }
+  await write(db, rows);
+  // A list that is typed well now, and failed on an older text: nobody has searched it yet.
+  if (undone.length > 0) {
+    await db`DELETE FROM harness.home_item_checks c USING jsonb_to_recordset(${db.json(undone)}::jsonb) AS u (game text, "questionId" uuid)
+              WHERE c.challenge_type = u.game AND c.question_id = u."questionId" AND c.point = 'g' AND NOT c.passed AND c.checked_by = ${BY_CODE}`;
+  }
+}
+
+async function checksOf(db: Db, ids: readonly string[]): Promise<Map<string, CheckRow[]>> {
+  const of = new Map<string, CheckRow[]>();
+  const rows = await db<Array<CheckRow & { game: string; id: string }>>`
+    SELECT challenge_type AS game, question_id AS id, point, market, passed, guess, seen, note, checked_by FROM harness.home_item_checks WHERE question_id = ANY(${db.array([...ids])}::uuid[])`;
+  for (const { game, id, ...c } of rows) of.set(`${game}|${id}`, [...(of.get(`${game}|${id}`) ?? []), c]);
+  return of;
+}
+
+async function itemsOf(db: Db, ids?: readonly string[]): Promise<ItemRow[]> {
+  const rows = await db<Array<{ game: HomeGame; market: string; id: string; ready: boolean }>>`
+    SELECT challenge_type AS game, market, question_id AS id, ready_at IS NOT NULL AS ready FROM daily_home_items
+     WHERE out_at IS NULL AND challenge_type = ANY(${db.array(GAMES)}::text[]) ${ids ? db`AND question_id = ANY(${db.array([...ids])}::uuid[])` : db``}`;
+  const questions = await questionsOf(db, [...new Set(rows.map((r) => r.id))]);
+  return rows.flatMap((r) => { const q = questions.get(r.id); return q ? [{ ...r, ...q }] : []; });
+}
+
+/** Checks by code what is new, then writes which items are ready. */
+async function settle(db: Db, ids?: readonly string[]): Promise<{ items: number; ready: number }> {
+  const items = await itemsOf(db, ids);
+  const all = [...new Set(items.map((i) => i.id))];
+  const once = new Map(items.map((i) => [`${i.game}|${i.id}`, { game: i.game, question: i }]));
+  await byCode(db, [...once.values()], await checksOf(db, all));
+  const checks = await checksOf(db, all);
+  const ready = items.map((i) => ({ game: i.game, market: i.market, id: i.id, ready: statesOf(i.game, i.market, i, checks.get(`${i.game}|${i.id}`) ?? []).every((s) => s.state === 'passed') }));
+  await db`
+    UPDATE daily_home_items h SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END
+      FROM jsonb_to_recordset(${db.json(ready)}::jsonb) AS r (game text, market text, id uuid, ready boolean)
+     WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r.id AND (h.ready_at IS NOT NULL) <> r.ready`;
+  // A question that was taken away or hidden since is no home item any more.
+  await db`
+    UPDATE daily_home_items h SET ready_at = NULL
+     WHERE h.ready_at IS NOT NULL ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``}
+       AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.id = h.question_id AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible)`;
+  return { items: items.length, ready: ready.filter((r) => r.ready).length };
+}
+
+export interface HomeItemShown extends ReturnType<typeof shownOf> { id: string; level: string; /** The page that says it. */ page: string | null; points: ReturnType<typeof statesOf> }
+export interface HomeChecksLine {
+  game: HomeGame; market: string; items: number;
+  /** Every point passed. */
+  ready: number;
+  /** No point failed, some not done. */
+  open: number;
+  /** Of the ready and open ones: how many are not hard. */
+  readySoft: number; openSoft: number;
+  points: Partial<Record<Point, Record<State, number> & { guessed: number }>>;
+}
+
+async function save(db: Db, checks: readonly NewCheck[]): Promise<Saved> {
+  const wrong = checks.map(weigh).find((w) => w !== null);
+  if (wrong) throw new ValidationError(wrong);
+  const ids = [...new Set(checks.map((c) => c.questionId))];
+  const questions = await questionsOf(db, ids);
+  const known = checks.filter((c) => questions.has(c.questionId));
+  const now = known.filter((c) => seenOf(c.point, questions.get(c.questionId)!) === c.seen);
+  const refused = now.find((c) => c.point === 'g' && c.passed && typedTrouble(questions.get(c.questionId)!).length > 0);
+  if (refused) throw new ValidationError(`Point g of ${refused.questionId} cannot pass: an answer of its own is refused when typed`);
+  // The same point handed in twice: the later one counts.
+  await write(db, [...new Map(now.map((c) => [`${c.game}|${c.questionId}|${c.point}|${c.market ?? ''}`, c])).values()]);
+  await settle(db, ids);
+  return { saved: now.length, old: known.length - now.length, unknown: checks.length - known.length };
+}
+
+/** Georgia time: after the content jobs of the night, before people play. */
+const HOURS = { from: 5, to: 9 };
+let settledOn: string | null = null;
+
+export const homeChecks = {
+  /** Takes what others checked. All of it or nothing; a check of a text that has changed since is left out. */
+  save(checks: readonly NewCheck[]): Promise<Saved> {
+    return withStatementTimeout((tx) => save(tx as unknown as Db, checks), READ_MS);
+  },
+
+  /** A list made outside: which questions are whose, and what was checked. Nothing is written with `write` false; the counts are those it would have. */
+  async load(input: { items: readonly NewItem[]; checks: readonly NewCheck[] }, write: boolean): Promise<Saved & { added: number; items: number; ready: number }> {
+    const stray = input.items.find((i) => !isHomeGame(i.game) || !/^[a-z]{2,8}$/.test(i.market) || !i.why.trim());
+    if (stray) throw new ValidationError(`Not a home item: ${stray.game}, ${stray.market}, ${stray.questionId}`);
+    const dry = new Error('dry run');
+    let done: (Saved & { added: number; items: number; ready: number }) | undefined;
+    try {
+      await withStatementTimeout(async (tx) => {
+        const db = tx as unknown as Db;
+        const types = Object.entries(HOME_GAMES).map(([game, { questionType }]) => ({ game, type: questionType }));
+        const added = (await db`
+          INSERT INTO daily_home_items (challenge_type, market, question_id, why)
+          SELECT i.game, i.market, i."questionId", i.why FROM jsonb_to_recordset(${db.json(input.items.map(({ game, market, questionId, why }) => ({ game, market, questionId, why: why.slice(0, 500) })))}::jsonb) AS i (game text, market text, "questionId" uuid, why text)
+            JOIN jsonb_to_recordset(${db.json(types)}::jsonb) AS t (game text, type text) ON t.game = i.game JOIN questions q ON q.id = i."questionId" AND q.type = t.type
+          ON CONFLICT (challenge_type, market, question_id) DO NOTHING`).count;
+        const saved = await save(db, input.checks);
+        done = { ...saved, added, ...(await settle(db)) };
+        if (!write) throw dry;
+      }, LOAD_MS);
+    } catch (error) {
+      if (error !== dry) throw error;
+    }
+    return done!;
+  },
+
+  /** Every night: texts change, questions go. */
+  settle(ids?: readonly string[]): Promise<{ items: number; ready: number }> {
+    return withStatementTimeout((tx) => settle(tx as unknown as Db, ids), READ_MS);
+  },
+
+  /** Once a night. Safe to run on several servers: the second writes nothing new. */
+  async runDue(now = new Date()): Promise<{ items: number; ready: number } | null> {
+    const local = new Date(now.getTime() + 4 * 3_600_000);
+    const day = local.toISOString().slice(0, 10);
+    if (settledOn === day || local.getUTCHours() < HOURS.from || local.getUTCHours() >= HOURS.to) return null;
+    const settled = await this.settle();
+    settledOn = day;
+    return settled;
+  },
+
+  /** One item with all its points, for HQ. */
+  async item(game: HomeGame, market: string, id: string): Promise<{ difficulty: string; ready: boolean; points: ReturnType<typeof statesOf> } | null> {
+    const item = (await itemsOf(sql, [id])).find((i) => i.game === game && i.market === market);
+    return item ? { difficulty: item.difficulty, ready: item.ready, points: statesOf(game, market, item, (await checksOf(sql, [id])).get(`${game}|${id}`) ?? []) } : null;
+  },
+
+  /** Every item of one game and country with its points, what still needs a look first. */
+  async list(game: HomeGame, market: string): Promise<HomeItemShown[]> {
+    return withStatementTimeout(async (tx) => {
+      const db = tx as unknown as Db;
+      const ids = (await db<Array<{ id: string }>>`SELECT question_id AS id FROM daily_home_items WHERE challenge_type = ${game} AND market = ${market} AND out_at IS NULL`).map((r) => r.id);
+      const items = (await itemsOf(db, ids)).filter((i) => i.game === game && i.market === market);
+      const checks = await checksOf(db, ids);
+      const urls = new Map((await db<Array<{ id: string; url: string }>>`SELECT question_id AS id, url FROM harness.home_item_checks WHERE challenge_type = ${game} AND point = 'a' AND passed AND url IS NOT NULL AND question_id = ANY(${db.array(ids)}::uuid[])`).map((r) => [r.id, r.url]));
+      const shown = items.map((i): HomeItemShown => ({ id: i.id, ...shownOf(i), level: i.difficulty, page: urls.get(i.id) ?? null, points: statesOf(game, market, i, checks.get(`${game}|${i.id}`) ?? []) }));
+      const rank = (i: HomeItemShown) => (i.points.some((p) => p.state === 'failed') ? 0 : i.points.some((p) => p.state === 'not done') ? 1 : 2);
+      return shown.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+    }, READ_MS);
+  },
+
+  /** The check table: per game and country how many items passed, failed or lack each point. */
+  async table(): Promise<HomeChecksLine[]> {
+    return withStatementTimeout(async (tx) => {
+      const db = tx as unknown as Db;
+      const items = await itemsOf(db);
+      const checks = await checksOf(db, [...new Set(items.map((i) => i.id))]);
+      const lines = new Map<string, HomeChecksLine>();
+      for (const i of items) {
+        const key = `${i.game}|${i.market}`;
+        const line = lines.get(key) ?? { game: i.game, market: i.market, items: 0, ready: 0, open: 0, readySoft: 0, openSoft: 0, points: {} };
+        lines.set(key, line);
+        const states = statesOf(i.game, i.market, i, checks.get(`${i.game}|${i.id}`) ?? []);
+        const soft = i.difficulty === 'hard' ? 0 : 1;
+        line.items += 1;
+        if (states.every((s) => s.state === 'passed')) { line.ready += 1; line.readySoft += soft; } else if (states.every((s) => s.state !== 'failed')) { line.open += 1; line.openSoft += soft; }
+        for (const s of states) {
+          const p = (line.points[s.point] ??= { passed: 0, failed: 0, 'not done': 0, guessed: 0 });
+          p[s.state] += 1;
+          if (s.guess && s.state === 'passed') p.guessed += 1;
+        }
+      }
+      return [...lines.values()].sort((a, b) => a.game.localeCompare(b.game) || a.market.localeCompare(b.market));
+    }, READ_MS);
+  },
+};

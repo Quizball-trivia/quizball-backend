@@ -1,7 +1,9 @@
 import 'express-async-errors';
-import { beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import type { Server } from 'node:http';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import request from 'supertest';
 import express, { type Express } from 'express';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import {
   requestIdMiddleware,
   errorHandler,
@@ -30,21 +32,25 @@ import { auctionService } from '../../src/modules/auction/auction.service.js';
 
 describe('Admin Auction auth guard', () => {
   let app: Express;
+  let server: Server;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     app = express();
     app.use(express.json());
     app.use(requestIdMiddleware);
     app.use('/api/v1/admin/auction', adminAuctionRoutes);
     app.use(errorHandler);
+    server = await listenOnLoopback(app);
   });
+
+  afterAll(() => closeServer(server));
 
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it('blocks authenticated non-admin users', async () => {
-    const response = await request(app).get('/api/v1/admin/auction/cards');
+    const response = await request(server).get('/api/v1/admin/auction/cards');
 
     expect(response.status).toBe(403);
     expect(response.body.code).toBe('AUTHORIZATION_ERROR');

@@ -717,6 +717,29 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await db.sql`UPDATE harness.policies SET value = '100'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
   });
 
+  it('asks GPT again first about one a second Claude read in its place, when its account has room', async () => {
+    await db.sql`UPDATE harness.policies SET value = '2'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+    // Its id is one of the one in twenty.
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'live-30', 'easy', 'fp-30', ${db.sql.json({ id: 'live-30', category, prompt: L('Which moon club won the thirtieth invented cup?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    for (const r of await db.sql<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match'`) for (const checker of ['codex', 'claude']) {
+      await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how, checked_at) VALUES ('zone_match', ${r.item_id}, ${checker}, 'claude-x', ${contentHash(r.payload)}, 'ok', 'known', now() - make_interval(days => ${r.item_id === 'live-30' ? 1 : 5}))`;
+    }
+    await db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits: [] } })} WHERE provider = 'codex'`;
+    // train-5a OFF parity: with hurt.auto OFF, priorities are unchanged (no again flag).
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    await contentCare.runDue();
+    const [{ asked: offAsked }] = await db.sql<Array<{ asked: Array<{ id: string; again?: boolean }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect(offAsked.some((a) => a.again)).toBe(false);
+    await db.sql`DELETE FROM harness.content_rounds`;
+    await db.sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'hurt.auto'`;
+    await contentCare.runDue();
+    const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; again?: boolean }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    expect([asked.length, asked.find((a) => a.again)?.id]).toEqual([2, 'live-30']);
+    await db.sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    await db.sql`UPDATE harness.policies SET value = '100'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+    await db.sql`UPDATE harness.accounts SET windows = '{}'::jsonb WHERE provider = 'codex'`;
+  });
+
   it('keeps a second live copy of the same wording off, whoever switches it on', async () => {
     const [live] = await db.sql<Array<{ payload: Record<string, unknown> }>>`SELECT payload FROM room_pool WHERE item_id = 'live-0'`;
     const twin = { ...live!.payload, id: 'twin-0', prompt: { ...(live!.payload.prompt as Record<string, string>), en: `  ${(live!.payload.prompt as Record<string, string>).en.toUpperCase()}  ` } };

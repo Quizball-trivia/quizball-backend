@@ -422,6 +422,29 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     expect(await live(id!)).toBe('published');
   });
 
+  it('listens to a Good mark on the same question under another list only when hurt.auto is ON', async () => {
+    const [offId, onId] = await list(31);
+    await s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) SELECT 'ranked', 'bank', ${offId!}, 'good', 'doubt test', 'm1'`;
+    await s()`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    await read('daily-challenges', 'types', offId!);
+    await run(); await both(WRONG, WRONG); await run();
+    // With hurt.auto OFF, Good marks from another shelf are NOT honoured (preserves main behavior: question is archived).
+    expect(await live(offId!)).toBe('archived');
+
+    await s()`DELETE FROM harness.doubt_checks`;
+    await s()`DELETE FROM harness.quality_readings`;
+    await s()`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) SELECT 'ranked', 'bank', ${onId!}, 'good', 'doubt test', 'm1'`;
+    await s()`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'hurt.auto'`;
+    try {
+      await read('daily-challenges', 'types', onId!);
+      await run(); await both(WRONG, WRONG); await run();
+      expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('good as it reads') });
+      expect(await live(onId!)).toBe('published');
+    } finally {
+      await s()`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'hurt.auto'`;
+    }
+  });
+
   it('gives an item that cannot be read three times to a person, and says that no AI was asked', async () => {
     await read('daily-challenges', 'types', randomUUID());
     for (let n = 1; n <= 3; n += 1) {

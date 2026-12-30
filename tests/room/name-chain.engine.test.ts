@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
-import { judge, pickStart, startBucket } from '../../src/modules/room/games/name-chain/name-chain.core.js';
+import { judge, pickStart, startBucket, universeRecordProblems } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import {
   afterOutage, applyCommand, INTRO_MS, MAX_ROUNDS, matchOver, ROUND_END_MS, ROUNDS_TO_WIN, seatsChanged, standings, startMatch, tick, TURN_MS, viewOf,
   type NameChainContent, type NameChainState,
@@ -56,6 +56,39 @@ describe('name chain: the chain', () => {
     expect(judge(universe, new Set(), 'K', 'Orlenn')).toEqual({ verdict: 'letter', pid: 'p-orlen' });
     // A namesake still counts once the best known one is used.
     expect(judge(universe, new Set(['p-nesto']), 'N', 'Nesto')).toEqual({ verdict: 'ok', pid: 'p-nesto2' });
+  });
+
+  it('holds every Name Chain footballer, spelling, alias and twin record against football records', () => {
+    const records = new Map(ROWS.map((p) => [p.pid, { pid: p.pid, personId: `person-${p.pid}`, name: p.name, game: p.game, aliases: p.aliases }]));
+    expect(universeRecordProblems(universe, records)).toEqual([]);
+    const start = pickStart(universe, new Set(), 0, 0.25);
+    expect(start && records.has(start)).toBe(true);
+
+    // Phantom footballer absent from football records
+    const withoutBako = new Map(records);
+    withoutBako.delete('p-bako');
+    expect(universeRecordProblems(universe, withoutBako)).toEqual(['p-bako (Bako): not in our football records']);
+
+    // Tampered game name (changes the chain's continuation letter)
+    const wrongGame = new Map(records).set('p-orlen', { ...records.get('p-orlen')!, game: 'Orlem' });
+    expect(universeRecordProblems(universe, wrongGame)).toEqual(['p-orlen: claims game name “Orlen”, records say “Orlem”']);
+
+    // Stray alias not backed by the footballer's record
+    const aliased = buildUniverse('rel-alias', [{ ...ROWS[0]!, aliases: ['El Bako'] }, ...ROWS.slice(1)]);
+    expect(universeRecordProblems(aliased, records)).toEqual(['p-bako: alias “El Bako” is not in our records']);
+
+    // Two records of the same real footballer must be linked so judge rejects the second as a repeat
+    const twinRecords = new Map(records);
+    twinRecords.set('p-nesto2', { ...twinRecords.get('p-nesto2')!, personId: 'person-p-nesto' });
+    expect(universeRecordProblems(universe, twinRecords)).toEqual([
+      'p-nesto (person-p-nesto): unlinked twin record p-nesto2',
+      'p-nesto2 (person-p-nesto): unlinked twin record p-nesto',
+    ]);
+    const linked = buildUniverse('rel-linked', ROWS.map((p) => (
+      p.pid === 'p-nesto' || p.pid === 'p-nesto2' ? { ...p, records: ['p-nesto', 'p-nesto2'] } : p
+    )));
+    expect(universeRecordProblems(linked, twinRecords)).toEqual([]);
+    expect(judge(linked, new Set(['p-nesto']), 'N', 'Niko Nesto')).toEqual({ verdict: 'repeat', pid: 'p-nesto2' });
   });
 });
 

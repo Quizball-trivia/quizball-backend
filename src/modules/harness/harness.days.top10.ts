@@ -8,7 +8,7 @@ import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { contentHash, OVERLAP_ENTITIES, TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
 import { tenableCalendar } from '../tenable-daily/tenable-daily.days.js';
 import { PLACES, type Leans, type Place, type Unfit } from './harness.wishes.days.js';
-import { daysApart, pacer, seeded, type DayMaker, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
+import { daysApart, pacer, seeded, type DayMaker, type Held, type JudgedItem, type Kept, type MadeDay } from './harness.days.facts.js';
 
 // Football Top 10 days, made by HQ. A day is one hidden list of ten. The lists wait in harness.top_lists: a script works
 // them out from our match records (never a list whose tenth and eleventh are level) and an AI editor reads each one.
@@ -169,6 +169,25 @@ export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<
   }).map((m) => m.row.day));
 }
 
+/** Stored lists that were corrected, taken out or called bad since. Of one HQ does not have, such as those from the first files, nothing can be said. */
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
+  const made = rows.map((r) => ({ day: r.day, list: tenableListSchema.parse(r.content) }));
+  const now = new Map((await tx<Array<{ key: string; family: string; about: string[]; list: unknown; off: boolean; bad: boolean }>>`
+    SELECT topic_key AS key, family, about, list, off_at IS NOT NULL AS off,
+           EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad') AS bad
+      FROM harness.top_lists l WHERE topic_key = ANY(${tx.array(made.map((m) => m.list.topicKey))}::text[])`).map((r) => [r.key, r]));
+  /** The ten and their numbers, in their order: a better wording is no mistake. */
+  const ten = (list: Pick<TenableList, 'slots'>) => JSON.stringify(list.slots.map((s) => [s.eid, s.figure.value, s.figure.unit, [...(s.also ?? [])].sort()]));
+  const wrong = new Map(made.flatMap(({ day, list }) => {
+    const r = now.get(list.topicKey);
+    if (!r) return [];
+    const p = listRow.safeParse(r);
+    const wrong = [...(r.off ? ['Its list was taken out'] : []), ...(r.bad ? ['Its list was called bad by the team'] : []), ...(!p.success ? ['Its list in HQ can no longer be read'] : ten(p.data.list) !== ten(list) ? ['Its list was corrected since: other names or numbers'] : [])];
+    return wrong.length ? [[day, wrong] as const] : [];
+  }));
+  return { wrong, unseen: made.filter((m) => !now.has(m.list.topicKey)).length };
+}
+
 /** The stored lists from a month before one day to a month after another. */
 export async function listsAround(tx: Db, first: string, last: string): Promise<NearList[]> {
   const rows = await tx<Array<NearList & { topic: string }>>`
@@ -300,7 +319,7 @@ async function topItems(tx: Db, rows: ReadonlyArray<{ content: object }>): Promi
 }
 
 export const TOP_TEN: DayMaker = {
-  label: 'Top 10', table: 'tenable_days', column: 'list', ahead: 30, calendar: tenableCalendar, lock: TENABLE_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'tenable' }, rows: topRows, items: topItems, spoilt: spoiltDays,
+  label: 'Top 10', table: 'tenable_days', column: 'list', ahead: 30, calendar: tenableCalendar, lock: TENABLE_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'tenable' }, rows: topRows, items: topItems, spoilt: spoiltDays, wrongNow,
   // The same line the seed script writes: no later list may have this topic, and no room list may share its names.
   stored: async (tx, row) => {
     const list = row.content as TenableList;

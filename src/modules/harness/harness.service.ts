@@ -1,4 +1,5 @@
 import { contentMap } from './harness.content-map.js';
+import { hurtDays, type HurtDay } from './harness.days.hurt.js';
 import { daysBeingRead } from './harness.days.judge.js';
 import { drawnDays, isDrawnGame } from './harness.days.drawn.js';
 import { config } from '../../core/config.js';
@@ -53,6 +54,7 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 // Fourteen small max(day) reads: reuse them for five minutes.
 // Second-reader HQ counts run only while ON and are cached for a minute across polls.
 const runwayCache = ttlCache<string, Awaited<ReturnType<typeof dailyRunway>>>(300_000);
+const gapCache = ttlCache<string, Awaited<ReturnType<typeof harnessRepo.gptGap>>>(300_000);
 const healthCache = ttlCache<number, Awaited<ReturnType<typeof harnessRepo.classicHealth>>>(60_000);
 const secondReaderCache = ttlCache<string, { waiting: WaitingRow[]; setAside: SetAsideResult; timedOut: number }>(60_000);
 const EMPTY_SECOND_READER: { waiting: WaitingRow[]; setAside: SetAsideResult; timedOut: number } = { waiting: [], setAside: { rows: [], total: 0, capped: false }, timedOut: 0 };
@@ -145,11 +147,12 @@ export const harnessService = {
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
     const secondReaderOn = policies.find((p) => p.key === 'classic.second_reader.on')?.value === true;
-    const [markets, ideaRows, scouting, liveChecks, secondReaderData] = await Promise.all([
+    const [markets, ideaRows, scouting, liveChecks, gap, secondReaderData] = await Promise.all([
       harnessRepo.categoryMarkets(),
       ideas.rows(),
       ideas.scouting(),
       checkSeat ? harnessRepo.liveChecks() : null,
+      gapCache.get('week', () => harnessRepo.gptGap()),
       secondReaderOn
         ? secondReaderCache.get('hq', async () => {
             const [waiting, setAside, timedOut] = await Promise.all([secondReaderRepo.waiting(), secondReaderRepo.setAside(), secondReaderRepo.timedOut()]);
@@ -355,6 +358,8 @@ export const harnessService = {
         runsToday: num(a.runs_today),
         /** Set on the subscription that also checks players' answers while they play. */
         liveChecks: a.id === checkSeat && liveChecks ? liveChecksOf(liveChecks) : null,
+        /** On the GPT account: the questions a second Claude read in its place. */
+        gap: a.provider === 'codex' ? gap : null,
       })),
       /** The queue right now, so the page can say why agents are quiet. */
       queue: {
@@ -613,6 +618,13 @@ export const harnessService = {
       return { built, ordered: built.length ? 0 : await daysBeingRead(game) };
     }
     return dayBuilder.build(game, who(me));
+  },
+  /** A stored day with an old mistake is made again, and put back (harness.days.hurt.ts). */
+  async remakeHurtDay(day: HurtDay, userId: string | null | undefined) {
+    return hurtDays.ask(day, who(await hqService.actingMember(userId)));
+  },
+  async undoHurtDay(day: HurtDay & { plan: string }, userId: string | null | undefined) {
+    return hurtDays.undo(day, who(await hqService.actingMember(userId)));
   },
   /** Minuto, blocked by clashes: the owner releases one of the goals that block a day (never done automatically). */
   async releaseDayRound(game: string, id: string, version: string, userId: string | null | undefined) {

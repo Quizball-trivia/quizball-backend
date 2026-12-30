@@ -146,10 +146,12 @@ export const GAME_TABLE = {
     },
   },
   'football-treble': {
-    name: 'Football Treble', ids: { room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
+    name: 'Football Treble', ids: { hq: 'football-treble', room: 'football_treble', cards: ['football-treble'], practice: ['treble'], reports: ['football-treble'] },
+    // Its questions are the bank's and are looked after there; this is about its list of footballers.
     duties: {
-      writer: open('G08'), facts: open('G09'), sense: open('G10'), languages: open('G11'), refill: open('G12'), alarm: open('G13'), page: open('G14'), reports: open('G15'),
-      typed: notNeeded('the game deals only cards with choices'), undo: open('G17'), stuck: ROOM,
+      writer: maker('men'), facts: code('tests/hq/harness.treble-men.test.ts#detects footballers on sale who changed club in January transfers and skips legends', 'the football database'), sense: listed,
+      languages: place('src/modules/harness/harness.treble-men.rules.ts#ROOM_LOCALES.filter'), refill: maker('men'), alarm: place("src/modules/harness/harness.output.ts#key: 'treble-stale-men'"), page: listed, reports: listed,
+      typed: notNeeded('the game deals only cards with choices'), undo: place('src/modules/harness/harness.treble-men.ts#async put('), stuck: ROOM,
     },
   },
   'party-quiz': {
@@ -240,7 +242,7 @@ export const GAME_TABLE = {
     name: 'Odd One Out', ids: { hq: 'dato-falso', room: 'dato_falso', cards: ['dato-falso-futbolero'], reports: ['dato-falso'], tables: ['dato_falso_days', 'dato_falso_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.oddone.test.ts#says nothing false of somebody whose page could not be read in full', 'the checked answers of Tic Tac Toe and career pages'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK,
-      page: listed, reports: listed, typed: NOTHING_TYPED, undo: open('G34'), stuck: ROOM,
+      page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   minesweeper: {
@@ -280,14 +282,14 @@ export const GAME_TABLE = {
   'missing-xi': {
     name: 'Missing XI', ids: { kind: 'missing_xi', daily: 'missingXi', cards: ['lab-missing-xi'], reports: ['daily-challenges'], typed: ['missing-xi'] },
     duties: {
-      writer: person('runs a script over the line-ups of real matches'), facts: open('G50'), sense: listed, languages: open('G51'), refill: open('G52'), alarm: open('G53'), page: listed, reports: listed, typed: open('G54'),
+      writer: person('runs a script over the line-ups of real matches'), facts: open('G50'), sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function missingXiLacks'), refill: open('G52'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'missing-xi'"), page: listed, reports: listed, typed: open('G54'),
       undo: open('G55'), stuck: ATTEMPT,
     },
   },
   'pass-chain': {
     name: 'Pass Chain', ids: { kind: 'pass_chain', daily: 'passChain', cards: ['daily-passChain'], reports: ['daily-challenges'], typed: ['pass-chain'] },
     duties: {
-      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: open('G57'), refill: open('G58'), alarm: open('G59'), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
+      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function passChainLacks'), refill: open('G58'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'pass-chain'"), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
       stuck: ATTEMPT,
     },
   },

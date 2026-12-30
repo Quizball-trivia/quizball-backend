@@ -9,6 +9,7 @@ import { gridDailyService } from '../grid-daily/grid-daily.service.js';
 import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
 import { newGameKeys } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';
+import { drawnCard } from '../room/games/football-treble/football-treble.room.js';
 import { roomService } from '../room/room.service.js';
 import { sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.service.js';
 import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
@@ -40,7 +41,7 @@ const DAYS_DRAWN = new Set(['draft', 'football-race', 'name-chain', 'grid-daily'
 /** The room games whose rounds come from the duels' pool. */
 const DUEL_POOL = new Set(['pistas', 'minuto', 'buscaminas', 'ultimo']);
 /** Room games whose items HQ has on no shelf of questions, or where a round is not one item. */
-const NO_SHELF = new Set(['football-race', 'draft', 'name-chain', 'codenames', 'career-path', 'countdown', 'football-treble']);
+const NO_SHELF = new Set(['football-race', 'draft', 'name-chain', 'codenames', 'career-path', 'countdown']);
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const NOTHING: Resolved = { item: null };
@@ -166,6 +167,7 @@ async function match(report: Report, player: DailyPlayer): Promise<Resolved | nu
        WHERE m.id = ${context}::uuid AND m.game = ${pool} AND s.user_id = ${seated(player)}`;
   if (!row) return null;
   if (game === 'zone-match') return kickOff(row, ref);
+  if (game === 'football-treble') return treble(context, row, ref);
   const shown = roundsOfMatch(row.state);
   if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;
   let subject: string | null = null;
@@ -190,6 +192,15 @@ function kickOff({ items, state }: { items: string[] | null; state: unknown }, r
   const at = gameState(state)?.match;
   if (!isObject(at)) return NOTHING;
   return [at.usedQuestionIds, at.usedNumericIds].some((ids) => Array.isArray(ids) && ids.includes(ref)) ? roomItem('zone-match', ref) : null;
+}
+
+/** Football Treble: its questions are the bank's, under names of this match only (c3, s12). One that was drawn in it. */
+async function treble(matchId: string, { items, state }: { items: string[] | null; state: unknown }, ref: string | undefined): Promise<Resolved | null> {
+  const board = gameState(state);
+  if (ref === undefined || items === null || !board) return NOTHING;
+  const [row] = await sql<Array<{ content: unknown }>>`SELECT content FROM room_match_content WHERE match_id = ${matchId}::uuid`;
+  const at = drawnCard(board, row?.content, ref);
+  return at === null ? null : bankItem(items[at]);
 }
 
 /** Online Tic Tac Toe: `round` is the square, and its item is the two clues that cross there. */

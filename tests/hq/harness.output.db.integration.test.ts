@@ -11,6 +11,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room
 const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
+const { config } = await import('../../src/core/config.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
 const { noteSince, sinceWhen } = await import('../../src/modules/harness/harness.since.js');
 const { noteLists } = await import('../../src/modules/harness/harness.lists.js');
@@ -66,6 +67,23 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       await db.sql`UPDATE harness.policies SET updated_at = '2099-01-01' WHERE key = ${key}`;
     }
     expect((await one('pistas')).line.state).toBe('stopped');
+  });
+
+  it('Football Treble without a list of footballers is an alarm only while the game can be played', async () => {
+    const flags = config as unknown as { ROOM_GAMES_DISABLED: string[] };
+    const before = flags.ROOM_GAMES_DISABLED;
+    await db.sql`DELETE FROM room_pool WHERE game = 'football_treble'`;
+    const later = async (hours = 0) => { output.clearCache(); return output.board(new Date(Date.now() + hours * 3_600_000)); };
+    const alarms = (board: Awaited<ReturnType<typeof later>>) => board.alarms.filter((a) => a.key.endsWith(':football-treble')).map((a) => a.level);
+    try {
+      flags.ROOM_GAMES_DISABLED = ['football_treble'];
+      const off = await later();
+      expect(off.outputs.find((o) => o.key === 'football-treble')!.state).toBe('off');
+      expect(alarms(off)).toEqual([]);
+      flags.ROOM_GAMES_DISABLED = [];
+      await later(); // the first look notes since when it is missing
+      expect(alarms(await later(1))).toEqual(['red']);
+    } finally { flags.ROOM_GAMES_DISABLED = before; }
   });
 
   it('counts the Tic Tac Toe answers that wait, since the night they began to', async () => {

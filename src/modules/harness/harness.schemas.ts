@@ -91,6 +91,8 @@ export const EDITABLE_POLICIES = {
   'duels.past_days': z.boolean(),
   // Darts 501 with friends takes the good boards of days played long ago (harness.room-days.ts).
   'rooms.past_days': z.boolean(),
+  // Football Treble takes a new list of footballers by itself once the Quality Reader has read it (harness.treble-men.ts).
+  'treble.men': z.boolean(),
   // The Daily questions maker (harness.daily-types.ts): whether it works, how many drafts it looks at a day, and whether
   // what it publishes also goes into the partner games.
   'types.on': z.boolean(),
@@ -355,6 +357,10 @@ export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[
 /** The content map: how many days to show, and one day of one game. */
 export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
 export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });
+
+/** A stored day as the person saw it: one that was changed since is left alone. */
+export const hurtDayBodySchema = z.object({ version: z.string().regex(/^\d{1,12}$/) });
+export const undoHurtDayBodySchema = hurtDayBodySchema.extend({ plan: z.string().min(1).max(100) });
 
 /** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
 export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });

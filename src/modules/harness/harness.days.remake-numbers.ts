@@ -97,7 +97,7 @@ const cards: Count = (rows) => {
 };
 
 const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft' | NewGameKey>, (today: string) => Promise<Count>> = {
-  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'football-race': () => Promise.resolve(race), 'card-detective': () => Promise.resolve(cards),
+  'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race), 'card-detective': () => Promise.resolve(cards),
 };
 
 export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: Numbers }> {

@@ -125,7 +125,7 @@ export async function policy(db: Db, key: string): Promise<unknown> {
 const SCHEDULE = 'schedule';
 
 const RUNS: Partial<Record<DrawnGame, readonly string[]>> = {
-  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'football-race': ['football_race_runs'],
+  'shared-player': ['shared_player_runs'], conexiones: ['conexiones_runs'], buscaminas: ['buscaminas_runs'], tenable: ['tenable_runs'], 'dato-falso': ['dato_falso_runs'], 'football-race': ['football_race_runs'],
   codenames: ['codenames_runs'], draft: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'], ...byNewGame((g) => [g.runs]),
 };
 /** The days from `from` on that somebody has played. */

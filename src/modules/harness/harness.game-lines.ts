@@ -176,7 +176,7 @@ interface Counted { stock: number; groups: number; last: string | null; byDay: M
 /** Where the count of a game is kept. A calendar game is counted in days. */
 const COUNT_KEY: Readonly<Record<string, string>> = {
   ranked: 'bank', friendly: 'bank', 'party-quiz': 'bank', 'free-kicks': 'bank', 'weekend-league': 'bank', 'daily-challenges': 'types', 'partner-games': 'partner', 'zone-match': 'room:zone_match',
-  aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
+  'football-treble': 'men', aproximado: 'room:aproximado', duels: 'duel', 'football-grid': 'boards', auction: 'packs', 'squad-spin': 'spins', 'guess-the-goal': 'goals', orshabatoba: 'show', 'sky-shot': 'sky', ultimo: 'rounds:ultimo',
 };
 const countKey = (game: string) => COUNT_KEY[game] ?? `days:${game}`;
 
@@ -200,6 +200,7 @@ async function counts(): Promise<Map<string, Counted>> {
     place(`'boards'`, 'football_grid_boards', `release_id IN (SELECT id FROM football_grid_content_releases WHERE status = 'published')`, 'theme'),
     // A footballer counts once, on the day his first card was made: packs share him, and one that is put together again has new cards.
     place(`'packs'`, `(SELECT c.football_player_id AS man, c.pack_id, min(c.created_at) OVER (PARTITION BY c.football_player_id) AS created_at FROM auction_pack_cards c JOIN auction_packs p ON p.id = c.pack_id AND p.status = 'active') m`, 'true', 'pack_id', 'created_at', 'DISTINCT man'),
+    place(`'men'`, `(SELECT l ->> 'id' AS league, p.created_at FROM room_pool p CROSS JOIN jsonb_array_elements(p.payload -> 'leagues') l WHERE p.game = 'football_treble' AND p.enabled) m`, 'true', 'league'),
     place(`'spins'`, 'squad_spin_combos', 'active', 'tier'),
     place(`'goals'`, 'goal_choreographies', `status = 'published'`, 'status'),
     place(`'show'`, 'wl_show_packs', `slug = 'orshabatoba'`, 'event_date', 'updated_at'),
@@ -329,7 +330,7 @@ const oneCache = snapshotCache<GameLineDetail>(`game.v${SHAPE}`, 20_000, redisSt
 
 /** Pure: what a page of a game opens on: today for a calendar, else everything, the newest first. */
 export function firstGroup(shelf: Pick<LineShelf, 'key' | 'groups'>): string {
-  return shelf.key === 'days' || shelf.key === 'show' ? ((shelf.groups.find((g) => g.note === 'Today') ?? shelf.groups[0])?.key ?? '') : '';
+  return shelf.key === 'days' || shelf.key === 'show' ? ((shelf.groups.find((g) => g.note.split(' · ')[0] === 'Today') ?? shelf.groups[0])?.key ?? '') : '';
 }
 
 /** What failed in the last day for this game's steps, in plain words, the most common first. */
@@ -359,7 +360,9 @@ async function readOne(key: string, now: Date): Promise<GameLineDetail> {
   for (const shelf of shelvesOf(key)) {
     const def: ShelfDef = SHELVES[shelf];
     const { title, group, item } = shelfWords(key, shelf);
-    all.push(await shelfCache.get(`${SAME_AS[key] ?? key}:${shelf}`, async () => ({ key: shelf, title, group, item, href: def.href ?? null, search: def.search ?? false, groups: await def.groups(key) })));
+    const build = async () => ({ key: shelf, title, group, item, href: def.href ?? null, search: def.search ?? false, groups: await def.groups(key) });
+    // A person changes the lists of Football Treble here and looks at once whether it worked.
+    all.push(await (shelf === 'men' ? build() : shelfCache.get(`${SAME_AS[key] ?? key}:${shelf}`, build)));
   }
   const shelves = all.filter((s) => s.groups.length > 0);
   const top = shelves[0];

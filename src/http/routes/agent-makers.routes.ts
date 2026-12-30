@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { makerMachineAuth, watchMachineAuth } from '../middleware/maker-machine-auth.js';
 import { validate } from '../middleware/validate.js';
-import { answersQuerySchema, answersReadSchema, footballCopySchema, harnessController, makerSyncBodySchema, refusalReadsBodySchema, refusedReportSchema, transfersReportSchema } from '../../modules/harness/index.js';
+import { answersQuerySchema, answersReadSchema, footballCopySchema, harnessController, makerSyncBodySchema, refusalReadsBodySchema, refusedReportSchema, transfersReportSchema, trebleMenBodySchema } from '../../modules/harness/index.js';
 
 // The machines that run content makers outside HQ: "may I run?", "this is what happened", the football database's
 // copy for HQ, the refused answers its daily check read again, the transfers of the season. Nothing else.
@@ -17,5 +17,7 @@ router.post('/reported-answers/read', validate({ body: answersReadSchema }), har
 router.post('/transfers', validate({ body: transfersReportSchema }), harnessController.receiveTransfers);
 router.get('/alarms', watchMachineAuth, harnessController.outputAlarms);
 router.get('/transfers/news', harnessController.transferNews);
+router.get('/treble-men', harnessController.trebleMenNow);
+router.post('/treble-men', validate({ body: trebleMenBodySchema }), harnessController.receiveTrebleMen);
 
 export const agentMakersRoutes = router;

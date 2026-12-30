@@ -14,8 +14,12 @@ import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
+import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
+import { dailyPoolAlarms, readDailyPoolHealth, type DailyPoolHealth } from './harness.daily-pool-health.js';
+import { trebleMen } from './harness.treble-men.js';
+import type { MovedMan } from './harness.treble-men.rules.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
@@ -292,7 +296,7 @@ export interface RoomPoolStock {
   tierWant?: number;
 }
 /** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[] }; dailyPools?: DailyPoolHealth[]; alarms: Alarm[] }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -516,11 +520,23 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt'>, ma
         }]
       : [];
   const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
+  const dailyPoolAlerts: Alarm[] = b.dailyPools ? dailyPoolAlarms(b.dailyPools) : [];
+  const trebleStaleAlarms: Alarm[] =
+    b.trebleStale && b.trebleStale.moved.length > 0
+      ? [{
+          key: 'treble-stale-men',
+          name: 'Football Treble',
+          level: b.trebleStale.moved.length >= 3 ? 'red' : 'orange',
+          ...same(
+            `Football Treble: ${many(b.trebleStale.moved.length, ['footballer on sale changed club', 'footballers on sale changed club'])} (${b.trebleStale.moved.slice(0, 3).map((m) => `${m.name}: ${m.club} → ${m.nowClub}`).join(', ')}${b.trebleStale.moved.length > 3 ? `, and ${b.trebleStale.moved.length - 3} more` : ''}). Send a new list in HQ`,
+          ),
+        }]
+      : [];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...pause, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
-interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; at: string }
+interface Supply { types: number; goals: number; kickOff: number; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[] }; dailyPools?: DailyPoolHealth[]; at: string }
 /** Kick Off's shortage takes the database seconds to count, and the lists read every room: not more often. By the day the games are on. */
 const supply = ttlCache<string, Supply>(2 * HOUR);
 const readSupply = async (today: string): Promise<Supply> => {
@@ -542,7 +558,17 @@ const readSupply = async (today: string): Promise<Supply> => {
     logger.warn({ err }, 'Room pool stock check skipped after read error');
     return undefined;
   });
-  return { types, goals, kickOff, lists, repeats, roomPools, at };
+  const trebleStale = isRoomGameEnabled('football_treble')
+    ? await bounded((tx) => trebleMen.staleClubs(tx, today)).catch((err: unknown) => {
+        logger.warn({ err }, 'Football Treble stale-club check skipped after read error');
+        return undefined;
+      })
+    : undefined;
+  const dailyPools = await readDailyPoolHealth((fn) => bounded(fn)).catch((err: unknown) => {
+    logger.warn({ err }, 'Missing XI / Pass Chain pool health check skipped after read error');
+    return undefined;
+  });
+  return { types, goals, kickOff, lists, repeats, roomPools, trebleStale, dailyPools, at };
 };
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -553,7 +579,7 @@ const noteShort = (name: string, keys: readonly string[], readAt: Date): Promise
 
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
-  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait, lastLook] = await boundedAll([
+  const [runway, days, lines, policies, stock, seatRows, agents, makers, settings, questionsWait, men, lastLook] = await boundedAll([
     () => bounded((tx) => dailyRunway(now, tx)),
     () => bounded((tx) => readDays(tx, today)),
     () => bounded(readLines),
@@ -564,6 +590,7 @@ async function look(now: Date): Promise<OutputBoard> {
     () => makersService.list(now),
     () => sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`,
     () => bounded((tx) => readQuestionsWait(tx, now)),
+    () => bounded((tx) => trebleMen.standing(tx)),
     () => bounded(readLastLook),
   ], 1);
   const policy = new Map(policies.map((p) => [p.key, p.value]));
@@ -594,6 +621,7 @@ async function look(now: Date): Promise<OutputBoard> {
     'football-grid': (ttt?.waiting ?? 0) > 0,
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
+    'football-treble': isRoomGameEnabled('football_treble') && !men.last,
   };
   // Two notes: the slow numbers were read earlier than the rest, on every server at another time.
   const slow = new Set(['kick-off', 'daily-challenges', 'guess-the-goal']);
@@ -610,6 +638,10 @@ async function look(now: Date): Promise<OutputBoard> {
     of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: SKY_LIBRARY, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
     of('football-grid', ttt, { name: 'Tic Tac Toe answers', unit: ['answer', 'answers'], quietHours: 96, maker: 'ttt-morning-live', says: words('ttt-morning-live') }),
     of('refused-answers', refused, { name: 'Answers players typed', unit: ['answer', 'answers'], quietHours: 48, on: on('refusals.on'), byHq: true, agents: ['refusal-reader-codex', 'refusal-reader-claude'], maker: 'refused-answers', says: words('refused-answers') }),
+    { ...base, key: 'football-treble', name: 'Football Treble', unit: ['list of footballers', 'lists of footballers'], maker: 'treble-men', on: isRoomGameEnabled('football_treble'), agents: ['quality-reader'],
+      // Without a list nobody can start a match, so that is said at once.
+      quietHours: men.last ? 72 : 0, lastAt: men.last, have: men.last ? 1 : 0, want: 1, waiting: men.waiting ? 1 : 0, waitingSince: men.waiting?.since ?? null, says: men.waiting?.says || words('treble-men'),
+      forPerson: men.waiting?.forPerson ? { n: 1, since: men.waiting.since } : null, wantedSince: men.last ? men.waiting?.since ?? null : short.get('football-treble') ?? now },
     of('duels', duels, { name: 'Friend duels', unit: ['round', 'rounds'], quietHours: 72, on: on('duels.past_days') }),
     ...([['auction', 'Auction', 'footballer'], ['closest-wins', 'Closest Wins', 'question'], ['monday-show', 'Monday show', 'show']] as const)
       .map(([key, name, one]) => of(key, line.get(key), { name, unit: [one, `${one}s`], quietHours: 0, noAim: true })),
@@ -638,7 +670,7 @@ async function look(now: Date): Promise<OutputBoard> {
   if (lastLook.oldest && now.getTime() - lastLook.oldest.getTime() > IDLE_MS) {
     queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
   }
-  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists, repeats: stock.repeats, roomPools: stock.roomPools };
+  const board = { paused: settings[0]?.paused ?? false, outputs, seats, queues, lists: stock.lists, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools };
   return { at: now.toISOString(), countedAt: stock.at, ...board, alarms: alarmsOf(board, makers.makers, now, gptWait(questionsWait, now)) };
 }
 

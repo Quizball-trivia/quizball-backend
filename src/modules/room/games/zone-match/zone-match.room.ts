@@ -1,4 +1,5 @@
 import { randomInt } from 'node:crypto';
+import { inSlices } from '../../../../core/index-build.js';
 import { logger } from '../../../../core/logger.js';
 import { marketMixService, weightedOrder, type MatchMix, type WeightOf } from '../../../markets/index.js';
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
@@ -162,15 +163,15 @@ async function seatStats(players: RoomDealContext['players'], pool: readonly str
 async function dealStats(pick: RoomPoolPick, categories: string[], merged: MergedTopic | null = null): Promise<Map<string, ZoneMatchContent['numerics']>> {
   const byCategory = new Map<string, ZoneMatchContent['numerics']>();
   const seenAt = new Map<string, number>();
-  for (const item of await pick(ZONE_STATS_WANTED, 'stat', { categories })) {
+  await inSlices(await pick(ZONE_STATS_WANTED, 'stat', { categories }), (item) => {
     const raw = item.payload as Record<string, unknown> | null;
     const parsed = zoneStatPoolItemSchema.safeParse({ ...(raw ?? {}), id: item.item_id });
-    if (!parsed.success) continue;
+    if (!parsed.success) return;
     const { category, kind: _kind, source: _source, ...q } = parsed.data;
     const id = merged?.ids.includes(category.id) ? merged.into : category.id;
     seenAt.set(q.id, item.seen_at ? new Date(item.seen_at).getTime() : 0);
     byCategory.set(id, [...(byCategory.get(id) ?? []), { ...q, categoryId: id, step: q.step ?? 10 ** -q.precision }]);
-  }
+  });
   return new Map([...byCategory].flatMap(([id, stats]) =>
     stats.length >= ZONE_STATS_PER_CATEGORY ? [[id, unseenFirst(stats, seenAt).slice(0, ZONE_STATS_PER_CATEGORY)] as const] : []));
 }
@@ -193,8 +194,7 @@ async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined, m
   const { byCategory, seenAt, add } = collector(merged);
   const drawn = await pick(ZONE_PICKED_WANTED, 'mcq', { categories: [...candidates, ...parts] });
   const ofPart = (item: RoomPoolItem) => parts.includes(String((item.payload as { category?: { id?: unknown } } | null)?.category?.id));
-  for (const item of drawn) if (!ofPart(item)) add(item);
-  for (const item of drawn) if (ofPart(item)) add(item);
+  await inSlices([...drawn.filter((item) => !ofPart(item)), ...drawn.filter(ofPart)], add);
   const stats = await dealStats(pick, [...candidates, ...parts], merged);
   // A candidate retired (or emptied for this audience) since the catalog was read is passed over.
   const pool = shuffled(candidates.filter((id) => (byCategory.get(id)?.mcqs.length ?? 0) >= PER_CATEGORY && stats.has(id)).slice(0, ZONE_DRAFT_POOL));
@@ -242,8 +242,7 @@ async function dealRandom(pick: RoomPoolPick, mix: MatchMix, apart = false): Pro
   const ids = await dealableIds(apart);
   const candidates = offered(ids, mix.category).slice(0, CATEGORIES + DRAFT_SPARES);
   const { byCategory, add } = collector();
-  if (candidates.length >= CATEGORIES) for (const item of await pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates })) add(item);
-  else for (const item of await pick(ZONE_MCQS_WANTED, 'mcq')) add(item);
+  await inSlices(await (candidates.length >= CATEGORIES ? pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates }) : pick(ZONE_MCQS_WANTED, 'mcq')), add);
   const full = [...byCategory.values()].filter((b) => b.mcqs.length >= PER_CATEGORY);
   if (full.length < CATEGORIES) return null;
   const stats = await dealStats(pick, full.map((b) => b.category.id));

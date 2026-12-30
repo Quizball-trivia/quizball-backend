@@ -5,7 +5,7 @@ import { startSweepInterval } from '../../core/sweep-interval.js';
 import { sql } from '../../db/index.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { makerIsOn, makerRan } from '../harness/harness.maker-switches.js';
-import { checksConfigured, checksEnabled, search, type Check, type OpenQuestion } from '../open-answers/open-answers.check.js';
+import { checksConfigured, checksEnabled, deepSearch, type Check, type OpenQuestion } from '../open-answers/open-answers.check.js';
 import { takeFrom } from './sky-shot.judge.js';
 import { questionContentSchema, type QuestionContent } from './sky-shot.library.js';
 import { canonical } from '../pistas/pistas.seed.js';
@@ -28,7 +28,7 @@ import { basisOf, skyShotHq, type Basis } from './sky-shot.questions.js';
  */
 const EVERY_MS = 60 * 60_000;
 const BATCH = 40;
-const SEARCH_MS = 60_000;
+const SEARCH_MS = 45_000;
 const TRIES = 3;
 /** Players who typed the same refused answer before the refusal is looked at again. */
 const DOUBTED = 3;
@@ -167,7 +167,7 @@ export function startSkyShotLearner(): void {
       return;
     }
     running = true;
-    learn({ sql: sql as unknown as Db, search, open: checksEnabled, take: () => takeFrom('learning', 'search'), takeIn: skyShotHq.learned, now: () => new Date() })
+    learn({ sql: sql as unknown as Db, search: deepSearch, open: checksEnabled, take: () => takeFrom('learning', 'search'), takeIn: skyShotHq.learned, now: () => new Date() })
       .then((out) => {
         if (out.looked) logger.info({ ...out }, 'Sky Shot learned from players');
         makerRan('sky-shot-learner', 'ok', out.looked ? `Looked at ${out.looked}: ${out.answers} new answers, ${out.spellings} spellings` : out.spent ? "No search left for now; it goes on when there is" : 'No new answers to look at');

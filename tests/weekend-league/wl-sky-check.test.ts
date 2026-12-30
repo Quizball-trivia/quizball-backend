@@ -154,6 +154,8 @@ describe('the live check of a show answer', () => {
     expect(await wlSkyCheck(at('x one'), question, async (c) => c, deps({ enabled: () => false }))).toBe('off');
     expect(await wlSkyCheck(at('x two'), question, async (c) => c, deps({ take: async () => false }))).toBe('unsure');
     expect(await wlSkyCheck(at('x three'), question, async (c) => c, deps({ recall: async () => null }))).toBe('later');
+    let on = true;
+    expect(await wlSkyCheck(at('x four'), question, async (c) => c, deps({ enabled: () => on, recall: async () => { on = false; return null; } }))).toBe('off');
   });
 
   it('two players sharing one failed check hear the same', async () => {

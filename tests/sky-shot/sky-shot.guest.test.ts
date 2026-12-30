@@ -165,6 +165,33 @@ it('takes a typo of a listed answer only on a server without the live check; wit
   expect(await kick(true)).toBe('wrong');
 });
 
+it('says an answer could not be confirmed while the live check is off, and calls it wrong only when the list is complete', async () => {
+  const kick = async (open: boolean, typed: string) => {
+    const { service } = fixture(vi.fn(async () => null), open, undefined, () => false);
+    const guest = { kind: 'guest', guestId: 'guest' } as const;
+    const run = (await service.start(day, guest)).run;
+    const at = await service.next(guest, run.id, run.version);
+    return service.answer(guest, at.run.id, at.run.version, typed);
+  };
+  expect(await kick(true, 'Brenmoor')).toMatchObject({ result: 'unsure', state: { score: 0, open: true } });
+  expect((await kick(false, 'Brenmoor')).result).toBe('wrong');
+  expect((await kick(true, 'Northfeild')).result).toBe('ok');
+});
+
+it('counts a typo typed again after the live check went off while the first one was being looked up', async () => {
+  let on = true;
+  const { service } = fixture(vi.fn(async () => (on ? 'later' as const : null)), true, undefined, () => on, vi.fn(async () => undefined));
+  const guest = { kind: 'guest', guestId: 'guest' } as const;
+  const run = (await service.start(day, guest)).run;
+  const at = await service.next(guest, run.id, run.version);
+  const first = await service.answer(guest, at.run.id, at.run.version, 'Northfeild');
+  expect(first.state.checks).toMatchObject([{ status: 'waiting' }]);
+  on = false;
+  const again = await service.answer(guest, at.run.id, first.run.version, 'Northfeild');
+  expect(again).toMatchObject({ result: 'ok', state: { open: false, checks: [{ status: 'yes' }] } });
+  expect(again.state.score).toBeGreaterThan(0);
+});
+
 it('keeps a refused answer with the question and the language of the run, once its move is saved', async () => {
   const kept = vi.spyOn(contentGaps, 'record').mockImplementation(() => undefined);
   try {

@@ -188,9 +188,13 @@ export function createSkyShotService(deps: SkyShotDeps) {
         : Promise.resolve(null);
       // The whole check, stored lookups included, ends inside the hold: a verdict after it would be thrown away.
       const checked = await before(asked, Math.max(0, held.waitMs + HOLD_MARGIN_MS / 2 - (Date.now() - started)));
-      const found = checked !== null && checked !== 'later' && checked.fits;
+      // No check runs right now: a typo of a listed answer counts, and what the list lacks is a doubt, wrong only when the list is complete.
+      const off = checked === null && !!deps.checking && !deps.checking();
+      const near = off ? matcher?.find(text) ?? null : null;
+      const settled = !off ? checked : near !== null ? { fits: true as const, answer: near, name: '', tier: 0 } : prompt?.open ? null : { fits: false as const };
+      const found = settled !== null && settled !== 'later' && settled.fits;
       // Typed again: only a "right" is told now. A "wrong" reaches the run by itself, without blocking the box.
-      let verdict = held.again && !found ? 'later' : checked === null && deps.checking && !deps.checking() ? undefined : checked;
+      let verdict = held.again && !found ? 'later' : settled;
       // In line before the run says it waits: a server that stops in between leaves a lookup nobody needs, never a player
       // who waits for nothing. A verdict that is faster than the write below finds the run held, and comes again.
       if (verdict === 'later' && prompt && !held.again) {

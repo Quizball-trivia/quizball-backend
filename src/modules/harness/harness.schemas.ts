@@ -111,6 +111,12 @@ export const EDITABLE_POLICIES = {
   'goals.calls_per_day': z.number().int().min(0).max(300),
   // At how many goals that wait for a person the maker draws no more.
   'goals.most_waiting': z.number().int().min(0).max(100),
+  // Stored days that today's facts call wrong (harness.days.hurt.ts): with more than this many at once HQ waits for a person;
+  // and whether it puts Darts 501 boards right by what the football database's machine proves.
+  'hurt.most': z.number().int().min(1).max(500),
+  'hurt.darts501': z.boolean(),
+  // How often in seven days Who Am I? footballers are ordered only because a stored day has to change one.
+  'hurt.pistas_orders': z.number().int().min(0).max(20),
   // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
   'transfers.on': z.boolean(),
   'transfers.per_day': z.number().int().min(0).max(8),

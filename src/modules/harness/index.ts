@@ -4,6 +4,7 @@ export { startShowPackLoop, stopShowPackLoop } from './harness.show.js';
 export { startGameBuildLoop, stopGameBuildLoop } from './harness.game-builds.js';
 export * from './harness.schemas.js';
 export { agentSlugParamSchema, makerParamSchema, makerSyncBodySchema, switchMakerBodySchema } from './harness.makers.js';
+export { factDaysSchema } from './harness.fact-days.js';
 export { footballClubParamSchema, footballCopySchema, footballPeopleQuerySchema } from './harness.football.js';
 export { marksQuerySchema, setMarkBodySchema, settleMarkBodySchema } from './harness.marks.js';
 export { setMarketMixBodySchema } from './harness.market-mix.js';

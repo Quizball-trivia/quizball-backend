@@ -29,14 +29,13 @@ import { CONTENT_START, darts501Calendar } from '../src/modules/darts501-daily/d
 import { addDays, releaseDay } from '../src/modules/daily/daily.calendar.js';
 import { needRecordsOfOneMan } from '../src/modules/footballers/footballers.same-man.js';
 import { tenableDirectories } from '../src/modules/tenable/tenable.directories.js';
-import { batchRefusal, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
+import { batchRefusal, D501_CONTENT_LOCK, keysOf, topicProblem, versionOf, type Item, type LedgerRow } from '../src/modules/darts501/darts501.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { sql as appSql } from '../src/db/index.js';
 import { assertFactGate } from '../src/modules/harness/fact-gate.js';
 import { brokenNote, brokenTexts, brokenWords } from '../src/modules/questions/broken-words.js';
 import { allowedIn, allowWordsOfRun } from '../src/modules/questions/check-words.js';
 
-export const DARTS501_CONTENT_LOCK = 'darts501-content';
 const BATCH = 2_000;
 /** The calendar is open-ended; a day this far ahead is a typo, not a plan. */
 const SEED_HORIZON_DAYS = 400;
@@ -144,7 +143,7 @@ async function main(): Promise<void> {
         await tx.unsafe(`SET LOCAL statement_timeout = '${timeout}'`);
         // The overlap checks run in JavaScript between statements; the production role would end the transaction after 15 s idle.
         await tx.unsafe(`SET LOCAL idle_in_transaction_session_timeout = '${timeout}'`);
-        await tx`SELECT pg_advisory_xact_lock(hashtext(${DARTS501_CONTENT_LOCK}))`;
+        await tx`SELECT pg_advisory_xact_lock(hashtext(${D501_CONTENT_LOCK}))`;
         const result = await work(tx);
         if (!args.write) throw new DryRun();
         return result;

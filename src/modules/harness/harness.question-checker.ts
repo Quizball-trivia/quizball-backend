@@ -296,7 +296,7 @@ async function byHand(db: Db, id: string): Promise<ByHand> {
   if (!q) throw new NotFoundError('The question is no longer there');
   const taken = q.status === 'archived' && q.off_by && q.off_at ? { by: q.off_by, at: q.off_at.toISOString() } : null;
   const why = !q.plays ? THERE_ONLY : q.status !== 'published' ? 'It is not in the games' : q.pages.length > 0 ? `It is on the quiz page ${q.pages.join(', ')}: replace it there first`
-    : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at ? 'The Question Checker is not finished with it' : null;
+    : q.daily ? 'A daily game made it: it cannot be taken out here yet' : q.off_at && !q.off_by ? 'The Question Checker is not finished with it' : null;
   return { id, status: q.status, can: why === null, why, taken };
 }
 
@@ -519,6 +519,8 @@ export const questionChecker = {
       const is = await byHand(tx, id);
       if (!row || !is.can) throw new ConflictError(is.why ?? THERE_ONLY);
       if (!closedQuestion(row)) throw new ConflictError('It has no English text or not exactly one right option: correct it first');
+      // Taken out by hand before and published again on its own page: that removal is over, and what it switched off stays as it is.
+      await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL WHERE question_id = ${id}::uuid AND off_by IS NOT NULL`;
       // Never asked by the checkers: still so, and first in line, once it is back.
       await tx`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${id}::uuid, ${NEVER}, ${NEVER}) ON CONFLICT (question_id) DO NOTHING`;
       if ((await takeOff(tx, id, `Taken out by ${name}`, name)) !== 'off') throw new ConflictError(CHANGED);
@@ -621,7 +623,7 @@ export const questionChecker = {
     // objection again and again, or it is on a quiz page; one corrected since is read again by the checkers first.
     const waiting = sql`harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
       CROSS JOIN LATERAL (SELECT w.off_at IS NOT NULL
-        AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')))
+        AND w.off_by IS NULL AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')))
           OR EXISTS (SELECT 1 FROM partner_content_pool g WHERE g.question_id = q.id AND NOT g.active AND w.off_with->'partner' @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))) AS partly) o
      WHERE q.status = 'published' AND (o.partly OR (w.doubts >= ${DOUBTS} AND ${changedAt()} <= w.seen_at))`;
     const [perNight, [run], [bank], [counts], rounds, tested, off, doubts, repaired] = await Promise.all([

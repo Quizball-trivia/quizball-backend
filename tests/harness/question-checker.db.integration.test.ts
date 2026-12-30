@@ -497,9 +497,12 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`; await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${id}::uuid`;
     await expect(questionChecker.takeBack(id, first.taken!.at, 'Ada')).rejects.toThrow(/changed since/);
     expect(await statusOf(id)).toBe('archived');
+    // Published on its own page: that removal is over, no list asks about it, and it can be taken out anew.
+    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
+    expect((await questionChecker.status()).doubts).toEqual([]);
+    expect(await questionChecker.byHand(id)).toMatchObject({ can: true, taken: null });
     // Only what nobody touched comes back.
-    await db.sql`UPDATE harness.question_watch SET off_at = NULL, off_by = NULL, off_with = NULL WHERE question_id = ${id}::uuid`;
-    await db.sql`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`; await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE partner_content_pool SET active = true`;
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE partner_content_pool SET active = true`;
     const again = await questionChecker.takeOut(id, 'Ada');
     await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`; await db.sql`UPDATE room_pool SET enabled = false WHERE item_id = ${pool}`;
     await db.sql`UPDATE partner_content_pool SET active = false WHERE game_id = 'countdown'`;

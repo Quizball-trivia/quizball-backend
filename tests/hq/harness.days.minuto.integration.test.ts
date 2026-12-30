@@ -583,6 +583,27 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     expect((await building!).built).toHaveLength(1);
   }, 30_000);
 
+  it('a goal held back for a broken word stops no day', async () => {
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = 'minuto'`;
+    await db.sql`DELETE FROM harness.day_rounds WHERE game = 'minuto'`;
+    await db.sql`DELETE FROM harness.minuto_candidates`;
+    await policy('days.minuto.store', true);
+    const goals = [...Array.from({ length: 5 }, (_, k) => inventedGoal(9880 + k, 'easy')), ...Array.from({ length: 4 }, (_, k) => inventedGoal(9890 + k, 'medium')),
+      ...Array.from({ length: 2 }, (_, k) => inventedGoal(9896 + k, 'hard'))];
+    const { rows } = mod.parseCandidates({ game: 'minuto', items: goals.map((g) => candidateItem(g)) }, { minFame: 0 });
+    await db.sql.begin((tx) => mod.loadCandidates(tx as never, rows, { write: true }));
+    for (const g of goals) {
+      await db.sql`INSERT INTO harness.day_rounds (game, difficulty, subject, subject_key) VALUES ('minuto', ${g.tier}, ${g.scorer.name.en}, ${keyOf(g)})`;
+      await finish(keyOf(g), g);
+    }
+    // A Latin letter inside a Russian word.
+    await db.sql`UPDATE harness.day_rounds SET localized = jsonb_set(localized, '{home,ru}', ${db.sql.json('Лун\u0061рск')}) WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
+    const { built } = await dayBuilder.build('minuto', 'test');
+    expect(built).toHaveLength(1);
+    const [held] = await db.sql<Array<{ status: string; note: string | null }>>`SELECT status, note FROM harness.day_rounds WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
+    expect(held).toMatchObject({ status: 'ready', note: expect.stringContaining('not a word of the language') });
+  }, 30_000);
+
   it('plans again after dropping a round under the lock, so a stale substitution decision never costs a day', async () => {
     // A clean Minuto queue (days stored so far stay).
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = 'minuto'`;

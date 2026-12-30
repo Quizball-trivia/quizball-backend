@@ -7,7 +7,7 @@ import { asciiDigits, goalSchema, nameProblem, namesMinuteValue, type MinutoGoal
 
 export { nameProblem, namesMinuteValue };
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
-import { brokenNote, brokenTexts } from '../questions/broken-words.js';
+import { BROKEN_NOTE, brokenNote, brokenTexts } from '../questions/broken-words.js';
 
 // The Day Builder for Minuto ("What Minute?"): a day is ten famous goals and the player guesses the minute of each.
 // A round here is one goal. No agent writes a goal: each comes from harness.minuto_candidates (goals two sources
@@ -515,7 +515,8 @@ export async function minutoDay(
   const next = addDays(last.day, 1);
   let dropped = 0;
   const usable = await usableGoals(tx, ready, async (row, why) => {
-    dropped++;
+    // One held back for a word stays ready (harness.days.ts) and the plan was made without it: planning again would meet it for ever.
+    if (!why.includes(BROKEN_NOTE)) dropped++;
     await drop(row, why);
   });
   // A round that could not be stored was dropped: what easy has (or has not) run out of, and so the plan, may change

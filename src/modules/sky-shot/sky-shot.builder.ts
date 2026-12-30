@@ -1,14 +1,12 @@
 import type { Request, Response } from 'express';
 import type { Sql } from 'postgres';
-import { setImmediate as yieldToGames } from 'node:timers/promises';
 import { z } from 'zod';
 import { config } from '../../core/config.js';
 import { ConflictError } from '../../core/errors.js';
-import { loadIndex } from '../../core/index-build.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { sql } from '../../db/index.js';
 import { KICKS_PER_DAY } from './sky-shot.rules.js';
-import { playableSteps, type LibraryQuestion } from './sky-shot.seed.js';
+import { countUnused } from './sky-shot.seed.js';
 
 // The Sky Shot builder is a worker on the HQ server: it makes new questions (Opus writes, two separate Opus reads review)
 // and loads the approved ones into the library. HQ sees what it is doing and can ask it for more.
@@ -76,34 +74,6 @@ export async function builderStatus(db: Db = sql, now: Date = new Date()): Promi
   if (!(await present(db, 'sky_shot_builder_status'))) return null;
   const [status] = await db<Array<{ seen_at: Date; doing: string; detail: Record<string, unknown> }>>`SELECT seen_at, doing, detail FROM sky_shot_builder_status WHERE id = 1`;
   return status ? { seenAt: status.seen_at.toISOString(), running: now.getTime() - status.seen_at.getTime() < SILENT_MS, doing: status.doing, detail: status.detail } : null;
-}
-
-/** Whether a question may be played, by its id and content: checking one takes milliseconds, and there are hundreds. */
-let playable = new Map<string, boolean>();
-const CHECK_AT_ONCE = 5;
-
-/** How many ready questions no day holds yet. Only new or changed ones are read and checked, a few at a time: all of them in one go held every game on the server up for seconds. */
-async function countUnused(db: Db): Promise<number> {
-  const rows = await db<Array<{ id: string; hash: string }>>`
-    SELECT q.id, md5(q.content::text) AS hash FROM sky_shot_questions q WHERE q.status = 'ready'
-      AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
-  const known = playable;
-  const next = new Map<string, boolean>();
-  const unread: string[] = [];
-  for (const { id, hash } of rows) {
-    const verdict = known.get(`${id}:${hash}`);
-    if (verdict === undefined) unread.push(id); else next.set(`${id}:${hash}`, verdict);
-  }
-  for (let at = 0; at < unread.length; at += CHECK_AT_ONCE) {
-    const questions = await db<Array<LibraryQuestion & { hash: string }>>`
-      SELECT id, content, md5(content::text) AS hash FROM sky_shot_questions WHERE id = ANY(${unread.slice(at, at + CHECK_AT_ONCE)}) AND status = 'ready'`;
-    for (const question of questions) {
-      await yieldToGames();
-      next.set(`${question.id}:${question.hash}`, await loadIndex(playableSteps(question)));
-    }
-  }
-  playable = next;
-  return [...next.values()].filter(Boolean).length;
 }
 
 const counting = new WeakMap<Db, { since: number; count: Promise<number> }>();

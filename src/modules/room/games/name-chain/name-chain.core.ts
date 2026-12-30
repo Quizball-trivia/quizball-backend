@@ -94,14 +94,19 @@ export function warmStarts(universe: Universe): Promise<void> {
       let letters = answersByLetter.get(universe);
       if (!letters) answersByLetter.set(universe, (letters = new Map()));
       const known: Record<StartBucket, Set<string>> = { 0: new Set(), 1: new Set() };
-      for (const letter of universe.alphabet) {
-        const answers = new Set<string>();
-        await inSlices(universe.starting(letter), (pid) => {
-          if (answersFor(universe, letter, pid)) answers.add(pid);
-          if (universe.player(pid)!.fame >= START_MIN_FAME) known[startBucket(pid)].add(pid);
-        });
-        if (!letters.has(letter)) letters.set(letter, answers);
-      }
+      const answers = new Map<string, Set<string>>();
+      // One run over all letters: the pauses count across them.
+      const all = function* (): Generator<[string, string]> {
+        for (const letter of universe.alphabet) {
+          answers.set(letter, new Set());
+          for (const pid of universe.starting(letter)) yield [letter, pid];
+        }
+      };
+      await inSlices(all(), ([letter, pid]) => {
+        if (answersFor(universe, letter, pid)) answers.get(letter)!.add(pid);
+        if (universe.player(pid)!.fame >= START_MIN_FAME) known[startBucket(pid)].add(pid);
+      });
+      for (const [letter, found] of answers) if (!letters.has(letter)) letters.set(letter, found);
       let pools = startPools.get(universe);
       if (!pools) startPools.set(universe, (pools = new Map()));
       for (const bucket of [0, 1] as const) {

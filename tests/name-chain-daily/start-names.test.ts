@@ -57,6 +57,18 @@ describe('name chain: starting names worked out before anybody plays', () => {
     expect(ticks).toBeGreaterThan(5);
   });
 
+  it('pauses also when no single letter is long', async () => {
+    const universe = buildUniverse('r', rows(100));
+    const wait = () => { const end = performance.now() + 0.25; while (performance.now() < end); };
+    const slow = { ...universe, alphabet: universe.alphabet, player: (pid: string) => { wait(); return universe.player(pid); } };
+    let ticks = 0;
+    const timer = setInterval(() => { ticks += 1; }, 1);
+    await warmStarts(slow);
+    clearInterval(timer);
+    expect(Math.max(...universe.alphabet.map((letter) => universe.starting(letter).length)) * 0.5).toBeLessThan(15);
+    expect(ticks).toBeGreaterThan(2);
+  });
+
   it('under a move asks for them once, and the second try has them', async () => {
     const day = { day: '2026-01-01', number: 1, contentVersion: 1, release: 'r', seed: 1, universe: buildUniverse('r', rows(500)) };
     const missing = await dayForRun(day, newState()).catch((error: unknown) => error);

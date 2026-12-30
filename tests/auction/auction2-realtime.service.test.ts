@@ -1563,6 +1563,41 @@ describe('auction 2.0 realtime', () => {
     expect(done!.currentLot!.winningBid).toBe(Math.max(...Object.values(done!.currentLot!.sealed!).map((entry) => entry.amount)));
   });
 
+  it('the last deal live: his choice alone, the mystery player kept secret, no bids, and matches without it unchanged', async () => {
+    const { config } = await import('../../src/core/config.js');
+    const before = config.AUCTION_LAST_DEAL_ENABLED;
+    config.AUCTION_LAST_DEAL_ENABLED = true;
+    try {
+      const connected = new Map<string, any[]>();
+      const { io, emitted } = makeIo(connected);
+      const { socket, raw, sent } = makeSocket('u1');
+      connected.set('u1', [raw]);
+      const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
+      raw.data.matchId = started.matchId;
+      timers.pending.delete(`auction2_disconnect:${started.matchId}:u1`);
+      // The others buy their players; u1 passes on everything, so sooner or later a line is his alone.
+      const open = await runUntil(io, started.matchId, (state) => Boolean(state?.phase === 'bidding' && state.currentLot!.deal?.seatId === 'seat-human-1'));
+      const lot = open!.currentLot!;
+      const mystery = lot.deal!.mystery.footballer;
+      const told = emitted.filter((entry) => entry.payload?.state?.currentLot?.lotId === lot.lotId).at(-1)!;
+      expect(JSON.stringify(told.payload.state.currentLot)).not.toContain(mystery.name);
+      await service.handleAuction2Bid(io, socket, { matchId: started.matchId, lotId: lot.lotId, amount: 3_000_000 });
+      expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_bid_failed' } });
+      await service.handleAuction2Deal(io, socket, { matchId: started.matchId, lotId: 'another', pick: 'named' });
+      expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_lot_closed' } });
+      await service.handleAuction2Deal(io, socket, { matchId: started.matchId, lotId: lot.lotId, pick: 'named' });
+      const done = store.states.get(started.matchId) as Auction2MatchState;
+      expect(done).toMatchObject({ phase: 'lot_result', currentLot: { winnerSeatId: 'seat-human-1', winningBid: lot.deal!.named.price, deal: { pick: 'named' } } });
+      // Chosen is chosen.
+      await service.handleAuction2Deal(io, socket, { matchId: started.matchId, lotId: lot.lotId, pick: 'mystery' });
+      expect(sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_lot_closed' } });
+      const finished = await runUntil(io, started.matchId, (state) => state?.phase === 'tactics' || state?.phase === 'tournament');
+      expect(finished!.completedLots.some((entry) => entry.deal?.pick)).toBe(true);
+    } finally {
+      config.AUCTION_LAST_DEAL_ENABLED = before;
+    }
+  });
+
   it('refuses a league speed in ranked, and says a bought emote only for someone who has it', async () => {
     const connected = new Map<string, any[]>();
     const { io, emitted } = makeIo(connected);

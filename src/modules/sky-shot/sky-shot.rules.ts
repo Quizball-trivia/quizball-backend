@@ -294,8 +294,8 @@ export interface PublicKick {
   /** The answer most players would give (the best known one), unless it is the one found. */
   obvious: string | null;
   /**
-   * Up to RARER_SHOWN answers of the rarest tier, best known first: what a 100-point kick looks like. Null for a guest
-   * while the day is open: they could sign in and play the same questions for rank.
+   * Up to RARER_SHOWN answers of the rarest tier, best known first: what a 100-point kick looks like. Null for everyone
+   * while the day is open, a finished ranked run included: a second account could play the same questions with them.
    */
   rarest: string[] | null;
 }
@@ -355,7 +355,7 @@ export function publicState(
       points: kick.pts,
       total: prompt ? prompt.answers.length : null,
       obvious: obvious && obvious.id !== kick.aid ? textIn(obvious.name, locale) : null,
-      rarest: prompt && (extra.ranked || extra.disclose) ? rarestOf(prompt, kick.aid).map((a) => textIn(a.name, locale)) : null,
+      rarest: prompt && extra.disclose ? rarestOf(prompt, kick.aid).map((a) => textIn(a.name, locale)) : null,
     };
   };
   const current = prompts?.[s.r] ?? null;

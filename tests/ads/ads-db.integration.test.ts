@@ -1347,6 +1347,47 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 7000 });
     });
 
+    it('never takes the owed match from credit given after the refund, whatever comes back first', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      // Rejected once before the refund, so its first hold is old; its next one is not.
+      const again = await draft(a, { markets: ['ge'], budgetCents: 7000 });
+      await adsCampaigns.submit(a.owner.id, again.id);
+      await adsCampaigns.reject(staffId, again.id, 'logo');
+      const first = await draft(a, { budgetCents: 20000 }); // of the $300 credit
+      const second = await draft(a, { markets: ['gb'], budgetCents: 10000 }); // the rest of it
+      await adsCampaigns.submit(a.owner.id, first.id);
+      await adsCampaigns.submit(a.owner.id, second.id);
+      await t.refund(refunded(20000)); // $200 of match owed, all credit held
+      await adsAdmin.credit(staffId, a.id, 12000, 'test');
+      const later = await draft(a, { markets: ['ge'], budgetCents: 5000 });
+      await adsCampaigns.submit(a.owner.id, later.id);
+      await adsCampaigns.patch(a.owner.id, again.id, { name: 'Without the logo' });
+      await adsCampaigns.submit(a.owner.id, again.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 0 });
+      // $100 of the debt is collected; the campaigns paid with the new credit still come back whole.
+      await adsCampaigns.cancel(a.owner.id, second.id);
+      await adsCampaigns.cancel(a.owner.id, later.id);
+      await adsCampaigns.cancel(a.owner.id, again.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 12000 });
+      await adsCampaigns.cancel(a.owner.id, first.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 12000 + 10000 });
+    });
+
+    it('lets a cancellation and a Stripe event about the same company run at once', async () => {
+      for (let i = 0; i < 12; i += 1) {
+        const a = await advertiser();
+        const t = await cardTopup(a);
+        await t.paid(noReversals);
+        const c = await draft(a, { budgetCents: 30000 });
+        await adsCampaigns.submit(a.owner.id, c.id);
+        await t.refund(refunded(10000));
+        await Promise.all([t.refund(refunded(20000)), adsCampaigns.cancel(a.owner.id, c.id), t.refund(refunded(20000))]);
+        expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 0, creditCents: 10000 });
+      }
+    });
+
     it('gives match credit restored by a won dispute an end date when its own has passed', async () => {
       const a = await advertiser();
       const t = await cardTopup(a);

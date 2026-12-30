@@ -35,6 +35,16 @@ export async function lockAdvertiser(tx: Tx, advertiserId: string): Promise<Lock
   return row;
 }
 
+/**
+ * The advertiser lock for giving held money back. `releaseHold` may write a row that points at a card top-up, which
+ * takes a lock on that top-up, so the top-ups are locked first: a Stripe event locks its top-up and then the advertiser,
+ * and the other order could leave the two waiting for each other.
+ */
+export async function lockAdvertiserForRelease(tx: Tx, advertiserId: string): Promise<LockedAdvertiser> {
+  await tx`SELECT id FROM ads.topups WHERE advertiser_id = ${advertiserId} AND method = 'card' ORDER BY id FOR KEY SHARE`;
+  return lockAdvertiser(tx, advertiserId);
+}
+
 export async function balanceOf(db: Db, advertiserId: string): Promise<Balance> {
   const [row] = await db<Array<{ cash: number; credit: number }>>`
     SELECT coalesce(sum(cash_cents), 0)::float8 AS cash, coalesce(sum(credit_cents), 0)::float8 AS credit
@@ -114,8 +124,9 @@ export async function grantCredit(
 
 /**
  * Match credit of a refunded or disputed top-up that could not be taken back at the time, because a campaign held it.
- * Taken now, from the credit campaign `campaignId` gives back, up to `limitCents`, and only when its budget was held
- * before the payment was returned: credit given to the company later is not this debt. It is an ordinary `refund` row of that top-up, so a
+ * Taken now, from the credit campaign `campaignId` gives back, up to `limitCents`, and only when its budget (the latest
+ * hold: a rejected campaign can be sent again) was held before the card got money back: credit given to the company
+ * later is not this debt. It is an ordinary `refund` row of that top-up, so a
  * later refund or a won dispute still works out the right total. Returns what was taken.
  */
 async function takeBackOwedMatch(tx: Tx, advertiserId: string, campaignId: string, limitCents: number): Promise<number> {
@@ -127,7 +138,7 @@ async function takeBackOwedMatch(tx: Tx, advertiserId: string, campaignId: strin
       LEFT JOIN ads.ledger r ON r.topup_id = t.id AND r.kind = 'refund'
      WHERE m.advertiser_id = ${advertiserId} AND m.kind = 'match_credit'
      GROUP BY t.id, m.id
-    HAVING max(r.created_at) >= (SELECT min(h.created_at) FROM ads.ledger h WHERE h.campaign_id = ${campaignId} AND h.kind = 'hold')`;
+    HAVING max(r.created_at) FILTER (WHERE r.cash_cents < 0) >= (SELECT max(h.created_at) FROM ads.ledger h WHERE h.campaign_id = ${campaignId} AND h.kind = 'hold')`;
   if (!match) return 0;
   const owed = Math.round((match.match * match.cash) / match.amount) - match.credit;
   const taken = Math.min(owed, limitCents);
@@ -143,7 +154,7 @@ async function takeBackOwedMatch(tx: Tx, advertiserId: string, campaignId: strin
  * Give held money back (all of it, or what a closed campaign did not spend). Returned credit keeps the end date it had: a hold is not a way to
  * outlast it. If that date has passed meanwhile (or the credit was the last and its date was cleared), the returned
  * credit gets a short grace of RETURNED_CREDIT_GRACE_DAYS, never a fresh term. Match credit still owed from a refunded
- * top-up is taken out of what comes back.
+ * top-up is taken out of what comes back. The caller locks the advertiser with `lockAdvertiserForRelease`.
  */
 export async function releaseHold(
   tx: Tx,

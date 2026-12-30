@@ -14,7 +14,7 @@ import type { Json } from '../../db/types.js';
 import { sql } from '../../db/index.js';
 import { assertNotBlocked, assertVerified, requireCampaignMember, requireMember } from './ads.access.js';
 import { adsEmails } from './ads.emails.js';
-import { balanceOf, lockAdvertiser, releaseHold, sweepExpiredCredit, writeLedger, type LockedAdvertiser } from './ads.money.js';
+import { balanceOf, lockAdvertiser, lockAdvertiserForRelease, releaseHold, sweepExpiredCredit, writeLedger, type LockedAdvertiser } from './ads.money.js';
 import { cellSpendCents, paceOf, quote, QuoteInputError, settleHold, splitPayment, type PlannedCell, type Quote, type QuoteInput } from './ads.pricing.js';
 import { getRateCard, inTx, loadRateCard, refreshInventorySoon, type Db } from './ads.rate-card.js';
 import type { CreateCampaignBody, PatchCampaignBody, QuoteBody } from './ads.schemas.js';
@@ -467,7 +467,7 @@ export const adsCampaigns = {
         return detail(tx, row);
       }
       if (campaign.status === 'done') throw new ConflictError('A finished campaign cannot be cancelled');
-      const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+      const advertiser = await lockAdvertiserForRelease(tx, campaign.advertiser_id);
       const started = campaign.status !== 'review' && campaign.starts_on !== null && campaign.starts_on <= today;
       if (started) {
         await settleInTx(tx, campaign, advertiser, 'cancelled', now, userId);
@@ -674,7 +674,7 @@ export const adsCampaigns = {
       if (campaign.status === 'rejected') return { row: campaign, changed: false };
       const notStarted = campaign.status === 'scheduled' && campaign.starts_on !== null && campaign.starts_on > today;
       if (campaign.status !== 'review' && !notStarted) throw new ConflictError('Only a campaign that has not started can be rejected');
-      const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+      const advertiser = await lockAdvertiserForRelease(tx, campaign.advertiser_id);
       await releaseHold(tx, advertiser, {
         campaignId, cashCents: campaign.cash_cents, creditCents: campaign.credit_cents,
         note: `Not approved: ${campaign.name}`, createdBy: staffId,
@@ -704,7 +704,7 @@ export async function releaseUnreviewed(campaignId: string, now: Date = new Date
   const released = await inTx(async (tx) => {
     const campaign = await lockCampaign(tx, campaignId);
     if (campaign.status !== 'review' || !campaign.starts_on || campaign.starts_on > today) return null;
-    const advertiser = await lockAdvertiser(tx, campaign.advertiser_id);
+    const advertiser = await lockAdvertiserForRelease(tx, campaign.advertiser_id);
     await releaseHold(tx, advertiser, {
       campaignId, cashCents: campaign.cash_cents, creditCents: campaign.credit_cents,
       note: `Not reviewed in time: ${campaign.name}`, createdBy: null,

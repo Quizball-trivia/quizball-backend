@@ -1,3 +1,4 @@
+import { inSlices } from '../../core/index-build.js';
 import { contentFreshness, type ContentFreshness } from '../../core/content-freshness.js';
 
 export interface ContentSource<Row> {
@@ -29,21 +30,24 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
 ): ContentStore<Day> {
   let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number } | null = null;
   let inflight: Promise<ReadonlyMap<string, Day>> | null = null;
+  /** Counts invalidate(): one that comes while the days are being read must not be lost when they arrive. */
+  let asked = 0;
   const freshness = opts.freshness ?? contentFreshness;
 
   async function refresh(): Promise<ReadonlyMap<string, Day>> {
+    const askedBefore = asked;
     const fingerprint = await source.fingerprint();
     if (cached && cached.fingerprint === fingerprint) {
       cached.checkedAt = opts.now();
       return cached.index;
     }
     const days = new Map<string, Day>();
-    for (const row of await source.load()) {
+    await inSlices(await source.load(), (row) => {
       const day = index(row);
       if (day) days.set(row.day, day);
       else opts.log.error({ day: row.day }, `${opts.label} day has malformed content; it is not served`);
-    }
-    cached = { fingerprint, index: days, checkedAt: opts.now() };
+    });
+    cached = { fingerprint, index: days, checkedAt: asked === askedBefore ? opts.now() : Number.NEGATIVE_INFINITY };
     return days;
   }
 
@@ -73,6 +77,7 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
       }
     },
     invalidate() {
+      asked += 1;
       if (cached) cached.checkedAt = Number.NEGATIVE_INFINITY;
     },
   };

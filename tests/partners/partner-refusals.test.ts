@@ -2,7 +2,7 @@ import 'express-async-errors';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
-import request from 'supertest';
+import { loopbackRequest } from '../http/loopback-server.js';
 
 const analytics = vi.hoisted(() => ({ trackEvent: vi.fn() }));
 vi.mock('../../src/core/analytics.js', () => ({ trackEvent: analytics.trackEvent }));
@@ -54,7 +54,7 @@ afterEach(() => useConfig(null));
 describe("the partner's server", () => {
   it('a refused body names the field and never its content', async () => {
     useConfig(config(HERE));
-    const res = await request(app()).post('/sessions/init').set('x-api-key', KEY).send({ ...valid, language: 'SECRET_LANG' });
+    const res = await (await loopbackRequest(app())).post('/sessions/init').set('x-api-key', KEY).send({ ...valid, language: 'SECRET_LANG' });
     expect(res.status).toBe(400);
     expect(await events()).toEqual([{ ...machineEvent, reason: 'invalid_request', status: 400, route: '/sessions/init', contentType: 'application/json', field: 'language', issue: 'invalid_enum_value' }]);
     expect(JSON.stringify(analytics.trackEvent.mock.calls)).not.toContain('SECRET');

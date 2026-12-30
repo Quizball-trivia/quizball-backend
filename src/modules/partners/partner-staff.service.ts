@@ -61,8 +61,8 @@ async function memberRows(db: Db, config: PartnerConfig, userId?: string): Promi
 
 let authUsersReadable: boolean | null = null;
 
-/** Supabase's last sign-in per staff user. Not every database has (or grants) auth.users: then there is none. */
-async function lastSignIns(userIds: string[]): Promise<Map<string, Date>> {
+/** Supabase's last sign-in per user (provider = 'supabase'). Not every database has (or grants) auth.users: then there is none. */
+export async function fetchStaffLastSignIns(userIds: string[]): Promise<Map<string, Date>> {
   if (userIds.length === 0 || authUsersReadable === false) return new Map();
   try {
     const [{ present }] = await sql<{ present: boolean }[]>`SELECT to_regclass('auth.users') IS NOT NULL AS present`;
@@ -99,7 +99,7 @@ function toMember(row: MemberRow, lastSignIn: Date | undefined): PartnerStaffMem
 }
 
 async function withSignIns(rows: MemberRow[]): Promise<PartnerStaffMember[]> {
-  const signIns = await lastSignIns(rows.map((r) => r.user_id));
+  const signIns = await fetchStaffLastSignIns(rows.map((r) => r.user_id));
   return rows.map((r) => toMember(r, signIns.get(r.user_id)));
 }
 
@@ -122,7 +122,7 @@ async function audit(
             ${before === null ? null : tx.json(before as never)}, ${after === null ? null : tx.json(after as never)})`;
 }
 
-interface CandidateRow {
+export interface CandidateAccountRow {
   id: string;
   email: string | null;
   role: string;
@@ -135,14 +135,20 @@ interface CandidateRow {
   pending_deletion_at: Date | null;
 }
 
-function ineligibility(user: CandidateRow): string | null {
-  if (user.role === 'admin') return 'This is a Quizball admin account; admins already see the Freecroco section';
+export function accountIneligibility(
+  user: CandidateAccountRow,
+  opts?: { adminMessage?: string; allowedRoles?: readonly string[]; roleMessage?: string },
+): string | null {
+  if (user.role === 'admin') {
+    return opts?.adminMessage ?? 'This is a Quizball admin account; admins already see the Freecroco section';
+  }
   if (user.partner_slug !== null) return 'This is a partner player account';
   if (user.is_ai || user.is_guest) return 'This is not a registered account';
   if (user.is_deleted || user.deleted_at) return 'This account was deleted';
   if (user.pending_deletion_at) return 'This account is being deleted';
   if (user.is_banned) return 'This account is banned';
-  if (user.role !== 'user' && user.role !== 'partner_staff') return 'This account cannot be made partner staff';
+  const allowed = opts?.allowedRoles ?? ['user', 'partner_staff'];
+  if (!allowed.includes(user.role)) return opts?.roleMessage ?? 'This account cannot be made partner staff';
   return null;
 }
 
@@ -155,11 +161,11 @@ async function enroll(
   role: StaffRole,
   account: StaffAddResult['account'],
 ): Promise<void> {
-  const [user] = await tx<CandidateRow[]>`
+  const [user] = await tx<CandidateAccountRow[]>`
     SELECT id, email, role, partner_slug, is_guest, is_ai, is_banned, is_deleted, deleted_at, pending_deletion_at
     FROM users WHERE id = ${userId} FOR UPDATE`;
   if (!user) throw new PartnerError('not_found');
-  const problem = ineligibility(user);
+  const problem = accountIneligibility(user);
   if (problem) throw new PartnerError('staff_not_eligible', problem);
   const [existing] = await tx`
     SELECT 1 FROM partner_operator_memberships WHERE partner_slug = ${config.slug} AND user_id = ${userId}`;

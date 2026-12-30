@@ -6,7 +6,10 @@ import { SHOW_PACK_SLUGS } from '../weekend-league/show-packs/show-pack.js';
 import { cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { DAY_GAMES } from './harness.days.js';
 import { CARD_DETECTIVE, cardPool, poolSays } from './harness.days.cards.js';
+import { byNewGame } from '../games/new-games.js';
+import { codeOf } from '../new-games/new-games.code.js';
 import { isDrawnGame } from './harness.days.drawn.js';
+import { newDayReader } from './harness.days.new.js';
 import { GAMES, type GameGroup, type GameState } from './harness.games.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, type RunwayRow } from './harness.runway.js';
 
@@ -41,6 +44,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'zone-match': { content: 'Multiple-choice questions by category, and number questions about the same category', madeIn: 'hq', how: 'Multiple-choice questions come from the question bank and the Kick Off Writer; number questions are counted from match data or taken from the question bank. Two AI checkers of different makers must agree before any goes live; the daily check keeps checking and adding', shares: [BANK], ranked: true, pool: 'A private pool of questions per category' },
   'football-grid': { content: '3×3 boards: three rows, three columns, and every footballer who fits each square', madeIn: 'hand', how: 'Boards were built once from public football data by a script; their answers grow every night from the football database, and a right answer our list does not know is looked up while the player waits', shares: ['Daily Tic Tac Toe'], pool: 'A pool of boards' },
   auction: { content: 'Packs of footballers', madeIn: 'hand', how: 'Packs a person puts together; every day a program compares each footballer with the football database, corrects his clubs and brings in new ones; positions, values and ratings are worked out from our records. The older Auction, still in old phone apps, uses clue cards', shares: [], pool: 'Packs of footballers' },
+  'football-treble': { content: 'Footballers on sale in each league, with their points, and questions from the question bank', madeIn: 'hq', how: 'A program compares the footballers with the football database every day and proposes a new list when one left his club; code checks it, the Quality Reader reads it. The questions are those of the question bank', shares: [BANK], pool: 'One list of footballers' },
   buscaminas: { content: 'Five rounds of 16 player cards', madeIn: 'hq', how: 'HQ makes each day itself from the rounds a person loaded, the checked Tic Tac Toe answers and the footballers’ career pages, and keeps a month ahead', shares: ['Friend duels', 'Football Tic Tac Toe'] },
   pistas: { content: 'Ten footballers, ten clues each', madeIn: 'hq', how: 'Day Builder, Fact Checker, Localizer', shares: ['Friend duels'] },
   minuto: { content: 'Ten goals a day', madeIn: 'hq', how: 'Day Builder picks goals, Fact Checker, Localizer', shares: ['Friend duels'] },
@@ -56,7 +60,7 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   'sky-shot': { content: 'Seven questions, each with its answers by rarity', madeIn: 'hq', how: 'The Sky Shot builder writes questions and answers, two separate AI readers check each one, and days of seven are built from the good ones; HQ shows every answer with its source', shares: [] },
   'name-chain': { content: 'A starting footballer', madeIn: 'hq', how: 'HQ draws each day itself from the footballer data and keeps a month ahead', shares: ['Played for Both', 'the footballer data'] },
   'grid-daily': { content: 'One Tic Tac Toe board', madeIn: 'hq', how: 'HQ picks each day’s board itself from the Tic Tac Toe pool and keeps a month ahead', shares: ['Football Tic Tac Toe'] },
-  'daily-challenges': { content: 'Questions by type', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves. Missing XI and Pass Chain are made by scripts a person runs', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
+  'daily-challenges': { content: 'Questions by type', madeIn: 'hq', how: 'The Daily questions maker takes some of the waiting drafts each day; agents judge, answer, fact-check, translate and read each one, and the good ones go live by themselves. The line-ups of Missing XI come from the football database and the match pages every day, and are checked the same way. The puzzles of Pass Chain are built from the careers in the football database every day, and are checked the same way', shares: [BANK, 'Partner games'], pool: 'Drawn on the day from the question bank' },
   aproximado: { content: 'Number questions about football', madeIn: 'hq', how: 'HQ takes the good, checked number questions of Kick Off by itself, beside an older set a person loaded from match data', shares: ['Kick Off'], pool: 'A pool of questions' },
   'party-quiz': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: ['Old Kickoff (phone app)'], pool: 'Drawn from the question bank' },
   duels: { content: 'Rounds of the daily games', madeIn: 'hq', how: 'HQ takes the rounds of daily games played more than a month ago that the Quality Reader calls good, beside a set per game a person loaded for duels only', shares: ['Minesweeper', 'What Minute?', 'Who Am I?', 'Last Answer Standing'], pool: 'A pool per game' },
@@ -66,10 +70,11 @@ export const CONTENT_FACTS: Readonly<Record<string, ContentFacts>> = {
   orshabatoba: { content: 'A pack of questions for each show', madeIn: 'hq', how: 'Built from the question bank, Show Checker, then a person approves', shares: [BANK] },
   'weekend-league': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Uses the question bank', shares: [BANK], pool: 'Drawn from the question bank' },
   'partner-games': { content: 'Questions from the question bank', madeIn: 'hq', how: 'Kickoff uses the question bank. The daily games draw from a set of their own: HQ adds the new Daily Challenges questions that fit them, beside what a person copied', shares: ['Old Kickoff (phone app)', 'Daily challenges'], pool: 'Drawn from the question bank' },
+  ...byNewGame((g) => ({ content: g.content, madeIn: 'hq' as const, how: g.how, shares: [...g.shares] })),
 };
 
 /** Games that play questions out of the question bank. */
-export const QUESTION_BANK_GAMES: ReadonlySet<string> = new Set(['ranked', 'friendly', 'daily-challenges', 'party-quiz', 'free-kicks', 'orshabatoba', 'weekend-league', 'partner-games']);
+export const QUESTION_BANK_GAMES: ReadonlySet<string> = new Set(['ranked', 'friendly', 'daily-challenges', 'party-quiz', 'free-kicks', 'orshabatoba', 'weekend-league', 'partner-games', 'football-treble']);
 
 /** A day in a game's calendar. 'off' = the game has nothing that day by design (a weekly show, or past its calendar's end). */
 export type DayState = 'live' | 'ready' | 'waiting' | 'making' | 'none' | 'off';
@@ -432,6 +437,7 @@ export const DAY_READERS: Readonly<Record<string, DayReader>> = {
     column: 'board',
     read: (p) => ({ languages: [], sections: [{ title: 'Board', lines: [p.reserved ? 'A board is reserved for this day and not published yet.' : 'A board from the Tic Tac Toe pool.'] }] }),
   },
+  ...byNewGame((g) => newDayReader(codeOf(g.key)!)),
 };
 
 /** Pure: the directory a day's ids are read from. A day of club pairs names footballers; a list or a category says its kind. */

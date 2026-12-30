@@ -9,7 +9,8 @@ const made = (day: string, keys: string[]): Reading['made'][number] =>
 const said = (day: string, i: number, over: Partial<Verdict> = {}): Verdict => ({ id: itemId(day, i), verdict: 'good', reasons: [], right: 50, doubt: '', why: '', ...over });
 const AT = '2027-02-20T00:00:00.000Z';
 const DAYS = [made('2027-03-01', ['a', 'b']), made('2027-03-02', ['c', 'd'])];
-const decideDays = (days: Reading['made'], answer: Verdict[], tries: ReadonlyMap<string, number>) => decide(withAnswer(days, answer, AT), tries);
+const decideDays = (days: Reading['made'], answer: Verdict[], tries: ReadonlyMap<string, number>, today: string | null = '2027-02-26') =>
+  decide(withAnswer(days, answer, AT), new Map([...tries].map(([day, n]) => [day, { n, lately: true }])), today);
 const fine = [said('2027-03-01', 0), said('2027-03-01', 1, { verdict: 'ok' }), said('2027-03-02', 0), said('2027-03-02', 1)];
 
 describe('what the Day Judge said decides which days are stored', () => {
@@ -29,12 +30,15 @@ describe('what the Day Judge said decides which days are stored', () => {
     expect(decideDays(DAYS, [], new Map()).store).toEqual([]);
   });
 
-  it('lets one weak puzzle pass rather than leave a day empty after three tries, never two and never an untrue one', () => {
+  it('lets one weak puzzle pass after three tries when players are three days away, never two and never an untrue one', () => {
     const weak = (i: number, over: Partial<Verdict> = {}) => said('2027-03-01', i, { verdict: 'weak', reasons: ['boring'], ...over });
     const day = [DAYS[0]!];
     const tries = (n: number) => new Map([['2027-03-01', n]]);
     expect(decideDays(day, [fine[0]!, weak(1)], tries(2)).store).toEqual([]);
     expect(decideDays(day, [fine[0]!, weak(1)], tries(3))).toMatchObject({ store: [{ day: '2027-03-01' }], let: [{ key: 'b' }], again: [] });
+    expect(decideDays(day, [fine[0]!, weak(1)], tries(9), '2027-02-25').store).toEqual([]);
+    // Made again though it is stored: the old day stays, so nothing is empty.
+    expect(decideDays(day, [fine[0]!, weak(1)], tries(9), null).store).toEqual([]);
     expect(decideDays(day, [weak(0), weak(1)], tries(9)).store).toEqual([]);
     expect(decideDays(day, [fine[0]!, weak(1, { doubt: 'He never played there' })], tries(9)).store).toEqual([]);
     expect(decideDays(day, [fine[0]!, said('2027-03-01', 1, { doubt: 'He never played there' })], tries(9)).store).toEqual([]);
@@ -44,7 +48,7 @@ describe('what the Day Judge said decides which days are stored', () => {
     const before = said('2027-03-01', 0, { why: 'Said before' });
     const [day] = withAnswer([{ ...DAYS[0]!, items: [{ ...DAYS[0]!.items[0]!, said: before }, DAYS[0]!.items[1]!] }], [said('2027-03-01', 0, { verdict: 'weak' }), said('2027-03-01', 1)]);
     expect(day!.items.map((i) => i.said?.why)).toEqual(['Said before', '']);
-    expect(decide([day!], new Map()).store).toHaveLength(1);
+    expect(decide([day!], new Map(), null).store).toHaveLength(1);
   });
 });
 

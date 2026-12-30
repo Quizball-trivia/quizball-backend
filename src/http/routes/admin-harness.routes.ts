@@ -19,6 +19,7 @@ import {
   refusedQuerySchema,
   reportsQuerySchema,
   transfersQuerySchema,
+  trebleListParamSchema,
   tryAnswerBodySchema,
   trialBodySchema,
   trialGameParamSchema,
@@ -46,6 +47,8 @@ import {
   categoryParamSchema,
   createRequestBodySchema,
   contentDayParamSchema,
+  hurtDayBodySchema,
+  undoHurtDayBodySchema,
   countryDaysQuerySchema,
   countryGameParamSchema,
   countryOrderParamSchema,
@@ -59,6 +62,8 @@ import {
   harnessController,
   itemActionBodySchema,
   itemParamSchema,
+  localDeskEditorAddBodySchema,
+  localDeskEditorParamSchema,
   policyKeyParamSchema,
   setDirectionBodySchema,
   marksQuerySchema,
@@ -113,6 +118,7 @@ router.get('/football/summary', harnessController.footballSummary);
 router.get('/football/people', validate({ query: footballPeopleQuerySchema }), harnessController.footballPeople);
 router.get('/football/clubs/:id', validate({ params: footballClubParamSchema }), harnessController.footballClub);
 router.put('/content/games/:game/:shelf/mark', validate({ params: gameItemsParamSchema, body: setMarkBodySchema }), harnessController.setMark);
+router.put('/content/treble-men/:list/on', validate({ params: trebleListParamSchema }), harnessController.putTrebleMen);
 router.get('/content/desk', harnessController.desk);
 router.get('/content/wishes/categories', validate({ query: wishCategoriesQuerySchema }), harnessController.wishCategories);
 router.post('/content/wishes', validate({ body: createWishBodySchema }), harnessController.createWish);
@@ -137,6 +143,9 @@ router.get('/agents/work', harnessController.agentsWork);
 router.get('/agents/:slug/work', validate({ params: agentSlugParamSchema }), harnessController.agentLatest);
 router.put('/agents/:slug/on', validate({ params: agentSlugParamSchema, body: switchMakerBodySchema }), harnessController.switchAgent);
 router.get('/content/map/:game/days/:day', validate({ params: contentDayParamSchema }), harnessController.contentDay);
+router.get('/hurt-days', harnessController.hurtDays);
+router.post('/hurt-days/:game/:day/remake', validate({ params: contentDayParamSchema, body: hurtDayBodySchema }), harnessController.remakeHurtDay);
+router.post('/hurt-days/:game/:day/undo', validate({ params: contentDayParamSchema, body: undoHurtDayBodySchema }), harnessController.undoHurtDay);
 router.get('/days', harnessController.days);
 router.get('/days/:game/rounds', validate({ params: dayGameParamSchema }), harnessController.dayRounds);
 router.post('/days/:game/build', validate({ params: dayGameParamSchema }), harnessController.buildDays);
@@ -158,6 +167,7 @@ router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: 
 router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);
 router.patch('/settings', validate({ body: updateHarnessSettingsBodySchema }), harnessController.updateSettings);
 router.put('/accounts/:id/email', validate({ params: seatParamSchema, body: setSeatEmailBodySchema }), harnessController.setSeatEmail);
+router.post('/accounts/refresh', harnessController.refreshAccounts);
 router.put('/policies/:key', validate({ params: policyKeyParamSchema, body: setPolicyBodySchema }), harnessController.setPolicy);
 
 router.put('/steering/:categoryId', validate({ params: categoryParamSchema, body: setSteeringBodySchema }), harnessController.setSteering);
@@ -186,5 +196,10 @@ router.post('/show/:id/swap', validate({ params: idParamSchema, body: swapShowQu
 router.post('/show/:id/new', validate({ params: idParamSchema }), harnessController.newShowPack);
 router.post('/show/:id/check', validate({ params: idParamSchema }), harnessController.checkShowPack);
 router.post('/show/:id/approve', validate({ params: idParamSchema, body: approveShowPackBodySchema }), harnessController.approveShowPack);
+
+// Admin-only management of Local Desk editors (mounted behind requireRole('admin') so editors always get 403).
+router.get('/local-desk-editors', harnessController.localDeskEditorsList);
+router.post('/local-desk-editors', validate({ body: localDeskEditorAddBodySchema }), harnessController.localDeskEditorsAdd);
+router.delete('/local-desk-editors/:userId', validate({ params: localDeskEditorParamSchema }), harnessController.localDeskEditorsDisable);
 
 export { router as adminHarnessRoutes };

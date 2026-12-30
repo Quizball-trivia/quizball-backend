@@ -1,0 +1,64 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildPlayerPreview,
+  checkNightlyOrderCap,
+  contentMarkShelf,
+  localDeskReviewBodySchema,
+  mapReviewToMark,
+  reportTargetForGame,
+} from '../../src/modules/harness/harness.local-desk.pure.js';
+import { consecutiveDaysFromTomorrow } from '../../scripts/local-desk-load.lib.js';
+
+describe('harness.local-desk.pure + Decisions 5, 6, L5, Step 3', () => {
+  it('L5: builds EN/KA previews and returns ALL accepted Countdown answers (never truncated to 6)', () => {
+    const countdownAnswers = Array.from({ length: 10 }, (_, idx) => ({
+      id: `a${idx}`,
+      display: { en: `Player ${idx + 1}`, ka: `მოთამაშე ${idx + 1}` },
+    }));
+    const cdPreview = buildPlayerPreview(
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        difficulty: 'medium',
+        prompt: { en: 'Top 10 Tarnwick scorers', ka: 'ტარნვიკის 10 საუკეთესო ბომბარდირი' },
+        payload: {
+          type: 'countdown_list',
+          prompt: { en: 'Top 10 Tarnwick scorers', ka: 'ტარნვიკის 10 საუკეთესო ბომბარდირი' },
+          answer_groups: countdownAnswers,
+        },
+      },
+      'en',
+    );
+    expect(cdPreview.listSample).toHaveLength(10);
+    expect(cdPreview.listSample?.[9]).toBe('Player 10');
+  });
+
+  it('Decision 6: tomorrow missing = 0 consecutive days even when 30 later days exist', () => {
+    const later30 = Array.from({ length: 30 }, (_, i) => {
+      const d = new Date(Date.parse('2027-01-05T00:00:00Z') + i * 86_400_000);
+      return d.toISOString().slice(0, 10);
+    });
+    expect(consecutiveDaysFromTomorrow(later30, '2027-01-01')).toBe(0);
+    expect(consecutiveDaysFromTomorrow(['2027-01-02', '2027-01-03', '2027-01-05'], '2027-01-01')).toBe(2);
+  });
+
+  it('B2 & B5: maps fact_wrong to hardStop + normal report target and scopes shelves by country', () => {
+    const bad = localDeskReviewBodySchema.parse({
+      game: 'moneyDrop',
+      market: 'ge',
+      action: 'not_good',
+      reason: 'fact_wrong',
+      note: 'Wrong year in invented prompt',
+    });
+    expect(mapReviewToMark(bad)).toMatchObject({ mark: 'bad', reasons: ['wrong'], hardStop: true });
+    expect(reportTargetForGame('moneyDrop')).toEqual({ game: 'ranked', shelf: 'bank' });
+    expect(reportTargetForGame('careerPath')).toEqual({ game: 'daily-challenges', shelf: 'types' });
+    expect(contentMarkShelf('ge')).toBe('home:ge');
+    expect(contentMarkShelf('tr')).toBe('home:tr');
+  });
+
+  it('Step 3: enforces nightly caps (5 per game+country, 20 total per night)', () => {
+    expect(checkNightlyOrderCap({ wanted: 5, usedTotalTonight: 15, usedForGameCountryTonight: 0 })).toBeNull();
+    expect(checkNightlyOrderCap({ wanted: 1, usedTotalTonight: 5, usedForGameCountryTonight: 5 })).toMatch(/max 5/i);
+    expect(checkNightlyOrderCap({ wanted: 3, usedTotalTonight: 19, usedForGameCountryTonight: 0 })).toMatch(/20/);
+  });
+});

@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import { registerBackgroundLoad } from '../../core/readiness.js';
 import {
   footballGridAddNames,
   normalizeFootballGridAnswer,
@@ -68,6 +69,7 @@ export const footballGridNamesakes: FootballGridNameUniverse = {
   },
   // Only a process that warms the index waits for it (tests and tools read the Grid releases alone, as before).
   pending: () => warmedAt > 0 && index === null && Date.now() - warmedAt < GATE_MS,
+  complete: () => index !== null,
 };
 
 /**
@@ -76,5 +78,6 @@ export const footballGridNamesakes: FootballGridNameUniverse = {
  */
 export function warmFootballGridNamesakes(): void {
   warmedAt = Date.now();
+  registerBackgroundLoad('grid-namesakes', () => index !== null || Date.now() - warmedAt >= GATE_MS);
   refreshIfDue();
 }

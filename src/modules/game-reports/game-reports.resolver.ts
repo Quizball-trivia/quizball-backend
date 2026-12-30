@@ -7,6 +7,9 @@ import { darts501DailyService } from '../darts501-daily/darts501-daily.service.j
 import { normalizeTyped } from '../footballers/footballers.text.js';
 import { gridDailyService } from '../grid-daily/grid-daily.service.js';
 import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
+import { newGameKeys } from '../games/new-games.js';
+import { codeOf } from '../new-games/new-games.code.js';
+import { drawnCard } from '../room/games/football-treble/football-treble.room.js';
 import { roomService } from '../room/room.service.js';
 import { sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.service.js';
 import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
@@ -29,7 +32,7 @@ export type Resolved = {
 export type Report = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'ref' | 'kind' | 'typed'>;
 
 /** The games with a day of parts, each asked by itself: part i is round i (in Codenames: the board of a language). */
-const DAYS_BY_PART = new Set(['buscaminas', 'minuto', 'pistas', 'dato-falso', 'shared-player', 'codenames']);
+const DAYS_BY_PART = new Set(['buscaminas', 'minuto', 'pistas', 'dato-falso', 'shared-player', 'codenames', ...newGameKeys]);
 /** A day that is one puzzle. HQ keeps what is said of it at its first part. */
 const DAYS_WHOLE = new Set(['tenable', 'darts501', 'conexiones']);
 /** Drawn from records, with no text of its own that could be wrong: kept with its day only. */
@@ -38,7 +41,7 @@ const DAYS_DRAWN = new Set(['draft', 'football-race', 'name-chain', 'grid-daily'
 /** The room games whose rounds come from the duels' pool. */
 const DUEL_POOL = new Set(['pistas', 'minuto', 'buscaminas', 'ultimo']);
 /** Room games whose items HQ has on no shelf of questions, or where a round is not one item. */
-const NO_SHELF = new Set(['football-race', 'draft', 'name-chain', 'codenames', 'career-path', 'countdown', 'football-treble']);
+const NO_SHELF = new Set(['football-race', 'draft', 'name-chain', 'codenames', 'career-path', 'countdown']);
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const NOTHING: Resolved = { item: null };
@@ -65,6 +68,8 @@ async function runOf(game: string, day: string, player: DailyPlayer): Promise<Ru
 const sizeOf = (value: unknown): number => (Array.isArray(value) ? value.length : 0);
 /** Pure: how many rounds of a daily run were in front of the player; a game that is one puzzle has one, once it was begun. */
 export function roundsOfRun(game: string, { state, done }: Pick<Run, 'state' | 'done'>): number {
+  const code = codeOf(game);
+  if (code) return code.seen(state);
   const begun = (yes: boolean) => (yes || done ? 1 : 0);
   switch (game) {
     case 'tenable': case 'darts501': return begun(Number(state.k ?? 0) > 0);
@@ -162,6 +167,7 @@ async function match(report: Report, player: DailyPlayer): Promise<Resolved | nu
        WHERE m.id = ${context}::uuid AND m.game = ${pool} AND s.user_id = ${seated(player)}`;
   if (!row) return null;
   if (game === 'zone-match') return kickOff(row, ref);
+  if (game === 'football-treble') return treble(context, row, ref);
   const shown = roundsOfMatch(row.state);
   if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;
   let subject: string | null = null;
@@ -186,6 +192,15 @@ function kickOff({ items, state }: { items: string[] | null; state: unknown }, r
   const at = gameState(state)?.match;
   if (!isObject(at)) return NOTHING;
   return [at.usedQuestionIds, at.usedNumericIds].some((ids) => Array.isArray(ids) && ids.includes(ref)) ? roomItem('zone-match', ref) : null;
+}
+
+/** Football Treble: its questions are the bank's, under names of this match only (c3, s12). One that was drawn in it. */
+async function treble(matchId: string, { items, state }: { items: string[] | null; state: unknown }, ref: string | undefined): Promise<Resolved | null> {
+  const board = gameState(state);
+  if (ref === undefined || items === null || !board) return NOTHING;
+  const [row] = await sql<Array<{ content: unknown }>>`SELECT content FROM room_match_content WHERE match_id = ${matchId}::uuid`;
+  const at = drawnCard(board, row?.content, ref);
+  return at === null ? null : bankItem(items[at]);
 }
 
 /** Online Tic Tac Toe: `round` is the square, and its item is the two clues that cross there. */
@@ -283,6 +298,9 @@ async function solo({ game, context, round, ref, kind }: Report, player: DailyPl
 }
 
 const MATCHES: Readonly<Record<string, typeof auction>> = { auction, 'football-grid': footballGrid, 'party-quiz': partyQuiz };
+const SOLO_GAMES = ['daily-challenges', 'guess-the-goal', 'free-kicks', 'squad-spin'] as const;
+/** The games a report can be followed to, by where they are played. A room or a duel is found by its own row, whatever game it is. */
+export const REPORTS_REACH = { daily: new Set(['sky-shot', ...DAYS_BY_PART, ...DAYS_WHOLE, ...DAYS_DRAWN]), match: new Set(Object.keys(MATCHES)), solo: new Set<string>(SOLO_GAMES) } as const;
 
 /**
  * What a report is about, found from what the reporter played. Null: they did not play it, did not get that far, there is

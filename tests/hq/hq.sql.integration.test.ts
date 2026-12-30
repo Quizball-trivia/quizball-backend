@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-// hq.repo runs against this suite's database (the linked-guest reconcile batch it starts after a pulse read).
+// hq.repo runs against this suite's database (the linked-guest reconcile batch).
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
 const logger = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 vi.mock('../../src/core/logger.js', () => ({ logger }));
-const { hqRepo, reconcileLinkedGuestsInBackground } = await import('../../src/modules/hq/hq.repo.js');
+const { reconcileLinkedGuestsInBackground } = await import('../../src/modules/hq/hq.repo.js');
 
 // Real-Postgres tests for the hq worker functions (claim / fire / finish /
 // reconcile / provider status). Opt-in: set HQ_SQL_TEST_DB_URL to a superuser
@@ -962,7 +962,7 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
         }
       }, 20_000);
 
-      it('the backend runs a batch after the pulse read, in its own transaction: a failed batch never fails the read', async () => {
+      it('a failed batch of the backend is only logged, and the next one does the work', async () => {
         const [state] = await sql`SELECT computed_from, complete_through, refreshed_at FROM hq.activity_rollup_state WHERE id`;
         const [{ d: D4 }] = await sql`SELECT ((now() AT TIME ZONE 'Asia/Tbilisi')::date - 4)::text AS d`;
         const [{ id: member }] = await sql`INSERT INTO public.users (nickname) VALUES ('t') RETURNING id`;
@@ -992,10 +992,7 @@ describe.skipIf(!ADMIN_URL)('hq SQL functions (real Postgres)', () => {
           await holder`SELECT pg_advisory_xact_lock(hashtext('hq.activity_days'))`;
           logger.warn.mockClear();
 
-          const started = Date.now();
-          const pulse = await hqRepo.pulse(7);
-          expect(Date.now() - started).toBeLessThan(3_000);
-          expect(pulse).toHaveProperty('metrics');
+          await reconcileLinkedGuestsInBackground();
           await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledWith(
             { err: expect.objectContaining({ code: '55P03' }) }, 'hq: linked-guest reconcile failed'), { timeout: 10_000 });
           expect(await dayRows()).toEqual([{ ident: `g:${session}`, user_id: null }]);

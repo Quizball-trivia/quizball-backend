@@ -1,5 +1,6 @@
 import type { TransactionSql } from 'postgres';
 import { sql } from '../../db/index.js';
+import { newGames } from '../games/new-games.js';
 import { tierFromRp } from '../ranked/season-rp-formula.js';
 import { AUCTION_ESTIMATE_MS, type PlayRow, type RollupRow } from './play-time.rules.js';
 
@@ -19,7 +20,8 @@ const RUN_TABLES = [
   'ultimo_runs', 'name_chain_runs', 'buscaminas_runs', 'minuto_runs', 'pistas_runs', 'conexiones_runs', 'dato_falso_runs',
   'codenames_runs', 'tenable_runs', 'football_race_runs', 'darts501_runs', 'draft_runs_budget', 'draft_runs_classic',
   'draft_runs_knowledge', 'draft_free_runs', 'grid_daily_runs', 'shared_player_runs',
-] as const;
+  ...newGames.map((g) => g.runs),
+];
 
 let runTables: Promise<string[]> | null = null;
 /** The run tables this database has with the needed columns (Draft's per-mode tables are not everywhere). Read once. */

@@ -37,8 +37,11 @@ export type CosmeticSlot = typeof COSMETIC_SLOTS[number];
 export const COSMETIC_RARITIES = ['starter', 'common', 'rare', 'epic', 'legendary', 'iconic'] as const;
 /** Profile-wide cosmetics (no game): sold as cosmetic / cosmetic_bundle rows whose metadata.game is 'profile'. */
 export const PROFILE_ITEMS_GAME = 'profile' as const;
-/** Card animations, store frames and home stadiums (earned frames are reward-only `avatar` items; titles are earned only, never sold). */
-export const PROFILE_COSMETIC_SLOTS = ['card_animation', 'frame', 'stadium'] as const;
+/**
+ * Toxic Cards (owner 2026-12-25): `moment` is a celebration for one moment of a ranked game (modules/moments), `emote_set`
+ * a set of emotes (modules/emotes). Its goal celebrations are ordinary zone_match ones. Every row says `pack`.
+ * Card animations, store frames and home stadiums (earned frames are reward-only `avatar` items; titles are earned only, never sold). */
+export const PROFILE_COSMETIC_SLOTS = ['card_animation', 'frame', 'stadium', 'moment', 'emote_set'] as const;
 export type ProfileCosmeticSlot = typeof PROFILE_COSMETIC_SLOTS[number];
 
 export const STORE_TX_EVENT_TYPES = [

@@ -168,3 +168,10 @@ export function askedClaims(u: { clubs: Club[]; players: Player[] }): AskedClaim
     { text: text('Are 1.85 m or taller'), fits: (p) => n(p) % 2 === 0 },
   ];
 }
+
+/** The facts were corrected: he never played for this club. The answer set, his page and what his career rules out all say so. */
+export async function neverPlayedFor(sql: postgres.Sql, id: string, club: Club): Promise<void> {
+  await sql`DELETE FROM football_grid_criterion_players cp USING football_grid_criterion_definitions d WHERE d.id = cp.definition_id AND d.entity_ref = ${club.ref} AND cp.football_player_id = ${id}`;
+  await sql`UPDATE football_grid_ruled_out r SET clues = set_bit(r.clues::bit varying, c.bit, 1) FROM football_grid_ruled_out_clues c WHERE c.clue_key = ${club.ref} AND r.player_id = ${id}`;
+  await sql`UPDATE football_grid_sheets SET sheet = jsonb_set(sheet, '{clubs}', (SELECT coalesce(jsonb_agg(l), '[]') FROM jsonb_array_elements_text(sheet->'clubs') l WHERE l NOT LIKE ${`%${club.name}%`})) WHERE key = ${`player:${id}`}`;
+}

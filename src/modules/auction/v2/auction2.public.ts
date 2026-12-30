@@ -29,7 +29,7 @@ import type {
  *
  *  1. A footballer's rating is hidden until he is SOLD. During bidding, and
  *     for a lot that went unsold (the card comes back later), the client gets
- *     the name and face only.
+ *     the name and face only. (`openRatings` lifts this for one reader: see auction2.rating-viewers.)
  *  2. A client must never be able to tell a bot seat from a human one:
  *     `isBot` and `botProfile` never leave the server.
  */
@@ -72,6 +72,8 @@ export interface PublicAuction2Seat {
   tier: string | null;
   rp: number | null;
   card?: AuctionPlayer['card'];
+  /** The celebrations it plays when it wins a player, scores or lifts the trophy (absent: none). */
+  moments?: AuctionPlayer['moments'];
   budget: number;
   /** The most this seat can bid on one player right now (budget minus the reserve for its other empty slots). */
   maxBid: number;
@@ -274,6 +276,7 @@ function toPublicSeat(
     tier: seat.tier ?? null,
     rp: seat.rp ?? null,
     ...(seat.card ? { card: seat.card } : {}),
+    ...(seat.moments ? { moments: seat.moments } : {}),
     budget: seat.budget,
     maxBid: maxBidFor(seat),
     emptySlots: getEmptySlots(seat.team),
@@ -298,14 +301,14 @@ function toPublicSeat(
   };
 }
 
-function toPublicLot(lot: Auction2LotState): PublicAuction2Lot {
+function toPublicLot(lot: Auction2LotState, openRatings: boolean): PublicAuction2Lot {
   const sold = lot.resolution === 'sold' || lot.resolution === 'assigned';
   return {
     lotId: lot.lotId,
     lotIndex: lot.lotIndex,
     positionGroup: lot.positionGroup,
     manager: lot.manager ?? null,
-    footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold }),
+    footballer: toPublicAuction2Footballer(lot.footballer, { revealRating: sold || openRatings }),
     eligibleSeatIds: [...lot.eligibleSeatIds],
     outSeatIds: [...lot.outSeatIds],
     bids: lot.bids.map((bid) => ({ seatId: bid.seatId, amount: bid.amount })),
@@ -361,7 +364,7 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
   };
 }
 
-export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuction2MatchState {
+export function toPublicAuction2MatchState(state: Auction2MatchState, options: { openRatings?: boolean } = {}): PublicAuction2MatchState {
   // Guest practice tables: bots are anonymous, so their roster user ids stay server-side too.
   const hideBotIds = state.origin === 'practice';
   const paid = paidBySeat(state);
@@ -385,7 +388,7 @@ export function toPublicAuction2MatchState(state: Auction2MatchState): PublicAuc
       ...toPublicSeat(seat, paid.get(seat.seatId) ?? {}, hideBotIds, state.phase === 'tournament' || state.phase === 'finished', state.phase !== 'created'),
       ...auctionFriendAction(state, seat, true),
     })),
-    currentLot: state.currentLot ? toPublicLot(state.currentLot) : null,
+    currentLot: state.currentLot ? toPublicLot(state.currentLot, options.openRatings === true) : null,
     lotsPlayed: state.completedLots.length + (state.currentLot ? 1 : 0),
     // Everything still to be signed, the managers included.
     lotsRemaining: state.seats

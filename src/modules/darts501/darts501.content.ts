@@ -92,6 +92,51 @@ export function categoryProblems(c: D501Category, directory: Directory, coverage
   return problems;
 }
 
+export type D501PlayerRecord = Partial<Record<'apps' | 'goals' | 'assists' | 'caps' | 'market_value_eur_m', number>>;
+
+/** Derives the exact Darts 501 figure for `unit` from a footballer's record; null when not recorded. */
+export function recordValueFor(unit: D501Unit, record: D501PlayerRecord): number | null {
+  if (unit === 'apps_minus_goals') {
+    if (typeof record.apps !== 'number' || typeof record.goals !== 'number') return null;
+    return record.apps - record.goals;
+  }
+  const value = record[unit];
+  return typeof value === 'number' ? value : null;
+}
+
+/**
+ * Compares a Darts 501 category's entries against our football records over its coverage: every entry's value must
+ * equal the exact recorded (or derived) figure, and no covered footballer with a valid positive figure may be omitted
+ * (an omitted scorer would wrongly be judged a miss). Empty when accurate.
+ */
+export function categoryRecordProblems(
+  c: Pick<D501Category, 'unit' | 'entries'>,
+  records: ReadonlyMap<string, D501PlayerRecord>,
+  coverage: ReadonlySet<string>,
+): string[] {
+  const problems: string[] = [];
+  const listed = new Map<string, number>();
+  for (const { eid, value } of c.entries) {
+    listed.set(eid, value);
+    const rec = records.get(eid);
+    const expected = rec ? recordValueFor(c.unit, rec) : null;
+    if (expected === null || expected < 1) {
+      problems.push(`${eid}: no positive ${c.unit} figure in our records`);
+    } else if (value !== expected) {
+      problems.push(`${eid}: claims ${value} ${c.unit}, records say ${expected}`);
+    }
+  }
+  for (const eid of coverage) {
+    if (listed.has(eid)) continue;
+    const rec = records.get(eid);
+    const expected = rec ? recordValueFor(c.unit, rec) : null;
+    if (expected !== null && expected >= 1 && expected <= MAX_VALUE) {
+      problems.push(`${eid}: has ${expected} ${c.unit} in our records but is missing from the category`);
+    }
+  }
+  return problems;
+}
+
 /** Darts within which a category must allow a checkout from 501: a run has ten (owner, 26 December 2026; it was six). */
 export const FINISH_DARTS = 8;
 

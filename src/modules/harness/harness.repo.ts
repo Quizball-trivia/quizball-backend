@@ -1,7 +1,10 @@
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
-import { sendAgain } from './harness.try-again.js';
+import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js';
+import { gptGap } from './harness.gpt-gap.js';
+import { notImportedItemSql } from './harness.import-origin.js';
+import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
 
 type Db = typeof sql;
 
@@ -66,10 +69,38 @@ export const harnessRepo = {
        GROUP BY 1, 2, 3 ORDER BY 1 DESC, 3`;
   },
 
+  gptGap: () => gptGap(sql),
+
   async setAccountEmail(id: string, email: string | null): Promise<{ id: string; email: string | null } | null> {
     const [row] = await sql<Array<{ id: string; email: string | null }>>`
       UPDATE harness.accounts SET email = ${email} WHERE id = ${id} RETURNING id, email`;
     return row ?? null;
+  },
+
+  /**
+   * Signals the harness worker to probe every configured account's usage windows immediately.
+   * Enforces a 60-second database-side cooldown so repeated clicks coalesce cleanly.
+   */
+  async requestAccountRefresh(by: string): Promise<{ requestedAt: string; accepted: boolean; cooldownSeconds: number }> {
+    const COOLDOWN_SECONDS = 60;
+    const [inserted] = await sql<Array<{ until: Date }>>`
+      INSERT INTO harness.trigger_leases (name, owner, until)
+      VALUES ('accounts-refresh-req', ${by}, now())
+      ON CONFLICT (name) DO UPDATE SET owner = EXCLUDED.owner, until = EXCLUDED.until
+       WHERE harness.trigger_leases.until < now() - make_interval(secs => ${COOLDOWN_SECONDS})
+      RETURNING until`;
+    if (inserted) {
+      return { requestedAt: inserted.until.toISOString(), accepted: true, cooldownSeconds: COOLDOWN_SECONDS };
+    }
+    const [existing] = await sql<Array<{ until: Date; remaining: number }>>`
+      SELECT until, greatest(1, ceil(extract(epoch FROM (until + make_interval(secs => ${COOLDOWN_SECONDS}) - now()))))::int AS remaining
+        FROM harness.trigger_leases
+       WHERE name = 'accounts-refresh-req'`;
+    return {
+      requestedAt: (existing?.until ?? new Date()).toISOString(),
+      accepted: false,
+      cooldownSeconds: existing?.remaining ?? COOLDOWN_SECONDS,
+    };
   },
 
   /** What the queue is doing right now: jobs ready to run, jobs waiting for a later time, and today's claims against the daily limit. */
@@ -244,11 +275,11 @@ export const harnessRepo = {
     return rows.length === 1;
   },
 
-  /** Questions that reached the game per category in the last 7 days: the fill rate. */
+  /** Questions that reached the game per category in the last 7 days: the fill rate (excluding imports). */
   async liveLast7d() {
     return sql<Array<{ category_id: string; n: string }>>`
       SELECT category_id, count(*) AS n FROM harness.items
-       WHERE stage = 'live' AND released_at > now() - interval '7 days' AND category_id IS NOT NULL
+       WHERE stage = 'live' AND ${notImportedItemSql(sql)} AND released_at > now() - interval '7 days' AND category_id IS NOT NULL
        GROUP BY 1`;
   },
 
@@ -347,16 +378,19 @@ export const harnessRepo = {
    * transition the agents use: a stale screen can never move an item twice.
    * Returns null when the item moved since it was read.
    */
-  async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again'; note: string; by: string }) {
+  async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again' | 'use'; note: string; by: string }) {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [it] = await tx<Array<{ stage: string; version: number; question_id: string | null; last_issues: unknown }>>`
         SELECT stage, version, question_id, last_issues FROM harness.items WHERE id = ${a.itemId} FOR UPDATE`;
       if (!it) return { ok: false as const, reason: 'not_found' };
-      const from = a.action === 'flag' ? 'live' : 'escalated';
-      if (it.stage !== from || it.version !== a.version) return { ok: false as const, reason: 'moved' };
-      if (a.action === 'again') {
-        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by);
+      const from = a.action === 'flag' ? 'live' : a.action === 'use' ? 'rejected' : 'escalated';
+      if (it.stage !== from || it.version !== a.version || (a.action === 'use' && !isSetAside(it.stage, it.last_issues))) return { ok: false as const, reason: 'moved' };
+      const secondOn = await secondReaderRepo.isOn(tx);
+      if (a.action === 'use' && !secondOn) return { ok: false as const, reason: 'second_reader_off' };
+      // Approving vouches for the English, never for a translation nobody has read (only while second reader is ON): only "Use it" passes over a reader.
+      if (a.action === 'again' || (secondOn && a.action === 'approve' && languagesOpen(it.last_issues))) {
+        const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, a.action, undefined, secondOn);
         return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'cannot_repeat' };
       }
       const issue = [{ field: 'editor', problem: a.note || a.action, by: a.by }];
@@ -371,10 +405,15 @@ export const harnessRepo = {
                  jsonb_array_elements_text(c.body -> 'locales') l
            WHERE i.id = ${a.itemId} AND coalesce(i.payload #>> ARRAY['prompt', l], '') = ''`;
         untranslated = (row?.missing ?? 0) > 0;
+        const open = secondOn && !untranslated ? await openLanguages(tx, a.itemId) : null;
+        if (open) {
+          const stage = await sendAgain(tx, { id: a.itemId, version: a.version, last_issues: it.last_issues }, a.by, 'approve', open, true);
+          return stage ? { ok: true as const, stage } : { ok: false as const, reason: 'moved' };
+        }
       }
       const to =
-        a.action === 'flag' ? 'retired' : a.action === 'approve' ? (untranslated ? 'verified' : 'approved') : a.action === 'reject' ? 'rejected' : 'draft';
-      const patch = a.action === 'send_back' ? { last_issues: issue, revise_count: 0 } : a.action === 'approve' ? { last_issues: [] } : { last_issues: issue };
+        a.action === 'flag' ? 'retired' : a.action === 'use' ? 'approved' : a.action === 'approve' ? (untranslated ? 'verified' : 'approved') : a.action === 'reject' ? 'rejected' : 'draft';
+      const patch = a.action === 'send_back' ? { last_issues: issue, revise_count: 0 } : a.action === 'approve' || a.action === 'use' ? { last_issues: [] } : { last_issues: issue };
       const jobs =
         a.action === 'send_back'
           ? [{ kind: 'make', agent_slug: 'question-maker', priority: 1, input: { revise: true, issues: issue } }]

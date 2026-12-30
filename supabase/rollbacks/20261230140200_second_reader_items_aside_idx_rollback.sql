@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS harness.harness_items_second_reader_aside_idx;

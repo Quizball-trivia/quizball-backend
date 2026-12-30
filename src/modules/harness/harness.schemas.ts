@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { MIX_LEVELS } from '../markets/market-mix.logic.js';
 
 export const updateHarnessSettingsBodySchema = z
@@ -18,6 +19,8 @@ export const EDITABLE_POLICIES = {
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),
   'classic.max_new_briefs_per_tick': z.number().int().min(0).max(100),
   'classic.min_quality_score': z.number().min(0).max(10),
+  // Whether an agent of the other maker reads a translation the Locale Checker wrote again itself, before it goes live.
+  'classic.second_reader.on': z.boolean(),
   // Whether the question agents write what Kick Off is short of, how many it wants per category and per day, and the
   // bank categories that should get in (harness.classic_health reads these).
   'classic.kick_off.on': z.boolean(),
@@ -61,6 +64,7 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  ...(Object.fromEntries(newGameKeys.flatMap((k) => [[`days.${k}.ahead`, z.number().int().min(0).max(90)], [`days.${k}.store`, z.boolean()], [`days.${k}.judge`, z.boolean()]])) as Record<`days.${NewGameKey}.${'store' | 'judge'}`, z.ZodBoolean> & Record<`days.${NewGameKey}.ahead`, z.ZodNumber>),
   // Football Race, Codenames and Football Draft (harness.days.readers.ts): whether each new day is checked, whether the days
   // stored before that are too, whether a bad day may be changed at all, how many new boards a bad one gets, and the most calls to
   // the two readers in a day.
@@ -87,11 +91,15 @@ export const EDITABLE_POLICIES = {
   'duels.past_days': z.boolean(),
   // Darts 501 with friends takes the good boards of days played long ago (harness.room-days.ts).
   'rooms.past_days': z.boolean(),
+  // Football Treble takes a new list of footballers by itself once the Quality Reader has read it (harness.treble-men.ts).
+  'treble.men': z.boolean(),
   // The Daily questions maker (harness.daily-types.ts): whether it works, how many drafts it looks at a day, and whether
   // what it publishes also goes into the partner games.
   'types.on': z.boolean(),
   'types.per_day': z.number().int().min(0).max(200),
   'types.partner': z.boolean(),
+  'types.missing_xi': z.boolean(),
+  'types.pass_chain': z.boolean(),
   // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
   'goals.on': z.boolean(),
   'goals.per_day': z.number().int().min(0).max(20),
@@ -200,7 +208,7 @@ export type ItemParam = z.infer<typeof itemParamSchema>;
 
 export const itemActionBodySchema = z
   .object({
-    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again']),
+    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again', 'use']),
     version: z.number().int().min(0),
     note: z.string().trim().max(500).default(''),
   })
@@ -349,6 +357,10 @@ export const dayRoundActionBodySchema = z.object({ version: z.string().regex(/^[
 /** The content map: how many days to show, and one day of one game. */
 export const contentMapQuerySchema = z.object({ days: z.coerce.number().int().min(7).max(60).optional() });
 export const contentDayParamSchema = dayGameParamSchema.extend({ day: z.string().refine(isCalendarDate, 'A real date as YYYY-MM-DD') });
+
+/** A stored day as the person saw it: one that was changed since is left alone. */
+export const hurtDayBodySchema = z.object({ version: z.string().regex(/^\d{1,12}$/) });
+export const undoHurtDayBodySchema = hurtDayBodySchema.extend({ plan: z.string().min(1).max(100) });
 
 /** What one game has on one of its shelves: a group (a category's id, a kind, a day), some words, a page. */
 export const gameItemsParamSchema = dayGameParamSchema.extend({ shelf: z.string().regex(/^[a-z]{2,20}$/) });

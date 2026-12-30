@@ -1,6 +1,7 @@
 import { foldArabic } from '../../lib/arabic-fold.js';
 import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
 import { NAME_RULES, nameList, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
+import { isPartOfName, listedSpelling } from '../name-reader/listed-spelling.js';
 import { boundedTypoDistance, PARTICLES } from '../name-reader/name-text.js';
 import type {
   FootballGridAliasRecord,
@@ -178,6 +179,8 @@ export interface FootballGridNameUniverse {
   isWholeName?(playerId: string, matchKey: string): boolean;
   /** True while footballers beyond the board are still loading: a typo cannot be told from their names, so none is forgiven. */
   pending?(): boolean;
+  /** True once every footballer's name is loaded: only then can a name be said to be one man's. */
+  complete?(): boolean;
 }
 
 /** Who has a name, by its key. */
@@ -270,6 +273,7 @@ function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameLookup 
 export function footballGridUniverseSnapshot(universe: FootballGridNameUniverse): FootballGridNameUniverse {
   const seen = new Map<string, readonly FootballGridNamesake[]>();
   const pending = universe.pending?.() ?? false;
+  const complete = universe.complete?.() ?? false;
   return {
     holders(matchKey) {
       let holders = seen.get(matchKey);
@@ -279,6 +283,7 @@ export function footballGridUniverseSnapshot(universe: FootballGridNameUniverse)
     spellingsOf: (playerId) => universe.spellingsOf?.(playerId) ?? [],
     isWholeName: (playerId, matchKey) => universe.isWholeName?.(playerId, matchKey) ?? false,
     pending: () => pending,
+    complete: () => complete,
   };
 }
 
@@ -300,6 +305,7 @@ export function footballGridNameUniverse(
     spellingsOf: (playerId) => lists.flatMap((aliases) => aliases.get(playerId) ?? []),
     isWholeName: (playerId, matchKey) => (more?.holders(matchKey) ?? []).some((holder) => holder.playerId === playerId),
     pending: () => more?.pending?.() ?? false,
+    complete: () => more?.complete?.() ?? false,
   };
 }
 
@@ -605,9 +611,45 @@ interface Found {
  * little-known footballer's whole name still stands as typed.
  */
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
-  const read = readAsListed(input);
   const names = input.names === undefined ? currentFootballerNames() : input.names;
+  const read = readAnywhere(input, names);
+  return names && madeNothing(read) ? readInPlace(input, read, names) : read;
+}
+
+function readAnywhere(input: FootballGridAnswerInput, names: FootballerNames | null): FootballGridResolvedAnswer {
+  const read = readAsListed(input);
   return read.outcome === 'wrong' && read.normalizedInput && names ? readAsWellKnown(input, read, names) : read;
+}
+
+const madeNothing = (read: FootballGridResolvedAnswer): boolean => read.outcome === 'wrong' && read.diagnostics.reason === 'no_matching_alias';
+
+/** A text nobody is known by, listed for a footballer only where he is right (`listedSpelling`): among all who are right for the square, used ones too. */
+function readInPlace(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
+  const { universe } = input;
+  if (!names.inPlace?.(input.submittedText).length || !names.player || !universe || input.exactOnly || !universe.complete?.() || namesPending(names, input.submittedText)) return read;
+  const valid = new Set(input.validPlayerIds);
+  const men = (input.boardPlayerNames ?? input.validPlayerNames ?? []).filter((player) => valid.has(player.playerId));
+  const keyOf = (name: string): string => footballGridMatchKey(normalizeFootballGridAnswer(name));
+  // Whose whole name it is, of everybody, when he is right here: not who has it as a nickname, and nobody when two men are called so.
+  const theOneCalled = (key: string): string | null => {
+    const board = input.boardPlayerNames ?? input.validPlayerNames ?? [];
+    const called = [...new Set((key ? universe.holders(key) : []).map((holder) => holder.playerId))]
+      .filter((id) => universe.isWholeName?.(id, key) || board.some((player) => player.playerId === id && keyOf(player.nameEn) === key));
+    return called.length === 1 && valid.has(called[0]!) ? called[0]! : null;
+  };
+  const him = listedSpelling(names, input.submittedText, {
+    from: 'inPlace',
+    unread: (text) => madeNothing(text === input.submittedText ? read : readAnywhere({ ...input, submittedText: text }, names)),
+    mine: (pids) => pids.flatMap((pid) => theOneCalled(keyOf(names.player!(pid)?.name ?? '')) ?? []),
+    called: (key) => men.filter((player) => [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr, ...(universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)]
+      .some((name) => name && isPartOfName(name, key))).map((player) => player.playerId),
+  });
+  if (him === null) return read;
+  return classifyCandidates({
+    candidates: [universeRecord({ playerId: him, raw: read.normalizedInput })],
+    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
+    method: 'safe_typo', players: men.filter((player) => player.playerId === him), renown: input.renown,
+  });
 }
 
 function readAsListed(input: FootballGridAnswerInput): FootballGridResolvedAnswer {

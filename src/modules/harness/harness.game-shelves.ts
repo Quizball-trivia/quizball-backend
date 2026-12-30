@@ -4,17 +4,19 @@ import { checkedOf, checksOn, isOpen, lastCheck, wordOf, type CheckRow, type Dou
 import { cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from '../daily-challenges/daily-challenges.definitions.js';
 import { missingXiServedSlots, type MissingXiLayoutSlot } from '../daily-challenges/missing-xi-layout.js';
+import { byNewGame } from '../games/new-games.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { SWITCHED_OFF } from '../football-grid/football-grid-hq.repo.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, pageLines, type DayReader, type DaySection } from './harness.content-map.js';
-import { judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { daysWithWeak, judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
 import { READ_GAMES, readerNotes } from './harness.days.readers.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
 import { GOAL_MAKER } from './harness.goal-boards.rules.js';
+import { IMPORTED_MAKER, isImported } from './harness.import-origin.js';
 import { DAILY_GAMES, notPlayable } from './harness.runway.js';
 
 // Everything a game asks, wherever it is stored, in one shape: a shelf holds groups (a category, a kind, a day) and a
@@ -113,7 +115,7 @@ export function questionLines(type: string, payload: unknown, most = LINES): She
       case 'missing_xi':
         return lineUp(p).map((s) => right([str(s.number), en(s.name), str(s.position)].filter(Boolean).join(' ')));
       case 'pass_chain':
-        return [plain(`Shortest way: ${str(p.par)} passes`), right(arr(p.solution).map(obj).map((s) => en(s.via)).join(' → '))];
+        return [plain(`Shortest way: ${str(p.par)} passes`), right(arr(p.solution).map(obj).flatMap((s) => [en(s.via), en(s.name)]).filter(Boolean).join(' → '))];
       default: return [];
     }
   })();
@@ -210,16 +212,20 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
              ORDER BY ${madeAt()} DESC, q.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}) l
       JOIN questions q ON q.id = l.id ${fromLine()} LEFT JOIN question_payloads p ON p.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
      ORDER BY ${madeAt()} DESC, q.id`;
-  const made = rows.length ? await sql<Array<{ question_id: string; sources: unknown }>>`SELECT question_id, sources FROM harness.items WHERE question_id = ANY(${rows.map((r) => r.id)})` : [];
-  const byAgents = new Map(made.map((m) => [m.question_id, m.sources]));
+  const made = rows.length ? await sql<Array<{ question_id: string; sources: unknown; scope: unknown }>>`SELECT question_id, sources, scope FROM harness.items WHERE question_id = ANY(${rows.map((r) => r.id)})` : [];
+  const byAgents = new Map(made.map((m) => [m.question_id, m]));
   return {
     total: rows[0]?.total ?? 0,
-    items: rows.map((r) => ({
-      id: r.id, title: questionTitle(r.type, r.prompt, r.payload), lines: questionLines(r.type, r.payload),
-      tags: [r.difficulty, ...(r.type === 'mcq_single' ? [] : [TYPE_NAMES[r.type] ?? r.type]), r.category ?? ''].filter(Boolean),
-      missing: missingIn(r.prompt), madeBy: r.said ? DAILY_MAKER : byAgents.has(r.id) ? 'HQ agents' : 'Loaded by a person', madeAt: iso(r.made_at), live: r.visibility === 'public',
-      sources: sourceLinks(r.said ? obj(r.said).sources : byAgents.get(r.id)), note: r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
-    })),
+    items: rows.map((r) => {
+      const itemRow = byAgents.get(r.id);
+      const madeBy = r.said ? (isImported(r.said) ? IMPORTED_MAKER : DAILY_MAKER) : itemRow ? (isImported(itemRow.scope) ? IMPORTED_MAKER : 'HQ agents') : 'Loaded by a person';
+      return {
+        id: r.id, title: questionTitle(r.type, r.prompt, r.payload), lines: questionLines(r.type, r.payload),
+        tags: [r.difficulty, ...(r.type === 'mcq_single' ? [] : [TYPE_NAMES[r.type] ?? r.type]), r.category ?? ''].filter(Boolean),
+        missing: missingIn(r.prompt), madeBy, madeAt: iso(r.made_at), live: r.visibility === 'public',
+        sources: sourceLinks(r.said ? obj(r.said).sources : itemRow?.sources), note: r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
+      };
+    }),
   };
 }
 const words = (q: string | undefined, ids?: readonly string[]) => sql`${q ? sql`AND q.prompt ->> 'en' ILIKE ${like(q)}` : sql``} ${ids ? sql`AND q.id = ANY(${[...ids]}::uuid[])` : sql``}`;
@@ -254,10 +260,10 @@ const types: ShelfDef = {
 };
 
 /** Pure: what the maker did for a kind and what still waits, in a few words. */
-export function lineNote(n: { waiting: number; checking: number; live: number; refused: number; lastLive: Date | null } | undefined): string {
+export function lineNote(n: { waiting: number; checking: number; live: number; imported?: number; refused: number; lastLive: Date | null } | undefined): string {
   if (!n) return '';
   const by = n.live ? `${n.live} put in by the ${DAILY_MAKER}, the last on ${new Date(n.lastLive!).toLocaleDateString('en-GB', { timeZone: 'Asia/Tbilisi', day: 'numeric', month: 'long' })}` : '';
-  return [`${n.waiting.toLocaleString('en-US')} drafts wait`, n.checking ? `${n.checking} being checked` : '', by, n.refused ? `${n.refused} turned down` : ''].filter(Boolean).join(', ');
+  return [`${n.waiting.toLocaleString('en-US')} drafts wait`, n.checking ? `${n.checking} being checked` : '', by, n.imported ? `${n.imported} imported` : '', n.refused ? `${n.refused} turned down` : ''].filter(Boolean).join(', ');
 }
 
 /** The drafts that maker did not let in, and why. */
@@ -282,7 +288,7 @@ const stopped: ShelfDef = {
         const facts = obj(obj(r.said).facts);
         return {
           id: r.question_id, title: questionTitle(r.kind, text.prompt, text.payload), lines: questionLines(r.kind, text.payload), tags: [str(obj(r.before).difficulty), TYPE_NAMES[r.kind] ?? r.kind, STOPPED[r.state]!].filter(Boolean),
-          missing: [], madeBy: 'A waiting draft', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(arr(facts.claims)),
+          missing: [], madeBy: isImported(r.said) ? IMPORTED_MAKER : 'A waiting draft', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(arr(facts.claims)),
           note: r.state === 'undone' ? `Taken out of the game: ${r.undone_by ?? 'nobody said why'}${guestsMayHaveIt(new Date(r.updated_at)) ? `. ${GUESTS_TODAY}` : ''}` : r.reason || 'No reason was kept',
         };
       }),
@@ -312,8 +318,8 @@ const refused: ShelfDef = {
     return groupsOf(rows).sort(byStock);
   },
   items: async (_game, { group, page }) => {
-    const rows = await sql<Array<{ id: string; stage: string; difficulty: string; payload: unknown; sources: unknown; last_issues: unknown; updated_at: Date; category: string | null; total: number }>>`
-      SELECT i.id, i.stage, i.difficulty, i.payload, i.sources, i.last_issues, i.updated_at, c.name ->> 'en' AS category, count(*) OVER ()::int AS total
+    const rows = await sql<Array<{ id: string; stage: string; difficulty: string; payload: unknown; sources: unknown; scope: unknown; last_issues: unknown; updated_at: Date; category: string | null; total: number }>>`
+      SELECT i.id, i.stage, i.difficulty, i.payload, i.sources, i.scope, i.last_issues, i.updated_at, c.name ->> 'en' AS category, count(*) OVER ()::int AS total
         FROM harness.items i LEFT JOIN categories c ON c.id = i.category_id
        WHERE i.stage IN ('rejected', 'escalated') ${group ? sql`AND i.category_id = ${group}::uuid` : sql``}
        ORDER BY i.updated_at DESC, i.id LIMIT ${SHELF_PAGE} OFFSET ${page * SHELF_PAGE}`;
@@ -321,7 +327,7 @@ const refused: ShelfDef = {
       total: rows[0]?.total ?? 0,
       items: rows.map((r) => ({
         id: r.id, title: en(obj(r.payload).prompt), lines: questionLines('mcq_single', r.payload), tags: [r.difficulty, r.category ?? '', r.stage === 'escalated' ? 'waits for a person' : ''].filter(Boolean),
-        missing: [], madeBy: 'HQ agents', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(r.sources), note: issueText(r.last_issues) || 'No reason was kept',
+        missing: [], madeBy: isImported(r.scope) ? IMPORTED_MAKER : 'HQ agents', madeAt: iso(r.updated_at), live: false, sources: sourceLinks(r.sources), note: issueText(r.last_issues) || 'No reason was kept',
       })),
     };
   },
@@ -505,16 +511,22 @@ const days: ShelfDef = {
     const rows = await sql.unsafe<Array<{ day: string; number: number; added: Date | null }>>(
       `SELECT day::text AS day, number, created_at AS added FROM public.${daily.table} WHERE day >= $1::date - 7${notPlayable(game)} ORDER BY day`, [today]);
     const fresh = Date.now() - 14 * 86_400_000;
-    return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: r.day === today ? 'Today' : r.day < today ? 'Played' : '' }));
+    // The calendar matters more than this note. Limit the lookup to the upcoming dates shown by the shelf.
+    const shown = rows.filter((r) => r.day >= today).map((r) => r.day);
+    const weak = await daysWithWeak(game, daily.table, shown).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return null; });
+    const next = rows.find((r) => r.day >= today)?.day;
+    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak?.has(day) ? ['One weak puzzle'] : []), ...(!weak && day === next ? ['Which days hold a weak puzzle could not be looked up'] : [])].join(' · '));
+    return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: note(r.day) }));
   },
   items: async (game, { group }) => {
     const day = await contentMap.day(game, group || todayIn(game));
     const daily = DAILY_GAMES.find((d) => d.key === game);
     // The day itself matters more than what the judge said of it.
-    const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return new Map<number, never>(); }) : new Map<number, never>();
+    const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return null; }) : new Map<number, never>();
+    const found = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return null; });
+    const unknown = !said ? 'What the Day Judge said could not be looked up' : !found ? 'What was found of this day could not be looked up' : '';
     // A board is judged as a whole; its word stands at the first group.
-    const notes = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return new Map<number, string>(); });
-    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said.get(i); const note = v ? judgeSays(v) : notes.get(i); return note ? { ...item, note } : item; }) };
+    return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said?.get(i); const note = v ? judgeSays(v) : found?.get(i) ?? (i === 0 ? unknown : ''); return note ? { ...item, note } : item; }) };
   },
 };
 
@@ -579,7 +591,7 @@ export function whyFailed(error: string | null | undefined): string {
   if (/exit 137|\bkilled\b/i.test(e)) return 'The checking program was stopped because the server ran out of memory';
   if (/timed? ?out|timeout|exit 143/i.test(e)) return 'It took too long and was stopped';
   if (/did not match the schema|no JSON/i.test(e)) return 'The AI answered in a form the program could not read';
-  if (/waiting for an account/i.test(e)) return 'It waits for a free AI account';
+  if (/waiting for an account/i.test(e)) return /^waiting for an account \(busy\)/i.test(e) ? 'Its AI account is busy: it goes on in a minute' : 'It waits for a free AI account';
   if (/gave up:|exit \d+/i.test(e)) return 'The program stopped with an error';
   return e.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').slice(0, 300);
 }
@@ -879,7 +891,38 @@ const waiting: ShelfDef = {
   },
 };
 
-export const SHELVES = { bank, refused, types, stopped, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged } as const satisfies Record<string, ShelfDef>;
+/** One list of Football Treble is a group, and each league square of it an item: that is what a player sees at once. */
+const men: ShelfDef = {
+  title: 'Footballers on sale', group: ['list', 'lists'], item: ['league', 'leagues'],
+  groups: async () => {
+    const { trebleMen } = await import('./harness.treble-men.js');
+    return Promise.all((await trebleMen.lists()).map(async (l): Promise<ShelfGroup> => {
+      const n = l.roster.leagues.length;
+      const state = l.waits ? await trebleMen.stateOf(l) : null;
+      const note = l.on ? 'In the game' : !state ? (l.takenOut ? 'A person took it out of the game' : 'An earlier list')
+        : state.state === 'person' ? `Waits for a person. ${state.says}` : state.state === 'good' ? 'Waits; the reader found nothing wrong' : `Waits; the reader has read ${state.read} of ${n} leagues`;
+      return { key: l.id, name: `List of ${dayText(l.id.slice(7, 17))}`, live: l.on ? n : 0, off: l.on ? 0 : n, fresh: Date.now() - l.at.getTime() < 14 * 86_400_000 ? n : 0, lastAt: iso(l.at), split: [], note };
+    }));
+  },
+  items: async (_game, { group, page, ids }) => {
+    const { leagueItem, trebleMen } = await import('./harness.treble-men.js');
+    const all = (await trebleMen.lists()).filter((l) => !group || l.id === group).flatMap((l) => l.roster.leagues.map((league) => ({ l, league, id: leagueItem(l.id, league.id) }))).filter((x) => !ids || ids.includes(x.id));
+    return {
+      total: all.length,
+      items: all.slice(page * SHELF_PAGE, (page + 1) * SHELF_PAGE).map(({ l, league, id }) => {
+        const here = l.roster.players.filter((p) => p.league === league.id).sort((a, b) => b.points - a.points);
+        const changes = l.changes.filter((c) => here.some((p) => p.id === c.id));
+        return {
+          id, title: en(league.name), lines: here.map((p) => plain(`${p.name}, ${p.club}: ${p.points} points`)), tags: [], missing: missingIn(league.name),
+          madeBy: l.changes.length ? 'Football Treble footballers, from the football database' : 'Loaded by a person', madeAt: iso(l.at), live: l.on, sources: [],
+          note: changes.map((c) => `${here.find((p) => p.id === c.id)!.name} instead of ${c.was}: ${c.why}`).join('. ').slice(0, 600),
+        };
+      }),
+    };
+  },
+};
+
+export const SHELVES = { bank, refused, types, stopped, partner, kickoff, days, waiting, rounds, room, duel, sky, packs, cards, spins, goals, show, boards, judged, men } as const satisfies Record<string, ShelfDef>;
 export type ShelfKey = keyof typeof SHELVES;
 
 /** Where each game's content is, the one players meet first. */
@@ -889,5 +932,6 @@ export const GAME_SHELVES: Readonly<Record<string, readonly ShelfKey[]>> = {
   'sky-shot': ['sky', 'days'], pistas: ['days', 'rounds', 'duel'], ultimo: ['rounds', 'duel'], minuto: ['days', 'duel'], buscaminas: ['days', 'duel'],
   tenable: ['days', 'waiting', 'room'], darts501: ['days', 'room'], conexiones: ['days', 'room'], 'dato-falso': ['days', 'room'], 'shared-player': ['days', 'room'],
   codenames: ['days', 'room'], draft: ['days'], 'football-race': ['days'], 'card-detective': ['days'], 'name-chain': ['days'], 'grid-daily': ['days'],
-  'football-grid': ['boards'], auction: ['packs', 'cards'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
+  'football-grid': ['boards'], auction: ['packs', 'cards'], 'football-treble': ['men', 'bank'], aproximado: ['room'], duels: ['duel'], 'squad-spin': ['spins'], 'guess-the-goal': ['goals'],
+  ...byNewGame(() => ['days'] as const),
 };

@@ -8,7 +8,7 @@ import {
 import { careerOver, careers, countriesOf, FINALS, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, LEAGUES } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Held, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
 
 // Odd One Out days, made by HQ. A day is ten footballers, each with five claims of one kind (clubs, countries whose
@@ -281,6 +281,14 @@ export function topicsOf(lists: readonly Clue[], known: ReadonlyArray<{ kind: st
 const READ_FIRST = 260;
 const READ_MORE = 60;
 
+/** Every claim the cards have a wording and a picture for, the one in most languages first. */
+const wordings = (tx: Db) => tx<Array<{ kind: string; label: unknown; art: DfArt }>>`
+    SELECT DISTINCT ON (kind, label->>'en') kind, label, art FROM (
+      SELECT c->>'category' AS kind, o->'label' AS label, o->'art' AS art
+        FROM (SELECT jsonb_array_elements(cards->'cards') AS c FROM dato_falso_days UNION ALL SELECT payload FROM room_pool WHERE game = 'dato_falso') cards
+        CROSS JOIN LATERAL jsonb_array_elements(c->'options') AS o WHERE c->>'category' IN ('clubs', 'leagues', 'trophies')) options
+     ORDER BY kind, label->>'en', (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
+
 export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
   const shown = (await tx<Array<{ day: string; kind: DfCard['category']; id: string; name: DfCard['player']['name']; fake: string; art: DfArt }>>`
     SELECT d.day::text AS day, c->>'category' AS kind, c->'player'->>'id' AS id, c->'player'->'name' AS name,
@@ -289,18 +297,11 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], today: stri
     .map((r) => shownOf(r.day, { category: r.kind, player: { id: r.id, name: r.name, portrait: null }, options: [{ label: { en: r.fake }, art: r.art }], fake: 0 } as never));
   const rooms = await tx<Array<{ id: string; name: string }>>`SELECT DISTINCT player_id AS id, player_name AS name FROM dato_falso_ledger WHERE side = 'room'`;
   const inRooms = new Set(rooms.flatMap((r) => [`id:${r.id}`, `name:${r.name}`]));
-  // Every claim the cards have a wording and a picture for, the one in most languages first.
-  const known = await tx<Array<{ kind: string; label: unknown; art: DfArt }>>`
-    SELECT DISTINCT ON (kind, label->>'en') kind, label, art FROM (
-      SELECT c->>'category' AS kind, o->'label' AS label, o->'art' AS art
-        FROM (SELECT jsonb_array_elements(cards->'cards') AS c FROM dato_falso_days UNION ALL SELECT payload FROM room_pool WHERE game = 'dato_falso') cards
-        CROSS JOIN LATERAL jsonb_array_elements(c->'options') AS o WHERE c->>'category' IN ('clubs', 'leagues', 'trophies')) options
-     ORDER BY kind, label->>'en', (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
   const version = await answerSet(tx);
   const people = await footballers(tx, version, await newestRelease(tx), STRICT.fame.hard[0]);
   const fame = new Map(people.map((p) => [p.id, p.fame]));
   const lists = await clues(tx, version, ['club', 'league', 'trophy_award', 'wildcard'], people);
-  const topics = topicsOf(lists, known, fame);
+  const topics = topicsOf(lists, await wordings(tx), fame);
   const count = (kind: Kind, id: string) => topics[kind].filter((t) => t.players.has(id)).length;
   const free = people.filter((p) => !inRooms.has(`id:${p.id}`) && !inRooms.has(`id:${p.pid}`) && !inRooms.has(`name:${dfPlayerKeys({ player: { id: p.id, name: { en: p.name }, portrait: null } } as never).name}`)
     && (Object.keys(topics) as Kind[]).some((k) => count(k, p.id) >= 4));
@@ -350,6 +351,50 @@ const cardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Pro
   text: `[${c.category}, ${c.difficulty}] ${c.player.name.en} | ${c.options.map((o, i) => `${i === c.fake ? '*' : ''}${o.label.en}`).join(' / ')}`,
 })));
 
+/** False claims that turned out true, and true ones the footballer's career rules out. Both what the answer set lists and what the page says count here. */
+async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
+  const days = rows.map((r) => ({ day: r.day, cards: dayCardsSchema.parse(r.content).cards }));
+  const version = await answerSet(tx);
+  const known = await footballers(tx, version, await newestRelease(tx), STRICT.fame.hard[0]);
+  const idOf = new Map(known.flatMap((p) => [[p.pid, p.id], [p.id, p.id]] as const));
+  const playerOf = (c: DfCard) => idOf.get(c.player.id) ?? c.player.id;
+  const have = new Set(known.map((p) => p.id));
+  const others = new Map(days.flatMap((d) => d.cards.map((c) => [playerOf(c), c.player.name.en] as const)).filter(([id]) => isPlayerId(id) && !have.has(id)));
+  const people = [...known, ...[...others].map(([id, name]) => ({ id, pid: id, name, fame: 0 }))];
+  const lists = await clues(tx, version, ['club', 'league', 'trophy_award'], people);
+  const topics = topicsOf(lists, await wordings(tx), new Map(people.map((p) => [p.id, p.fame])));
+  const squads = new Map(lists.filter((c) => c.family === 'trophy_award' && c.how !== 'winning-campaign-appearance').map((c) => [c.ref, c.players]));
+  const careerOf = withoutNamesakes(await careers(tx, version, [...new Set(days.flatMap((d) => d.cards.map(playerOf)))].filter(isPlayerId)), people, lists);
+  /** Null: nothing sure can be said. */
+  const isTrue = (id: string, career: Career, kind: Kind, t: Topic): boolean | null => {
+    const played = kind === 'leagues' ? countriesOf(career) : null;
+    const onPage = kind === 'clubs' ? mentions(career, t.names) : kind === 'leagues' ? !played || played.has(t.key) : career.honours.length === 0 || career.honours.some((h) => TROPHIES[t.key]!.page.test(h));
+    const surely = kind === 'clubs' ? mentions(career, t.names, true) : kind === 'leagues' ? !!played?.has(t.key) : wonThere(career, TROPHIES[t.key]!.page, TROPHIES[t.key]!.country);
+    if (t.players.has(id)) return surely ? true : null;
+    // A club of that country he may have been at, by a clue nobody ruled out: then the league is not sure either.
+    const unsure = kind === 'leagues' && t.refs.some((r) => !LEAGUES.has(r) && career.asked.has(r) && !career.never.has(r));
+    return career.whole && !unsure && !onPage && !squads.get(t.key)?.has(id) && rulesOut(career, kind === 'leagues' ? t.refs.filter((r) => LEAGUES.has(r)) : t.refs) ? false : null;
+  };
+  const unseen = new Set<object>();
+  const found = new Map(days.flatMap(({ day, cards }) => {
+    const wrong = cards.flatMap((c) => {
+      const kind = c.category as Kind;
+      const career = careerOf.get(playerOf(c));
+      if (!career || !Object.hasOwn(topics, kind)) { unseen.add(c); return []; }
+      return c.options.flatMap((o, i) => {
+        const topic = topics[kind].find((t) => t.option.label.en === o.label.en);
+        const is = topic ? isTrue(playerOf(c), career, kind, topic) : null;
+        // One given as true that the answer set lists is as sure as it gets.
+        if (is === null && (i === c.fake || !topic?.players.has(playerOf(c)))) unseen.add(c);
+        if (i === c.fake && is === true) return [`${c.player.name.en}: “${o.label.en}” is given as the false one, but it is true`];
+        return i !== c.fake && is === false ? [`${c.player.name.en}: “${o.label.en}” is given as true, but the career page rules it out`] : [];
+      });
+    });
+    return wrong.length ? [[day, wrong] as const] : [];
+  }));
+  return { wrong: found, unseen: unseen.size };
+}
+
 export const DATO_FALSO: DayMaker = {
-  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'dato_falso' }, rows: datoFalsoRows, items: cardItems, stored: writeLedger,
+  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'dato_falso' }, rows: datoFalsoRows, items: cardItems, wrongNow, stored: writeLedger,
 };

@@ -54,7 +54,8 @@ export const readWords = (i: Pick<ShelfItem, 'title' | 'lines'>): string => [tit
 /** What is asked now: fixed pieces of SQL, one per list that is kept in a table. `id` as the shelf gives it, `grp` its group, `born` when it came into the game. */
 export const LIVE: Readonly<Partial<Record<ShelfKey, string>>> = {
   kickoff: `SELECT item_id AS id, 'zone-match' AS game, '' AS grp, created_at AS born FROM room_pool WHERE game = 'zone_match' AND enabled`,
-  room: `SELECT game || ':' || item_id AS id, replace(game, '_', '-') AS game, '' AS grp, created_at AS born FROM room_pool WHERE game <> 'zone_match' AND enabled`,
+  room: `SELECT game || ':' || item_id AS id, replace(game, '_', '-') AS game, '' AS grp, created_at AS born FROM room_pool WHERE game NOT IN ('zone_match', 'football_treble') AND enabled`,
+  men: `SELECT p.item_id || ':' || (l ->> 'id') AS id, 'football-treble' AS game, '' AS grp, p.created_at AS born FROM room_pool p CROSS JOIN jsonb_array_elements(p.payload -> 'leagues') l WHERE p.game = 'football_treble' AND p.enabled`,
   duel: `SELECT game || ':' || item_id AS id, 'duels' AS game, game AS grp, created_at AS born FROM duel_pool WHERE enabled`,
   bank: `SELECT id::text AS id, 'ranked' AS game, '' AS grp, created_at AS born FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
   types: `SELECT q.id::text AS id, 'daily-challenges' AS game, q.type AS grp, coalesce(d.published_at, q.created_at) AS born FROM questions q LEFT JOIN harness.type_drafts d ON d.question_id = q.id AND d.state = 'published'
@@ -115,10 +116,11 @@ async function unread(place: ReadPlace): Promise<ShelfItem[]> {
   return [...waiting, ...(await unreadLive(place)).filter((i) => !ids.has(i.id))].slice(0, AT_ONCE);
 }
 
-/** What comes from a past day gets into friends' games by the reader's word, so most of a reading is for it. */
+/** What comes from a past day gets into friends' games by the reader's word, and so does a new list of Football Treble, so most of a reading is for it. */
 async function waitingItems(place: ReadPlace): Promise<ShelfItem[]> {
   const ids = place.shelf === 'duel' && place.group ? await (await import('./harness.duel-days.js')).duelDays.unread(place.group, WAITING)
-    : place.shelf === 'room' && place.game === 'darts501' ? await (await import('./harness.room-days.js')).roomDays.unread(WAITING) : [];
+    : place.shelf === 'room' && place.game === 'darts501' ? await (await import('./harness.room-days.js')).roomDays.unread(WAITING)
+    : place.shelf === 'men' ? await (await import('./harness.treble-men.js')).trebleMen.unread(WAITING) : [];
   return ids.length > 0 ? (await SHELVES[place.shelf].items(place.game, { page: 0, ids })).items : [];
 }
 

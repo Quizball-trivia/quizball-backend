@@ -1,3 +1,5 @@
+import type { SeatMoments } from '../modules/moments/moments.constants.js';
+import type { MatchEmote } from '../modules/emotes/emotes.constants.js';
 import type { KarmaMatchView } from '../modules/karma/karma.service.js';
 import type { AnswerCheck } from '../modules/room/games/zone-match/zone-match.answer-check.js';
 import type { Flair } from '../modules/badges/badges.flair.js';
@@ -162,7 +164,7 @@ export interface DraftResumePayload {
 export interface OpponentInfo {
   ballId?: string;
   /** Season 3: the bought ball, celebration and tifo the opponent wears on a 3D set (absent: the free ones). */
-  items?: { ball?: string; celebration?: string; tifo?: string };
+  items?: { ball?: string; celebration?: string; tifo?: string; moments?: SeatMoments };
   /** Season 3 Tic Tac Toe: the frame, title, badges and stadium the opponent wears. */
   flair?: Flair;
   id: string;
@@ -842,6 +844,8 @@ export interface FootballGridMatchFoundPayload {
     guestsChecked: true;
     canChallenge: boolean;
   };
+  /** What the player himself plays when he takes a square, his rival misses or he wins the board (absent: none). */
+  moments?: SeatMoments;
   serverNow: string;
 }
 
@@ -1296,6 +1300,16 @@ export interface Auction2StatePayload {
   own?: { formation: string; tactic: import('../modules/auction/auction.types.js').AuctionTactic | null; tacticReady: boolean; formationReady?: boolean; nextTactic?: import('../modules/auction/auction.types.js').AuctionTactic | null; lineup?: { formation: string; order: string[] } | null; /** His pick in the January window: absent = none yet, null = he signs nobody. */ transfer?: { inId: string; outId: string } | null; /** The number he wrote in the silent auction now open. */ sealed?: { lotId: string; amount: number }; /** What he may send to the room: the free faces and the emotes he has bought. */ emotes?: string[] };
 }
 
+/** What changed since `fromVersion`: applies only to that version; a page with any other asks for a sync. */
+export interface Auction2PatchPayload {
+  matchId: string;
+  fromVersion: number;
+  stateVersion: number;
+  serverNow: string;
+  event: Auction2StateEvent;
+  ops: import('../modules/auction/v2/auction2.patch.js').StatePatchOp[];
+}
+
 /** A reaction sent to the room, shown at the sender's seat. */
 export interface Auction2ReactionPayload {
   matchId: string;
@@ -1718,7 +1732,7 @@ export interface ClientToServerEvents {
   'auction2:tactic': (data: Auction2TacticPayload) => void;
   'auction2:transfer': (data: Auction2TransferPayload) => void;
   'auction2:lineup': (data: Auction2LineupPayload) => void;
-  'auction2:sync': (data?: { matchId?: string }) => void;
+  'auction2:sync': (data?: { matchId?: string; patches?: true }) => void;
   'auction2:forfeit': (data: Auction2MatchRefPayload) => void;
   'auction2:react': (data: Auction2ReactPayload) => void;
   'auction2:speed': (data: Auction2SpeedPayload) => void;
@@ -1753,6 +1767,9 @@ export interface ClientToServerEvents {
   'karma:get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote_start': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   'karma:vote': (data: { source: 'room' | 'grid' | 'auction'; matchId: string; yes: boolean }) => void;
+  /** The emotes the asker may send in this ranked match: answered with match:emotes. */
+  'match:emotes_get': (data: { source: 'room' | 'grid'; matchId: string }) => void;
+  'match:emote_send': (data: { source: 'room' | 'grid'; matchId: string; kind: MatchEmote }) => void;
   'rank:stakes_get': (data: { source: 'room' | 'grid' | 'auction'; matchId: string }) => void;
   /** The asker's own standing in a game: answered with rank:me. */
   'rank:me_get': (data: { game: string }) => void;
@@ -2002,8 +2019,12 @@ export interface ServerToClientEvents {
   'ranked:queue_left': () => void;
   'auction:error': (data: AuctionErrorPayload) => void;
   'auction2:state': (data: Auction2StatePayload) => void;
+  /** Sent beside `auction2:state`; a socket that synced with `patches` gets only this for a change. */
+  'auction2:patch': (data: Auction2PatchPayload) => void;
   'auction2:finished': (data: Auction2FinishedPayload) => void;
   'auction2:reaction': (data: Auction2ReactionPayload) => void;
+  /** A Toxic Cards emote at the table: apart from the reactions, which older pages take for ones they know. */
+  'auction2:emote': (data: Auction2ReactionPayload) => void;
   'auction2:error': (data: AuctionErrorPayload) => void;
   'auction:search_start': (data: AuctionSearchStartedPayload) => void;
   'auction:search_status': (data: AuctionSearchStatusPayload) => void;
@@ -2052,6 +2073,9 @@ export interface ServerToClientEvents {
   'rank:result': (data: RankResultPayload) => void;
   'rank:stakes': (data: RankStakes) => void;
   'karma:state': (data: KarmaMatchView) => void;
+  'match:emotes': (data: { source: 'room' | 'grid'; matchId: string; owned: MatchEmote[] }) => void;
+  /** One player's emote, sent to everybody at the table (him included). */
+  'match:emote': (data: { source: 'room' | 'grid'; matchId: string; userId: string; kind: MatchEmote; at: string }) => void;
   /** A vote moved: ask again. */
   'karma:changed': () => void;
   'rank:me': (data: { game: string; standing: unknown }) => void;

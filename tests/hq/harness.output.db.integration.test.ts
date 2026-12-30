@@ -11,6 +11,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room
 const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
+const { config } = await import('../../src/core/config.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
 const { noteSince, sinceWhen } = await import('../../src/modules/harness/harness.since.js');
 const { noteLists } = await import('../../src/modules/harness/harness.lists.js');
@@ -68,6 +69,23 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect((await one('pistas')).line.state).toBe('stopped');
   });
 
+  it('Football Treble without a list of footballers is an alarm only while the game can be played', async () => {
+    const flags = config as unknown as { ROOM_GAMES_DISABLED: string[] };
+    const before = flags.ROOM_GAMES_DISABLED;
+    await db.sql`DELETE FROM room_pool WHERE game = 'football_treble'`;
+    const later = async (hours = 0) => { output.clearCache(); return output.board(new Date(Date.now() + hours * 3_600_000)); };
+    const alarms = (board: Awaited<ReturnType<typeof later>>) => board.alarms.filter((a) => a.key.endsWith(':football-treble')).map((a) => a.level);
+    try {
+      flags.ROOM_GAMES_DISABLED = ['football_treble'];
+      const off = await later();
+      expect(off.outputs.find((o) => o.key === 'football-treble')!.state).toBe('off');
+      expect(alarms(off)).toEqual([]);
+      flags.ROOM_GAMES_DISABLED = [];
+      await later(); // the first look notes since when it is missing
+      expect(alarms(await later(1))).toEqual(['red']);
+    } finally { flags.ROOM_GAMES_DISABLED = before; }
+  });
+
   it('counts the Tic Tac Toe answers that wait, since the night they began to', async () => {
     await db.sql`DELETE FROM football_grid_answer_nights`;
     for (const [night, status, added, waiting] of [['2099-03-01', 'updated', 5, 0], ['2099-03-02', 'nothing_new', 0, 7], ['2099-03-09', 'nothing_new', 0, 9]] as const) {
@@ -118,6 +136,25 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     // One that failed for another reason waits for its next try, not for an account.
     await job('2099-03-01T00:00:00Z', '2099-03-10T12:10:00Z', 'the page did not open');
     expect((await one('pistas')).board.queues).toMatchObject([{ waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
+  });
+
+  it('says how many finished questions nobody could look at, once they wait for two hours', async () => {
+    const item = async (stage: string, failed: string[]) => {
+      const [i] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, stage) VALUES ('classic', 1, 'easy', '{}', ${stage}) RETURNING id`;
+      for (const at of failed) await db.sql`INSERT INTO harness.events (type, level, message, item_id, created_at) VALUES ('last_look_failed', 'warn', 'limit', ${i!.id}, ${new Date(at)})`;
+    };
+    await item('localized', []);
+    await item('live', ['2099-03-09T00:00:00Z']);
+    // Released as a draft: it stays approved, but it waits no more.
+    const [draft] = await db.sql<Array<{ id: string }>>`INSERT INTO questions (type, difficulty, status, prompt, category_id) SELECT 'mcq_single', 'easy', 'draft', '{"en":"Which bell?"}', id FROM categories LIMIT 1 RETURNING id`;
+    await item('approved', ['2099-03-09T00:00:00Z']);
+    await db.sql`UPDATE harness.items SET question_id = ${draft!.id} WHERE stage = 'approved' AND id IN (SELECT item_id FROM harness.events WHERE type = 'last_look_failed' AND created_at = '2099-03-09T00:00:00Z')`;
+    await item('localized', ['2099-03-10T10:30:00Z', '2099-03-10T10:40:00Z']);
+    expect((await one('pistas')).board.queues).toEqual([]);
+    await item('localized', ['2099-03-10T09:00:00Z', '2099-03-10T11:00:00Z']);
+    const { board } = await one('pistas');
+    expect(board.queues).toMatchObject([{ agent: 'last-look', waiting: 2, since: '2099-03-10T09:00:00.000Z' }]);
+    expect(board.alarms.find((a) => a.key === 'queue:last-look')).toMatchObject({ level: 'orange', text: expect.stringContaining('2 jobs wait') });
   });
 
   it('a server that looked earlier and writes later changes nothing', async () => {

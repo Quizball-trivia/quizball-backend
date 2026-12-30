@@ -360,7 +360,8 @@ export function tellMatch(input: {
 
 /**
  * The shootout kick by kick. Replays the exact draws `shootout()` in the draft
- * rules makes for the same seed, so the kicks always add up to the stored score.
+ * rules makes for the same seed, so the winner is always theirs, and stops where a
+ * real one does: at the kick after which the other side can no longer catch up.
  */
 export function shootoutKicks(input: {
   seed: string; home: AuctionPlayer; away: AuctionPlayer; homeGk: number; awayGk: number;
@@ -395,7 +396,23 @@ export function shootoutKicks(input: {
   for (let number = 1; number <= 5; number++) round(number);
   for (let number = 6; number <= 35 && tally[0] === tally[1]; number++) round(number);
   // The draft rules settle a shootout still level after 35 rounds by the better keeper; so rare it is left as it stands.
-  return tally[0] === input.score.home && tally[1] === input.score.away ? kicks : [];
+  return tally[0] === input.score.home && tally[1] === input.score.away ? untilDecided(kicks) : [];
+}
+
+/** The kicks that are really taken: within the first five each, none once a side is ahead by more than the other has left. */
+function untilDecided(kicks: Auction2ShootoutKick[]): Auction2ShootoutKick[] {
+  const [first] = kicks;
+  // Home minus away.
+  let lead = 0;
+  for (let index = 0; index < Math.min(10, kicks.length); index++) {
+    const home = kicks[index].seatId === first.seatId;
+    if (kicks[index].scored) lead += home ? 1 : -1;
+    // Home shoots first in every round.
+    const homeLeft = 5 - kicks[index].round;
+    const awayLeft = homeLeft + (home ? 1 : 0);
+    if (lead > awayLeft || -lead > homeLeft) return kicks.slice(0, index + 1);
+  }
+  return kicks;
 }
 
 /** The tournament's prizes, from every match played (league and final). */

@@ -1,6 +1,7 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Server } from 'node:http';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
-import type { Express } from 'express';
+import { closeServer, listenOnLoopback } from './loopback-server.js';
 
 import '../setup.js';
 
@@ -30,19 +31,21 @@ const ROLES: Record<string, string> = { 'synthetic-admin-token': 'admin', 'synth
 
 // The real auth middleware, with the token check and the user lookup it calls stubbed out.
 describe('Admin large-body routes with the real auth middleware', () => {
-  let app: Express;
+  let server: Server;
   const verifyToken = vi.spyOn(getAuthProvider(), 'verifyToken');
   const getOrCreate = vi.spyOn(usersService, 'getOrCreateFromIdentity');
 
-  beforeAll(() => {
+  beforeAll(async () => {
     verifyToken.mockImplementation(async (token: string) => {
       if (!ROLES[token]) throw new Error('synthetic: unknown token');
       return { provider: 'supabase', subject: token, claims: {} } as AuthIdentity;
     });
     getOrCreate.mockImplementation(async (identity: AuthIdentity) =>
       ({ id: `user-${identity.subject}`, role: ROLES[identity.subject], country: 'GB' }) as unknown as ResolvedUser);
-    app = createApp();
+    server = await listenOnLoopback(createApp());
   });
+
+  afterAll(() => closeServer(server));
 
   afterEach(() => {
     vi.clearAllMocks();
@@ -51,7 +54,7 @@ describe('Admin large-body routes with the real auth middleware', () => {
   const upload = { data_url: `data:image/webp;base64,${'A'.repeat(MIB + 256 * 1024)}`, kind: 'hero', slug: 'synthetic-page' };
 
   it('checks an admin token once although both the body gate and the router authenticate', async () => {
-    const res = await request(app)
+    const res = await request(server)
       .post('/api/v1/admin/campaign-quizzes/images')
       .set('Authorization', 'Bearer synthetic-admin-token')
       .send(upload);
@@ -63,7 +66,7 @@ describe('Admin large-body routes with the real auth middleware', () => {
 
   it('authenticates each request on its own', async () => {
     for (let i = 0; i < 2; i += 1) {
-      const res = await request(app)
+      const res = await request(server)
         .post('/api/v1/admin/campaign-quizzes/images')
         .set('Authorization', 'Bearer synthetic-admin-token')
         .send(upload);
@@ -84,10 +87,10 @@ describe('Admin large-body routes with the real auth middleware', () => {
 
   it('refuses a player with 403 and an anonymous caller with 401, before the upload handler', async () => {
     const player = await statusOrReset(
-      request(app).post('/api/v1/admin/campaign-quizzes/images').set('Authorization', 'Bearer synthetic-player-token').send(upload),
+      request(server).post('/api/v1/admin/campaign-quizzes/images').set('Authorization', 'Bearer synthetic-player-token').send(upload),
     );
     expect([403, 'reset']).toContain(player);
-    const anonymous = await statusOrReset(request(app).post('/api/v1/admin/campaign-quizzes/images').send(upload));
+    const anonymous = await statusOrReset(request(server).post('/api/v1/admin/campaign-quizzes/images').send(upload));
     expect([401, 'reset']).toContain(anonymous);
     expect(mocks.uploadImage).not.toHaveBeenCalled();
   });

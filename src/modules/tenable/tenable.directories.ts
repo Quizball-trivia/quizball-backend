@@ -10,6 +10,8 @@ import { loadDirectoryIndex, footballerTypoVeto, loadTeamNames, withArabic, with
 import { russianPinOf, russianRows, type RussianPin } from './tenable.russian.js';
 import { greekPinOf, greekRows, type GreekPin } from './tenable.greek.js';
 import { arabicPinOf, arabicRows, type ArabicPin } from './tenable.arabic.js';
+import { loadFirstNames } from '../darts501/darts501.rules.js';
+import { directoryRevision } from './tenable.gaps.js';
 import { aliasPinsOf, withAliases } from './tenable.aliases.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 
@@ -152,6 +154,8 @@ async function load(kind: EntityKind, releaseId: string, offTheClock: OffTheCloc
     const names = await boundedLookup(careerSpellings).catch(() => []);
     directory = withCareerNames(directory, names);
   }
+  if (kind === 'player') await timed('firstNames', () => loadFirstNames(directory));
+  else await timed('revision', async () => directoryRevision(directory));
   if (kind === 'club' || kind === 'nation') installTeamNames(kind, await timed('teams', () => loadTeamNames(directory)), releaseId);
   const done = Date.now();
   logger.info({ kind, releaseId, entities: directory.size, russian: Boolean(russian), greek: Boolean(greek), ms: done - started, fetchMs: fetched - started, elapsedByAlphabetMs: buildTimes, buildMs: done - fetched }, 'Tenable directory loaded');

@@ -1,5 +1,6 @@
 import { ConflictError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
+import { byNewGame, type NewGameKey } from '../games/new-games.js';
 
 // The change record of the Doubt Checker's repairs (harness.doubts.fix.ts), the same for every list: each row a repair
 // changes, or whose text its verdict is about, exactly as it was, with a fingerprint of it before, and its version after. It is written in
@@ -8,6 +9,7 @@ import { sql } from '../../db/index.js';
 
 type Db = typeof sql;
 /** By table: its key, and what putting back writes. A table without columns to write is only watched, or put back by the program of its game. */
+type DayTable = { key: [['day', 'date']]; write: [] };
 const TABLES = {
   questions: { key: [['id', 'uuid']], write: ['status'] },
   question_payloads: { key: [['question_id', 'uuid']], write: [] },
@@ -20,6 +22,7 @@ const TABLES = {
   buscaminas_days: { key: [['day', 'date']], write: [] },
   tenable_days: { key: [['day', 'date']], write: [] },
   card_detective_days: { key: [['day', 'date']], write: [] },
+  ...(byNewGame(() => ({ key: [['day', 'date']], write: [] }), (g) => g.days) as Record<`${NewGameKey}_days`, DayTable>),
 } as const satisfies Record<string, { key: ReadonlyArray<readonly [string, string]>; write: readonly string[] }>;
 
 export interface RowKey { table: keyof typeof TABLES; key: string[] }

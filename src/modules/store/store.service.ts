@@ -238,11 +238,14 @@ function freezeAll(value: unknown): void {
 /** Several times the catalogue: products taken out of it do not stay for ever. */
 const MAX_READ_PRODUCTS = 2_000;
 /** Products as last read, by id, each with the row it was read from: every visitor asks for the same few hundred. */
-const readProducts = new Map<string, { from: string; item: StoreProductResponse }>();
+const readProducts = new Map<string, { row: StoreProductRow; items: boolean; from: string; item: StoreProductResponse }>();
 
 function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | null {
-  const from = JSON.stringify([isSeason3ItemsEnabled(), row]);
+  const items = isSeason3ItemsEnabled();
   const held = readProducts.get(row.id);
+  // The repository gives the same row object until the row changes.
+  if (held && held.row === row && held.items === items && Object.isFrozen(row)) return { ...held.item };
+  const from = JSON.stringify([items, row]);
   if (held?.from === from) return { ...held.item };
   const item = readProduct(row);
   // One that is skipped or refused is read again each time: it must keep saying so in the log.
@@ -250,7 +253,7 @@ function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | 
     // Shared by everyone who asks: what is inside may not be changed, only replaced.
     for (const part of [item.name, item.description, item.metadata]) freezeAll(part);
     if (readProducts.size >= MAX_READ_PRODUCTS) readProducts.clear();
-    readProducts.set(row.id, { from, item });
+    readProducts.set(row.id, { row, items, from, item });
   }
   return item && { ...item };
 }

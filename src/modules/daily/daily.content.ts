@@ -28,17 +28,18 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
   index: (row: Row) => Day | null,
   opts: { refreshMs: number; now: () => number; log: ContentLog; label: string; freshness?: ContentFreshness },
 ): ContentStore<Day> {
-  let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number } | null = null;
-  let inflight: Promise<ReadonlyMap<string, Day>> | null = null;
-  /** Counts invalidate(): one that comes while the days are being read must not be lost when they arrive. */
+  let cached: { fingerprint: string; index: ReadonlyMap<string, Day>; checkedAt: number; asked: number } | null = null;
+  let inflight: { asked: number; days: Promise<ReadonlyMap<string, Day>> } | null = null;
+  /** Counts invalidate(): what was asked before the last one may be out of date, however late it arrives. */
   let asked = 0;
   const freshness = opts.freshness ?? contentFreshness;
+  /** The moment to remember for a check begun at `began`: none when the days were declared old since. */
+  const checked = (began: number): number => (began === asked ? opts.now() : Number.NEGATIVE_INFINITY);
 
-  async function refresh(): Promise<ReadonlyMap<string, Day>> {
-    const askedBefore = asked;
+  async function refresh(began: number): Promise<ReadonlyMap<string, Day>> {
     const fingerprint = await source.fingerprint();
     if (cached && cached.fingerprint === fingerprint) {
-      cached.checkedAt = opts.now();
+      cached.checkedAt = Math.max(cached.checkedAt, checked(began));
       return cached.index;
     }
     const days = new Map<string, Day>();
@@ -47,14 +48,15 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
       if (day) days.set(row.day, day);
       else opts.log.error({ day: row.day }, `${opts.label} day has malformed content; it is not served`);
     });
-    cached = { fingerprint, index: days, checkedAt: asked === askedBefore ? opts.now() : Number.NEGATIVE_INFINITY };
-    return days;
+    // One begun earlier never replaces what a later one read.
+    if (!cached || began >= cached.asked) cached = { fingerprint, index: days, checkedAt: checked(began), asked: began };
+    return cached.index;
   }
 
-  async function tracked(): Promise<ReadonlyMap<string, Day>> {
+  async function tracked(began: number): Promise<ReadonlyMap<string, Day>> {
     freshness.started(opts.label);
     try {
-      const days = await refresh();
+      const days = await refresh(began);
       freshness.succeeded(opts.label);
       return days;
     } catch (error) {
@@ -66,13 +68,17 @@ export function createDailyContentStore<Row extends { day: string }, Day>(
   return {
     async get() {
       if (cached && opts.now() - cached.checkedAt < opts.refreshMs) return cached.index;
-      inflight ??= tracked().finally(() => { inflight = null; });
+      const began = asked;
+      if (inflight?.asked !== began) {
+        const mine = { asked: began, days: tracked(began).finally(() => { if (inflight === mine) inflight = null; }) };
+        inflight = mine;
+      }
       try {
-        return await inflight;
+        return await inflight!.days;
       } catch (error) {
         if (!cached) throw error;
         opts.log.warn({ err: error }, `${opts.label} content refresh failed; serving the previous copy`);
-        cached.checkedAt = opts.now();
+        cached.checkedAt = Math.max(cached.checkedAt, checked(began));
         return cached.index;
       }
     },

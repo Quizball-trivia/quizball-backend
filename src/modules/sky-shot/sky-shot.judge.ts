@@ -16,8 +16,8 @@ import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js'
  * another script, an answer nobody listed) is checked by a model, once: the verdict is stored (sky_shot_judgements),
  * every later player who types the same gets it at once, and HQ reviews it. The model first says what it knows; when
  * it is not sure and the question is open, one web search follows. In the daily game no player waits for that search:
- * `judgeNow` says 'later' and the search runs in the background (sky-shot.lookups.ts, `settleLater`). The Monday show,
- * where everybody shares one clock, waits for it as long as its clock allows (`judge`). A question with a finite list
+ * `judgeNow` says 'later' and the search runs in the background (sky-shot.lookups.ts, `settleLater`). The Monday show
+ * does the same with its own store and its own background check (wl-sky-late.ts). A question with a finite list
  * only ever accepts what the list holds: there the judge says which stored answer was meant, and a "fits" for anything
  * else is kept for HQ as a possible gap in the list.
  */
@@ -202,7 +202,7 @@ export function knownVerdict(prompt: SkyShotPrompt, matcher: Matcher, typed: str
 }
 
 /** The model's doubt, which no search and nobody in HQ settled: a search still may. */
-const isDoubt = (prompt: SkyShotPrompt, row: StoredJudgement): boolean => row.unsure && row.searched === false && row.pending !== false && prompt.open;
+export const isDoubt = (prompt: SkyShotPrompt, row: StoredJudgement): boolean => row.unsure && row.searched === false && row.pending !== false && prompt.open;
 
 /** What our own career records say (a trial on staging); null when they say nothing in time. */
 async function careerFact(prompt: SkyShotPrompt, matcher: Matcher, typed: string, left: number): Promise<Verdict | null> {

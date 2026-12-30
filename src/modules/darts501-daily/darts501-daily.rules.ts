@@ -3,7 +3,7 @@ import type { DailyStartContext } from '../daily/daily.service.js';
 import type { Directory } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { asD501Locale, textIn, type D501Category, type D501Locale } from '../darts501/darts501.content.js';
-import { D501, entriesOf, finishes, outs, rankScore, readDart, type DartVerdict, type ThrownVerdict } from '../darts501/darts501.rules.js';
+import { ambiguousChoices, D501, entriesOf, finishes, outs, rankScore, readDart, type AmbiguousChoice, type AmbiguousReason, type DartVerdict, type ThrownVerdict } from '../darts501/darts501.rules.js';
 
 /**
  * Football Darts 501's solo daily, pure: one category, 10 darts, no clock. Done on a checkout, after the last dart, or on
@@ -25,7 +25,7 @@ export interface RunState {
   d: StoredDart[];
   done: boolean;
   end: EndReason | null;
-  last: { v: DartVerdict; t: string; e: string | null; x: number | null; b: number; a: number } | null;
+  last: { v: DartVerdict; t: string; e: string | null; x: number | null; b: number; a: number; r?: AmbiguousReason } | null;
   k: number;
   lc: D501Locale;
   el?: true;
@@ -59,7 +59,7 @@ export function say(s: RunState, day: Day, text: string, pick: string | null): R
   const trimmed = text.trim().slice(0, MAX_TEXT);
   const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, usedOf(s), s.r, trimmed, pick);
   const k = s.k + 1;
-  if (read.free) return { ...s, k, last: { v: read.verdict, t: trimmed, e: read.eid, x: null, b: s.r, a: s.r } };
+  if (read.free) return { ...s, k, last: { v: read.verdict, t: trimmed, e: read.eid, x: null, b: s.r, a: s.r, ...(read.reason ? { r: read.reason } : {}) } };
   const dart: StoredDart = { e: read.eid, t: trimmed, v: read.verdict, x: read.value, b: s.r, a: read.after };
   const d = [...s.d, dart];
   const end: EndReason | null = read.verdict === 'checkout' ? 'checkout' : d.length >= D501.darts ? 'darts' : null;
@@ -80,7 +80,7 @@ export interface PublicRunState {
   maxDarts: number;
   /** Footballers not thrown yet who would check out from here (a count); null when no one dart can. */
   outs: number | null;
-  last: (PublicDart & { n: number }) | null;
+  last: (PublicDart & { n: number; choices?: AmbiguousChoice[] }) | null;
   done: boolean;
   end: EndReason | null;
   /** The board's number for this run (higher is better) once it is done; 0 until then. */
@@ -109,6 +109,9 @@ export function publicState(s: RunState, day: string, content: Day | null, now: 
   // Nothing is left to finish after a checkout; a run ended on 0 lives or darts shows what it missed.
   const ending = s.done && s.end !== 'checkout' && entries;
   const finishCount = ending ? outs(content?.directory, entries, used, s.r) : null;
+  const lastChoices = s.last && s.last.v === 'ambiguous' && s.last.r === 'board_surname' && content && entries
+    ? ambiguousChoices({ directory: content.directory, coverage: content.coverage, entries }, s.last.t, s.lc, { greekNames: s.el === true })
+    : [];
   return {
     day,
     category: content && text
@@ -118,7 +121,11 @@ export function publicState(s: RunState, day: string, content: Day | null, now: 
     darts: s.d.map(toPublic),
     maxDarts: D501.darts,
     outs: !s.done && entries ? outs(content?.directory, entries, used, s.r) : null,
-    last: s.last && { ...toPublic(s.last), n: s.k },
+    last: s.last && {
+      ...toPublic(s.last),
+      n: s.k,
+      ...(lastChoices.length > 0 ? { choices: lastChoices } : {}),
+    },
     done: s.done,
     end: s.end,
     score: completion(s)?.score ?? 0,

@@ -346,9 +346,10 @@ export async function scheduleAuction2Timers(
   );
   switch (state.phase) {
     case 'created':
-      // The turn now being played. (Set anew at every block: a timer left over from an earlier turn fires, sees that, and waits on.)
+      // The turn now being played, only ever brought forward: a save that arrives late must not restore the full turn of a
+      // manager who has left. A timer left over from an earlier turn fires, sees that, and is set again from the match itself.
       if (packDraftOpen(state)) {
-        await advanceAt(packTurnDueMs(state, BID_GRACE_MS), options.backup === true ? 'absent' : undefined);
+        await advanceAt(packTurnDueMs(state, BID_GRACE_MS), options.backup === true ? 'absent' : 'earlier');
         return;
       }
       // The first lot is only ever brought forward (a ready table). Two formation saves can reach this
@@ -1163,7 +1164,9 @@ export async function handleAuction2BanPack(
       if (packDraftSeat(current)?.seatId !== seat.seatId || !packDraftOpen(current)) {
         throw new Auction2ActionError('auction2_pack_not_your_turn', 'It is not your turn to block a pack');
       }
-      if (context.now().getTime() + TIMER_SLACK_MS < Date.parse(current.packDraft.turnStartsAt)) {
+      // Before his turn has opened, or after its clock ran out (the block is then the clock's to make, however late it fires).
+      const nowMs = context.now().getTime();
+      if (nowMs + TIMER_SLACK_MS < Date.parse(current.packDraft.turnStartsAt) || nowMs > Date.parse(current.packDraft.turnEndsAt) + BID_GRACE_MS) {
         throw new Auction2ActionError('auction2_pack_not_your_turn', 'It is not your turn to block a pack');
       }
       return saveAuction2(applyPackBan(back(current, seat, context, socket), seat.seatId, input.slug, DRAFT_CLOCKS, context), (next) => next);

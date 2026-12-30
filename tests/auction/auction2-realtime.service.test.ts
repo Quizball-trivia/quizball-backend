@@ -383,6 +383,27 @@ describe('auction 2.0 realtime', () => {
       expect(states.find((state) => state.category)).toMatchObject({ category: { slug: 'bundesliga' }, packDraft: { turnSeatId: null } });
     });
 
+    it('takes no block once the turn has run out, and a late save never gives a turn its full clock back', async () => {
+      const { io, started, now } = await drafting(HUMANS);
+      const mine = turnOf(now());
+      const key = `auction2_advance:${started.matchId}`;
+      const full = now();
+      await service.scheduleAuction2Timers(full);
+      const due = timers.pending.get(key)!.dueAt;
+      // He is marked away, which shortens his turn; then a save from before that reaches the timers.
+      await service.scheduleAuction2Timers({ ...full, packDraft: { ...full.packDraft!, turnEndsAt: new Date(Date.parse(full.packDraft!.turnEndsAt) - 5_000).toISOString() } });
+      const shorter = timers.pending.get(key)!.dueAt;
+      expect(shorter).toBeLessThan(due);
+      await service.scheduleAuction2Timers(full);
+      expect(timers.pending.get(key)!.dueAt).toBe(shorter);
+
+      vi.setSystemTime(Date.parse(now().packDraft!.turnEndsAt) + 2_000);
+      const late = makeSocket(mine.userId!);
+      await service.handleAuction2BanPack(io, late.socket, { matchId: started.matchId, slug: FIVE[0].slug });
+      expect(late.sent.at(-1)).toMatchObject({ event: 'auction2:error', payload: { code: 'auction2_pack_not_your_turn' } });
+      expect(now().packDraft!.bans).toEqual([]);
+    });
+
     it('computer seats block for themselves and a clock that runs out blocks for a person', async () => {
       const { io, started, now } = await drafting(humans('u1'));
       const before = Date.now();

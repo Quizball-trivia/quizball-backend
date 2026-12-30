@@ -327,6 +327,8 @@ async function moveOn(): Promise<void> {
   if (moving) return;
   moving = true;
   try {
+    // No agent works here, so it runs while HQ is paused too: its own switch is copies.mode.
+    await (await import('./harness.kick-off-copies.js')).kickOffCopies.runDue().catch((err: unknown) => logger.warn({ err }, 'Kick Off copies not held against the question bank'));
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
     await (await import('./harness.daily-types.js')).dailyTypes.moveOn().catch((err: unknown) => logger.warn({ err }, 'Daily questions did not move on'));

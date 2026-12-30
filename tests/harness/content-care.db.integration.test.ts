@@ -131,6 +131,50 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await isOn('live-3')).toBe(false);
   });
 
+  it('asks a few copies a day before others because they read differently from their question, and says of the checkers nothing by them', async () => {
+    const policy = (key: string, value: unknown) => db.sql`UPDATE harness.policies SET value = ${db.sql.json(value as never)} WHERE key = ${key}`;
+    await contentCare.runDue();
+    await answer(() => undefined);
+    await contentCare.runDue();
+    await answer(() => undefined);
+    const hashes = new Map((await db.sql<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND enabled`).map((r) => [r.item_id, contentHash(r.payload)]));
+    const list = ['live-7', 'live-8', 'live-9', 'live-10', 'live-11'];
+    for (const [i, id] of list.entries()) await db.sql`INSERT INTO harness.kick_off_copies (item_id, question_id, found, says, languages, content_hash, found_at) VALUES (${id}, gen_random_uuid(), 'texts', 'x', ${i === 4 ? ['en'] : ['ka']}::text[], ${hashes.get(id)!}, clock_timestamp())`;
+    type AskedRow = { id: string; listed?: boolean };
+    const asked = async () => (await db.sql<Array<{ asked: AskedRow[] }>>`SELECT asked FROM harness.content_rounds ORDER BY number DESC LIMIT 1`)[0]!.asked.filter((a) => a.listed).map((a) => a.id);
+    try {
+      // Off, or only looking: nobody is asked before others.
+      await policy('copies.checks_per_day', 4);
+      await contentCare.runDue();
+      expect(await asked()).toEqual([]);
+      await answer(() => undefined);
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() + CASE item_id WHEN 'live-10' THEN 1 WHEN 'live-11' THEN 2 ELSE 0 END * interval '1 millisecond'`;
+      await policy('copies.mode', 'on');
+      await contentCare.runDue();
+      // The English one first, though it was found last, and no more than four that day.
+      const four = ['live-7', 'live-8', 'live-9', 'live-11'];
+      expect((await asked()).sort()).toEqual([...four].sort());
+      // All four found wrong by one checker: of twelve that would look like a broken checker, had they been drawn.
+      const before = await db.sql`SELECT item_id, payload FROM room_pool WHERE item_id = ANY(${list}::text[]) ORDER BY 1`;
+      await answer((checker, q) => (four.includes(q.id) && checker === 'codex' ? { translations: [{ lang: 'tr', problem: 'asks about another cup' }] } : undefined));
+      // The last one still waits, but not today.
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() WHERE item_id = 'live-10'`;
+      await contentCare.runDue();
+      expect((await last())!.status).toBe('done');
+      expect(await asked()).toEqual([]);
+      expect(await db.sql`SELECT item_id, payload FROM room_pool WHERE item_id = ANY(${list}::text[]) ORDER BY 1`).toEqual(before);
+      // The next day the last one has its turn; the four that were read do not come up again for this.
+      await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day'`;
+      await answer(() => undefined);
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = CASE item_id WHEN 'live-10' THEN clock_timestamp() ELSE found_at - interval '2 days' END`;
+      await contentCare.runDue();
+      expect(await asked()).toEqual(['live-10']);
+    } finally {
+      await policy('copies.mode', 'off');
+      await db.sql`DELETE FROM harness.kick_off_copies`;
+    }
+  });
+
   it('checks a number question blind: added only when both checkers find our number themselves', async () => {
     const r = await rankedRunway.ask({ categoryId: CAT, kind: 'stat', wanted: 2 }, 'a test');
     await db.sql`SELECT harness.content_write_take('stat', 'facts writer')`;

@@ -48,6 +48,16 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
   });
 
+  it('says first, and in red, that the round of Kick Off copies has switched itself off, until a person switches it on again', async () => {
+    const said = async () => (await one('pistas')).board.alarms.findIndex((a) => a.key === 'kick-off-copies' && a.level === 'red' && a.plain.includes('A person has to look at the list'));
+    expect(await said()).toBe(-1);
+    await set('copies.state', { stopped: { at: 'x', off: 25, more: 7 } });
+    await set('copies.mode', 'off');
+    expect(await said()).toBe(0);
+    await set('copies.mode', 'on');
+    expect(await said()).toBe(-1);
+  });
+
   it('Who Am I? stands still: drafts are dropped, and every job says it went well', async () => {
     await set('days.pistas.ahead', 30);
     await set('days.pistas.store', true);

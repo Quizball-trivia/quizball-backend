@@ -1,0 +1,273 @@
+import { createHash, randomUUID } from 'node:crypto';
+import postgres from 'postgres';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+
+/**
+ * Kick Off's copies held against the question bank (harness.kick-off-copies.ts), on real Postgres. Invented questions only.
+ *   COPIES_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_copies
+ */
+const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres> }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+const url = process.env.COPIES_TEST_DATABASE_URL;
+if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
+db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 6, onnotice: () => undefined });
+const { COPIES_ACTOR, copiesQuerySchema, differs, kickOffCopies, numberIn, textsApart } = await import('../../src/modules/harness/harness.kick-off-copies.js');
+const { decideRepair } = await import('../../src/modules/harness/harness.question-repairs.js');
+const { takeOffDoubted } = await import('../../src/modules/harness/harness.question-checker.js');
+const { kickOffHq } = await import('../../src/modules/room/games/zone-match/zone-match.hq.js');
+const { contentHash, kickOffPoolId, kickOffStatPoolId } = await import('../../src/modules/room/content-checks.js');
+
+type Text = Record<string, string>;
+const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
+const OWN: Text = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
+const L = (en: string): Text => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} “${en}”` : en]));
+const CAT = '6d6d6d6d-6666-4666-8666-66666666d6d6';
+const OPTIONS = ['Crater City', 'Dust United', 'Orbit Town', 'Rover FC'];
+const answers = (options = OPTIONS, right = 1) => options.map((o, i) => ({ id: String(i), text: L(o), is_correct: i === right }));
+
+describe('how a copy differs from its question', () => {
+  const bank = (over = {}) => ({ status: 'published', prompt: L('Who won?'), options: answers(), ...over });
+  const copy = (over = {}) => ({ prompt: L('Who won?'), options: OPTIONS.map(L), correctIndex: 1, ...over });
+  it('is told by the question being there and by the right answer, whatever the wording', () => {
+    expect(differs(bank(), copy())).toBeNull();
+    expect([differs(null, copy())!.found, differs(bank({ status: 'archived' }), copy())!.found, differs(bank({ status: 'draft' }), copy())!.found]).toEqual(['gone', 'off', 'off']);
+    // Another option is right now, also when the copy asks in other words or has a wrong option of its own.
+    const own = copy({ prompt: L('Which club took it?'), options: ['Crater City', 'Dust United', 'Orbit Town', 'Quasar FC'].map(L) });
+    expect(differs(bank({ options: answers(OPTIONS, 2) }), own)).toEqual({ found: 'answer', says: 'Another option is right: the bank says “Orbit Town”, Kick Off “Dust United”', languages: [] });
+    expect(differs(bank({ options: answers(['Crater City', 'Comet AC', 'Orbit Town', 'Rover FC']) }), copy())!.says).toMatch(/^The right answer is another/);
+    // The same options in another order have the same right answer.
+    expect(differs(bank({ options: answers(['Dust United', 'Crater City', 'Orbit Town', 'Rover FC'], 0) }), copy())!.found).toBe('texts');
+    // Spelling is no other answer; a score is not a number without its dash.
+    expect(differs(bank({ options: answers(['a', 'Dúst-United.', 'c', 'd']) }), copy())!.found).toBe('texts');
+    expect(differs(bank({ options: answers(['a', '1-0', 'c', 'd']) }), copy({ options: ['a', '10', 'c', 'd'].map(L) }))!.found).toBe('answer');
+    expect(differs(bank({ options: answers(['a', '1,000', 'c', 'd']) }), copy({ options: ['a', '1000', 'c', 'd'].map(L) }))!.found).toBe('texts');
+  });
+  it('is told of number questions only where the text is a plain number', () => {
+    expect(['9', '9 goals', '1,234', '2.5', ' 7 '].map(numberIn)).toEqual([9, 9, 1234, 2.5, 7]);
+    expect(['2-1', '1.5 million', '7th or 8th', 'nine', '-3', '', null, '3 of 4', '2 dozen', '10%'].map(numberIn)).toEqual(Array(10).fill(null));
+    const number = (value: number, over = {}) => ({ prompt: L('Who won?'), value, precision: 0, ...over });
+    const nine = bank({ options: answers(['7', '9 cups', '11', '13']) });
+    expect([differs(nine, number(9)), differs(nine, number(11))!.found, differs(bank({ options: answers(['a', '2-1', 'b', 'c']) }), number(2))!.found]).toEqual([null, 'answer', 'unclear']);
+  });
+  it('names the languages that read differently, and what cannot be compared', () => {
+    const es = copy({ prompt: { ...L('Who won?'), es: 'otro' }, options: OPTIONS.map((o, i) => ({ ...L(o), ...(i === 3 ? { ka: '' } : {}) })) });
+    expect(differs(bank(), es)).toEqual({ found: 'texts', says: 'It reads differently: es, ka', languages: ['es', 'ka'] });
+    expect(textsApart(bank(), es)).toEqual([{ language: 'es', bank: 'Who won?', copy: 'otro' }, { language: 'ka', bank: 'მთვარე “Rover FC”', copy: '' }]);
+    // A language the bank does not have is none.
+    expect(differs(bank({ prompt: { en: 'Who won?' } }), copy())).toBeNull();
+    expect([differs(bank({ options: null }), copy())!.found, differs(bank({ options: answers().map((o) => ({ ...o, is_correct: true })) }), copy())!.found, differs(bank({ options: answers(OPTIONS.slice(0, 2)) }), copy())!.found]).toEqual(['unclear', 'unclear', 'unclear']);
+  });
+});
+
+describe.skipIf(!url)('the round of Kick Off copies, on real Postgres', { timeout: 60_000 }, () => {
+  afterAll(async () => { await db.sql?.end(); });
+  const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`;
+  beforeEach(async () => {
+    for (const t of ['harness.kick_off_copies', 'harness.content_marks', 'harness.question_repairs', 'harness.question_watch', 'content_pending', 'content_checks', 'content_changes', "room_pool WHERE game = 'zone_match'", "harness.events WHERE type = 'content_check'", "harness.policies WHERE key = 'copies.state'"]) await db.sql.unsafe(`DELETE FROM ${t}`);
+    await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid`;
+    await db.sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${CAT}::uuid, 'moon-round', ${db.sql.json(L('Moon'))}, true) ON CONFLICT (id) DO NOTHING`;
+    await set('copies.mode', 'on'); await set('copies.most', 25);
+  });
+  let n = 0;
+  async function make({ copy = {}, value }: { copy?: object; value?: number } = {}) {
+    let id = randomUUID();
+    while (/^[0-3]/.test(createHash('md5').update(id).digest('hex'))) id = randomUUID();
+    n += 1; const en = `Which moon club won cup ${n}?`;
+    const options = value === undefined ? OPTIONS : ['7', '9', '11', '13'];
+    await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'published', ${db.sql.json(L(en))})`;
+    await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}::uuid, ${db.sql.json({ type: 'mcq_single', options: answers(options) })})`;
+    const [{ item }] = await db.sql<Array<{ item: string }>>`SELECT ${value === undefined ? kickOffPoolId(db.sql`${id}::uuid`) : kickOffStatPoolId(db.sql`${id}::uuid`)} AS item`;
+    const of = { id: item, category: { id: CAT, name: L('Moon'), imageUrl: null, icon: null }, prompt: L(en), ...(value === undefined ? { options: OPTIONS.map(L), correctIndex: 1 } : { value, precision: 0, unit: L('cups'), kind: 'invented', source: 'invented' }), ...copy };
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${item}, 'easy', ${item}, ${db.sql.json(of as never)}, ARRAY[${value === undefined ? 'mcq' : 'stat'}])`;
+    for (const c of ['fable', 'gpt-pages']) await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('zone_match', ${item}, ${c}, 'm', ${contentHash(of)}, 'ok', 'known')`;
+    return { id, item, en };
+  }
+  const status = (id: string, to: string) => db.sql`UPDATE questions SET status = ${to} WHERE id = ${id}::uuid`;
+  const right = (id: string, at: number) => db.sql`UPDATE question_payloads SET payload = ${db.sql.json({ type: 'mcq_single', options: answers(OPTIONS, at) })} WHERE question_id = ${id}::uuid`;
+  const on = async (...items: string[]) => { const rows = new Map((await db.sql<Array<{ item_id: string; enabled: boolean }>>`SELECT item_id, enabled FROM room_pool WHERE game = 'zone_match'`).map((r) => [r.item_id, r.enabled])); return items.map((i) => rows.get(i)); };
+  const mode = async () => (await db.sql`SELECT value FROM harness.policies WHERE key = 'copies.mode'`)[0]!.value;
+  const foundOf = async (item: string) => (await db.sql<Array<{ found: string | null; says: string | null; kept: boolean; languages: string[] }>>`SELECT found, says, kept, languages FROM harness.kick_off_copies WHERE item_id = ${item}`)[0];
+  /** The pool, what was said of it and what waits, letter for letter. */
+  const pool = async () => (await db.sql`SELECT (SELECT jsonb_agg(to_jsonb(p) ORDER BY item_id) FROM room_pool p WHERE game = 'zone_match')::text || (SELECT jsonb_agg(to_jsonb(c) ORDER BY item_id, checker) FROM content_checks c)::text || (SELECT count(*) FROM content_pending) AS all`)[0]!.all as string;
+  /** As if every change until now had been looked at (the round looks back 15 minutes). */
+  const markNow = () => db.sql`UPDATE harness.policies SET value = value || jsonb_build_object('mark', (clock_timestamp() + interval '15 minutes')::text) WHERE key = 'copies.state'`;
+  const state = async () => (await db.sql`SELECT value FROM harness.policies WHERE key = 'copies.state'`)[0]?.value as { mark?: string; walk?: { night: string; done: boolean }; stopped?: object } | undefined;
+
+  it('switches off the copy of a question that left the games, and of one with another right answer, and writes nothing else', async () => {
+    const [archived, draft, deleted, answer, reworded, number, numberSame, same, texts] = [await make(), await make(), await make(), await make(), await make({ copy: { prompt: L('Who took it in its own words?'), options: ['Crater City', 'Dust United', 'Orbit Town', 'Quasar FC'].map(L) } }), await make({ value: 11 }), await make({ value: 9 }), await make(), await make({ copy: { options: OPTIONS.map((o, i) => (i === 0 ? { ...L(o), es: 'otra' } : L(o))) } })];
+    const before = await db.sql`SELECT item_id, payload, difficulty, tags FROM room_pool ORDER BY item_id`;
+    const checks = await db.sql`SELECT * FROM content_checks ORDER BY item_id, checker`;
+    const bank = await db.sql`SELECT q.*, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id <> ALL(${[archived.id, draft.id, deleted.id, answer.id, reworded.id]}::uuid[]) ORDER BY q.id`;
+    expect(await kickOffCopies.runDue()).toMatchObject({ looked: 9, off: [number.item] });
+    await status(archived.id, 'archived'); await status(draft.id, 'draft'); await db.sql`DELETE FROM questions WHERE id = ${deleted.id}::uuid`; await right(answer.id, 2); await right(reworded.id, 0);
+    const did = await kickOffCopies.runDue();
+    expect(did.off.sort()).toEqual([archived, draft, deleted, answer, reworded].map((q) => q.item).sort());
+    expect(await on(archived.item, draft.item, deleted.item, answer.item, reworded.item, number.item, numberSame.item, same.item, texts.item)).toEqual([false, false, false, false, false, false, true, true, true]);
+    const log = new Map((await db.sql`SELECT item_id, actor, reason FROM content_changes WHERE action = 'switched_off'`).map((r) => [r.item_id, [r.actor, r.reason]]));
+    expect([archived, draft, deleted, answer, number].map((q) => log.get(q.item))).toEqual([
+      [COPIES_ACTOR, 'Its question is archived'], [COPIES_ACTOR, 'Its question is a draft'], [COPIES_ACTOR, 'Its question was deleted'],
+      [COPIES_ACTOR, 'Another option is right: the bank says “Orbit Town”, Kick Off “Dust United”'], [COPIES_ACTOR, 'The right answer is another: the bank says 9, Kick Off 11'],
+    ]);
+    // No text, no approval, nothing of the bank.
+    expect(await db.sql`SELECT item_id, payload, difficulty, tags FROM room_pool ORDER BY item_id`).toEqual(before);
+    expect(await db.sql`SELECT * FROM content_checks ORDER BY item_id, checker`).toEqual(checks);
+    expect(await db.sql`SELECT q.*, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id <> ALL(${[archived.id, draft.id, answer.id, reworded.id]}::uuid[]) ORDER BY q.id`).toEqual(bank);
+    expect(await foundOf(texts.item)).toEqual({ found: 'texts', says: 'It reads differently: es', kept: false, languages: ['es'] });
+  });
+
+  it('never brings one back: only a person does, and then it stays', async () => {
+    const [a, b] = [await make(), await make()];
+    await kickOffCopies.runDue();
+    await status(a.id, 'archived'); await right(b.id, 3);
+    await kickOffCopies.runDue();
+    await status(a.id, 'published'); await right(b.id, 1);
+    await kickOffCopies.runDue(); await kickOffCopies.runDue(new Date(Date.now() + 86_400_000));
+    expect(await on(a.item, b.item)).toEqual([false, false]);
+    expect(await db.sql`SELECT 1 FROM content_pending`).toHaveLength(0);
+    // The Question Checker takes the question off and repairs it, with a list from before on which the copy stands.
+    const version = (await db.sql`SELECT md5(payload::text) || '/x' AS v FROM room_pool WHERE item_id = ${a.item}`)[0]!.v as string;
+    await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_at, off_reason, off_with) VALUES (${a.id}::uuid, now(), now(), now(), 'x', ${db.sql.json({ pool: [a.item], partner: [], copies: { [a.item]: version } })})`;
+    expect(await db.sql.begin((tx) => takeOffDoubted(tx as never, a.id, 'both said wrong'))).toBe('off');
+    const wording = { prompt: L(a.en), options: OPTIONS.map(L), correctIndex: 1 };
+    const after = { ...wording, prompt: L(`${a.en} Again`) };
+    const [r] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.question_repairs (question_id, state, before, after) VALUES (${a.id}::uuid, 'proposed', ${db.sql.json(wording)}, ${db.sql.json(after)}) RETURNING id`;
+    const said = ['codex', 'claude'].map((checker) => ({ checker, model: 'm', verdict: 'ok' as const, how: 'known' as const, note: null, url: null }));
+    expect(await db.sql.begin((tx) => decideRepair(tx as never, r!.id, contentHash({ ...after, category: { id: CAT } }), said, randomUUID()))).toBe('failed');
+    expect(await on(a.item)).toEqual([false]);
+
+    const [row] = await db.sql<Array<{ payload: Record<string, unknown>; rev: string }>>`SELECT payload, (extract(epoch FROM updated_at) * 1000000)::bigint::text AS rev FROM room_pool WHERE item_id = ${b.item}`;
+    await right(b.id, 3);
+    await kickOffHq.setEnabled(b.item, true, 'Ada', contentHash(row!.payload), row!.rev);
+    await kickOffCopies.runDue();
+    expect(await on(b.item)).toEqual([true]);
+    expect(await foundOf(b.item)).toMatchObject({ found: 'answer', kept: true });
+  });
+
+  it('leaves what a person marked Good, also when that comes at the last moment', async () => {
+    const [good, late] = [await make(), await make()];
+    const mark = (item: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('kick-off', 'kickoff', ${item}, 'good', 'x', 'Ada', 'ada')`;
+    await kickOffCopies.runDue();
+    await mark(good.item); await status(good.id, 'archived'); await status(late.id, 'archived');
+    let go!: () => void; const free = new Promise<void>((r) => { go = r; }); let has!: () => void; const held = new Promise<void>((r) => { has = r; });
+    const publisher = db.sql.begin(async (tx) => { await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`; has(); await free; });
+    await held;
+    const round = kickOffCopies.runDue();
+    await new Promise((r) => setTimeout(r, 400)); await mark(late.item); go(); await publisher;
+    expect((await round).off).toEqual([]);
+    expect(await on(good.item, late.item)).toEqual([true, true]);
+    expect(await foundOf(good.item)).toMatchObject({ found: 'off', kept: true });
+  });
+
+  it('decides by how both are once it has the lock, and waits for nobody who holds a question', async () => {
+    const [back, busy] = [await make(), await make()];
+    await kickOffCopies.runDue();
+    await status(back.id, 'archived'); await status(busy.id, 'archived');
+    let go!: () => void; const free = new Promise<void>((r) => { go = r; }); let has!: () => void; const held = new Promise<void>((r) => { has = r; });
+    const publisher = db.sql.begin(async (tx) => { await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`; has(); await free; await tx`UPDATE questions SET status = 'published' WHERE id = ${back.id}::uuid`; });
+    await held;
+    let done!: () => void; const end = new Promise<void>((r) => { done = r; }); let inHand!: () => void; const holding = new Promise<void>((r) => { inHand = r; });
+    // A script from before the lock: it holds a question, and wants the publish lock next.
+    const script = db.sql.begin(async (tx) => { await tx`UPDATE questions SET difficulty = 'hard' WHERE id = ${busy.id}::uuid`; inHand(); await end; await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`; });
+    await holding;
+    const round = kickOffCopies.runDue(); await new Promise((r) => setTimeout(r, 300)); go(); await publisher;
+    expect((await round).off).toEqual([]);
+    done(); await script;
+    expect((await kickOffCopies.runDue()).off).toEqual([busy.item]);
+    expect(await on(back.item, busy.item)).toEqual([true, false]);
+  });
+
+  it('looks at what moved since its last mark, and at all of them once a night, a page at a time', async () => {
+    const qs = [await make(), await make(), await make()];
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'zs-0000000000000000', 'easy', 'alone', ${db.sql.json({ id: 'zs-0000000000000000', prompt: L('How many?'), value: 3 })}, ARRAY['stat'])`;
+    expect((await kickOffCopies.runDue()).looked).toBe(3);
+    expect(await db.sql`SELECT item_id FROM harness.kick_off_copies WHERE question_id IS NULL`).toEqual([{ item_id: 'zs-0000000000000000' }]);
+    await markNow();
+    expect((await kickOffCopies.runDue()).looked).toBe(0);
+    // Each of these alone brings its copy up: the question, its answers, the copy itself, a new copy, a deletion.
+    await markNow(); await db.sql`UPDATE questions SET explanation = '{"en": "x"}' WHERE id = ${qs[0]!.id}::uuid`; expect((await kickOffCopies.runDue()).looked).toBe(1);
+    await markNow(); await right(qs[1]!.id, 1); expect((await kickOffCopies.runDue()).looked).toBe(1);
+    await markNow(); await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,es}', '"otro"'), updated_at = clock_timestamp() WHERE item_id = ${qs[2]!.item}`; expect((await kickOffCopies.runDue()).looked).toBe(1);
+    expect((await foundOf(qs[2]!.item))!.languages).toEqual(['es']);
+    const added = await make(); await markNow(); expect((await kickOffCopies.runDue()).looked).toBe(1);
+    await markNow(); await db.sql`DELETE FROM questions WHERE id = ${added.id}::uuid`; expect((await kickOffCopies.runDue()).off).toEqual([added.item]);
+    // Written with an old time (a transaction that took an hour): only the night's walk finds it, once.
+    await markNow();
+    await db.sql`ALTER TABLE questions DISABLE TRIGGER USER`;
+    await db.sql`UPDATE questions SET status = 'archived', updated_at = now() - interval '1 hour' WHERE id = ${qs[0]!.id}::uuid`;
+    await db.sql`ALTER TABLE questions ENABLE TRIGGER USER`;
+    expect((await kickOffCopies.runDue()).looked).toBe(0);
+    await db.sql`UPDATE harness.policies SET value = jsonb_set(value, '{walk,night}', '"2027-03-01"') WHERE key = 'copies.state'`;
+    await markNow(); expect((await kickOffCopies.runDue(new Date('2027-03-02T15:00:00Z'))).looked).toBe(0);
+    const night = new Date('2027-03-01T23:00:00Z');
+    expect((await kickOffCopies.runDue(night)).off).toEqual([qs[0]!.item]);
+    expect((await state())!.walk).toMatchObject({ night: '2027-03-02', done: true });
+    await markNow(); expect((await kickOffCopies.runDue(night)).looked).toBe(0);
+  });
+
+  it('goes on where the last page ended, on whichever server, never two at once', async () => {
+    await db.sql`
+      INSERT INTO questions (id, category_id, type, difficulty, status, prompt) SELECT gen_random_uuid(), ${CAT}::uuid, 'mcq_single', 'easy', 'published', jsonb_build_object('en', 'Which moon club won heat ' || i || '?') FROM generate_series(1, 450) i`;
+    await db.sql`INSERT INTO question_payloads (question_id, payload) SELECT id, ${db.sql.json({ type: 'mcq_single', options: answers() })} FROM questions WHERE category_id = ${CAT}::uuid`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) SELECT 'zone_match', ${kickOffPoolId(db.sql`q.id`)}, 'easy', q.id::text, jsonb_build_object('prompt', q.prompt, 'options', ${db.sql.json(OPTIONS.map(L))}::jsonb, 'correctIndex', 1, 'category', jsonb_build_object('id', ${CAT}::text)), ARRAY['mcq'] FROM questions q WHERE q.category_id = ${CAT}::uuid`;
+    const seen = async () => (await db.sql`SELECT count(*)::int AS n FROM harness.kick_off_copies WHERE seen_at IS NOT NULL`)[0]!.n;
+    expect(await kickOffCopies.runDue(undefined, 1)).toMatchObject({ looked: 200 });
+    expect([await seen(), (await state())!.walk!.done]).toEqual([200, false]);
+    let has!: () => void; const held = new Promise<void>((r) => { has = r; }); let go!: () => void; const free = new Promise<void>((r) => { go = r; });
+    const other = db.sql.begin(async (tx) => { await tx`SELECT pg_advisory_xact_lock(hashtext('kick_off.copies'))`; has(); await free; });
+    await held; expect((await kickOffCopies.runDue()).looked).toBe(0); go(); await other;
+    await markNow();
+    await Promise.all([kickOffCopies.runDue(), kickOffCopies.runDue(), kickOffCopies.runDue()]);
+    expect([await seen(), (await state())!.walk!.done]).toEqual([450, true]);
+  });
+
+  it('stops at the limit, says so, and does nothing more until a person switches it on again', async () => {
+    await set('copies.most', 3);
+    const qs = await Promise.all(Array.from({ length: 5 }, () => make()));
+    await kickOffCopies.runDue();
+    for (const q of qs.slice(0, 2)) await status(q.id, 'archived');
+    expect(await kickOffCopies.runDue()).toMatchObject({ stopped: false });
+    expect(await kickOffCopies.alarm()).toBeNull();
+    for (const q of qs) await status(q.id, 'archived');
+    const did = await kickOffCopies.runDue();
+    expect([did.off.length, did.stopped, await mode()]).toEqual([1, true, 'off']);
+    expect((await on(...qs.map((q) => q.item))).filter(Boolean)).toHaveLength(2);
+    expect(await kickOffCopies.alarm()).toMatch(/3 were found together, 1 of them went off, and nothing more goes off by itself/);
+    const before = await pool();
+    await kickOffCopies.runDue();
+    expect(await pool()).toBe(before);
+    // Looked at, and switched on again: the count begins anew.
+    await set('copies.mode', 'on');
+    expect((await kickOffCopies.runDue()).off).toHaveLength(2);
+    expect([await kickOffCopies.alarm(), await mode()]).toEqual([null, 'on']);
+    // Off by hand is no alarm.
+    await set('copies.mode', 'off');
+    expect(await kickOffCopies.alarm()).toBeNull();
+  });
+
+  it('writes nothing while it is off, and only its own list on a dry run', async () => {
+    const [gone, texts, same] = [await make(), await make({ copy: { prompt: { ...L('?'), en: 'Other English?' } } }), await make()];
+    await status(gone.id, 'archived');
+    const before = await pool();
+    await set('copies.mode', 'off');
+    expect(await kickOffCopies.runDue()).toEqual({ looked: 0, off: [], stopped: false });
+    expect([await db.sql`SELECT 1 FROM harness.kick_off_copies`, await state()]).toEqual([[], undefined]);
+    // The way it is after the migration.
+    await db.sql`DELETE FROM harness.policies WHERE key = 'copies.mode'`;
+    expect((await kickOffCopies.runDue()).looked).toBe(0);
+    await set('copies.mode', 'dry');
+    expect(await kickOffCopies.runDue()).toEqual({ looked: 3, off: [], stopped: false });
+    expect(await pool()).toBe(before);
+    expect(await db.sql`SELECT 1 FROM harness.events WHERE type = 'content_check'`).toHaveLength(0);
+    const all = await kickOffCopies.status(copiesQuerySchema.parse({ found: 'texts' }));
+    expect(all).toMatchObject({ mode: 'dry', off24: 0, stopped: null, counts: [{ found: 'same', n: 1 }, { found: 'off', n: 1 }, { found: 'texts', n: 1 }], next: null });
+    expect(all.copies).toHaveLength(1);
+    expect(all.copies[0]).toMatchObject({ id: texts.item, questionId: texts.id, question: 'Other English?' });
+    expect(all.copies[0]!.texts.find((t) => t.language === 'en')).toEqual({ language: 'en', bank: texts.en, copy: 'Other English?' });
+    expect((await kickOffCopies.status(copiesQuerySchema.parse({ found: 'off', limit: '1' }))).next).toBe(gone.item);
+    // Switched on, it does what the list says without waiting for the night.
+    await markNow(); await set('copies.mode', 'on');
+    expect((await kickOffCopies.runDue()).off).toEqual([gone.item]);
+    expect(await on(gone.item, texts.item, same.item)).toEqual([false, true, true]);
+  });
+});

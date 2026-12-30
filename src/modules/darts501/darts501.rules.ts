@@ -1,5 +1,7 @@
-import { boardNamesake, directoryOf, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { finishIndex, loadIndex } from '../../core/index-build.js';
+import { boardNamesake, directoryOf, ownNameFirst, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
+import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
 import { normalizeName, typoBudget, withinEdits } from '../footballers/footballers.text.js';
@@ -67,7 +69,13 @@ export interface Board {
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 6;
+export const DARTS_JUDGE_REVISION = 7;
+
+/** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
+const heldRecord = (board: Board, eid: string): string => {
+  const listed = recordThat(board.directory, eid, (record) => board.entries.has(record));
+  return board.entries.has(listed) ? listed : recordThat(board.directory, eid, (record) => board.coverage.has(record));
+};
 
 export type Read =
   | { free: true; verdict: FreeVerdict; eid: string | null }
@@ -90,7 +98,7 @@ export type Read =
  * on the category.
  */
 function readShared(board: Board, used: ReadonlySet<string>, remaining: number, text: string, pro: boolean): Read | null {
-  const holders = sharedReadings(board.directory, text);
+  const holders = sharedReadings(board.directory, text).map((eid) => heldRecord(board, eid));
   if (holders.length < 2) return null;
   // Owner call (2026-11-18): an exact name (never a typo) held by exactly one footballer in the category scores him,
   // even when another holder is uncovered. Trade-off accepted: the free "ambiguous" below now says no single holder is in.
@@ -116,8 +124,6 @@ function readShared(board: Board, used: ReadonlySet<string>, remaining: number, 
     const value = board.entries.get(inside) ?? null;
     return { free: false, eid: inside, value, ...scoreDart(remaining, value, pro) };
   }
-  // No open holder in the category is always a miss that uses the dart, even when one was thrown before: a free repeat
-  // here would say whether another holder is in the category.
   return { free: false, eid: holders[0], value: null, ...scoreDart(remaining, null, pro) };
 }
 
@@ -238,7 +244,7 @@ function oneSurname(directory: Directory, text: string, holders: readonly string
  */
 function homographInCategory(board: Board, used: ReadonlySet<string>, text: string): string | null {
   if (/\p{Script=Latin}/u.test(text)) return null;
-  const holders = board.directory.namesakes(text);
+  const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid));
   if (holders.length < 2 || sharedReadings(board.directory, text).length > 0) return null;
   const there = onlyOne(holders.filter((eid) => board.entries.has(eid)));
   if (there.length !== 1 || used.has(there[0]) || !board.coverage.has(there[0])) return null;
@@ -262,8 +268,9 @@ function meansAnotherEntry(board: Board, text: string, holder: string): boolean 
   const latin = isLatinText(text);
   const near = (typed: string, word: string) => typed === word || withinEdits(typed, word, typoBudget(typed.length))
     || (Math.min(typed.length, word.length) >= 3 && (word.startsWith(typed) || typed.startsWith(word)));
+  const his = new Set(board.directory.entity(holder)?.records ?? [holder]);
   for (const eid of board.entries.keys()) {
-    const entity = eid === holder ? undefined : directory.entity(eid);
+    const entity = his.has(eid) ? undefined : directory.entity(eid);
     if (!entity) continue;
     const all = [entity.name, entity.known, ...entity.aliases].map(normalize).filter(Boolean);
     if (writtenTogether(all, key)) return true;
@@ -327,11 +334,11 @@ function wholeSlip(directory: Directory, text: string): string | null {
 
 const firstWords = new WeakMap<Directory, ReadonlyMap<string, ReadonlySet<string>>>();
 /** First name -> everyone in the release who has it, in any script their names are written in. */
-function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<string>> {
-  const made = firstWords.get(directory);
-  if (made) return made;
+function* firstNameSteps(directory: Directory): Generator<void, ReadonlyMap<string, ReadonlySet<string>>> {
   const first = new Map<string, Set<string>>();
+  let read = 0;
   for (const { eid, name, aliases } of directory.entities?.() ?? []) {
+    if (++read % 500 === 0) yield;
     for (const words of [name, ...aliases].map((form) => normalizeName(form).split(' '))) {
       if (words.length > 1) (first.get(words[0]) ?? first.set(words[0], new Set()).get(words[0])!).add(eid);
     }
@@ -340,15 +347,20 @@ function firstNames(directory: Directory): ReadonlyMap<string, ReadonlySet<strin
   return first;
 }
 
+/** Reads the first names as the release is loaded: 2.7 s in one go, too long for a player's dart to wait on. */
+export const loadFirstNames = (directory: Directory) => loadIndex(firstNameSteps(directory));
+const firstNames = (directory: Directory) => firstWords.get(directory) ?? finishIndex(firstNameSteps(directory));
+
 /** Another footballer is nearer to the text, or one at least half as well known (in a short text anybody) is as near or starts with it, it is the first name of anybody else, or the spelling list has it for him. */
 function maybeAnother(board: Board, text: string, eid: string): boolean {
   const names = currentFootballerNames();
   const man = board.directory.entity(eid);
   if (!man || !names?.rivals) return true;
-  if ([...names.firstNamed?.(text) ?? [], ...names.spelled?.(text) ?? []].some((pid) => pid !== eid)) return true;
-  if ([...firstNames(board.directory).get(normalizeName(text)) ?? []].some((other) => other !== eid)) return true;
+  const his = new Set(man.records ?? [eid]);
+  if ([...names.firstNamed?.(text) ?? [], ...names.spelled?.(text) ?? []].some((pid) => !his.has(pid))) return true;
+  if ([...firstNames(board.directory).get(normalizeName(text)) ?? []].some((other) => !his.has(other))) return true;
   const starts = board.directory.suggest(text);
-  if (starts.length >= SUGGEST_LIMIT || starts.some((s) => s.eid !== eid && (board.directory.entity(s.eid)?.fame ?? 0) > man.fame * DOMINANT_RATIO)) return true;
+  if (starts.length >= SUGGEST_LIMIT || starts.some((s) => !his.has(s.eid) && (board.directory.entity(s.eid)?.fame ?? 0) > man.fame * DOMINANT_RATIO)) return true;
   const key = compact(text);
   const words = normalizeName(man.name).split(' ');
   const own = new Set([...words, ...words.map((_, i) => words.slice(i).join('')), compact(man.known)]);
@@ -368,7 +380,26 @@ function knownInCategory(board: Board, text: string): string | null {
   return eid && !maybeAnother(board, text, eid) ? eid : null;
 }
 
-export function readDart(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
+/**
+ * One dart. A name that would miss, or ask "which one?", but on the board as it was before anybody scored means a man who
+ * scored since, is that man said again: it is free. Only a man in the category counts, never a miss thrown before, and
+ * only while nobody else in the category with that name is left: the free repeat then says no more than that. Never a
+ * typo. (A Georgian surname known by its sound does count: it gives away nothing but a man already found.)
+ */
+export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
+  const used = everyRecord(thrown, board.directory.entity);
+  const read = readOnce(board, used, remaining, text, picked, pro);
+  if (picked && board.directory.entity(picked)) return read;
+  if (read.free ? read.verdict !== 'ambiguous' : read.value !== null) return read;
+  if (isTypoReading(board.directory, text)) return read;
+  const inCategory = (eid: string) => board.entries.has(heldRecord(board, eid));
+  const first = readOnce(board, new Set([...used].filter((eid) => !inCategory(eid))), remaining, text, null, pro);
+  if (first.free || !used.has(first.eid) || !board.entries.has(first.eid)) return read;
+  const holders = board.directory.namesakes(text).map((eid) => heldRecord(board, eid)).filter((eid) => board.entries.has(eid));
+  return holders.includes(first.eid) && holders.every((eid) => used.has(eid)) ? { free: true, verdict: 'repeat', eid: first.eid } : read;
+}
+
+function readOnce(board: Board, used: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro: boolean): Read {
   const byPick = Boolean(picked && board.directory.entity(picked));
   let identity: Identity = byPick ? { kind: 'entity', eid: picked! } : board.directory.identify(text);
   if (identity.kind === 'ambiguous' && !byPick) {
@@ -396,7 +427,7 @@ export function readDart(board: Board, used: ReadonlySet<string>, remaining: num
     if (there && (scored.verdict === 'score' || scored.verdict === 'checkout')) return { free: false, eid: there, value, ...scored };
   }
   if (identity.kind !== 'entity') return { free: true, verdict: identity.kind, eid: null };
-  let eid = identity.eid;
+  let eid = heldRecord(board, identity.eid);
   const isOpen = (e: string) => board.entries.has(e) && board.coverage.has(e) && !used.has(e);
   if (!byPick && isOpen(eid)) eid = ownNameFirst(board.directory, text, eid, isOpen);
   if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
@@ -411,22 +442,27 @@ export function readDart(board: Board, used: ReadonlySet<string>, remaining: num
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };
 }
 
-/** Footballers not thrown yet who would check out from `remaining`; null when no single dart can. */
-export function outs(entries: Entries, used: ReadonlySet<string>, remaining: number, pro = false): number | null {
-  const window = checkoutWindow(remaining);
-  if (!window) return null;
-  let n = 0;
-  for (const [eid, value] of entries) if (value >= window.low && value <= window.high && !used.has(eid) && !(pro && BOGEYS.has(value))) n += 1;
-  return n;
+/** Footballers of the category not thrown yet who would check out from `remaining`, each once. */
+function closers(directory: Directory | undefined, entries: Entries, used: ReadonlySet<string>, window: { low: number; high: number }, pro: boolean): Array<{ eid: string; value: number }> {
+  const of = (eid: string) => directory?.entity(eid);
+  const gone = everyRecord(used, of);
+  const open = [...entries].filter(([eid, value]) => value >= window.low && value <= window.high && !gone.has(eid) && !(pro && BOGEYS.has(value)))
+    // Closest to a bullseye first (ties by id, so every replica shows the same ones).
+    .sort(([a, x], [b, y]) => x - y || (a < b ? -1 : a > b ? 1 : 0));
+  return eachOnce(open.map(([eid]) => eid), of).map((eid) => ({ eid, value: entries.get(eid)! }));
 }
 
-/** Up to `limit` of them, closest to a bullseye first (ties by id, so every replica shows the same ones). */
-export function finishes(entries: Entries, used: ReadonlySet<string>, remaining: number, limit: number, pro = false): Array<{ eid: string; value: number }> {
+/** How many of them there are; null when no single dart can check out. */
+export function outs(directory: Directory | undefined, entries: Entries, used: ReadonlySet<string>, remaining: number, pro = false): number | null {
   const window = checkoutWindow(remaining);
-  if (!window) return [];
-  const out: Array<{ eid: string; value: number }> = [];
-  for (const [eid, value] of entries) if (value >= window.low && value <= window.high && !used.has(eid) && !(pro && BOGEYS.has(value))) out.push({ eid, value });
-  return out.sort((a, b) => a.value - b.value || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0)).slice(0, limit);
+  if (!window) return null;
+  return closers(directory, entries, used, window, pro).length;
+}
+
+/** Up to `limit` of them. */
+export function finishes(directory: Directory | undefined, entries: Entries, used: ReadonlySet<string>, remaining: number, limit: number, pro = false): Array<{ eid: string; value: number }> {
+  const window = checkoutWindow(remaining);
+  return window ? closers(directory, entries, used, window, pro).slice(0, limit) : [];
 }
 
 /**

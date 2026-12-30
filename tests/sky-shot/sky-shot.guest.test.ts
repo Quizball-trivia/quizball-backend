@@ -8,14 +8,14 @@ import { type SkyShotPrompt, type RunState, KICKS_PER_DAY } from '../../src/modu
 const day = '2026-12-22';
 const prompts: SkyShotPrompt[] = Array.from({ length: KICKS_PER_DAY }, (_, i) => ({
   id: 'clubs-' + i, kind: 'club', question: { en: 'Name a club' }, rule: 'Any club', open: false,
-  answers: [{ id: 'north', name: { en: 'Northfield' }, alt: [], tier: 1 }],
+  answers: [{ id: 'north', name: { en: 'Northfield' }, alt: [], tier: 1 }, { id: 'far', name: { en: 'Farholm' }, alt: [], tier: 4 }],
 }));
 
 function fixture(judge: SkyShotDeps['judge'] = vi.fn(), open = false, clock = { t: Date.parse(day + 'T12:00:00Z') }, checking?: () => boolean) {
   let row: Record<string, unknown> | undefined;
   const repo = {
     withTx: (fn: (tx: object) => unknown) => fn({}),
-    lockDay: async () => 1, runDay: async () => day, lockRun: async () => row, lockOwnRun: async () => row,
+    lockDay: async () => 1, runDay: async () => day, lockRun: async () => row, lockOwnRun: async () => row, getRun: async () => row,
     clock: async () => clock.t,
     unrankClosedRun: vi.fn(async () => (row = { ...row, ranked: false })),
     insertRun: async (_tx: unknown, data: { ranked: boolean; state: RunState; player: { guestId?: string; userId?: string } }) =>
@@ -32,7 +32,7 @@ function fixture(judge: SkyShotDeps['judge'] = vi.fn(), open = false, clock = { 
     ])),
     contentStale: vi.fn(), now: () => new Date(clock.t), finishedDays: vi.fn(), judgeWaitMs: () => 6_000, judge, checking,
   });
-  return { service, repo };
+  return { service, repo, close: () => { row = { ...row, closed: true }; } };
 }
 
 it('allows all seven kicks today without ranking guest finishes', async () => {
@@ -54,15 +54,27 @@ it('keeps the live member attempt ranked and future dates unavailable', async ()
   await expect(service.start('2026-12-23', { kind: 'guest', guestId: 'guest' })).rejects.toMatchObject({ statusCode: 404 });
 });
 
-it('shows a guest no rarest answers while the day is open: they could sign in and play the same questions for rank', async () => {
+it('shows nobody the rarest answers while the day is open: a second account could play the same questions with them', async () => {
   const play = async (player: Parameters<ReturnType<typeof fixture>['service']['start']>[1]) => {
-    const { service } = fixture();
+    const { service, close } = fixture();
     const run = (await service.start(day, player)).run;
-    const open = await service.next(player, run.id, run.version);
-    return (await service.answer(player, open.run.id, open.run.version, 'Northfield')).state.results[0].rarest;
+    let at = await service.next(player, run.id, run.version);
+    for (let i = 0; i < KICKS_PER_DAY; i++) {
+      at = await service.answer(player, at.run.id, at.run.version, 'Northfield');
+      // Neither the kick's card nor the summary, and not when the finished run is read again.
+      expect(at.state.settled).toMatchObject({ found: 'Northfield', tier: 1, rarest: null });
+      if (i < KICKS_PER_DAY - 1) at = await service.next(player, at.run.id, at.run.version);
+    }
+    expect(at.state.done).toBe(true);
+    expect(at.state.results.map((kick) => kick.rarest)).toEqual(Array(KICKS_PER_DAY).fill(null));
+    expect(JSON.stringify(await service.current(player, day))).not.toContain('Farholm');
+    close();
+    return service.current(player, day);
   };
-  expect(await play({ kind: 'guest', guestId: 'guest' })).toBeNull();
-  expect(await play({ kind: 'member', userId: 'member' })).toEqual([]);
+  for (const player of [{ kind: 'guest', guestId: 'guest' }, { kind: 'member', userId: 'member' }] as const) {
+    // Once the day is closed the same run shows them.
+    expect((await play(player))?.state.results[0].rarest).toEqual(['Farholm']);
+  }
 });
 
 it('counts a checked answer from the moment it was typed, and asks from the right allowance', async () => {

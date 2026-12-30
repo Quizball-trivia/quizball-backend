@@ -416,7 +416,8 @@ class AffiliationLockedError extends Error {}
 
 // Country and club boards score a player's current country/club, so moving
 // between two of them moves every point; one switch per 30 days each. Setting
-// one for the first time is not a switch.
+// one for the first time is not a switch. Leaving a club is always allowed; the
+// next club is then the switch (club_changed_at is set once a club was left).
 const AFFILIATION_SWITCH_COOLDOWN_MS = 30 * 24 * 60 * 60 * 1000;
 
 async function affiliationSwitches(
@@ -424,8 +425,9 @@ async function affiliationSwitches(
   next: { favoriteClub?: string | null; country?: string | null },
 ): Promise<{ club: boolean; country: boolean }> {
   const club = typeof next.favoriteClub === 'string'
-    && !!current.favorite_club?.trim()
-    && !(await sameClub(current.favorite_club, next.favoriteClub));
+    && (current.favorite_club?.trim()
+      ? !(await sameClub(current.favorite_club, next.favoriteClub))
+      : !!current.club_changed_at);
   const country = typeof next.country === 'string'
     && !!current.country
     && current.country !== next.country;

@@ -289,6 +289,16 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
     return row?.series_id ?? matchId;
   },
 
+  /** Whether this match is being played, or ended no more than a minute ago (its result is still on the screen). Of a Tic Tac Toe series, only its latest board. */
+  async tableIsLive(source: RatedSource, matchId: string, afterSeconds = 60): Promise<boolean> {
+    const [row] = source === 'grid'
+      ? await sql<Array<{ live: boolean }>>`
+        SELECT (m.ended_at IS NULL OR m.ended_at > now() - make_interval(secs => ${afterSeconds})) AND COALESCE(s.current_match_id = m.match_id, true) AS live
+        FROM football_grid_matches m LEFT JOIN football_grid_series s ON s.id = m.series_id WHERE m.match_id = ${matchId}`
+      : await sql<Array<{ live: boolean }>>`SELECT ended_at IS NULL OR ended_at > now() - make_interval(secs => ${afterSeconds}) AS live FROM room_matches WHERE id = ${matchId}`;
+    return row?.live === true;
+  },
+
   /** A rated table's seats as they were fixed when it formed (a Tic Tac Toe series is admitted only once it ends). */
   async pinnedTable(source: RatedSource, matchId: string): Promise<{ game_key: string; seats: AdmittedSeat[] } | null> {
     if (source !== 'grid') return this.admission(undefined, source, matchId);
@@ -510,20 +520,45 @@ async payGuestCoins(tx: TransactionSql, guestUserId: string, amount: number | nu
   /** Sign-ups whose guest rank was never moved (the claim failed inside the sign-up): the reconciler claims them. */
   async unclaimedSignups(limit: number, minutes: number = 30 * 24 * 60): Promise<Array<{ guest_user_id: string; member_user_id: string }>> {
     return sql<Array<{ guest_user_id: string; member_user_id: string }>>`
-      SELECT j.guest_user_id, j.linked_user_id AS member_user_id FROM guest_journeys j
-      JOIN users m ON m.id = j.linked_user_id
+      -- Materialize the tiny pending-outcome guest set once (avoids repeating an index scan over rated_outcomes per journey row).
+      WITH pending_guests AS MATERIALIZED (
+        SELECT DISTINCT u.user_id
+        FROM rated_outcomes o
+        JOIN rated_admissions a ON a.source = o.source AND a.match_id = o.match_id
+        CROSS JOIN LATERAL unnest(o.seat_user_ids) AS u(user_id)
+        WHERE o.settled_at IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM jsonb_array_elements(a.seats) s
+            WHERE s->>'userId' = u.user_id::text AND s->>'unrated' = 'true'
+          )
+      ),
+      candidates AS MATERIALIZED (
+        SELECT j.guest_user_id, j.linked_user_id, j.link_type, j.linked_at
+        FROM guest_journeys j
+        WHERE j.guest_user_id IS NOT NULL
+          AND j.linked_user_id IS NOT NULL
+          AND j.linked_at > now() - make_interval(mins => ${minutes}::int)
+          AND NOT EXISTS (SELECT 1 FROM rank_claims c WHERE c.guest_user_id = j.guest_user_id)
+          AND NOT EXISTS (SELECT 1 FROM rank_claims c WHERE c.member_user_id = j.linked_user_id)
+          AND (
+            EXISTS (SELECT 1 FROM game_ratings g WHERE g.subject_id = j.guest_user_id)
+            OR EXISTS (SELECT 1 FROM pending_guests p WHERE p.user_id = j.guest_user_id)
+          )
+      )
+      SELECT c.guest_user_id, c.linked_user_id AS member_user_id
+      FROM candidates c
+      -- Lateral PK probe keeps Postgres from merge-joining the entire users table.
+      JOIN LATERAL (
+        SELECT m.id, m.created_at FROM users m
+        WHERE m.id = c.linked_user_id AND NOT m.is_deleted AND m.deleted_at IS NULL
+        LIMIT 1
+      ) m ON true
       -- A genuine sign-up: recorded as one, or the account was created minutes before the link (its first connection
-      -- created the account before the request that carried the guest token).
-      -- (and, as at the link itself, one with no rated result of its own before the link)
-      WHERE (j.link_type = 'signup' OR (m.created_at > j.linked_at - interval '24 hours'
-              AND NOT EXISTS (SELECT 1 FROM rating_changes c WHERE c.rated_user_id = m.id AND c.event_at < j.linked_at)))
-        AND NOT m.is_deleted AND m.deleted_at IS NULL
-        AND j.guest_user_id IS NOT NULL AND j.linked_at > now() - make_interval(mins => ${minutes}::int)
-        AND NOT EXISTS (SELECT 1 FROM rank_claims c WHERE c.guest_user_id = j.guest_user_id OR c.member_user_id = j.linked_user_id)
-        AND (EXISTS (SELECT 1 FROM game_ratings g WHERE g.subject_id = j.guest_user_id)
-          OR EXISTS (SELECT 1 FROM rated_outcomes o JOIN rated_admissions a ON a.source = o.source AND a.match_id = o.match_id
-                      WHERE o.settled_at IS NULL AND o.seat_user_ids @> ARRAY[j.guest_user_id]
-                        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(a.seats) s WHERE s->>'userId' = j.guest_user_id::text AND s->>'unrated' = 'true')))
-      ORDER BY j.linked_at LIMIT ${limit}`;
+      -- created the account before the request that carried the guest token), with no rated result of its own before the link.
+      WHERE c.link_type = 'signup' OR (
+        m.created_at > c.linked_at - interval '24 hours'
+        AND NOT EXISTS (SELECT 1 FROM rating_changes rc WHERE rc.rated_user_id = m.id AND rc.event_at < c.linked_at)
+      )
+      ORDER BY c.linked_at LIMIT ${limit}`;
   },
 };

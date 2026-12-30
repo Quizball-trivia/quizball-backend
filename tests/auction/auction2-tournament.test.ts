@@ -277,4 +277,22 @@ describe('auction 2.0 balance (owner 2026-12-20)', () => {
     expect(after.championSeatId).toBe(before.championSeatId);
     expect(after.league.map((fixture) => [fixture.homeGoals, fixture.awayGoals])).toEqual(before.league.map((fixture) => [fixture.homeGoals, fixture.awayGoals]));
   });
+
+  it('only counts winners for the title chances, exactly as whole tournaments would', () => {
+    const seats = four([84, 80, 77, 73]);
+    seats[1].tactic = 'aggressive';
+    seats[3].forfeited = true;
+    const wins = new Map(seats.map((seat) => [seat.seatId, 0]));
+    for (let run = 0; run < 100; run++) {
+      const { championSeatId } = playTournament(seats, `m|chances|${run}`, [], `m|chances|${run}`, { computeOdds: false });
+      wins.set(championSeatId, wins.get(championSeatId)! + 1);
+    }
+    expect(titleChances(seats, 'm', 100)).toEqual(Object.fromEntries(wins));
+  });
+
+  it('stops the title chances when their time is up, and they still add up to 100', () => {
+    const chances = titleChances(four([84, 80, 77, 73]), 'm', 1_000_000, null, 0);
+    expect(Object.values(chances).reduce((sum, share) => sum + share, 0)).toBe(100);
+    expect(chances).toEqual(titleChances(four([84, 80, 77, 73]), 'm', 60));
+  });
 });

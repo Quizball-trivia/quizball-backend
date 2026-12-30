@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { withSharedNames } from '../../src/modules/footballers/footballers.same-man.js';
 import { buildDirectory, judge, withArabic, withGreek, withRussian, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
 // Invented footballers only: the repository is public.
@@ -19,9 +20,9 @@ const latin = buildDirectory('player', 'rel', MEN.map((m) => row(m[0], m[2], m[1
 const side = (at: 3 | 4 | 5, script: 'cyrillic' | 'greek' | 'arabic') => buildDirectory('player', 'rel', MEN.map((m) => row(m[0], m[at], m[1])), script);
 const dir = withArabic(withGreek(withRussian(latin, side(3, 'cyrillic')), side(4, 'greek')), side(5, 'arabic'));
 type Man = [eid: string, fame: number, latin: string, russian: string, greek: string, arabic: string, byFirstName?: true];
-const scripts = (men: Man[]) => {
+const scripts = (men: Man[], sameMan: string[][] = []) => {
   const build = (at: 2 | 3 | 4 | 5, script: 'latin' | 'cyrillic' | 'greek' | 'arabic') => buildDirectory('player', 'rel',
-    men.map((m) => ({ ...row(m[0], m[at], m[1]), known: m[at].split(' ')[m[6] ? 0 : m[at].split(' ').length - 1] })), script);
+    withSharedNames(men.map((m) => ({ ...row(m[0], m[at], m[1]), known: m[at].split(' ')[m[6] ? 0 : m[at].split(' ').length - 1] })), sameMan, (man) => man.eid, (man) => [man.name, man.known]), script);
   return withArabic(withGreek(withRussian(build(2, 'latin'), build(3, 'cyrillic')), build(4, 'greek')), build(5, 'arabic'));
 };
 const whole = (eid: string, at: number) => String(MEN.find((m) => m[0] === eid)![at]);
@@ -62,6 +63,34 @@ describe.each([['Russian', 3], ['Greek', 4], ['Arabic', 5]] as const)('a shared 
     }
   });
 
+  it('a man the release holds twice is one holder, whichever of his records the list has', () => {
+    // His two records have two Latin spellings, and another man is written the same way in this script.
+    const men: Man[] = [['one', 60, 'Voro Tamsell', 'Воро Тамсел', 'Βόρο Τάμσελ', 'فورو تامسيل'], ['two', 3, 'Voro Tamsel', 'Воро Тамсел', 'Βόρο Τάμσελ', 'فورو تامسيل'],
+      ['kai', 40, 'Kai Morrow', 'Кай Морроу', 'Κάι Μόροου', 'كاي مورو'], ['ilo', 50, 'Ilo Tamzel', 'Ило Тамсел', 'Ίλο Τάμσελ', 'إيلو تامسيل']];
+    const twice = scripts(men, [['one', 'two']]);
+    const typed = { 3: 'Тамсел', 4: 'Τάμσελ', 5: 'تامسيل' }[at];
+    for (const listed of ['one', 'two']) {
+      expect(judge(twice, ['kai', listed], new Set(), typed)).toEqual({ kind: 'right', slot: 1, eid: listed });
+      // Found already: said again, by the name that found him.
+      expect(judge(twice, ['kai', listed], new Set([1]), typed)).toEqual({ kind: 'repeat', slot: 1, eid: listed });
+      expect(judge(twice, [listed, 'ilo'], new Set(), typed)).toEqual({ kind: 'ambiguous' });
+    }
+    // A list that names both of his records: one man, so nothing to ask.
+    expect(judge(twice, ['one', 'two'], new Set(), typed)).toEqual({ kind: 'right', slot: 0, eid: 'one' });
+  });
+
+  it('of two records with two surnames, the one written so counts', () => {
+    const [selmar, selmare, selmur, vargo] = { 3: ['Селмар', 'Селмаре', 'Селмур', 'Варго'], 4: ['Σέλμαρ', 'Σέλμαρε', 'Σέλμουρ', 'Βάργκο'], 5: ['سيلمار', 'سيلماري', 'سيلمور', 'فارغو'] }[at] as string[];
+    const man = (eid: string, fame: number, first: string, surname: string, written: string): Man => [eid, fame, `${first} ${surname}`, `Ули ${written}`, `Ούλι ${written}`, `أولي ${written}`];
+    // One letter away, and it is the hardly known record that is written so: his surname there is not the outsider's.
+    const near = (outsider: string) => scripts([man('one', 90, 'Uli', 'Selmar', selmur), man('two', 4, 'Uli', 'Selmare', selmar), man('out', 1, 'Chi', outsider, selmare)], [['one', 'two']]);
+    expect(judge(near('Selmar'), ['one', 'two'], new Set(), selmare)).toEqual({ kind: 'ambiguous' });
+    expect(judge(near('Selmare'), ['one', 'two'], new Set(), selmare)).toMatchObject({ kind: 'right' });
+    // Written the same, and the better known man off the list has the surname of that very record.
+    const exact = scripts([man('one', 15, 'Uli', 'Vargo', vargo), man('two', 4, 'Uli', 'Selmare', selmar), man('out', 90, 'Chi', 'Selmare', selmar)], [['one', 'two']]);
+    for (const listed of ['one', 'two']) expect(judge(exact, [listed], new Set(), selmar)).toEqual({ kind: 'right', slot: 0, eid: listed });
+  });
+
   it('a first or known name two men share is not a shared surname', () => {
     // Listed: a star. Off the list: a hardly known man one letter away. Both go by their first name.
     const both = scripts([['sva', 90, 'Bruvo Silmar', 'Бруво Силмар', 'Μπρούβο Σίλμαρ', 'بروفو سيلمار', true], ['sve', 1, 'Bruvo Silmer', 'Бруво Силмер', 'Μπρούβο Σίλμερ', 'بروفو سيلمير', true]]);
@@ -93,8 +122,10 @@ describe.each([['Russian', 3], ['Greek', 4], ['Arabic', 5]] as const)('a shared 
     expect(judge(first, ['gio', 'pav', 'cos'], new Set(), typed)).toEqual({ kind: 'ambiguous' });
   });
 
-  it('gives nothing for free once the man is found or the wrong is paid for', () => {
-    expect(say(['dov'], short('sta', at), [0])).toEqual({ kind: 'wrong', eid: 'sta' });
+  it('a man found by the name is said again; a typo of him, and somebody else still open, are not', () => {
+    expect(say(['dov'], short('sta', at), [0])).toEqual({ kind: 'repeat', slot: 0, eid: 'dov' });
+    expect(say(['gio', 'pav'], short('gio', at), [0, 1]).kind).not.toBe('wrong');
+    expect(say(['dov', 'dor'], short('sta', at), [0])).not.toMatchObject({ kind: 'repeat' });
     expect(say(['uli'], short('chi', at), [0])).toEqual({ kind: 'wrong', eid: 'chi' });
     expect(say(['dov'], short('sta', at), [], ['sta'])).toEqual({ kind: 'wrong', eid: 'sta' });
   });

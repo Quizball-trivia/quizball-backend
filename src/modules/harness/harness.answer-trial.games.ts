@@ -171,6 +171,14 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
   },
 });
 
+const CLUB_LETTERS = new Set(['fc', 'cf', 'ac', 'as', 'sc', 'afc', 'acf', 'ca', 'cd', 'sv', 'bc', 'bsc', 'cfc', 'losc', 'ogc', 'vfb', 'vfl', 'ssc', 'ss', 'sl', 'rc', 'rcd', 'ud', 'sd', 'us', 'tsg', 'club', 'calcio']);
+/** Pure: how a page may write the club: our name for it, and without its letters and numbers when that is no other club ("Benfica", but never "Milan" for AC Milan beside Inter Milan). */
+export function clubNames(label: string, all: Iterable<string>): string[] {
+  const core = label.split(/\s+/).filter((w) => !/^\d+\.?$/.test(w) && !CLUB_LETTERS.has(w.toLowerCase().replaceAll('.', ''))).join(' ');
+  if (!core || core === label) return [label];
+  return [...all].some((other) => other !== label && ` ${other.toLowerCase()} `.includes(` ${core.toLowerCase()} `)) ? [label] : [label, core];
+}
+
 const playedForBoth = stored<SharedPlayerItem, { day: string; pairs: SharedPlayerItem[] }>({
   id: 'shared-player', name: 'Played for Both', about: 'Two clubs. The player names a footballer who played for both.',
 }, {
@@ -178,9 +186,12 @@ const playedForBoth = stored<SharedPlayerItem, { day: string; pairs: SharedPlaye
   room: { game: 'shared_player', read: (p) => sharedPlayerItemSchema.safeParse(p).data ?? null },
   async question(pair) {
     const universe = await universeOf(pair.release);
+    // A room's pair is on no day.
+    const clubs = new Set([pair, ...[...(await sharedPlayerDailyContent.get()).values()].flatMap((d) => d.pairs)].flatMap((p) => [p.a.label.en, p.b.label.en]));
     return {
       kind: 'many', total: pair.accepted.length, answers: pair.accepted.slice(0, 200).map((pid) => universe.player(pid)?.name ?? pid),
-      ask: `Name footballers who played for both ${pair.a.label.en} and ${pair.b.label.en} (first team, official matches).`,
+      ask: `Name footballers who played for both ${pair.a.label.en} and ${pair.b.label.en} (men's first team, official matches).`,
+      conditions: [pair.a, pair.b].map(({ label }) => ({ say: `He played for the men's first team of ${label.en}.`, names: clubNames(label.en, clubs) })),
       judge(typed) {
         const pid = universe.pickAmong(typed, pair.accepted);
         if (pid !== null) return plain(true, universe.player(pid)?.name ?? null);
@@ -466,7 +477,8 @@ const passChain: TrialGame = {
     const linked = await passChainTrial.linked(id);
     return {
       id, day: null, title: `Shared a club or coach with ${from.name}`, kind: 'many', total: linked.length, answers: linked.slice(0, 200),
-      ask: `Name well-known footballers who played for a club ${from.name} also played for (not necessarily at the same time), or under a coach he also had.`,
+      // Several footballers have one name: his clubs say which of them is meant.
+      ask: `Name well-known footballers who played for a club ${from.name} also played for (not necessarily at the same time), or under a coach he also had.${from.clubs.length ? `\n${from.name} here is the footballer who played for ${from.clubs.join(', ')}.` : ''}`,
       async judge(typed) {
         const said = await passChainTrial.judge(id, typed);
         if (said.why === 'which_one') return { verdict: 'unclear', means: null, note: 'The game asks which of several footballers is meant.' };

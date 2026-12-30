@@ -1,3 +1,4 @@
+import { newGames } from '../games/new-games.js';
 import type { ShelfKey } from './harness.game-shelves.js';
 
 // What the Quality Reader (harness.quality.ts) is told about each game: how it is played and what makes one of its
@@ -28,6 +29,7 @@ const CLUES = 'Clues about one footballer appear one after another; the player t
 const MINUTE = 'A goal is named; the player says in which minute it was scored, and close is worth points. The player also sees the score the goal made and how the match ended, so it is clear which goal of a man is meant. GOOD: a goal people remember from a match people remember. BAD: an ordinary goal: its minute is a lottery.';
 const MINES = 'A claim and a grid of footballers: most fit, four do not (the mines). The player opens those who fit. GOOD: a claim fans can reason about, footballers people know, mines that tempt. BAD: mines nobody would ever open, or a claim nobody can judge.';
 const BOTH = 'Two clubs; the player types a footballer who played for both. GOOD: clubs fans know, and some known men who did. BAD: small clubs, or a link hardly anybody can name.';
+const CARD = 'A football card of one edition: rating, position, country, league, club and six numbers are covered and opened one by one; the player names the footballer. GOOD: a footballer fans remember in that shirt, whom two or three clues give away. BAD: somebody hardly any fan could name with the whole card open. The club is the one of that edition, not of today.';
 const ODD = 'A footballer and five claims of one kind; one is false and the player taps it. GOOD: a known footballer and a false one that tempts. BAD: a false one nobody would believe, or a kind nobody can know.';
 const BOARD = 'Sixteen footballers, four hidden groups of four. GOOD: each group is a clear idea, some footballers could belong to two groups so there is something to think about, and they are known. BAD: dull groups (born in one year), or names that fit two groups with no way to tell.';
 const TOP = 'The player names the ten of a ranked list. The page says up to which day a running total counts, though it is not given here, so a running total is not out of date for being one. A list like "the last ten to do it" can be. GOOD: a list people talk about, with some easy names and some hard ones. The numbers are behind the names.';
@@ -66,10 +68,12 @@ export const READ_PLACES: readonly ReadPlace[] = [
   { game: 'darts501', shelf: 'room', name: 'Darts 501: boards for friends and online', about: DARTS, since: READ_WHOLE },
   { game: 'conexiones', shelf: 'days', whole: true, name: 'Connections: days', about: BOARD },
   { game: 'conexiones', shelf: 'room', name: 'Connections: boards for friends', about: BOARD },
+  { game: 'card-detective', shelf: 'days', name: 'Card Detective: days', about: CARD, since: READ_WHOLE },
   { game: 'dato-falso', shelf: 'days', name: 'Odd One Out: days', about: ODD },
   { game: 'dato-falso', shelf: 'room', name: 'Odd One Out: cards for friends', about: ODD },
   { game: 'shared-player', shelf: 'days', name: 'Played for Both: days', about: BOTH },
   { game: 'shared-player', shelf: 'room', name: 'Played for Both: pairs for friends', about: BOTH },
+  ...newGames.map((g): ReadPlace => ({ game: g.key, shelf: 'days', name: g.name, about: `${g.reading.about} GOOD: ${g.reading.good}` })),
   { game: 'aproximado', shelf: 'room', name: 'Closest Wins', about: CLOSEST },
   { game: 'duels', shelf: 'duel', group: 'minuto', name: 'Friend duels: What Minute?', about: MINUTE, since: READ_WHOLE },
   { game: 'duels', shelf: 'duel', group: 'buscaminas', name: 'Friend duels: Minesweeper', about: MINES },
@@ -88,8 +92,25 @@ export const NOT_READ: Readonly<Record<string, string>> = {
   'pistas:duel': 'Read with Friend duels', 'minuto:duel': 'Read with Friend duels', 'buscaminas:duel': 'Read with Friend duels',
   'tenable:waiting': 'Read by an AI editor before they are loaded, and by the Day Judge before one becomes a day',
   'sky-shot:days': 'Taken from its question library, which is read',
-  'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words',
-  'draft:days': 'A draw of rules, no question', 'football-race:days': 'A draw from match records, no question', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
+  'codenames:room': 'Single words, each written for its language', 'codenames:days': 'Boards drawn from those words, read by the Day Judge',
+  'draft:days': 'A draw of rules, no question; code plays it through', 'football-race:days': 'A draw from match records, no question; code checks it', 'name-chain:days': 'A draw of a starting name, no question', 'grid-daily:days': 'Boards from Tic Tac Toe',
   'auction:packs': 'Footballers by name with their figures, no question', 'auction:cards': 'Clues of the older Auction; the one people play shows none',
   'football-grid:boards': 'Boards are scored from how players do on them',
+};
+
+/**
+ * Games the Play page does not show (owner, 27 December 2026): nobody works on them and no AI is paid for them. Under each the
+ * questions only it asks: `lists` as game:shelf, `duels` of the friend duels, `types` of the Daily Challenges. The partner's
+ * games are not meant. To bring a game back, take its line out.
+ */
+export const OFF_PLAY: Readonly<Record<string, { lists?: string[]; duels?: string[]; types?: string[] }>> = {
+  'Squad Spin': { lists: ['squad-spin:spins'] },
+  'Free Kicks': {},
+  'True or False': { types: ['true_false'] },
+  'Road to Goal': {},
+  'Trivia Mines': {},
+  'Higher or Lower': { types: ['high_low'] },
+  Imposter: { types: ['imposter_multi_select'] },
+  'Football Logic': { types: ['football_logic'] },
+  'Last Answer Standing': { duels: ['ultimo'] },
 };

@@ -73,6 +73,7 @@ describe('what becomes of a reported item', () => {
     expect(leftOver(['picture_or_name_wrong'], true)).toContain('picture');
     expect(leftOver(['translation_wrong'], false)).toContain('translations');
     expect(leftOver(['translation_wrong'], true)).toBeNull();
+    expect(leftOver(['question_wrong', 'other'], true)).toContain('read it');
     expect(wordOf([said('ok'), said('ok', 'claude')], false, ['picture_or_name_wrong']).state).toBe('person');
   });
   it('shows a checker which answer is ours, and which are wrong on purpose', () => {

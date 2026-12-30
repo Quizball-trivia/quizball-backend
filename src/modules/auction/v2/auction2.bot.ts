@@ -1,3 +1,4 @@
+import type { Emote } from '../../emotes/emotes.constants.js';
 import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, PositionGroup } from '../auction.types.js';
 import { attackPower, defencePower } from '../../draft/draft.rules.js';
@@ -11,6 +12,8 @@ import {
   AUCTION2_SILENT,
   AUCTION2_STARTING_BUDGET,
   AUCTION2_TACTICS,
+  auction2TimelineOf,
+  auction2TournamentDurationMs,
 } from './auction2.constants.js';
 import { AUCTION2_DECK_SEATS, AUCTION2_DECK_SIZE, AUCTION2_EXPECTED_RATING, AUCTION2_REPLACEMENT_RATING, deckQuota, ratingInPack } from './auction2.packs.js';
 import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf } from './auction2.positions.js';
@@ -548,14 +551,21 @@ export function botTalkTactic(seed: string, seat: AuctionPlayer, lost: boolean, 
 
 // ── In the room: reactions ───────────────────────────────────────────────────
 
+/** `or`: what else would fit, for when another of them has just said it. */
+interface BotWord { kind: Auction2Reaction; or?: readonly Emote[]; delayMs: number }
+function oneOf(kinds: readonly Emote[], roll: number): { kind: Emote; or: readonly Emote[] } {
+  const kind = kinds[Math.min(kinds.length - 1, Math.floor(roll * kinds.length))];
+  return { kind, or: kinds.filter((other) => other !== kind) };
+}
+
 /**
  * What a bot seat sends to the room when the hammer falls, if anything. Most lots pass without a word: a manager
  * reacts to what a person would (a star changing hands, a price that makes the room laugh, a bargain nobody saw, a
- * silent auction gone wrong), and is less likely to while the room has only just seen a reaction (`quietFor` lots
- * without one). Only the faces everybody has: a word emote would show a computer seat has something nobody could buy.
+ * silent auction gone wrong; with emotes of its own, a player it has just won), and is less likely to while the room has only just seen a reaction (`quietFor` lots
+ * without one). `emotes`: the Toxic Cards this seat has (bot-emotes.ts); without them, only what everybody has.
  * `big`: worth a second reaction.
  */
-export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quietFor = 99): { kind: Auction2Reaction; delayMs: number; big: boolean } | null {
+export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quietFor = 99, emotes: readonly Emote[] = []): BotWord & { big: boolean } | null {
   const lot = state.currentLot;
   if (!seat.isBot || seat.forfeited || !lot || lot.resolution !== 'sold' || lot.positionGroup === 'MGR') return null;
   const rating = ratingHere(state, lot.footballer);
@@ -573,11 +583,73 @@ export function botReaction(state: Auction2MatchState, seat: AuctionPlayer, quie
         : price <= expected * 0.4 && expected - price >= 14 * AUCTION2_BID_STEP ? ['shock', 0.35, false]
           : rating >= 93 ? ['applause', 0.3, false]
             : [null, 0, false];
+  const calm = big ? 1 : quietFor < 2 ? 0 : quietFor < 4 ? 0.6 : 1;
+  if (won && state.rated) {
+    const boast = (['too_broke', 'fake_tears', 'violin', 'yawn', 'basketball'] as const).filter((word) => emotes.includes(word));
+    if (boast.length === 0 || roll('react') >= 0.6 * calm) return null;
+    // (After its own celebration, or the numbers of a silent auction.)
+    return { ...oneOf(boast, roll('toxic-which')), big: false, delayMs: (second === null ? 900 : 3_600) + Math.round(500 * roll('react-delay')) };
+  }
   if (!kind) return null;
   // Some managers hardly ever react; a few do when they can.
   const chatty = 0.3 + 0.7 * botUnit('character', self, 'chatty');
-  const calm = big ? 1 : quietFor < 3 ? 0 : quietFor < 6 ? 0.5 : 1;
   if (roll('react') >= chance * chatty * calm) return null;
+  // Too dear, or a bargain: the only two of these with words that fit (the free one, and the bought ones).
+  const dear = kind === 'laugh' || (kind === 'shock' && second === null && price > expected);
+  const cheap = kind === 'shock' && second === null && price < expected;
+  const words = !state.rated ? null : dear ? [['overpaid'], ['robbed', 'clown', 'violin', 'finished']] as const : cheap ? [['steal'], ['nobody_wanted', 'yawn', 'finished']] as const : null;
+  const own = words?.[1].filter((word) => emotes.includes(word)) ?? [];
+  // Whoever has bought emotes uses them; now and then anybody calls the free word instead of pulling a face.
+  const said = own.length > 0 && roll('toxic') < 0.8 ? oneOf(own, roll('toxic-which'))
+    : { kind: words && roll('word') < 0.35 ? words[0][0] : kind };
   // The numbers of a silent auction are turned over first.
-  return { kind, big, delayMs: (second === null ? 500 : 3_600) + Math.round(1_300 * roll('react-delay')) };
+  return { ...said, big, delayMs: (second === null ? 500 : 3_600) + Math.round(1_300 * roll('react-delay')) };
+}
+
+/** Somebody at the table has sent a toxic emote: at most one computer seat with emotes of its own answers him, now and then. */
+export function botAnswer(state: Auction2MatchState, fromSeatId: string, emotesOf: (seat: AuctionPlayer) => readonly Emote[], random: () => number = Math.random): BotWord & { seat: AuctionPlayer } | null {
+  const able = state.seats.filter((seat) => seat.isBot && !seat.forfeited && seat.seatId !== fromSeatId && emotesOf(seat).length > 0);
+  if (able.length === 0 || random() >= 0.4) return null;
+  const seat = able[Math.floor(random() * able.length)];
+  const kinds = (['clown', 'yawn', 'violin', 'fake_tears', 'popcorn', 'who_let_you', 'basketball'] as const).filter((kind) => emotesOf(seat).includes(kind));
+  if (kinds.length === 0) return null;
+  return { seat, ...oneOf(kinds, random()), delayMs: 1_000 + Math.round(1_800 * random()) };
+}
+
+/**
+ * What a computer seat with emotes of its own says in the league: after a matchday whoever won (first of all against a
+ * person), and as the final is on (`matchday` null) one of the finalists. Null: nobody has anything to say.
+ */
+export function botLeagueEmote(state: Auction2MatchState, matchday: number | null, emotesOf: (seat: AuctionPlayer) => readonly Emote[], random: () => number = Math.random): BotWord & { seat: AuctionPlayer } | null {
+  const league = state.tournament;
+  if (!league || random() >= 0.85) return null;
+  const seatOf = (seatId: string | undefined) => state.seats.find((seat) => seat.seatId === seatId);
+  const pairs = matchday === null
+    ? [[league.final.homeSeatId, league.final.awaySeatId], [league.final.awaySeatId, league.final.homeSeatId]]
+    : league.league.filter((f) => f.matchday === matchday && f.homeGoals !== f.awayGoals)
+      .map((f) => (f.homeGoals > f.awayGoals ? [f.homeSeatId, f.awaySeatId] : [f.awaySeatId, f.homeSeatId]));
+  const able = pairs.flatMap(([by, to]) => {
+    const seat = seatOf(by);
+    return seat?.isBot && !seat.forfeited && emotesOf(seat).length > 0 ? [{ seat, toPerson: seatOf(to)?.isBot === false }] : [];
+  });
+  const first = able.filter((one) => one.toPerson);
+  const from = first.length > 0 ? first : able;
+  if (from.length === 0) return null;
+  const { seat } = from[Math.floor(random() * from.length)];
+  const fits: readonly Emote[] = matchday === null ? ['wake_keeper', 'my_bench', 'popcorn', 'yawn'] : ['no_defence', 'pub_team', 'last_place', 'clown', 'violin', 'fake_tears', 'yawn'];
+  const kinds = fits.filter((kind) => emotesOf(seat).includes(kind));
+  return kinds.length === 0 ? null : { seat, ...oneOf(kinds, random()), delayMs: Math.round(1_200 * random()) };
+}
+
+/** When the final starts, after the league began. */
+export const finalStartsMs = (state: Auction2MatchState, semisOnPenalties: boolean): number => {
+  const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
+  const timeline = auction2TimelineOf(state);
+  return auction2TournamentDurationMs(matchdays, false, state.transferWindow?.matchday ?? null, Boolean(state.tournament?.semis?.length), semisOnPenalties, timeline) - timeline.finalMs - timeline.awardsMs;
+};
+/** Whether everybody has seen this matchday's results (null: the final is on). A match after a talk still to close (`nextTalk`: nextChangeMatchday) is only a forecast. */
+export function leagueSeen(state: Auction2MatchState, matchday: number | null, nextTalk: number | null, nowMs = Date.now()): boolean {
+  if (matchday !== null) return nextTalk === null || nextTalk >= matchday;
+  const finalAt = Date.parse(state.tournamentStartedAt ?? state.updatedAt) + finalStartsMs(state, Boolean(state.tournament?.semis?.some((tie) => tie.penalties)));
+  return nextTalk === null && nowMs >= finalAt;
 }

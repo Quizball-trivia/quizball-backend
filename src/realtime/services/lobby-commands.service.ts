@@ -14,6 +14,7 @@ import type {
 } from '../socket.types.js';
 import { lobbiesRepo } from '../../modules/lobbies/lobbies.repo.js';
 import { lobbiesService } from '../../modules/lobbies/lobbies.service.js';
+import { describeInviteRoom, UNKNOWN_ROOM } from '../../modules/lobbies/invite-room-info.js';
 import { MIN_QUESTIONS_PER_CATEGORY } from '../../modules/lobbies/lobbies.constants.js';
 import { categoriesRepo } from '../../modules/categories/categories.repo.js';
 import { canOffer, marketsService } from '../../modules/markets/index.js';
@@ -239,7 +240,6 @@ export async function createLobby(
 
 const ROOM_INFO_CODES = new Set(['LOBBY_NOT_FOUND', 'LOBBY_FULL', 'LOBBY_MODE_REQUIRES_ACCOUNT', 'LOBBY_GUEST_LIMIT']);
 const ROOM_INFO_DEADLINE_MS = 1_000;
-const UNKNOWN_ROOM: LobbyJoinRoomInfo = { roomState: 'unknown', gameMode: null, duelGame: null, roomGame: null, hostNickname: null };
 
 async function describeInviteRoomBounded(inviteCode: string, games: readonly string[] | undefined): Promise<LobbyJoinRoomInfo> {
   let timer: NodeJS.Timeout | undefined;
@@ -253,20 +253,6 @@ async function describeInviteRoomBounded(inviteCode: string, games: readonly str
     return declares({ games }, room.roomGame) ? room : { ...room, roomGame: null, gameMode: null };
   } finally {
     clearTimeout(timer);
-  }
-}
-
-/** The room behind a refused invite code; never fails the refusal itself. */
-async function describeInviteRoom(inviteCode: string): Promise<LobbyJoinRoomInfo> {
-  try {
-    const row = await lobbiesRepo.findFriendlyRoomByInviteCode(inviteCode);
-    if (!row) return UNKNOWN_ROOM;
-    // Classic closes its waiting lobby on handoff, while its linked match is still playing.
-    const roomState = row.status === 'active' || row.has_active_match ? 'in_progress' : row.status === 'waiting' ? 'open' : 'ended';
-    return { roomState, gameMode: row.game_mode, duelGame: row.duel_game, roomGame: row.room_game ?? null, hostNickname: row.host_nickname };
-  } catch (error) {
-    logger.warn({ error, inviteCode: `${inviteCode.slice(0, 2)}***` }, 'Invite room lookup failed');
-    return UNKNOWN_ROOM;
   }
 }
 

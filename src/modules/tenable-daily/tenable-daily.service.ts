@@ -10,6 +10,7 @@ import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
+import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
 import { judge, type Directory, type EntityKind } from '../tenable/tenable.identify.js';
 import { ALIAS_KINDS } from '../tenable/tenable.aliases.js';
@@ -57,10 +58,11 @@ export const tenableDailyContent = createDailyContentStore(
  * day whose directory cannot be loaded is left out rather than judged against the wrong names.
  */
 export function withDirectories(days: () => Promise<ReadonlyMap<string, IndexedDay>>, load = tenableDirectories.get): () => Promise<ReadonlyMap<string, ServedDay>> {
-  let hydrated: { from: ReadonlyMap<string, IndexedDay>; index: ReadonlyMap<string, ServedDay> } | null = null;
+  let hydrated: { from: ReadonlyMap<string, IndexedDay>; loadedAgain: number; index: ReadonlyMap<string, ServedDay> } | null = null;
   return async () => {
     const index = await days();
-    if (hydrated?.from === index) return hydrated.index;
+    const loadedAgain = timesLoadedAgain();
+    if (hydrated?.from === index && hydrated.loadedAgain === loadedAgain) return hydrated.index;
     const out = new Map<string, ServedDay>();
     // One load per (kind, release), not one per day: most days share a release, and a failing one must not be asked
     // for again by every day on every request.
@@ -72,7 +74,7 @@ export function withDirectories(days: () => Promise<ReadonlyMap<string, IndexedD
       const directory = await loading;
       if (directory) out.set(id, { ...day, directory });
     }
-    if (out.size === index.size) hydrated = { from: index, index: out };
+    if (out.size === index.size) hydrated = { from: index, loadedAgain, index: out };
     return out;
   };
 }
@@ -95,7 +97,7 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
       completion: rules.completion,
       publicState: (s, run, day, now, extra) => rules.publicState(s, run.day, day ? { list: day.list, directory: day.directory } : null, now, extra),
     },
-    { rewards: { game: 'tenable_daily', good: (s) => s.f.length >= 10, played: (s) => s.f.length + s.w.length > 0 }, calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
+    { rewards: { game: 'tenable_daily', good: (s) => s.end === 'complete', played: (s) => s.f.length + s.w.length > 0 }, calendar: tenableCalendar, rankedFrom: RANKED_START, leaderboardTop: LEADERBOARD_TOP, leaderboardCacheMs: LEADERBOARD_CACHE_MS, clock: 'database' },
   );
 
   /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */

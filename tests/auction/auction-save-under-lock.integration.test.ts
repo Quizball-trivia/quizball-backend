@@ -8,8 +8,9 @@ import type { Auction2MatchState } from '../../src/modules/auction/v2/auction2.t
 const url = process.env.AUCTION_TEST_REDIS_URL;
 const redis = createClient({ url: url ?? 'redis://127.0.0.1:1', disableOfflineQueue: true });
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
-const { auction2MatchLockKey, auction2MatchStateKey, auction2StateStore, saveAuction2 } = await import('../../src/modules/auction/v2/auction2-state.store.js');
-const { AuctionMatchLockUnavailableError, saveAuctionBlob } = await import('../../src/modules/auction/auction-state.store.js');
+const { auction2MatchLockKey, auction2MatchStateKey, auction2PresenceKey, auction2StateStore, saveAuction2 } = await import('../../src/modules/auction/v2/auction2-state.store.js');
+const { AuctionMatchLockUnavailableError, AuctionMatchStateStaleError, AuctionPresenceChangedError, saveAuctionBlob } = await import('../../src/modules/auction/auction-state.store.js');
+const { scheduleRealtimeTimer, cancelRealtimeTimer, __realtimeTimerInternals } = await import('../../src/realtime/realtime-timer-scheduler.js');
 
 describe.skipIf(!url || !/^redis:\/\/127\.0\.0\.1:/.test(url))('saving an auction under its lock', () => {
   const matchId = randomUUID();
@@ -60,5 +61,63 @@ describe.skipIf(!url || !/^redis:\/\/127\.0\.0\.1:/.test(url))('saving an auctio
     await expect(save(4)).rejects.toBeInstanceOf(AuctionMatchLockUnavailableError);
     await redis.del(state);
     await expect(save(4)).rejects.toBeInstanceOf(AuctionMatchLockUnavailableError);
+  });
+
+  it('distinguishes held-lock stale version (with actual version) and presence fence mismatch in real Redis Lua', async () => {
+    await redis.set(lock, 'mine');
+    await redis.set(state, JSON.stringify({ matchId, version: 9 }), { EX: 60 });
+    await expect(save(4)).rejects.toThrow(/expected version 4, got 9/);
+    await expect(save(4)).rejects.toBeInstanceOf(AuctionMatchStateStaleError);
+
+    const pKey = auction2PresenceKey(matchId, 'u-fence');
+    await redis.del(pKey);
+    // Missing presence key fails fence atomically
+    await expect(saveAuctionBlob(state, { matchId, version: 10 } as { matchId: string }, 60, {
+      heldLock: { key: lock, token: 'mine', version: 9 },
+      presenceFence: { key: pKey, expected: 1 },
+    })).rejects.toBeInstanceOf(AuctionPresenceChangedError);
+
+    // ensurePresence initializes to 1 with TTL, matching fence succeeds
+    const g1 = await auction2StateStore.ensurePresence(matchId, 'u-fence');
+    expect(g1).toBe(1);
+    expect(await redis.ttl(pKey)).toBeGreaterThan(0);
+    await saveAuctionBlob(state, { matchId, version: 10 } as { matchId: string }, 60, {
+      heldLock: { key: lock, token: 'mine', version: 9 },
+      presenceFence: { key: pKey, expected: 1 },
+    });
+    expect(await version()).toBe(10);
+
+    // bumpPresence advances to 2 -> stale fence (1) rejected atomically
+    const g2 = await auction2StateStore.bumpPresence(matchId, 'u-fence');
+    expect(g2).toBe(2);
+    await expect(saveAuctionBlob(state, { matchId, version: 11 } as { matchId: string }, 60, {
+      heldLock: { key: lock, token: 'mine', version: 10 },
+      presenceFence: { key: pKey, expected: 1 },
+    })).rejects.toBeInstanceOf(AuctionPresenceChangedError);
+
+    // Fenced scheduleRealtimeTimer refuses to overwrite when presence advanced
+    const timerKey = `${matchId}:u-fence`;
+    const member = __realtimeTimerInternals.timerMember('auction2_disconnect', timerKey);
+    await cancelRealtimeTimer('auction2_disconnect', timerKey);
+    const okNew = await scheduleRealtimeTimer(
+      'auction2_disconnect',
+      timerKey,
+      new Date(Date.now() + 60_000),
+      { kind: 'auction2_disconnect', matchId, userId: 'u-fence', presenceGen: 2, expiresAtMs: Date.now() + 60_000 },
+      { fence: { key: pKey, expected: '2' } }
+    );
+    expect(okNew).toBe(true);
+    const staleScheduled = await scheduleRealtimeTimer(
+      'auction2_disconnect',
+      timerKey,
+      new Date(Date.now() + 1_000),
+      { kind: 'auction2_disconnect', matchId, userId: 'u-fence', presenceGen: 1, expiresAtMs: Date.now() + 1_000 },
+      { fence: { key: pKey, expected: '1' } }
+    );
+    expect(staleScheduled).toBe(false);
+    const stored = JSON.parse((await redis.get(__realtimeTimerInternals.timerPayloadKey(member)))!);
+    expect(stored.presenceGen).toBe(2);
+    await cancelRealtimeTimer('auction2_disconnect', timerKey);
+    await redis.del(pKey);
   });
 });

@@ -20,6 +20,10 @@ export function brokenStep(issues: unknown): string | null {
   const first = Array.isArray(issues) ? (issues[0] as { code?: unknown; path?: unknown } | undefined) : undefined;
   return first?.code === 'job-failed' && typeof first.path === 'string' ? first.path : null;
 }
+/** Pure: true when the item escalated because writer provenance was unknown (Point 4: never passes through plain Approve). */
+export function hasUnknownWriter(issues: unknown): boolean {
+  return Array.isArray(issues) && issues.some((i) => (i as { code?: unknown } | undefined)?.code === 'unknown-writer');
+}
 type Job = { kind: string; agent_slug: string; input?: Record<string, unknown> };
 /**
  * Pure: where a question goes to have that step done again, with what the broken job was told (`input`): the objections a
@@ -34,16 +38,56 @@ export function wayBack(step: string | null, input: Record<string, unknown> | nu
   return { to: 'validated', issues: [], jobs: CHECKS };
 }
 
-/** Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. */
-export async function sendAgain(tx: Tx, item: Stuck, by: string): Promise<string | null> {
-  const step = brokenStep(item.last_issues);
-  const [broken] = step ? await tx<Array<{ input: Record<string, unknown> }>>`
-    SELECT input FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${step} AND status = 'failed' ORDER BY finished_at DESC NULLS LAST LIMIT 1` : [];
-  const way = wayBack(step, broken?.input ?? null);
+/** Pure: the languages of the question were still being written/read, or writer provenance was unknown: nobody may pass over that by plain Approve. */
+export const languagesOpen = (issues: unknown): boolean =>
+  ['localize', 'locale_check'].includes(brokenStep(issues) ?? '') || hasUnknownWriter(issues);
+
+/**
+ * The languages of a question nobody has read to the end, whatever was tried after that (a rewrite that broke off leaves
+ * the old text): the step its newest translating job left open. An escalation due to unknown writer provenance also keeps
+ * languages open and requires a fresh `localize` so a real writer is recorded before reading.
+ */
+export async function openLanguages(tx: Tx, itemId: string): Promise<string | null> {
+  const [last] = await tx<Array<{ kind: string; status: string; unknown_writer: boolean }>>`
+    SELECT kind, status, coalesce(result ->> 'unknown_writer' = 'true', false) AS unknown_writer
+      FROM harness.jobs WHERE item_id = ${itemId} AND kind IN ('localize', 'locale_check')
+     ORDER BY created_at DESC, item_version DESC LIMIT 1`;
+  if (!last) return null;
+  if (last.unknown_writer) return 'localize';
+  return last.status !== 'done' ? last.kind : null;
+}
+
+/**
+ * Sends one stuck question back to its step; null when it moved meanwhile or its step cannot be repeated. `pressed`: the
+ * button a person used. `step`: another one than the last that broke off.
+ * Point 7: when `preserveReadings` is false (switch OFF), runs the exact base query and transition behaviour.
+ */
+export async function sendAgain(tx: Tx, item: Stuck, by: string, pressed: 'again' | 'approve' = 'again', step?: string | null, preserveReadings = false): Promise<string | null> {
+  const unknownWriter = preserveReadings && hasUnknownWriter(item.last_issues);
+  const resolvedStep = step !== undefined ? step : (unknownWriter ? 'localize' : brokenStep(item.last_issues));
+  // Point 4: unknown writer must re-translate cleanly (fresh attempt: 1) so actual writer provenance is recorded.
+  const freshLocalize = unknownWriter || (preserveReadings && pressed === 'approve' && resolvedStep === 'localize' && (await openLanguages(tx, item.id)) === 'localize' && brokenStep(item.last_issues) !== 'localize');
+  const [broken] = resolvedStep && !freshLocalize
+    ? (preserveReadings
+        ? await tx<Array<{ input: Record<string, unknown>; result: unknown; item_version: number | null }>>`
+            SELECT input, result, item_version FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${resolvedStep} AND status IN ('failed', 'cancelled') ORDER BY created_at DESC, item_version DESC LIMIT 1`
+        : await tx<Array<{ input: Record<string, unknown>; result?: unknown; item_version?: number | null }>>`
+            SELECT input FROM harness.jobs WHERE item_id = ${item.id} AND kind = ${resolvedStep} AND status = 'failed' ORDER BY finished_at DESC NULLS LAST LIMIT 1`)
+    : [];
+  const way = wayBack(resolvedStep, freshLocalize ? { attempt: 1 } : (broken?.input ?? null));
   if (!way) return null;
-  const moved = await tx`SELECT id FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;
+  const moved = await tx<Array<{ version: number }>>`SELECT version FROM harness.transition(${item.id}, 'escalated', ${item.version}, ${way.to}, ${tx.json({ last_issues: way.issues } as never)}, ${tx.json(way.jobs as never)})`;
   if (moved.length !== 1) return null;
-  await tx`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', ${`${by}: check again`}, ${item.id}, ${tx.json({ action: 'again', by, step })})`;
+  // The giving up is the one step between the two versions, so the text is the same: what was read of it is not asked again (only while second reader is ON).
+  if (preserveReadings && resolvedStep === 'locale_check' && broken?.item_version === item.version - 1) {
+    const version = moved[0]!.version;
+    await tx`INSERT INTO harness.verdicts (item_id, job_id, item_version, agent_slug, kind, decision, score, issues, sources)
+             SELECT item_id, job_id, ${version}, agent_slug, kind, decision, score, issues, sources FROM harness.verdicts
+              WHERE item_id = ${item.id} AND item_version = ${broken.item_version} AND kind = 'locale' ON CONFLICT DO NOTHING`;
+    if (broken.result) await tx`UPDATE harness.jobs SET result = ${tx.json(broken.result as never)} WHERE item_id = ${item.id} AND item_version = ${version} AND kind = 'locale_check' AND status = 'queued'`;
+  }
+  const message = `${by}: ${pressed === 'approve' ? 'approved, its languages are read first' : 'check again'}`;
+  await tx`INSERT INTO harness.events (type, message, item_id, data) VALUES ('editor', ${message}, ${item.id}, ${tx.json({ action: pressed, by, step: resolvedStep })})`;
   return way.to;
 }
 

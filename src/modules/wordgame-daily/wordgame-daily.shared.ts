@@ -6,6 +6,7 @@ import { LoadFirst } from '../daily/daily.service.js';
 import { activeGreekVersion, greekIndex, greekView, heldGreekIndex } from '../footballers/footballers.greek.js';
 import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex } from '../footballers/footballers.arabic.js';
 import { judgingUniverse, type ChainAlphabet } from '../footballers/footballers.overlay.js';
+import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { activeRussianVersion, heldRussianIndex, russianIndex, russianView } from '../footballers/footballers.russian.js';
 import { footballersService } from '../footballers/footballers.service.js';
 import type { ScopableIndex, Universe } from '../footballers/footballers.universe.js';
@@ -60,10 +61,11 @@ export const CONTENT_REFRESH_MS = 30_000;
  * be loaded is left out rather than judged against the wrong names.
  */
 export function withUniverses<Day extends { release: string }>(days: () => Promise<ReadonlyMap<string, Day>>): () => Promise<ReadonlyMap<string, Day & { universe: Universe }>> {
-  let hydrated: { from: ReadonlyMap<string, Day>; index: ReadonlyMap<string, Day & { universe: Universe }> } | null = null;
+  let hydrated: { from: ReadonlyMap<string, Day>; loadedAgain: number; index: ReadonlyMap<string, Day & { universe: Universe }> } | null = null;
   return async () => {
     const index = await days();
-    if (hydrated?.from === index) return hydrated.index;
+    const loadedAgain = timesLoadedAgain();
+    if (hydrated?.from === index && hydrated.loadedAgain === loadedAgain) return hydrated.index;
     const universes = new Map<string, Universe | null>();
     for (const release of new Set([...index.values()].map((day) => day.release))) {
       universes.set(release, await footballersService.universe(release).catch(() => null));
@@ -74,7 +76,7 @@ export function withUniverses<Day extends { release: string }>(days: () => Promi
       if (universe) out.set(id, { ...day, universe });
     }
     // Only a complete hydration is kept: a release that failed to load is tried again on the next read.
-    if (out.size === index.size) hydrated = { from: index, index: out };
+    if (out.size === index.size) hydrated = { from: index, loadedAgain, index: out };
     return out;
   };
 }

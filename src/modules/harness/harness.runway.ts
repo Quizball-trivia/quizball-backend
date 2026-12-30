@@ -1,5 +1,6 @@
 import { sql } from '../../db/index.js';
 import { LAST_DAY as BUSCAMINAS_LAST, releaseDay } from '../buscaminas/buscaminas.days.js';
+import { cardDetectiveCalendar, cardDetectiveToday } from '../daily-challenges/card-detective.days.js';
 import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '../codenames/codenames.days.js';
 import { conexionesCalendar } from '../conexiones/conexiones.days.js';
 import { darts501Calendar } from '../darts501-daily/darts501-daily.days.js';
@@ -7,6 +8,7 @@ import { datoFalsoCalendar } from '../dato-falso/dato-falso.days.js';
 import { draftCalendar } from '../draft/draft-daily.days.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { gridDailyCalendar } from '../grid-daily/grid-daily.days.js';
+import { newGames } from '../games/new-games.js';
 import { minutoCalendar } from '../minuto/minuto.days.js';
 import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js';
 import { pistasCalendar } from '../pistas/pistas.days.js';
@@ -24,9 +26,10 @@ import { ultimoCalendar } from '../ultimo/ultimo.days.js';
 const OPEN = '9999-12-31';
 
 /** Every daily game: its days table and the last day its calendar allows. Add a game here when it gets a days table. */
-/** `startsOn`: a game not played yet counts its days from its first day, not from today. */
-export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string; startsOn?: string }> = [
+/** `startsOn`: a game not played yet counts its days from its first day, not from today. `today`: the day its players are on, when it does not turn with the others. */
+export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: string; lastAllowed: string; startsOn?: string; today?: (now: Date) => string }> = [
   { key: 'buscaminas', label: 'Minesweeper', table: 'buscaminas_days', lastAllowed: BUSCAMINAS_LAST },
+  { key: 'card-detective', label: 'Card Detective', table: 'card_detective_days', lastAllowed: cardDetectiveCalendar.LAST_DAY, today: cardDetectiveToday },
   { key: 'codenames', label: 'Codenames', table: 'codenames_word_days', lastAllowed: codenamesWordsCalendar.LAST_DAY, startsOn: CODENAMES_WORDS_START },
   { key: 'conexiones', label: 'Conexiones', table: 'conexiones_days', lastAllowed: conexionesCalendar.LAST_DAY },
   { key: 'darts501', label: 'Darts 501', table: 'darts501_days', lastAllowed: darts501Calendar.LAST_DAY },
@@ -41,6 +44,7 @@ export const DAILY_GAMES: ReadonlyArray<{ key: string; label: string; table: str
   { key: 'sky-shot', label: 'Sky Shot', table: 'sky_shot_days', lastAllowed: skyShotCalendar.LAST_DAY, startsOn: SKY_SHOT_START },
   { key: 'tenable', label: 'Tenable', table: 'tenable_days', lastAllowed: tenableCalendar.LAST_DAY },
   { key: 'ultimo', label: 'Último', table: 'ultimo_days', lastAllowed: ultimoCalendar.LAST_DAY },
+  ...newGames.map((g) => ({ key: g.key, label: g.name, table: g.days, lastAllowed: OPEN, startsOn: g.starts })),
 ];
 
 /** SQL for a days table's rows that are not a day yet: a Tic Tac Toe board that is only reserved is not played (the game leaves it out). */
@@ -75,7 +79,6 @@ export function runwayRow(game: { key: string; label: string; lastAllowed: strin
   return { key: game.key, label: game.label, storedThrough, calendarEnds, endsOn, daysLeft, limitedBy };
 }
 
-/** `db`: a transaction to read in (the Day Builder checks the runway again under its lock). */
 /** The builder's model calls today, as it reported them; anything else it wrote there is left out. */
 function usageOf(value: unknown): Record<string, { calls: number; dollars: number }> {
   if (!value || typeof value !== 'object') return {};
@@ -84,7 +87,11 @@ function usageOf(value: unknown): Record<string, { calls: number; dollars: numbe
     .map(([model, v]) => [model.slice(0, 40), { calls: v.calls as number, dollars: typeof v.dollars === 'number' ? v.dollars : 0 }]));
 }
 
-export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql): Promise<RunwayRow[]> {
+/**
+ * `db`: a transaction to read in (the Day Builder checks the runway again under its lock). `library: false`: only the days,
+ * without counting the Sky Shot questions left, for whoever asks once per game and day.
+ */
+export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql, { library = true }: { library?: boolean } = {}): Promise<RunwayRow[]> {
   const today = releaseDay(now);
   const present = new Set(
     (await db<Array<{ table_name: string }>>`
@@ -98,15 +105,15 @@ export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql):
     // even when later days are stored.
     const parts = games.map(
       (g) => {
-        const from = g.startsOn && g.startsOn > today ? `'${g.startsOn}'::date` : '$1::date';
+        const from = g.startsOn && g.startsOn > today ? `'${g.startsOn}'::date` : g.today ? `'${g.today(now)}'::date` : '$1::date';
         return `SELECT '${g.key}' AS key, (SELECT max(day)::text FROM (SELECT day, row_number() OVER (ORDER BY day) AS rn FROM public.${g.table} WHERE day >= ${from}${notPlayable(g.key)}) d WHERE day = ${from} + (rn - 1)::int) AS last`;
       },
     );
     for (const r of await db.unsafe<Array<{ key: string; last: string | null }>>(parts.join(' UNION ALL '), [today])) covered.set(r.key, r.last);
   }
-  const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, today));
+  const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, g.today?.(now) ?? today));
   const sky = rows.find((r) => r.key === 'sky-shot');
-  if (sky && present.has('sky_shot_days')) {
+  if (library && sky && present.has('sky_shot_days')) {
     const view = await builderView(db, now);
     sky.library = {
       unused: view.unused, daysInLibrary: view.daysInLibrary, drafts: view.drafts, href: '/hq/content/sky-shot', liveCheck: view.liveCheck,

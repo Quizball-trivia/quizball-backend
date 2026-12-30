@@ -110,3 +110,34 @@ describe('coin purchases of game items', () => {
       .rejects.toMatchObject({ statusCode: 404 });
   });
 });
+
+describe('the product list for many visitors', () => {
+  afterEach(() => { config.SEASON3_ITEMS_ENABLED = false; });
+
+  it('shows a changed product at once, and one visitor cannot change what the next one gets', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    const row = ROWS[2]!;
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([row]);
+    const first = (await storeService.listProducts()).items[0]!;
+    first.priceCents = -1;
+    expect(() => { first.name.en = 'Broken'; }).toThrow();
+    expect((await storeService.listProducts()).items[0]!.priceCents).toBe(row.price_cents);
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([{ ...row, price_cents: 777, name: { en: 'Renamed' } }]);
+    expect((await storeService.listProducts()).items[0]).toMatchObject({ priceCents: 777, name: { en: 'Renamed' } });
+  });
+
+  it('nothing inside a listed product can be changed, however deep', async () => {
+    config.SEASON3_ITEMS_ENABLED = true;
+    (storeRepo.listActiveProducts as Mock).mockResolvedValue([product('s3_chest_zorblax', 'chest', { season: 3, chestId: 'starter', coins: 500, reducedPriceCents: 199, contents: [{ slug: 'zorblax_ball', quantity: 1 }] })]);
+    const item = (await storeService.listProducts(new Set(['s3_chest_zorblax']))).items[0]!;
+    expect(item.metadata).toMatchObject({ contents: [{ slug: 'zorblax_ball' }] });
+    const open: string[] = [];
+    const look = (value: unknown, path: string): void => {
+      if (typeof value !== 'object' || value === null) return;
+      if (!Object.isFrozen(value)) open.push(path);
+      for (const [key, inside] of Object.entries(value)) look(inside, `${path}.${key}`);
+    };
+    look(item.metadata, 'metadata');
+    expect(open).toEqual([]);
+  });
+});

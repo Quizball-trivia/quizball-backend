@@ -22,7 +22,7 @@ export const FOOTBALLER_NAMES_GATE_MS = 120_000;
 /** A load step that has not settled by now counts as failed (it may still finish: a later refresh then finds it cached). */
 export const FOOTBALLER_NAMES_STEP_MS = 60_000;
 
-let loaded: { release: string; greek: string | null; spellings: string | null } | null = null;
+let loaded: { release: string; universe: Universe; greek: Universe | 'loading' | null; spellings: string | null } | null = null;
 let started = false;
 let gateOpenUntil = 0;
 // Refreshes may overlap (a stalled load must not block the next one): only a refresh started after the one that
@@ -130,7 +130,7 @@ async function refresh(): Promise<boolean> {
     const spellings = await reading;
     const version = spellings.list?.version ?? null;
     const pilot = config.NODE_ENV === 'staging' && config.FOOTBALL_CAREER_PILOT === 'on';
-    if (!pilot && greek.ok && loaded?.release === releaseId && loaded.greek === greek.version && loaded.spellings === version) return spellings.ok;
+    if (!pilot && greek.ok && loaded?.universe === universe && loaded.greek === greek.view && loaded.spellings === version) return spellings.ok;
     // A failed Greek refresh keeps the complete install of this release (and is retried).
     if (!greek.ok && loaded?.release === releaseId) return false;
     if (seq < installedBy) return true;
@@ -143,7 +143,7 @@ async function refresh(): Promise<boolean> {
     }
     installFootballerNames(names);
     installedBy = seq;
-    loaded = greek.ok ? { release: releaseId, greek: greek.version, spellings: version } : null;
+    loaded = greek.ok ? { release: releaseId, universe, greek: greek.view, spellings: version } : null;
     logger.info({ releaseId, greek: greek.version, spellings: version, complete: greek.ok && spellings.ok }, 'Footballer names loaded for the answer matchers');
     return greek.ok && spellings.ok;
   } catch (error) {

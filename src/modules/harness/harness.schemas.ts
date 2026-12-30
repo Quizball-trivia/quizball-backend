@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { MIX_LEVELS } from '../markets/market-mix.logic.js';
 
 export const updateHarnessSettingsBodySchema = z
@@ -18,6 +19,8 @@ export const EDITABLE_POLICIES = {
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),
   'classic.max_new_briefs_per_tick': z.number().int().min(0).max(100),
   'classic.min_quality_score': z.number().min(0).max(10),
+  // Whether an agent of the other maker reads a translation the Locale Checker wrote again itself, before it goes live.
+  'classic.second_reader.on': z.boolean(),
   // Whether the question agents write what Kick Off is short of, how many it wants per category and per day, and the
   // bank categories that should get in (harness.classic_health reads these).
   'classic.kick_off.on': z.boolean(),
@@ -43,6 +46,9 @@ export const EDITABLE_POLICIES = {
   'days.grid-daily.ahead': z.number().int().min(0).max(90),
   'days.grid-daily.store': z.boolean(),
   'days.grid-daily.min-score': z.number().gt(0).lt(1),
+  'days.card-detective.ahead': z.number().int().min(0).max(90),
+  'days.card-detective.store': z.boolean(),
+  'days.card-detective.judge': z.boolean(),
   'days.shared-player.ahead': z.number().int().min(0).max(90),
   'days.shared-player.store': z.boolean(),
   'days.shared-player.judge': z.boolean(),
@@ -58,6 +64,17 @@ export const EDITABLE_POLICIES = {
   'days.tenable.ahead': z.number().int().min(0).max(90),
   'days.tenable.store': z.boolean(),
   'days.tenable.judge': z.boolean(),
+  ...(Object.fromEntries(newGameKeys.flatMap((k) => [[`days.${k}.ahead`, z.number().int().min(0).max(90)], [`days.${k}.store`, z.boolean()], [`days.${k}.judge`, z.boolean()]])) as Record<`days.${NewGameKey}.${'store' | 'judge'}`, z.ZodBoolean> & Record<`days.${NewGameKey}.ahead`, z.ZodNumber>),
+  // Football Race, Codenames and Football Draft (harness.days.readers.ts): whether each new day is checked, whether the days
+  // stored before that are too, whether a bad day may be changed at all, how many new boards a bad one gets, and the most calls to
+  // the two readers in a day.
+  'days.football-race.judge': z.boolean(),
+  'days.codenames.judge': z.boolean(),
+  'days.draft.judge': z.boolean(),
+  'days.readers.stored': z.boolean(),
+  'days.readers.replace': z.boolean(),
+  'days.readers.tries': z.number().int().min(0).max(5),
+  'days.readers.per_day': z.number().int().min(0).max(40),
   // The Answer Tester: whether it tries answers every day, whether what both agents find right goes in by itself, and the most a day.
   'answer_tester.on': z.boolean(),
   'answer_tester.add': z.boolean(),
@@ -65,6 +82,9 @@ export const EDITABLE_POLICIES = {
   // The Quality Reader (harness.quality.ts): whether it reads, and how many times a day.
   'quality.on': z.boolean(),
   'quality.per_day': z.number().int().min(0).max(40),
+  // The Doubt Checker (harness.doubts.ts): whether two AIs settle what the reader found untrue, and how many a day.
+  'doubts.on': z.boolean(),
+  'doubts.per_day': z.number().int().min(0).max(100),
   // Closest Wins takes Kick Off's good number questions by itself (harness.closest-wins.ts).
   'closest_wins.kick_off': z.boolean(),
   // Friend duels take the good rounds of days played long ago (harness.duel-days.ts).
@@ -76,6 +96,8 @@ export const EDITABLE_POLICIES = {
   'types.on': z.boolean(),
   'types.per_day': z.number().int().min(0).max(200),
   'types.partner': z.boolean(),
+  'types.missing_xi': z.boolean(),
+  'types.pass_chain': z.boolean(),
   // The Goal maker (harness.goal-boards.ts): whether it draws goals from their clips, and how many a day.
   'goals.on': z.boolean(),
   'goals.per_day': z.number().int().min(0).max(20),
@@ -90,11 +112,6 @@ export const EDITABLE_POLICIES = {
   // The Transfer Scout (harness.transfer-scout.ts): whether it works, and how often a day it reads while clubs may sign.
   'transfers.on': z.boolean(),
   'transfers.per_day': z.number().int().min(0).max(8),
-  // The comedian on the HQ home page: his stage name (may be empty) and the owners' standing notes to him.
-  'comedian.name': z.string().trim().max(40),
-  'comedian.notes': z.string().trim().max(2000),
-  // How he talks: a description of a manner of speaking (may be empty: then he is the character the worker knows).
-  'comedian.voice': z.string().trim().max(6000),
 } as const;
 
 export const policyKeyParamSchema = z.object({
@@ -189,7 +206,7 @@ export type ItemParam = z.infer<typeof itemParamSchema>;
 
 export const itemActionBodySchema = z
   .object({
-    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again']),
+    action: z.enum(['flag', 'approve', 'reject', 'send_back', 'again', 'use']),
     version: z.number().int().min(0),
     note: z.string().trim().max(500).default(''),
   })
@@ -258,12 +275,6 @@ export type CreateGameChangeBody = z.infer<typeof createGameChangeBodySchema>;
 
 export const createReportBodySchema = z.object({ agent: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/) });
 export type CreateReportBody = z.infer<typeof createReportBodySchema>;
-
-// ── the comedian (HQ home page) ──
-
-/** null takes the mark back. */
-export const comedianReactionBodySchema = z.object({ reaction: z.enum(['laughed', 'crickets']).nullable() });
-export type ComedianReactionBody = z.infer<typeof comedianReactionBodySchema>;
 
 export const replanGameChangeBodySchema = z.object({ request: chars(10, 6000) });
 export type ReplanGameChangeBody = z.infer<typeof replanGameChangeBodySchema>;

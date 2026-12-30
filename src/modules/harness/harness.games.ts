@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import { adminStatsRepo } from '../admin-stats/admin-stats.repo.js';
+import { newGames } from '../games/new-games.js';
 import { ttlCache } from '../hq/hq.cache.js';
 
 // The Games hub (HQ → Games): every game the product has, whether it is on,
@@ -72,6 +73,7 @@ export const GAMES: readonly GameDef[] = [
   { ...daily('draft', 'Football Draft', 'Draft a squad within a budget and play it against others.', '/football-draft', { preview: { kind: 'playground', game: 'draft' }, runs: ['draft_runs_budget', 'draft_runs_classic', 'draft_runs_knowledge'], room: 'draft' }) },
   daily('conexiones', 'Football Connections', '16 footballers hide four groups of four. Find them.', '/conexiones-futboleras', { preview: { kind: 'playground', game: 'conexiones' }, room: 'conexiones' }),
   daily('dato-falso', 'Odd One Out', 'Four facts about a footballer, one is false. Spot it.', '/dato-falso-futbolero', { preview: { kind: 'playground', game: 'datofalso' }, room: 'dato_falso' }),
+  daily('card-detective', 'Card Detective', 'A football card with everything covered: open clues, name the footballer, keep the points that are left. Ten cards a day.', '/daily/challenges/cardDetective', { runs: [] }),
   daily('codenames', 'Football Codenames', '25 football words with a second meaning: one clue links several of yours.', '/codenames', { preview: { kind: 'playground', game: 'codenames' }, room: 'codenames' }),
   daily('football-race', 'Football Horserace', 'Pick the clubs or players that will finish ahead in a race of real numbers.', '/horserace', { preview: { kind: 'playground', game: 'carrera' }, room: 'football_race' }),
   daily('shared-player', 'Played for Both', 'Name a footballer who played for both clubs.', '/ortak-futbolcu', { room: 'shared_player' }),
@@ -79,6 +81,7 @@ export const GAMES: readonly GameDef[] = [
   daily('name-chain', 'Name Chain', 'Name a footballer whose name starts with the last letter of the one before.', '/son-harfle', { room: 'name_chain' }),
   daily('grid-daily', 'Daily Tic Tac Toe', 'The daily 3×3 grid, played alone against the clock.', '/daily-grid'),
   { ...daily('ultimo', 'Last Answer Standing', 'Keep naming answers that fit a category until you run out.', '/ultimo', { preview: { kind: 'playground', game: 'ultimo' } }), state: () => 'retired' },
+  ...newGames.map((g) => daily(g.key, g.name, g.what, `/today/${g.key}`)),
   { key: 'daily-challenges', name: 'Daily challenges', group: 'daily', what: 'The older daily set: Money Drop, Countdown, Career Path, Card Detective, Missing XI, Pass Chain, Closest Wins, True or False.', route: '/play', preview: { kind: 'demo', slug: '' }, own: 'legacy-daily', state: on },
 
   // ── party games (rooms of 2 to 6) ──

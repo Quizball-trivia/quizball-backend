@@ -1,6 +1,7 @@
 import { portraitBalls } from '../badges/badges.flair.js';
 import { createHash } from 'node:crypto';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
+import { pacer } from '../harness/harness.days.facts.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { safeGap } from '../content-gaps/content-gaps.buffer.js';
 import type { Json } from '../../db/types.js';
@@ -26,6 +27,7 @@ import {
   type QuestionType,
 } from '../questions/questions.schemas.js';
 import { DAILY_CHALLENGE_DEFINITIONS } from './daily-challenges.definitions.js';
+import { gameWords, nameIn, type CardWords } from './card-detective.words.js';
 import { rankDailyChallenges } from './daily-challenges.recommendations.js';
 import { dailyChallengesRepo, type PassChainPlayerRow } from './daily-challenges.repo.js';
 import {
@@ -63,6 +65,7 @@ import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
+import { recordsOfOneMan } from '../footballers/footballers.same-man.js';
 import { resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
@@ -473,20 +476,10 @@ async function getOrCreateDailyCardSet(
   return ordered as FifaCardRow[];
 }
 
-const CYRILLIC = /\p{Script=Cyrillic}/u;
-/** A whole name in Greek letters (no letter of another script). */
-const GREEK_NAME = /^[\p{Script=Greek}\p{M}\s.'’-]+$/u;
-/** The Greek full name among the accepted names: the one with the most words (a surname alone is shorter). */
-const greekName = (accepted: string[]): string | undefined =>
-  accepted.filter((alias) => /\p{L}/u.test(alias) && GREEK_NAME.test(alias))
-    .reduce<string | undefined>((best, alias) => (!best || alias.trim().split(/\s+/).length > best.trim().split(/\s+/).length ? alias : best), undefined);
-
-function toFifaSessionCard(card: FifaCardRow, locale?: string) {
-  // Russian and Greek names live only in `accepted`: the first Cyrillic alias, and the Greek full name, are the display names.
-  const name = locale === 'ka' && card.name_ka ? card.name_ka
-    : locale === 'ru' ? card.accepted.find((alias) => CYRILLIC.test(alias)) ?? card.name
-    : locale === 'el' ? greekName(card.accepted) ?? card.name
-    : card.name;
+/** `words` is null as long as HQ does not deal the days: then every field is what it always was, and there are no new ones. */
+export function toFifaSessionCard(card: FifaCardRow, words: CardWords | null, rawLocale?: string) {
+  const locale = words ? normalizeDailyChallengeLocale(rawLocale) : rawLocale;
+  const name = (words || locale !== 'ar' ? nameIn(card, locale) : null) ?? card.name;
   const acceptedAnswers = Array.from(
     new Set([card.name, card.name_ka ?? '', ...card.accepted].map((value) => value.trim()).filter(Boolean))
   );
@@ -498,10 +491,12 @@ function toFifaSessionCard(card: FifaCardRow, locale?: string) {
     acceptedAnswers,
     overall: card.overall,
     position: card.position,
-    nation: card.nation,
+    nation: words?.say('nation', card.nation, locale) ?? card.nation,
     nationCode: card.nation_code,
+    // The website and the phone apps find the badges by these two, as they stand on the card.
     league: card.league,
     club: card.club,
+    ...(words && { leagueName: words.say('league', card.league, locale), clubName: words.say('club', card.club, locale) }),
     stats: { pac: card.pac, sho: card.sho, pas: card.pas, dri: card.dri, def: card.def, phy: card.phy },
     faceUrl: buildFifaFaceUrl(card.photo_id, card.photo_ver),
     difficulty: card.difficulty,
@@ -881,7 +876,16 @@ function getQuestionPromptOrFallback(row: QuestionContentRow, fallback: string, 
 // --- Pass Chain helpers -------------------------------------------------------
 type PassChainClub = { key: string; kind?: 'club' | 'manager'; en: string; ka?: string; es?: string; de?: string; id?: string; ar?: string; it?: string; fr?: string; el?: string };
 const PASS_CHAIN_UNIVERSE_TTL_MS = 10 * 60 * 1000;
-let passChainUniverseCache: { loadedAt: number; players: PassChainPlayerRow[]; byId: Map<string, PassChainPlayerRow>; byTm: Map<number, PassChainPlayerRow> } | null = null;
+interface PassChainUniverse {
+  loadedAt: number;
+  players: PassChainPlayerRow[];
+  byId: Map<string, PassChainPlayerRow>;
+  byTm: Map<number, PassChainPlayerRow>;
+  /** Two ids are one footballer: he may be held twice. */
+  oneMan: (a: string, b: string) => boolean;
+  records: (id: string) => readonly string[];
+}
+let passChainUniverseCache: PassChainUniverse | null = null;
 
 const PASS_CHAIN_GAP_DEDUPE_MS = 2 * 60_000;
 const passChainGapSeen = new Map<string, number>();
@@ -918,14 +922,22 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
   notePassChain(universe, `${puzzleId}#${at.from.id}`, text, 'miss', locale, at.tried.id);
 }
 
-async function loadPassChainUniverse() {
-  if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseCache;
+async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Promise<PassChainUniverse> {
+  if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < maxAgeMs) return passChainUniverseCache;
+  return readPassChainUniverse();
+}
+
+async function readPassChainUniverse(): Promise<PassChainUniverse> {
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
+  // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
+  const twice = new Map((await recordsOfOneMan('Pass Chain', readPassChainUniverse)).flatMap((ids) => ids.map((id) => [id, ids] as const)));
   passChainUniverseCache = {
     loadedAt: Date.now(),
     players,
     byId: new Map(players.map((p) => [p.id, p])),
     byTm: new Map(players.map((p) => [p.tm_id, p])),
+    records: (id) => twice.get(id) ?? [id],
+    oneMan: (a, b) => a === b || (twice.get(a)?.includes(b) ?? false),
   };
   return passChainUniverseCache;
 }
@@ -939,20 +951,80 @@ function passChainLinks(row: PassChainPlayerRow): PassChainClub[] {
   return [...passChainClubs(row).map((c) => ({ ...c, kind: 'club' as const })), ...managers.map((m) => ({ ...m, kind: 'manager' as const }))];
 }
 
-const linkCount = (row: PassChainPlayerRow): number => (Array.isArray(row.clubs) ? row.clubs.length : 0) + (Array.isArray(row.managers) ? row.managers.length : 0);
+/** Everything he can be linked by: the clubs and coaches of each record the pool has of him, his own first. */
+function linksOf({ byId, records }: PassChainUniverse, row: PassChainPlayerRow): PassChainClub[] {
+  const others = records(row.id).flatMap((id) => (id === row.id ? [] : byId.get(id) ?? []));
+  if (others.length === 0) return passChainLinks(row);
+  const seen = new Set<string>();
+  const each = [row, ...others].flatMap(passChainLinks).filter(({ key }) => !seen.has(key) && seen.add(key));
+  // Clubs before coaches, as for a man with one record.
+  return [...each.filter(({ kind }) => kind === 'club'), ...each.filter(({ kind }) => kind !== 'club')];
+}
 
 /** How a name is read at this point of the chain; of namesakes that all fit, the one with the most ways onward. */
-const passChainStep = (from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
-  links: (row) => row.id !== from.id && sharedClub(from, row) !== null,
-  reaches: (row) => row.id === target.id || sharedClub(row, target) !== null,
-  used: (row) => chain.includes(row.id),
-  weight: linkCount,
+const passChainStep = (universe: PassChainUniverse, from: PassChainPlayerRow, target: PassChainPlayerRow, chain: readonly string[] = []): PassChainStep<PassChainPlayerRow> => ({
+  links: (row) => !universe.oneMan(row.id, from.id) && sharedClub(universe, from, row) !== null,
+  reaches: (row) => universe.oneMan(row.id, target.id) || sharedClub(universe, row, target) !== null,
+  used: (row) => chain.some((id) => universe.oneMan(id, row.id)),
+  weight: (row) => linksOf(universe, row).length,
+  records: universe.records,
 });
 
+/** A footballer who already stands in the puzzle under his other id is that one: the target, or a link that is used. */
+const passChainPlayerMeant = ({ byId, oneMan }: PassChainUniverse, row: PassChainPlayerRow, inPuzzle: readonly string[]): PassChainPlayerRow =>
+  byId.get(inPuzzle.find((id) => oneMan(id, row.id)) ?? row.id) ?? row;
+
 /** Shared club first, shared coach otherwise. */
-function sharedClub(a: PassChainPlayerRow, b: PassChainPlayerRow): PassChainClub | null {
-  const keys = new Set(passChainLinks(b).map((link) => link.key));
-  return passChainLinks(a).find((link) => keys.has(link.key)) ?? null;
+function sharedClub(universe: PassChainUniverse, a: PassChainPlayerRow, b: PassChainPlayerRow): PassChainClub | null {
+  const keys = new Set(linksOf(universe, b).map((link) => link.key));
+  return linksOf(universe, a).find((link) => keys.has(link.key)) ?? null;
+}
+
+/**
+ * Cooperatively sliced three-pass bridge check: returns true iff some footballer in `universe.players` (other than
+ * `from` and `target`) shares a club or coach with `from` and another with `target`. Precomputes `from`/`target`
+ * link-key sets once and yields via `pacer()` so scanning 20,000+ players never stalls the game server.
+ */
+export async function hasPassChainBetween(
+  universe: Pick<PassChainUniverse, 'players' | 'byId' | 'records' | 'oneMan'>,
+  from: PassChainPlayerRow,
+  target: PassChainPlayerRow,
+  pace: () => Promise<void> = pacer(5),
+): Promise<boolean> {
+  const full = universe as PassChainUniverse;
+  const fromKeys = new Set(linksOf(full, from).map((link) => link.key));
+  const targetKeys = new Set(linksOf(full, target).map((link) => link.key));
+  if (fromKeys.size === 0 || targetKeys.size === 0) return false;
+  for (let i = 0; i < universe.players.length; i += 1) {
+    const x = universe.players[i]!;
+    if (!universe.oneMan(x.id, from.id) && !universe.oneMan(x.id, target.id)) {
+      let hitFrom = false;
+      let hitTarget = false;
+      for (const link of linksOf(full, x)) {
+        if (!hitFrom && fromKeys.has(link.key)) hitFrom = true;
+        if (!hitTarget && targetKeys.has(link.key)) hitTarget = true;
+        if (hitFrom && hitTarget) return true;
+      }
+    }
+    if ((i & 63) === 63) await pace();
+  }
+  return false;
+}
+
+/**
+ * The footballers of a puzzle as the game knows them now, each with the clubs and coaches of all his records, and whether
+ * a third man fits right between its two ends (asked only for a longer way). A minute old at most.
+ */
+export async function passChainNow(puzzle: { start_tm_id: number; target_tm_id: number; solution: ReadonlyArray<{ tm_id: number }> }): Promise<{ men: Array<{ tm_id: number; name: Json; clubs: PassChainClub[]; coaches: string[] }>; between: boolean }> {
+  const universe = await loadPassChainUniverse(60_000);
+  const ids = [puzzle.start_tm_id, ...puzzle.solution.map((s) => s.tm_id)];
+  const rows = ids.flatMap((id) => universe.byTm.get(id) ?? []);
+  const [from, target] = [puzzle.start_tm_id, puzzle.target_tm_id].map((id) => universe.byTm.get(id));
+  const between = puzzle.solution.length > 2 && !!from && !!target && await hasPassChainBetween(universe, from, target);
+  return {
+    men: rows.map((row) => { const links = linksOf(universe, row); return { tm_id: row.tm_id, name: row.name, clubs: links.filter((l) => l.kind === 'club'), coaches: links.filter((l) => l.kind === 'manager').map((l) => l.key) }; }),
+    between,
+  };
 }
 
 function toPassChainSessionPlayer(row: PassChainPlayerRow, locale?: string) {
@@ -1303,20 +1375,21 @@ export const dailyChallengesService = {
     if (!from || !target) throw new NotFoundError('Puzzle not found');
     logger.debug({ userId, puzzleId: body.puzzleId }, 'pass chain link attempt');
 
-    const { row: candidate, why } = resolvePassChainPlayer(universe.players, body.text, passChainStep(from, target));
+    const { row, why } = resolvePassChainPlayer(universe.players, body.text, passChainStep(universe, from, target));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
-    if (!candidate) {
+    if (!row) {
       notePassChain(universe, body.puzzleId, body.text, 'unknown', locale);
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
-    const via = sharedClub(from, candidate);
+    const candidate = passChainPlayerMeant(universe, row, [from.id, target.id]);
+    const via = sharedClub(universe, from, candidate);
     // The name resolved but shares nothing with the chain's end: say so with the player, not "unknown".
     if (!via || candidate.id === from.id) {
       notePassChainMiss(universe, body.puzzleId, body.text, { from, target, tried: candidate }, locale);
       return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     }
     notePassChain(universe, body.puzzleId, body.text, 'accepted', locale);
-    const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
+    const toTarget = candidate.id === target.id ? via : sharedClub(universe, candidate, target);
     return {
       status: 'linked' as const,
       player: toPassChainSessionPlayer(candidate, locale),
@@ -1335,23 +1408,25 @@ export const dailyChallengesService = {
 
   /** The same judgement for a verified attempt: the chain's end and the target come from the attempt, not the browser. */
   async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; chain?: readonly string[]; text: string }, locale?: string) {
-    const universe = await loadPassChainUniverse();
+    // The caller warmed it before it took the lock of the attempt: one that expired since then is still good here.
+    const universe = await loadPassChainUniverse(2 * PASS_CHAIN_UNIVERSE_TTL_MS);
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');
-    const { row: candidate, why } = resolvePassChainPlayer(universe.players, input.text, passChainStep(from, target, input.chain));
+    const { row, why } = resolvePassChainPlayer(universe.players, input.text, passChainStep(universe, from, target, input.chain));
     const none = { player: null, viaClub: null, viaKind: null, reachesTarget: false, targetClub: null, targetKind: null };
-    if (!candidate) {
+    if (!row) {
       notePassChain(universe, input.puzzleId, input.text, 'unknown', locale);
       return { status: 'unknown' as const, ...none, ...(why ? { why } : {}) };
     }
-    const via = sharedClub(from, candidate);
+    const candidate = passChainPlayerMeant(universe, row, [from.id, target.id, ...(input.chain ?? [])]);
+    const via = sharedClub(universe, from, candidate);
     if (!via || candidate.id === from.id) {
       notePassChainMiss(universe, input.puzzleId, input.text, { from, target, tried: candidate, chain: input.chain }, locale);
       return { status: 'noLink' as const, ...none, player: toPassChainSessionPlayer(candidate, locale) };
     }
     notePassChain(universe, input.puzzleId, input.text, 'accepted', locale);
-    const toTarget = candidate.id === target.id ? via : sharedClub(candidate, target);
+    const toTarget = candidate.id === target.id ? via : sharedClub(universe, candidate, target);
     return {
       status: 'linked' as const,
       player: toPassChainSessionPlayer(candidate, locale),
@@ -1391,7 +1466,7 @@ export const dailyChallengesService = {
    * rules and real content but no completion gate and no served-history: they
    * have no users row, and their play must not consume a member's history.
    */
-  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean } = {}) {
+  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null } = {}) {
     const day = getDailyChallengeDay();
     const config = await dailyChallengesRepo.getConfig(challengeType);
     if (!config || !config.is_active) {
@@ -1873,6 +1948,7 @@ export const dailyChallengesService = {
     if (challengeType === 'cardDetective') {
       const settings = cardDetectiveSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
+      const words = options.words === undefined ? await gameWords() : options.words;
 
       return {
         challengeType,
@@ -1882,13 +1958,14 @@ export const dailyChallengesService = {
         startCoins: CARD_DETECTIVE_START_COINS,
         clueCosts: { ...CARD_DETECTIVE_CLUE_COSTS },
         wrongGuessCost: CARD_DETECTIVE_WRONG_GUESS_COST,
-        cards: cards.map((card) => toFifaSessionCard(card, locale)),
+        cards: cards.map((card) => toFifaSessionCard(card, words, locale)),
       };
     }
 
     if (challengeType === 'fifaCards') {
       const settings = fifaCardsSettingsSchema.parse(config.settings);
       const cards = await getOrCreateDailyCardSet(day, settings.cardCount, challengeType);
+      const words = options.words === undefined ? await gameWords() : options.words;
 
       return {
         challengeType,
@@ -1896,7 +1973,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         cardCount: cards.length,
         pointsPerSolve: FIFA_CARDS_POINTS_PER_SOLVE,
-        cards: cards.map((card) => toFifaSessionCard(card, locale)),
+        cards: cards.map((card) => toFifaSessionCard(card, words, locale)),
       };
     }
 
@@ -2075,10 +2152,11 @@ export const dailyChallengesService = {
     const day = getDailyChallengeDay();
     // Canonical locale: an unknown or aliased value must not mint another frozen set / cache key.
     const locale = normalizeDailyChallengeLocale(rawLocale);
-    const key = guestSetKey(day, challengeType, locale);
+    const words = isCardSetType(challengeType) ? await gameWords() : null;
+    const key = guestSetKey(day, challengeType, locale) + (words ? ':words' : '');
     const local = guestSetMemo.get(key);
     if (local && local.expiresAt > Date.now()) return local.value;
-    const value = await getOrLoadJson(key, secondsUntilNextUtcDay(), () => this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true }));
+    const value = await getOrLoadJson(key, secondsUntilNextUtcDay(), () => this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true, words }));
     guestSetMemo.set(key, { value, expiresAt: Date.now() + secondsUntilNextUtcDay() * 1000 });
     return value;
   },
@@ -2252,21 +2330,22 @@ export const dailyChallengesService = {
 
 /** HQ tries a name on one step of the chain, by the rules judgePassChainLink plays by. Nothing is noted down. */
 export const passChainTrial = {
-  async players(): Promise<Array<{ id: string; name: string }>> {
-    return (await loadPassChainUniverse()).players.map((row) => ({ id: row.id, name: getLocalizedText(row.name, 'Player', 'en') }));
+  async players(): Promise<Array<{ id: string; name: string; clubs: string[] }>> {
+    return (await loadPassChainUniverse()).players.map((row) => ({ id: row.id, name: getLocalizedText(row.name, 'Player', 'en'), clubs: passChainClubs(row).map((c) => c.en).filter(Boolean) }));
   },
   async linked(fromId: string): Promise<string[]> {
-    const { byId, players } = await loadPassChainUniverse();
-    const from = byId.get(fromId);
-    return from ? players.filter((row) => row.id !== from.id && sharedClub(from, row)).map((row) => getLocalizedText(row.name, 'Player', 'en')) : [];
+    const universe = await loadPassChainUniverse();
+    const from = universe.byId.get(fromId);
+    return from ? universe.players.filter((row) => !universe.oneMan(row.id, from.id) && sharedClub(universe, from, row)).map((row) => getLocalizedText(row.name, 'Player', 'en')) : [];
   },
   async judge(fromId: string, text: string): Promise<{ status: 'unknown' | 'noLink' | 'linked'; name: string | null; via: string | null; why?: PassChainUnread | null }> {
-    const { byId, players } = await loadPassChainUniverse();
+    const universe = await loadPassChainUniverse();
+    const { byId, players, oneMan } = universe;
     const from = byId.get(fromId);
     if (!from) throw new NotFoundError('Player not found');
-    const { row, why } = resolvePassChainPlayer(players, text, { ...passChainStep(from, from), reaches: undefined });
+    const { row, why } = resolvePassChainPlayer(players, text, { ...passChainStep(universe, from, from), reaches: undefined });
     if (!row) return { status: 'unknown', name: null, via: null, why };
-    const via = row.id === from.id ? null : sharedClub(from, row);
+    const via = oneMan(row.id, from.id) ? null : sharedClub(universe, from, row);
     return { status: via ? 'linked' : 'noLink', name: getLocalizedText(row.name, 'Player', 'en'), via: via && getLocalizedText(via as unknown as Json, 'Club', 'en') };
   },
 };

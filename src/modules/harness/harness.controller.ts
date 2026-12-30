@@ -16,6 +16,8 @@ import { playerReports, type CloseReport, type ReportsQuery } from './harness.pl
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
+import { output } from './harness.output.js';
+import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
 import { qualityReader } from './harness.quality.js';
 import { madeToday, type MadeQuery } from './harness.made.js';
@@ -44,7 +46,6 @@ import type {
   SetEngTaskBody,
   ScoutIdeasBody,
   CreateReportBody,
-  ComedianReactionBody,
   ReplanGameChangeBody,
   ApproveShowPackBody,
   SendShowEmailBody,
@@ -100,16 +101,6 @@ export const harnessController = {
   },
   async createReport(req: Request, res: Response): Promise<void> {
     res.status(201).json(await harnessService.createReport((req.validated.body as CreateReportBody).agent, userId(req)));
-  },
-  /** The comedian who opens the HQ home page: his newest sets, and how the reader marked them. */
-  async comedian(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.comedian(userId(req)));
-  },
-  async askComedian(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await harnessService.askComedian(userId(req)));
-  },
-  async reactToComedian(req: Request, res: Response): Promise<void> {
-    res.json(await harnessService.reactToComedian((req.validated.params as IdParam).id, (req.validated.body as ComedianReactionBody).reaction, userId(req)));
   },
   async archiveReport(req: Request, res: Response): Promise<void> {
     res.json(await harnessService.archiveReport((req.validated.params as IdParam).id, userId(req)));
@@ -317,6 +308,17 @@ export const harnessController = {
   async makers(_req: Request, res: Response): Promise<void> {
     res.json(await makersService.list());
   },
+  /** What really came out for every game, the AI accounts, and what somebody must hear of. */
+  async output(_req: Request, res: Response): Promise<void> {
+    res.json(await output.board());
+  },
+  /** How much of what players get was read by a checker. */
+  async reads(_req: Request, res: Response): Promise<void> {
+    res.json(await readsBoard.get());
+  },
+  async outputAlarms(_req: Request, res: Response): Promise<void> {
+    res.json(await output.alarms());
+  },
   async switchMaker(req: Request, res: Response): Promise<void> {
     res.json(await makersService.setOn((req.validated.params as { id: string }).id, (req.validated.body as { on: boolean }).on, req.user?.id));
   },
@@ -415,6 +417,9 @@ export const harnessController = {
   async setSeatEmail(req: Request, res: Response): Promise<void> {
     const { id } = req.validated.params as SeatParam;
     res.json(await harnessService.setSeatEmail(id, (req.validated.body as SetSeatEmailBody).email, userId(req)));
+  },
+  async refreshAccounts(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.refreshAccounts(userId(req)));
   },
   async setPolicy(req: Request, res: Response): Promise<void> {
     const { key } = req.validated.params as PolicyKeyParam;

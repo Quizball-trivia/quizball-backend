@@ -4,7 +4,6 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqAnalyticsService } from '../hq/hq.analytics.service.js';
 import type { Analytics } from '../hq/hq.schemas.js';
-import { COMEDIAN, comedianSources, type ComedianSources } from './harness.comedian.js';
 import { gamesHub } from './harness.games.js';
 
 // Reports (table harness.reports): written work by a desk agent for a
@@ -17,7 +16,7 @@ import { gamesHub } from './harness.games.js';
 type Db = typeof sql;
 
 export type ReportStatus = 'writing' | 'ready' | 'failed' | 'archived';
-/** 'home' is the HQ home page: the comedian's daily set (harness.comedian.ts). It is not listed with the departments' reports. */
+/** 'home' holds only old reports of an agent that is gone (the stand-up on the HQ home page). They are not listed. */
 export type ReportDepartment = 'content' | 'games' | 'competitions' | 'marketing' | 'partners' | 'investors' | 'home';
 
 /** What an agent writes. Lists may be empty; the worker checks the shape before saving. */
@@ -37,11 +36,9 @@ interface ReportAgent {
   department: ReportDepartment;
   /** The title a report carries until the agent names it. */
   title: (today: string) => string;
-  /** When it is due by itself: 'day' = once per day, 'week' = once per week from Monday, 'month' = once per calendar month, null = only when asked. */
-  every: 'day' | 'week' | 'month' | null;
+  /** When it is due by itself: 'week' = once per week from Monday, 'month' = once per calendar month, null = only when asked. */
+  every: 'week' | 'month' | null;
   input: (sources: Sources) => Record<string, unknown>;
-  /** A scheduled start waits while this says no (the next round asks again). Starting it by hand does not ask. */
-  ready?: (sources: Sources) => boolean;
 }
 
 interface Sources {
@@ -52,8 +49,6 @@ interface Sources {
   games: Games;
   /** Changes to games that are asked for and not finished, so nobody proposes them twice. */
   openChanges: Array<{ game: string; title: string }>;
-  /** What only the comedian is handed: his name, the owners' notes, his earlier sets, what the agents did yesterday, the game changes approved yesterday and what players wrote. */
-  comedian: ComedianSources;
 }
 
 type Day = Analytics['series'][number];
@@ -164,57 +159,13 @@ export const REPORT_AGENTS: ReportAgent[] = [
     every: 'month',
     input: (s) => ({ today: s.today, company: s.profile, ...traction(s.analytics) }),
   },
-  {
-    slug: COMEDIAN,
-    department: 'home',
-    title: (today) => `Stand-up, ${today}`,
-    every: 'day',
-    // His day is yesterday, whole. Numbers read before midnight (they are kept for a while) still miss its last
-    // hours, so he waits for a reading taken today.
-    ready: (s) => tbilisiDay(new Date(s.analytics.generatedAt)) >= s.today,
-    input: (s) => {
-      // Whole days, found by their date and not by their place: just after midnight the numbers may still be the
-      // ones read before it, whose last row is yesterday, and a set must never call the day before "yesterday".
-      const back = (n: number) => {
-        const d = s.analytics.series.find((x) => x.date === daysBefore(s.today, n));
-        return d ? { date: d.date, newPlayers: d.newUsers, players: d.activePlayers, games: d.matches } : null;
-      };
-      return {
-        today: s.today,
-        company: s.profile,
-        stageName: s.comedian.stageName,
-        ownersNotes: s.comedian.ownersNotes,
-        voice: s.comedian.voice,
-        yesterday: back(1),
-        theDayBefore: back(2),
-        sameDayLastWeek: back(8),
-        last7DaysAgainstThe7Before: windows(s.analytics.series, 7, s.today),
-        last30DaysAgainstThe30Before: windows(s.analytics.series, 30, s.today),
-        ...traction(s.analytics),
-        shareOfGamesByMode: s.analytics.modes.slice(0, 8).map((m) => ({ mode: s.analytics.modeLabels[m.mode] ?? m.mode, share: m.share })),
-        games: gamesTable(s.games),
-        updatesYesterday: s.comedian.updatesYesterday.map((u) => ({ game: s.games.games.find((g) => g.key === u.gameKey)?.name ?? u.gameKey, title: u.title, state: u.state })),
-        playerFeedback: s.comedian.playerFeedback,
-        agentsYesterday: s.comedian.agentsYesterday,
-        earlierSets: s.comedian.earlierSets,
-      };
-    },
-  },
 ];
-
-/** Pure: the day `n` days before a YYYY-MM-DD day. */
-export function daysBefore(day: string, n: number): string {
-  const d = new Date(`${day}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() - n);
-  return d.toISOString().slice(0, 10);
-}
 
 const monthName = (day: string) => new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${day}T00:00:00Z`));
 const tbilisiDay = (at: Date = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tbilisi' }).format(at);
 
-/** Pure: the first day (Tbilisi) of the period `today` is in: the day itself, its week (from Monday) or its month. */
-export function periodStart(today: string, every: 'day' | 'week' | 'month'): string {
-  if (every === 'day') return today;
+/** Pure: the first day (Tbilisi) of the period `today` is in: its week (from Monday) or its month. */
+export function periodStart(today: string, every: 'week' | 'month'): string {
   if (every === 'month') return `${today.slice(0, 8)}01`;
   const d = new Date(`${today}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
@@ -274,7 +225,7 @@ async function sources(): Promise<Sources> {
   const changes = await sql<Array<{ game_key: string; title: string }>>`
     SELECT game_key, title FROM harness.game_changes WHERE status IN ('suggested', 'planning', 'planned', 'building', 'ready') ORDER BY created_at DESC LIMIT 400`;
   const nameOf = new Map(games.games.map((g) => [g.key, g.name]));
-  return { today, profile: await profile(), analytics, games, openChanges: changes.map((c) => ({ game: nameOf.get(c.game_key) ?? c.game_key, title: c.title })), comedian: await comedianSources(today) };
+  return { today, profile: await profile(), analytics, games, openChanges: changes.map((c) => ({ game: nameOf.get(c.game_key) ?? c.game_key, title: c.title })) };
 }
 
 /** Whether a scheduled report is still owed for the period starting `since`. A failed one is tried again, but once a day. */
@@ -316,9 +267,8 @@ async function start(agent: ReportAgent, by: string, s: Sources, due?: { since: 
 export const reports = {
   /** The newest reports that were not put away, and which agents can be asked for one. */
   async list() {
-    // The comedian's daily sets are the home page's own (harness.comedian.ts): they would bury the departments' reports here.
     const rows = await sql<Row[]>`SELECT ${COLUMNS} FROM ${FROM} WHERE r.status <> 'archived' AND r.department <> 'home' ORDER BY r.created_at DESC LIMIT 60`;
-    return { items: rows.map(reportView), agents: REPORT_AGENTS.filter((a) => a.department !== 'home').map((a) => ({ slug: a.slug, department: a.department, every: a.every })), profile: await profile() };
+    return { items: rows.map(reportView), agents: REPORT_AGENTS.map((a) => ({ slug: a.slug, department: a.department, every: a.every })), profile: await profile() };
   },
 
   /** A person asks an agent for a report now. */
@@ -341,7 +291,7 @@ export const reports = {
     });
   },
 
-  /** Starts every report that is due and not written yet this day, week or month. */
+  /** Starts every report that is due and not written yet this week or month. */
   async runDue(now: Date = new Date()): Promise<string[]> {
     const today = tbilisiDay(now);
     const started: string[] = [];
@@ -353,7 +303,6 @@ export const reports = {
       if (!(await owed(sql, agent.slug, since, today))) continue;
       try {
         s ??= await sources();
-        if (agent.ready && !agent.ready(s)) continue;
         if (await start(agent, 'schedule', s, { since, today })) started.push(agent.slug);
       } catch (err) {
         // Paused, already writing, or the numbers could not be read: the next round tries again.
@@ -413,6 +362,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.days.js')).dayBuilder.runDue().catch((err: unknown) => logger.warn({ err }, 'Day Builder round not started'));
     // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
     await (await import('./harness.days.drawn.js')).drawnDays.runDue().catch((err: unknown) => logger.warn({ err }, 'Drawn days round not started'));
+    // Football Race, Codenames and Football Draft: each stored day is checked weeks before its players get it.
+    await (await import('./harness.days.readers.js')).dayReaders.runDue().catch((err: unknown) => logger.warn({ err }, 'Stored days not checked'));
     // The numbers investor emails may quote, once a day.
     await (await import('./harness.outreach.js')).outreach.refreshFacts().catch((err: unknown) => logger.warn({ err }, 'Investor facts not refreshed'));
     // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.
@@ -429,6 +380,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.transfer-scout.js')).transferScout.runDue().catch((err: unknown) => logger.warn({ err }, 'Transfer Scout not started'));
     // The Quality Reader: a part of what every game asks, read by an editor.
     await (await import('./harness.quality.js')).qualityReader.runDue().catch((err: unknown) => logger.warn({ err }, 'Quality Reader not started'));
+    // The Doubt Checker: what the Quality Reader found untrue, looked up by two AIs and settled.
+    await (await import('./harness.doubts.js')).doubtChecker.runDue().catch((err: unknown) => logger.warn({ err }, 'Doubt Checker not started'));
     // How often players get what they already had, once a morning.
     await (await import('./harness.seen-before.js')).seenBefore.runDue().catch((err: unknown) => logger.warn({ err }, 'Repeats not counted'));
     // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
@@ -438,6 +391,8 @@ async function tick(): Promise<void> {
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.
     await feedbackInbox.importDue().catch((err: unknown) => logger.warn({ err }, 'Past feedback emails not brought in'));
     await feedbackInbox.runDue().catch((err: unknown) => logger.warn({ err }, 'Feedback read not started'));
+    // Second reader 48-hour hard-deadline sweep: sets aside waiting items/rounds past 48 hours even when worker cannot claim.
+    await (await import('./harness.second-reader.js')).secondReaderRepo.sweepTimeouts().catch((err: unknown) => logger.warn({ err }, 'Second reader timeout sweep skipped'));
     // The Answer Tester: answers of its own tried in every game where players type. Last: it can take minutes.
     await (await import('./harness.answer-tester.js')).answerTester.runDue().catch((err: unknown) => logger.warn({ err }, 'Answer Tester not started'));
   } catch (err) {

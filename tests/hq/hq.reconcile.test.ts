@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
-// The linked-guest reconcile batch (hq.reconcile_linked_guest_days) runs after the HQ pulse read, in its own
-// transaction: the read never waits for it or fails with it.
+// The linked-guest reconcile batch (hq.reconcile_linked_guest_days) runs from its worker, in its own
+// transaction.
 const db = vi.hoisted(() => {
   const state = {
     log: [] as string[],
@@ -18,7 +18,7 @@ const db = vi.hoisted(() => {
   const sql = Object.assign(
     (s: TemplateStringsArray) => {
       state.log.push(text(s));
-      return Promise.resolve([{ pulse: { days: 7 } }]);
+      return Promise.resolve([]);
     },
     {
       begin: async (fn: (t: typeof tx) => Promise<unknown>) => {
@@ -73,19 +73,11 @@ describe('linked-guest reconcile batch', () => {
     expect(db.state.reconcile).toHaveBeenCalledWith(4);
   });
 
-  it('the pulse read returns without waiting for the batch it starts', async () => {
-    db.state.reconcile.mockReturnValue(new Promise<number>(() => {}));
-    expect(await repo.hqRepo.pulse(7)).toEqual({ days: 7 });
-    expect(db.state.log[0]).toBe('SELECT hq.pulse($) AS pulse');
-    expect(db.state.reconcile).toHaveBeenCalledTimes(1);
-    expect(db.state.reconcile).toHaveBeenCalledWith(4);
-  });
-
-  it('a batch that fails (e.g. statement timeout) is only logged; the read still succeeds', async () => {
+  it('a batch that fails (e.g. statement timeout) is only logged', async () => {
     const timeout = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     db.state.reconcile.mockRejectedValue(timeout);
-    expect(await repo.hqRepo.pulse(7)).toEqual({ days: 7 });
-    await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledWith({ err: timeout }, 'hq: linked-guest reconcile failed'));
+    await repo.reconcileLinkedGuestsInBackground();
+    expect(logger.warn).toHaveBeenCalledWith({ err: timeout }, 'hq: linked-guest reconcile failed');
     expect(db.state.log).toContain('ROLLBACK');
   });
 
@@ -113,7 +105,7 @@ describe('linked-guest worker', () => {
     return import('../../src/modules/hq/hq.linked-guests.worker.js');
   };
 
-  it('runs a batch every minute on staging and prod while days are stale, without any HQ read', async () => {
+  it('runs a batch every minute on staging and prod while days are stale', async () => {
     db.state.reconcile.mockResolvedValue(4);
     const worker = await load('prod');
     worker.startHqLinkedGuestWorker();
@@ -122,7 +114,6 @@ describe('linked-guest worker', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(db.state.reconcile).toHaveBeenCalledTimes(minute);
     }
-    expect(db.state.log.filter((q) => q.startsWith('SELECT hq.pulse'))).toHaveLength(0);
     await worker.stopHqLinkedGuestWorker();
     await vi.advanceTimersByTimeAsync(600_000);
     expect(db.state.reconcile).toHaveBeenCalledTimes(3);

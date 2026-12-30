@@ -35,6 +35,7 @@ const VERSIONS: Record<string, Array<{ pid: string; name_el: string; game_name_e
   ],
 };
 db.sql.mockImplementation(async (strings: TemplateStringsArray, ...values: unknown[]) => {
+  if (strings.join('?').includes('FROM footballer_same_man')) return [{ pid: null, same_as: null }];
   const rows = VERSIONS[String(values[0])] ?? [];
   return strings.join('?').includes('FROM wordgame_el_versions') ? (rows.length ? [{ players: rows.length }] : []) : rows;
 });

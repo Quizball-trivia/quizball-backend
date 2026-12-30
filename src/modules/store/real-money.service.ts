@@ -19,6 +19,8 @@ import {
   buildCoinPackQuote,
   buildSeasonPassQuoteInTx,
   chestStoreValueInTx,
+  launchOf,
+  nothingInside,
   claimKeyOf, buildFreezePackQuote, FREEZE_PACK, PACK_SIZE,
   describeQuote,
   isSeason3RealMoneyRow,
@@ -35,7 +37,11 @@ import {
   type RealMoneyQuote,
   buildAuctionPackQuote,
   isAuctionPackRow,
+  buildFanKitQuote,
+  claimKeyFor,
+  isFanKitRow,
 } from './real-money.js';
+import { fanKitOfUserInTx, fanKitStockInTx, picksOf, type FanKit, type FanKitStock } from './fan-kit.js';
 import { cardMayPayReduced, priceTierForCountry, type PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { storeRepo } from './store.repo.js';
@@ -287,8 +293,8 @@ export interface RealMoneyOffer {
   /** Bundles: everything inside at today's store prices, and that many coins at the reference pack's rate in this tier. */
   storeValue: number | null;
   storeValueCents: number | null;
-  /** Once-only bundles: 'account' (Starter Kit) or 'season' (Season Set); `claimed` once paid, refunded or not. */
-  limit: 'account' | 'season' | null;
+  /** Once-only bundles: 'account' (Starter Kit), 'season' (Season Set) or 'club' (Fan Kit); `claimed` once paid, refunded or not. */
+  limit: 'account' | 'season' | 'club' | null;
   claimed: boolean;
   /** The once-only purchase that used the claim was refunded in full (a refunded Season Pass is no longer held). */
   claimRefunded: boolean;
@@ -299,6 +305,13 @@ export interface RealMoneyOffer {
    * when a line is not in the standalone catalogue (the Season Set's ball is sold only inside it). Null for coin packs.
    */
   contents: RealMoneyOfferLine[] | null;
+  /** The quote's price is a launch price: when it ends, and what this costs then. Absent when there is none. */
+  launch?: { until: string; thenPriceCents: number };
+  /**
+   * The Fan Kit as this buyer gets it: its shirts and their versions. A choice's slug joins the picked version of every
+   * shirt that has several with '+', in this order. Absent for every other product.
+   */
+  fanKit?: Omit<FanKit, 'claim' | 'slots'> & { slots: Array<Omit<FanKit['slots'][number], 'options'> & { options: Array<FanKit['slots'][number]['options'][number] & { owned: boolean }> }> };
 }
 
 export interface RealMoneyOfferLine {
@@ -321,6 +334,11 @@ async function unequipIfAvatarPartInTx(tx: TransactionSql, userId: string, produ
   await realMoneyRepo.unequipAvatarPartInTx(tx, userId, parsed.data.slot, parsed.data.avatarPartId);
 }
 
+function launchFields(product: StoreProductRow, tier: PriceTier): Pick<RealMoneyOffer, 'launch'> {
+  const launch = launchOf(product, tier);
+  return launch ? { launch: { until: launch.until, thenPriceCents: launch.thenPriceCents } } : {};
+}
+
 const textOrNull = (value: unknown): string | null => (typeof value === 'string' && value.length > 0 ? value : null);
 
 async function offerLinesInTx(tx: TransactionSql, product: StoreProductRow, options: string[]): Promise<RealMoneyOfferLine[]> {
@@ -330,6 +348,10 @@ async function offerLinesInTx(tx: TransactionSql, product: StoreProductRow, opti
     ...options.map((slug) => ({ slug, line: 'option' as const })),
   ];
   const rows = new Map((await storeRepo.getProductsBySlugsInTx(tx, lines.map((entry) => entry.slug))).map((row) => [row.slug, row]));
+  return offerLines(lines, rows);
+}
+
+function offerLines(lines: Array<{ slug: string; line: 'fixed' | 'option' }>, rows: ReadonlyMap<string, StoreProductRow>): RealMoneyOfferLine[] {
   return lines.flatMap(({ slug, line }) => {
     const row = rows.get(slug);
     if (!row) return [];
@@ -346,6 +368,56 @@ async function offerLinesInTx(tx: TransactionSql, product: StoreProductRow, opti
       rarity: itemMetaOf(meta).rarity,
     }];
   });
+}
+
+/**
+ * The Fan Kit's offer for one buyer: a quote per pick on sale, the one that gives most new shirts first (so the version
+ * the buyer doesn't own is what they see), and every version of every shirt as a line.
+ */
+function fanKitOffer(product: StoreProductRow, tier: PriceTier, stock: FanKitStock, claims: ReadonlyMap<string, boolean>, reference: RealMoneyQuote | null): RealMoneyOffer {
+  const { kit, owned, shirts } = stock;
+  const picks = picksOf(kit);
+  const quotes = (picks.length > 0 ? picks : [null])
+    .flatMap((pick) => {
+      try {
+        return [{ slug: pick, quote: buildFanKitQuote(product, tier, stock, pick) }];
+      } catch (error) {
+        if (error instanceof AppError && error.code === ErrorCode.ITEM_UNAVAILABLE) return [];
+        throw error;
+      }
+    })
+    .map((entry, index) => ({ ...entry, index }))
+    .sort((a, b) => b.quote.items.length - a.quote.items.length || a.index - b.index);
+  const best = quotes[0];
+  if (!best) throw new AppError('No version on sale', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
+  const extras = [stock.celebration, stock.cardAnimation].filter((row): row is StoreProductRow => row !== null);
+  const rows = new Map([...shirts, ...extras.map((row) => [row.slug, row] as const)]);
+  const lines = [
+    ...kit.slots.flatMap((slot) => slot.options.map((option) => ({ slug: option.slug, line: slot.options.length > 1 ? 'option' as const : 'fixed' as const }))),
+    ...extras.map((row) => ({ slug: row.slug, line: 'fixed' as const })),
+  ];
+  // Only what the buyer gets: a shirt they already own adds nothing.
+  const storeValue = best.quote.totalCoins + best.quote.items.reduce((sum, item) => sum + rows.get(item.slug)!.price_cents, 0);
+  return {
+    slug: product.slug,
+    quote: best.quote,
+    quoteHash: quoteHash(best.quote),
+    standardPriceCents: tierPriceCents(product, 'standard'),
+    storeValue,
+    storeValueCents: reference ? Math.round((storeValue * reference.priceCents) / reference.coins) : null,
+    limit: limitOf(product),
+    claimed: claims.has(kit.claim),
+    claimRefunded: claims.get(kit.claim) === true,
+    choices: picks.length > 0 ? quotes.map(({ slug, quote }) => ({ slug: slug!, quote, quoteHash: quoteHash(quote) })) : null,
+    ...launchFields(product, tier),
+    contents: offerLines(lines, rows),
+    fanKit: {
+      kind: kit.kind,
+      club: kit.club,
+      country: kit.country,
+      slots: kit.slots.map((slot) => ({ ...slot, options: slot.options.map((option) => ({ ...option, owned: owned.has(shirts.get(option.slug)?.id ?? '') })) })),
+    },
+  };
 }
 
 /** The Season Pass's lines: every Season Road item of its season, held or not. */
@@ -403,6 +475,7 @@ async function quoteInTx(
     if (!quote) throw new NotFoundError('Store product not found');
     return quote;
   }
+  if (isFanKitRow(product)) return buildFanKitQuote(product, tier, await fanKitStockInTx(tx, userId), choice);
   return product.type === 'chest' ? buildChestQuoteInTx(tx, userId, product, tier, choice) : buildCoinPackQuote(product, tier);
 }
 
@@ -454,12 +527,15 @@ export function seasonRoadReturnUrl(base: string): string {
   return url.toString();
 }
 
-/** An Auction pack is paid in its own tab, opened from the room: it returns to the page that opens the pack. */
-function returnUrlFor(kind: RealMoneyQuote['kind'], base: string): string {
+/**
+ * Where Stripe sends the buyer back: the page that opens what was bought, whatever path STRIPE_SUCCESS_URL /
+ * STRIPE_CANCEL_URL name (staging's is the profile, which opens nothing). An Auction pack is paid in its own tab, opened
+ * from the room; everything else is opened by the store.
+ */
+export function returnUrlFor(kind: RealMoneyQuote['kind'], base: string): string {
   if (kind === 'season_pass') return seasonRoadReturnUrl(base);
-  if (kind !== 'auction_pack') return base;
   const url = new URL(base);
-  url.pathname = '/auction-packs/done';
+  url.pathname = kind === 'auction_pack' ? '/auction-packs/done' : '/store';
   return url.toString();
 }
 
@@ -537,6 +613,10 @@ export const realMoneyService = {
       for (const product of products) {
         try {
           if (product.slug === FREEZE_PACK && !isRewardsEnabled()) continue;
+          if (isFanKitRow(product)) {
+            list.push(fanKitOffer(product, tier, await fanKitStockInTx(tx, userId), claims, referenceQuote));
+            continue;
+          }
           const pass = isSeasonPassRow(product);
           const options = product.type === 'chest' ? parseChest(product).choice?.options ?? [] : [];
           // Quoted one by one: an option off sale is left out, the others stay on offer.
@@ -551,7 +631,7 @@ export const realMoneyService = {
           if (options.length > 0 && choices.length === 0) throw new AppError('No option on sale', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: product.slug });
           const quote = options.length > 0 ? choices[0].quote : await quoteInTx(tx, userId, product, tier, null);
           const onOffer = choices.map((choice) => choice.slug);
-          const storeValue = product.type === 'chest' && !pass && quote.kind !== 'freeze_pack' ? await chestStoreValueInTx(tx, product, options.length > 0 ? onOffer : undefined) : null;
+          const storeValue = product.type === 'chest' && !pass && quote.kind !== 'freeze_pack' ? await chestStoreValueInTx(tx, product, options.length > 0 ? onOffer : undefined, quote) : null;
           const key = claimKeyOf(product);
           list.push({
             slug: product.slug,
@@ -561,9 +641,11 @@ export const realMoneyService = {
             storeValue,
             storeValueCents: storeValue != null && referenceQuote ? Math.round((storeValue * referenceQuote.priceCents) / referenceQuote.coins) : null,
             limit: limitOf(product),
-            claimed: key !== null && claims.has(key),
+            // Everything in it already the buyer's own: as good as bought.
+            claimed: (key !== null && claims.has(key)) || nothingInside(quote),
             claimRefunded: key !== null && claims.get(key) === true,
             choices: options.length > 0 ? choices : null,
+            ...launchFields(product, tier),
             contents: quote.kind === 'freeze_pack' ? null : pass ? await passLinesInTx(tx, product) : product.type === 'chest' ? await offerLinesInTx(tx, product, onOffer) : null,
           });
         } catch (error) {
@@ -639,7 +721,7 @@ export const realMoneyService = {
       type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; description: string };
       let prepared: Prepared | null = null;
       for (let attempt = 0; attempt < 16 && !prepared; attempt += 1) {
-        const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow } | { prepared: Prepared }> => {
+        const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow; otherKit?: boolean } | { prepared: Prepared }> => {
           const product = await storeRepo.getProductBySlugInTx(tx, productSlug);
           if (!product || !product.is_active || !(isSeason3CashOffer(product) || isAuctionPackRow(product))) throw new NotFoundError('Store product not found');
           if (isAuctionPackRow(product) && !auctionPacksOnSale()) throw new NotFoundError('Store product not found');
@@ -647,7 +729,8 @@ export const realMoneyService = {
           productForLog = product;
 
           // Lock order as in fulfilment: the claim holder's purchase row, then the wallet row, then the claim row.
-          const claimKey = claimKeyOf(product);
+          const claimKey = isFanKitRow(product) ? (await fanKitOfUserInTx(tx, user.id)).claim : claimKeyOf(product);
+          const openKits = isFanKitRow(product) ? await realMoneyRepo.lockOpenFanKitsInTx(tx, user.id) : [];
           let holder: RealMoneyPurchaseRow | null = null;
           if (claimKey) {
             const seen = await realMoneyRepo.getChestClaimInTx(tx, user.id, claimKey);
@@ -684,10 +767,13 @@ export const realMoneyService = {
           if (expectedQuoteHash !== hash) {
             throw new AppError('What this purchase gives has changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, quote, quoteHash: hash });
           }
+          // The favourite club changed between the claim lookup and the wallet lock: the claim checked is another kit's.
+          if (claimKeyFor(product, quote) !== claimKey) throw new ConflictError('Checkout changed, try again');
           // A Season Pass with nothing left to unlock (every Road item already earned) is never sold.
           if (quote.kind === 'season_pass' && quote.items.length === 0) {
             throw new AppError('Every Season Road reward is already yours', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
           }
+          if (nothingInside(quote)) throw new AppError('You already have everything in this', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
           // Nor an Auction pack (or bundle) whose every pack the buyer already holds.
           if (quote.kind === 'auction_pack' && packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.notForSaleToInTx(tx, user.id))) {
             if (packsAllHeld(quote.packs, await auctionPackEntitlementsRepo.heldByInTx(tx, user.id))) {
@@ -719,6 +805,16 @@ export const realMoneyService = {
             if (expired.size > 0) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
             return { expire: claimFrom };
           }
+          // Two clubs' kits share the country's shirts, and each quote is for what the buyer has now: one can be open at a time.
+          const otherKits = openKits.filter((older) => older.id !== claimFrom?.id);
+          for (const older of otherKits) {
+            if (older.stripe_checkout_id && !expired.has(older.id)) return { expire: older, otherKit: true };
+            if (!older.stripe_checkout_id && !mayFreeReservation(older)) throw new ConflictError('A checkout for this is still open', { reason: 'checkout_open', slug: product.slug });
+          }
+          for (const older of otherKits) {
+            await realMoneyRepo.markFailedInTx(tx, older.id);
+            await realMoneyRepo.releaseChestClaimInTx(tx, older.id);
+          }
           if (claimFrom) await realMoneyRepo.markFailedInTx(tx, claimFrom.id);
           const purchase = await realMoneyRepo.createPendingPurchaseInTx(tx, {
             userId: user.id,
@@ -739,6 +835,8 @@ export const realMoneyService = {
             const product = productForLog as unknown as StoreProductRow;
             // The older pack checkout was paid meanwhile: its webhook grants those packs.
             if (isAuctionPackRow(product)) throw new AppError('You already have these packs', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+            // Another club's kit was paid meanwhile: what this one gives has changed with it.
+            if (step.otherKit) throw new ConflictError('Checkout changed, try again', { reason: 'checkout_open', slug: product.slug });
             throw alreadyClaimed(product);
           }
           expired.add(step.expire.id);
@@ -880,7 +978,7 @@ export const realMoneyService = {
     const cardFits = cardMayPayReduced(cardCountry);
     // A once-only bundle whose claim moved to another purchase meanwhile (this webhook came late) is not captured.
     const product = await storeRepo.getProductById(purchase.product_id);
-    const claimKey = product ? claimKeyOf(product) : null;
+    const claimKey = claimKeyFor(product, quote);
     const claim = claimKey ? await realMoneyRepo.getChestClaim(purchase.user_id, claimKey) : null;
     const claimFree = !claim || claim.purchase_id === purchase.id;
 
@@ -1234,9 +1332,15 @@ export const realMoneyService = {
         }
       }
       if (full && !itemsTaken) {
-        const items = byProductId(granted.items);
+        const kits = parseQuote(purchase.grant_quote).kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
+        // A shirt this kit left out because another one had given it was kept for this kit if that one was refunded first.
+        const keptForThis = kits.length === 0 ? [] : parseQuote(purchase.grant_quote).items
+          .filter((item) => granted.skipped?.includes(item.slug) && kits.some((kit) => kit.gave.has(item.productId)))
+          .map(({ slug, productId, type, quantity }) => ({ slug, productId, type, quantity }));
+        const items = byProductId([...granted.items, ...keptForThis]);
         const held = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         const earned = await realMoneyRepo.earnedProductIdsInTx(tx, userId, items.map((item) => item.productId));
+        const bought = await realMoneyRepo.boughtLookIdsInTx(tx, userId, items.map((item) => item.productId));
         state.items = [];
         state.itemsShortfall = {};
         state.itemsRetained = [];
@@ -1244,7 +1348,8 @@ export const realMoneyService = {
         for (const item of items) {
           // Paid out as coins on an earlier restore (its coins are owed above), or also earned: the copy held stays.
           if (paidOut.has(item.productId)) continue;
-          if (earned.has(item.productId)) {
+          // Bought with coins, or another kit the member paid for has it too: it stays theirs.
+          if (earned.has(item.productId) || bought.has(item.productId) || kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.skipped.has(item.slug)))) {
             state.itemsRetained.push(item.slug);
             continue;
           }
@@ -1258,12 +1363,24 @@ export const realMoneyService = {
           }
           if (taken < item.quantity) state.itemsShortfall[item.slug] = item.quantity - taken;
         }
-      } else if (!full && itemsTaken && before.items.length > 0) {
-        const value = new Map(parseQuote(purchase.grant_quote).items.map((item) => [item.productId, item.value]));
-        const items = byProductId(before.items);
+      } else if (!full && itemsTaken && before.items.length + before.itemsRetained.length > 0) {
+        const quote = parseQuote(purchase.grant_quote);
+        const value = new Map(quote.items.map((item) => [item.productId, item.value]));
+        const kits = quote.kit ? await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id) : [];
+        // (Shirts only: a celebration or an animation two kits both drew is paid out as coins.)
+        const shirts = new Set(quote.items.filter((item) => item.type === 'avatar').map((item) => item.productId));
+        const sharedByLiveKit = (item: { slug: string; productId: string }) => shirts.has(item.productId) && kits.some((kit) => kit.live && (kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug)));
+        // What stayed for another kit went with that kit if it was refunded since: this one, paid again, gives it back.
+        const stayed = kits.length === 0 ? [] : quote.items.filter((item) => before.itemsRetained.includes(item.slug))
+          .map(({ slug, productId, quantity }) => ({ slug, productId, quantity }));
+        // (Taken with the other kit and held again: a copy they have bought since, which is not this kit's to take later.)
+        const retained = new Set(stayed.filter((item) => !kits.some((kit) => kit.took.has(item.productId))).map((item) => item.productId));
+        const items = byProductId([...before.items, ...stayed]);
         const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
         let valueBackMinor = 0;
         for (const item of items) {
+          // Never taken from here, or theirs through another kit they have paid for: nothing to give, nothing to pay.
+          if (owned.has(item.productId) && (retained.has(item.productId) || sharedByLiveKit(item))) continue;
           // Held once (a game cosmetic or an avatar jersey): a copy owned again meanwhile is paid as coins, never doubled.
           const heldType = owned.has(item.productId) ? (await storeRepo.getProductByIdInTx(tx, item.productId))?.type : undefined;
           const cosmeticOwned = heldType === 'cosmetic' || heldType === 'avatar';
@@ -1470,7 +1587,7 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
       // No claim reserved for this purchase: a lost Stripe response, or the bundle became once-only after the quote.
       // It takes the claim unless another purchase was already granted it: then this one is a duplicate charge.
       const product = await storeRepo.getProductByIdInTx(tx, purchase.product_id);
-      const claimKey = product ? claimKeyOf(product) : null;
+      const claimKey = claimKeyFor(product, quote);
       if (claimKey) {
         const held = await realMoneyRepo.recordHonouredChestClaimInTx(tx, userId, claimKey, purchase.id);
         if (held.purchase_id !== purchase.id) {
@@ -1486,9 +1603,11 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
     const extras = passProduct ? await passExtrasInTx(tx, passProduct, quote.items.map((item) => item.productId)) : [];
     const items = byProductId([...quote.items, ...extras]);
     const owned = await realMoneyRepo.lockInventoryInTx(tx, userId, items.map((item) => item.productId));
-    if (quote.kind === 'season_pass' && items.every((item) => owned.has(item.productId))) {
-      // Every item earned since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
-      logger.warn({ purchaseId: purchase.id, userId }, 'Season Pass paid with nothing left to unlock; refunding');
+    // (An item worth no coins is only ever given once: the pass's, and those of a pack that leaves out what is owned.)
+    const onlyNew = quote.kind === 'season_pass' || (quote.kind === 'chest' && quote.totalCoins === 0 && items.length > 0 && items.every((item) => item.value === 0));
+    if (onlyNew && items.every((item) => owned.has(item.productId))) {
+      // Every item earned (or bought) since the quote: nothing to give. The charge is refunded (refundOwed) and the claim freed.
+      logger.warn({ purchaseId: purchase.id, userId }, 'Bundle paid with nothing left to give; refunding');
       await realMoneyRepo.releaseGrantedClaimInTx(tx, purchase.id);
       const empty: RealMoneyGrantResult = { coins: 0, items: [], converted: [], totalCoins: 0, skipped: items.map((item) => item.slug), nothingLeft: true };
       await realMoneyRepo.saveGrantResultInTx(tx, purchase.id, empty as unknown as Json);
@@ -1500,9 +1619,12 @@ async function deliverPaidQuote(tx: TransactionSql, purchase: RealMoneyPurchaseR
       converted: quote.converted.map((entry) => ({ ...entry, late: false })),
       totalCoins: 0,
     };
+    // Two kits paid at once (another club's checkout still open) may hold the same shirts: given once, and never paid
+    // out for, nor paid out twice when they were bought with coins meanwhile.
+    const otherKits = quote.kit ? (await realMoneyRepo.otherFanKitsInTx(tx, userId, purchase.id)).filter((kit) => kit.live) : [];
     for (const item of items) {
-      if (owned.has(item.productId) && quote.kind === 'season_pass') {
-        // Earned by level since the quote: the pass never grants it twice, and never pays it as coins.
+      if (owned.has(item.productId) && (onlyNew || (item.type === 'avatar' && otherKits.some((kit) => kit.gave.has(item.productId) || kit.paid.has(item.productId) || kit.skipped.has(item.slug))))) {
+        // Earned by level or bought since the quote: never granted twice, and never paid as coins.
         result.skipped = [...(result.skipped ?? []), item.slug];
         continue;
       }
@@ -1541,6 +1663,8 @@ export async function nativeQuote(tx: TransactionSql, userId: string, slug: stri
   if (key && await realMoneyRepo.getChestClaimInTx(tx, userId, key)) throw alreadyClaimed(product);
   if (isAuctionPackRow(product) && !sale) throw new NotFoundError('Pack unavailable');
   const quote = await quoteInTx(tx, userId, product, 'standard', choice, sale);
+  if (quote.kit && await realMoneyRepo.getChestClaimInTx(tx, userId, quote.kit.claim)) throw alreadyClaimed(product);
+  if (nothingInside(quote)) throw alreadyClaimed(product);
   if (quote.kind === 'freeze_pack') {
     const [room] = await tx.unsafe('SELECT 1 FROM streak_profiles WHERE user_id=$1 AND freezes <= $2', [userId, STREAK_FREEZE_CAP - PACK_SIZE]);
     if (!room) throw new ConflictError('Freezes full');

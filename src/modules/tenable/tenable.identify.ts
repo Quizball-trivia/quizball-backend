@@ -1,7 +1,7 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
-import { MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
+import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { nameList, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
@@ -15,7 +15,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 7;
+export const TENABLE_JUDGE_VERSION = 8;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -28,6 +28,8 @@ export interface TenableEntity {
   /** 0–100, from the release: orders suggestions and decides which holder a shared name means. */
   fame: number;
   aliases: readonly string[];
+  /** Every record of this footballer when the release holds him more than once (himself included). */
+  records?: readonly string[];
   /** Tells namesakes apart in suggestions ("ARG · 1987"). */
   qualifier: string | null;
 }
@@ -214,7 +216,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const keepTop = (map: Map<string, number[]>, prefix: string, i: number) => {
     const top = map.get(prefix);
     if (!top) map.set(prefix, [i]);
-    else if (top.length < SUGGEST_LIMIT) top.push(i);
+    // His other record takes no second place.
+    else if (top.length < SUGGEST_LIMIT && !(all[i].records && top.some((j) => all[i].records!.includes(all[j].eid)))) top.push(i);
   };
   // The Latin names a Georgian text may sound like; of the many footballers only the well-known ones.
   // (A wrong answer costs a life or a dart: only Georgian is read by ear here.)
@@ -289,9 +292,20 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   lastShown.clear();
   lastOther.clear();
   other.clear();
+  /** Best known first, a footballer with several records once: by his best-known one. */
+  const men = (holders: Iterable<number>): number[] => once([...new Set(holders)].sort((a, b) => a - b));
+  const once = (holders: readonly number[]): number[] => {
+    const seen = new Set<string>();
+    return holders.filter((i) => {
+      const { eid, records } = all[i];
+      if (seen.has(eid)) return false;
+      for (const id of records ?? [eid]) seen.add(id);
+      return true;
+    });
+  };
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
-    const sorted = [...new Set(holders)].sort((a, b) => a - b);
+    const sorted = men(holders);
     if (sorted.length === 1) return { kind: 'entity', eid: all[sorted[0]].eid };
     const [top, ...rest] = sorted.map((i) => all[i]);
     const dominant = top.fame >= DOMINANT_MIN_FAME && rest.every((o) => o.fame <= top.fame * DOMINANT_RATIO);
@@ -389,7 +403,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     // A surname or a country too short for a typo may still be written just as it sounds ("ბაკო").
     const found = lookup(text, veto) ?? (kind !== 'club' && isGeorgian(key) && key.length >= MIN_WORD && !isGiven ? { tier: 'near' as const, near: new Set<number>() } : null);
     if (!found) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
-    if (found.tier === 'near' && found.near.size !== 1) {
+    const near = found.tier === 'near' ? men(found.near) : [];
+    if (found.tier === 'near' && near.length !== 1) {
       // Nobody is spelt so in Georgian: whoever the text sounds like, unless it is somebody else's own name.
       const heard = ear.hear(key).filter((man) => man.cost === 0 || typoBudget(compact(key).length) > 0);
       const nearest = heard.filter((man) => man.cost === heard[0].cost && !veto?.(text, all[man.i])).map((man) => man.i);
@@ -400,15 +415,14 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
         // By a name his namesakes have too: a listed one of them counts, as in Latin.
         const forms = new Set(heard.filter((man) => (identity.kind === 'entity' ? all[man.i].eid === identity.eid : nearest.includes(man.i))).map((man) => man.form));
         const form = identity.kind === 'entity' || (forms.size === 1 && !isGiven) ? [...forms][0] : '';
-        return { identity, held: form ? (words.get(form) ?? names.get(form) ?? []).map((i) => all[i].eid) : [], nearby: [], veto };
+        return { identity, held: form ? men(words.get(form) ?? names.get(form) ?? []).map((i) => all[i].eid) : [], nearby: [], veto };
       }
     }
-    if (found.tier === 'held') return { identity: decide(found.holders), held: [...new Set(found.holders)].map((i) => all[i].eid), nearby: [], veto };
+    if (found.tier === 'held') return { identity: decide(found.holders), held: men(found.holders).map((i) => all[i].eid), nearby: [], veto };
     // A typo is forgiven only towards exactly one entity: no fame tie-break between near spellings.
-    const [only] = found.near;
-    if (found.near.size === 1) return { identity: { kind: 'entity', eid: all[only].eid }, held: [], nearby: [], veto };
-    if (found.near.size === 0) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
-    const nearby = typoReadable(key) ? [...found.near].sort((x, y) => x - y).map((i) => all[i].eid) : [];
+    if (near.length === 1) return { identity: { kind: 'entity', eid: all[near[0]].eid }, held: [], nearby: [], veto };
+    if (near.length === 0) return { identity: { kind: 'unknown' }, held: [], nearby: [], veto };
+    const nearby = typoReadable(key) ? near.map((i) => all[i].eid) : [];
     return { identity: { kind: 'ambiguous' }, held: [], nearby, veto };
   };
 
@@ -416,8 +430,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const candidates = (text: string): string[] => {
     const found = lookup(text.slice(0, 80));
     if (!found) return [];
-    const ids = found.tier === 'held' ? [...new Set(found.holders)] : [...found.near];
-    return ids.sort((x, y) => x - y).slice(0, 10).map((i) => all[i].eid);
+    return men(found.tier === 'held' ? found.holders : found.near).slice(0, 10).map((i) => all[i].eid);
   };
 
   const cache = new Map<string, Reading>();
@@ -509,7 +522,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     for (let i = lo; i < prefixKeys.length && prefixKeys[i].startsWith(q); i += 1) for (const h of holdersOf(prefixKeys[i])) found.add(h);
     const first: number[] = [];
     const rest: number[] = [];
-    for (const i of [...found].sort((a, b) => a - b)) {
+    for (const i of men(found)) {
       if (first.length >= max) break;
       const shown = [...visibleKeys([normalizeName(all[i].name), normalizeName(all[i].known)], particles)].some((k) => k.startsWith(q));
       if (shown) first.push(i);
@@ -517,7 +530,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     }
     return [...first, ...rest].slice(0, max);
   };
-  const shortTop = (q: string) => [...(shortShown.get(q) ?? []), ...(shortOther.get(q) ?? [])].slice(0, SUGGEST_LIMIT);
+  const shortTop = (q: string) => once([...(shortShown.get(q) ?? []), ...(shortOther.get(q) ?? [])]);
   const suggest = (query: string, limit = SUGGEST_LIMIT): Suggestion[] => {
     const q = normalizeName(query.slice(0, SUGGEST_MAX));
     if (q.length < SUGGEST_MIN) return [];
@@ -627,7 +640,7 @@ export function displayName(directory: Directory, eid: string, russian: boolean)
  */
 export function boardNamesake(directory: Directory, text: string, released: string, onBoard: (eid: string) => boolean): string | null {
   if (onBoard(released)) return null;
-  const there = boardableNamesakes(directory, text).filter((eid) => eid !== released && onBoard(eid));
+  const there = boardableNamesakes(directory, text).map((eid) => recordThat(directory, eid, onBoard)).filter((eid) => eid !== released && onBoard(eid));
   return there.length === 1 ? there[0] : null;
 }
 
@@ -645,10 +658,10 @@ function boardableNamesakes(directory: Directory, text: string): readonly string
   return [...first].some((surname) => rest.every((others) => others.has(surname))) ? holders : [];
 }
 
-/** An entity's Latin surnames: the last words of its own Latin name and known name (no particle, no suffix). */
+/** An entity's Latin surnames: the last words of its own Latin name and known name (no particle, no suffix), under every record. */
 export function latinSurnames(directory: Directory, eid: string): Set<string> {
-  const entity = directory.entity(eid);
-  return new Set([entity?.name ?? eid, entity?.known ?? '']
+  const records = directory.entity(eid)?.records ?? [eid];
+  return new Set(records.flatMap((id) => { const entity = directory.entity(id); return [entity?.name ?? id, entity?.known ?? '']; })
     .filter((name) => LATIN_TEXT.test(name))
     .map(surnameOfLatin)
     .filter((surname) => surname.length >= 2 && LATIN_WORD.test(surname) && !PARTICLES.has(surname) && !NAME_SUFFIXES.has(surname)));
@@ -706,14 +719,19 @@ function readInScript(directory: Directory, slots: readonly string[], own: (eid:
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   const forms = (eid: string) => { const e = script.entity(eid); return e ? [e.name, e.known, ...e.aliases].map(normalize).filter(Boolean) : []; };
   // The Latin words the typed text stands for in a man's names: a shared first or known name he was not called by is no kinship.
+  // Of two records of one man, the one that is written so says which Latin word it is.
   const standsFor = (eid: string, is: (form: string) => boolean): string[] => {
-    const [e, latin] = [script.entity(eid), directory.entity(eid)];
-    if (!e || !latin) return [];
     const matches = (name: string) => { const form = normalize(name); return is(form) || is(lastWord(form)); };
-    const known = matches(e.known) ? [latin.known] : [];
-    // (Typed surname first or without spaces it matches neither: the surname of the full name then.)
-    const full = matches(e.name) || e.aliases.some(matches) || known.length === 0 ? [latin.name] : [];
-    return [...full, ...known].map(surnameOfLatin).filter(Boolean);
+    const records = directory.entity(eid)?.records ?? [eid];
+    const words = records.flatMap((record) => {
+      const [e, latin] = [script.entity(record), directory.entity(record)];
+      if (!e || !latin) return [];
+      const others = new Set(records.flatMap((id) => { const other = id === record ? undefined : script.entity(id); return other ? [other.name, other.known].map(normalize) : []; }));
+      const full = matches(e.name) || e.aliases.some((alias) => matches(alias) && !others.has(normalize(alias)));
+      return [...(full ? [latin.name] : []), ...(matches(e.known) ? [latin.known] : [])];
+    });
+    // (Typed surname first or without spaces it matches nothing: the surname of the full name then.)
+    return (words.length > 0 ? words : [directory.entity(eid)?.name ?? '']).map(surnameOfLatin).filter(Boolean);
   };
   const exact = (form: string) => form === key;
   const near = (form: string) => form.length >= TYPO_MIN_WORD && withinOneEdit(key, form);
@@ -721,14 +739,14 @@ function readInScript(directory: Directory, slots: readonly string[], own: (eid:
   const there = [...new Set(holders.map(own))].filter((eid) => slots.includes(eid));
   if (there.length > 0) {
     if (!there.some(isOpen)) return null;
-    if (there.length > 1 || slots.some((eid) => eid !== there[0] && forms(eid).some((name) => ` ${name}`.endsWith(` ${key}`)))) return 'ask';
+    if (there.length > 1 || slots.some((eid) => own(eid) !== there[0] && forms(eid).some((name) => ` ${name}`.endsWith(` ${key}`)))) return 'ask';
     const his = holders.filter((eid) => own(eid) === there[0]);
     const best = Math.max(...his.map(fame));
     const another = holders.some((eid) => !his.includes(eid) && fame(eid) >= DOMINANT_MIN_FAME && best <= fame(eid) * DOMINANT_RATIO && !his.some((mine) => kin(eid, mine, exact)));
     return another ? 'ask' : there[0];
   }
   if (key.includes(' ') || key.length < TYPO_MIN_WORD) return null;
-  const stars = slots.filter((eid) => fame(eid) >= DOMINANT_MIN_FAME && holders.every((holder) => fame(holder) <= fame(eid) * DOMINANT_RATIO && fame(holder) < MISSPELT_MIN_FAME)
+  const stars = [...new Set(slots.map(own))].filter((eid) => fame(eid) >= DOMINANT_MIN_FAME && holders.every((holder) => fame(holder) <= fame(eid) * DOMINANT_RATIO && fame(holder) < MISSPELT_MIN_FAME)
     && forms(eid).some((name) => near(name) || near(lastWord(name))));
   if (!stars.some(isOpen)) return null;
   return stars.length === 1 && holders.every((holder) => kin(holder, stars[0], near)) ? stars[0] : 'ask';
@@ -749,7 +767,8 @@ const endingsOf = (words: readonly string[]): string[][] => {
 export function ownNameFirst(directory: Directory, text: string, released: string, open: (eid: string) => boolean): string {
   const key = normalizeLatin(text);
   if (directory.kind !== 'player' || !key || !LATIN_TEXT.test(text)) return released;
-  const names = (eid: string) => { const e = directory.entity(eid); return e ? [e.name, e.known].map((name) => name.trim().split(/\s+/)) : []; };
+  const names = (eid: string) => (directory.entity(eid)?.records ?? [eid])
+    .flatMap((id) => { const e = directory.entity(id); return e ? [e.name, e.known].map((name) => name.trim().split(/\s+/)) : []; });
   const compact = (name: string) => normalizeLatin(name).replaceAll(' ', '');
   const surname = (eid: string) => names(eid).some((words) => endingsOf(words).some((ending) => ending.length < words.length && normalizeLatin(ending.join(' ')) === key));
   const owns = (eid: string) => names(eid).some((words) => normalizeLatin(words.join(' ')) === key) || surname(eid);
@@ -758,7 +777,7 @@ export function ownNameFirst(directory: Directory, text: string, released: strin
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   if (reads(released)) return released;
   const first = names(released).some((words) => words.length > 1 && normalizeLatin(words[0]) === key);
-  return directory.namesakes(text).find((eid) => eid !== released && open(eid) && fame(eid) >= MISSPELT_MIN_FAME
+  return directory.namesakes(text).map((eid) => recordThat(directory, eid, open)).find((eid) => eid !== released && open(eid) && fame(eid) >= MISSPELT_MIN_FAME
     && (first ? surname(eid) && fame(eid) >= fame(released) * DOMINANT_RATIO : owns(eid))) ?? released;
 }
 
@@ -787,6 +806,10 @@ export function sharedReadings(directory: Directory, text: string): readonly str
 
 /** True when the shared readings of a text are a typo's near spellings, not holders of the name itself. */
 export const isTypoReading = (directory: Directory, text: string): boolean => directory.namesakes(text).length === 0;
+
+/** Of a footballer's records, the one that `fits` (stands on the board, say); else the best known, so he is one answer whichever was named. */
+export const recordThat = (directory: Directory, eid: string, fits: (eid: string) => boolean): string =>
+  (fits(eid) ? eid : directory.entity(eid)?.records?.find(fits) ?? directory.entity(eid)?.records?.[0] ?? eid);
 
 /** A typo is right only when exactly one of its near spellings is on the board; two is still a guess. */
 export const onlyOne = (onBoard: readonly string[]): readonly string[] => (onBoard.length === 1 ? onBoard : []);
@@ -844,7 +867,7 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME || isOwnName(directory, eid, text))) return null;
   let held = boardLists.get(board);
   if (held?.directory !== directory) {
-    const all = eids();
+    const all = eachOnce(eids(), directory.entity);
     boardLists.set(board, (held = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) }));
   }
   const read = readName(held.list, text, names);
@@ -964,22 +987,75 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
   if (picked || own.kind === 'right' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
-  const eidOf = (slot: ListedSlot): string => (typeof slot === 'string' ? slot : slot.eid);
+  const slots = eidsOf(list);
   if (TEAM_KINDS.has(directory.kind)) {
     const slot = partOfOpenSlot(directory, list, found, text);
-    return slot === null ? own : { kind: 'right', slot, eid: eidOf(list[slot]) };
+    return slot === null ? own : { kind: 'right', slot, eid: slots[slot] };
   }
   if (own.kind === 'repeat') return own;
-  const eid = readOnBoard(directory, list, () => list.map(eidOf), text);
-  const slot = eid === null ? -1 : list.findIndex((s) => eidOf(s) === eid);
-  return slot >= 0 && !found.has(slot) ? { kind: 'right', slot, eid: eid! } : own;
+  const again = saidAgain(directory, list, found, text);
+  if (again) return again;
+  const eid = readOnBoard(directory, list, () => slots, text);
+  const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
+  if (slot >= 0 && !found.has(slot)) return { kind: 'right', slot, eid: slots[slot] };
+  return own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) ?? own : own;
+}
+
+/**
+ * The slot this very name found already, when nobody still open on the list has the name: the player says the same man
+ * again, and that costs nothing, however many namesakes the release holds. A typo only when the man it is read as has
+ * two records.
+ */
+function foundByName(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, eid: string): Verdict | null {
+  if (isTypoReading(directory, text) && directory.entity(eid)?.records === undefined) return null;
+  const slots = eidsOf(list);
+  const listed = sharedReadings(directory, text).map((other) => slots.indexOf(slotReader(directory, list, found)(other))).filter((i) => i >= 0);
+  const slot = listed.find((i) => found.has(i));
+  return slot === undefined || (!isTypoReading(directory, text) && listed.some((i) => !found.has(i))) ? null : { kind: 'repeat', slot, eid: slots[slot]! };
+}
+
+/**
+ * The slot the very same name was right for on the list as it was before anybody was found, when it is found now and nobody
+ * still open has the name. For the names `foundByName` leaves out: one that asks "which one?" now, or that is spelt alike
+ * for two Latin surnames. `found` holds slots of the list only (wrong answers are `paid`), so a wrong is never what it repeats.
+ */
+function saidAgain(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string): Verdict | null {
+  if (found.size === 0 || isTypoReading(directory, text)) return null;
+  const first = judgeByDirectory(directory, list, new Set(), text);
+  if (first.kind !== 'right' || !found.has(first.slot)) return null;
+  const slots = eidsOf(list);
+  const own = slotReader(directory, list, found);
+  const holders = directory.namesakes(text).map((eid) => slots.indexOf(own(eid))).filter((slot) => slot >= 0);
+  // (A star a letter away from somebody nobody knows is a typo: he does not hold the name.)
+  return holders.includes(first.slot) && holders.every((slot) => found.has(slot)) ? { ...first, kind: 'repeat' } : null;
+}
+
+const eidsOf = (list: readonly ListedSlot[]): string[] => list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
+
+/**
+ * Who an entity is on this list. Whoever a slot also stands for is that slot: shown, counted and repeated as the slot's
+ * own entity. So is a footballer's other record; a list that names both pays for one man once, so with either of them
+ * found every name of his is the found one.
+ */
+function slotReader(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>): (eid: string) => string {
+  const slots = eidsOf(list);
+  const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));
+  return (eid) => {
+    const his = (directory.entity(eid)?.records ?? [eid]).map((record) => standsFor.get(record) ?? record);
+    const listed = his.filter((record) => slots.includes(record));
+    return listed.find((record) => found.has(slots.indexOf(record))) ?? listed[0] ?? his[0];
+  };
+}
+
+/** Nobody is left to name: every slot is found, or is a second record of a man who is. */
+export function allNamed(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>): boolean {
+  const named = everyRecord(list.flatMap((slot, i) => (!found.has(i) ? [] : typeof slot === 'string' ? [slot] : [slot.eid, ...(slot.also ?? [])])), directory.entity);
+  return eidsOf(list).every((eid) => named.has(eid));
 }
 
 function judgeByDirectory(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
-  const slots = list.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
-  // Whoever a slot also stands for is that slot from here on: shown, counted and repeated as the slot's own entity.
-  const standsFor = new Map(list.flatMap((slot) => (typeof slot === 'string' ? [] : (slot.also ?? []).map((eid) => [eid, slot.eid] as const))));
-  const own = (eid: string) => standsFor.get(eid) ?? eid;
+  const slots = eidsOf(list);
+  const own = slotReader(directory, list, found);
   const byPick = Boolean(picked && directory.entity(picked));
   const identity: Identity = byPick ? { kind: 'entity', eid: picked! } : directory.identify(text);
   const isOpen = (e: string) => { const slot = slots.indexOf(own(e)); return slot >= 0 && !found.has(slot); };

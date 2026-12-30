@@ -31,7 +31,6 @@ import {
   setEngTaskBodySchema,
   scoutIdeasBodySchema,
   createReportBodySchema,
-  comedianReactionBodySchema,
   dayGameParamSchema,
   dayRoundActionBodySchema,
   dayRoundParamSchema,
@@ -130,6 +129,8 @@ router.put('/countries/:market/games/:game/levels', validate({ params: countryGa
 router.post('/countries/:market/orders', validate({ params: countryParamSchema, body: createCountryOrderBodySchema }), harnessController.createCountryOrder);
 router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
+router.get('/output', harnessController.output);
+router.get('/reads', harnessController.reads);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);
 router.get('/agents/work', harnessController.agentsWork);
@@ -152,14 +153,12 @@ router.post('/outreach/replies/:id', validate({ params: idParamSchema, body: dec
 router.get('/reports', harnessController.reports);
 router.post('/reports', validate({ body: createReportBodySchema }), harnessController.createReport);
 router.post('/reports/:id/archive', validate({ params: idParamSchema }), harnessController.archiveReport);
-router.get('/comedian', harnessController.comedian);
-router.post('/comedian', harnessController.askComedian);
-router.post('/comedian/:id/reaction', validate({ params: idParamSchema, body: comedianReactionBodySchema }), harnessController.reactToComedian);
 router.post('/games/changes/:id/build', validate({ params: idParamSchema }), harnessController.buildGameChange);
 router.post('/games/changes/:id/merge', validate({ params: idParamSchema, body: mergeGameChangeBodySchema }), harnessController.mergeGameChange);
 router.post('/games/changes/:id/discard', validate({ params: idParamSchema }), harnessController.discardGameChange);
 router.patch('/settings', validate({ body: updateHarnessSettingsBodySchema }), harnessController.updateSettings);
 router.put('/accounts/:id/email', validate({ params: seatParamSchema, body: setSeatEmailBodySchema }), harnessController.setSeatEmail);
+router.post('/accounts/refresh', harnessController.refreshAccounts);
 router.put('/policies/:key', validate({ params: policyKeyParamSchema, body: setPolicyBodySchema }), harnessController.setPolicy);
 
 router.put('/steering/:categoryId', validate({ params: categoryParamSchema, body: setSteeringBodySchema }), harnessController.setSteering);

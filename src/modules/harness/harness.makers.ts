@@ -41,7 +41,7 @@ const RUN_MAX_MS = 6 * 60 * 60_000;
 
 interface Row {
   id: string; on_switch: boolean; switched_by: string | null; switched_at: Date | null; run_asked_at: Date | null;
-  connected_at: Date | null; seen_at: Date | null; started_at: Date | null; finished_at: Date | null; result: 'ok' | 'failed' | 'nothing' | null; last_ok_at: Date | null; says: string;
+  connected_at: Date | null; seen_at: Date | null; started_at: Date | null; finished_at: Date | null; result: 'ok' | 'failed' | 'nothing' | null; last_ok_at: Date | null; says: string; first_run_at: Date | null;
 }
 interface RunRow { maker_id: string; finished_at: Date; result: 'ok' | 'failed' | 'nothing'; says: string }
 
@@ -93,6 +93,8 @@ export interface MakerView extends MakerInfo {
   startedAt: string | null;
   finishedAt: string | null;
   lastOkAt: string | null;
+  /** The oldest run still kept. `runs` holds only the last ones. */
+  firstRunAt: string | null;
   says: string;
   runs: Array<{ at: string; result: 'ok' | 'failed' | 'nothing'; says: string }>;
 }
@@ -101,7 +103,7 @@ const iso = (d: Date | null | undefined): string | null => (d ? d.toISOString() 
 export function makerViewOf(info: MakerInfo, row: Row | undefined, runs: readonly RunRow[], now: Date): MakerView {
   return {
     ...info, isOn: row?.on_switch ?? true, connected: isConnected(info, row), state: makerStateOf(info, row, now), switchedBy: row?.switched_by ?? null, switchedAt: iso(row?.switched_at),
-    seenAt: iso(row?.seen_at), startedAt: iso(row?.started_at), finishedAt: iso(row?.finished_at), lastOkAt: iso(row?.last_ok_at), says: row?.says ?? '',
+    seenAt: iso(row?.seen_at), startedAt: iso(row?.started_at), finishedAt: iso(row?.finished_at), lastOkAt: iso(row?.last_ok_at), firstRunAt: iso(row?.first_run_at), says: row?.says ?? '',
     runs: runs.filter((r) => r.maker_id === info.id).map((r) => ({ at: r.finished_at.toISOString(), result: r.result, says: r.says })),
   };
 }
@@ -118,7 +120,7 @@ export const makersService = {
   async list(now: Date = new Date()): Promise<{ at: string; makers: MakerView[] }> {
     // Something that works every hour reports from every server, so a day of it is more than the last 26 lines.
     const [rows, runs] = await boundedAll([
-      () => sql<Row[]>`SELECT * FROM harness.makers`,
+      () => sql<Row[]>`SELECT m.*, (SELECT min(finished_at) FROM harness.maker_runs r WHERE r.maker_id = m.id) AS first_run_at FROM harness.makers m`,
       () => sql<RunRow[]>`
         SELECT r.maker_id, r.finished_at, r.result, r.says FROM harness.makers m
         CROSS JOIN LATERAL (
@@ -166,7 +168,7 @@ export const makersService = {
   async setAgent(slug: string, on: boolean, userId: string | null | undefined) {
     const me = await hqService.actingMember(userId);
     requireFounder(me, 'turn an agent on or off');
-    const [row] = await sql<Array<{ name: string }>>`UPDATE harness.agents SET status = ${on ? 'active' : 'paused'} WHERE slug = ${slug} RETURNING name`;
+    const [row] = await sql<Array<{ name: string }>>`UPDATE harness.agents SET status = ${on ? 'active' : 'paused'} WHERE slug = ${slug} AND status <> 'archived' RETURNING name`;
     if (!row) throw new NotFoundError('Agent not found');
     await note(`${me.name} turned ${row.name} ${on ? 'on' : 'off'}`);
     return { slug, on };
@@ -188,15 +190,26 @@ export const makersService = {
     const ids = asked.map((i) => i.id);
     const rows = await sql<Row[]>`SELECT * FROM harness.makers WHERE id = ANY(${ids})`;
     const by = new Map(rows.map((r) => [r.id, r]));
+    // Makers tied to a type policy (e.g. types.missing_xi / types.pass_chain) stay OFF until that policy is also true.
+    const policyKeys = [...new Set(asked.flatMap((i) => (i.requiresPolicy ? [i.requiresPolicy] : [])))];
+    const policyOn = new Map(
+      policyKeys.length
+        ? (await sql<Array<{ key: string; on: boolean }>>`SELECT key, coalesce(value = 'true'::jsonb, false) AS on FROM harness.policies WHERE key = ANY(${policyKeys})`).map((r) => [r.key, r.on])
+        : [],
+    );
+    const allowed = (id: string): boolean => {
+      const info = makerInfo(id);
+      return (by.get(id)?.on_switch ?? true) && (!info?.requiresPolicy || policyOn.get(info.requiresPolicy) === true);
+    };
     // "May I run?" shows that its switch works. The minute's "anything to start?" does not.
     const fresh = body.take ? [] : ids.filter((id) => !by.get(id)?.connected_at);
     if (fresh.length) await sql`INSERT INTO harness.makers (id, connected_at) SELECT id, ${now} FROM unnest(${fresh}::text[]) AS id ON CONFLICT (id) DO UPDATE SET connected_at = coalesce(harness.makers.connected_at, excluded.connected_at)`;
-    const due = body.take ? rows.filter((r) => r.on_switch && makerInfo(r.id)!.canRun && askOpen(r, now)).map((r) => r.id) : [];
+    const due = body.take ? rows.filter((r) => allowed(r.id) && makerInfo(r.id)!.canRun && askOpen(r, now)).map((r) => r.id) : [];
     // Taken by exactly one caller, whatever else asks in the same second.
     const taken = due.length
       ? await sql<Array<{ id: string }>>`UPDATE harness.makers SET run_asked_at = NULL WHERE id = ANY(${due}) AND on_switch AND run_asked_at IS NOT NULL RETURNING id`
       : [];
     const start = new Set(taken.map((t) => t.id));
-    return { makers: ids.map((id) => ({ id, on: by.get(id)?.on_switch ?? true, run: start.has(id) })) };
+    return { makers: ids.map((id) => ({ id, on: allowed(id), run: start.has(id) })) };
   },
 };

@@ -60,7 +60,7 @@ import {
 } from './auction2.rules.js';
 import { managerKeyOf, type Auction2ManagerCard } from './auction2.managers.js';
 import { fieldLineup } from './auction2.positions.js';
-import { playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
+import { AUCTION2_TITLE_CHANCE_BUDGET_MS, playTournament, rankTournament, titleChanceRuns, titleChances } from './auction2.tournament.js';
 import { openTransferWindow } from './auction2.transfers.js';
 import type {
   Auction2CardPool,
@@ -610,17 +610,24 @@ export function applyAway(
   state: Auction2MatchState,
   seatId: string,
   away: boolean,
-  contextInput?: AuctionEngineContext
+  contextInput?: AuctionEngineContext,
+  awayPresenceGen?: number
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
   const seat = state.seats.find((entry) => entry.seatId === seatId);
-  if (!seat || seat.isBot || seat.forfeited || Boolean(seat.awaySince) === away) return state;
+  if (!seat || seat.isBot || seat.forfeited) return state;
+  if (Boolean(seat.awaySince) === away) {
+    // A reconnect whose back mutation failed, followed by another disconnect, must refresh the away generation and timestamp.
+    if (!away || awayPresenceGen === undefined || seat.awayPresenceGen === awayPresenceGen) return state;
+  }
   return touch({
     ...state,
     seats: state.seats.map((entry) => {
       if (entry.seatId !== seatId) return entry;
-      const { awaySince: _was, ...rest } = entry;
-      return away ? { ...rest, awaySince: context.nowIso() } : rest;
+      const { awaySince: _was, awayPresenceGen: _wasGen, ...rest } = entry;
+      return away
+        ? { ...rest, awaySince: context.nowIso(), ...(awayPresenceGen !== undefined ? { awayPresenceGen } : {}) }
+        : rest;
     }),
   }, context);
 }
@@ -1034,7 +1041,7 @@ function startTournament(
     // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
     tournament: {
       ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format }),
-      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format),
+      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format, AUCTION2_TITLE_CHANCE_BUDGET_MS),
     },
     tournamentStartedAt: context.nowIso(),
     timeline: AUCTION2_TOURNAMENT_TIMELINE,

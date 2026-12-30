@@ -1,5 +1,6 @@
 import { rollout, rolloutKey } from './modules/auth/jwks-rollout.js';
 import { monitorReplicas } from './core/replica-monitor.js';
+import { startStallRecorder } from './core/stall-recorder.js';
 import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
@@ -49,6 +50,7 @@ import { startFootballRaceReadinessCheck } from './modules/football-race/index.j
 import { startCodenamesReadinessCheck } from './modules/codenames/index.js';
 import { startDatoFalsoReadinessCheck } from './modules/dato-falso/index.js';
 import { startConexionesReadinessCheck } from './modules/conexiones/index.js';
+import { startNewGamesReadinessCheck } from './modules/new-games/new-games.service.js';
 import { warmRaceTournaments } from './modules/room/games/football-race/football-race.releases.js';
 import { isRoomGameEnabled } from './modules/room/room.config.js';
 import { dailyBoardWarmer } from './modules/grid-daily/grid-daily.warm.js';
@@ -201,6 +203,7 @@ startFootballRaceReadinessCheck();
 startCodenamesReadinessCheck();
 startDatoFalsoReadinessCheck();
 startConexionesReadinessCheck();
+startNewGamesReadinessCheck();
 // A room match must never wait on a cold release load under its lock: load the enabled release at boot.
 if (isRoomGameEnabled('football_race')) {
   void warmRaceTournaments().then(
@@ -261,6 +264,11 @@ if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
 startContentFreshnessCheck();
+
+// Names what makes this server stand still. It begins once the loading at start, which is known to be busy, is over.
+if (config.NODE_ENV !== 'local' && config.STALL_RECORDER_ENABLED) {
+  setTimeout(() => { startStallRecorder(); }, 3 * 60_000).unref();
+}
 
 // Graceful shutdown: hand the players over, let local work run out, then close from the outside in.
 // scripts/chaos/deploy-handover.ts plays a deploy against real servers.

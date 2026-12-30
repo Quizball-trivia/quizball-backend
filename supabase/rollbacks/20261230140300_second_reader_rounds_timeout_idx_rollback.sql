@@ -1,0 +1,1 @@
+DROP INDEX CONCURRENTLY IF EXISTS harness.harness_day_rounds_second_reader_timeout_idx;

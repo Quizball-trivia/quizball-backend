@@ -549,15 +549,16 @@ export const questionChecker = {
       if (!q?.same) throw new ConflictError(CHANGED);
       await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after a person took it out', true)`;
       await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
-      const copies = await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
-        AND xmin::text = ${tx.json(rows.copies)}::jsonb->>item_id RETURNING item_id`;
+      // (The table itself keeps a copy off while another live one asks the same words.)
+      const copies = (await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
+        AND xmin::text = ${tx.json(rows.copies)}::jsonb->>item_id RETURNING enabled`).filter((c) => c.enabled);
       const games = await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND NOT active
         AND xmin::text = ${tx.json(rows.partner)}::jsonb->>(partner_slug || '/' || game_id) RETURNING game_id`;
       await tx`UPDATE harness.question_watch SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL WHERE question_id = ${id}::uuid`;
       await tx`DELETE FROM harness.question_watch WHERE question_id = ${id}::uuid AND asked_at = ${NEVER} AND doubts = 0`;
       const kept = [copies.length < pool.length && 'Kick Off', games.length < partner.length && 'a partner game'].filter(Boolean).join(' and ');
-      await say(tx, 'info', `${by} put question ${id} back${kept ? `, but not in ${kept}: somebody changed it there since` : ''}`);
-      return kept ? `not in ${kept}: somebody changed it there since` : null;
+      await say(tx, 'info', `${by} put question ${id} back${kept ? `, but not in ${kept}: it was changed there since, or another question asks the same` : ''}`);
+      return kept ? `not in ${kept}: it was changed there since, or another question asks the same` : null;
     }) as string | null;
     this.forget();
     return { id, left };

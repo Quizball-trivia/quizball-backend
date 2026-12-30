@@ -511,6 +511,11 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(id)).toBe('published');
     expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`)[0]!.enabled).toBe(false);
     expect((await db.sql`SELECT game_id FROM partner_content_pool WHERE active`).map((r) => r.game_id)).toEqual(['true-false']);
+    // Another live question asks the same words by now: Kick Off keeps this copy off, and the undo says so.
+    await db.sql`UPDATE room_pool SET enabled = true WHERE item_id = ${pool}`;
+    const third = await questionChecker.takeOut(id, 'Ada');
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'zq-0000000000000abc', 'easy', 'fp-same', ${db.sql.json({ id: 'zq-0000000000000abc', prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    expect((await questionChecker.takeBack(id, third.taken!.at, 'Ada')).left).toMatch(/not in Kick Off: .*asks the same/);
   });
 
   it('a removal by hand that is over is nobody\'s inheritance: the checkers take off, a person keeps, as if it had never been', async () => {

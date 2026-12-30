@@ -118,4 +118,26 @@ describe('Football Darts 501: ranked table', () => {
     // Three legs of darts thrown away on purpose by both: no leg counted, no draw money.
     expect(coinsFor(game, side('draw', 30, 30, false), at(0))).toEqual({ coins: 0, rule: 'participation' });
   });
+
+  it('human vs bot: shared surname with two holders on the board asks human to choose while bot throws by pick cleanly', () => {
+    const bothLegs = [
+      { ...category('a', 'easy'), entries: [...category('a', 'easy').entries, { eid: 'p13', value: 25 }] },
+      category('b', 'medium'), category('c', 'hard'),
+    ];
+    const c: Darts501Content = { pack: { legs: bothLegs, seed: 11 }, boards: bothLegs.map((l) => ({ ...boardFor(l), coverage: new Set([...boardFor(l).coverage, 'p13']) })) };
+    let state = engine.start(2, c, 9_000_000, ctx([false, true], [null, 0.7]));
+    state = engine.tick(state, c, state.deadline);
+    while (state.game.phase === 'turn' && state.game.turn !== 0) state = engine.tick(state, c, state.deadline);
+    const { epoch, attempts } = state.game;
+    const amb = engine.apply(state, c, 0, { type: 'throw', epoch, attempt: attempts, text: 'Zorr' }, state.game.deadline - 5_000);
+    expect(amb.error).toBeUndefined();
+    expect(amb.state.game.turn).toBe(0);
+    expect(amb.state.game.last?.v).toBe('ambiguous');
+    expect(engine.view(amb.state, c, 0, 'en').last?.choices?.map((x) => x.label)).toEqual(['Bo Zorr', 'Yan Zorr']);
+    const picked = engine.apply(amb.state, c, 0, { type: 'throw', epoch, attempt: amb.state.game.attempts, text: 'Yan Zorr', pick: 'p12' }, state.game.deadline - 4_000);
+    expect(picked.state.game.last?.v).toBe('score');
+    expect(picked.state.game.turn).toBe(1);
+    const afterBot = engine.tick(picked.state, c, picked.state.deadline);
+    expect(afterBot.game.thrown.length).toBeGreaterThanOrEqual(2);
+  });
 });

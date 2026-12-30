@@ -58,21 +58,33 @@ describe('long work in slices', () => {
     return { state, store, next, filled };
   };
 
-  it('does not hand a caller days read before the change he asks after', async () => {
+  it('gives whoever asks after a change days read after it', async () => {
     const { state, store, next } = held();
     const early = store.get();
     await next();
     state.fingerprint = 'b';
     store.invalidate();
     const late = store.get();
-    // The later reading ends first; the earlier one must not put the old days back.
-    const [oldDays] = state.reads.splice(0, 1);
+    await next();
+    expect((await early).get('1')).toBe('a');
     await next();
     await next();
     expect((await late).get('1')).toBe('b');
-    oldDays.go();
-    await early;
-    expect((await store.get()).get('1')).toBe('b');
+  });
+
+  it('reads twice at most when many players report the same change during a read', async () => {
+    const { state, store, next, filled } = held();
+    await filled();
+    store.invalidate();
+    const asks = [store.get()];
+    await new Promise((done) => { setImmediate(done); });
+    state.fingerprint = 'b';
+    for (let i = 0; i < 12; i += 1) { store.invalidate(); asks.push(store.get()); }
+    let reads = 0;
+    for (; reads < 20; reads += 1) { await new Promise((done) => { setImmediate(done); }); if (state.reads.length === 0) break; expect(state.reads).toHaveLength(1); await next(); }
+    // The check under way, then one more with its days.
+    expect(reads).toBe(3);
+    expect((await Promise.all(asks)).slice(1).every((days) => days.get('1') === 'b')).toBe(true);
   });
 
   it.each([['nothing had changed yet', false], ['the check failed', true]])('checks again after a change during a check when %s', async (_name, failed) => {

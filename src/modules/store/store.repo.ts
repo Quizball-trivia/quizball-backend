@@ -125,14 +125,16 @@ export const storeRepo = {
     const [{ version }] = await sql<Array<{ version: string | null }>>`
       SELECT md5(string_agg(id::text || ctid::text || xmin::text, ',' ORDER BY id)) AS version FROM store_products WHERE is_active = true`;
     if (activeProducts?.version !== version) {
-      const rows = await sql<StoreProductRow[]>`
-        SELECT *
-        FROM store_products
-        WHERE is_active = true
-        ORDER BY sort_order ASC, created_at ASC
+      // The rows and their version in one statement: read apart, a product withdrawn in between could stay on show.
+      const rows = await sql<Array<StoreProductRow & { list_version?: string }>>`
+        SELECT p.*, (SELECT md5(string_agg(id::text || ctid::text || xmin::text, ',' ORDER BY id)) FROM store_products WHERE is_active = true) AS list_version
+        FROM store_products p
+        WHERE p.is_active = true
+        ORDER BY p.sort_order ASC, p.created_at ASC
       `;
-      // Read after the version: at worst they are newer than it, and are read once more.
-      activeProducts = { version, rows: rows.map((row) => Object.freeze(row)) };
+      const held = { version: rows[0]?.list_version ?? null, rows: rows.map(({ list_version: _, ...row }) => Object.freeze(row) as StoreProductRow) };
+      activeProducts = held;
+      return [...held.rows];
     }
     return [...activeProducts!.rows];
   },

@@ -246,7 +246,10 @@ function toVisibleProductResponse(row: StoreProductRow): StoreProductResponse | 
   // The repository gives the same row object until the row changes.
   if (held && held.row === row && held.items === items && Object.isFrozen(row)) return { ...held.item };
   const from = JSON.stringify([items, row]);
-  if (held?.from === from) return { ...held.item };
+  if (held?.from === from) {
+    held.row = row;
+    return { ...held.item };
+  }
   const item = readProduct(row);
   // One that is skipped or refused is read again each time: it must keep saying so in the log.
   if (item) {

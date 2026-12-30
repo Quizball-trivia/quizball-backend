@@ -654,6 +654,14 @@ describe('sky shot judge', () => {
       expect(asked.get('clubs-0|brenmoor')).toBeGreaterThan(0);
     });
 
+    it('gives the search as long as its caller allows (the show less than the daily game)', async () => {
+      for (const [searchMs, given] of [[45_000, 45_000], [undefined, 25_000]] as const) {
+        const search = vi.fn(async (..._: Parameters<JudgeDeps['search']>) => found);
+        await settle(fixture({ recall: says('unsure'), search, ...(searchMs ? { searchMs } : {}) }).deps);
+        expect(search.mock.calls[0]![2]).toBe(given);
+      }
+    });
+
     it('asks the model first when it was too slow before, and searches a finite list never', async () => {
       const search = vi.fn(async () => found);
       expect(await settle(fixture({ recall: says('no'), search }).deps)).toEqual({ verdict: { fits: false } });

@@ -96,6 +96,8 @@ async function main() {
   console.log(`snapshot of touched rows: ${snapFile}`);
   let done = 0;
   await target.begin(async (tx) => {
+    // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
     for (const p of plans) {
       await tx`UPDATE questions SET prompt = ${tx.json(p.prompt as never)}, updated_at = now() WHERE id = ${p.id}`;
       await tx`UPDATE question_payloads SET payload = ${tx.json(p.payload as never)} WHERE question_id = ${p.id}`;

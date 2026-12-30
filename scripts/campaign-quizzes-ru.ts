@@ -304,6 +304,8 @@ async function applyOrDryRun() {
       const tx = transaction as unknown as postgres.Sql;
       await tx`SET LOCAL lock_timeout = '2s'`;
       await tx`SET LOCAL statement_timeout = '30s'`;
+      // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+      await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
       await work(tx);
     });
   } else {

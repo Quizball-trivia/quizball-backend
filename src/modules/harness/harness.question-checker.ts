@@ -4,7 +4,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
-import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
+import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, ownCopies, proposedRepairs, readsAs, renewCopies, settleRepairs, startRepairs, waitingCopies, WENT_OFF, whyOff, type OffWith } from './harness.question-repairs.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { holdMarks } from './harness.marks.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
@@ -237,6 +237,7 @@ async function takeOff(tx: Db, id: string, reason: string, /** A person's name: 
     await say(tx, 'warn', `A question on the quiz page ${pages.map((p) => p.slug).join(', ')} is wrong (${id}): ${reason}${byHand.length ? ` (the agent may not change ${byHand.join(', ')}: a person has to)` : ''}`);
     return 'page';
   }
+  await ownCopies(tx);
   const [off] = await tx<Array<{ category_id: string; prompt: Text; options: Row['options'] }>>`UPDATE questions q SET status = 'archived' FROM question_payloads p
     WHERE q.id = ${id}::uuid AND p.question_id = q.id AND q.status = 'published' RETURNING q.category_id, q.prompt, p.payload->'options' AS options`;
   if (!off) return 'gone';
@@ -255,6 +256,7 @@ async function takeOff(tx: Db, id: string, reason: string, /** A person's name: 
   // A copy keeps the version it first went off with: whatever a person did to it since then still shows.
   const newly = pool.filter((p) => !before?.off_with?.pool.includes(p.item_id));
   const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()],
+    stopped: (before?.off_with?.stopped ?? []).filter((p) => !pool.some((x) => x.item_id === p)),
     copies: { ...before?.off_with?.copies, ...Object.fromEntries(newly.map((p) => [p.item_id, p.version])) }, category: first?.category ?? off.category_id,
     text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.
@@ -547,10 +549,12 @@ export const questionChecker = {
         AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, to_jsonb(p) AS row`;
       // A copy that was off already leaves no line in the table's own log, and the next load of the pool would let it wait, or go in, again.
       // (No version is named: that would say it had been live as it reads, and a person could switch it on unchecked.)
+      // (Nor does one whose last line is that it went off with its question before: without this it would come back with it.)
       const logged = await tx<Array<{ id: string }>>`INSERT INTO content_changes (game, item_id, action, actor, reason)
         SELECT game, item_id, 'switched_off', ${name}, ${`Taken out by ${name}`} FROM room_pool p WHERE game = 'zone_match' AND NOT enabled
           AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)})
-          AND NOT EXISTS (SELECT 1 FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action = 'switched_off' AND c.actor IS NOT NULL AND c.actor <> 'content load') RETURNING id::text`;
+          AND (NOT EXISTS (SELECT 1 FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action = 'switched_off' AND c.actor IS NOT NULL AND c.actor <> 'content load')
+            OR (SELECT starts_with(c.reason, ${WENT_OFF}) FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action <> 'rewritten' ORDER BY c.id DESC LIMIT 1)) RETURNING id::text`;
       await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('pending', ${sql.json([...pending] as never)}::jsonb, 'logged', ${sql.json(logged.map((l) => l.id))}::jsonb, 'rows', jsonb_build_object(
           'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
           'waiting', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pending.map((p) => p.item_id)}::text[])),
@@ -576,6 +580,7 @@ export const questionChecker = {
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, qp`;
       if (!q?.same) throw new ConflictError(CHANGED);
       await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after a person took it out', true)`;
+      await ownCopies(tx);
       await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
       // (The table itself keeps a copy off while another live one asks the same words.)
       const copies = (await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
@@ -595,8 +600,8 @@ export const questionChecker = {
     this.forget();
     return { id, left };
   },
-  /** The same in a transaction of the caller, who calls `forget` once it is in. Says what stayed off, if anything. */
-  async putBackIn(tx: Db, id: string, by: string): Promise<string | null> {
+  /** The same in a transaction of the caller, who calls `forget` once it is in. Says what stayed off, if anything. `undo`: only what went off then comes back, not a copy that was off already. */
+  async putBackIn(tx: Db, id: string, by: string, undo = false): Promise<string | null> {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
     // Taken out by hand and published again on its own page: that removal is over.
     await tx`UPDATE harness.question_watch w SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL FROM questions q WHERE w.question_id = ${id}::uuid AND q.id = w.question_id AND w.off_by IS NOT NULL AND q.status = 'published'`;
@@ -615,14 +620,20 @@ export const questionChecker = {
     const [{ n: agreed }] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM content_checks WHERE game = ${GAME} AND item_id = ${id} AND verdict = 'ok' AND content_hash = ${contentHash(q)} AND checker = ANY(${CHECKERS.map((c) => c.checker)}::text[])`;
     const behind = changed && agreed < CHECKERS.length ? oldLanguages(before, q) : [];
     const moved = isMoved(w.off_with, row.category_id);
-    const pool = w.off_with?.pool ?? [];
+    const stopped = w.off_with?.stopped ?? [];
+    const pool = undo ? w.off_with?.pool ?? [] : waitingCopies(w.off_with);
     const kept = (game: string, item: string, hash: string) => tx`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES (${game}, ${item}, 'person', ${hash}, 'ok', 'known', ${`Kept by ${by}`.slice(0, 300)})
       ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok', note = EXCLUDED.note, checked_at = now()`;
+    let apart: string[] = [];
     if (w.off_at) {
       await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Question Checker took it off', true)`;
+      await ownCopies(tx);
       await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid AND status = 'archived'`;
       if (changed && behind.length === 0 && !moved) await renewCopies(tx, pool, before, q, (item, hash) => kept('zone_match', item, hash));
-      if (!changed && !moved) await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])`;
+      // A copy Kick Off's own check had stopped comes back on their word only when it reads as the question they read.
+      apart = changed || moved || stopped.length === 0 ? [] : (await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${stopped}::text[]) FOR UPDATE`)
+        .filter((c) => !readsAs(c.payload, q)).map((c) => c.item_id);
+      if (!changed && !moved) await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool.filter((item) => !apart.includes(item))}::text[])`;
       for (const [partner, game] of w.off_with?.partner ?? []) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
       await closeRepair(tx, id, `${by} put the question back`);
     }
@@ -636,7 +647,7 @@ export const questionChecker = {
     const off = pool.filter((item) => copies.some((c) => c.item_id === item && !c.enabled));
     const languages = behind.map((l) => new Intl.DisplayNames(['en'], { type: 'language' }).of(l) ?? l).join(', ');
     const again = canFollow(off, moved, changed);
-    const stays = off.length > 0 ? `it stays off in Kick Off: ${whyOff(off, moved, changed)}` : null;
+    const stays = off.length > 0 ? `it stays off in Kick Off: ${off.some((item) => apart.includes(item)) ? 'its own check stopped it there, and it reads differently' : whyOff(off, moved, changed)}` : null;
     const why = behind.length === 0 ? stays : `the old text is still there in ${languages}. The checkers read it again${again ? '; put it back once more after that and Kick Off plays it too' : stays ? `; ${stays}` : ''}`;
     if (why) await say(tx, 'warn', `${by} put question ${id} back, but ${why}${off.length > 0 ? ` (${off.join(', ')})` : ''}`);
     await noteLeft(tx, id, w.off_with, again ? off : []);
@@ -658,7 +669,7 @@ export const questionChecker = {
     // objection again and again, or it is on a quiz page; one corrected since is read again by the checkers first.
     const waiting = sql`harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
       CROSS JOIN LATERAL (SELECT w.off_at IS NOT NULL
-        AND w.off_by IS NULL AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')))
+        AND w.off_by IS NULL AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text((w.off_with->'pool') || coalesce(w.off_with->'stopped', '[]'))))
           OR EXISTS (SELECT 1 FROM partner_content_pool g WHERE g.question_id = q.id AND NOT g.active AND w.off_with->'partner' @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))) AS partly) o
      WHERE q.status = 'published' AND (o.partly OR (w.doubts >= ${DOUBTS} AND ${changedAt()} <= w.seen_at))`;
     const [perNight, [run], [bank], [counts], rounds, tested, off, doubts, repaired] = await Promise.all([

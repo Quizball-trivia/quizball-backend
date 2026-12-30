@@ -11,6 +11,7 @@ import {
 } from './translation.provider.js';
 import { brokenWords } from './broken-words.js';
 import { questionPayloadSchema, type QuestionPayload } from './questions.schemas.js';
+import { bankChange } from '../room/content-checks.js';
 
 const BATCH_SIZE = 20; // was 100 — long clue_chain/imposter prompts truncated the JSON response mid-string, failing the whole batch to parse
 const TARGET_LOCALE = 'ka';
@@ -890,7 +891,7 @@ async function applyTranslation(
   }
 
   // Execute both updates in a single transaction for atomicity
-  await sql.begin(async (tx) => {
+  await bankChange(async (tx) => {
     await tx.unsafe(
       `UPDATE questions
        SET prompt = $1::jsonb,

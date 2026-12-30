@@ -366,7 +366,7 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Doubt Checker took it out', true)`;
     if (fix.way === 'bank') {
       await untouched(tx, fix.rows);
-      await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by);
+      await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by, true);
       await untouched(tx, fix.rows, 'before');
     } else await putBackRows(tx, c.id, fix.rows);
     await done(tx);

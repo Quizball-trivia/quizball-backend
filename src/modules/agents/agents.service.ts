@@ -1,6 +1,5 @@
-import { NotFoundError, BadRequestError } from '../../core/errors.js';
+import { NotFoundError, BadRequestError, ConflictError } from '../../core/errors.js';
 import { deleteQuestionImageByUrl } from '../questions/question-image-storage.service.js';
-import { questionsRepo } from '../questions/questions.repo.js';
 import { validateQuestionContent, blockingIssues, formatIssues } from '../questions/question-content-validation.js';
 import {
   agentsRepo,
@@ -424,7 +423,7 @@ export const agentsService = {
   async approveQuestion(questionId: string): Promise<void> {
     // Review approval is a publish path — it must pass the same deterministic
     // gate as every other status flip to published.
-    const question = await questionsRepo.getById(questionId);
+    const question = await agentsRepo.draftAsRead(questionId);
     if (!question) throw new NotFoundError('Draft agent question not found (already reviewed?)');
     const issues = blockingIssues(validateQuestionContent({
       type: question.type,
@@ -435,13 +434,14 @@ export const agentsService = {
     if (issues.length > 0) {
       throw new BadRequestError(`Question fails publish validation: ${formatIssues(issues)}`);
     }
-    const ok = await agentsRepo.setQuestionStatus(questionId, 'published');
-    if (!ok) throw new NotFoundError('Draft agent question not found (already reviewed?)');
+    // Only as it was read here: what somebody changed meanwhile passed no gate.
+    const ok = await agentsRepo.publishAsRead(questionId, question);
+    if (!ok) throw new ConflictError('It was changed or reviewed while you approved it: look at it again');
   },
 
   async rejectQuestion(questionId: string): Promise<void> {
     const imageUrl = await agentsRepo.questionImageUrl(questionId);
-    const ok = await agentsRepo.setQuestionStatus(questionId, 'archived');
+    const ok = await agentsRepo.archiveDraft(questionId);
     if (!ok) throw new NotFoundError('Draft agent question not found (already reviewed?)');
     await deleteQuestionImageByUrl(imageUrl); // rejected drafts don't keep their photo in the bucket
   },
@@ -467,7 +467,8 @@ export const agentsService = {
     const ctx = await agentsRepo.questionRegenContext(questionId);
     if (!ctx) throw new NotFoundError('Draft agent question not found (already reviewed?)');
     const imageUrl = await agentsRepo.questionImageUrl(questionId);
-    await agentsRepo.setQuestionStatus(questionId, 'archived');
+    // Approved meanwhile: it is played, and nothing replaces it.
+    if (!(await agentsRepo.archiveDraft(questionId))) throw new NotFoundError('Draft agent question not found (already reviewed?)');
     await deleteQuestionImageByUrl(imageUrl); // the replacement job sources a fresh photo
     const row = await agentsRepo.createJob({
       type: ctx.job_type,

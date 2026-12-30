@@ -115,7 +115,9 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   beforeEach(async () => {
     await db.sql`DELETE FROM harness.content_rounds`; await db.sql`DELETE FROM content_checks WHERE game = 'bank'`; await db.sql`DELETE FROM harness.question_check_tests`;
     await db.sql`DELETE FROM campaign_quizzes WHERE slug = 'moon-league'`; await db.sql`DELETE FROM partner_content_pool`; await db.sql`DELETE FROM room_pool WHERE game = 'zone_match'`;
-    await db.sql`UPDATE questions SET status = 'archived' WHERE status = 'published'`; await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid OR category_id IN (SELECT id FROM categories WHERE slug = 'mars-league-qc')`;
+    // (The migrations themselves bring the questions of a few quiz pages.)
+    await db.sql.begin(async (tx) => { await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`; await tx`UPDATE questions SET status = 'archived' WHERE status = 'published'`; });
+    await db.sql`DELETE FROM questions WHERE category_id = ${CAT}::uuid OR category_id IN (SELECT id FROM categories WHERE slug = 'mars-league-qc')`;
     await db.sql`INSERT INTO categories (id, slug, name) VALUES (${CAT}::uuid, 'moon-league-check', ${db.sql.json(L('Moon League'))}) ON CONFLICT (id) DO NOTHING`;
     ids.length = 0;
     for (let n = 0; n < 12; n += 1) ids.push(await add(n));
@@ -253,6 +255,26 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect([await watched(ids[0]!), await watched(ids[1]!)]).toEqual([2, 1]);
     expect(await said()).toMatchObject([{ model: 'gpt-6.3-astra', verdict: 'ambiguous' }]);
     expect((await questionChecker.status()).doubts).toEqual([]);
+  });
+
+  it('stopped by Postgres while somebody holds a question, it changes nothing and settles the round the next time', async (test) => {
+    if ((await db.sql`SELECT 1 FROM pg_proc WHERE proname = 'kick_off_copies_follow'`).length === 0) return test.skip();
+    const [{ pool }] = await db.sql<Array<{ pool: string }>>`SELECT (kick_off_copy_ids(${ids[2]!}::uuid))[1] AS pool`;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-qc2', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 2?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((_checker, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+    const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const script = db.sql.begin(async (tx) => {
+      await tx`SELECT 1 FROM questions WHERE id = ${ids[2]!}::uuid FOR UPDATE`; await pause(500);
+      await tx`UPDATE questions SET prompt = prompt || '{"ka": "better"}' WHERE id = ${ids[2]!}::uuid`;
+    });
+    await pause(50);
+    await questionChecker.runDue(MIDNIGHT);
+    await script;
+    expect([(await round())!.asked.length > 0, await statusOf(ids[0]!)]).toEqual([true, 'published']);
+    expect((await db.sql`SELECT payload->'prompt'->>'ka' AS ka FROM room_pool WHERE item_id = ${pool}`)[0]!.ka).toBe('better');
+    await questionChecker.runDue(MIDNIGHT);
+    expect([(await last()).status, await statusOf(ids[0]!)]).toEqual(['done', 'archived']);
   });
 
   it('takes a question both turn down off everywhere, keeps one only one turns down, and a person can put it back', async () => {

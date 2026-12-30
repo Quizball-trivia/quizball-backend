@@ -79,7 +79,8 @@ export async function runStagingQuestionStateParity({databaseUrl,plan:input,expe
  const sql=postgres(databaseUrl,{max:1,prepare:false,onnotice:()=>{}});
  try{return await sql.begin(dryRun?'ISOLATION LEVEL REPEATABLE READ READ ONLY':'',async tx=>{
   await tx`SET LOCAL timezone='UTC'`;await tx`SET LOCAL lock_timeout='2s'`;await tx`SET LOCAL statement_timeout='60s'`;
-  if(!dryRun){await tx`SELECT pg_advisory_xact_lock(20260919,33342)`;await tx`LOCK TABLE questions,question_payloads IN SHARE ROW EXCLUSIVE MODE`;}
+  // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+  if(!dryRun){await tx`SELECT pg_advisory_xact_lock(20260919,33342)`;await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;await tx`LOCK TABLE questions,question_payloads IN SHARE ROW EXCLUSIVE MODE`;}
   const [alignment]=await tx`SELECT preservation_map FROM question_release_batches WHERE id=${plan.alignmentSha256}`;
   const [aligned]=await tx`SELECT count(*)::int n FROM question_release_rows WHERE batch_id=${plan.alignmentSha256} AND phase='align'`;
   const [alignmentUndo]=await tx`SELECT count(*)::int n FROM question_release_rows WHERE batch_id=${plan.alignmentSha256} AND phase='undo'`;

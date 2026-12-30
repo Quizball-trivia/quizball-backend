@@ -1,6 +1,7 @@
 import { sql } from '../../db/index.js';
 import type { Question, QuestionWithPayload, I18nField, Json } from '../../db/types.js';
 import { logger } from '../../core/logger.js';
+import { bankChange } from '../room/content-checks.js';
 
 /**
  * Allowed locales for SQL query construction.
@@ -312,7 +313,7 @@ export const questionsRepo = {
   },
 
   async update(id: string, data: UpdateQuestionData): Promise<Question | null> {
-    const [question] = await sql<Question[]>`
+    const [question] = await bankChange((tx) => tx<Question[]>`
       UPDATE questions
       SET
         category_id = CASE WHEN ${data.categoryId !== undefined} THEN ${data.categoryId ?? ''} ELSE category_id END,
@@ -325,18 +326,18 @@ export const questionsRepo = {
         updated_at = NOW()
       WHERE id = ${id}
       RETURNING *
-    `;
+    `);
     return question ?? null;
   },
 
   async updatePayload(questionId: string, payload: Json): Promise<void> {
     // Upsert - insert if not exists, update if exists
-    await sql`
+    await bankChange((tx) => tx`
       INSERT INTO question_payloads (question_id, payload)
       VALUES (${questionId}, ${sql.json(payload)})
       ON CONFLICT (question_id)
       DO UPDATE SET payload = ${sql.json(payload)}, updated_at = NOW()
-    `;
+    `);
   },
 
   /**
@@ -349,10 +350,7 @@ export const questionsRepo = {
     data: UpdateQuestionData,
     payload: Json
   ): Promise<QuestionWithPayload | null> {
-    return sql.begin(async (transaction) => {
-      // postgres.js types TransactionSql via Omit<Sql, …>, which drops the
-      // tagged-template call signatures; the runtime object still supports them.
-      const tx = transaction as unknown as typeof sql;
+    return bankChange(async (tx) => {
       // Only bind category_id when provided so an empty-string uuid is never
       // cast (which errors); other columns keep the preserve-when-undefined CASE.
       const categoryIdSet = data.categoryId !== undefined
@@ -393,20 +391,20 @@ export const questionsRepo = {
   },
 
   async updateStatus(id: string, status: string): Promise<Question | null> {
-    const [question] = await sql<Question[]>`
+    const [question] = await bankChange((tx) => tx<Question[]>`
       UPDATE questions
       SET status = ${status}, updated_at = NOW()
       WHERE id = ${id}
       RETURNING *
-    `;
+    `);
     return question ?? null;
   },
 
   async delete(id: string): Promise<boolean> {
     // Payload will be deleted via CASCADE
-    const result = await sql`
+    const result = await bankChange((tx) => tx`
       DELETE FROM questions WHERE id = ${id}
-    `;
+    `);
     return result.count > 0;
   },
 
@@ -479,19 +477,19 @@ export const questionsRepo = {
   },
 
   async deleteByCategoryId(categoryId: string): Promise<number> {
-    const result = await sql`
+    const result = await bankChange((tx) => tx`
       DELETE FROM questions WHERE category_id = ${categoryId}
-    `;
+    `);
     return result.count;
   },
 
   async archiveByCategoryId(categoryId: string): Promise<number> {
-    const result = await sql`
+    const result = await bankChange((tx) => tx`
       UPDATE questions
       SET status = 'archived', updated_at = NOW()
       WHERE category_id = ${categoryId}
         AND status <> 'archived'
-    `;
+    `);
     return result.count;
   },
 

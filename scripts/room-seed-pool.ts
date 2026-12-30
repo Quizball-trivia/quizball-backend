@@ -18,7 +18,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { z } from 'zod';
 import { languageGaps } from '../src/modules/room/room.languages.js';
-import { choicesOf, contentHash, heldElsewhere, keepsLive, loadable, ZONE_PUBLISH_LOCK } from '../src/modules/room/content-checks.js';
+import { choicesOf, contentHash, CORRECTED, heldElsewhere, isOldText, keepsLive, kickOffPoolId, kickOffStatPoolId, loadable, ZONE_PUBLISH_LOCK } from '../src/modules/room/content-checks.js';
 import { aproximadoItemSchema, ROOM_GAMES, ROOM_PACK_WANTED, type RoomGameId } from '../src/modules/room/room.types.js';
 import { FACE_TAG, OBJECT_TAG } from '../src/modules/room/games/codenames/codenames.room.js';
 import { BOARD_FACES, BOARD_SIZE, codenamesCardSchema } from '../src/modules/room/games/codenames/codenames.rules.js';
@@ -129,7 +129,7 @@ async function main(): Promise<void> {
   const parsed = fileSchema.safeParse(raw);
   if (!parsed.success) throw new Error(`Invalid pool: ${parsed.error.issues.slice(0, 5).map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
   if (parsed.data.game !== args.game) throw new Error(`File is for ${parsed.data.game}, not ${args.game}`);
-  const rows = parsed.data.items;
+  let rows = parsed.data.items;
   const seed = GAME_SEEDS[args.game];
   if (!seed) throw new Error(`${args.game} has no pool to seed`);
   const schemaOf = (tags: string[]) => (typeof seed.item === 'function' ? seed.item(tags) : seed.item);
@@ -299,6 +299,22 @@ async function main(): Promise<void> {
         // or reworded needs two families' agreement as it reads in the file.
         const current = new Map((await tx<Array<{ item_id: string; payload: Record<string, unknown>; enabled: boolean }>>`
           SELECT item_id, payload, enabled FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${tx.array(rows.map((r) => r.item_id))}::text[])`).map((r) => [r.item_id, r]));
+        // From before a correction of its question: the pool keeps what it has, on or off as it is.
+        const banks = new Map((await tx<Array<{ item_id: string; prompt: unknown; options: Array<{ text?: unknown; is_correct?: boolean }> | null; corrected: boolean }>>`
+          SELECT m.item_id, m.prompt, qp.payload->'options' AS options, EXISTS (SELECT 1 FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = m.item_id AND c.action = 'rewritten' AND starts_with(c.reason, ${CORRECTED})) AS corrected
+            FROM (SELECT id, prompt, unnest(ARRAY[${kickOffPoolId(tx`id`)}, ${kickOffStatPoolId(tx`id`)}]) AS item_id FROM questions WHERE type = 'mcq_single' AND status = 'published') m
+            JOIN question_payloads qp ON qp.question_id = m.id AND jsonb_typeof(qp.payload->'options') = 'array' WHERE m.item_id = ANY(${tx.array(rows.map((r) => r.item_id))}::text[])`).map((b) => [b.item_id, b]));
+        const old = new Set(rows.filter((r) => {
+          const [copy, b] = [current.get(r.item_id), banks.get(r.item_id)];
+          if (!copy || !b?.options) return false;
+          const right = b.options.findIndex((o) => o.is_correct);
+          const number = String((b.options[right]?.text as Text | undefined)?.en ?? '').replace(/[^0-9.]/g, '');
+          const bank = Array.isArray(copy.payload.options) ? { prompt: b.prompt, options: b.options.map((o) => o.text), correctIndex: right } : { prompt: b.prompt, value: number === '' ? NaN : Number(number) };
+          return isOldText(r.payload, copy.payload, bank, b.corrected);
+        }).map((r) => r.item_id));
+        if (old.size > 0) console.log(`${old.size} question(s) of the file are older than a correction of the question bank: left as they are in the pool. Build the file anew.`);
+        const inFile = rows.map((r) => r.item_id);
+        rows = rows.filter((r) => !old.has(r.item_id));
         for (const r of rows) {
           const hash = contentHash(r.payload);
           const kind = r.tags.includes('stat') ? 'stat' : 'mcq';
@@ -313,7 +329,7 @@ async function main(): Promise<void> {
         }
         const others = await tx<Array<{ item_id: string; payload: Record<string, unknown>; added_by_check: boolean }>>`
           SELECT p.item_id, p.payload, EXISTS (SELECT 1 FROM content_changes c WHERE c.game = p.game AND c.item_id = p.item_id AND c.action = 'added' AND c.actor IN ('daily check', 'bank add')) AS added_by_check
-            FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND NOT (p.item_id = ANY(${tx.array(rows.map((r) => r.item_id))}::text[]))`;
+            FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND NOT (p.item_id = ANY(${tx.array(inFile)}::text[]))`;
         const keptByPerson = (o: (typeof others)[number]) => (byItem.get(o.item_id) ?? []).some((c) => c.checker === 'person' && c.verdict === 'ok' && c.content_hash === contentHash(o.payload));
         const retire = others.filter((o) => !o.added_by_check && !keptByPerson(o)).map((o) => o.item_id);
         const otherChoices = rows.filter((r) => { const was = current.get(r.item_id); return was && choicesOf(was.payload) !== choicesOf(r.payload); }).map((r) => r.item_id);
@@ -323,7 +339,7 @@ async function main(): Promise<void> {
         // of them off by the order the rows come in.
         const off = new Set(unchecked);
         const goingLive = rows.filter((r) => !off.has(r.item_id)).map((r) => String((r.payload.prompt as Text).en ?? ''));
-        const staying = others.filter((o) => !retire.includes(o.item_id)).map((o) => String((o.payload.prompt as Text | undefined)?.en ?? ''));
+        const staying = [...others.filter((o) => !retire.includes(o.item_id)), ...[...current.values()].filter((c) => c.enabled && old.has(c.item_id))].map((o) => String((o.payload.prompt as Text | undefined)?.en ?? ''));
         const [{ twice, taken }] = await tx<Array<{ twice: number; taken: number }>>`
           WITH f AS (SELECT zone_prompt_key(en) AS k FROM unnest(${tx.array(goingLive)}::text[]) AS f(en)),
                s AS (SELECT zone_prompt_key(en) AS k FROM unnest(${tx.array(staying)}::text[]) AS s(en))

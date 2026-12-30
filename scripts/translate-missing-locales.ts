@@ -448,6 +448,8 @@ async function main() {
           await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`;
           // Production: the release limits (its role also ends a transaction idle for 15 s).
           await tx`SELECT set_config('lock_timeout', ${PRODUCTION || ARABIC ? '2s' : '10s'}, true), set_config('statement_timeout', ${PRODUCTION || ARABIC ? '15s' : '60s'}, true)`;
+          // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+          await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
           // One statement per table for the whole chunk (a round trip per row made a full run take hours).
           // Optimistic: a row someone edited while its chunk was being prepared keeps its content.
           // Both rows locked and checked under the lock: an edit to either (a payload-only one too) keeps its content.

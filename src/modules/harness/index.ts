@@ -30,3 +30,7 @@ export {
   localDeskReviewBodySchema,
   localDeskReviewParamSchema,
 } from './harness.local-desk.pure.js';
+export {
+  localDeskEditorAddBodySchema,
+  localDeskEditorParamSchema,
+} from './harness.local-desk-editors.js';

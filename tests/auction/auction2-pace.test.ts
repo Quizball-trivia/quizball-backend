@@ -189,8 +189,8 @@ describe('auction 2.0 pace: the league is optional to watch', () => {
     expect(changeWindowOpen(inFlight, started + old.closesMs - 1)).toBe(true);
     expect(changeWindowOpen(inFlight, started + old.closesMs)).toBe(false);
     expect(changeWindowOpen(state, started + old.closesMs)).toBe(true);
-    // The ranked league, start to closing screen: 428 s now, 424 s before.
-    expect(auction2TournamentDurationMs(6)).toBe(428_000);
+    // The ranked league, start to closing screen: 456 s now (four more seconds a match, for the kick-off), 424 s before.
+    expect(auction2TournamentDurationMs(6)).toBe(456_000);
     expect(auction2TournamentDurationMs(6, false, null, false, false, AUCTION2_TIMELINE_LEGACY)).toBe(424_000);
   });
 
@@ -206,7 +206,7 @@ describe('auction 2.0 pace: the league is optional to watch', () => {
     expect(() => applyLeagueSpeed(state, a, 2, ctx)).toThrow();
     expect(() => applyLeagueSpeed(state, b, 5, ctx)).toThrow();
     const fast = applyLeagueSpeed(state, b, 2, ctx);
-    expect(fast.timeline).toMatchObject({ speed: 2, matchdayMs: 20_000, changeMs: 10_000, transferMs: 30_000, finalMs: 30_000 });
+    expect(fast.timeline).toMatchObject({ speed: 2, matchdayMs: 22_000, changeMs: 10_000, transferMs: 30_000, finalMs: 32_000 });
     // Still a quarter into the same match; nothing has been played on or skipped.
     expect(clock.at - Date.parse(fast.tournamentStartedAt!)).toBe(fast.timeline!.introMs + 5_000);
     expect(fast.tournament).toBe(state.tournament);

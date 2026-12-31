@@ -153,20 +153,21 @@ export interface Auction2Timeline {
 export const AUCTION2_TOURNAMENT_TIMELINE: Auction2Timeline = {
   introMs: 26_000,
   marketMs: 12_000,
-  matchdayMs: 40_000,
+  // (The first few seconds of a match are the kick-off: both tactics, and who has the edge.)
+  matchdayMs: 44_000,
   tableMs: 7_000,
   changeAfterMatchday: 1,
   changeEvery: true,
   changeMs: 10_000,
   transferMs: 30_000,
-  semiMs: 40_000,
-  finalMs: 60_000,
+  semiMs: 44_000,
+  finalMs: 64_000,
   shootoutMs: 40_000,
   awardsMs: 0,
 };
 
 /** The timetable of a league that started before timetables were written into the match (before 2026-12-24). */
-export const AUCTION2_TIMELINE_LEGACY: Auction2Timeline = { ...AUCTION2_TOURNAMENT_TIMELINE, changeMs: 7_000, awardsMs: 14_000 };
+export const AUCTION2_TIMELINE_LEGACY: Auction2Timeline = { ...AUCTION2_TOURNAMENT_TIMELINE, matchdayMs: 40_000, semiMs: 40_000, finalMs: 60_000, changeMs: 7_000, awardsMs: 14_000 };
 
 /** The timetable a match's league runs on: its own; the old one for a league that started without; today's before the league. */
 export function auction2TimelineOf(state: { timeline?: Auction2Timeline; tournamentStartedAt?: string | null }): Auction2Timeline {
@@ -332,8 +333,17 @@ export const AUCTION2_DRAMA = {
   ownGoal: 0.03,
   /** Share of goals that take a deflection on the way in. Cosmetic. */
   deflected: 0.08,
-  /** Spectacular goals (bicycle kick, solo run, chip, screamer): the chance at a rating of 75 or less, what each rating point above adds, and the most it can be. */
-  special: { base: 0.02, perPoint: 0.015, cap: 0.25, soloFrom: 80, chipFrom: 78 },
+  /**
+   * Spectacular goals (bicycle kick, solo run, chip, screamer, volley, curler): the chance at a rating of 75 or less, what
+   * each rating point above adds, and the most it can be. They belong to midfielders and forwards, and above all to the
+   * star of the squad (its best midfielder or forward): his chance is `star` times that, everybody else's `others` times.
+   */
+  special: { base: 0.02, perPoint: 0.015, cap: 0.25, soloFrom: 80, chipFrom: 78, curlerFrom: 80, star: 1.7, others: 0.6 },
+  /** A goal the chance engine scored from distance is a rare thing already: how often it is one to remember, by the star and by anyone else. */
+  fromDistance: { star: 0.8, others: 0.4 },
+  /** A penalty scored with a chip down the middle, and a free kick bent into the top corner: by the star, and by anyone else. */
+  panenka: { star: 0.12, others: 0.03 },
+  topCorner: { star: 0.6, others: 0.25 },
   /** A goalkeeper's mistake: the chance against a keeper rated 70 or less, falling to the floor at 85. */
   keeperError: { worst: 0.06, best: 0.01 },
   /** A goal bundled over the line. */

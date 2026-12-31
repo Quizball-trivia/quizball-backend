@@ -1,5 +1,6 @@
 import type { Auction2ManagerCard } from './auction2.managers.js';
 import type {
+  AuctionTactic,
   AuctionFootballer,
   AuctionPlayer,
   FormationName,
@@ -115,8 +116,8 @@ export interface Auction2Goal {
   style?: Auction2GoalStyle;
 }
 
-/** What made a goal special, or scrappy. Spectacular ones need a good player. */
-export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'header' | 'keeper_error' | 'scramble';
+/** What made a goal special, or scrappy. Spectacular ones need a good midfielder or forward. */
+export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'volley' | 'curler' | 'panenka' | 'top_corner' | 'header' | 'keeper_error' | 'scramble';
 
 /** A sending-off: decided before the score, which it weakens. */
 export interface Auction2RedCard {
@@ -149,6 +150,9 @@ export interface Auction2MatchEvent {
   keeperUp?: boolean;
   /** Where a goal or a chance came from. */
   how?: 'open_play' | 'penalty' | 'free_kick' | 'corner' | 'long_shot';
+  /** Chance engine only: what kind of open-play chance it was, and the flank it came down (none: the middle). */
+  kind?: 'through_ball' | 'box' | 'cutback' | 'cross';
+  channel?: 'left' | 'right';
   playerId: string | null;
   playerName: string;
   /** The assist for a goal; the goalkeeper for a save. */
@@ -240,6 +244,8 @@ export interface Auction2Fixture {
   /** Shootout score, knockout games only (semi-finals and the final), when the 90 minutes ended level. */
   penalties: { home: number; away: number } | null;
   winnerSeatId: string | null;
+  /** What each side played in this match. Only on a match that is told in full. */
+  tactics?: { home: AuctionTactic; away: AuctionTactic };
   /** The match as it unfolded: chances, corners, cards and the goals, in order. */
   events?: Auction2MatchEvent[];
   stats?: { home: Auction2MatchStats; away: Auction2MatchStats };

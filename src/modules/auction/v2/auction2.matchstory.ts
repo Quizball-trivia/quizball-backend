@@ -47,6 +47,20 @@ function pick<T>(items: readonly T[], weights: readonly number[], draw: () => nu
   return items[items.length - 1];
 }
 
+const attacks = (player: SquadPlayer | null | undefined): player is SquadPlayer => player?.position === 'MID' || player?.position === 'FWD';
+/** The star of a squad: its best midfielder or forward. */
+const starOf = (squad: readonly SquadPlayer[]): SquadPlayer | null => squad.filter(attacks)
+  .reduce<SquadPlayer | null>((best, player) => (!best || ratingOf(player.footballer) > ratingOf(best.footballer) ? player : best), null);
+/** The special goals a chance of the engine can end in: from distance, on the run, first time out of the air. */
+const SPECIAL_FROM: Record<Auction2ChanceKind, readonly NonNullable<Auction2Goal['style']>[]> = {
+  long_shot: ['screamer', 'screamer', 'curler'], through_ball: ['chip', 'solo'], box: ['solo', 'volley', 'bicycle', 'chip'], cutback: ['volley'],
+  cross: ['bicycle', 'volley'], corner: ['volley', 'bicycle'], free_kick: [], penalty: [],
+};
+const FROM_DISTANCE: readonly Auction2Goal['style'][] = ['screamer', 'curler'];
+const SPECTACULAR: readonly Auction2Goal['style'][] = ['bicycle', 'solo', 'chip', 'screamer', 'volley', 'curler', 'panenka', 'top_corner'];
+/** Defenders score and miss with their heads, from corners: no penalties, free kicks or shots from distance for them. */
+const NOT_FOR_DEFENDERS: readonly Auction2Goal['how'][] = ['penalty', 'free_kick', 'long_shot'];
+
 const quality = (player: SquadPlayer) => 1 + Math.max(0, ratingOf(player.footballer) - 60) * 0.04;
 const SHOOTER: Record<PositionGroup, number> = { GK: 0, DEF: 0.15, MID: 0.5, FWD: 1 };
 const CREATOR: Record<PositionGroup, number> = { GK: 0.02, DEF: 0.3, MID: 1, FWD: 0.7 };
@@ -115,6 +129,12 @@ export function tellMatch(input: {
 
   const events: Auction2MatchEvent[] = [];
   const goals: Auction2Goal[] = [];
+  const cameFrom = new Map<Auction2Goal, Auction2Chance>();
+  /** What the pitch needs to show an open-play chance the way the engine played it. */
+  const route = (chance: Auction2Chance | null | undefined): Pick<Auction2MatchEvent, 'kind' | 'channel'> => (chance ? {
+    ...(chance.kind === 'through_ball' || chance.kind === 'box' || chance.kind === 'cutback' || chance.kind === 'cross' ? { kind: chance.kind } : {}),
+    ...(chance.channel === 'middle' ? {} : { channel: chance.channel }),
+  } : {});
   let ruledOut = 0;
   const stats: Auction2MatchStats[] = [];
 
@@ -143,6 +163,8 @@ export function tellMatch(input: {
     // The rare things, on their own stream: they dress the match up and never touch the score.
     const drama = rng(`${input.seed}|${fixture.fixtureId}|drama|${index}`);
     const ownKeeper = side.squad.find((player) => player.position === 'GK') ?? null;
+    const star = starOf(side.squad);
+    const byDefender = (id: string | null | undefined) => side.squad.find((player) => player.footballer.id === id)?.position === 'DEF';
     let reviewedOnce = false;
 
     // Goals: how each one came about, and who made it.
@@ -151,6 +173,7 @@ export function tellMatch(input: {
       let how: Auction2Goal['how'] = roll < 0.1 ? 'penalty' : roll < 0.16 ? 'free_kick' : roll < 0.3 ? 'corner' : roll < 0.4 ? 'long_shot' : 'open_play';
       const chance = chanceAt(scored);
       if (chance) how = CHANCE_HOW[chance.kind];
+      else if (NOT_FOR_DEFENDERS.includes(how) && byDefender(scored.footballerId)) how = 'corner';
       let goal = scored;
       // One goal down in the last minutes, everyone goes up for the corner, the goalkeeper included. Now and then he scores.
       const before = fixture.goals.filter((entry) => byMinute(entry, scored) < 0);
@@ -178,27 +201,40 @@ export function tellMatch(input: {
       // What kind of goal it was. The spectacular ones take a good player; a keeper's mistake takes a poor keeper.
       const by = culprit ? null : side.squad.find((player) => player.footballer.id === goal.footballerId) ?? null;
       let style: Auction2Goal['style'];
+      const isStar = by !== null && by === star;
       if (by && open) {
         const { special, keeperError, scramble, header } = AUCTION2_DRAMA;
         const rating = ratingOf(by.footballer);
         const headedIn = chance !== null && isHeaded(chance.kind);
-        const kinds: NonNullable<Auction2Goal['style']>[] = ['screamer'];
-        if (rating >= special.chipFrom) kinds.push('chip');
-        if (by.position === 'FWD' || by.position === 'MID') kinds.push('bicycle');
-        if ((by.position === 'FWD' || by.position === 'MID') && rating >= special.soloFrom) kinds.push('solo');
-        // The engine knows where the shot came from: a screamer is from distance, the rest are not, and a header is a header.
-        const fitting = chance ? kinds.filter((kind) => !headedIn && (kind === 'screamer') === (how === 'long_shot')) : kinds;
+        const kinds: NonNullable<Auction2Goal['style']>[] = [];
+        if (attacks(by)) {
+          kinds.push('screamer', 'bicycle', 'volley');
+          if (rating >= special.chipFrom) kinds.push('chip');
+          if (rating >= special.soloFrom) kinds.push('solo');
+          if (rating >= special.curlerFrom) kinds.push('curler');
+        }
+        // The engine knows where the shot came from: each kind of chance has its own special goals.
+        const fitting = chance ? SPECIAL_FROM[chance.kind].filter((kind) => kinds.includes(kind)) : kinds;
         const roll = drama(), which = drama(), scrappy = drama(), headed = drama();
         const slip = keeper
           ? clamp(keeperError.worst - (ratingOf(keeper.footballer) - 70) * ((keeperError.worst - keeperError.best) / 15), keeperError.best, keeperError.worst)
           : keeperError.worst;
-        if (fitting.length > 0 && roll < clamp(special.base + (rating - 75) * special.perPoint, special.base, special.cap)) {
+        const { fromDistance } = AUCTION2_DRAMA;
+        const chanceOfSpecial = chance?.kind === 'long_shot'
+          ? (isStar ? fromDistance.star : fromDistance.others)
+          // A cross or a corner is met with the head more often than out of the air.
+          : clamp(special.base + (rating - 75) * special.perPoint, special.base, special.cap) * (isStar ? special.star : special.others) * (headedIn ? 0.4 : 1);
+        if (fitting.length > 0 && roll < chanceOfSpecial) {
           style = fitting[Math.floor(which * fitting.length)];
-          if (!chance) how = style === 'screamer' ? 'long_shot' : style === 'bicycle' && how === 'corner' ? 'corner' : 'open_play';
+          if (!chance) how = FROM_DISTANCE.includes(style) ? 'long_shot' : (style === 'bicycle' || style === 'volley') && how === 'corner' ? 'corner' : 'open_play';
         } else if (headedIn) style = 'header';
         else if (how !== 'corner' && scrappy < slip) style = 'keeper_error';
         else if (how !== 'long_shot' && scrappy < slip + scramble) style = 'scramble';
         else if (!chance && how !== 'long_shot' && headed < (how === 'corner' ? header.corner : by.position === 'DEF' ? header.defender : header.other)) style = 'header';
+      }
+      if (attacks(by) && (how === 'penalty' || how === 'free_kick')) {
+        const odds = how === 'penalty' ? AUCTION2_DRAMA.panenka : AUCTION2_DRAMA.topCorner;
+        if (drama() < (isStar ? odds.star : odds.others)) style = how === 'penalty' ? 'panenka' : 'top_corner';
       }
       const deflected = Boolean(by) && open && !style && drama() < AUCTION2_DRAMA.deflected;
       // A review only where there is something to look at: a goal from open play. Never after a penalty, a free kick or a
@@ -210,7 +246,7 @@ export function tellMatch(input: {
       const reviewReason: NonNullable<Auction2MatchEvent['reason']> = how === 'long_shot' || style === 'solo'
         ? (checked < 0.5 ? 'handball' : 'foul')
         : (checked < 0.6 ? 'offside' : checked < 0.8 ? 'handball' : 'foul');
-      const spectacular = style === 'bicycle' || style === 'solo' || style === 'chip' || style === 'screamer';
+      const spectacular = SPECTACULAR.includes(style);
 
       const alone = culprit || style === 'solo' || style === 'keeper_error' || how === 'penalty' || how === 'free_kick';
       const made = chance && chance.assistId !== goal.footballerId ? side.squad.find((player) => player.footballer.id === chance.assistId) ?? null : null;
@@ -220,6 +256,7 @@ export function tellMatch(input: {
         ...(reviewed ? { var: true, reason: reviewReason } : {}), ...(keeperUp ? { keeperUp: true } : {}),
         ...(culprit ? { ownGoal: true } : {}), ...(deflected ? { deflected: true } : {}), ...(style ? { style } : {}),
       });
+      if (chance && !keeperUp) cameFrom.set(goals[goals.length - 1], chance);
       if (culprit) {
         const blamed = mark(culprit.footballer.id);
         if (blamed) blamed.ownGoals = (blamed.ownGoals ?? 0) + 1;
@@ -249,7 +286,7 @@ export function tellMatch(input: {
         taken.add(chance.minute);
         events.push({
           minute: chance.minute, ...(chance.extra ? { extra: chance.extra } : {}), seatId: side.seat.seatId, type,
-          playerId: chance.shooterId, playerName: chance.shooterName, how: CHANCE_HOW[chance.kind],
+          playerId: chance.shooterId, playerName: chance.shooterName, how: CHANCE_HOW[chance.kind], ...route(chance),
           ...(type === 'save' ? { otherId: keeper?.footballer.id ?? null, otherName: keeper?.footballer.name ?? '' } : {}),
         });
       }
@@ -268,9 +305,10 @@ export function tellMatch(input: {
       const from = draw();
       // A penalty that is saved or put wide: rare, and only ever one of the chances that stayed out anyway.
       const spotKick = (type === 'save' || type === 'miss') && drama() < AUCTION2_DRAMA.penaltyNotScored;
+      const how: Auction2MatchEvent['how'] = spotKick ? 'penalty' : from < 0.12 ? 'free_kick' : from < 0.26 ? 'corner' : from < 0.45 ? 'long_shot' : 'open_play';
       events.push({
         minute, seatId: side.seat.seatId, type, ...named(by),
-        how: spotKick ? 'penalty' : from < 0.12 ? 'free_kick' : from < 0.26 ? 'corner' : from < 0.45 ? 'long_shot' : 'open_play',
+        how: by?.position === 'DEF' && NOT_FOR_DEFENDERS.includes(how) ? 'corner' : how,
         ...(type === 'save' ? { otherId: keeper?.footballer.id ?? null, otherName: keeper?.footballer.name ?? '' } : {}),
       });
     }
@@ -364,7 +402,7 @@ export function tellMatch(input: {
       otherId: goal.assistId ?? null, otherName: goal.assistName ?? '',
       ...(goal.var ? { var: true, ...(goal.reason ? { reason: goal.reason } : {}) } : {}), ...(goal.keeperUp ? { keeperUp: true } : {}),
       ...(goal.extra ? { extra: goal.extra } : {}), ...(goal.ownGoal ? { ownGoal: true } : {}),
-      ...(goal.deflected ? { deflected: true } : {}), ...(goal.style ? { style: goal.style } : {}),
+      ...(goal.deflected ? { deflected: true } : {}), ...(goal.style ? { style: goal.style } : {}), ...route(cameFrom.get(goal)),
     });
   }
   events.sort(byMinute);

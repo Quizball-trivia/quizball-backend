@@ -325,6 +325,7 @@ function playFixture(input: {
 
   return {
     ...result,
+    tactics: { home: home.tactic ?? 'balanced', away: away.tactic ?? 'balanced' },
     goals: story.goals,
     penalties,
     events: story.events,
@@ -401,7 +402,7 @@ function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auct
   const hot = input.hot ?? new Set<string>();
   const squadIds = new Set([home, away].flatMap((seat) => POSITION_GROUPS.flatMap((position) => seat.team.slots[position].map((footballer) => footballer.id))));
   return {
-    ...result, goals: story.goals, penalties, events: story.events, stats: story.stats, ...extras,
+    ...result, tactics: { home: home.tactic ?? 'balanced', away: away.tactic ?? 'balanced' }, goals: story.goals, penalties, events: story.events, stats: story.stats, ...extras,
     addedTime: [played.addedTime[0], Math.min(9, played.addedTime[1] + story.reviews + played.reds.length)],
     inForm: [...hot].filter((id) => squadIds.has(id)), players: story.players, manOfTheMatchId: story.manOfTheMatchId,
   };

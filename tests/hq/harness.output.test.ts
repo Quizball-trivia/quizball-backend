@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, holesToSay, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
-const { roomAt, stuckLines } = await import('../../src/modules/harness/harness.output.lines.js');
+const { roomAt, steady, stuckLines } = await import('../../src/modules/harness/harness.output.lines.js');
 const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
 type Evidence = Parameters<typeof outputOf>[0];
 type Seat = Parameters<typeof seatView>[0];
@@ -20,6 +20,13 @@ const seat = (s: Partial<Seat> = {}): Seat => ({
   id: 'moon-1', provider: 'codex', label: 'Moon', status: 'active', reserved_for_people: false, soft_pct: 90, state: 'ok', blocked_until: null, windows: {}, last_error: null, worked_at: ago(1), refused_at: null, ...s,
 });
 const checker = { slug: 'fact-checker', name: 'Fact Checker', status: 'active', provider: 'codex', alt_provider: null, alt_model: null, primary_account: 'moon-1', fallback_accounts: [], queued: 4, oldest: ago(30) };
+
+describe('a day missing between two others', () => {
+  it('is said at once when it is near, and a day later when it is far: HQ took a good day from there and makes a new one', () => {
+    const today = '2099-03-10', seen = new Map([['2099-03-20', ago(23)], ['2099-03-21', ago(25)]]);
+    expect(holesToSay(['2099-03-12', '2099-03-16', '2099-03-17', '2099-03-20', '2099-03-21'], seen, today, now)).toEqual(['2099-03-12', '2099-03-16', '2099-03-21']);
+  });
+});
 
 describe('when nothing comes out although it is wanted', () => {
   it('names the empty account and when it is back', () => {
@@ -504,13 +511,39 @@ describe('work that waits and does not get done', () => {
     expect(at(`blocked until ${ago(1).toISOString()}`)).toBeUndefined();
   });
 
+  it('takes "no reading" for an account nobody knows the room of, not for one that may not', () => {
+    expect(lines([kind({ words: ['waiting for an account: no reading'] })])).toMatchObject([{ cause: 'accounts', backAt: null }]);
+  });
+
+  it('says once that the accounts are empty, also when one has room for a moment in between', () => {
+    const empty = lines([kind({ words: put(claudeUsed) })]);
+    /** What is noted at each look, minutes after the first; and whether the alarm stands. */
+    const story = (looks: ReadonlyArray<readonly [minute: number, full: boolean]>) => {
+      let kept = new Map<string, Date>();
+      return looks.map(([minute, full]) => {
+        const at = new Date(now.getTime() + minute * 60_000);
+        const s = steady(full ? empty : [], kept, false, at);
+        kept = new Map(s.keys.map((k) => [k, kept.get(k) ?? at]));
+        return full ? 'empty' : s.eased ? 'eased' : 'over';
+      });
+    };
+    expect(story([[0, true], [10, false], [50, false], [60, true], [70, false], [125, false], [135, false], [140, false]])).toEqual(['empty', 'eased', 'eased', 'empty', 'eased', 'eased', 'over', 'over']);
+    expect(story([[0, false]])).toEqual(['over']);
+    const eased = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, accountsEased: ago(0.5).toISOString() }, [], now);
+    expect(eased).toMatchObject([{ key: 'accounts', level: 'orange', text: expect.stringContaining('have room again since 10 Mar 15:30') }]);
+  });
+
   it('is silent while more urgent work goes first, and said when that lasts', () => {
     const busy = machine({ atWork: 4.6 });
     // As on the nights of 27 to 30 December: all at work, and the readers wait for two or three hours.
-    expect(lines([kind(), kind({ kind: 'content_check', oldest: ago(2.6), done: ago(9) }), kind({ kind: 'goal_draw', words: ['waiting for an account (busy): cl-1: busy (2 running)'], done: ago(3) })], busy)).toEqual([]);
+    const behind = lines([kind(), kind({ kind: 'content_check', oldest: ago(2.6), done: ago(9) }), kind({ kind: 'goal_draw', words: ['waiting for an account (busy): cl-1: busy (2 running)'], done: ago(3) })], busy);
+    expect(behind.map((l) => l.cause)).toEqual(['turn', 'turn', 'turn']);
+    // Counted from when it is their turn: the hours an account was empty before are not the queue's.
+    const shown = (hours: number) => steady(behind, new Map(behind.map((l) => [`turn ${l.key}`, ago(hours)])), false, now).shown.length;
+    expect([steady(behind, new Map(), false, now).shown.length, shown(3.9), shown(4.1)]).toEqual([0, 0, 3]);
     expect(lines([kind({ done: ago(4.5) })], busy)).toMatchObject([{ cause: 'turn', why: expect.stringContaining('more urgent work goes first') }]);
     // Some were put off for an account, the others nobody has asked for yet: it is the queue.
-    expect(lines([kind({ words: put(claudeUsed), plain: ago(4) })], busy)).toEqual([]);
+    expect(lines([kind({ words: put(claudeUsed), plain: ago(4) })], busy)).toMatchObject([{ cause: 'turn' }]);
     expect(lines([kind({ words: put(claudeUsed), plain: ago(0.5) })], busy)).toMatchObject([{ cause: 'accounts' }]);
   });
 

@@ -10,7 +10,7 @@ const HOUR = 3_600_000;
 const WEEK = 7 * 24 * HOUR;
 /** Work is there and none of its kind was done for this long: said. */
 const QUIET_MS = HOUR;
-/** All agents are at work and more urgent work goes first: an ordinary evening. Said only when it lasts. */
+/** All agents are at work and more urgent work goes first: an ordinary evening, or the hours after an account came back. Said only when it lasts, counted from when it began. */
 const TURN_MS = 4 * HOUR;
 /** One job waits so long while others of its kind get done. */
 const OLD_MS = 24 * HOUR;
@@ -107,7 +107,7 @@ function readWord(word: string, seats: ReadonlyMap<string, SeatRow>, now: Date):
   const makers = [...new Set(full.flatMap((p) => { const s = seatOf(p); return s ? [AI_NAME[s.provider] ?? 'AI'] : []; }))].sort();
   if (full.length && full.every((p) => seatOf(p)?.state === 'auth')) return { cause: 'login', back: null, makers };
   // Without a reason for each account it is still an account it waits for.
-  if (full.length || !parts.length) {
+  if (full.length || !parts.length || parts.every((p) => p === 'no reading')) {
     const backs = full.filter((p) => seatOf(p)?.state !== 'auth').flatMap((p) => roomAt(p, seatOf(p), now) ?? []);
     return { cause: 'accounts', back: backs.length ? new Date(Math.min(...backs.map((b) => b.getTime()))) : null, makers };
   }
@@ -146,7 +146,7 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
       return of('accounts', `${nothing}, it waits for ${names}`, backs.length ? new Date(Math.min(...backs)) : null);
     }
     if (said('login').length && !inLine) return of('login', `${nothing}, its ${names} account has to log in again`);
-    if (inLine || said('turn').length) return quiet > TURN_MS || old ? of('turn', `${nothing}: more urgent work goes first. If it stays so, let more agents work at once or give them another account`) : [];
+    if (inLine || said('turn').length) return of('turn', `${nothing}: more urgent work goes first. If it stays so, let more agents work at once or give them another account`);
     if (words.length && !k.plain) return of('nobody', `${nothing}: none of its accounts may take it, or they are missing on the worker. Give its agent another account in HQ`);
     if (k.failed > 0) return of('fails', `${nothing}: ${jobs(k.failed)} failed in the last hour. HQ → Agents shows the error`);
     return of('stands', `${nothing}, although nothing keeps it. If it stays so, start the worker again on the HQ server`);
@@ -166,4 +166,19 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
     lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(first && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
   }
   return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime());
+}
+
+/** An account that has room for a moment and is full again is one story: the alarm ends when an hour went by without it. */
+const EASED_MS = HOUR;
+export interface Steady { shown: StuckLine[]; /** Since when no account is the reason any more, while the alarm still stands. */ eased: Date | null; /** What is so now, to be noted for the next look (harness.since.ts). */ keys: string[] }
+/** Pure: what is said of the lines now, given since when each thing was so. `also`: a game gets nothing for want of an account. */
+export function steady(lines: readonly StuckLine[], kept: ReadonlyMap<string, Date>, also: boolean, now: Date): Steady {
+  const since = (key: string) => now.getTime() - (kept.get(key) ?? now).getTime();
+  const turn = (l: StuckLine) => `turn ${l.key}`;
+  const empty = also || lines.some((l) => l.cause === 'accounts');
+  const eased = !empty && kept.has('accounts') && since('eased') <= EASED_MS ? kept.get('eased') ?? now : null;
+  return {
+    shown: lines.filter((l) => l.cause !== 'turn' || since(turn(l)) > TURN_MS), eased,
+    keys: [...lines.filter((l) => l.cause === 'turn').map(turn), ...(empty || eased ? ['accounts'] : []), ...(eased ? ['eased'] : [])],
+  };
 }

@@ -7,8 +7,9 @@ import { steadyCache } from '../hq/hq.cache.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { askedBefore, newQuestions, repeatsAmong } from '../sky-shot/sky-shot.repeats.js';
 import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
-import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
+import { DRAWN_GAMES, isDrawnGame, makerOf } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
+import { daysWithWeak } from './harness.days.judge.js';
 import { DAYS_AHEAD } from './harness.days.js';
 import { kickOffCopies } from './harness.kick-off-copies.js';
 import { dailyTypes } from './harness.daily-types.js';
@@ -16,7 +17,7 @@ import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { partsKeeper, type NotRead } from './harness.output.parts.js';
-import { NOT_CONTENT, PUT_OFF, readKinds, stuckLines, type StuckCause } from './harness.output.lines.js';
+import { NOT_CONTENT, PUT_OFF, readKinds, steady, stuckLines, type StuckCause } from './harness.output.lines.js';
 import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
@@ -163,7 +164,7 @@ export function outputOf(e: Evidence, down: ReadonlyMap<string, Why>, now: Date,
 
 /** Off the Play page: their days may end without a word. */
 const NOT_PLAYED: ReadonlySet<string> = new Set(['ultimo']);
-/** Games that deal a day themselves until HQ's switch is on: HQ's calendar is empty then, and players still have their day. */
+/** Games that deal a day themselves whenever none is stored, HQ's switch on or off: a day missing in HQ's calendar is none players miss. */
 const DEALS_ITSELF: ReadonlySet<string> = new Set(['card-detective']);
 /** Pure: whether HQ makes the days of this game. A game that deals itself counts only once its switch is really on. */
 export const hqMakesDays = (game: string, store: unknown): boolean => (DEALS_ITSELF.has(game) ? store === true : store !== false);
@@ -307,7 +308,7 @@ export interface RoomPoolStock {
   tierWant?: number;
 }
 /** `countedAt`: when the oldest of the slow numbers was counted, null when none is known (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
 
 /** Finished, and nobody took the last look for this long. */
 const LAST_LOOK_MS = HOUR;
@@ -471,8 +472,10 @@ const NEAR_MS = 90 * 60_000;
  * Pure: work waits only because the AI accounts are used up, or have used the share it may have: one alarm for all of it, under
  * one key for as long as anything waits, with when the first goes on. Red once a game gets nothing new because of it.
  */
-export function accountsAlarm(lines: readonly QueueView[], stopped: readonly OutputView[]): Alarm[] {
-  if (!lines.length && !stopped.length) return [];
+export function accountsAlarm(lines: readonly QueueView[], stopped: readonly OutputView[], eased: string | null = null): Alarm[] {
+  if (!lines.length && !stopped.length) {
+    return eased ? [{ key: 'accounts', name: 'AI accounts', level: 'orange', ...same(`AI accounts have room again since ${ge(eased)}, and the work that waited goes on. Nothing to do: this message ends when it stays so for an hour`) }] : [];
+  }
   const backs = lines.flatMap((l) => (l.backAt ? [l.backAt] : [])).sort();
   const first = backs[0];
   const later = (at: string | null) => (at && first && Date.parse(at) - Date.parse(first) > NEAR_MS ? `, again about ${ge(at)}` : !at && first ? ', nobody knows when it goes on' : '');
@@ -517,7 +520,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
     return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
   });
-  const accounts = accountsAlarm(waits.filter((q) => q.cause === 'accounts'), b.paused ? [] : b.outputs.filter((o) => o.state === 'stopped' && o.noAccount));
+  const accounts = accountsAlarm(waits.filter((q) => q.cause === 'accounts'), b.paused ? [] : b.outputs.filter((o) => o.state === 'stopped' && o.noAccount), b.paused ? null : b.accountsEased);
   const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', ...same(`${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it`) }));
   const { unfinished: open, lacks } = b.lists;
   if (lacks) lists.push({ key: 'list:lacks', name: 'List of footballers', level: 'red', ...same(lacks.list ? `No list of footballers has all its Russian, Greek and Arabic names. New days stay on ${lacks.list} (${lacks.games.join(', ')})` : `No list of footballers has all its Russian, Greek and Arabic names, so no new days come (${lacks.games.join(', ')})`) });
@@ -651,6 +654,28 @@ export async function readStoppedChecks(tx: Db): Promise<Array<{ game: string; n
   return rows.map((r) => ({ game: r.game, name: CHECK_NAMES[r.game]!, at: r.at.toISOString(), error: (r.error ?? '').slice(0, 200) }));
 }
 
+/** A day this far away may be missing between two others for so long: a good day went where players needed one (harness.days.spare.ts), and HQ makes a new one here. */
+const FAR_HOLE_DAYS = 7;
+const FAR_HOLE_MS = DAY;
+/** Pure: the holes a person must hear of. `since`: when each was seen first. */
+export const holesToSay = (holes: readonly string[], since: ReadonlyMap<string, Date>, today: string, now: Date): string[] => {
+  const far = new Date(Date.parse(`${today}T00:00:00Z`) + FAR_HOLE_DAYS * DAY).toISOString().slice(0, 10);
+  return holes.filter((d) => d < far || now.getTime() - (since.get(d)?.getTime() ?? now.getTime()) > FAR_HOLE_MS);
+};
+
+/** Days still to come that are stored with a weak puzzle, because no good day was left to take their place. */
+export async function readWeakDays(tx: Db, today: string): Promise<Array<{ game: string; label: string; days: string[] }>> {
+  const games = await tx<Array<{ game: string }>>`
+    SELECT DISTINCT game FROM harness.day_readings WHERE status = 'done' AND created_at > now() - interval '45 days' AND jsonb_array_length(coalesce(result->'kept', '[]')) > 0 ORDER BY 1`;
+  const out: Array<{ game: string; label: string; days: string[] }> = [];
+  for (const { game } of games) {
+    const maker = makerOf(game);
+    const days = maker ? [...await daysWithWeak(game, maker.table, undefined, tx)].filter((d) => d >= today).sort() : [];
+    if (days.length) out.push({ game, label: maker!.label, days });
+  }
+  return out;
+}
+
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
   const it = parts.look(today);
@@ -673,6 +698,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const lastLook = await read('last-look', 'the last look at new questions', readLastLook);
   // Switched off, nobody looks at the stored days, and an old list says nothing.
   const tooManyWrong = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? tooMany(tx, now) : null));
+  const weakDays = await read('weak-days', 'stored days with a weak puzzle', (tx) => readWeakDays(tx, today));
   const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
@@ -763,19 +789,30 @@ async function look(now: Date): Promise<OutputBoard> {
   const seats = (seatRows ?? []).map((s) => seatView(s, waits.get(s.id) ?? 0, now));
   const down = new Map([...without].map(([slug, mine]): [string, Why] => [slug, seatWords(mine.map((s) => seats.find((v) => v.id === s.id)!))]));
 
-  const gaps = new Map(PLAYED.flatMap((g) => { const d = days?.get(g.key); return d && (hqMakesDays(g.key, policy.get(`days.${g.key}.store`)) || !DEALS_ITSELF.has(g.key)) ? [[g.key, gapsOf(d.stored ?? [], today, d.playable, g)] as const] : []; }));
+  const gaps = new Map(PLAYED.flatMap((g) => { const d = days?.get(g.key); return d && !DEALS_ITSELF.has(g.key) ? [[g.key, gapsOf(d.stored ?? [], today, d.playable, g)] as const] : []; }));
+  const holes = [...gaps].flatMap(([key, g]) => (on(`days.${key}.store`) ? g.holes.map((d) => `${key} ${d}`) : []));
+  const holesSince = days ? (await it.read('holes', 'since when a day is missing', () => noteShort('holes', holes, [], now)))?.value : undefined;
+  for (const [key, g] of gaps) if (on(`days.${key}.store`)) gaps.set(key, { ...g, holes: holesToSay(g.holes, new Map(g.holes.flatMap((d) => { const at = holesSince?.get(`${key} ${d}`); return at ? [[d, at] as const] : []; })), today, now) });
   const outputs = found.map((e) => outputOf({ ...e, says: e.says || (blind(e) ? 'Why could not be read just now' : ''), jobsDone: jobs.get(e.key)?.done ?? 0, jobsFailed: jobs.get(e.key)?.failed ?? 0 }, down, now, gaps.get(e.key)));
-  const queues = work && seatRows && !switches?.paused
-    ? stuckLines(work.kinds, work.machine, seatRows, now).map(({ key, name, waiting, since, cause, backAt, kinds: of, why }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)) }))
+  const stuck = work && seatRows && !switches?.paused ? stuckLines(work.kinds, work.machine, seatRows, now) : null;
+  const noAccount = outputs.some((o) => o.state === 'stopped' && o.noAccount);
+  // Since when each of these is so. What could not be read changes nothing of it.
+  const calm = stuck && (await it.read('queues', 'since when work waits', async () => {
+    const said = steady(stuck, await shortly((tx) => sinceWhen(tx, 'queues')), noAccount, now);
+    return steady(stuck, await noteShort('queues', said.keys, [], now), noAccount, now);
+  }))?.value;
+  const queues = stuck
+    ? (calm?.shown ?? stuck.filter((l) => l.cause !== 'turn')).map(({ key, name, waiting, since, cause, backAt, kinds: of, why }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)) }))
     : [];
   if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > LAST_LOOK_MS) {
     queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), cause: 'stands', backAt: null, kinds: [], ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
   }
   const names = new Map([...PLAYED.map((g) => [g.key, NAMES[g.key] ?? g.label] as const), ...pools.map((e) => [e.key, e.name] as const)]);
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
-  const board = { paused: switches?.paused ?? false, outputs, seats, queues, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
+  const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
+  for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });
   // A check that switched itself off waits for a person, and nothing else tells it.
   for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });
   // The round of Kick Off copies has stopped itself: said first.

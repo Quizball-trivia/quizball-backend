@@ -107,6 +107,35 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect((await one('football-grid')).line).toMatchObject({ state: 'stopped', waiting: 9, waitingSince: '2099-03-02T04:00:00.000Z', since: '2099-03-02T04:00:00.000Z' });
   });
 
+  it('a day that a good spare one left is said a day later, a near one at once', async () => {
+    await db.sql`DELETE FROM name_chain_days WHERE day >= '2099-01-01'`;
+    await set('days.name-chain.store', true);
+    for (const [i, day] of ['2099-03-10', '2099-03-11', '2099-03-20', '2099-03-22'].entries()) await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES (${day}, ${9001 + i}, 1, '{"release":"moon","seed":1}')`;
+    const holes = async () => (await one('name-chain')).line.gaps!.holes;
+    expect(await holes()).toEqual(['2099-03-12', '2099-03-13', '2099-03-14', '2099-03-15', '2099-03-16']);
+    await db.sql`UPDATE harness.policies SET value = jsonb_set(value, '{of,name-chain 2099-03-21}', '"2099-03-09T10:00:00Z"') || '{"at": "2099-03-10T11:00:00Z"}' WHERE key = 'since.holes'`;
+    expect(await holes()).toEqual(['2099-03-12', '2099-03-13', '2099-03-14', '2099-03-15', '2099-03-16', '2099-03-21']);
+  });
+
+  it('Card Detective without a stored day today is no alarm: the game deals one itself', async () => {
+    await set('days.card-detective.store', true);
+    await db.sql`DELETE FROM card_detective_days WHERE day >= '2099-01-01'`;
+    expect((await one('card-detective')).board.alarms.filter((a) => /^(today|hole):card-detective/.test(a.key))).toEqual([]);
+  });
+
+  it('a stored day with a weak puzzle is said, until it is over', async () => {
+    await db.sql`DELETE FROM shared_player_days WHERE day >= '2099-01-01'`;
+    await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES ('2099-03-11', 9001, 77, '{}')`;
+    await db.sql`INSERT INTO harness.day_readings (game, status, made, seen, result, finished_at) VALUES ('shared-player', 'done', '[{"day":"2099-03-11","version":"77","items":[]}]', '', ${db.sql.json({ stored: ['2099-03-11'], again: [], kept: [{ day: '2099-03-11', key: 'k', text: 'Zorquib', reasons: ['dull'], doubt: '', why: '' }] })}, now())`;
+    const said = async () => (await one('pistas')).board.alarms.filter((a) => a.key.startsWith('weak-day:'));
+    expect(await said()).toMatchObject([{ key: 'weak-day:shared-player', level: 'orange', text: expect.stringMatching(/^Played for Both: 11 Mar has one weak puzzle\./) }]);
+    // Somebody gave the day another puzzle.
+    await db.sql`UPDATE shared_player_days SET content_version = 78 WHERE day = '2099-03-11'`;
+    expect(await said()).toEqual([]);
+    await db.sql`DELETE FROM shared_player_days WHERE day >= '2099-01-01'`;
+    await db.sql`DELETE FROM harness.day_readings`;
+  });
+
   it('a missing today is red although a later day came in a moment ago', async () => {
     await db.sql`DELETE FROM name_chain_days WHERE day >= '2099-01-01'`;
     await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2099-03-12', 9001, 1, '{"release":"moon","seed":1}')`;
@@ -198,6 +227,12 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       expect(told).toHaveLength(1);
       expect(ids.some((id) => told[0]!.text.includes(id))).toBe(false);
     } finally { mock.mockRestore(); }
+    // An account has room again: the same alarm says so for an hour, and does not go and come back.
+    await db.sql`UPDATE harness.jobs SET status = 'done', finished_at = now()`;
+    const later = async (at: string) => { output.clearCache(); return (await output.board(new Date(at))).alarms.filter((a) => a.key === 'accounts').map((a) => a.text); };
+    expect(await later('2099-03-10T12:10:00Z')).toEqual([expect.stringContaining('AI accounts have room again since 10 Mar 16:10')]);
+    expect(await later('2099-03-10T13:05:00Z')).toHaveLength(1);
+    expect(await later('2099-03-10T13:15:00Z')).toEqual([]);
   });
 
   it('while all agents are at work the lines behind them wait in silence for four hours', async () => {
@@ -206,7 +241,10 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker, status, started_at, ended_at) SELECT 'content-planner', 'claude', 'x', '1', 't', 'succeeded', t, t + interval '10 minutes' FROM generate_series(${new Date('2099-03-10T11:00:00Z')}::timestamptz, ${new Date('2099-03-10T11:50:00Z')}::timestamptz, interval '10 minutes') t, generate_series(1, 3)`;
     await job('refusal_read', 'refusal-reader-codex', '2099-03-10T09:00:00Z');
     expect((await one('pistas')).board.queues).toEqual([]);
-    await db.sql`UPDATE harness.jobs SET created_at = ${new Date('2099-03-10T07:30:00Z')}, not_before = ${new Date('2099-03-10T07:30:00Z')}`;
+    const note = async (of: Record<string, string>) => db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('since.queues', ${db.sql.json({ at: '2099-03-10T11:00:00Z', of })}, 'x') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+    expect(Object.keys((await db.sql<Array<{ value: { of: object } }>>`SELECT value FROM harness.policies WHERE key = 'since.queues'`)[0]!.value.of)).toEqual(['turn refused-answers']);
+    // It has been its turn for a while already.
+    await note({ 'turn refused-answers': '2099-03-10T07:55:00Z' });
     expect((await one('pistas')).board.queues).toMatchObject([{ agent: 'refused-answers', cause: 'turn' }]);
   });
 

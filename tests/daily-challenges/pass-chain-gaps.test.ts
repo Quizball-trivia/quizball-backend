@@ -164,4 +164,13 @@ describe('the pool, read again every ten minutes', () => {
     await dailyChallengesService.warmPassChainUniverse();
     expect((await judge('Nemo Vult')).status).toBe('unknown');
   });
+
+  it('is waited for by a puzzle whose players the held one lacks', async () => {
+    await dailyChallengesService.warmPassChainUniverse();
+    rows.players = [...players, man('new', 9, 'Nemo Vult', ['x'])];
+    await expect(judge('Eli Farr', 'new')).rejects.toThrow('Puzzle not found');
+    vi.setSystemTime(now += 11 * 60_000);
+    await dailyChallengesService.warmPassChainUniverse();
+    expect((await judge('Eli Farr', 'new')).status).toBe('linked');
+  });
 });

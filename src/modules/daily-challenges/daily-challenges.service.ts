@@ -947,6 +947,15 @@ async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Pro
   return held;
 }
 
+/** A puzzle can be newer than the held pool: when that lacks its players and is due to be read again, the next one is waited for. */
+async function passChainUniverseWith(holds: (pool: PassChainUniverse) => boolean, maxAgeMs?: number): Promise<PassChainUniverse> {
+  const held = await loadPassChainUniverse(maxAgeMs);
+  if (holds(held) || Date.now() - held.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return held;
+  // (Unless it just came.)
+  await loadPassChainUniverse();
+  return passChainUniverseLoading ?? passChainUniverseCache!;
+}
+
 async function readPassChainUniverse(): Promise<PassChainUniverse> {
   const read = ++passChainReads;
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
@@ -1350,7 +1359,7 @@ export const dailyChallengesService = {
     if (!question || question.type !== 'pass_chain') throw new NotFoundError('Puzzle not found');
     const payload = questionPayloadSchema.parse(question.payload);
     if (payload.type !== 'pass_chain') throw new NotFoundError('Puzzle not found');
-    const universe = await loadPassChainUniverse();
+    const universe = await passChainUniverseWith((pool) => pool.byId.has(body.fromPlayerId) && pool.byTm.has(payload.target_tm_id));
     const from = universe.byId.get(body.fromPlayerId);
     const target = universe.byTm.get(payload.target_tm_id);
     if (!from || !target) throw new NotFoundError('Puzzle not found');
@@ -1390,7 +1399,7 @@ export const dailyChallengesService = {
   /** The same judgement for a verified attempt: the chain's end and the target come from the attempt, not the browser. */
   async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; chain?: readonly string[]; text: string }, locale?: string) {
     // The caller warmed it before it took the lock of the attempt: one that expired since then is still good here.
-    const universe = await loadPassChainUniverse(2 * PASS_CHAIN_UNIVERSE_TTL_MS);
+    const universe = await passChainUniverseWith((pool) => pool.byId.has(input.fromPlayerId) && pool.byId.has(input.targetPlayerId), 2 * PASS_CHAIN_UNIVERSE_TTL_MS);
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');

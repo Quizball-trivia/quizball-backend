@@ -906,6 +906,30 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect(all).toHaveLength(3);
       });
 
+      it('one that is taken away everywhere while the list is being read is not shown, and the next one stands there', async () => {
+        await many(4);
+        await gate('spot_check');
+        const ids = await walk();
+        const db = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+        // The list is read, and waits; by the time its cards are read one of them is out.
+        await sql`ALTER FUNCTION harness.local_item_open(text, text, uuid) RENAME TO local_item_open_really`;
+        await sql.unsafe(`CREATE FUNCTION harness.local_item_open(g text, c text, q uuid) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock_shared(4711); RETURN harness.local_item_open_really(g, c, q); END $$`);
+        try {
+          await db`SELECT pg_advisory_lock(4711)`;
+          const reading = look({ find: ids[1] });
+          await vi.waitFor(async () => { expect(await db`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 4711 AND NOT granted`).toHaveLength(1); }, { timeout: 5000 });
+          await db`UPDATE harness.local_desk_cards SET out_at = now() WHERE question_id = ${ids[1]!}`;
+          await db`SELECT pg_advisory_unlock(4711)`;
+          const page = await reading;
+          expect(page.reviewQueue.map((c) => c.id)).toEqual([ids[0], ids[2], ids[3]]);
+          expect(on(page).id).toBe(ids[2]);
+        } finally {
+          await db.end();
+          await sql`DROP FUNCTION harness.local_item_open(text, text, uuid)`;
+          await sql`ALTER FUNCTION harness.local_item_open_really(text, text, uuid) RENAME TO local_item_open`;
+        }
+      });
+
       it('an undone decision is found by its question, wherever that stands by now, and said to be missing where it is not', async () => {
         await many(25);
         await gate('spot_check');

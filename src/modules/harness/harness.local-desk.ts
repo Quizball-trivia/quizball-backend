@@ -572,7 +572,7 @@ export const localDesk = {
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
                c.live_for_all, c.out_at, c.created_at, c.text_hash, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
-         WHERE c.market = ${selectedCountry} AND c.question_id = ANY(${sql.array(shownIds.map((x) => x.id))}::uuid[])
+         WHERE c.market = ${selectedCountry} AND c.out_at IS NULL AND c.question_id = ANY(${sql.array(shownIds.map((x) => x.id))}::uuid[])
          ORDER BY array_position(${sql.array(shownIds.map((x) => x.id))}::uuid[], c.question_id)`,
       () => loadAgent(policies),
       () => sql<Array<{ game: string; open_n: number; failed_n: number }>>`
@@ -678,7 +678,7 @@ export const localDesk = {
       failedTotal,
       /** The place in the list of the first card here, which of them is looked at, and whether the one to find is not in this list. */
       from,
-      index: Math.max(0, reviewQueue.findIndex((x) => x.id === page[place.index]?.id)),
+      index: Math.max(0, Math.min(shownIds.slice(0, place.index - from).filter((x) => reviewQueue.some((q) => q.id === x.id)).length, reviewQueue.length - 1)),
       missing: place.missing,
       hasMore: reviewTotal > from + reviewQueue.length,
       reviewCountsByCountry,

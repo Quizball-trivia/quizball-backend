@@ -15,7 +15,7 @@ describe('parts that stand alone', () => {
     const look = keeper.look('mon');
     expect(await look.read('moon', 'the moon', fails)).toEqual({ value: 7, at: new Date(first) });
     expect(await look.read('sun', 'the sun', fails)).toBeUndefined();
-    expect(look.notRead).toEqual([{ key: 'moon', name: 'the moon', at: first, core: true }, { key: 'sun', name: 'the sun', at: null, core: true }]);
+    expect(look.notRead).toEqual([{ key: 'moon', name: 'the moon', at: first }, { key: 'sun', name: 'the sun', at: null }]);
     expect(await keeper.look('tue').read('moon', 'the moon', fails)).toBeUndefined();
     pass(6 * HOUR);
     expect(await keeper.look('mon').read('moon', 'the moon', fails)).toBeUndefined();
@@ -49,5 +49,34 @@ describe('parts that stand alone', () => {
     keeper.clear(); end(5);
     expect((await late)?.value).toBe(5);
     expect(await keeper.look('mon').read('late', 'late', fails)).toBeUndefined();
+  });
+
+  it('waits for none longer than its time, also when the read keeps to no limit, and what comes later counts for nothing', async () => {
+    const keeper = partsKeeper({ eachMs: 520, allMs: 5_000 });
+    let end!: (n: number) => void;
+    const look = keeper.look('mon');
+    const began = performance.now();
+    expect(await look.read('moon', 'the moon', () => new Promise<number>((r) => { end = r; }))).toBeUndefined();
+    expect(performance.now() - began).toBeGreaterThan(500);
+    expect(look.notRead).toEqual([{ key: 'moon', name: 'the moon', at: null }]);
+    end(7);
+    await new Promise((r) => setImmediate(r));
+    expect(await keeper.look('mon').read('moon', 'the moon', fails)).toBeUndefined();
+    // One that fails after it was given up is nobody's error.
+    let no!: (e: Error) => void;
+    await keeper.look('mon').read('sun', 'the sun', () => new Promise<number>((_, r) => { no = r; }));
+    no(new Error('late'));
+    await new Promise((r) => setImmediate(r));
+  });
+
+  it('says when an answer out of a cache was really counted', async () => {
+    const { keeper, pass, at } = make();
+    const counted = Date.parse(at());
+    pass(60_000);
+    const from = { countedAt: (v: { at: number }) => v.at };
+    expect((await keeper.look('mon').read('moon', 'the moon', async () => ({ at: counted }), from))?.at.getTime()).toBe(counted);
+    const look = keeper.look('mon');
+    await look.read('moon', 'the moon', fails, from);
+    expect(look.notRead[0]!.at).toBe(new Date(counted).toISOString());
   });
 });

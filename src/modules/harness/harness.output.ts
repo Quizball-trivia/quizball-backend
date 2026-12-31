@@ -302,8 +302,8 @@ export interface RoomPoolStock {
   /** Minimum enabled items expected in each required tier. */
   tierWant?: number;
 }
-/** `countedAt`: when the slow numbers were counted (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
+/** `countedAt`: when the oldest of the slow numbers was counted, null when none is known (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
+export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
 
 /** A job this old waits for something that does not come by itself. */
 const OLD_JOB_MS = DAY;
@@ -564,22 +564,20 @@ const SUPPLY_MS = 2 * HOUR;
 const parts = partsKeeper({ eachMs: READ_MS, allMs: 45_000 });
 type Look = ReturnType<typeof parts.look>;
 
-/** The slow numbers, each on its own. `at`: when the oldest of the three that say what is short was read. */
+/** The slow numbers, each on its own and with its own time. */
 async function readSupply(look: Look, today: string) {
   const slow = { freshMs: SUPPLY_MS };
-  // Not needed to say what stands still: a malformed payload in one of them says nothing about the rest.
-  const extra = { ...slow, core: false };
   const types = await look.read('types', 'what the Daily Challenges are short of', async (ms) => [...(await bounded((tx) => dailyTypes.byKind(tx), ms)).values()].reduce((n, k) => n + k.waiting, 0), slow);
   const goals = await look.read('goals', 'the goals without a drawing', (ms) => bounded((tx) => goalBoards.undrawnCount(tx), ms), slow);
   const kickOff = await look.read('kick-off', 'what Kick Off is short of', (ms) => bounded(readShortage, ms), slow);
   const lists = await look.read('lists', 'the lists of names', (ms) => bounded((tx) => checkLists(today, tx), ms), slow);
   // The comparing runs in small steps outside the database.
-  const repeats = await look.read('repeats', 'repeated questions', async (ms) => { const at = await databaseNow(); return countRepeatsAsync(await bounded(readBankQuestions, ms), at); }, extra);
-  const roomPools = await look.read('room-pools', 'the stock of the rooms', (ms) => bounded(readRoomPools, ms), extra);
-  const trebleStale = isRoomGameEnabled('football_treble') ? await look.read('treble-stale', 'footballers of Football Treble who moved', (ms) => bounded((tx) => trebleMen.staleClubs(tx, today), ms), extra) : undefined;
-  const dailyPools = await look.read('daily-pools', 'the stock of Missing XI and Pass Chain', (ms) => readDailyPoolHealth((fn) => bounded(fn, ms)), extra);
-  const at = [types, goals, kickOff].flatMap((p) => (p ? [p.at.getTime()] : []));
-  return { types: types?.value, goals: goals?.value, kickOff: kickOff?.value, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, at: at.length ? new Date(Math.min(...at)) : null };
+  const repeats = await look.read('repeats', 'repeated questions', async (ms) => { const at = await databaseNow(); return countRepeatsAsync(await bounded(readBankQuestions, ms), at); }, slow);
+  const roomPools = await look.read('room-pools', 'the stock of the rooms', (ms) => bounded(readRoomPools, ms), slow);
+  const trebleStale = isRoomGameEnabled('football_treble') ? await look.read('treble-stale', 'footballers of Football Treble who moved', (ms) => bounded((tx) => trebleMen.staleClubs(tx, today), ms), slow) : undefined;
+  const dailyPools = await look.read('daily-pools', 'the stock of Missing XI and Pass Chain', (ms) => readDailyPoolHealth((fn) => bounded(fn, ms)), slow);
+  const at = [types, goals, kickOff, lists].flatMap((p) => (p ? [p.at.getTime()] : []));
+  return { types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
 }
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -589,7 +587,7 @@ const noteShort = (name: string, keys: readonly string[], unsure: readonly strin
   return noteSince(tx, name, [...keys, ...unsure.filter((k) => before!.has(k))], readAt);
 }).catch(async (error: unknown) => {
   logger.warn({ err: error, name }, 'Since when something is short could not be noted');
-  return shortly((tx) => sinceWhen(tx, name)).catch(() => new Map<string, Date>());
+  return shortly((tx) => sinceWhen(tx, name));
 });
 
 async function look(now: Date): Promise<OutputBoard> {
@@ -649,20 +647,24 @@ async function look(now: Date): Promise<OutputBoard> {
   const skyDays = runway?.find((r) => r.key === 'sky-shot');
   const skyWant = skyQuestionsWanted(skyDays?.daysLeft ?? 0, library?.unused ?? 0);
   const wants: Record<string, boolean> = {
-    'kick-off': (on('classic.kick_off.on') || on('content_write.zone_match.on')) && ((stock.kickOff ?? 0) > 0 || (kick?.waiting ?? 0) > 0),
-    'daily-challenges': on('types.on') && ((stock.types ?? 0) > 0 || (types?.waiting ?? 0) > 0),
-    'guess-the-goal': on('goals.on') && ((stock.goals ?? 0) > 0 || (goals?.waiting ?? 0) > 0),
+    'kick-off': (on('classic.kick_off.on') || on('content_write.zone_match.on')) && ((stock.kickOff?.value ?? 0) > 0 || (kick?.waiting ?? 0) > 0),
+    'daily-challenges': on('types.on') && ((stock.types?.value ?? 0) > 0 || (types?.waiting ?? 0) > 0),
+    'guess-the-goal': on('goals.on') && ((stock.goals?.value ?? 0) > 0 || (goals?.waiting ?? 0) > 0),
     'sky-shot-questions': skyWant !== null,
     'football-grid': (ttt?.waiting ?? 0) > 0,
     'refused-answers': on('refusals.on') && (refused?.waiting ?? 0) > 0,
     duels: on('duels.past_days'),
     'football-treble': isRoomGameEnabled('football_treble') && !men?.last,
   };
-  // Two notes: the slow numbers were read earlier than the rest, on every server at another time.
-  const slow = new Set(['kick-off', 'daily-challenges', 'guess-the-goal']);
-  const wanted = (isSlow: boolean) => Object.keys(wants).filter((k) => wants[k] && isKnown(k) && slow.has(k) === isSlow);
-  const unsure = (isSlow: boolean) => Object.keys(wants).filter((k) => !isKnown(k) && slow.has(k) === isSlow);
-  const short = new Map([...(stock.at ? await noteShort('short.slow', wanted(true), unsure(true), stock.at) : []), ...await noteShort('short', wanted(false), unsure(false), now)]);
+  // The slow numbers were read earlier than the rest, each at its own time and on every server at another: so each has its own note.
+  const slow: Record<string, Date | undefined> = { 'kick-off': stock.kickOff?.at, 'daily-challenges': stock.types?.at, 'guess-the-goal': stock.goals?.at };
+  const short = new Map<string, Date>();
+  const note = async (name: string, keys: readonly string[], readAt: Date) => {
+    const kept = await it.read(name, 'since when something is short', () => noteShort(name, keys.filter((k) => wants[k] && isKnown(k)), keys.filter((k) => !isKnown(k)), readAt));
+    for (const [k, at] of kept?.value ?? []) short.set(k, at);
+  };
+  for (const [key, readAt] of Object.entries(slow)) if (readAt) await note(`short.${key}`, [key], readAt);
+  await note('short', Object.keys(wants).filter((k) => !(k in slow)), now);
   const of = (key: string, l: LineRow | undefined, more: Omit<Evidence, keyof typeof base | 'key' | 'lastAt' | 'wantedSince'> & Partial<Evidence>): Evidence => ({
     ...base, key, lastAt: l?.last ?? null, waiting: l?.waiting ?? 0, waitingSince: l?.oldest ?? null, turnedDown: l?.down ?? 0,
     wantedSince: wants[key] ? (l?.begun ?? short.get(key) ?? now) : null, ...more,
@@ -715,7 +717,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   // The round of Kick Off copies has stopped itself: said first.
   if (stopped) alarms.unshift({ key: 'kick-off-copies', name: 'Kick Off', level: 'red', ...same(stopped) });
-  return { at: now.toISOString(), countedAt: (stock.at ?? now).toISOString(), ...board, alarms: [...alarms, ...notReadAlarm(board)] };
+  return { at: now.toISOString(), countedAt: stock.oldest?.toISOString() ?? null, ...board, alarms: [...alarms, ...notReadAlarm(board)] };
 }
 
 const queueWhy = (why: Why): Pick<QueueView, 'why' | 'plain'> => ({ why: why.text, plain: why.plain });
@@ -728,18 +730,22 @@ export function seatWords(seats: readonly SeatView[]): Why {
   return { text: `AI account ${seats.map((s) => s.name).join(', ')} ${rest}`, plain: `Its ${[...new Set(seats.map((s) => aiName(s.provider)))].join(' and ')} ${seats.length > 1 ? 'accounts' : 'account'} ${rest}` };
 }
 
-/** Pure: what nobody knows just now, in one line: the games by name, and what else is missing. */
+/** Pure: what could not be read just now, in one line: what nobody knows and the games that hang on it, and what is from before, with its time. */
 export function notReadAlarm({ notRead, unknown }: Pick<OutputBoard, 'notRead' | 'unknown'>): Alarm[] {
-  const lost = notRead.filter((p) => p.at === null);
-  if (!lost.length) return [];
-  const few = (names: string[]) => `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}`;
-  return [{ key: 'not-read', name: 'HQ', level: 'orange', ...same(`Not known just now: ${few(lost.map((p) => p.name))}.${unknown.length ? ` So nobody knows how it stands with ${few(unknown.map((g) => g.name))}.` : ''} HQ reads it again in a few minutes`) }];
+  if (!notRead.length) return [];
+  const few = (all: string[]) => { const names = [...new Set(all)]; return `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}`; };
+  const lost = notRead.flatMap((p) => (p.at === null ? [p.name] : []));
+  const older = notRead.flatMap((p) => (p.at === null ? [] : [`${p.name} (${ge(p.at)})`]));
+  const says = [
+    ...(lost.length ? [`Not known just now: ${few(lost)}`] : []), ...(unknown.length ? [`So nobody knows how it stands with ${few(unknown.map((g) => g.name))}`] : []),
+    ...(older.length ? [`Could not be read just now, so this is from before: ${few(older)}`] : []), 'HQ reads it again in a few minutes',
+  ];
+  return [{ key: 'not-read', name: 'HQ', level: 'orange', ...same(says.join('. ')) }];
 }
 
 /** Its waits are counted in hours. After a failure it rests, and so it does when something it rests on is missing. */
 const REST_MS = 2 * 60_000;
-const incomplete = (b: OutputBoard) => b.notRead.some((p) => p.core);
-const cache = steadyCache<OutputBoard>((b) => (incomplete(b) ? REST_MS : 10 * 60_000), REST_MS);
+const cache = steadyCache<OutputBoard>((b) => (b.notRead.length ? REST_MS : 10 * 60_000), REST_MS);
 /** The day the kept board is about: at 07:00 a new one opens, and yesterday's answer says nothing of it. */
 let boardDay = '';
 export const output = {
@@ -754,8 +760,9 @@ export const output = {
   /** What the content watch says on Telegram: no names of accounts, and nothing a program wrote in its own words. */
   async alarms(): Promise<{ at: string; alarms: Array<Pick<Alarm, 'key' | 'name' | 'level' | 'text'>> }> {
     const { at, alarms, notRead } = await output.board();
-    // The watch calls an alarm that is gone solved, so it is told nothing rather than half. (The same as when HQ is silent.)
-    if (notRead.some((p) => p.core && p.at === null)) throw new ExternalServiceError('Not everything that stands still could be read');
+    // The watch calls an alarm that is gone solved. Any part can raise one, and an older answer does not know what has
+    // happened since: unless all of it was read, the watch is told nothing. (The same as when HQ is silent.)
+    if (notRead.length) throw new ExternalServiceError('Not everything that stands still could be read just now');
     return { at, alarms: alarms.map((a) => ({ key: a.key, name: a.key.startsWith('seat:') ? 'AI account' : a.name, level: a.level, text: a.plain })) };
   },
   clearCache(): void { cache.clear(); parts.clear(); },

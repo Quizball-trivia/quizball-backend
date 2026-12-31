@@ -10,6 +10,7 @@ import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
+import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { partsKeeper } from './harness.output.parts.js';
 import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
@@ -55,9 +56,12 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 // classic_health scans 30 days of ranked match questions: reuse it for a minute.
 // Fourteen small max(day) reads: reuse them for five minutes.
 // Second-reader HQ counts run only while ON and are cached for a minute across polls.
-const runwayCache = ttlCache<string, Awaited<ReturnType<typeof dailyRunway>>>(300_000);
+/** An answer with the moment it was counted. */
+interface Counted<T> { at: number; value: T }
+const counted = async <T>(count: () => Promise<T>): Promise<Counted<T>> => { const at = Date.now(); return { at, value: await count() }; };
+const runwayCache = ttlCache<string, Counted<Awaited<ReturnType<typeof dailyRunway>>>>(300_000);
 const gapCache = ttlCache<string, Awaited<ReturnType<typeof harnessRepo.gptGap>>>(300_000);
-const healthCache = ttlCache<number, Awaited<ReturnType<typeof harnessRepo.classicHealth>>>(60_000);
+const healthCache = ttlCache<string, Counted<Awaited<ReturnType<typeof harnessRepo.classicHealth>>>>(60_000);
 /** The two slow reads of the overview: without them HQ still opens, on what was known before or without them. */
 const overviewParts = partsKeeper({ eachMs: 30_000, allMs: 60_000 });
 const secondReaderCache = ttlCache<string, { waiting: WaitingRow[]; setAside: SetAsideResult; timedOut: number }>(60_000);
@@ -122,12 +126,15 @@ function liveChecksOf(rows: Awaited<ReturnType<typeof harnessRepo.liveChecks>>) 
 export const harnessService = {
   async overview() {
     const cap = await harnessRepo.classicCap();
-    const slow = overviewParts.look(String(cap));
+    // At 07:00 a new day opens: what was counted before says nothing of it.
+    const day = releaseDay(new Date());
+    const slow = overviewParts.look(`${day}:${cap}`);
+    const really = { countedAt: (c: Counted<unknown>) => c.at };
     const [settings, accounts, agents, healthRead, stages, jobs, runs, events, policies, today, steering, live7d, liveToday, needsYou, recentLive, requests, activeCategories, contentEvents, proposals, asks, runwayRead, show, queue] = await Promise.all([
       harnessRepo.settings(),
       harnessRepo.accounts(),
       harnessRepo.agents(),
-      slow.read('health', 'what every category of Kick Off has', () => healthCache.get(cap, () => harnessRepo.classicHealth(cap))),
+      slow.read('health', 'what every category of Kick Off has', () => healthCache.get(`${day}:${cap}`, () => counted(() => harnessRepo.classicHealth(cap))), really),
       harnessRepo.stageCounts(),
       harnessRepo.jobCounts(),
       harnessRepo.recentRuns(),
@@ -144,11 +151,11 @@ export const harnessService = {
       harnessRepo.contentEvents(),
       harnessRepo.proposals(),
       harnessRepo.asks(),
-      slow.read('runway', 'how long the daily games last', () => runwayCache.get('daily', () => dailyRunway())),
+      slow.read('runway', 'how long the daily games last', () => runwayCache.get(day, () => counted(() => dailyRunway())), really),
       showPacks.state(),
       harnessRepo.queueNow(),
     ]);
-    const [health, runway] = [healthRead?.value ?? [], runwayRead?.value ?? []];
+    const [health, runway] = [healthRead?.value.value ?? [], runwayRead?.value.value ?? []];
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();

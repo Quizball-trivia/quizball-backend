@@ -138,6 +138,31 @@ describe('harness service (CMS Content tab)', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('keeps nothing of yesterday, and says when a number was really counted', async () => {
+    repo.classicCap.mockResolvedValue(4712);
+    const at = Date.parse('2027-03-10T02:50:00Z');
+    vi.useFakeTimers({ now: at, toFake: ['Date'] });
+    try {
+      await harnessService.overview();
+      // Half a minute later it comes out of the cache: that is no new count.
+      vi.setSystemTime(at + 30_000);
+      await harnessService.overview();
+      vi.setSystemTime(at + 5 * 60_000 + 1);
+      repo.classicHealth.mockRejectedValueOnce(new Error('down'));
+      vi.mocked(dailyRunway).mockRejectedValueOnce(new Error('down'));
+      const same = await harnessService.overview();
+      expect(same.notRead.map((p) => [p.key, p.at])).toEqual([['health', new Date(at).toISOString()], ['runway', new Date(at).toISOString()]]);
+      expect(same.runway).toHaveLength(1);
+      // Counted again at 06:59, and 07:01 in Georgia is a new day.
+      vi.setSystemTime(Date.parse('2027-03-10T02:59:00Z'));
+      expect((await harnessService.overview()).notRead).toEqual([]);
+      vi.setSystemTime(Date.parse('2027-03-10T03:01:00Z'));
+      vi.mocked(dailyRunway).mockRejectedValueOnce(new Error('down'));
+      const next = await harnessService.overview();
+      expect([next.runway, next.notRead]).toEqual([[], [{ key: 'runway', name: 'how long the daily games last', at: null }]]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('refuses settings and policy changes from non-owners', async () => {
     acting.member = { is_founder: false };
     await expect(harnessService.updateSettings({ paused: false }, 'u2')).rejects.toThrow(/Only the founder/);

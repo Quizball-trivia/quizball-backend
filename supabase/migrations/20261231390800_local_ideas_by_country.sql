@@ -76,10 +76,11 @@ END $$;
 
 -- From noon on (two hours after a late beginning): whose ideas should be here and are not, and why. 'no_worker': none that runs can
 -- make them. 'accounts', 'login': no AI account to do it. 'shut': HQ is paused or its runs are used up. 'tries': tried to the end.
--- 'waiting': being made, or waiting for its turn.
+-- 'waiting': being made, or waiting for its turn. 'none': the run for all of them brought nothing for this one.
 CREATE FUNCTION harness.local_ideas_missing(p_now timestamptz DEFAULT now()) RETURNS TABLE (country text, why text)
 LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT c, CASE
+      WHEN j.status = 'done' THEN 'none'
       WHEN j.error LIKE 'no proof of a subscription%' THEN 'login'
       WHEN j.error LIKE 'waiting for an account%' THEN 'accounts'
       WHEN j.status IN ('failed', 'cancelled') THEN 'tries'
@@ -90,7 +91,8 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
     FROM harness.local_idea_mornings m CROSS JOIN LATERAL unnest(m.countries) AS c
     LEFT JOIN harness.local_desk_jobs j ON j.kind = 'local_ideas' AND j.idea_day = m.day AND j.country IS NOT DISTINCT FROM CASE m.mode WHEN 'country' THEN c END
    WHERE m.day = (p_now AT TIME ZONE 'Asia/Tbilisi')::date AND harness.local_desk_orders_for() <> 'off'
-     AND p_now >= greatest((m.day + time '12:00') AT TIME ZONE 'Asia/Tbilisi', m.began_at + interval '2 hours') AND j.status IS DISTINCT FROM 'done'
+     AND p_now >= greatest((m.day + time '12:00') AT TIME ZONE 'Asia/Tbilisi', m.began_at + interval '2 hours') 
+     AND NOT (coalesce(j.status, '') = 'done' AND (m.mode = 'country' OR EXISTS (SELECT 1 FROM harness.local_desk_ideas i WHERE i.day = m.day AND i.country = c AND i.status <> 'no_seat')))
    ORDER BY 1
 $$;
 
@@ -211,9 +213,9 @@ BEGIN
 
   IF j.kind = 'local_ideas' THEN
     IF jsonb_array_length(p_result -> 'ideas') NOT BETWEEN 3 AND 5 THEN RAISE EXCEPTION 'a morning has 3 to 5 ideas'; END IF;
-    -- Only the countries it was asked about.
+    -- Only the countries it was asked about, and of those the ones it brought something for: the others keep what they have.
     v_asked := (SELECT countries FROM harness.local_idea_mornings WHERE day = j.idea_day);
-    UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new' AND country = ANY (v_asked);
+    UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new' AND country = ANY (v_asked) AND country IN (SELECT i ->> 'country' FROM jsonb_array_elements(p_result -> 'ideas') AS i);
     INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan)
     SELECT 'new', j.idea_day, i ->> 'country', i ->> 'topic', i || jsonb_build_object('game', j.game) FROM jsonb_array_elements(p_result -> 'ideas') AS i WHERE i ->> 'country' = ANY (v_asked);
     RETURN 'ok';

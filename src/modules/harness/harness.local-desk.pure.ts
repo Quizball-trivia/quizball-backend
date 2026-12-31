@@ -470,11 +470,11 @@ export function mapReviewToMark(body: LocalDeskReviewBody): {
 }
 
 /** Why a country has no new ideas by noon, as harness.local_ideas_missing says it. */
-export type IdeasMissingWhy = 'no_worker' | 'accounts' | 'login' | 'shut' | 'tries' | 'waiting';
+export type IdeasMissingWhy = 'no_worker' | 'accounts' | 'login' | 'shut' | 'tries' | 'waiting' | 'none';
 export interface IdeasMissing { country: string; why: IdeasMissingWhy }
 const MISSING_WORDS: Record<IdeasMissingWhy, string> = {
   no_worker: 'no agent that runs can make them: the agents have to be released or started again', accounts: 'the AI accounts are used up', login: 'an AI account has to be logged in again',
-  shut: 'HQ is paused, or its AI runs of the day are used up', tries: 'it was tried to the end and nothing usable came', waiting: 'they are still being made or wait for their turn',
+  shut: 'HQ is paused, or its AI runs of the day are used up', tries: 'it was tried to the end and nothing usable came', waiting: 'they are still being made or wait for their turn', none: 'the run for all countries brought none for it',
 };
 /** Pure: what HQ says of a morning that did not bring all its ideas; null when nothing is missing. */
 export function ideasMissingSays(missing: readonly IdeasMissing[]): string | null {

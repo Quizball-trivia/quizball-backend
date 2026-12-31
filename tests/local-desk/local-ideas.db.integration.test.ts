@@ -94,6 +94,16 @@ const KNOWS = [...GAMES, 'ideas:country'];
       expect((await news()).map((n) => `${n.country} ${n.status}`)).toEqual(['es new', 'ge expired', 'ge new', 'tr new']);
     });
 
+    it('one run for all that brings nothing for a country leaves its ideas open and does not call it done', async () => {
+      await sql`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan) SELECT 'new', current_date - 1, c, 'Tarnwick', ${sql.json({ ...idea(9), game: 'moneyDrop' } as never)} FROM unnest(ARRAY['ge', 'tr']) AS c`;
+      await beginMorning(sql, 'all', ['ge', 'tr']);
+      expect(await answer((await w.claim(KNOWS))!, [1, 2, 3, 4, 5].map((n) => idea(n)))).toBe('ok');
+      expect((await news()).map((n) => `${n.country} ${n.status}`)).toEqual(['ge expired', ...Array(5).fill('ge new'), 'tr new']);
+      const evening = sql`(((now() AT TIME ZONE 'Asia/Tbilisi')::date + 1)::timestamp AT TIME ZONE 'Asia/Tbilisi') - interval '1 minute'`;
+      await sql`UPDATE harness.local_idea_mornings SET began_at = now() - interval '1 day'`;
+      expect((await sql`SELECT country, why FROM harness.local_ideas_missing(${evening})`).map((m) => ({ ...m }))).toEqual([{ country: 'tr', why: 'none' }]);
+    });
+
     it('from noon on it says whose ideas did not come, and why', async () => {
       const { ideasMissing } = await import('../../src/modules/harness/harness.local-desk-orders.js');
       const missing = async (when: string) => Object.fromEntries((await sql<Array<{ country: string; why: string }>>`SELECT country, why FROM harness.local_ideas_missing(${when}::timestamptz)`).map((m) => [m.country, m.why]));

@@ -14,7 +14,7 @@ const KNOWS = [...GAMES, 'ideas:country'];
 /** Days from today, in the days of the games (UTC). */
 const on = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 const campaign = (from = 4, days = 3, over: Record<string, unknown> = {}) => ({
-  kind: 'campaign', country: 'ge', game: 'moneyDrop', starts: on(from), ends: on(from + days - 1), event: { what: 'Tarnwick plays Orvel', day: on(from + days - 1), url: 'https://orvel.example/calendar' },
+  kind: 'campaign', country: 'ge', game: 'moneyDrop', starts: on(from), ends: on(from + days - 1), event: { what: 'Tarnwick plays Orvel', day: on(from + days - 1), url: 'https://orvel.example/calendar', also: 'https://tarnwick.example/games' },
   days: Array.from({ length: days }, (_, i) => ({ day: on(from + i), game: 'moneyDrop', count: 2, difficulty: 'mixed', topic: `Old derbies ${i + 1}` })), clubs: ['Tarnwick', 'Orvel'],
   title: { en: 'Derby week', ka: 'დერბის კვირა' }, why: { en: 'The derby is near.', ka: 'დერბი ახლოსაა.' }, examples: idea(1).examples, topic: 'Old derbies', ...over,
 });

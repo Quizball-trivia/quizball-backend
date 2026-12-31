@@ -124,7 +124,7 @@ const day = z.string().regex(/^\d{4}-\d\d-\d\d$/);
 /** Questions over some days around a day in the country's calendar. `event`: that day, and the page on which code found it. */
 const campaignPlanSchema = z.object({
   kind: z.literal('campaign'), country: z.string().regex(/^[a-z]{2,8}$/), starts: day, ends: day,
-  event: z.object({ what: line(400), day, url: z.string().url().max(500) }),
+  event: z.object({ what: line(400), day, url: z.string().url().max(500), /** Of a match: the page of another website that says the same. */ also: z.string().url().max(500).optional() }),
   days: z.array(z.object({ day, game: z.enum(Object.keys(DESK_MAKERS) as [OrderableGame, ...OrderableGame[]]), count: z.number().int().min(1).max(3), difficulty: z.enum(['easy', 'medium', 'mixed']), topic: line(250) })).min(2).max(6),
   clubs: z.array(line(80)).max(4).default([]), title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });

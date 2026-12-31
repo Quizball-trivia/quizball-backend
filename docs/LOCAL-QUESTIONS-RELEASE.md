@@ -199,7 +199,8 @@ guests' migration `20261231390700`, nor that one of this: either may come first.
 
 1. Backend, then agents, then CMS, as above, all of it switched off. Wait until every older deployment is "Removed".
 2. `local_desk.ideas.by_country` has to be `true` already. Then `local_desk.ideas.campaigns` = `true`.
-3. The next morning `SELECT * FROM harness.local_big_days ORDER BY day` has days with the page that says each. Look at two of them.
+3. The next morning `SELECT * FROM harness.local_big_days ORDER BY day` has days with the page that says each. Look at two of them. A match
+   needs two pages of two websites, so with 8 pages a country and morning at most four matches are found; the card in HQ links both pages.
 
 A campaign takes its questions from the night's limit (`local_desk.per_night`), all at once, and not from the limit of its country.
 In a country whose gate is `wait_for_good` its questions need a Good before their day, like all others there.

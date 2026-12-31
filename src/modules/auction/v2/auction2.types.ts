@@ -114,6 +114,8 @@ export interface Auction2Goal {
   ownGoal?: boolean;
   deflected?: boolean;
   style?: Auction2GoalStyle;
+  /** Chance engine only: his side's tactic had the better of the other's, and this goal is what it is played for. */
+  tactic?: Exclude<AuctionTactic, 'manager'>;
 }
 
 /** What made a goal special, or scrappy. Spectacular ones need a good midfielder or forward. */
@@ -153,6 +155,8 @@ export interface Auction2MatchEvent {
   /** Chance engine only: what kind of open-play chance it was, and the flank it came down (none: the middle). */
   kind?: 'through_ball' | 'box' | 'cutback' | 'cross';
   channel?: 'left' | 'right';
+  /** A goal the side's tactic made: see Auction2Goal. */
+  tactic?: Exclude<AuctionTactic, 'manager'>;
   playerId: string | null;
   playerName: string;
   /** The assist for a goal; the goalkeeper for a save. */
@@ -258,6 +262,14 @@ export interface Auction2Fixture {
   manOfTheMatchId?: string | null;
   /** Final only, when it went to penalties: every kick in order. */
   shootout?: Auction2ShootoutKick[];
+  /** A match with a half-time break: the score and the numbers when it was reached. */
+  atBreak?: { home: number; away: number; stats: { home: Auction2MatchStats; away: Auction2MatchStats } };
+  /** What each side played after the break, once the managers have chosen and the second half has been played. */
+  secondHalfTactics?: { home: AuctionTactic; away: AuctionTactic };
+  /** Sent out while the second half has still to be decided: only the first is told here. */
+  firstHalfOnly?: true;
+  /** What its first half was played from. Never leaves the server. */
+  seed?: string;
 }
 
 export interface Auction2TableRow {

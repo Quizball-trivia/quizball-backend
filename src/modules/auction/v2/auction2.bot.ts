@@ -676,7 +676,7 @@ export function botLeagueEmote(state: Auction2MatchState, matchday: number | nul
 export const finalStartsMs = (state: Auction2MatchState, semisOnPenalties: boolean): number => {
   const matchdays = new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
   const timeline = auction2TimelineOf(state);
-  return auction2TournamentDurationMs(matchdays, false, state.transferWindow?.matchday ?? null, Boolean(state.tournament?.semis?.length), semisOnPenalties, timeline) - timeline.finalMs - timeline.awardsMs;
+  return auction2TournamentDurationMs(matchdays, false, state.transferWindow?.matchday ?? null, Boolean(state.tournament?.semis?.length), semisOnPenalties, timeline) - timeline.finalMs - (timeline.halfTimeMs ?? 0) - timeline.awardsMs;
 };
 /** Whether everybody has seen this matchday's results (null: the final is on). A match after a talk still to close (`nextTalk`: nextChangeMatchday) is only a forecast. */
 export function leagueSeen(state: Auction2MatchState, matchday: number | null, nextTalk: number | null, nowMs = Date.now()): boolean {

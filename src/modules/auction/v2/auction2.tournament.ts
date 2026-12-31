@@ -21,7 +21,7 @@ import {
   type Auction2Format,
 } from './auction2.constants.js';
 import { afterReds, engineOdds, engineShootout, engineSide, playEngineMatch, quickMatches, type Auction2Side, type Auction2SimMatch } from './auction2.match-engine.js';
-import { awardsOf, byMinute, CHANCE_HOW, shootoutKicks, tellMatch } from './auction2.matchstory.js';
+import { atBreakOf, awardsOf, byMinute, CHANCE_HOW, joinHalves, shootoutKicks, tellMatch } from './auction2.matchstory.js';
 import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle } from './auction2.managers.js';
 import { lineRatings } from './auction2.positions.js';
 import type {
@@ -255,6 +255,12 @@ function playFixture(input: {
   scoreOnly?: boolean;
   /** The squads as the chance engine reads them: it plays the match instead of the score model below. */
   engine?: EngineSquads;
+  /** Chance engine: the match has a half-time break. */
+  halfTime?: boolean;
+  /** The break is over: this match, its first half already shown, goes on with the tactics the managers have now. */
+  goesOn?: Auction2Fixture;
+  /** Points of help to one side in that second half, for the manager who stayed when he has to come back against one who quit. */
+  help?: { seatId: string; by: number };
 }): Auction2Fixture {
   if (input.engine) return playChanceFixture({ ...input, engine: input.engine });
   const { seed, fixtureId, stage, matchday, home, away } = input;
@@ -356,7 +362,9 @@ function engineSquads(seats: readonly AuctionPlayer[], academySeatId?: string): 
 function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auction2Fixture {
   const { fixtureId, stage, matchday, home, away, engine } = input;
   const seed = `${input.seed}|${fixtureId}`;
-  const homeSide = engine.sides.get(home.seatId)!, awaySide = engine.sides.get(away.seatId)!;
+  const { goesOn, help } = input;
+  const helped = (side: Auction2Side): Auction2Side => (help?.seatId === side.seatId ? { ...side, shape: side.shape + help.by } : side);
+  const homeSide = helped(engine.sides.get(home.seatId)!), awaySide = helped(engine.sides.get(away.seatId)!);
   let homeGoals: number, awayGoals: number;
   let played: Auction2SimMatch | null = null;
   let reds: readonly Auction2RedCard[];
@@ -366,7 +374,13 @@ function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auct
     if (!meet) engine.quick.set(key, meet = quickMatches(homeSide, awaySide));
     [homeGoals, awayGoals, reds] = meet(rng(seed));
   } else {
-    played = playEngineMatch({ home: homeSide, away: awaySide, seed });
+    // The first half is worked out again exactly as it was shown: the same squads, tactics and seed.
+    played = goesOn?.seed && goesOn.tactics
+      ? playEngineMatch({
+        home: { ...engine.sides.get(home.seatId)!, tactic: goesOn.tactics.home }, away: { ...engine.sides.get(away.seatId)!, tactic: goesOn.tactics.away },
+        seed: `${goesOn.seed}|${fixtureId}`, halfTime: { home: homeSide, away: awaySide, seed },
+      })
+      : playEngineMatch({ home: homeSide, away: awaySide, seed });
     ({ homeGoals, awayGoals, reds } = played);
   }
 
@@ -396,16 +410,19 @@ function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auct
 
   const lines = (seat: AuctionPlayer, other: AuctionPlayer) => withTactic(input.strengths.get(seat.seatId)!, seat.tactic, other.tactic, seat.manager?.style);
   const story = tellMatch({
-    seed: input.seed, fixture: result, home, away, homeLines: lines(home, away), awayLines: lines(away, home), reds: played.reds,
+    // (After a break the seed the first half was dressed with, so that nothing in it is told differently.)
+    seed: goesOn?.seed ?? input.seed, fixture: result, home, away, homeLines: lines(home, away), awayLines: lines(away, home), reds: played.reds,
     heat: input.grudge ? AUCTION2_DRAMA.grudgeHeat : 1, played,
   });
   const hot = input.hot ?? new Set<string>();
   const squadIds = new Set([home, away].flatMap((seat) => POSITION_GROUPS.flatMap((position) => seat.team.slots[position].map((footballer) => footballer.id))));
-  return {
+  const told: Auction2Fixture = {
     ...result, tactics: { home: home.tactic ?? 'balanced', away: away.tactic ?? 'balanced' }, goals: story.goals, penalties, events: story.events, stats: story.stats, ...extras,
     addedTime: [played.addedTime[0], Math.min(9, played.addedTime[1] + story.reviews + played.reds.length)],
     inForm: [...hot].filter((id) => squadIds.has(id)), players: story.players, manOfTheMatchId: story.manOfTheMatchId,
   };
+  if (goesOn) return joinHalves(goesOn, told);
+  return input.halfTime ? { ...told, atBreak: atBreakOf(told, played), seed: input.seed } : told;
 }
 
 /** Every pair once: for four teams, three matchdays of two games. Works for any even or odd count. The league plays it twice. */
@@ -491,7 +508,13 @@ export function playTournament(
   kept: readonly Auction2Fixture[] = [],
   /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
   calendarSeed: string = seed,
-  options?: { computeOdds?: boolean; computeStory?: boolean; scoreOnly?: boolean; teams?: Auction2TeamStrength[]; format?: Partial<Auction2Format> | null; chanceEngine?: boolean; engine?: EngineSquads }
+  options?: {
+    computeOdds?: boolean; computeStory?: boolean; scoreOnly?: boolean; teams?: Auction2TeamStrength[]; format?: Partial<Auction2Format> | null; chanceEngine?: boolean; engine?: EngineSquads;
+    /** The semi-finals and the final have a half-time break (chance engine only). */
+    halfTime?: boolean;
+    /** One of those breaks is over: the semi-finals or the final go on from their first half; semi-finals already over stand. */
+    afterBreak?: { stage: 'semi' | 'final'; semis?: readonly Auction2Fixture[]; final: Auction2Fixture };
+  }
 ): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const format = auction2FormatOf(seats.length, options?.format);
@@ -550,7 +573,7 @@ export function playTournament(
    * A knockout tie. When only one of the two managers is still at the table, the squad of the one who quit plays it
    * as an academy eleven and it is replayed until the manager who stayed has won: a quitter never goes through.
    */
-  const knockout = (fixtureId: string, stage: 'semi' | 'final', homeId: string, awayId: string) => {
+  const knockout = (fixtureId: string, stage: 'semi' | 'final', homeId: string, awayId: string, goesOn?: Auction2Fixture) => {
     const stayed = [homeId, awayId].filter((seatId) => !bySeat.get(seatId)?.forfeited);
     const walkover = stayed.length === 1 ? stayed[0] : null;
     const tieStrengths = new Map(strengths);
@@ -563,7 +586,7 @@ export function playTournament(
         if (tieEngine) tieEngine = engineSquads(seats, seatId);
       }
     }
-    const play = (tieSeed: string) => playFixture({
+    const play = (tieSeed: string, help?: number) => playFixture({
       seed: tieSeed,
       fixtureId,
       stage,
@@ -576,16 +599,21 @@ export function playTournament(
       computeStory: options?.computeStory,
       scoreOnly: options?.scoreOnly,
       engine: tieEngine,
+      halfTime: options?.halfTime,
+      goesOn,
+      ...(walkover && help ? { help: { seatId: walkover, by: help } } : {}),
     });
     let tie = play(seed);
-    for (let replay = 1; walkover && tie.winnerSeatId !== walkover && replay <= 500; replay++) tie = play(`${seed}|replay-${replay}`);
+    // (Far behind at the break against someone who quit, he is helped back into it a little more every time.)
+    for (let replay = 1; walkover && tie.winnerSeatId !== walkover && replay <= 500; replay++) tie = play(`${seed}|replay-${replay}`, goesOn ? replay * 0.01 : undefined);
     return tie;
   };
+  const { afterBreak } = options ?? {};
 
   // Five or six managers: 1st v 4th and 2nd v 3rd, the higher-placed side listed first; the winners meet in the final.
-  const semis = format.semis
-    ? [knockout('semi-1', 'semi', table[0].seatId, table[3].seatId), knockout('semi-2', 'semi', table[1].seatId, table[2].seatId)]
-    : null;
+  const semis = !format.semis ? null
+    : afterBreak?.semis ? (afterBreak.stage === 'semi' ? afterBreak.semis.map((tie) => knockout(tie.fixtureId, 'semi', tie.homeSeatId, tie.awaySeatId, tie)) : [...afterBreak.semis])
+    : [knockout('semi-1', 'semi', table[0].seatId, table[3].seatId), knockout('semi-2', 'semi', table[1].seatId, table[2].seatId)];
   const finalists = semis
     ? semis.map((tie) => tie.winnerSeatId!).sort((a, b) => table.findIndex((row) => row.seatId === a) - table.findIndex((row) => row.seatId === b))
     : [table[0].seatId, table[1].seatId];
@@ -594,7 +622,7 @@ export function playTournament(
     hot.clear();
     for (const tie of semis) for (const goal of tie.goals) if (goal.footballerId && !goal.ownGoal) hot.add(goal.footballerId);
   }
-  const final = knockout('final', 'final', finalists[0], finalists[1]);
+  const final = knockout('final', 'final', finalists[0], finalists[1], afterBreak?.stage === 'final' ? afterBreak.final : undefined);
 
   return {
     seed,

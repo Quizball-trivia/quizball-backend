@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AUCTION2_LINEUP_FORMATIONS, FORMATION_BY_NAME, POSITION_GROUPS } from '../../src/modules/auction/auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, FormationName } from '../../src/modules/auction/auction.types.js';
+import { atBreakOf } from '../../src/modules/auction/v2/auction2.matchstory.js';
 import {
   afterReds, engineExpectation, engineOdds, engineShootout, engineSide, playEngineMatch, quickMatches, type Auction2SimMatch,
 } from '../../src/modules/auction/v2/auction2.match-engine.js';
@@ -115,7 +116,14 @@ describe('auction 2.0 chance engine', () => {
 
   it('leaves the first half as it was when a half-time talk changes the second', () => {
     const input = { home: side('h', 85), away: side('a', 85), seed: 'talk' };
-    const before = playEngineMatch(input), after = playEngineMatch({ ...input, halfTime: { home: 'aggressive', seed: 'secret' } });
+    const before = playEngineMatch(input), after = playEngineMatch({ ...input, halfTime: { home: { ...input.home, tactic: 'aggressive' }, seed: 'secret' } });
+    expect(after.halfTimePossession).toBe(before.halfTimePossession);
+    // What the break shows of the ball is the first half's, whatever the whole match came to.
+    const row = { shots: 0, shotsOnTarget: 0, corners: 0, saves: 0, fouls: 0, offsides: 0, yellowCards: 0, passes: 0, tackles: 0 };
+    const shown = [35, 50, 74].map((possession) => atBreakOf({
+      homeSeatId: 'h', awaySeatId: 'a', events: [], stats: { home: { ...row, possession }, away: { ...row, possession: 100 - possession } },
+    } as unknown as Auction2Fixture, before).stats);
+    for (const stats of shown) expect([stats.home.possession, stats.away.possession]).toEqual([before.halfTimePossession, 100 - before.halfTimePossession]);
     const first = (match: Auction2SimMatch) => match.chances.filter((chance) => chance.minute <= 45);
     expect(first(after)).toEqual(first(before));
     expect(after.halfTime).toEqual(before.halfTime);

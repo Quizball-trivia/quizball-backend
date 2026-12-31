@@ -140,6 +140,11 @@ export interface Auction2Timeline {
   finalMs: number;
   /** Added only when the final goes to penalties. */
   shootoutMs: number;
+  /**
+   * The break in the middle of the semi-finals and of the final, in which the managers playing them may change their tactic.
+   * Only on a match of the chance engine, which can play a second half again. Absent: no break.
+   */
+  halfTimeMs?: number;
   /** Champion, player of the tournament, top scorer, golden glove: how long they are shown before the match closes. */
   awardsMs: number;
   /** How fast a friendly table's host has set the league to play: the lengths above are already the shorter ones. Absent: 1. */
@@ -154,7 +159,7 @@ export const AUCTION2_TOURNAMENT_TIMELINE: Auction2Timeline = {
   introMs: 26_000,
   marketMs: 12_000,
   // (The first few seconds of a match are the kick-off: both tactics, and who has the edge.)
-  matchdayMs: 44_000,
+  matchdayMs: 42_000,
   tableMs: 7_000,
   changeAfterMatchday: 1,
   changeEvery: true,
@@ -165,6 +170,11 @@ export const AUCTION2_TOURNAMENT_TIMELINE: Auction2Timeline = {
   shootoutMs: 40_000,
   awardsMs: 0,
 };
+
+/** The half-time break of the semi-finals and the final: a look at the first half, and about ten seconds to choose. */
+export const AUCTION2_HALF_TIME_MS = 12_000;
+/** How much of a match's time its first half takes when there is a break in the middle. */
+export const AUCTION2_FIRST_HALF = 0.5;
 
 /** The timetable of a league that started before timetables were written into the match (before 2026-12-24). */
 export const AUCTION2_TIMELINE_LEGACY: Auction2Timeline = { ...AUCTION2_TOURNAMENT_TIMELINE, matchdayMs: 40_000, semiMs: 40_000, finalMs: 60_000, changeMs: 7_000, awardsMs: 14_000 };
@@ -186,7 +196,7 @@ const transferExtraMs = (transferAfter: number | null | undefined, t: Auction2Ti
 export function auction2TournamentDurationMs(leagueMatchdays: number, finalOnPenalties = false, transferAfter: number | null = null, semis = false, semisOnPenalties = false, t: Auction2Timeline = AUCTION2_TOURNAMENT_TIMELINE): number {
   // A semi-final level after ninety minutes has its shootout played out (both at once) before the final.
   return t.introMs + (t.matchdayMs + t.tableMs) * leagueMatchdays + auction2ChangeWindows(leagueMatchdays, t) * t.changeMs
-    + (semis ? t.semiMs + (semisOnPenalties ? t.shootoutMs : 0) : 0) + t.finalMs
+    + (semis ? t.semiMs + (t.halfTimeMs ?? 0) + (semisOnPenalties ? t.shootoutMs : 0) : 0) + t.finalMs + (t.halfTimeMs ?? 0)
     + (finalOnPenalties ? t.shootoutMs : 0) + t.awardsMs + transferExtraMs(transferAfter, t);
 }
 
@@ -205,6 +215,21 @@ export function auction2ChangeWindowMs(
   const opensMs = t.introMs + (t.matchdayMs + t.tableMs) * matchday + t.changeMs * (matchday - t.changeAfterMatchday)
     + (transferAfter && matchday > transferAfter ? transferExtraMs(transferAfter, t) : 0);
   return { opensMs, closesMs: opensMs + (transferAfter === matchday ? t.transferMs : t.changeMs) };
+}
+
+/** When the half-time break of the semi-finals or the final opens and closes, in milliseconds after the replay started. */
+export function auction2HalfTimeWindowMs(
+  stage: 'semi' | 'final',
+  leagueMatchdays: number,
+  options: { transferAfter?: number | null; semis?: boolean; semisOnPenalties?: boolean },
+  t: Auction2Timeline
+): { opensMs: number; closesMs: number } {
+  const league = auction2ChangeWindowMs(leagueMatchdays, options.transferAfter ?? null, t).closesMs;
+  const halfTimeMs = t.halfTimeMs ?? 0;
+  const opensMs = stage === 'semi'
+    ? league + t.semiMs * AUCTION2_FIRST_HALF
+    : league + (options.semis ? t.semiMs + halfTimeMs + (options.semisOnPenalties ? t.shootoutMs : 0) : 0) + t.finalMs * AUCTION2_FIRST_HALF;
+  return { opensMs, closesMs: opensMs + halfTimeMs };
 }
 
 /** The speeds the host of a friendly table can play the league at. Ranked always plays at 1. */
@@ -238,8 +263,10 @@ function auction2Stages(
     stages.push(t.matchdayMs, t.tableMs);
     if (matchday >= t.changeAfterMatchday) stages.push(options.transferAfter === matchday ? t.transferMs : t.changeMs);
   }
-  if (options.semis) stages.push(t.semiMs, options.semisOnPenalties ? t.shootoutMs : 0);
-  stages.push(t.finalMs, options.finalOnPenalties ? t.shootoutMs : 0, t.awardsMs);
+  // Two halves and the break between them, which is as long at every speed.
+  const halves = (ms: number) => [ms * AUCTION2_FIRST_HALF, t.halfTimeMs ?? 0, ms * (1 - AUCTION2_FIRST_HALF)];
+  if (options.semis) stages.push(...halves(t.semiMs), options.semisOnPenalties ? t.shootoutMs : 0);
+  stages.push(...halves(t.finalMs), options.finalOnPenalties ? t.shootoutMs : 0, t.awardsMs);
   return stages;
 }
 

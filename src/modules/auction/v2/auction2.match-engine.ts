@@ -3,7 +3,7 @@ import { POSITION_GROUPS } from '../auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, PositionGroup } from '../auction.types.js';
 import { AUCTION2_ACADEMY_RATING, AUCTION2_DEFAULT_RATING, AUCTION2_RED, AUCTION2_TACTIC_EFFECT } from './auction2.constants.js';
 import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle, type Auction2ManagerStyle } from './auction2.managers.js';
-import { AUCTION2_PLAYER_TYPES, isAuction2PlayerType, type Auction2Attributes, type Auction2PlayerType } from './auction2.player-types.js';
+import { AUCTION2_PLAYER_TYPES, AUCTION2_TYPE_CHANCES, isAuction2PlayerType, type Auction2Attributes, type Auction2PlayerType } from './auction2.player-types.js';
 import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
 
 /**
@@ -19,10 +19,10 @@ import { AUCTION2_OUT_OF_POSITION_PENALTY, arrangeLine, slotsOf, type Auction2Po
  * score model in auction2.tournament.ts.
  */
 
-/** Calibrated on 5,000 simulated ranked auctions (scripts in output/auction-engine): change nothing here without running them again. */
+/** Calibrated on 5,000 simulated ranked auctions, player types included (scripts in output/auction-engine): change nothing here without running them again. */
 export const AUCTION2_ENGINE = {
   /** Chances per side per minute at level strength. */
-  chances: 0.095,
+  chances: 0.093,
   /** What one rating point is worth, in log chances or log conversion, to the side that has it. */
   duel: 0.132,
   duelFinish: 0.1,
@@ -257,6 +257,11 @@ function without(side: Auction2Side, index: number): Auction2Side {
   };
 }
 
+type OrdinaryTactic = Exclude<AuctionTactic, 'manager'>;
+/** What each tactic is played for: on the counter behind their line, going forward with bodies in the box, balanced by playing through. */
+const PLAYED_FOR: Record<OrdinaryTactic, ReadonlySet<Auction2ChanceKind>> = {
+  counter: new Set(['through_ball', 'cutback']), aggressive: new Set(['box', 'cross', 'corner']), balanced: new Set(['through_ball', 'box', 'cutback']),
+};
 const BEATS: Partial<Record<AuctionTactic, AuctionTactic>> = { aggressive: 'balanced', balanced: 'counter', counter: 'aggressive' };
 
 /** What a side's tactic or its manager's style gives it, against what the other side plays. */
@@ -314,7 +319,8 @@ function goalChance(kind: Auction2ChanceKind, player: Fielded, keeper: number, f
   const skill = headed(kind) ? player.head : player.finish;
   const reference = headed(kind) ? -1 : -1.5;
   const factor = Math.exp(soft(E.finishing * (skill - reference) - E.keeping * keeper - (E.finishing - E.keeping) * LEVEL_RATING, E.finishCap));
-  return Math.min(0.72, WORTH[kind] * factor * (kind === 'corner' || kind === 'free_kick' ? 1 : finish));
+  // (A shot from distance is a skill of its own, on top of what any finisher can do.)
+  return Math.min(0.72, WORTH[kind] * factor * (kind === 'long_shot' ? Math.exp(player.attributes.distance * 0.06) : 1) * (kind === 'corner' || kind === 'free_kick' ? 1 : finish));
 }
 /** Where a rating stops cancelling out: finishing and goalkeeping are not worth the same per point. */
 const LEVEL_RATING = 85;
@@ -335,7 +341,8 @@ function shooters(side: Auction2Side, kind: Auction2ChanceKind, channel: Channel
           // Nobody leaves a shot from distance to a defender.
           : kind === 'long_shot' ? (player.line === 'DEF' ? 0 : role.shoots * (0.5 + role.control) * (0.15 + at[channel]) * good)
             : role.shoots * (0.15 + at[channel]) * good;
-    total += weight;
+    // What kind of player he is: a poacher is found in the box, a sprinter behind the line.
+    total += weight * (kind === 'penalty' || kind === 'free_kick' ? 1 : AUCTION2_TYPE_CHANCES[player.type]?.[kind] ?? 1);
     return total;
   });
   return { weights, total };
@@ -348,7 +355,7 @@ function takerBy(side: Auction2Side, worth: (player: Fielded) => number): Fielde
   return best;
 }
 const penaltyTaker = (side: Auction2Side) => takerBy(side, (player) => player.finish);
-const freeKickTaker = (side: Auction2Side) => takerBy(side, (player) => player.rating + player.attributes.creating + player.attributes.finishing);
+const freeKickTaker = (side: Auction2Side) => takerBy(side, (player) => player.rating + player.attributes.creating + player.attributes.finishing + player.attributes.distance * 0.5);
 
 interface Pair {
   home: Auction2Side; away: Auction2Side;
@@ -424,6 +431,8 @@ export interface Auction2Chance {
   assistName: string;
   /** How likely it was to go in. */
   expected: number;
+  /** The side's tactic has the better of the other's, and this is the kind of chance it is played for. */
+  tactic?: OrdinaryTactic;
   outcome: 'goal' | 'save' | 'miss' | 'block' | 'woodwork';
 }
 
@@ -435,6 +444,8 @@ export interface Auction2SimMatch {
   homeGoals: number;
   awayGoals: number;
   halfTime: [number, number];
+  /** The home side's share of the ball in the first half (%): it must not depend on a second half nobody has seen. */
+  halfTimePossession: number;
   /** Every chance of the match in order, the goals among them. */
   chances: Auction2Chance[];
   reds: Auction2EngineRed[];
@@ -495,14 +506,14 @@ function assistFor(side: Auction2Side, shooter: Fielded, kind: Auction2ChanceKin
   return total > 0 ? side.players[landing(weights, total, who)] : null;
 }
 
-/** The tactics a talk at half-time leaves both sides with. */
-export interface Auction2HalfTime { home?: AuctionTactic; away?: AuctionTactic }
+/** The sides as they come back out after a talk at half-time: the same players, with the tactic chosen there. */
+export interface Auction2HalfTime { home?: Auction2Side; away?: Auction2Side }
 
 export interface Auction2MatchInput {
   home: Auction2Side;
   away: Auction2Side;
   seed: string;
-  /** After a half-time talk: the tactics from then on, and a seed no client has seen. The first half stands as it was. */
+  /** After a half-time talk: the sides from then on, and a seed no client has seen. The first half stands as it was. */
   halfTime?: Auction2HalfTime & { seed?: string };
 }
 
@@ -549,6 +560,7 @@ export function playEngineMatch(input: Auction2MatchInput): Auction2SimMatch {
       minute, ...(extra > 0 ? { extra } : {}), seatId: side.seatId, kind, channel: CHANNEL_NAMES[channel],
       shooterId: shooter.footballerId, shooterName: shooter.name, assistId: maker?.footballerId ?? null, assistName: maker?.name ?? '',
       expected: Math.round(expected * 1000) / 1000,
+      ...(side.tactic !== 'manager' && BEATS[side.tactic] === other.tactic && PLAYED_FOR[side.tactic].has(kind) ? { tactic: side.tactic } : {}),
       outcome: scored ? 'goal' : how < 0.3 ? 'save' : how < 0.69 ? 'miss' : how < 0.97 || kind === 'penalty' ? (kind === 'penalty' ? 'save' : 'block') : 'woodwork',
     });
   };
@@ -557,9 +569,12 @@ export function playEngineMatch(input: Auction2MatchInput): Auction2SimMatch {
   for (let minute = 1; minute <= 45; minute++) playMinute(minute, 0, first);
   for (let extra = 1; extra <= addedTime[0]; extra++) playMinute(45, extra, first);
   halfTime = [goals[0], goals[1]];
+  const halfTimePossession = Math.round((ball / minutes) * 100);
   if (input.halfTime) {
-    if (input.halfTime.home) sides[0] = { ...sides[0], tactic: input.halfTime.home };
-    if (input.halfTime.away) sides[1] = { ...sides[1], tactic: input.halfTime.away };
+    [input.halfTime.home, input.halfTime.away].forEach((back, index) => {
+      // Whoever was sent off before the break stays off.
+      if (back) sides[index] = off[index] ? without(back, reds[index]!.index) : back;
+    });
     pair = pairOf(sides[0], sides[1]);
   }
   const second = rng(`${input.halfTime?.seed ?? seed}|engine|second`);
@@ -580,7 +595,7 @@ export function playEngineMatch(input: Auction2MatchInput): Auction2SimMatch {
     };
   };
   return {
-    homeGoals: goals[0], awayGoals: goals[1], halfTime, chances, addedTime, stats: { home: statsOf(0), away: statsOf(1) },
+    homeGoals: goals[0], awayGoals: goals[1], halfTime, halfTimePossession, chances, addedTime, stats: { home: statsOf(0), away: statsOf(1) },
     reds: reds.flatMap((red) => { if (!red) return []; const { index: _, ...card } = red; return [card]; }).sort((a, b) => a.minute - b.minute),
   };
 }

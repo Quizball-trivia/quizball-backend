@@ -338,11 +338,12 @@ export async function keepDaysAhead(): Promise<number> {
 }
 
 /** Pure: what HQ hears of a round: what was added, how many of the days it should keep are there, and what the rest waits for. */
-export function sayDays({ built, left, missing }: Pick<BuildOutcome, 'built' | 'left' | 'missing'>, ahead: number): string {
+export function sayDays({ built, left, missing, repeats = [] }: Pick<BuildOutcome, 'built' | 'left' | 'missing'> & { repeats?: string[] }, ahead: number): string {
   const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
+  const same = repeats.length ? `. Left out, they ask what a day or a show asked already: ${repeats.join(', ')}` : '';
   const added = built ? `Added ${days(built)}. ` : '';
   if (missing === 0) return `${added}All ${ahead} days ahead are ready`;
-  return `${added}${ahead - missing} of ${ahead} days ahead are ready. Ready questions still missing for ${days(missing)}: ${missing * rules.KICKS_PER_DAY - left}`;
+  return `${added}${ahead - missing} of ${ahead} days ahead are ready. Ready questions still missing for ${days(missing)}: ${missing * rules.KICKS_PER_DAY - left}${same}`;
 }
 
 function startKeepingDays(): void {

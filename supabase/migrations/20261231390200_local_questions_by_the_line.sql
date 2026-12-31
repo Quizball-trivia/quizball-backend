@@ -64,12 +64,12 @@ LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
 $$;
 CREATE FUNCTION harness.local_seen_hash(p_en jsonb, p_ka jsonb) RETURNS text
 LANGUAGE sql IMMUTABLE SET search_path = '' AS $$ SELECT md5(p_en::text || p_ka::text) $$;
--- The text of a question as it is now, in the bank or on the desk's own shelf.
+-- The text of a question as it is now, in the bank, else on the desk's own shelf.
 CREATE FUNCTION harness.local_text_now(p_question uuid) RETURNS text
 LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT harness.local_seen_hash(harness.local_card_text(t.prompt, t.payload, 'en'), harness.local_card_text(t.prompt, t.payload, 'ka'))
-    FROM (SELECT q.prompt, p.payload FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id WHERE q.id = p_question
-          UNION ALL SELECT d.prompt, jsonb_build_object('type', 'mcq_single', 'options', d.options) FROM harness.local_desk_questions d WHERE d.id = p_question) AS t LIMIT 1
+    FROM (SELECT 1 AS n, q.prompt, p.payload FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id WHERE q.id = p_question
+          UNION ALL SELECT 2, d.prompt, jsonb_build_object('type', 'mcq_single', 'options', d.options) FROM harness.local_desk_questions d WHERE d.id = p_question) AS t ORDER BY t.n LIMIT 1
 $$;
 
 -- Which text somebody's word is about. Null: said on a server from before this, and a "good" without it opens nothing.
@@ -112,8 +112,9 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
     SELECT EXISTS (SELECT 1 FROM public.daily_home_items h JOIN public.questions q ON q.id = h.question_id
                     WHERE h.challenge_type = p_game AND h.market = p_country AND h.question_id = p_question AND h.ready_at IS NOT NULL AND h.out_at IS NULL
                       AND q.status = 'published' AND (q.visibility = 'local' OR (q.visibility = 'public' AND q.ranked_eligible)))
+        -- On the desk's own shelf, and only there: of one that is in the bank too, the bank says whether it is still in.
         OR EXISTS (SELECT 1 FROM harness.local_desk_questions d JOIN harness.local_desk_cards c ON c.question_id = d.id AND c.market = d.country AND c.challenge_type = d.game AND c.out_at IS NULL
-                    WHERE d.id = p_question AND d.game = p_game AND d.country = p_country AND d.state = 'ready') AS yes),
+                    WHERE d.id = p_question AND d.game = p_game AND d.country = p_country AND d.state = 'ready' AND NOT EXISTS (SELECT 1 FROM public.questions q WHERE q.id = d.id)) AS yes),
   word AS (
     SELECT (SELECT m.mark FROM harness.content_marks m WHERE m.game = 'local-' || p_game AND m.shelf = 'home:' || p_country AND m.item_id = p_question::text
                AND (m.mark <> 'good' OR m.text_seen = harness.local_text_now(p_question)) ORDER BY m.marked_at DESC, m.mark LIMIT 1) AS last)

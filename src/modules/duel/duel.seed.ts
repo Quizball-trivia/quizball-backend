@@ -110,7 +110,7 @@ export async function findDailyOverlap(sql: Sql, game: DuelGameId, rows: PoolRow
   if (game === 'minuto') return { overlapping: await minutoDailyOverlap(sql, rows) };
   if (game === 'pistas') {
     const days = await sql<Array<{ rounds: Array<{ answer: { display: Record<string, string>; accepted: string[] } }> }>>`SELECT rounds FROM pistas_days`;
-    const players = playersKnown(days.flatMap((day) => day.rounds.map((round) => ({ display: Object.values(round.answer.display), accepted: round.answer.accepted }))));
+    const players = playersKnown(days.flatMap((day) => day.rounds.map((round) => ({ display: Object.values(round.answer.display), accepted: round.answer.accepted ?? [] }))));
     const overlapping = rows.flatMap((row, i) => (row.player && players.has(row.player) ? [i] : []));
     return { overlapping };
   } else {

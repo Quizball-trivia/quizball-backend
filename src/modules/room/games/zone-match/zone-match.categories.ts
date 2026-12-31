@@ -72,7 +72,7 @@ async function load(): Promise<ZoneCategoryCatalog> {
   // `only`: the one country that sees it ('' when nobody said which, so nobody does). It is read with the questions: without it
   // nothing is offered to anybody.
   const rows = await sql<PoolCategory[]>`
-    SELECT x.id, x.category, x.questions, CASE WHEN c.market_only THEN coalesce(c.market, '') END AS only, coalesce(c.is_active, true) AS open FROM (
+    SELECT x.id, x.category, x.questions, CASE WHEN t.id IS NOT NULL THEN '' WHEN c.market_only THEN coalesce(c.market, '') END AS only, coalesce(c.is_active, true) AS open FROM (
     SELECT p.payload->'category'->>'id' AS id, (array_agg(p.payload->'category'))[1] AS category, count(*)::int AS questions
     FROM room_pool p
     WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['mcq']::text[]
@@ -84,9 +84,11 @@ async function load(): Promise<ZoneCategoryCatalog> {
       AND (p.payload->>'correctIndex') ~ '^[0-3]$'
       AND coalesce(p.payload->'prompt'->>'en', '') <> ''
     GROUP BY 1) x LEFT JOIN categories c ON c.id::text = x.id
+      -- A topic of one country that is not open yet, or was stopped: nobody's, whatever its category says.
+      LEFT JOIN harness.local_topics t ON t.category_id = c.id AND t.state NOT IN ('ready', 'open')
   `;
   const statRows = await sql<Array<{ id: string; n: number; only?: boolean }>>`
-    SELECT x.id, x.n, coalesce(c.market_only, false) AS only FROM (
+    SELECT x.id, x.n, (coalesce(c.market_only, false) OR EXISTS (SELECT 1 FROM harness.local_topics t WHERE t.category_id = c.id AND t.state NOT IN ('ready', 'open'))) AS only FROM (
     SELECT payload->'category'->>'id' AS id, count(*)::int AS n FROM room_pool
     WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['stat']::text[] AND payload->'category'->>'id' IS NOT NULL
       AND jsonb_typeof(payload->'value') = 'number' AND coalesce(payload->'prompt'->>'en', '') <> ''

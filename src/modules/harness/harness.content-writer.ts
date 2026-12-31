@@ -2,7 +2,7 @@ import { sql } from '../../db/index.js';
 import { config } from '../../core/config.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
-import { checkReady, writtenPerDay } from './harness.content-care.js';
+import { checkReady, writtenPerDay, writtenPerRound } from './harness.content-care.js';
 
 // The Kick Off writer (harness.content_write_requests). HQ's "Write more", or the daily writer when it is on, asks for
 // new questions; a request without a category goes to the thinnest one. Four-option questions are written by an agent
@@ -68,7 +68,7 @@ async function dailyRequests(db: Db): Promise<void> {
   const each = Math.min(STAT_EACH_MAX, Math.max(0, Math.floor(Number(perDay.stat) || 0)));
   if (each === 0) return;
   const [budget] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${`content_check.${GAME}.per_day`}`;
-  const room = writtenPerDay(Number(budget?.value ?? 100) || 0) - mcq;
+  const room = writtenPerDay(Number(budget?.value ?? 100) || 0, await writtenPerRound(db as never)) - mcq;
   if (room < each) return;
   await db`
     WITH s AS (SELECT report FROM harness.content_fact_stock WHERE game = ${GAME}),
@@ -90,6 +90,8 @@ async function dailyRequests(db: Db): Promise<void> {
       SELECT l.category, (SELECT count(*) FROM room_pool p WHERE p.game = ${GAME} AND p.enabled AND p.tags @> ARRAY['stat']::text[] AND p.payload->'category'->>'id' = l.category) AS live
         FROM lefts l
        WHERE l.n > 0
+         -- A topic of one country has its own (harness.local-topics.ts), and a stopped one gets none.
+         AND l.category NOT IN (SELECT category_id::text FROM harness.local_topics WHERE state IN ('filling', 'stopped', 'short'))
          AND EXISTS (SELECT 1 FROM room_pool p WHERE p.game = ${GAME} AND p.enabled AND p.tags @> ARRAY['mcq']::text[] AND p.payload->'category'->>'id' = l.category)
          AND NOT EXISTS (SELECT 1 FROM harness.content_write_requests r WHERE r.game = ${GAME} AND r.kind = 'stat' AND r.category_id = l.category
                            AND (r.status IN ('waiting', 'writing', 'checking')

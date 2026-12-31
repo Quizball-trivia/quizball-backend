@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { loadTopics, removeTopic, topicsFileSchema, type TopicsFile } from '../../scripts/local-topics-load.lib.js';
+import { ordinaryLine } from './local-line.js';
 import { LANGS, noIdeasToday, open, throwaway, wipe } from './desk-line.js';
 
 const TEST_DB = process.env.LOCAL_TOPIC_IDEAS_TEST_DATABASE_URL;
@@ -13,7 +14,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
 const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} “${en}”` : en]));
 const NEW = '77777777-7777-4777-8777-777777777701';
-const number = (n: number, topic: string) => ({ prompt: L(`How many cups did ${topic} number ${'abcdefghijklmnopqrstuvwxyz'[n % 26]!.repeat(3 + Math.floor(n / 26))} win?`), unit: L('cups'), value: 100 + n, precision: 0, kind: 'cups', source: 'Moon records', difficulty: 'medium' });
+const number = (n: number, topic: string) => ({ prompt: L(`How many cups did ${topic} number ${'abcdefghijklmnopqrstuvwxyz'[n % 26]!.repeat(3 + Math.floor(n / 26))} win?`), unit: L('cups'), value: 100 + n, precision: 0, kind: 'cups', source: 'Moon records', difficulty: 'medium', fact: `cups|${topic}|${n}` });
 const topic = (slug: string, over: Record<string, unknown> = {}) => ({
   slug, country: 'ge', newCategory: null, names: L(`Topic ${slug}`), why: { en: 'Fans ask for it.', ka: 'გულშემატკივრები ითხოვენ.' }, direction: 'Cups and heroes of Tarnwick.', imageUrl: 'https://pictures.example/ge.webp',
   numbers: Array.from({ length: 30 }, (_, n) => number(n, slug)), ...over,
@@ -66,6 +67,7 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     ({ zoneCategoryCatalog: catalog } = await import('../../src/modules/room/games/zone-match/zone-match.categories.js'));
   });
   beforeEach(async () => {
+    await sql`DELETE FROM harness.jobs`; await sql`DELETE FROM harness.items`; await sql`DELETE FROM harness.briefs`; await sql`DELETE FROM question_payloads`; await sql`DELETE FROM questions`;
     await wipe(sql); await open(sql); await noIdeasToday(sql);
     await sql`DELETE FROM harness.local_topics`; await sql`DELETE FROM harness.content_rounds`; await sql`DELETE FROM content_checks`; await sql`DELETE FROM content_changes`; await sql`DELETE FROM harness.content_write_requests`;
     await sql`DELETE FROM room_pool WHERE game = 'zone_match'`; await sql`DELETE FROM harness.steering`; await sql`DELETE FROM categories WHERE slug LIKE 'orvel-%'`;
@@ -82,6 +84,13 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     const before = await all();
     expect(await load(f)).toMatchObject([{ added: 0, there: 30 }, { added: 0, there: 30 }]);
     expect(await all()).toEqual(before);
+    // Shown to somebody: what they see is what a yes gets, whatever a later file says.
+    await oldOne('orvel-cups'); await topics.runDue();
+    const later = file(topic('orvel-cups', { names: L('Another name'), imageUrl: 'https://pictures.example/other.webp' }), topic('orvel-abroad', { newCategory: NEW, names: L('Abroad') }));
+    expect((await load(later)).map((r) => r.topic)).toEqual(['as the file has it', 'shown to somebody or begun, left as it is']);
+    expect(await sql`SELECT names->>'en' AS name FROM harness.local_topics ORDER BY slug`).toEqual([{ name: 'Topic orvel-abroad' }, { name: 'Another name' }]);
+    expect(() => file(topic('orvel-cups', { names: L('x'.repeat(121)) }))).toThrow();
+    expect(await sql`SELECT count(*)::int AS n FROM harness.local_topic_numbers WHERE fact LIKE 'cups|%' AND NOT item ? 'fact'`).toEqual([{ n: 60 }]);
     expect(await sql.begin((tx) => removeTopic(tx as never, 'orvel-cups'))).toMatch(/taken out whole/);
     expect((await sql`SELECT slug FROM harness.local_topics`).map((r) => r.slug)).toEqual(['orvel-abroad']);
     const { ka: _ka, ...noGeorgian } = L('x');
@@ -195,17 +204,19 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     await oldOne('orvel-cups'); await load(file(topic('orvel-cups', { numbers: Array.from({ length: 13 }, (_, n) => number(n, 'orvel-cups')) }))); await yes();
     const { id } = (await category('orvel-cups'))!;
     const numbers = (n: number, from = 0) => Promise.all(Array.from({ length: n }, (_, i) => sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${`s-${from + i}`}, 'easy', ${`s-${from + i}`}, ${sql.json({ id: `s-${from + i}`, category: { id }, ...number(40 + from + i, 'orvel-cups') } as never)}, ARRAY['stat'])`));
-    await live(id, 30); await numbers(11);
+    await live(id, 29); await numbers(11);
     await topics.runDue();
     // Nine more are with the checkers: it waits for them, up to twenty.
     expect([(await category('orvel-cups'))!.is_active, (await desk.read(TATO)).topics[0]!.needs.numbers]).toEqual([false, 20]);
     // All refused, and four are left: fifteen is all it can get.
     await sql`UPDATE harness.content_write_items SET status = 'turned_down'`; await sql`UPDATE harness.content_write_requests SET status = 'done'`;
     expect((await desk.read(TATO)).topics[0]!.needs.numbers).toBe(15);
+    await numbers(1, 11);
     await sql`UPDATE harness.local_topic_numbers SET request_id = gen_random_uuid() WHERE request_id IS NULL`;
+    // Numbers enough, and one question with four options too few.
     await topics.runDue();
     expect((await category('orvel-cups'))!.is_active).toBe(false);
-    await numbers(1, 11);
+    await live(id, 1, 29);
     await Promise.all([topics.runDue(), topics.runDue()]);
     expect((await category('orvel-cups'))!).toMatchObject({ is_active: true, market_only: true });
     expect(await next()).toEqual(['somebody-elses']);
@@ -215,15 +226,171 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     expect(await sql`SELECT 1 FROM harness.events WHERE type = 'local_topics' AND message LIKE '%is open%'`).toHaveLength(1);
   });
 
-  it('one changed by hand meanwhile is not opened', async () => {
-    await oldOne('orvel-cups'); await load(file(topic('orvel-cups', { numbers: Array.from({ length: 12 }, (_, n) => number(n, 'orvel-cups')) }))); await yes();
-    await sql`UPDATE harness.local_topic_numbers SET request_id = gen_random_uuid()`;
+  it('who sees one that is filled or stopped cannot be changed by hand, and whatever stands there, nobody is dealt it before it opens', async () => {
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups', { numbers: Array.from({ length: 13 }, (_, n) => number(n, 'orvel-cups')) }))); await yes();
     const { id } = (await category('orvel-cups'))!;
+    const { categoriesService } = await import('../../src/modules/categories/index.js');
+    for (const change of [{ market: null, marketOnly: false }, { marketOnly: false }, { isActive: true }]) await expect(categoriesService.update(id, change as never), JSON.stringify(change)).rejects.toThrow(/Kick Off topic for one country/);
+    await categoriesService.update(id, { name: L('Cups') } as never);
     await live(id, 30);
     for (let i = 0; i < 12; i += 1) await sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${`s-${i}`}, 'easy', ${`s-${i}`}, ${sql.json({ id: `s-${i}`, category: { id }, ...number(40 + i, 'orvel-cups') } as never)}, ARRAY['stat'])`;
-    await sql`UPDATE categories SET market_only = false WHERE id = ${id}`;
+    // Straight in the database, by somebody who asks nobody.
+    await sql`UPDATE categories SET market_only = false, market = NULL, is_active = true WHERE id = ${id}`;
+    await topics.runDue(); catalog.forget();
+    const now = await catalog.get();
+    expect([now.categories, now.own, now.dealable]).toEqual([[], [], []]);
+    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
+    const drawn = async (market: string | null) => (await roomRepo.pickPool('zone_match', [randomUUID()], { easy: 50 }, 'mcq', null, null, 'pool', false, market)).length;
+    expect([await drawn('ge'), await drawn('tr'), await drawn(null)]).toEqual([0, 0, 0]);
+    expect((await desk.read(TATO)).topics).toMatchObject([{ state: 'filling' }]);
+    await desk.stopTopic((await desk.read(TATO)).topics[0]!.id, TATO);
+    expect(await drawn('ge')).toBe(0);
+    await expect(categoriesService.update(id, { market: 'tr' } as never)).rejects.toThrow(/Kick Off topic for one country/);
+  });
+
+  it('with too few numbers left it is "not enough": it says so and makes room; what nobody checked in time goes again', async () => {
+    await oldOne('orvel-cups'); await oldOne('orvel-next');
+    await load(file(topic('orvel-cups', { numbers: Array.from({ length: 12 }, (_, n) => number(n, 'orvel-cups')) }))); await yes();
+    await live((await category('orvel-cups'))!.id, 30);
     await topics.runDue();
-    expect((await category('orvel-cups'))!.is_active).toBe(false);
+    // Seven days without a check: given up, unseen.
+    await sql`UPDATE harness.content_write_items SET status = 'turned_down', note = 'Not checked in time'`; await sql`UPDATE harness.content_write_requests SET status = 'failed'`;
+    await topics.runDue();
+    expect(await sql`SELECT status, written FROM harness.content_write_requests ORDER BY requested_at`).toEqual([{ status: 'failed', written: 12 }, { status: 'checking', written: 12 }]);
+    expect((await desk.read(TATO)).topics).toMatchObject([{ state: 'filling' }]);
+    // One refused by the checkers: eleven is all it can have.
+    await sql`UPDATE harness.content_write_items SET status = 'turned_down', note = 'Both gave another answer' WHERE item_id = (SELECT min(item_id) FROM harness.content_write_items WHERE status = 'waiting')`;
+    await topics.runDue();
+    expect((await desk.read(TATO)).topics).toMatchObject([{ state: 'short', canStop: false }]);
+    expect([await next(), (await category('orvel-cups'))!.is_active]).toEqual([['somebody-elses'], false]);
+    await load(file(topic('orvel-next'))); await yes('orvel-next');
+    expect((await desk.read(TATO)).topics[0]).toMatchObject({ state: 'filling', title: { en: 'Topic orvel-next' } });
+  });
+
+  describe('what the line writes for a topic', () => {
+    const brief = async (id: string) => (await sql<Array<{ id: string; category_id: string; difficulty: string }>>`
+      INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, requested_by) VALUES ('classic', 1, ${id}, 'easy', 3, 'short', 'health', 'Cups', 'health') RETURNING id, category_id, difficulty`)[0]!;
+    const inBank = async (id: string) => (await sql`SELECT status, visibility, ranked_eligible FROM questions WHERE id = ${id}`)[0];
+    const asked = async () => (await sql<Array<{ bank: string | null }>>`SELECT a->'candidate'->>'bankId' AS bank FROM harness.content_rounds r, jsonb_array_elements(r.asked) a`).flatMap((r) => (r.bank ? [r.bank] : []));
+    /** In letters of every language, as the daily check wants it. */
+    const asked4 = (mark: string) => ({ prompt: L(`${mark}?`), payload: { type: 'mcq_single', options: ['Tarnwick', 'Orvel', 'Mirek', 'Varga'].map((name, i) => ({ id: String(i), text: L(name), is_correct: i === 1 })) } });
+    const words = async (id: string, mark: string) => {
+      const q = asked4(mark);
+      await sql`UPDATE harness.items SET payload = ${sql.json({ prompt: q.prompt, options: q.payload.options } as never)} WHERE id = ${id}`;
+      await sql`UPDATE questions SET prompt = ${sql.json(q.prompt)} WHERE id = ${id}`; await sql`UPDATE question_payloads SET payload = ${sql.json(q.payload as never)} WHERE question_id = ${id}`;
+    };
+    let made: ReturnType<typeof ordinaryLine>;
+    beforeEach(async () => {
+      made = ordinaryLine(sql);
+      await sql`UPDATE harness.contracts SET body = body || '{"bar": 1}' WHERE mode = 'classic' AND version = 1`;
+      // On, as in production: then no item gets an id of the quarter that belongs to the practice games.
+      await set('classic.release_status', 'published'); await set('classic.kick_off.on', true);
+    });
+
+    it('goes into the bank hidden, and only the daily check of Kick Off finds it there, only while its topic is filled or open', async () => {
+      await oldOne('orvel-cups'); await oldOne('orvel-free');
+      const free = (await category('orvel-free'))!.id;
+      // One from before, for everybody, and one of a category that is no topic.
+      const old = await made.write(await brief((await category('orvel-cups'))!.id)); await made.publish(old, 'old');
+      const other = await made.write(await brief(free)); await made.publish(other, 'free');
+      await load(file(topic('orvel-cups'))); await yes();
+      const { id } = (await category('orvel-cups'))!;
+      const b = await brief(id);
+      const item = await made.write(b);
+      expect(await made.publish(item, 'draft', 'draft')).toBeUndefined();
+      expect(await made.publish(item, 'hidden')).toBe('live');
+      expect([await inBank(old.id), await inBank(other.id), await inBank(item.id)]).toEqual([{ status: 'published', visibility: 'public', ranked_eligible: true }, { status: 'published', visibility: 'public', ranked_eligible: true }, { status: 'published', visibility: 'local', ranked_eligible: false }]);
+      // Neither a solo game nor a card for an editor.
+      expect([await sql`SELECT 1 FROM daily_home_items WHERE question_id = ${item.id}`, await sql`SELECT 1 FROM harness.local_desk_cards WHERE question_id = ${item.id}`].map((r) => r.length)).toEqual([0, 0]);
+      const { freeKicksRepo } = await import('../../src/modules/free-kicks/free-kicks.repo.js');
+      const { triviaMinesRepo } = await import('../../src/modules/trivia-mines/trivia-mines.repo.js');
+      const dealt = [...(await sql.begin((tx) => freeKicksRepo.pickQuestionCandidates(tx, []))), ...(await triviaMinesRepo.pickQuestionCandidates([]))].map((q) => q.id);
+      expect(new Set(dealt)).toEqual(new Set([old.id, other.id]));
+      await words(old.id, 'Which club lost the very first crater derby'); await words(item.id, 'Whose hidden goalkeeper never conceded on Mars'); await words(other.id, 'Where did the comet cup end');
+      const [health] = await sql`SELECT pool::int AS pool FROM harness.kick_off_health(120, 60, ARRAY['orvel-cups'])`;
+      expect(health).toEqual({ pool: 2 });
+      await care.runDue();
+      expect((await asked()).sort()).toEqual([old.id, item.id].sort());
+      // Both checkers agree: it is in Kick Off, and still hidden in the bank.
+      await round(); await care.runDue();
+      const [inPool] = await sql`SELECT enabled FROM room_pool WHERE payload->'category'->>'id' = ${id} AND payload->'prompt'->>'en' LIKE '%hidden%'`;
+      expect([inPool, (await inBank(item.id))!.visibility]).toEqual([{ enabled: true }, 'local']);
+    });
+
+    it('after a stop nothing waits or is begun, what was being written stays hidden and is never asked', async () => {
+      await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await yes();
+      const { id } = (await category('orvel-cups'))!;
+      await live(id, 1); await live(randomUUID(), 14);
+      const [waits, writes, done] = [await brief(id), await brief(id), await brief(id)];
+      await sql`UPDATE harness.briefs SET status = 'done' WHERE id = ${done.id}`;
+      await sql`INSERT INTO harness.jobs (kind, agent_slug, brief_id) VALUES ('plan', 'content-planner', ${waits.id})`;
+      await sql`INSERT INTO harness.jobs (kind, agent_slug, brief_id, status, lease_owner, lease_token, lease_until) VALUES ('make', 'question-maker', ${writes.id}, 'running', 'w', gen_random_uuid(), now() + interval '5 min')`;
+      const [checked, checking] = [await made.write(done, 'draft'), await made.write(done, 'draft')];
+      await sql`INSERT INTO harness.jobs (kind, agent_slug, item_id, item_version) VALUES ('fact_check', 'fact-checker', ${checked.id}, ${checked.version})`;
+      await sql`INSERT INTO harness.jobs (kind, agent_slug, item_id, item_version, status, lease_owner, lease_token, lease_until) VALUES ('fact_check', 'fact-checker', ${checking.id}, ${checking.version}, 'running', 'w', gen_random_uuid(), now() + interval '5 min')`;
+      await topics.runDue();
+      expect(await sql`SELECT status FROM harness.content_write_requests`).toEqual([{ status: 'checking' }]);
+      const [t] = (await desk.read(TATO)).topics;
+      // Also when orders are off meanwhile.
+      await set('local_desk.orders_on', 'off');
+      expect((await desk.read(TATO)).topics).toMatchObject([{ id: t!.id, canStop: true }]);
+      expect((await desk.read(OTHER)).topics).toEqual([]);
+      await desk.stopTopic(t!.id, TATO);
+      const now = async () => [(await sql`SELECT kind, status FROM harness.jobs WHERE kind <> 'content_check' ORDER BY kind, status`).map((j) => `${j.kind} ${j.status}`), (await sql`SELECT status FROM harness.briefs WHERE id IN (${waits.id}, ${writes.id}) ORDER BY id = ${writes.id}`).map((b) => b.status), (await sql`SELECT stage FROM harness.items WHERE id IN (${checked.id}, ${checking.id}) ORDER BY id = ${checking.id}`).map((i) => i.stage)];
+      expect(await now()).toEqual([['fact_check cancelled', 'fact_check running', 'make running', 'plan cancelled'], ['cancelled', 'open'], ['rejected', 'draft']]);
+      expect((await sql`SELECT status FROM harness.content_write_requests`)[0]).toEqual({ status: 'cancelled' });
+      // Those two finish; the next step takes what they left, with the topics switched off too.
+      await sql`UPDATE harness.jobs SET status = 'done', lease_owner = NULL, lease_token = NULL, lease_until = NULL WHERE status = 'running'`;
+      await set('local_desk.ideas.topics', false);
+      await topics.runDue();
+      expect((await now()).slice(1)).toEqual([['cancelled', 'cancelled'], ['rejected', 'rejected']]);
+      // One that was on its last step all the same.
+      const last = await made.write(done);
+      expect(await made.publish(last, 'late')).toBe('live'); await words(last.id, 'Who scored the latest goal under the green dome');
+      expect(await inBank(last.id)).toMatchObject({ visibility: 'local', ranked_eligible: false });
+      await sql`DELETE FROM harness.content_rounds`; await care.runDue();
+      expect(await asked()).toEqual([]);
+      expect(await sql`SELECT 1 FROM harness.content_rounds`).toHaveLength(1);
+      // It would be, were its topic still filled.
+      await sql`UPDATE harness.local_topics SET state = 'filling'`; await sql`DELETE FROM harness.content_rounds`; await care.runDue();
+      expect(await asked()).toEqual([last.id]);
+    });
+
+    it('the switch counts at the moment of the step: off while it waited, nothing opens and no yes is taken', async () => {
+      await oldOne('orvel-cups'); await load(file(topic('orvel-cups', { numbers: Array.from({ length: 12 }, (_, n) => number(n, 'orvel-cups')) })));
+      await topics.runDue(); const [i] = await ideas();
+      const own = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+      const whileHeld = async (work: () => Promise<unknown>) => {
+        let going: Promise<unknown>;
+        await own.begin(async (tx) => {
+          await tx`SELECT pg_advisory_xact_lock(hashtext('local-topics'))`;
+          going = work().catch((e: unknown) => e);
+          await expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`)[0]!.n).toBeGreaterThan(0);
+          await tx`UPDATE harness.policies SET value = 'false' WHERE key = 'local_desk.ideas.topics'`;
+        });
+        return going!;
+      };
+      try {
+        expect(await whileHeld(() => desk.confirmIdea(i!.id, {}, TATO))).toMatchObject({ message: expect.stringMatching(/switched off/) });
+        await set('local_desk.ideas.topics', true); await desk.confirmIdea(i!.id, {}, TATO);
+        const { id } = (await category('orvel-cups'))!;
+        await live(id, 30); await sql`UPDATE harness.local_topic_numbers SET request_id = gen_random_uuid()`;
+        for (let n = 0; n < 12; n += 1) await sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${`s-${n}`}, 'easy', ${`s-${n}`}, ${sql.json({ id: `s-${n}`, category: { id }, ...number(40 + n, 'orvel-cups') } as never)}, ARRAY['stat'])`;
+        await whileHeld(() => topics.runDue());
+        expect((await category('orvel-cups'))!.is_active).toBe(false);
+        // One goes off while it waits for the publishers' lock: it counts again and stays closed.
+        await set('local_desk.ideas.topics', true);
+        let going: Promise<unknown>;
+        await own.begin(async (tx) => {
+          await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
+          going = topics.runDue();
+          await expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`)[0]!.n).toBeGreaterThan(0);
+          await tx`UPDATE room_pool SET enabled = false WHERE item_id = 's-3'`;
+        });
+        await going!;
+        expect((await category('orvel-cups'))!.is_active).toBe(false);
+      } finally { await own.end(); }
+    });
   });
 
   it('can be stopped by whoever began it while it is filled: nothing more is made, and it does not open', async () => {

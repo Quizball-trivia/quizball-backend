@@ -27,7 +27,7 @@ const file = values.file === undefined ? null : topicsFileSchema.parse(JSON.pars
 // By the rules the daily check applies later: what it would turn down unread does not go in.
 if (file) {
   const { writtenFault } = await import('../src/modules/harness/harness.content-care.js');
-  for (const t of file.topics) t.numbers.forEach(({ difficulty: _difficulty, ...n }, i) => {
+  for (const t of file.topics) t.numbers.forEach(({ difficulty: _difficulty, fact: _fact, ...n }, i) => {
     const fault = writtenFault('stat', { ...n, id: 'zs-0000000000000000', category: { id: '00000000-0000-4000-8000-000000000000' } });
     if (fault) throw new Error(`${t.slug}, number question ${i + 1}: ${fault}`);
   });

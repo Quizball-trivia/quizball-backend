@@ -251,15 +251,27 @@ into `classic.kick_off.next`, so the ordinary line writes its four-option questi
 by itself; nobody writes them, and the checkers never see our number. With 30 questions and 20 number questions (or all it can get, 12 at
 least) it opens by itself.
 
+**Who gets its questions.** What the line writes for a topic goes into the bank hidden (`visibility` = `local`, never ranked), from the yes on and
+also after a stop. No other game reads those; only Kick Off's daily check does, and only while the topic is filled or open. The number questions
+are in no bank at all, only in Kick Off's pool. Old questions of a revived topic were public before and stay so. Kick Off deals a topic only
+once it is open, whatever somebody makes of its category; HQ and the CMS refuse to change who sees it before that.
+
+**A topic belongs to a market, not to a state on the map:** `de` is Germany and Austria, and the page says so.
+
+**States** (`harness.local_topics.state`): `ready`, `filling`, `open`, `stopped` (by a person), `short` (fewer than 12 number questions passed or are left:
+it makes room for another by itself). Stop cancels what waits and turns down what is not in the bank yet; what an agent is writing at that moment
+is finished, and taken out by the next step a few minutes later or stays hidden. Stop works while orders are switched off, too.
+
 1. Everything of "Kick Off categories of one country" above first: every older server is "Removed".
-2. Migration and backend, then the CMS. All of it is switched off.
+2. **Migration first, then the backend**: each draw of Kick Off reads `harness.local_topics`. Then the CMS. All of it is switched off.
 3. `npx tsx scripts/local-topics-load.ts --target production --file <private file>`: read what it would do, then the same with `--write`. Twice
-   changes nothing. `--remove <slug>` takes one topic out again.
-4. `local_desk.ideas.by_country` has to be `true`. Then `local_desk.ideas.topics` = `true`. The first ideas come within a few minutes.
+   changes nothing; a topic somebody was shown already stays as they saw it. `--remove <slug>` takes one topic out again.
+4. **One hour after the new CMS is out**, so that no tab with the old page is open (that page breaks on a topic): `local_desk.ideas.by_country` has
+   to be `true`, then `local_desk.ideas.topics` = `true`. The first ideas come within a few minutes.
 
 Settings (`harness.policies`): `local_topics.at_once` (2 topics filled at a time, one a country), `local_topics.numbers` (20 a topic),
-`local_topics.numbers_per_day` (40 in all), `content_check.zone_match.written_per_round` (10 of the 20 places of a round at most; the other half
-always stays for questions that are live). What the checkers refused, and why:
+`local_topics.numbers_per_day` (40 in all), `content_check.zone_match.written_per_round` (10 of the 20 places of a round at most, for all written
+questions; the daily writer counts with the same; the other half always stays for questions that are live). What the checkers refused, and why:
 
 ```sql
 SELECT w.item_id, w.note, w.decided_at FROM harness.content_write_items w JOIN harness.content_write_requests r ON r.id = w.request_id
@@ -270,3 +282,5 @@ Off: `local_desk.ideas.topics` = `false`. Nothing is suggested, handed in or ope
 list: "Stop" at the topic on the Local page takes it off. To close one that is open: `is_active` = false in the CMS.
 
 **BACK: FIRST THE SERVER, THEN THE SQL**, `20261231391200_local_topics_rollback.sql` before all others here. It refuses while a topic is being filled.
+Without the table a newer server starts no Kick Off match. After it, the server from before does not know which topics were stopped: leave their
+categories switched off and for their country only.

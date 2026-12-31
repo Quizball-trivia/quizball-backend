@@ -42,6 +42,8 @@ async function assertMarketScope(market: string | null, marketOnly: boolean): Pr
   }
 }
 
+export const CLOSED_TOPIC = 'This is a Kick Off topic for one country that is being filled or was stopped. It opens by itself; who sees it cannot be changed.';
+
 /**
  * Categories service.
  * Contains ALL business logic for category operations.
@@ -64,11 +66,11 @@ export const categoriesService = {
    * Get category by ID.
    * Throws NotFoundError if category doesn't exist.
    */
-  /** `viewer`: a player is not told of one that is switched off and of a single country, where that country's own questions stand. */
+  /** `viewer`: a player is not told of one of another country alone, nor of one of their own that is switched off, where that country's questions stand. */
   async getById(id: string, viewer?: MarketViewer): Promise<Category> {
     const category = await categoriesRepo.getById(id);
 
-    if (!category || (viewer && !viewer.all && category.market_only && !category.is_active)) {
+    if (!category || (viewer && !viewer.all && category.market_only && !(category.is_active && viewer.market === category.market))) {
       throw new NotFoundError('Category not found');
     }
 
@@ -158,6 +160,10 @@ export const categoriesService = {
         data.marketOnly !== undefined ? data.marketOnly : existing.market_only
       );
     }
+
+    const changes = (data.market !== undefined && data.market !== existing.market) || (data.marketOnly !== undefined && data.marketOnly !== existing.market_only)
+      || (data.isActive !== undefined && data.isActive !== existing.is_active) || (data.slug !== undefined && data.slug !== existing.slug);
+    if (changes && await categoriesRepo.isClosedTopic(id)) throw new ConflictError(CLOSED_TOPIC);
 
     const category = await categoriesRepo.update(id, data);
 

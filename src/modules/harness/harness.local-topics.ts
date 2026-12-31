@@ -1,6 +1,7 @@
 import { ConflictError, AuthorizationError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
+import { ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN, zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { checkReady } from './harness.content-care.js';
@@ -14,14 +15,14 @@ import type { TopicPlan } from './harness.local-desk.pure.js';
 
 type Db = typeof sql;
 interface Actor { id: string; name: string; isAdmin: boolean }
-type State = 'ready' | 'filling' | 'open' | 'stopped';
+type State = 'ready' | 'filling' | 'open' | 'stopped' | 'short';
 interface TopicRow {
   id: string; country: string; slug: string; new_category: string | null; category_id: string | null; names: Record<string, string>; why: { en: string; ka: string }; direction: string; image_url: string | null;
   state: State; editor_id: string | null; editor_name: string | null; started_at: Date | null; opened_at: Date | null; stopped_at: Date | null;
 }
 const NEXT = 'classic.kick_off.next';
 /** Taken by every step: two servers neither open a topic twice nor hand in its numbers twice. The Local page's order lock comes before it. */
-const LOCK = 'local-topics';
+const LOCK = 'local-topics'; // scripts/local-topics-load.lib.ts takes it too
 const WRITER = 'country topics';
 /** An idea nobody decided on is not repeated before this. */
 const REST = '7 days';
@@ -33,9 +34,13 @@ const numberOf = async (db: Db, key: string, fallback: number): Promise<number> 
   const [row] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
   return typeof row?.value === 'number' && row.value >= 0 ? Math.floor(row.value) : fallback;
 };
-const isOn = async (db: Db): Promise<boolean> => (await db<Array<{ on: boolean }>>`SELECT harness.local_topics_on() AS on`)[0]!.on;
+/** Read inside the step it decides, and held to its end: a switch-off waits for that step, or the step reads it as off. */
+async function isOnNow(db: Db): Promise<boolean> {
+  await db`SELECT 1 FROM harness.policies WHERE key IN ('local_desk.ideas.topics', 'local_desk.ideas.by_country') ORDER BY key FOR SHARE`;
+  return (await db<Array<{ on: boolean }>>`SELECT harness.local_topics_on() AS on`)[0]!.on;
+}
 
-interface Stock { questions: number; numbers: number; /** Number questions it opens with: as many as wanted, or all it can get. */ goal: number }
+interface Stock { questions: number; numbers: number; /** Number questions it opens with: as many as wanted, or all it can get. */ goal: number; /** All it could still have. */ most: number }
 /** What each topic has in Kick Off now, open or not. */
 async function stockOf(db: Db, topics: readonly TopicRow[]): Promise<Map<string, Stock>> {
   if (!topics.length) return new Map();
@@ -48,7 +53,7 @@ async function stockOf(db: Db, topics: readonly TopicRow[]): Promise<Map<string,
            (SELECT count(*)::int FROM harness.local_topic_numbers n WHERE n.topic_id = t.id AND (n.request_id IS NULL
               OR EXISTS (SELECT 1 FROM harness.content_write_items w WHERE w.request_id = n.request_id AND w.status IN ('waiting', 'asked') AND zone_prompt_key(w.payload->'prompt'->>'en') = n.key))) AS coming
       FROM harness.local_topics t LEFT JOIN pool p ON p.category = t.category_id::text WHERE t.id = ANY(${topics.map((t) => t.id)}::uuid[])`;
-  return new Map(rows.map((r) => [r.id, { questions: r.questions, numbers: r.numbers, goal: Math.max(NEEDS.numbers, Math.min(want, r.numbers + r.coming)) }]));
+  return new Map(rows.map((r) => [r.id, { questions: r.questions, numbers: r.numbers, goal: Math.max(NEEDS.numbers, Math.min(want, r.numbers + r.coming)), most: r.numbers + r.coming }]));
 }
 
 /** `add` false: takes it off. The list belongs to HQ, which may have put others on it. */
@@ -59,13 +64,18 @@ async function onTheLine(db: Db, slug: string, add: boolean): Promise<void> {
 }
 const note = (db: Db, level: 'info' | 'warn', message: string) => db`INSERT INTO harness.events (type, level, message) VALUES ('local_topics', ${level}, ${message.slice(0, 1000)})`;
 
+const isFull = (has: Stock): boolean => has.questions >= NEEDS.questions && has.numbers >= has.goal;
 /** Opens what is full. */
 async function openFull(db: Db, filling: readonly TopicRow[]): Promise<TopicRow[]> {
+  const near = await stockOf(db, filling);
+  if (!filling.some((t) => isFull(near.get(t.id)!))) return [];
+  // Counted once more under the lock of everybody who switches a Kick Off question on or off: what is counted is still there when it opens.
+  await db`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
   const stock = await stockOf(db, filling);
   const opened: TopicRow[] = [];
   for (const t of filling) {
     const has = stock.get(t.id)!;
-    if (has.questions < NEEDS.questions || has.numbers < has.goal) continue;
+    if (!isFull(has)) continue;
     // Only as it was left: a category somebody gave to everybody meanwhile, or to another country, is not ours to open.
     const [mine] = await db`UPDATE categories SET is_active = true, updated_at = now() WHERE id = ${t.category_id} AND market_only AND market = ${t.country} RETURNING id`;
     if (!mine) { logger.warn({ slug: t.slug }, 'Country topic: its category was changed by hand and is not opened'); continue; }
@@ -75,6 +85,60 @@ async function openFull(db: Db, filling: readonly TopicRow[]): Promise<TopicRow[
     opened.push(t);
   }
   return opened;
+}
+
+/** What was handed in and given up before any checker saw it (nobody checked for days) says nothing against the question: it may go again. */
+async function handBackUnseen(db: Db, filling: readonly TopicRow[]): Promise<void> {
+  if (!filling.length) return;
+  await db`
+    WITH unseen AS (
+      DELETE FROM harness.content_write_items w USING harness.content_write_requests r, harness.local_topic_numbers n
+       WHERE r.id = w.request_id AND r.requested_by = ${WRITER} AND r.status = 'failed' AND w.status = 'turned_down' AND w.note IN ('Not checked in time', 'Its request was closed')
+         AND n.topic_id = ANY(${filling.map((t) => t.id)}::uuid[]) AND n.request_id = w.request_id AND n.key = zone_prompt_key(w.payload->'prompt'->>'en')
+      RETURNING n.topic_id, n.place)
+    UPDATE harness.local_topic_numbers n SET request_id = NULL FROM unseen u WHERE u.topic_id = n.topic_id AND u.place = n.place`;
+}
+
+/** One that can never have number questions enough makes room for another. */
+async function giveUpShort(db: Db, filling: readonly TopicRow[]): Promise<TopicRow[]> {
+  const stock = await stockOf(db, filling);
+  const short = filling.filter((t) => stock.get(t.id)!.most < NEEDS.numbers);
+  for (const t of short) {
+    await endLine(db, t, 'short');
+    await note(db, 'warn', `Kick Off: ${t.names.en} for players in ${t.country} will not open. Only ${stock.get(t.id)!.most} of its number questions passed or are left, and it needs ${NEEDS.numbers}`);
+  }
+  return short;
+}
+
+/**
+ * Nothing more is made for a topic: off the line's list, what waits is taken back, and what is written but not in the bank yet is turned
+ * down with its waiting jobs. What somebody writes at this moment is left to finish; `sweepEnded` takes it afterwards.
+ */
+async function endLine(db: Db, t: TopicRow, state: 'stopped' | 'short'): Promise<void> {
+  await db`UPDATE harness.local_topics SET state = ${state}, stopped_at = now() WHERE id = ${t.id}`;
+  await onTheLine(db, t.slug, false);
+  await takeBack(db, t.category_id!);
+}
+async function takeBack(db: Db, category: string): Promise<void> {
+  // Jobs, then briefs, then items: the same order as the worker's finish path.
+  await db`SELECT j.id FROM harness.jobs j WHERE j.status IN ('queued', 'running') AND (j.brief_id IN (SELECT id FROM harness.briefs WHERE category_id = ${category} AND status = 'open')
+             OR j.item_id IN (SELECT id FROM harness.items WHERE category_id = ${category} AND stage = ANY(${ON_THE_WAY}::text[]))) ORDER BY j.id FOR UPDATE`;
+  await cancelBriefs(db, db`category_id = ${category}`, WRITER, { notWriting: true });
+  await db`SELECT (SELECT count(*) FROM harness.transition(i.id, i.stage, i.version, 'rejected', '{"last_issues": [{"field": "topic", "problem": "Its Kick Off topic was stopped"}]}'::jsonb))
+             FROM (SELECT id, stage, version FROM harness.items WHERE category_id = ${category} AND stage = ANY(${ON_THE_WAY}::text[])
+               AND NOT EXISTS (SELECT 1 FROM harness.jobs j WHERE j.item_id = items.id AND j.status = 'running') ORDER BY id) i`;
+  // What a round asks about right now is decided by that round, and stays unseen like the rest.
+  await db`UPDATE harness.content_write_requests SET status = 'cancelled', updated_at = now(), finished_at = now(), note = 'Its topic was stopped'
+            WHERE category_id = ${category} AND status IN ('waiting', 'writing', 'checking')`;
+}
+const ON_THE_WAY = ['draft', 'validated', 'verified', 'localized', 'approved'];
+/** What was being written when a topic was stopped, and has come in since. */
+async function sweepEnded(db: Db): Promise<void> {
+  const late = await db<Array<{ category_id: string }>>`
+    SELECT t.category_id FROM harness.local_topics t WHERE t.state IN ('stopped', 'short') AND (
+         EXISTS (SELECT 1 FROM harness.briefs b WHERE b.category_id = t.category_id AND b.status = 'open')
+      OR EXISTS (SELECT 1 FROM harness.items i WHERE i.category_id = t.category_id AND i.stage = ANY(${ON_THE_WAY}::text[])))`;
+  for (const { category_id: id } of late) await takeBack(db, id);
 }
 
 /** Hands the next number questions of each topic to the daily check, as many as it still lacks. */
@@ -129,8 +193,8 @@ async function suggest(db: Db): Promise<void> {
 
 /** A yes: its category is made, or made the country's own, and the line fills it. The caller holds the order lock and the idea's row. */
 export async function placeTopic(db: Db, actor: Actor, ideaId: string, plan: TopicPlan): Promise<void> {
-  if (!(await isOn(db))) throw new ConflictError('Kick Off topics are switched off.');
   await db`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
+  if (!(await isOnNow(db))) throw new ConflictError('Kick Off topics are switched off.');
   const [t] = await db<TopicRow[]>`SELECT * FROM harness.local_topics WHERE id = ${plan.topicId}::uuid FOR UPDATE`;
   if (!t || t.state !== 'ready' || t.country !== plan.country) throw new ConflictError('This topic is no longer free.');
   const busy = await db<Array<{ country: string }>>`SELECT country FROM harness.local_topics WHERE state = 'filling'`;
@@ -154,7 +218,7 @@ export async function placeTopic(db: Db, actor: Actor, ideaId: string, plan: Top
 
 /** Topics somebody said yes to, with how far they are. */
 export async function topicsFor(actor: Actor, ideaId: string | null = null, db: Db = sql) {
-  const rows = await db<TopicRow[]>`SELECT * FROM harness.local_topics WHERE ${ideaId ? db`idea_id = ${ideaId}::uuid` : db`state = 'filling' OR (state IN ('open', 'stopped') AND coalesce(stopped_at, opened_at) > now() - interval '14 days')`} ORDER BY state <> 'filling', started_at DESC`;
+  const rows = await db<TopicRow[]>`SELECT * FROM harness.local_topics WHERE ${ideaId ? db`idea_id = ${ideaId}::uuid` : db`state = 'filling' OR (state IN ('open', 'stopped', 'short') AND coalesce(stopped_at, opened_at) > now() - interval '14 days')`} ORDER BY state <> 'filling', started_at DESC`;
   const stock = await stockOf(db, rows);
   return rows.map((t) => {
     const has = stock.get(t.id)!;
@@ -165,19 +229,15 @@ export async function topicsFor(actor: Actor, ideaId: string | null = null, db: 
   });
 }
 
-/** Nothing more is made for it, and it does not open. What is made stays, unseen. The caller holds the order lock. */
+/** It does not open, and nothing new is begun for it (`endLine`). What is made stays, unseen. The caller holds the order lock. */
 export async function stopTopic(db: Db, topicId: string, actor: Actor): Promise<string> {
   await db`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
   const [t] = await db<TopicRow[]>`SELECT * FROM harness.local_topics WHERE id = ${topicId}::uuid FOR UPDATE`;
   if (!t || t.state === 'ready') throw new NotFoundError('Topic not found.');
   if (!actor.isAdmin && t.editor_id !== actor.id) throw new AuthorizationError('You can only stop your own topics.');
-  if (t.state === 'stopped') return t.country;
+  if (t.state === 'stopped' || t.state === 'short') return t.country;
   if (t.state === 'open') throw new ConflictError('This topic is open already. Ask somebody of the team to close it.');
-  // Jobs, then briefs: the same order as the worker's finish path.
-  await db`SELECT j.id FROM harness.jobs j JOIN harness.briefs b ON b.id = j.brief_id WHERE b.category_id = ${t.category_id} AND b.source = 'health' AND b.status = 'open' ORDER BY j.id FOR UPDATE OF j`;
-  await cancelBriefs(db, db`category_id = ${t.category_id} AND source = 'health'`, actor.name, { notWriting: true });
-  await onTheLine(db, t.slug, false);
-  await db`UPDATE harness.local_topics SET state = 'stopped', stopped_at = now() WHERE id = ${t.id}`;
+  await endLine(db, t, 'stopped');
   await note(db, 'info', `${actor.name} stopped the Kick Off topic ${t.names.en}`);
   return t.country;
 }
@@ -186,13 +246,19 @@ export const localTopics = {
   /** The loop's step: opens what is full, orders numbers, suggests. Does nothing while switched off, nor before its tables are there. */
   async runDue(): Promise<void> {
     const [there] = await sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.local_topics') IS NOT NULL AS ok`;
-    if (!there?.ok || !(await isOn(sql))) return;
+    if (!there?.ok) return;
+    const [any] = await sql<Array<{ yes: boolean }>>`SELECT harness.local_topics_on() OR EXISTS (SELECT 1 FROM harness.local_topics WHERE state IN ('stopped', 'short')) AS yes`;
+    if (!any!.yes) return;
     const opened = await withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
       await db`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
+      await sweepEnded(db);
+      if (!(await isOnNow(db))) return [];
       const filling = await db<TopicRow[]>`SELECT * FROM harness.local_topics WHERE state = 'filling' ORDER BY started_at, id FOR UPDATE`;
+      await handBackUnseen(db, filling);
       const done = await openFull(db, filling);
-      await orderNumbers(db, filling.filter((t) => !done.includes(t)));
+      const short = await giveUpShort(db, filling.filter((t) => !done.includes(t)));
+      await orderNumbers(db, filling.filter((t) => !done.includes(t) && !short.includes(t)));
       await suggest(db);
       return done;
     }, WRITE_MS);

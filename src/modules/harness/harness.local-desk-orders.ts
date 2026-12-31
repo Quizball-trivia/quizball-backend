@@ -239,7 +239,7 @@ export const deskOrders = {
     const day = georgiaDay();
     // Shut for this person: not a word of the orders of others either.
     if (!(await mayOrder(actor))) {
-      return { canOrder: false, makers: [], ideas: [], ideasMissing: [], orders: [], campaigns: [], topics: [], nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
+      return { canOrder: false, makers: [], ideas: [], ideasMissing: [], orders: [], campaigns: [], topics: (await topicsFor(actor)).filter((t) => t.canStop), nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
     }
     // One after the other: the page reads something else beside it (HQ_DB_CONCURRENCY).
     const [makers, orders, used, ideas, limits, missing, campaigns, topics] = await boundedAll([
@@ -337,8 +337,8 @@ export const deskOrders = {
     return { market: country, campaign: (await campaignsWhere(sql, sql`k.id = ${campaignId}::uuid`, actor))[0]! };
   },
 
+  /** Also while orders are off: a topic goes on being filled then, and somebody has to be able to end it. */
   async stopTopic(topicId: string, actor: Actor) {
-    await assertOpen(actor);
     const market = await locked((db) => stopTopic(db, topicId, actor));
     return { market, topicId };
   },

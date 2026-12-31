@@ -156,7 +156,16 @@ export async function zoneDealableIdsDirect(): Promise<string[]> {
   return rows.map((r) => r.id);
 }
 
+let tellOthers: () => void = () => undefined;
+/** Set once by the socket server: how the other servers hear of a change. */
+export const onZoneCategoriesChanged = (tell: () => void): void => { tellOthers = tell; };
+
 export const zoneCategoryCatalog = {
+  /** Who sees a category, or whether it is on, was changed: every server reads the catalog again at its next match. */
+  changed(): void {
+    zoneCategoryCatalog.forget();
+    try { tellOthers(); } catch (error) { logger.warn({ err: error }, 'The other servers were not told that the Kick Off categories changed'); }
+  },
   /** A question was switched on or off: this replica reads the pool again (the others within CACHE_MS). */
   forget(): void {
     cached = null;

@@ -13,9 +13,10 @@ import { roomOptionsToken, roomOptionsVersion } from '../../src/realtime/client-
 import type { RoomPoolItem } from '../../src/modules/room/room.repo.js';
 
 // The catalog and the stats store are the database's; here they are invented stand-ins.
-const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], merged: null as { into: string; ids: string[] } | null, dealable: null as string[] | null, down: false, direct: null as string[] | null, own: [] as Array<{ id: string; market: string }> }, stats: vi.fn() }));
+const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], merged: null as { into: string; ids: string[] } | null, dealable: null as string[] | null, down: false, direct: null as string[] | null, own: [] as Array<{ id: string; market: string }>, reads: 0, nowOnly: {} as Record<string, string> }, stats: vi.fn() }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({
   zoneCategoryCatalog: { get: async () => {
+    catalog.reads += 1;
     if (catalog.down) throw new Error('catalog read failed');
     return { categories: catalog.ids.map((id) => ({ id, name: { en: `Category ${id.slice(3)}` }, imageUrl: null, icon: null })), merged: catalog.merged, own: catalog.own, ready: true, choosable: catalog.ids.length >= 14, dealable: catalog.dealable ?? catalog.ids };
   } },
@@ -55,8 +56,9 @@ const STATS = statRows(CATS);
 const POOL = [...mcqRows(CATS), ...STATS];
 
 /** The repo's contract: per difficulty (per category and difficulty when categories are given), of one tag, unseen first. */
-const pickFrom = (pool: Row[]) => async (wanted: Record<string, number>, tag?: string, opts?: { categories?: string[] | null }) => {
-  const rows = pool.filter((r) => r.tag === tag && (!opts?.categories || (r.cat && opts.categories.includes(r.cat))));
+const pickFrom = (pool: Row[]) => async (wanted: Record<string, number>, tag?: string, opts?: { categories?: string[] | null; market?: string | null }) => {
+  // As the draw does: what only one country sees is asked of the table itself, whatever the catalog says.
+  const rows = pool.filter((r) => r.tag === tag && (!catalog.nowOnly[r.cat!] || catalog.nowOnly[r.cat!] === opts?.market) && (!opts?.categories || (r.cat && opts.categories.includes(r.cat))));
   const groups = new Map<string, Row[]>();
   const order = [...rows].sort(() => Math.random() - 0.5).sort((a, b) => (a.seen_at ? 1 : 0) - (b.seen_at ? 1 : 0));
   for (const r of order) {
@@ -180,8 +182,8 @@ describe('zone match draft: the deal', () => {
     const HOME = { id: 'home', name: text('Home clubs'), imageUrl: null, icon: null };
     const pool = [...POOL, ...mcqRows([HOME]), ...statRows([HOME])];
     const TR = { [HUMAN.userId]: 'tr', [OTHER.userId]: 'tr' };
-    beforeEach(() => { catalog.own = [{ id: 'home', market: 'tr' }]; mix.weights = { home: 1_000 }; mix.countries = { ...TR }; mix.asked = []; });
-    afterEach(() => { catalog.own = []; mix.weights = {}; mix.countries = {}; mix.late = false; });
+    beforeEach(() => { catalog.nowOnly = { home: 'tr' }; catalog.own = [{ id: 'home', market: 'tr' }]; mix.weights = { home: 1_000 }; mix.countries = { ...TR }; mix.asked = []; });
+    afterEach(() => { catalog.nowOnly = {}; catalog.down = false; catalog.own = []; mix.weights = {}; mix.countries = {}; mix.late = false; });
     const has = async (players: Array<typeof HUMAN>) => (await deal(players, pool)).categories.some((c) => c.id === 'home');
 
     it('is offered when everybody in the match is from there; a computer player has no say', async () => {
@@ -217,6 +219,28 @@ describe('zone match draft: the deal', () => {
       const thin = pool.filter((row) => ['home', 'cat0', 'cat1'].includes(row.cat!));
       expect(await zoneMatchRoomEngine.deal(pickFrom(thin), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: ZONE_MATCH_DRAFT_VERSION })).toBeNull();
       expect(mix.asked).toHaveLength(1);
+    });
+
+    it('one that became a country\'s own a moment ago is not dealt from an old catalog, and the match starts all the same', async () => {
+      // This server still takes it for everybody's.
+      catalog.nowOnly = { home: 'tr', cat3: 'tr' };
+      mix.weights = { cat3: 1_000 };
+      mix.countries = { ...TR, [OTHER.userId]: 'ge' };
+      for (let i = 0; i < 3; i += 1) expect((await deal([HUMAN, OTHER], pool)).categories.map((c) => c.id)).not.toContain('cat3');
+      catalog.own = [];
+      mix.countries = { ...TR };
+      expect((await deal([HUMAN, OTHER], pool)).categories.map((c) => c.id)).not.toContain('cat3');
+    });
+
+    it('the catalog is read once for a match, also when it cannot be read; then nobody is asked anything and there is none', async () => {
+      catalog.reads = 0;
+      await deal([HUMAN, OTHER], pool);
+      expect(catalog.reads).toBe(1);
+      Object.assign(catalog, { reads: 0, down: true, direct: CATS.map((c) => c.id) });
+      const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: ZONE_MATCH_DRAFT_VERSION });
+      expect([catalog.reads, mix.asked.length]).toEqual([1, 2]);
+      expect(zoneMatchPackSchema.parse(dealt!.content).categories.some((c) => c.id === 'home')).toBe(false);
+      Object.assign(catalog, { direct: null });
     });
 
     it('a deal without anybody named, as the queue of the other games makes it, has none', async () => {

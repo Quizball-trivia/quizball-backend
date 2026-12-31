@@ -10,6 +10,7 @@ import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
+import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { partsKeeper } from './harness.output.parts.js';
 import { dailyRunway } from './harness.runway.js';
@@ -497,6 +498,7 @@ export const harnessService = {
       const marketOnly = set.market_only;
       // The match pools cache each category's market fields.
       invalidateCategoryCache();
+      zoneCategoryCatalog.changed();
       // The activity line is a courtesy: the change is saved, so a failed note must not fail the request or stop the rest of it.
       await harnessRepo
         .note('steering', `${who(me)} set a category's market: ${market === 'all' ? 'all markets' : `${MARKET_NAMES[market]}${marketOnly ? ' only' : ' (home market)'}`}`)

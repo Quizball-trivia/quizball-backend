@@ -207,8 +207,9 @@ export const roomRepo = {
    * match's items back first).
    * `pastDays`: also items of daily games played long ago (tag "day:…"). Anybody can open such a day with its answers, so
    * they are for friends only, never for a match that counts.
+   * `market`: the one everybody in the match is from, when it is known.
    */
-  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool', pastDays = false): Promise<RoomPoolItem[]> {
+  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool', pastDays = false, market: string | null = null): Promise<RoomPoolItem[]> {
     if (source === 'questions') return pickBank(game, userIds, wanted);
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
@@ -251,7 +252,9 @@ export const roomRepo = {
           AND (${tag}::text IS NULL OR p.tags @> ARRAY[${tag}]::text[])
           AND (${pastDays} OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS d(t) WHERE d.t LIKE 'day:%'))
           AND (${categories}::text[] IS NULL OR p.payload->'category'->>'id' = ANY(${categories}::text[]))
-          ${game === 'zone_match' && categories === null ? sql`AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.market_only AND c.id::text = p.payload->'category'->>'id')` : sql``}
+          -- Asked here, with the questions themselves: whatever a server remembers of the categories, one that only one country sees goes
+          -- to nobody else. Read once for the statement, and no read of its own.
+          ${game === 'zone_match' ? sql`AND (p.payload->'category'->>'id' = ANY(ARRAY(SELECT c.id::text FROM categories c WHERE c.market_only AND NOT coalesce(c.is_active AND c.market = ${market}::text, false)))) IS NOT TRUE` : sql``}
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]
                OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS a(t) WHERE a.t LIKE 'aud:%'))

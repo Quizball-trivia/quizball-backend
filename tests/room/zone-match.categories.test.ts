@@ -17,7 +17,7 @@ vi.mock('../../src/db/index.js', () => ({
 }));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ categoryStatsRepo: { globalAccuracy: async () => new Map() } }));
 
-const { zoneCategoryCatalog } = await import('../../src/modules/room/games/zone-match/zone-match.categories.js');
+const { onZoneCategoriesChanged, zoneCategoryCatalog } = await import('../../src/modules/room/games/zone-match/zone-match.categories.js');
 
 describe('Kick Off category catalog', () => {
   beforeEach(() => {
@@ -75,6 +75,20 @@ describe('Kick Off category catalog', () => {
     expect(c.ready).toBe(false);
     // What is short of it is told apart too: the list for everybody is public.
     expect([c.filling, c.ownFilling!.map((x) => x.id)]).toEqual([[], ['thin']]);
+  });
+
+  it('a change of who sees a category is read at the next match here, and told to the other servers', async () => {
+    await zoneCategoryCatalog.get();
+    const before = db.reads;
+    let told = 0;
+    onZoneCategoriesChanged(() => { told += 1; if (told > 1) throw new Error('no connection'); });
+    zoneCategoryCatalog.changed();
+    await zoneCategoryCatalog.get();
+    expect(db.reads).toBeGreaterThan(before);
+    // One that cannot be told costs nobody the change.
+    zoneCategoryCatalog.changed();
+    expect(told).toBe(2);
+    onZoneCategoriesChanged(() => undefined);
   });
 
   it('says which categories still fill up, also one that has only number questions', async () => {

@@ -43,7 +43,9 @@ if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
     expect(new Set(await z.zoneDealableIdsDirect())).toEqual(new Set(everybody));
     const drawn = await repo.pickPool('zone_match', [], { easy: 500, medium: 500, hard: 500 }, 'mcq');
     expect(new Set(drawn.map((r) => (r.payload as { category: { id: string } }).category.id))).toEqual(new Set(everybody));
-    expect(await repo.pickPool('zone_match', [], { easy: 500, medium: 500, hard: 500 }, 'mcq', null, [home])).toHaveLength(30);
+    expect(await repo.pickPool('zone_match', [], { easy: 500, medium: 500, hard: 500 }, 'mcq', null, [home], 'pool', false, 'tr')).toHaveLength(30);
+    // Named, but not for them, or not on: the draw itself gives none.
+    for (const [id, market] of [[home, null], [home, 'ge'], [shut, 'tr']] as const) expect(await repo.pickPool('zone_match', [], { easy: 500, medium: 500, hard: 500 }, 'mcq', null, [id!], 'pool', false, market)).toHaveLength(0);
   });
 
   const player = async (country: string | null, guest = false) => { const id = randomUUID(); await sql`INSERT INTO users (id, email, nickname, role, country, is_guest) VALUES (${id}, ${`${id}@example.invalid`}, ${id.slice(0, 12)}, 'user', ${country}, ${guest})`; return { userId: id, isGuest: guest }; };
@@ -73,6 +75,33 @@ if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
       expect((await start([a!, b!])).has).toBe(true);
       for (const other of [abroad!, guest!]) for (let i = 0; i < 3; i += 1) expect((await start([a!, other])).has).toBe(false);
       expect((await start([a!, b!])).has).toBe(true);
+    });
+
+    it('HQ makes a public one a country\'s own: from that moment no mixed match has it, whatever a server remembers, and the country\'s own have it', async () => {
+      const { harnessService } = await import('../../src/modules/harness/harness.service.js');
+      const { onZoneCategoriesChanged } = z;
+      const topic = everybody[1]!;
+      const [a, b, abroad] = [await player('TR'), await player('TR'), await player('GE')];
+      const has = async (people: Array<{ userId: string; isGuest: boolean }>) => (await sql<Array<{ yes: boolean }>>`SELECT content -> 'categories' @> ${sql.json([{ id: topic }])} AS yes FROM room_match_content WHERE match_id = ${(await start(people)).matchId}`)[0]!.yes;
+      await sql`UPDATE market_mix SET level = 'most' WHERE set_by = 'x' AND key = ${topic}`; mix.forget();
+      await z.zoneCategoryCatalog.get();
+      // Straight in the table: no server hears of it.
+      await sql`UPDATE categories SET market = 'tr', market_only = true WHERE id = ${topic}`;
+      expect((await z.zoneCategoryCatalog.get()).dealable).toContain(topic);
+      for (let i = 0; i < 3; i += 1) expect(await has([a!, abroad!])).toBe(false);
+      await sql`UPDATE categories SET market = NULL, market_only = false WHERE id = ${topic}`;
+      // And as HQ does it.
+      let told = 0;
+      onZoneCategoriesChanged(() => { told += 1; });
+      const [admin] = await sql<Array<{ id: string }>>`INSERT INTO users (id, email, nickname, role) VALUES (${randomUUID()}, 'hq@example.invalid', 'hq-tarn', 'admin') RETURNING id`;
+      await harnessService.setSteering(topic, { market: 'tr', marketOnly: true } as never, admin!.id);
+      onZoneCategoriesChanged(() => undefined);
+      expect(told).toBe(1);
+      expect((await z.zoneCategoryCatalog.get()).own!.map((c) => c.id)).toContain(topic);
+      expect(await has([a!, b!])).toBe(true);
+      expect(await has([a!, abroad!])).toBe(false);
+      await sql`UPDATE categories SET market = NULL, market_only = false WHERE id = ${topic}`;
+      z.zoneCategoryCatalog.forget();
     });
 
     it('alone against the computer it goes by the one person, whatever country the computer player has', async () => {

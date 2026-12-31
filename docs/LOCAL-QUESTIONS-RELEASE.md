@@ -223,7 +223,9 @@ SELECT k.id, k.country, k.title ->> 'en' AS title, max(o.play_day) AS last_day F
 
 A category with `market` and `market_only` is offered in Kick Off only when every person in the match is from that country. A computer
 player has no say; with a guest, or somebody whose country is not known within 0.8 seconds, it does not come. While no such category is
-open nobody is asked where the players are from. It needs what every other category needs
+open nobody is asked where the players are from. The draw itself asks the table
+who sees a category, in the same statement that reads the questions, so an old list in a server's memory gives it to nobody else. A
+change in HQ or the CMS is told to all servers at once. It needs what every other category needs
 (30 questions, 12 number questions) and `is_active`: that is its switch. No migration.
 
 **NO SUCH CATEGORY GOES ON BEFORE EVERY OLD SERVER IS GONE (RAILWAY: EVERY OLDER DEPLOYMENT IS "REMOVED"). AN OLD SERVER OFFERS IT TO THE

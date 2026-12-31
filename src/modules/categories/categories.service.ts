@@ -14,6 +14,7 @@ import { logger } from '../../core/logger.js';
 import { getLocalizedString } from '../../lib/localization.js';
 import { logAudit } from '../activity/audit.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
+import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import postgres from 'postgres';
 import { marketsService } from '../markets/index.js';
 import type { DeleteCategoryResult } from './categories.schemas.js';
@@ -166,6 +167,7 @@ export const categoriesService = {
 
     // The match pools cache each category's market fields.
     if (marketChanged) invalidateCategoryCache();
+    if (marketChanged || data.isActive !== undefined) zoneCategoryCatalog.changed();
 
     logger.info({ categoryId: id, newParentId: category.parent_id }, 'Updated category');
 
@@ -354,6 +356,7 @@ export const categoriesService = {
         );
 
         const archivedCategory = await categoriesRepo.update(id, { isActive: false });
+        zoneCategoryCatalog.changed();
         if (!archivedCategory) {
           throw new NotFoundError('Category not found');
         }

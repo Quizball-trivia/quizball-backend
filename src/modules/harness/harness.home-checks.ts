@@ -124,6 +124,12 @@ async function settle(db: Db, ids?: readonly string[]): Promise<{ items: number;
     UPDATE daily_home_items h SET ready_at = NULL
      WHERE h.ready_at IS NOT NULL ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``}
        AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.id = h.question_id AND q.status = 'published' AND (q.visibility = 'local' OR (q.visibility = 'public' AND q.ranked_eligible)))`;
+  // A card that missed a change of its question (its trigger never holds up the change): nobody could approve it.
+  await db`
+    UPDATE harness.local_desk_cards c SET preview_en = t.en, preview_ka = t.ka, updated_at = now()
+      FROM (SELECT q.id, harness.local_card_text(q.prompt, p.payload, 'en') AS en, harness.local_card_text(q.prompt, p.payload, 'ka') AS ka FROM questions q JOIN question_payloads p ON p.question_id = q.id
+             WHERE q.id IN (SELECT question_id FROM harness.local_desk_cards WHERE out_at IS NULL) ${ids ? db`AND q.id = ANY(${db.array([...ids])}::uuid[])` : db``}) t
+     WHERE c.question_id = t.id AND (c.preview_en <> t.en OR c.preview_ka <> t.ka)`;
   return { items: items.length, ready: ready.filter((r) => r.ready).length };
 }
 

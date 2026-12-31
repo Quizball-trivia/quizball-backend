@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { LANGS, open, throwaway, wipe } from './desk-line.js';
+import { LANGS, line, noIdeasToday, oldOrder, open, order, question, throwaway, wipe } from './desk-line.js';
 
 // The one draw of the solo games: the country's own questions in Money Drop, Career Path, Missing XI and Countdown, and the
 // world's set wherever they may not or cannot come.
@@ -10,6 +10,7 @@ const TEST_DB = process.env.LOCAL_DRAW_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
 
 const MARK = 'zorpquax';
+const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', isAdmin: false };
 const GAMES = {
   moneyDrop: { type: 'mcq_single', places: 'money-drop', list: 'questions', settings: { categoryIds: [], questionCount: 5, startingMoney: 1000, secondsPerQuestion: 40 } },
   careerPath: { type: 'career_path', places: 'career-path', list: 'questions', settings: { categoryIds: [], questionCount: 3, secondsPerQuestion: 30 } },
@@ -41,8 +42,8 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json({ ...payloadOf(game, mark), ...over } as never)})`;
     return id;
   };
-  const word = (id: string, game: Game, mark: 'good' | 'bad', country = 'ge') => sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id) VALUES (${`local-${game}`}, ${`home:${country}`}, ${id}, ${mark}, 'x', 'x')
-    ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE SET mark = EXCLUDED.mark, marked_at = now()`;
+  const word = (id: string, game: Game, mark: 'good' | 'bad', country = 'ge') => sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id, text_seen) VALUES (${`local-${game}`}, ${`home:${country}`}, ${id}, ${mark}, 'x', 'x', harness.local_text_now(${id}::uuid))
+    ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE SET mark = EXCLUDED.mark, marked_at = now(), text_seen = EXCLUDED.text_seen`;
   /** One of the country's own: ready, in the bank, and called good by a person. */
   const home = async (game: Game, over: Parameters<typeof ask>[2] & { good?: boolean; country?: string; mark?: string } = {}) => {
     const id = await ask(game, `${over.mark ?? MARK} ${randomUUID().slice(0, 8)}`, { visibility: 'local', ...over });
@@ -210,6 +211,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       ['it is taken out for the country', () => sql`UPDATE daily_home_items SET out_at = now()`],
       ['its country is switched off', () => set('local-content.market.ge.on', false)],
       ['a person says no', async () => { for (const h of await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items`) await word(h.question_id, game, 'bad'); }],
+      ['its text is another one', () => sql`UPDATE question_payloads SET payload = replace(payload::text, 'Orvel', 'Dunmere')::jsonb || jsonb_build_object('options', replace(coalesce(payload->'options', '[]')::text, 'Mato', 'Bruno')::jsonb) WHERE question_id IN (SELECT question_id FROM daily_home_items)`],
       ['the player has moved', () => sql`UPDATE users SET country = 'TR'`],
       ['nobody can say, as on a server beside an older database', () => sql`ALTER FUNCTION harness.local_plays(uuid, text, uuid) RENAME TO local_plays_gone`],
     ] as Array<[string, () => Promise<unknown>]>)('prepared but not opened, and %s: the world\'s question it had displaced comes', async (_what, change) => {
@@ -236,6 +238,38 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       expect((await sql<Array<{ yes: boolean }>>`SELECT harness.local_desk_plays(${await player('GE')}, ${id}) AS yes`)[0]!.yes).toBe(false);
       expect(await sql`SELECT id FROM harness.local_desk_draw(${await player('GE')})`).toHaveLength(0);
     });
+  });
+
+  it('what stands on the desk\'s own shelf joins the bank for its country: the same id, reported and taken out like any other, and never for everybody', async () => {
+    const [w, { localDesk: desk }] = [line(sql), await import('../../src/modules/harness/harness.local-desk.js')];
+    await noIdeasToday(sql);
+    await oldOrder(sql, order(1), TATO);
+    const write = (await w.claim())!; await w.run(write);
+    await w.done(write, { questions: [question(`${MARK} shelf`, { difficulty: 'easy' })] }); await w.all(MARK);
+    const [{ id }] = await sql<Array<{ id: string }>>`SELECT id FROM harness.local_desk_questions WHERE state = 'ready'`;
+    await world('moneyDrop'); await allOn();
+    // Said before it joined, and still said of it.
+    await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([id]);
+    expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(1);
+    expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
+    expect((await sql`SELECT status, visibility, ranked_eligible FROM questions WHERE id = ${id}`)[0]).toEqual({ status: 'published', visibility: 'local', ranked_eligible: false });
+    const user = await player('GE');
+    expect(await hits(user, 'moneyDrop', [id])).toEqual([id]);
+    expect(await sql`SELECT 1 FROM daily_challenge_served_questions WHERE user_id = ${user} AND question_id = ${id}`).toHaveLength(1);
+    // A server from before draws the same one.
+    expect((await sql`SELECT id FROM harness.local_desk_draw(${await player('GE')})`).map((r) => r.id)).toEqual([id]);
+    // Taken out of the bank by the Question Checker, or changed: the shelf does not bring it back.
+    await sql`UPDATE questions SET status = 'archived' WHERE id = ${id}`;
+    expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([]);
+    expect(await sql`SELECT 1 FROM harness.local_desk_draw(${await player('GE')})`).toHaveLength(0);
+    await sql`UPDATE questions SET status = 'published' WHERE id = ${id}`;
+    expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([id]);
+    await sql`UPDATE questions SET prompt = prompt || '{"en": "Another one?"}' WHERE id = ${id}`;
+    expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([]);
+    await expect(sql`UPDATE questions SET visibility = 'public', status = 'published' WHERE id = ${id}`).rejects.toThrow(/stays out of the question bank/);
+    await sql`DELETE FROM questions WHERE id = ${id}`;
+    await expect(sql`INSERT INTO questions (id, category_id, type, difficulty, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', '{"en": "x"}')`).rejects.toThrow(/stays out of the question bank/);
   });
 
   it('a hard one comes in the place of a hard one, or every third day', async () => {

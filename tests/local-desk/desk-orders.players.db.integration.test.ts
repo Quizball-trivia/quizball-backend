@@ -83,7 +83,11 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
       for (const id of ids) await localDesk.review(id, { game: 'moneyDrop', market, action: 'good', note: '' }, TATO);
       inBank.push(...ids);
     }
-    hidden = [...hand.map((q) => q.id), ...rows.map((r) => r.id), ...inBank];
+    // What stands ready on the desk's own shelf is in the bank too, for its country alone.
+    await sql`SELECT harness.local_shelf_joins()`;
+    inBank.push(...(await sql<Array<{ id: string }>>`SELECT q.id FROM questions q JOIN harness.local_desk_questions d ON d.id = q.id`).map((r) => r.id));
+    expect(inBank).toHaveLength(9);
+    hidden = [...new Set([...hand.map((q) => q.id), ...rows.map((r) => r.id), ...inBank])];
     // Local content is on for the world and for another country: only this one's switch is missing.
     await sql`INSERT INTO harness.policies (key, value) VALUES ('local-content.on', 'true'), ('local-content.market.fr.on', 'true'), ('local-content.places.money-drop', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   }, 60_000);
@@ -198,6 +202,6 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     const files = (await readdir('src', { recursive: true })).filter((f) => f.endsWith('.ts'));
     const knowing: string[] = [];
     for (const f of files) if (/local_desk_(questions|cards|briefs|jobs|orders)/.test(await readFile(join('src', f), 'utf8'))) knowing.push(f);
-    expect(knowing.sort()).toEqual(['modules/harness/harness.local-desk-orders.ts', 'modules/harness/harness.local-desk.ts']);
+    expect(knowing.sort()).toEqual(['modules/harness/harness.home-checks.ts', 'modules/harness/harness.local-desk-orders.ts', 'modules/harness/harness.local-desk.ts']);
   });
 });

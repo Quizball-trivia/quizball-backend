@@ -406,6 +406,25 @@ describe('what the checks of the pull request found', () => {
     expect((await sql`SELECT state FROM harness.local_desk_questions WHERE id = ${hand[1]!.id}`)[0]!.state).toBe('written');
   });
 
+  it('also once they are in the bank for their country: the same file again changes nothing, a failed check takes one out, and an import is taken back whole unless one was changed there', async () => {
+    const hand = three();
+    await load(hand);
+    const first = undo!;
+    const joined = (await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n;
+    expect(joined).toBe(3);
+    const bank = () => sql<Array<{ status: string; visibility: string }>>`SELECT status, visibility FROM questions WHERE id = ANY(${hand.map((q) => q.id)}::uuid[]) ORDER BY status`;
+    expect(await load(hand)).toMatchObject({ added: [], rechecked: [] });
+    await load(hand, { g02: { ...ALL_PASSED, language: 'failed' } });
+    expect((await bank()).map((q) => q.status)).toEqual(['archived', 'published', 'published']);
+    expect(await undoImport(raw, undo!, { write: true, target: 'local' })).toEqual({ removed: 0, rechecked: 1 });
+    // Its checks are as before. Whether it is asked again is for a person: until then the import counts as touched.
+    await expect(undoImport(raw, first, { write: true, target: 'local' })).rejects.toThrow(/g02: it was changed or taken out in the question bank/);
+    await sql`UPDATE questions SET status = 'published' WHERE id = ${hand[1]!.id}`;
+    expect(await undoImport(raw, first, { write: true, target: 'local' })).toEqual({ removed: 3, rechecked: 0 });
+    expect(await bank()).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM daily_home_items WHERE question_id = ANY(${hand.map((q) => q.id)}::uuid[])`).toHaveLength(0);
+  });
+
   it('an ordered question keeps every rule it had, and the line never asks one of these again', async () => {
     await open(sql); await noIdeasToday(sql);
     const w = line(sql);

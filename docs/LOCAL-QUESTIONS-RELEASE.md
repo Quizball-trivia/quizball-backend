@@ -34,11 +34,28 @@ Only then `"editors"`.
 A decision taken between steps 1 and 4 on the old page counts for the text on the card at that moment. One taken on an old
 server (before step 2 is over) opens nothing: the card comes back.
 
+## The draw in the four solo games (migration `20261231390300`)
+
+Money Drop, Career Path, Missing XI and Countdown can deal questions of the player's own country. It may go out with the
+steps above or after them. The switches stay as they are, so no player sees anything new.
+
+| Look at | It must say |
+| --- | --- |
+| `SELECT count(*) FROM questions q JOIN harness.local_desk_questions d ON d.id = q.id WHERE q.visibility = 'local'` | As many as stood ready on the desk's own shelf: they joined the bank under their own ids, so a report or a doubt finds them. |
+| A Money Drop and a Career Path as a player | As before. |
+
+Switching a country on (the owner alone): its questions need a Good first (gate `wait_for_good`), then
+`local-content.market.<country>.on`, `local-content.places.<game>` = 1, and last `local-content.on`. A server learns of a
+switch within a minute, the database at once. The country is the one in the player's profile. Guests get the world's set.
+
+An old server beside a new one: it knows the draw for Money Drop alone, and gives way to the world's question in a game that a
+new server has prepared.
+
 ## Rollback
 
 1. `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
-3. The rollback files, the newest first: `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
+3. The rollback files, the newest first: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that
 are in the bank are archived. The regular line goes on as before.

@@ -5,7 +5,8 @@ import { COUNTRY_META, buildPlayerPreview } from '../src/modules/harness/harness
 import { LOCAL_DESK_LOAD_LOCK } from './local-desk-load.lib.js';
 
 // Questions made by hand, with their proof, from a private file onto the local desk's shelf (harness.local_desk_questions,
-// migration 20261231290100) and as cards onto the checking page. Never into the question bank.
+// migration 20261231290100) and as cards onto the checking page. Nothing here puts one
+// into the question bank: harness.local_shelf_joins() (20261231390300) does, for its country alone.
 
 export const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 /** As the database gives it back, so that a file with capital letters finds its own questions again. */
@@ -181,10 +182,10 @@ export async function importQuestions(sql: postgres.Sql, questions: readonly Han
   return transaction(sql, how.write, async (tx) => {
     const there = new Map((await shelfOf(tx, ids)).map((r) => [r.id, r]));
     const taken = await tx<Array<{ id: string; why: string }>>`
-      SELECT id, 'its id is in the question bank' AS why FROM public.questions WHERE id = ANY(${tx.array(ids)}::uuid[])
+      SELECT id, 'its id is in the question bank' AS why FROM public.questions WHERE id = ANY(${tx.array(ids)}::uuid[]) AND visibility <> 'local'
       UNION ALL SELECT question_id, 'its id has a card that is not one of these' FROM harness.local_desk_cards WHERE question_id = ANY(${tx.array(ids)}::uuid[]) AND NOT by_hand
       UNION ALL SELECT f.id, 'the question bank asks it word for word' FROM unnest(${tx.array(ids)}::uuid[], ${tx.array(questions.map((q) => q.content.prompt.en.toLowerCase()))}::text[]) AS f (id, said)
-        JOIN public.questions b ON lower(b.prompt ->> 'en') = f.said AND b.type = 'mcq_single' AND b.status = 'published'
+        JOIN public.questions b ON lower(b.prompt ->> 'en') = f.said AND b.type = 'mcq_single' AND b.status = 'published' AND b.id <> f.id
       UNION ALL SELECT f.id, 'the desk asks it word for word' FROM unnest(${tx.array(ids)}::uuid[], ${tx.array(questions.map((q) => q.content.prompt.en.toLowerCase()))}::text[]) AS f (id, said)
         JOIN harness.local_desk_questions d ON lower(d.prompt ->> 'en') = f.said AND d.state <> 'refused' AND d.id <> f.id`;
     const trouble = taken.map((t) => `${key.get(t.id)}: ${t.why}`);
@@ -232,6 +233,8 @@ async function putChecks(tx: postgres.Sql, id: string, market: string, level: Ha
   await tx`UPDATE harness.local_desk_cards SET all_passed = ${v.all_passed}, has_failed = ${v.has_failed}, blocked_reason = ${v.blocked_reason}, blocked_reason_ka = ${v.blocked_reason_ka}, checks = ${tx.json(v.checks as never)}, updated_at = now()
             WHERE challenge_type = 'moneyDrop' AND market = ${market} AND question_id = ${id}::uuid AND by_hand`;
   await tx`UPDATE harness.local_desk_questions SET state = ${v.all_passed ? 'ready' : 'written'}, by_hand = jsonb_set(by_hand, '{checks}', ${tx.json(checks as never)}), updated_at = now() WHERE id = ${id}::uuid`;
+  // Of one that is in the bank the bank has the last word. Whether it comes back is for a person in HQ.
+  if (!v.all_passed) await tx`UPDATE public.questions SET status = 'archived' WHERE id = ${id}::uuid AND visibility = 'local' AND status = 'published'`;
 }
 
 /** Takes one import back, whole or not at all: not once a person has decided on a question it touches, a player has had one, or a later import has changed one. */
@@ -248,7 +251,9 @@ export async function undoImport(sql: postgres.Sql, raw: unknown, how: { write: 
     const used = await tx<Array<{ id: string; why: string }>>`
       SELECT DISTINCT question_id AS id, 'somebody has decided on it' AS why FROM harness.local_desk_decisions WHERE game = 'moneyDrop' AND question_id = ANY(${tx.array(all)}::uuid[])
       UNION SELECT item_id::uuid, 'somebody has decided on it' FROM harness.content_marks WHERE game = 'local-moneyDrop' AND item_id = ANY(${tx.array(all)}::text[])
-      UNION SELECT question_id, 'a player has had it' FROM harness.local_desk_served WHERE question_id = ANY(${tx.array(all)}::uuid[])`;
+      UNION SELECT question_id, 'a player has had it' FROM harness.local_desk_served WHERE question_id = ANY(${tx.array(all)}::uuid[])
+      UNION SELECT q.id, 'it was changed or taken out in the question bank' FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id JOIN harness.local_desk_questions d ON d.id = q.id
+             WHERE q.id = ANY(${tx.array(all)}::uuid[]) AND (q.prompt <> d.prompt OR p.payload -> 'options' <> d.options OR (d.state = 'ready' AND q.status <> 'published'))`;
     const trouble = used.map((u) => `${there.get(u.id)?.by_hand?.key ?? u.id}: ${u.why}`);
     const changed = (id: string, checks: unknown, content?: string) => {
       const now = there.get(id);
@@ -259,6 +264,8 @@ export async function undoImport(sql: postgres.Sql, raw: unknown, how: { write: 
     for (const r of undo.rechecked) changed(r.id, r.after);
     if (trouble.length) throw new Error(`Nothing is taken back:\n  ${trouble.join('\n  ')}`);
     if (how.write) {
+      await tx`DELETE FROM public.daily_home_items WHERE question_id = ANY(${tx.array(ids)}::uuid[])`;
+      await tx`DELETE FROM public.questions WHERE id = ANY(${tx.array(ids)}::uuid[]) AND visibility = 'local'`;
       await tx`DELETE FROM harness.local_desk_cards WHERE question_id = ANY(${tx.array(ids)}::uuid[]) AND by_hand`;
       await tx`DELETE FROM harness.local_desk_questions WHERE id = ANY(${tx.array(ids)}::uuid[]) AND by_hand IS NOT NULL`;
       for (const r of undo.rechecked) {

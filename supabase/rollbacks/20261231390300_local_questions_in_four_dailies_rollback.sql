@@ -3,6 +3,18 @@
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
+-- The shelf stands alone again. (What somebody changed of these in the bank since goes with them.)
+DELETE FROM public.daily_home_items WHERE question_id IN (SELECT q.id FROM public.questions q JOIN harness.local_desk_questions d ON d.id = q.id WHERE q.visibility = 'local');
+DELETE FROM public.questions q USING harness.local_desk_questions d WHERE d.id = q.id AND q.visibility = 'local';
+CREATE OR REPLACE FUNCTION harness.local_desk_question_stays_out() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM harness.local_desk_questions d WHERE d.id = NEW.id) THEN
+    RAISE EXCEPTION 'Question % is one of the local desk and stays out of the question bank', NEW.id USING ERRCODE = '42501';
+  END IF;
+  RETURN NEW;
+END $$;
+DROP FUNCTION harness.local_shelf_joins();
 DROP FUNCTION harness.local_draw(uuid, text, integer, uuid[], boolean), harness.local_plays(uuid, text, uuid), harness.local_places(text);
 DELETE FROM harness.local_desk_served s WHERE NOT EXISTS (SELECT 1 FROM harness.local_desk_questions q WHERE q.id = s.question_id);
 ALTER TABLE harness.local_desk_served

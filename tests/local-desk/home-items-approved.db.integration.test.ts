@@ -34,7 +34,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json({ type: 'mcq_single', options: text.options.map((en, i) => ({ id: randomUUID(), text: { en }, is_correct: i === 0 })) })})`;
     for (const market of markets) {
       await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('moneyDrop', ${market}, ${id}, 'About Tarnwick', now())`;
-      await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, preview_en, preview_ka, proof) VALUES ('moneyDrop', ${market}, ${id}, 'easy', true, ${sql.json(text)}, ${sql.json(text)}, '{"quote": "", "sourceTitle": "", "sourceUrl": ""}')`;
+      await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, preview_en, preview_ka, proof) VALUES ('moneyDrop', ${market}, ${id}, 'easy', true, (SELECT harness.local_card_text(q.prompt, p.payload, 'en') FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}), (SELECT harness.local_card_text(q.prompt, p.payload, 'ka') FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}), '{"quote": "", "sourceTitle": "", "sourceUrl": ""}')`;
       await sql`INSERT INTO harness.local_desk_summaries (market, game, items_total, items_ready, items_soft) VALUES (${market}, 'moneyDrop', 1, 1, 1) ON CONFLICT DO NOTHING`;
     }
     return id;

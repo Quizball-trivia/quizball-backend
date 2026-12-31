@@ -305,8 +305,14 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await say(id, 'good');
       await sql`ALTER TABLE harness.local_desk_cards ADD CONSTRAINT nobody_writes CHECK (preview_en ->> 'prompt' NOT LIKE '%last final%')`;
       try { await changes[0]![1](id); } finally { await sql`ALTER TABLE harness.local_desk_cards DROP CONSTRAINT nobody_writes`; }
+      const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
       expect((await sql`SELECT prompt ->> 'en' AS en FROM questions WHERE id = ${id}`)[0]!.en).toBe(TEXT);
-      expect(await openFor(id)).toBe(false);
+      expect([await openFor(id), await desk.waiting(TATO)]).toEqual([false, 0]);
+      // The nightly look puts the card right.
+      await homeChecks.settle();
+      expect((await card())!.previewEn.prompt).toBe(TEXT);
+      await say(id, 'good');
+      expect(await openFor(id)).toBe(true);
     });
 
     it('the database and the page make the same card of a question, in every game', async () => {

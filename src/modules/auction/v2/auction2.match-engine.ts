@@ -329,21 +329,26 @@ function shooters(side: Auction2Side, kind: Auction2ChanceKind, channel: Channel
     // The better player gets the ball more often: 4% for every point above 60.
     const good = 1 + Math.max(0, player.rating - 60) * 0.04;
     const weight = kind === 'penalty' ? (player === penaltyTaker(side) ? 1 : 0)
+      : kind === 'free_kick' ? (player === freeKickTaker(side) ? 1 : 0)
       : kind === 'corner' ? role.heads * Math.exp((player.head - player.rating) * 0.05) * good
         : kind === 'cross' ? role.heads * (0.35 + at[1]) * (player.line === 'DEF' ? 0.12 : 1) * Math.exp((player.head - player.rating) * 0.05) * good
-          : kind === 'free_kick' ? (role.shoots + role.makes) * good * Math.exp((player.attributes.creating + player.attributes.finishing) * 0.08)
-            : role.shoots * (kind === 'long_shot' ? 0.5 + role.control : 1) * (0.15 + at[channel]) * good;
+          // Nobody leaves a shot from distance to a defender.
+          : kind === 'long_shot' ? (player.line === 'DEF' ? 0 : role.shoots * (0.5 + role.control) * (0.15 + at[channel]) * good)
+            : role.shoots * (0.15 + at[channel]) * good;
     total += weight;
     return total;
   });
   return { weights, total };
 }
 
-function penaltyTaker(side: Auction2Side): Fielded | null {
+/** The one who stands over the dead ball: the best midfielder or forward for it. (A side always has one: at most one man goes off.) */
+function takerBy(side: Auction2Side, worth: (player: Fielded) => number): Fielded | null {
   let best: Fielded | null = null;
-  for (const player of side.players) if (!best || player.finish > best.finish) best = player;
+  for (const player of side.players) if ((player.line === 'MID' || player.line === 'FWD') && (!best || worth(player) > worth(best))) best = player;
   return best;
 }
+const penaltyTaker = (side: Auction2Side) => takerBy(side, (player) => player.finish);
+const freeKickTaker = (side: Auction2Side) => takerBy(side, (player) => player.rating + player.attributes.creating + player.attributes.finishing);
 
 interface Pair {
   home: Auction2Side; away: Auction2Side;

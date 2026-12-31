@@ -14,7 +14,7 @@ import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { partsKeeper, type NotRead } from './harness.output.parts.js';
-import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
+import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, standingQueues, type AgentQueue, type GptWait, type QuestionsWait, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
@@ -264,12 +264,15 @@ const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
 /** What the worker writes on a job that no account could take (it goes back to the queue). */
 const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
 const CHECKER = 'fact-checker';
-const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | null }>>`
-  SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, r.last
+const readAgents = (tx: Db, now: Date) => tx<Array<AgentQueue & { last: Date | null }>>`
+  SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, q.said, r.last, d.at AS done,
+         (SELECT count(*)::int FROM harness.jobs WHERE agent_slug = a.slug AND status = 'running') AS running
     FROM harness.agents a
-    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest
+    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest,
+                      (array_agg(error ORDER BY not_before DESC) FILTER (WHERE ${PUT_OFF(tx)}))[1] AS said
                  FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR ${PUT_OFF(tx)}) GROUP BY 1) q ON q.agent_slug = a.slug
     LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
+    LEFT JOIN LATERAL (SELECT finished_at AS at FROM harness.jobs WHERE agent_slug = a.slug AND finished_at IS NOT NULL AND status = 'done' ORDER BY finished_at DESC LIMIT 1) d ON true
    WHERE a.status <> 'archived'`;
 
 /** The new questions of Kick Off that Claude checked alone since GPT's last check, those that no account could take, and the GPT accounts they are for. */
@@ -325,9 +328,7 @@ export function makerStands(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' 
   return now.getTime() - Date.parse(since) > (good ? room : Math.min(room, NEVER_WELL_MS)) ? new Date(since) : null;
 }
 
-/** The two makers of our accounts, as people call them. */
-const AI: Readonly<Record<string, string>> = { codex: 'GPT', claude: 'Claude' };
-const aiName = (provider: string): string => AI[provider] ?? 'AI';
+const aiName = (provider: string): string => AI_NAME[provider] ?? 'AI';
 /** An account's own id is nobody's business outside HQ, and the key has to stay the same for as long as the alarm lasts. */
 const seatKey = (id: string): string => `seat:${createHash('sha256').update(id).digest('hex').slice(0, 8)}`;
 
@@ -705,9 +706,10 @@ async function look(now: Date): Promise<OutputBoard> {
   const lastRun = latest(...working.map((a) => a.last));
   const due = working.filter((a) => a.queued > 0 && a.oldest);
   const idle = due.some((a) => now.getTime() - a.oldest!.getTime() > IDLE_MS) && (!lastRun || now.getTime() - lastRun.getTime() > IDLE_MS);
+  const standing = idle || !seatRows ? [] : standingQueues(working, seatRows, now, IDLE_MS);
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
-    : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
+    : [...standing.map(({ why, since, of: _of, ...q }) => ({ ...q, since: since.toISOString(), ...queueWhy(same(why)) })), ...due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS && !standing.some((q) => q.of.includes(a.slug))).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }))];
   if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > IDLE_MS) {
     queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
   }

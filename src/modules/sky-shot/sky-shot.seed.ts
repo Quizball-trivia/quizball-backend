@@ -8,6 +8,7 @@ import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { passedAs } from '../questions/broken-words.kept.js';
 import { problemSteps, type QuestionContent } from './sky-shot.library.js';
 import { everApproved, originOf } from './sky-shot.origin.js';
+import { askedBefore, printFor, repeatsAmong } from './sky-shot.repeats.js';
 import { KICKS_PER_DAY, skyShotPackSchema, skyShotPromptSchema, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 
 /**
@@ -97,7 +98,7 @@ export async function lockContent(tx: Sql): Promise<void> {
 }
 
 /** `left`: ready questions no day has used after this. `missing`: days that were asked for and are not there, for want of questions. */
-export interface BuildOutcome { ready: number; from: string | null; through: string | null; built: number; stored: number; left: number; missing: number }
+export interface BuildOutcome { ready: number; from: string | null; through: string | null; built: number; stored: number; left: number; missing: number; /** Ready questions that ask what a day or a show asks already, by id. */ repeats: string[] }
 
 /**
  * Pure: the first day to build: the day after the last stored one, but never a day that is already over. `from` names a
@@ -130,9 +131,9 @@ async function storedAmong(sql: Sql, days: readonly string[]): Promise<Set<strin
 export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean; now: Date; from?: string; ahead?: number }): Promise<BuildOutcome> {
   const today = releaseDay(opts.now);
   const wanted = opts.ahead === undefined ? null : aheadDays(today, opts.ahead);
-  if (wanted && (await storedAmong(sql, wanted)).size === wanted.length) return { ready: 0, from: null, through: null, built: 0, stored: -1, left: 0, missing: 0 };
+  if (wanted && (await storedAmong(sql, wanted)).size === wanted.length) return { ready: 0, from: null, through: null, built: 0, stored: -1, left: 0, missing: 0, repeats: [] };
   // Read before the lock is taken, so that nobody waits for it; under the lock only what changed since is read.
-  await countUnused(sql);
+  if (await countUnused(sql)) await askedBefore(sql);
   return sql.begin(async (transaction) => {
     const tx = transaction as unknown as Sql;
     await lockContent(tx);
@@ -145,7 +146,7 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       const first = nextBuildDay(last, today, opts.from);
       days = Array.from({ length: opts.count }, (_, i) => addDays(first, i));
     }
-    const outcome: BuildOutcome = { ready: 0, from: null, through: null, built: 0, stored, left: 0, missing: 0 };
+    const outcome: BuildOutcome = { ready: 0, from: null, through: null, built: 0, stored, left: 0, missing: 0, repeats: [] };
     // Another server stored the missing day first.
     if (days.length === 0) return wanted ? { ...outcome, stored: -1 } : outcome;
     // Unused ready questions only (used ones are matched in the database), the owner's first, then in library order.
@@ -156,12 +157,19 @@ export async function buildDays(sql: Sql, opts: { count: number; dryRun: boolean
       WHERE q.status = 'ready' AND NOT EXISTS (
         SELECT 1 FROM sky_shot_days d, jsonb_array_elements(d.prompts->'prompts') AS p WHERE p->>'id' = q.id)
       ORDER BY (q.source = 'owner') DESC, q.seq`;
-    const ready: SkyShotPrompt[] = [];
+    const playable: SkyShotPrompt[] = [];
     for (const row of rows) {
       await yieldToGames();
       const prompt = reviewedEnough(row) && (await playableNow(row)) ? promptOf(row) : null;
-      if (prompt) ready.push(prompt);
+      if (prompt) playable.push(prompt);
     }
+    // Used once by its id is not enough: another one may ask the same, in a day or in a show.
+    const hashes = new Map(rows.map((row) => [row.id, row.hash]));
+    const candidates = [];
+    for (const prompt of playable) candidates.push(await printFor(`${prompt.id}:${hashes.get(prompt.id)}`, prompt.id, () => prompt));
+    const repeats = playable.length ? await repeatsAmong(candidates, await askedBefore(tx)) : new Map();
+    const ready = playable.filter((prompt) => !repeats.has(prompt.id));
+    outcome.repeats = [...repeats.keys()];
     outcome.ready = ready.length;
     for (const [i, prompts] of planDays(ready, days.length).entries()) {
       const day = days[i];

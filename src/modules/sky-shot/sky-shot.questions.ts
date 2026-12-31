@@ -14,6 +14,7 @@ import { buildMatcher } from './sky-shot.match.js';
 import { isPeople, KICKS_PER_DAY, TIERS, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 import { RANKED_START } from './sky-shot.days.js';
 import { buildDays, contentHash, isPlayable, lockContent, packOf, promptOf, reviewedEnough } from './sky-shot.seed.js';
+import { askedBefore, printOf, repeatsAmong } from './sky-shot.repeats.js';
 import { unusedPlayable } from './sky-shot.builder.js';
 import { skyShotContent } from './sky-shot.service.js';
 
@@ -218,6 +219,8 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
     /** Puts another ready, unused question in one kick of a day after today. */
     async swap(day: string, kick: number, questionId: string, replaces: string, userId: string | null = null) {
       if (day <= releaseDay(deps.now())) throw new ValidationError('Only a day after today can be changed');
+      // Read before the lock is taken, so that nobody waits for it.
+      await askedBefore(db);
       await db.begin(async (transaction) => {
         const tx = transaction as unknown as Db;
         await lockContent(tx);
@@ -229,6 +232,8 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
         if (!prompt) throw new ValidationError('That question is not ready to be played');
         const [used] = await tx<Array<{ day: string }>>`SELECT day::text AS day FROM sky_shot_days WHERE prompts->'prompts' @> ${tx.json([{ id: questionId }] as never)} LIMIT 1`;
         if (used) throw new ValidationError(`That question is already in the day of ${used.day}`);
+        const twin = (await repeatsAmong([printOf(questionId, question.content)], (await askedBefore(tx)).filter((a) => a.print.id !== replaces || a.show !== null))).get(questionId);
+        if (twin) throw new ValidationError(`That question asks the same as ${twin.print.id}, ${twin.show ? `in the show of ${twin.show}` : `in the day of ${twin.day}`}`);
         const pack = packOf(row.prompts.prompts.map((p, i) => (i === kick ? prompt : p)));
         if (!(await writeDay(tx, day, pack))) throw new ConflictError('That day has begun');
         await logChange(tx, { questionId, actor: 'hq', kind: 'edit', detail: `put in the day of ${day}, kick ${kick + 1}, instead of ${replaces}`, userId });

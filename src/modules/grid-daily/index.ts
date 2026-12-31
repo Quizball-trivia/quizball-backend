@@ -2,7 +2,7 @@ export { guestSessionRequired as gridDailyGuestSessionRequired } from '../daily/
 export { gridDailyController } from './grid-daily.controller.js';
 export { createGridDailyService, startGridDailyReadinessCheck, worldGridDailyService } from './grid-daily.service.js';
 export { countryBoardsToWarm, gridDailyCountries, gridDailyService } from './grid-daily.countries.js';
-export { gridDailyRepo } from './grid-daily.repo.js';
+export { GRID_DAILY_GAME, gridDailyRepo } from './grid-daily.repo.js';
 export { startSchema, moveSchema, guessSchema, reportSchema, dayQuerySchema, reviewQuerySchema } from './grid-daily.schemas.js';
 export * from './grid-daily.constants.js';
 export { CONTENT_START, RANKED_START, PUBLISHED_DAYS, LAST_DAY, dayNumber, isPlayableDay, rankedDay, isClosedDay, boardDay } from './grid-daily.days.js';

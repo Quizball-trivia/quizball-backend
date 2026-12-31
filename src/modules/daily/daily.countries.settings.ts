@@ -50,5 +50,10 @@ export const countryDailySwitches = {
     inflight ??= read().finally(() => { inflight = null; });
     return inflight;
   },
+  /** What stands in memory, for a request that waits for nobody; an old one is read anew behind it. */
+  known(): CountryDailySwitches {
+    if (!cached || cached.until <= Date.now()) void countryDailySwitches.get().catch(() => undefined);
+    return cached && Date.now() - cached.readAt < KEEP_MS ? cached.switches : OFF;
+  },
   forget(): void { cached = null; },
 };

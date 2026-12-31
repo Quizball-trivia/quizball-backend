@@ -1,7 +1,7 @@
 import { sql } from '../../db/index.js';
 import { WORLD, WORLD_NAME, createCountryDaily } from '../daily/daily.countries.js';
 import { CONTENT_REFRESH_MS } from './grid-daily.constants.js';
-import { indexDay, type IndexedDay } from './grid-daily.content.js';
+import { indexDay, isReservedDay, type IndexedDay } from './grid-daily.content.js';
 import { addDays, boardDay, releaseDay } from './grid-daily.days.js';
 import { GRID_DAILY_GAME, GRID_DAILY_RUNS, createGridDailyRepo } from './grid-daily.repo.js';
 import type { ReportRequest, StartRequest } from './grid-daily.schemas.js';
@@ -23,7 +23,8 @@ export const gridDailyCountries = createCountryDaily<IndexedDay, GridDailyServic
   game: GRID_DAILY_GAME,
   runs: GRID_DAILY_RUNS,
   label: 'Daily grid of countries',
-  index: ({ content, ...row }) => indexDay({ ...row, board: content }),
+  // Reserved: its board is held, but nobody gets the day yet (harness.days.grid.countries.ts).
+  index: ({ content, ...row }) => (isReservedDay({ board: content }) ? null : indexDay({ ...row, board: content })),
   world: worldGridDailyService,
   service: (market, content) => createGridDailyService({
     ...gridDailyPlay, repo: createGridDailyRepo(market), content: content.get, contentStale: content.stale, now: () => new Date(),
@@ -32,6 +33,9 @@ export const gridDailyCountries = createCountryDaily<IndexedDay, GridDailyServic
   refreshMs: CONTENT_REFRESH_MS,
 });
 const days = gridDailyCountries;
+
+/** A country's table with fewer people than this is shown as "you and N others", not as an almost empty table. */
+export const TABLE_FROM = 10;
 
 /** `country`: whose board it is, for the link a player shares and for the table. */
 type WithCountry<T> = T & { country: string };
@@ -86,13 +90,18 @@ export const gridDailyService = {
     return days.of((await days.named(country, day)) ?? WORLD).review(day);
   },
   /** The table of the board the player has: the one they began, the one a link names, or the one they would get. */
-  async leaderboard(day: string | undefined, userId: string | null, { home, country }: { home: string | null; country?: string }): Promise<WithCountry<LeaderboardResponse>> {
+  async leaderboard(day: string | undefined, userId: string | null, { home, country }: { home: string | null; country?: string }): Promise<WithCountry<LeaderboardResponse> & { small: boolean }> {
     const on = day ?? boardDay(new Date());
     const player: Player | null = userId ? { kind: 'member', userId } : null;
     const market = (await days.named(country, on)) ?? await days.choose({ player, day: on, home });
-    return named(await days.of(market).leaderboard(market === WORLD ? day : on, userId), market);
+    const table = named(await days.of(market).leaderboard(market === WORLD ? day : on, userId), market);
+    return { ...table, small: market !== WORLD && table.players < TABLE_FROM };
   },
   split: () => days.split(),
+  /** Whether somebody from there who starts now gets a board of their country: today's as a member, and without an account the one that has just closed. */
+  async ownBoard(userId: string | null, home: string | null, now = new Date()): Promise<boolean> {
+    return home !== null && (await days.choose({ player: userId ? { kind: 'member', userId } : null, day: userId ? releaseDay(now) : addDays(releaseDay(now), -1), home })) === home;
+  },
 };
 
 /** Today's and yesterday's boards of the countries that are on: members play the first, guests the second. */

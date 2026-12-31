@@ -1,6 +1,6 @@
 import type { Request, Response } from 'express';
 import { guestSessionRequired } from '../daily/daily.errors.js';
-import { homeMarketOf } from '../markets/index.js';
+import { homeOf } from '../daily/daily.home.js';
 import { gridDailyService } from './grid-daily.countries.js';
 import type { DayQuery, GuessRequest, MoveRequest, ReportRequest, ReviewQuery, StartRequest } from './grid-daily.schemas.js';
 import type { Player } from './grid-daily.types.js';
@@ -15,7 +15,7 @@ function playerOf(req: Request): Player {
 export const gridDailyController = {
   async start(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as StartRequest;
-    res.json(await gridDailyService.start(playerOf(req), body, await homeMarketOf(req)));
+    res.json(await gridDailyService.start(playerOf(req), body, homeOf(req)));
   },
   async guess(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as GuessRequest;
@@ -55,7 +55,7 @@ export const gridDailyController = {
   /** Members see their own row in `me`; guests are never on the board. */
   async leaderboard(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as DayQuery;
-    const board = await gridDailyService.leaderboard(query.day, req.user?.id ?? null, { home: await homeMarketOf(req), country: query.country });
+    const board = await gridDailyService.leaderboard(query.day, req.user?.id ?? null, { home: homeOf(req), country: query.country });
     // Without a country in the address, the table depends on where the visitor is once countries have days of their own.
     const anonymous = !req.headers.authorization && !req.cookies?.qb_access_token && (query.country !== undefined || !(await gridDailyService.split()));
     res.setHeader('Cache-Control', anonymous ? 'public, max-age=15' : 'private, no-store');

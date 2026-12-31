@@ -88,8 +88,8 @@ async function main(): Promise<void> {
     const token = randomUUID();
     let redone = 0;
     const reserveMissing = (alsoDays: string[] = []) => sql.begin(async (tx) => {
-      const taken = await tx<Array<{ day: string; board_id: string; checksum: string | null }>>`
-        SELECT day::text AS day, board->>'boardId' AS board_id, board->>'checksum' AS checksum FROM grid_daily_days`;
+      const taken = await tx<Array<{ day: string; market: string; board_id: string; checksum: string | null }>>`
+        SELECT day::text AS day, market, board_id, checksum FROM grid_daily_boards`;
       // Never today or tomorrow: somewhere in the world that day is already open.
       const blocked = !args.redoBlocked ? [] : (await tx<Array<{ day: string }>>`
         SELECT g.day::text AS day FROM grid_daily_days g
@@ -104,7 +104,7 @@ async function main(): Promise<void> {
                      ORDER BY q.created_at DESC, q.id DESC LIMIT 1) = 'disable')`).map((row) => row.day);
       if (args.write && blocked.length > 0) await tx`DELETE FROM grid_daily_days WHERE day = ANY(${tx.array(blocked)}::date[])`;
       redone += blocked.length;
-      const seeded = new Set(taken.map((row) => row.day).filter((day) => !blocked.includes(day)));
+      const seeded = new Set(taken.filter((row) => row.market === '').map((row) => row.day).filter((day) => !blocked.includes(day)));
       const missing = [...new Set([...wanted, ...alsoDays])].filter((day) => !seeded.has(day));
       const candidates = await tx<Array<{ id: string; checksum: string }>>`
         SELECT pool.id, pool.checksum

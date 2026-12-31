@@ -1982,11 +1982,11 @@ export const footballGridRepo = {
           AND b.theme = $2
           AND NOT (b.id = ANY($3::uuid[]))
           AND ($7::text IS NULL OR COALESCE(d.applied, b.difficulty) = $7)
-          -- A daily grid's board is public: everyone plays it and its answers are shown once the day closes.
+          -- The board of a daily grid, the world's or a country's, is public: everyone plays it and its answers are shown once the day closes.
           -- Matched by content, so the same board republished in a later release (a new id) stays out too.
           AND NOT EXISTS (
-            SELECT 1 FROM grid_daily_days g
-             WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
+            SELECT 1 FROM grid_daily_boards g
+             WHERE g.board_id = b.id::text OR g.checksum = b.canonical_checksum
           )
           -- Only a board the active judge version can answer in every square, and that has no pointless square.
           -- (No active version: nothing to ask, every published board stands.)

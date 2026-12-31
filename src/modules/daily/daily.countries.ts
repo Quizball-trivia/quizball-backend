@@ -110,11 +110,14 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
     known.set(runId, market);
   }
 
+  /** No country has a day of this game: then nobody's run is asked for its country. Days that cannot be read are no proof of it. */
+  const none = (): Promise<boolean> => strictIndex().then((days) => days.size === 0, () => false);
+
   /** Whose day a run is; the world's when there is no such run, for its service then says so. */
   async function ofRun(runId: string): Promise<string> {
     const seen = known.get(runId);
     if (seen !== undefined) return seen;
-    if ((await index()).size === 0) return WORLD;
+    if (await none()) return WORLD;
     const [row] = await sql<Array<{ market: string }>>`SELECT market FROM ${sql.unsafe(config.runs)} WHERE id = ${runId}`;
     if (row) remember(runId, row.market);
     return row?.market ?? WORLD;
@@ -122,7 +125,7 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
 
   /** Whose day the player has begun, null when none. */
   async function begun(player: DailyPlayer, day: string): Promise<string | null> {
-    if ((await index()).size === 0) return null;
+    if (await none()) return null;
     const [row] = await sql<Array<{ market: string }>>`
       SELECT market FROM ${sql.unsafe(config.runs)}
        WHERE ${player.kind === 'member' ? sql`user_id = ${player.userId}` : sql`guest_id = ${player.guestId}`} AND day = ${day}`;
@@ -130,10 +133,10 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
   }
 
   async function choose({ player, day, home, asked }: Chooser): Promise<string> {
-    const days = await index();
-    if (days.size === 0) return WORLD;
     const has = player && await begun(player, day);
     if (has !== null) return has;
+    const days = await index();
+    if (days.size === 0) return WORLD;
     if (asked === WORLD_NAME) return WORLD;
     const { games, markets } = await countryDailySwitches.get();
     if (!games.has(config.game)) return WORLD;

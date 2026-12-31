@@ -85,7 +85,7 @@ async function left(): Promise<Map<string, Map<string, number>>> {
     SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS n
       FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' JOIN football_grid_board_difficulty d ON d.board_id = b.id
      WHERE b.theme = ANY(${Object.values(PLACES).flatMap((p) => p.boards ?? [])}) AND d.verdict <> 'retire' AND d.score >= ${GRID_DAILY.minScore}
-       AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'checksum' = b.canonical_checksum OR g.board->>'boardId' = b.id::text) GROUP BY 1`).map((r) => [r.theme, r.n]));
+       AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum OR g.board_id = b.id::text) GROUP BY 1`).map((r) => [r.theme, r.n]));
   const count = (n: (p: Place) => number) => new Map(Object.entries(PLACES).map(([market, p]) => [market, n(p)]));
   return new Map([
     ['tenable', count((p) => lists.filter((l) => isAboutPlace(l, p)).length)],

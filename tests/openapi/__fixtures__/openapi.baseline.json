@@ -13509,6 +13509,12 @@
               "missingXi",
               "countdown"
             ]
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -40555,6 +40561,12 @@
                         "missingXi",
                         "countdown"
                       ]
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [

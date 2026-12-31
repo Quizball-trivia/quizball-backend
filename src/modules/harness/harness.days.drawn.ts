@@ -11,6 +11,7 @@ import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
+import { buildCountryGridDays } from './harness.days.grid.countries.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { CARD_DETECTIVE } from './harness.days.cards.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
@@ -255,7 +256,12 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
 /** Adds the missing days of one game. Returns the days it stored. One build at a time per game; a stored day is never changed. */
 async function build(game: DrawnGame, by: string, now: Date = new Date()): Promise<string[]> {
   // A board is not stored in one step: it is reserved, checked against live matches and only then published.
-  if (game === 'grid-daily') return buildGridDays(by, now);
+  if (game === 'grid-daily') {
+    const days = await buildGridDays(by, now);
+    // The countries' boards after the world's: what goes wrong with them takes no day from everybody.
+    await buildCountryGridDays(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for the daily Tic Tac Toe'));
+    return days;
+  }
   if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;

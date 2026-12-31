@@ -23,12 +23,12 @@ const EVERYWHERE = 'european';
 /** How long to wait for transactions that began before the reservation; they are match starts, seconds long. */
 const BARRIER_TIMEOUT_MS = 90_000;
 const BARRIER_POLL_MS = 2_000;
-const MAX_PASSES = 3;
+export const MAX_PASSES = 3;
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 
 /** Reserving, publishing and cancelling a wish follow one another: each sees what the one before it did. */
-async function lockGrid(tx: Db, wait: '5s' | '10s' | '30s'): Promise<void> {
+export async function lockGrid(tx: Db, wait: '5s' | '10s' | '30s'): Promise<void> {
   await tx`SELECT set_config('lock_timeout', ${wait}, true)`;
   await tx`SELECT pg_advisory_xact_lock(hashtext(${LOCK}))`;
 }
@@ -70,7 +70,7 @@ export function gridAhead(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(n) && n >= 0 ? Math.min(90, Math.trunc(n)) : GRID_DAILY.ahead;
 }
 
-async function policy(db: Db, key: string, lock: boolean): Promise<unknown> {
+export async function policy(db: Db, key: string, lock: boolean): Promise<unknown> {
   const [row] = lock
     ? await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR SHARE`
     : await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`;
@@ -103,12 +103,19 @@ async function reserve(token: string, also: readonly string[], now: Date): Promi
   }) as Promise<{ reserved: number; short: number }>;
 }
 
-/** Gives each of these days a board of one theme, as long as there are boards. Returns the days that got one. */
-async function reserveBoards(tx: Db, token: string, theme: string, minScore: number, days: readonly string[]): Promise<string[]> {
-  if (days.length === 0) return [];
-  // Best-known boards first, a measured difficulty before an estimated one. No board is used for two days, whatever
-  // release it is in, and a board someone is playing online right now is not made public under them.
-  const boards = await tx<Array<{ id: string; checksum: string }>>`
+/** Only a board the active judge version can answer in every square, with no pointless one. No active version: every board stands. (As the online picker asks.) */
+export const DEALABLE = (tx: Db) => tx`((SELECT id FROM football_grid_judge_versions WHERE status = 'active') IS NULL OR EXISTS (
+             SELECT 1 FROM football_grid_board_certifications jc
+              WHERE jc.judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND jc.board_id = b.id
+                AND jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false'))`;
+
+/**
+ * The boards of a theme that can still become a day. Best-known boards first, a measured difficulty before an estimated one. No
+ * board is used for two days, the world's or a country's, whatever release it is in, and a board someone is playing online right
+ * now is not made public under them.
+ */
+export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }: { theme: string; minScore: number; limit: number; dealable?: boolean }): Promise<Array<{ id: string; checksum: string }>> {
+  return tx<Array<{ id: string; checksum: string }>>`
     SELECT pool.id, pool.checksum
       FROM (
         SELECT DISTINCT ON (b.canonical_checksum)
@@ -118,14 +125,14 @@ async function reserveBoards(tx: Db, token: string, theme: string, minScore: num
           JOIN football_grid_board_difficulty d ON d.board_id = b.id
          WHERE b.theme = ${theme} AND d.verdict <> 'retire' AND d.score >= ${minScore}
            AND NOT EXISTS (
-             SELECT 1 FROM grid_daily_days g
-              WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
+             SELECT 1 FROM grid_daily_boards g
+              WHERE g.board_id = b.id::text OR g.checksum = b.canonical_checksum
            )
            -- A day stored before days kept the board's checksum: the same content under a newer board id is still used.
            AND NOT EXISTS (
-             SELECT 1 FROM grid_daily_days g
-               JOIN football_grid_boards ob ON ob.id::text = g.board->>'boardId'
-              WHERE NOT (g.board ? 'checksum') AND ob.canonical_checksum = b.canonical_checksum
+             SELECT 1 FROM grid_daily_boards g
+               JOIN football_grid_boards ob ON ob.id::text = g.board_id
+              WHERE g.checksum IS NULL AND ob.canonical_checksum = b.canonical_checksum
            )
            AND NOT EXISTS (
              SELECT 1 FROM football_grid_matches m
@@ -142,10 +149,17 @@ async function reserveBoards(tx: Db, token: string, theme: string, minScore: num
                      AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
                 )
            )
+           ${dealable ? tx`AND ${DEALABLE(tx)}` : tx``}
          ORDER BY b.canonical_checksum, (d.basis = 'measured') DESC, b.familiarity_score DESC, md5(b.id::text)
       ) pool
      ORDER BY pool.measured DESC, pool.familiarity_score DESC, md5(pool.id::text)
-     LIMIT ${days.length}`;
+     LIMIT ${limit}`;
+}
+
+/** Gives each of these days a board of one theme, as long as there are boards. Returns the days that got one. */
+async function reserveBoards(tx: Db, token: string, theme: string, minScore: number, days: readonly string[]): Promise<string[]> {
+  if (days.length === 0) return [];
+  const boards = await boardsLeft(tx, { theme, minScore, limit: days.length });
   const reserved: string[] = [];
   // The nearest days first: when the pool runs short, it is the far days that wait.
   for (const [i, board] of boards.entries()) {
@@ -160,8 +174,16 @@ async function reserveBoards(tx: Db, token: string, theme: string, minScore: num
   return reserved;
 }
 
+/** The wait below needs to see every session of the database. Asked before anything is written. */
+export async function assertSeesAll(): Promise<void> {
+  const [sight] = await sql<Array<{ full: boolean }>>`
+    SELECT COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)
+           OR pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS full`;
+  if (!sight?.full) throw new Error('This database role cannot see other sessions, so HQ cannot tell when earlier match starts have ended; no Tic Tac Toe day was added');
+}
+
 /** Whether every transaction in this database that began before `since` has ended (match starts among them). */
-async function earlierTransactionsEnded(since: string): Promise<boolean> {
+export async function earlierTransactionsEnded(since: string): Promise<boolean> {
   const deadline = Date.now() + BARRIER_TIMEOUT_MS;
   for (;;) {
     const [row] = await sql<Array<{ open: number }>>`
@@ -234,11 +256,7 @@ export function gridRoundMessage(published: readonly string[], short: number, wa
 export async function buildGridDays(by: string, now: Date = new Date()): Promise<string[]> {
   // Off means off: nothing reserved, and nothing left by an earlier run is published either.
   if ((await policy(sql, 'days.grid-daily.store', false)) !== true) return [];
-  // The wait needs to see every session of the database. Checked before anything is written.
-  const [sight] = await sql<Array<{ full: boolean }>>`
-    SELECT COALESCE((SELECT rolsuper FROM pg_roles WHERE rolname = current_user), false)
-           OR pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') AS full`;
-  if (!sight?.full) throw new Error('This database role cannot see other sessions, so HQ cannot tell when earlier match starts have ended; no Tic Tac Toe day was added');
+  await assertSeesAll();
 
   const token = randomUUID();
   const published: string[] = [];

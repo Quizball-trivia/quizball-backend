@@ -188,7 +188,7 @@ async function kickOffRow(): Promise<RankedRow> {
  * same without boards that were published twice.
  */
 export async function ticTacToeBoards(themes: readonly string[] | null = null, db: typeof sql = sql): Promise<Array<{ theme: string; boards: number; different: number; unjudged: number; all: number }>> {
-  const [daily, quarantine, judged] = [await exists('public.grid_daily_days', db), await exists('public.football_grid_content_quarantines', db), await exists('public.football_grid_board_certifications', db)];
+  const [daily, quarantine, judged] = [await exists('public.grid_daily_boards', db), await exists('public.football_grid_content_quarantines', db), await exists('public.football_grid_board_certifications', db)];
   // What a match can be dealt, by the dealer's rules (football-grid.repo.ts selectBoardIdForUsers): not a daily's board
   // (its answers are public), not a quarantined one, and, while a judge version is active, one it certified as dealable.
   // Boards it never looked at are the dealer's last resort only: counted apart.
@@ -200,9 +200,9 @@ export async function ticTacToeBoards(themes: readonly string[] | null = null, d
         FROM football_grid_boards b
         ${judged ? sql`LEFT JOIN football_grid_board_certifications jc ON jc.judge_version_id = ${active} AND jc.board_id = b.id` : sql``}
     ), open AS MATERIALIZED (
-      SELECT b.theme, b.canonical_checksum, b.seen, b.certified, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text)
+      SELECT b.theme, b.canonical_checksum, b.seen, b.certified, (${daily ? sql`NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.board_id = b.id::text)
          -- Apart, not with OR: each is looked up in a hash instead of comparing every board with every day.
-         AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'checksum' = b.canonical_checksum)` : sql`true`}
+         AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum)` : sql`true`}
          AND ${quarantine ? sql`NOT EXISTS (
                SELECT 1 FROM football_grid_content_quarantines q
                 WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable' AND (q.expires_at IS NULL OR q.expires_at > now())

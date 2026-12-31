@@ -41,7 +41,11 @@ async function placeOf(tx: Db, r: Report): Promise<{ games: string[]; board: str
   }
   const day = r.place === 'daily' && /^\d{4}-\d{2}-\d{2}$/.test(r.context) ? DAYS[r.game] : undefined;
   if (!day) return null;
-  const [row] = await tx<Array<{ content: unknown }>>`SELECT ${tx(day.column)} AS content FROM ${tx(day.table)} WHERE day = ${r.context}::date`;
+  // Whoever had a country's own board that day has a run that says so.
+  const [own] = r.game === 'grid-daily' && (r.user_id || r.guest_id) ? await tx<Array<{ content: unknown }>>`
+    SELECT d.content FROM grid_daily_runs g JOIN daily_country_days d ON d.game = 'grid-daily' AND d.market = g.market AND d.day = g.day
+     WHERE g.day = ${r.context}::date AND ${r.user_id ? tx`g.user_id = ${r.user_id}::uuid` : tx`g.guest_id = ${r.guest_id}::uuid`}` : [];
+  const [row] = own ? [own] : await tx<Array<{ content: unknown }>>`SELECT ${tx(day.column)} AS content FROM ${tx(day.table)} WHERE day = ${r.context}::date`;
   return row ? board([day.game], day.boards(row.content, r.round)) : null;
 }
 

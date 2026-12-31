@@ -64,7 +64,7 @@ async function limits(): Promise<{ floor: number; alarm: number; countries: stri
 async function wholeDays(today: string): Promise<Array<{ game: string; market: string; days: number; stored: number }>> {
   const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   const rows = await sql<Array<{ game: string; market: string; day: string }>>`
-    SELECT game, market, day::text AS day FROM daily_country_days WHERE out_at IS NULL AND day >= ${tomorrow}::date ORDER BY game, market, day`;
+    SELECT game, market, day::text AS day FROM daily_country_days WHERE out_at IS NULL AND NOT content ? 'reserved' AND day >= ${tomorrow}::date ORDER BY game, market, day`;
   const by = new Map<string, { game: string; market: string; days: number; stored: number }>();
   for (const { game, market, day } of rows) {
     const line = by.get(`${game}|${market}`) ?? { game, market, days: 0, stored: 0 };

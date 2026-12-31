@@ -14,6 +14,12 @@ it('names the innermost function and our own functions around it, without what i
 
 it('does not write down a name that is not code', () => {
   expect(describeStall(['player.someone@example.test|file:///app/dist/a/b.js|1']).inside).toEqual(['100% (name hidden) a/b.js:1']);
+  for (const address of ['file:///app/dist/a/b.js?for=someone@example.test|1', 'data:text/javascript,someone@example.test|1', 'data:text/javascript,//someone@example.test/part.js|1']) {
+    expect(describeStall([`load|${address}`]).inside).toEqual(['100% load (file hidden):1']);
+  }
+  expect(describeStall(['load|data:text/javascript,a|someone@example.test']).inside).toEqual(['100% load (file hidden):?']);
+  expect(describeStall(['tick|node:internal/timers|5']).inside).toEqual(['100% tick node:internal/timers:5']);
+  expect(describeStall(['onclose|node:internal/streams/end-of-stream|162']).inside).toEqual(['100% onclose streams/end-of-stream:162']);
 });
 
 it('says so when nothing answered', () => {

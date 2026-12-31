@@ -1,6 +1,7 @@
 import { rollout, rolloutKey } from './modules/auth/jwks-rollout.js';
 import { monitorReplicas } from './core/replica-monitor.js';
 import { startStallRecorder } from './core/stall-recorder.js';
+import { startMemoryRecorder } from './core/memory-recorder.js';
 import { getRedisClient as replicaRedis } from './realtime/redis.js';
 import { startPartyRewardReconciler, stopPartyRewardReconciler } from './realtime/party-reward-reconciler.js';
 import { startMobilePushWorker,stopMobilePushWorker } from './modules/notifications/mobile-push.worker.js';
@@ -111,6 +112,9 @@ import {
 // Until every gate below is registered: the socket server starts its loops before that.
 let booted = false;
 registerReadinessGate('boot', () => booted);
+// Before the lists are loaded, so that it sees who loads them; what the imports above made is not in it.
+if (config.NODE_ENV !== 'local' && config.MEMORY_RECORDER_ENABLED) startMemoryRecorder();
+
 const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));
 const httpServer = createServer(app);
 const io = await initSocketServer(httpServer);

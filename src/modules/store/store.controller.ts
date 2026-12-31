@@ -70,6 +70,9 @@ export const storeController = {
 
   async listStarPacks(req: Request, res: Response): Promise<void> {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+    // One address, another answer per account and platform.
+    res.vary('x-quizball-platform');
+    res.set('Cache-Control', 'private, no-store');
     // The phone app gets those for coins (and what is the player's already), never one for money: that goes through its own store.
     if (nativeCatalogue(req)) {
       const list = await realMoneyService.listStarPacks(req.user!.id, { country: null, standard: true });

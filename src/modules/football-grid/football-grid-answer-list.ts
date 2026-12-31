@@ -133,8 +133,12 @@ export async function loadFootballGridAnswerListNames(versionId: string, bases: 
   for (const part of FOOTBALL_GRID_LIST_PARTS) {
     const rows = await footballGridEligibilityRepo.getNamesakesPart(versionId, part);
     slices.resume();
-    for (const [playerId, names] of groupByPlayer(rows)) {
-      const readable = names.filter(({ normalized }) => footballGridMatchKey(normalized));
+    for (const [id, names] of groupByPlayer(rows)) {
+      // His id and most of his names are in memory with his spellings already.
+      const spellings = aliasesByPlayer.get(id);
+      const playerId = spellings?.[0]?.playerId ?? id;
+      const readable = names.filter(({ normalized }) => footballGridMatchKey(normalized))
+        .map(({ normalized }) => ({ normalized: spellings?.find((spelling) => spelling.normalizedAlias === normalized)?.normalizedAlias ?? normalized }));
       const same = base !== null && base.namesakeCounts.get(playerId) === readable.length && readable.every(({ normalized }) =>
         base.namesakes.get(footballGridMatchKey(normalized))?.some((holder) => holder.playerId === playerId && holder.raw === normalized));
       if (!same) {

@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { AUCTION2_LINEUP_FORMATIONS, FORMATION_BY_NAME, POSITION_GROUPS } from '../../src/modules/auction/auction.constants.js';
 import type { AuctionFootballer, AuctionPlayer, FormationName } from '../../src/modules/auction/auction.types.js';
 import { atBreakOf } from '../../src/modules/auction/v2/auction2.matchstory.js';
-import type { Auction2Fixture } from '../../src/modules/auction/v2/auction2.types.js';
 import {
   afterReds, engineExpectation, engineOdds, engineShootout, engineSide, playEngineMatch, quickMatches, type Auction2SimMatch,
 } from '../../src/modules/auction/v2/auction2.match-engine.js';

@@ -385,7 +385,7 @@ const noCopy = (said: J): NoCopy | null => (said.no_copy ? (said.no_copy as NoCo
 export const notCopied = (c: NoCopy): string => `Could not copy the video, ${c.times} times (${c.why}). Send it back to be drawn again when the video can be read, or turn it down.`;
 const NEW_FILE = 'Another video lies at the address of its clip than when it was drawn before, so it is drawn afresh from the new one.';
 /** Whoever took it out saw something the gate did not. */
-const HAND = 'A person sent it back before, so only a person puts it in the game.';
+const HAND = 'A person sent it back or took it out before, so only a person puts it in the game.';
 const HAND_CLIP = 'Its clip was put together by us or does not show the whole move, so only a person puts it in the game.';
 const score = (v: unknown): number | null => (typeof v === 'number' && v >= 0 && v <= 10 ? v : null);
 /** Pure: the gate's word on a goal that waits for a person, whether the gate is on or not: that all proofs hold, or what is missing. */

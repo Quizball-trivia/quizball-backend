@@ -1,0 +1,152 @@
+import type { Sql } from 'postgres';
+import { inSlices, loadIndex, finishIndex } from '../../core/index-build.js';
+import { answerKey } from './sky-shot.match.js';
+
+/**
+ * The same question under another id. An id is used once, but two questions written side by side can ask the same: then
+ * nearly every right answer of one is a right answer of the other. Lists of countries overlap by nature (who finished in
+ * a World Cup's top four, who beat England), so a middling overlap counts only when the wording is mostly the same too.
+ * Measured on the 247 questions of 31 December 2026 (30,628 pairs): the three real repeats came to 100/100, 97/97 and
+ * 68/94 percent with wording 0.79, 0.46 and 0.58; the nearest different pair to 65/73 with wording 0.42.
+ */
+const SAME_ANSWERS = 0.85;
+const MANY_ANSWERS = 0.6;
+const SAME_WORDING = 0.5;
+/** Under this many answers a list says too little. */
+const FEWEST_ANSWERS = 5;
+
+/** What is kept of a question to compare it: a number per spelling (the texts would take tens of megabytes), and its words. */
+export interface Print { id: string; spellings: Uint32Array; ends: Uint32Array; words: ReadonlySet<string> }
+interface Compared { question?: Record<string, unknown>; answers?: Array<{ name?: Record<string, unknown>; alt?: unknown }> }
+
+const numberOf = (text: string): number => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+};
+const FILLER = new Set('name another other that has have had with from the for who was were are football footballer club team player men mens world cup any language whose its his their they this you one been named and'.split(' '));
+const wordsOf = (text: string): Set<string> => new Set((text.toLowerCase().normalize('NFD').replace(/\p{M}+/gu, '').match(/[a-z0-9]{3,}/g) ?? []).filter((w) => !FILLER.has(w)).map((w) => w.slice(0, 6)));
+
+function* printSteps(id: string, content: unknown): Generator<void, Print> {
+  const c = (content ?? {}) as Compared;
+  const spellings: number[] = []; const ends: number[] = [];
+  for (const [i, a] of (Array.isArray(c.answers) ? c.answers : []).entries()) {
+    if (i % 50 === 49) yield;
+    const texts = [...Object.values(a.name ?? {}), ...(Array.isArray(a.alt) ? a.alt : [])].filter((t): t is string => typeof t === 'string');
+    const keys = new Set(texts.map(answerKey).filter(Boolean).map(numberOf));
+    if (keys.size === 0) continue;
+    spellings.push(...keys); ends.push(spellings.length);
+  }
+  const en = c.question?.['en'];
+  return { id, spellings: Uint32Array.from(spellings), ends: Uint32Array.from(ends), words: wordsOf(typeof en === 'string' ? en : '') };
+}
+export const printOf = (id: string, content: unknown): Print => finishIndex(printSteps(id, content));
+
+/** Which answer a spelling is. One question is held against hundreds: the last one asked for is kept. */
+let last: { of: Print; owner: Map<number, number> } | null = null;
+function answerBySpelling(a: Print): Map<number, number> {
+  if (last?.of === a) return last.owner;
+  const owner = new Map<number, number>();
+  for (let i = 0, k = 0; i < a.ends.length; i += 1) for (; k < a.ends[i]!; k += 1) owner.set(a.spellings[k]!, i);
+  last = { of: a, owner };
+  return owner;
+}
+
+/** Pure: of each question, the share of its answers the other one takes too. */
+export function sharedAnswers(a: Print, b: Print): [number, number] {
+  if (!a.ends.length || !b.ends.length) return [0, 0];
+  const owner = answerBySpelling(a);
+  const hit = new Uint8Array(a.ends.length);
+  let inB = 0;
+  for (let i = 0, k = 0; i < b.ends.length; i += 1) {
+    let found = false;
+    for (; k < b.ends[i]!; k += 1) { const o = owner.get(b.spellings[k]!); if (o !== undefined) { hit[o] = 1; found = true; } }
+    if (found) inB += 1;
+  }
+  return [hit.reduce((n, x) => n + x, 0) / a.ends.length, inB / b.ends.length];
+}
+
+/** How much a word says, by how few of the questions use it. */
+function weightsOf(prints: readonly Print[]): (word: string) => number {
+  const uses = new Map<string, number>();
+  for (const p of prints) for (const w of p.words) uses.set(w, (uses.get(w) ?? 0) + 1);
+  return (w) => Math.log((prints.length + 1) / (uses.get(w) ?? 1));
+}
+function sameWording(a: Print, b: Print, weight: (word: string) => number): number {
+  const sum = (words: Iterable<string>) => [...words].reduce((n, w) => n + weight(w) ** 2, 0);
+  const long = Math.sqrt(sum(a.words) * sum(b.words));
+  return long ? sum([...a.words].filter((w) => b.words.has(w))) / long : 0;
+}
+
+/** Pure: whether two questions are the same one for a player. */
+export function asksTheSame(a: Print, b: Print, weight: (word: string) => number): boolean {
+  if (Math.min(a.ends.length, b.ends.length) < FEWEST_ANSWERS) return false;
+  const both = Math.min(...sharedAnswers(a, b));
+  return both >= SAME_ANSWERS || (both >= MANY_ANSWERS && sameWording(a, b, weight) >= SAME_WORDING);
+}
+
+/** A question players were or will be asked, and where. */
+export interface AskedOnce { print: Print; day: string | null; show: string | null }
+
+const prints = new Map<string, Print>();
+/** One question's print, made once for as long as it reads the same. `key`: its id with a hash of its content. */
+export async function printFor(key: string, id: string, content: () => Promise<unknown> | unknown): Promise<Print> {
+  const known = prints.get(key);
+  if (known) return known;
+  const made = await loadIndex(printSteps(id, await content()));
+  prints.set(key, made);
+  return made;
+}
+
+let shows = new Map<string, Print[]>();
+interface ShowPackRow { rounds?: Array<{ questions?: Array<{ prompt?: { en?: string }; sky?: { library_id?: string; answers?: Array<{ n?: Record<string, string>; a?: string[] }> } }> }> }
+
+/**
+ * Everything the stored days and the shows ask. Only what is new or changed is read whole; the rest is known by its hash.
+ */
+export async function askedBefore(sql: Sql): Promise<AskedOnce[]> {
+  const rows = await sql<Array<{ id: string; hash: string; day: string }>>`
+    SELECT q.id, md5(q.content::text) AS hash, d.day FROM (
+      SELECT p->>'id' AS id, min(day)::text AS day FROM sky_shot_days, jsonb_array_elements(prompts->'prompts') AS p GROUP BY 1) d
+      JOIN sky_shot_questions q ON q.id = d.id`;
+  const asked: AskedOnce[] = [];
+  for (const { id, hash, day } of rows) {
+    const print = await printFor(`${id}:${hash}`, id, async () => (await sql<Array<{ content: unknown }>>`SELECT content FROM sky_shot_questions WHERE id = ${id}`)[0]?.content);
+    asked.push({ print, day, show: null });
+  }
+  const [{ there }] = await sql<Array<{ there: boolean }>>`SELECT to_regclass('public.wl_show_packs') IS NOT NULL AS there`;
+  const packs = there ? await sql<Array<{ slug: string; date: string; hash: string }>>`SELECT slug, event_date::text AS date, md5(pack::text) AS hash FROM wl_show_packs` : [];
+  const now = new Map<string, Print[]>();
+  for (const { slug, date, hash } of packs) {
+    const key = `${slug}:${date}:${hash}`;
+    let made = shows.get(key);
+    if (!made) {
+      made = [];
+      const [row] = await sql<Array<{ pack: ShowPackRow }>>`SELECT pack FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${date}::date`;
+      for (const [i, q] of (row?.pack.rounds ?? []).flatMap((r) => r.questions ?? []).entries()) {
+        // Only typed questions have lists that can be compared.
+        if (!q.sky?.answers) continue;
+        made.push(await loadIndex(printSteps(q.sky.library_id ?? `show:${date}:${i}`, { question: q.prompt, answers: q.sky.answers.map((a) => ({ name: a.n, alt: a.a })) })));
+      }
+    }
+    now.set(key, made);
+    asked.push(...made.map((print) => ({ print, day: null, show: date })));
+  }
+  shows = now;
+  const used = new Set(rows.map((r) => `${r.id}:${r.hash}`));
+  if (prints.size > used.size + 200) for (const key of prints.keys()) if (!used.has(key)) prints.delete(key);
+  return asked;
+}
+
+/** Of these questions, in their order, those that ask what was asked before or what an earlier one of them asks: with whom each shares it. */
+export async function repeatsAmong(candidates: readonly Print[], asked: readonly AskedOnce[]): Promise<Map<string, AskedOnce>> {
+  const weight = weightsOf([...asked.map((a) => a.print), ...candidates]);
+  const found = new Map<string, AskedOnce>();
+  const kept: AskedOnce[] = [];
+  await inSlices(candidates, (print) => {
+    // Its own id: a day never takes one a day holds, but one a show asked it could.
+    const twin = [...asked, ...kept].find((a) => a.print.id === print.id || asksTheSame(print, a.print, weight));
+    if (twin) found.set(print.id, twin); else kept.push({ print, day: null, show: null });
+  });
+  return found;
+}

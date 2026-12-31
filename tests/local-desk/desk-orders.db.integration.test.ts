@@ -777,6 +777,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       try {
         const now = await shape();
         // The ordinary line, and the draw of the dailies, stand on all of these: they go first, and come back last.
+        await db.unsafe(await file('rollbacks/20261231391200_local_topics_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390900_local_campaigns_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390800_local_ideas_by_country_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390500_local_today_rollback.sql'));
@@ -820,6 +821,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390500_local_today.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390800_local_ideas_by_country.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390900_local_campaigns.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231391200_local_topics.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }

@@ -129,7 +129,8 @@ SELECT h.market, h.challenge_type, count(*) AS items, count(*) FILTER (WHERE h.r
 
 `GET /api/v1/local-content/me` gives `{ "country": "tr", "games": { "moneyDrop": 1, "careerPath": 0, "missingXi": 0, "countdown": 0 } }`: of
 how many places today's set has questions of this player's own country, never more than the game plays (a Countdown is two
-rounds). Everything is 0 and `country` is null for a guest, for a player of a country that is off, and while the switches are off
+rounds). Everything is 0 and `country` is null for a player of a country that is off, for a visitor without an account while
+guests are off (see below), and while the switches are off
 (then nobody is even looked up). It is kept for ten minutes per player and day, so a tile can say it for that long after a
 question was taken out or a country was switched off; a game's places are followed within a minute, and a player's own set as
 soon as it is made. What stands open in a country is worked out once a minute for all its players, by one server for all. A Redis
@@ -139,6 +140,42 @@ Measured on 31 December on a busy laptop with 1,000 questions in one country: th
 the half-hour round 3 ms with nothing changed and 2.4 s with all 1,000 changed; what stands open in a country at most 1.4 s, once
 a minute, and then 1 to 2 ms a player, also when nearly all are closed; a draw when nearly all are closed 0.23 s. A round
 that takes over 60 seconds is stopped and leaves nothing behind, and only one server does it at a time.
+
+## Players without an account (migration `20261231390700`)
+
+`local-content.guests` = `true` opens the four games to guests, in the countries that are switched on and nowhere else. It is
+`false` after the release. A guest's country is the one of the address, looked up in the server's own list in memory; the address
+is not kept, not logged and sent nowhere. Unknown means closed, and closed is the answer of today: 404.
+
+**All guests of a country get one set a day and game**, the same in every language but for the choice among the same few of the
+world. A guest costs nothing to make, so whatever guests get is known to everybody. That is why these games were closed to them.
+So a set is written down the day before (`harness.guest_days`, by whichever server sees first that it is missing), and **no
+member is dealt a question of it from then until three days after its day**: neither from the bank nor as one of their country.
+Every server reads the sets once a minute. A member who has played out everything else in the sample of the day could still
+get one; with today's banks that does not happen (held are at most 50 of 15,700 closed questions, 20 of 775 lists, 30 of 1,063
+line-ups and 30 of 919 careers).
+
+- **Switched on, it begins at 04:00 Georgia time of the next day**, and so does a country that is switched on later: a set of today could hold
+  what members have already. A set written down in the last five minutes of the day before does not count either.
+- A game is open only while a question of the country in today's set may be played. When the last one is taken out, it closes within two minutes.
+- A guest who has begun can finish. A question that was taken out or changed gives way to the world's when it is opened. A country
+  or the guests switched off: what was begun stays as it is. `local-content.on` off: the world's question comes.
+- With a small stock: each set keeps its questions of the country from the members for five days. A country with 40 questions and one
+  place has 35 left for them. Guests get a question again after 30 days, or sooner when there are no others.
+- No coins, no rank, no streak, no board. What waits for a sign-up is what Stat Sniper gives: the first game that is really finished puts
+  the welcome coins, the first Matchday and Debut on the guest's tray, once.
+- What a guest had is not written into the account at sign-up. For three days it is not dealt to any member anyway.
+- Not covered: Kick Off, ranked games and rooms draw from the same bank of closed questions. A Money Drop question of a guests' set can be
+  asked there the same day, as one of Stat Sniper can today.
+
+Measured on 31 December on a laptop, with 1,000 questions in each of three countries: writing down a day 1.8 s, once a day; the reading
+once a minute 17 ms; the numbers of the home page nothing at all; a guest's start 1 to 4 ms, against 15 ms of a member's; 500 guests in ten
+seconds, six times what was asked for, 95 of 100 under 5 ms.
+
+To open: the backend with the migration, the website after it, then `UPDATE harness.policies SET value = 'true', updated_at = now() WHERE key =
+'local-content.guests'`. In the evening before its first day look at `SELECT day, game, country, cardinality(questions) FROM harness.guest_days
+ORDER BY 1 DESC, 2, 3`: for each game a line with an empty country and one for each country. To close: `false`; new starts end within a minute.
+Rollback: the switch off, the backend back, then `20261231390700`'s rollback file.
 
 ## If a database already has another version of `20261231390400` or `20261231390500`
 

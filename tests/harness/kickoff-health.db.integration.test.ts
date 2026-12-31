@@ -22,7 +22,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     // The old rule reads two tables this small database does not have.
     await sql`CREATE TABLE IF NOT EXISTS matches (id uuid PRIMARY KEY, mode text, is_dev boolean)`;
     await sql`CREATE TABLE IF NOT EXISTS match_questions (match_id uuid, question_id uuid, category_id uuid, shown_at timestamptz)`;
-    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play', '20261231230000_kick_off_health_exclude_imports']) {
+    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play', '20261231230000_kick_off_health_exclude_imports', '20261231360000_kick_off_health_reads_less']) {
       await sql.begin((tx) => tx.unsafe(readFileSync(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8')));
     }
   });
@@ -92,6 +92,27 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     expect(h.get(THIN)).toMatchObject({ pool: 5, short: 0, hard: 1 });
     expect(h.get(EMPTY)).toMatchObject({ pool: 2, pipe: 1, short: 2 });
     expect(h.has(LATER)).toBe(false);
+  });
+
+  it('reads less and says exactly what it said before', async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 48; i += 1) {
+      const id = await bank(CATS[i % 3]!, { payload: i % 7 === 6 ? { ...four(), image: 'x' } : i % 11 === 10 ? four([1, 2]) : four(), eligible: i % 13 !== 12 });
+      ids.push(id);
+      if (i % 4 !== 3) await judge(id, i % 5 === 4 ? 'bad' : 'good', i % 6 === 5 ? 'Which old moon?' : 'Which moon?');
+      if (i % 3 === 2 || i % 4 === 3) await item(CATS[i % 3]!, { version: i % 8 === 7 ? 900 : 901, stage: 'live', question: id });
+      if (i % 9 === 8) await check(id, 'codex', 'ok');
+    }
+    await follow({ target: 40, next: ['health-dddd'] });
+    const all = (db: typeof sql) => db`SELECT * FROM harness.kick_off_health(40, 60, ARRAY['health-dddd'])`.then((r) => r.map((x) => ({ ...x })));
+    const now = await all(sql);
+    expect(now.reduce((n, r) => n + Number(r.pool), 0)).toBeGreaterThan(11 + 8);
+    const undo = readFileSync(new URL('../../supabase/rollbacks/20261231360000_kick_off_health_reads_less_rollback.sql', import.meta.url), 'utf8');
+    const old = /CREATE OR REPLACE FUNCTION[\s\S]*?\n\$\$;/.exec(undo)![0];
+    expect(old).not.toContain('hopes');
+    let before: unknown;
+    await sql.begin(async (tx) => { await tx.unsafe(old); before = await all(tx as never); throw new Error('undo'); }).catch((e: Error) => { if (e.message !== 'undo') throw e; });
+    expect(before).toEqual(now);
   });
 
   it('fills a category that should get into Kick Off up to 60, twenty at a time', async () => {

@@ -562,6 +562,28 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect(await openFor(id)).toBe(true);
       });
 
+      it('handed in twice and changed before it was written down, both count as old', async () => {
+        const id = await proper();
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const { seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+        const read = async () => (await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`)[0]!;
+        const check = async (point: 'a' | 'd') => { const q = await read(); return { game: 'moneyDrop', questionId: id, point, passed: true, by: 'reader', url: 'https://orvel.example/1', seen: seen(point, q as never)!, whole: String(q.whole) }; };
+        const twice = [await check('a'), { ...await check('a'), by: 'second reader' }, await check('d')];
+        const db = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+        try {
+          // The questions are read, the writing has to wait, and by then the text is another one.
+          await db`BEGIN`; await db`LOCK TABLE harness.home_item_checks IN SHARE MODE`;
+          const saved = homeChecks.save(twice);
+          await vi.waitFor(async () => { expect((await db`SELECT 1 FROM pg_locks WHERE relation = 'harness.home_item_checks'::regclass AND NOT granted`).length).toBe(1); }, { timeout: 5000 });
+          await db`UPDATE questions SET prompt = prompt || '{"fr": "autre"}' WHERE id = ${id}`;
+          await db`COMMIT`;
+          expect(await saved).toEqual({ saved: 0, old: 3, unknown: 0 });
+        } finally { await db.end(); }
+        const again = [await check('a'), { ...await check('a'), by: 'second reader' }, { ...await check('d'), whole: '0'.repeat(32) }];
+        expect(await homeChecks.save(again)).toEqual({ saved: 2, old: 1, unknown: 0 });
+        expect((await sql`SELECT checked_by FROM harness.home_item_checks WHERE question_id = ${id} AND point = 'a'`)[0]!.checked_by).toBe('second reader');
+      });
+
       it('one that is ready to be opened never waits behind hundreds that are not', async () => {
         const ids = [await proper('zorp'), await proper('quax')].sort();
         const last = ids[1]!;

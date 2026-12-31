@@ -64,10 +64,11 @@ function weigh(c: NewCheck): string | null {
   return null;
 }
 
-/** Each for the question it was made on, asked in the very statement that writes it down. Returns how many still were. */
-async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<number> {
-  if (rows.length === 0) return 0;
-  return (await db`
+const checkKey = (c: { game: string; questionId: string; point: string; market?: string }) => `${c.game}|${c.questionId}|${c.point}|${c.market ?? ''}`;
+/** Each for the question it was made on, asked in the very statement that writes it down. Returns those that still were, by their key. */
+async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<Set<string>> {
+  if (rows.length === 0) return new Set();
+  const written = await db<Array<{ game: string; id: string; point: string; market: string }>>`
     INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen, covers)
     SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen, CASE WHEN r.checked_by <> ${BY_CODE} THEN x.parts END
       FROM jsonb_to_recordset(${db.json(rows.map((c) => ({
@@ -76,7 +77,9 @@ async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<number> {
   })))}::jsonb) AS r (game text, question_id uuid, point text, market text, passed boolean, checked_by text, guess boolean, note text, url text, seen text, whole text)
       CROSS JOIN LATERAL (SELECT harness.local_parts(r.question_id) AS parts) x WHERE x.parts ->> 'v' = r.whole
     ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
-      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, covers = EXCLUDED.covers, checked_at = now()`).count;
+      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, covers = EXCLUDED.covers, checked_at = now()
+    RETURNING challenge_type AS game, question_id AS id, point, market`;
+  return new Set(written.map((w) => checkKey({ ...w, questionId: w.id })));
 }
 
 /** Points f and g of these questions. What a person decided on the same text stays. */
@@ -228,11 +231,12 @@ async function save(db: Db, checks: readonly NewCheck[]): Promise<Saved> {
   const refused = now.find((c) => c.point === 'g' && c.passed && typedTrouble(questions.get(c.questionId)!).length > 0);
   if (refused) throw new ValidationError(`Point g of ${refused.questionId} cannot pass: an answer of its own is refused when typed`);
   // The same point handed in twice: the later one counts.
-  const last = [...new Map(now.map((c) => [`${c.game}|${c.questionId}|${c.point}|${c.market ?? ''}`, c])).values()];
-  // One that was changed between the reading above and the writing is an old one too.
-  const lost = last.length - (await write(db, last));
+  const last = [...new Map(now.map((c) => [checkKey(c), c])).values()];
+  // One that was changed between the reading above and the writing is an old one too, however often it was handed in.
+  const written = await write(db, last);
+  const saved = now.filter((c) => written.has(checkKey(c))).length;
   await settle(db, ids);
-  return { saved: now.length - lost, old: known.length - now.length + lost, unknown: checks.length - known.length };
+  return { saved, old: known.length - saved, unknown: checks.length - known.length };
 }
 
 /** Georgia time: after the content jobs of the night, before people play. */

@@ -1224,7 +1224,14 @@ export const localDesk = {
     await assertEnabled();
     const actor = assertActor(actorInput);
     const done = await deskOrders.confirmIdea(ideaId, change, actor);
-    return this.withDesk(actor, done.order.market, done);
+    return this.withDesk(actor, done.market, done);
+  },
+
+  async stopCampaign(campaignId: string, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    const actor = assertActor(actorInput);
+    const stopped = await deskOrders.stopCampaign(campaignId, actor);
+    return this.withDesk(actor, stopped.market, stopped);
   },
 
   async declineIdea(ideaId: string, body: LocalDeskDeclineIdeaBody, actorInput: LocalDeskActor | null | undefined) {

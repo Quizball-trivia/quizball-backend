@@ -189,3 +189,22 @@ everything is switched off. Without them the Local page does not open.
 2. The backend from before, and wait until every newer deployment is "Removed" (up to 30 minutes).
 3. Only then `supabase/rollbacks/20261231390800_local_ideas_by_country_rollback.sql`. The file cannot check step 2. It takes away the
    jobs of single countries, the mornings, what was thrown away, and the reasons "one club" and "wrong date" of declined ideas.
+
+## Campaigns (migration `20261231390900`)
+
+An idea can be a campaign: questions on 2 to 6 days around a day in the country's calendar. A yes makes one order for each day and
+game. A question with a day is never dealt before that day and comes first on it; after it, it is a question like any other. The
+migration replaces `harness.local_draw` and `harness.local_open_now` (now with a day, today when none is given). It needs nothing of the
+guests' migration `20261231390700`, nor that one of this: either may come first.
+
+1. Backend, then agents, then CMS, as above, all of it switched off. Wait until every older deployment is "Removed".
+2. `local_desk.ideas.by_country` has to be `true` already. Then `local_desk.ideas.campaigns` = `true`.
+3. The next morning `SELECT * FROM harness.local_big_days ORDER BY day` has days with the page that says each. Look at two of them.
+
+A campaign takes its questions from the night's limit (`local_desk.per_night`), all at once, and not from the limit of its country.
+In a country whose gate is `wait_for_good` its questions need a Good before their day, like all others there.
+
+Off again: `local_desk.ideas.campaigns` = `false`. No new ones are suggested or taken; those that run go on. "Stop all of it" on the
+Local page ends one: its questions have no day any more, and what is not written yet is not made.
+
+**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231390900_local_campaigns_rollback.sql` before that of `390800`.

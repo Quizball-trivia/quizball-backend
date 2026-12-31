@@ -113,14 +113,26 @@ export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_h
 export type LocalDeskDeclineIdeaBody = z.infer<typeof localDeskDeclineIdeaBodySchema>;
 
 /** An idea of the morning's agent. The two examples show the direction: nobody has checked them. */
-export const deskIdeaPlanSchema = z.object({
+const questionsPlanSchema = z.object({
   /** Ideas from before had one kind. */
-  kind: z.enum(['questions']).default('questions'),
+  kind: z.literal('questions').default('questions'),
   country: z.string().regex(/^[a-z]{2,8}$/), game: z.literal('moneyDrop'), count, difficulty: level, topic: line(250),
   clubs: z.array(line(80)).max(4).default([]),
   title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });
+const day = z.string().regex(/^\d{4}-\d\d-\d\d$/);
+/** Questions over some days around a day in the country's calendar. `event`: that day, and the page on which code found it. */
+const campaignPlanSchema = z.object({
+  kind: z.literal('campaign'), country: z.string().regex(/^[a-z]{2,8}$/), starts: day, ends: day,
+  event: z.object({ what: line(400), day, url: z.string().url().max(500) }),
+  days: z.array(z.object({ day, game: z.enum(Object.keys(DESK_MAKERS) as [OrderableGame, ...OrderableGame[]]), count: z.number().int().min(1).max(3), difficulty: z.enum(['easy', 'medium', 'mixed']), topic: line(250) })).min(2).max(6),
+  clubs: z.array(line(80)).max(4).default([]), title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
+});
+export const deskIdeaPlanSchema = z.union([campaignPlanSchema, questionsPlanSchema]);
+export type CampaignPlan = z.infer<typeof campaignPlanSchema>;
 export type DeskIdeaPlan = z.infer<typeof deskIdeaPlanSchema>;
+export const localDeskCampaignParamSchema = z.object({ campaignId: z.string().uuid() });
+export type LocalDeskCampaignParam = z.infer<typeof localDeskCampaignParamSchema>;
 
 /** 'nothing': the checks let none through. 'trouble': it ended for a reason that is not the questions', with `ready` of them there. */
 export type OrderStage = 'waiting' | 'making' | 'done' | 'short' | 'nothing' | 'trouble' | 'cancelled';

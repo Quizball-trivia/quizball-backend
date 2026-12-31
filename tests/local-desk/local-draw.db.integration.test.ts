@@ -235,6 +235,23 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       }
     });
 
+    it.each([
+      ['taken out', false, (id: string) => word(id, game, 'bad')],
+      ['taken out everywhere', false, () => sql`UPDATE daily_home_items SET out_at = now()`],
+      ['doubted', false, (id: string) => sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${id}, now(), now(), 1)`],
+      ['changed after its checks', false, (id: string) => sql`UPDATE questions SET prompt = prompt || '{"fr": "autre"}' WHERE id = ${id}`],
+      ['left alone', true, async () => undefined],
+    ] as Array<[string, boolean, (id: string) => Promise<unknown>]>)('on spot_check, read by nobody, prepared and then %s: it stays %s', async (_what, stays, change) => {
+      const id = await home(game, { good: false });
+      await allOn(); await set('local_desk.gate.ge', 'spot_check');
+      const g = await upTo(await player('GE'));
+      expect((await kept(g.id))[g.at]).toMatchObject({ id, desk: true });
+      await change(id);
+      await g.open();
+      expect((await kept(g.id))[g.at]!.id === id).toBe(stays);
+      await sql`DELETE FROM harness.question_watch`;
+    });
+
     it('a server from before this gives way to the world\'s question', async () => {
       const id = await home(game);
       await allOn();
@@ -278,6 +295,66 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([]);
     expect(await sql`SELECT 1 FROM harness.local_desk_draw(${await player('GE')})`).toHaveLength(0);
     await expect(sql`INSERT INTO questions (id, category_id, type, difficulty, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', '{"en": "x"}')`).rejects.toThrow(/stays out of the question bank/);
+  });
+
+  describe('what the home page is told', () => {
+    const NOTHING = { country: null, games: { moneyDrop: 0, careerPath: 0, missingXi: 0, countdown: 0 } };
+    const told = async (id: string, country: string | null = 'GE') => switches.localToday({ id, country });
+    beforeEach(async () => { for (const g of ALL) await world(g); });
+
+    it('the number of today\'s places that are the country\'s own: before the set is made, once it is, and when all are used up', async () => {
+      const ids = [await home('moneyDrop'), await home('moneyDrop')];
+      await home('careerPath');
+      await home('countdown', { good: false });
+      await home('missingXi', { country: 'tr' });
+      await allOn();
+      const user = await player('GE');
+      const games = { moneyDrop: 1, careerPath: 1, missingXi: 0, countdown: 0 };
+      expect(await told(user)).toEqual({ country: 'ge', games });
+      // Asking takes nothing.
+      expect(await sql`SELECT 1 FROM harness.local_desk_served`).toHaveLength(0);
+      expect(await hits(user, 'moneyDrop', ids)).toHaveLength(1);
+      expect(await told(user)).toEqual({ country: 'ge', games });
+      await set('local-content.places.money-drop', 3);
+      expect((await told(user)).games.moneyDrop).toBe(2);
+      // Both were had on days before.
+      await set('local-content.places.money-drop', 1);
+      await sql`DELETE FROM harness.local_desk_served`;
+      for (const id of ids) await sql`INSERT INTO harness.local_desk_served (user_id, question_id, day, game) VALUES (${user}, ${id}, (now() AT TIME ZONE 'UTC')::date - 1, 'moneyDrop')`;
+      expect((await told(user)).games).toEqual({ ...games, moneyDrop: 0 });
+    });
+
+    it('a set made today says what is in it: made before the switch it has none, and one that was taken out is not counted', async () => {
+      const user = await player('GE');
+      await attempts.start({ kind: 'member', userId: user }, 'careerPath', 'ka');
+      const id = await home('careerPath');
+      await allOn();
+      expect((await told(user)).games.careerPath).toBe(0);
+      const other = await player('GE');
+      await attempts.start({ kind: 'member', userId: other }, 'careerPath', 'ka');
+      expect((await told(other)).games.careerPath).toBe(1);
+      await sql`UPDATE daily_challenge_attempts SET items = jsonb_path_query_array(items, '$[*] ? (@.id != $id)', ${sql.json({ id })}) WHERE user_id = ${other}`;
+      expect((await told(other)).games.careerPath).toBe(0);
+    });
+
+    it('nothing for a guest, another country, a hard one on the wrong day, a switch that is off or a database that does not know the question', async () => {
+      await home('moneyDrop', { difficulty: 'hard' });
+      const user = await player('GE');
+      expect(await told(user)).toEqual(NOTHING);
+      await allOn();
+      expect((await told(user)).games.moneyDrop).toBe((await third()) ? 1 : 0);
+      await home('careerPath');
+      expect(await switches.localToday(undefined)).toEqual(NOTHING);
+      for (const country of ['TR', 'GB', null]) expect(await told(await player(country), country), String(country)).toEqual(NOTHING);
+      expect((await told(user)).games.careerPath).toBe(1);
+      await set('local-content.places.career-path', 0);
+      expect((await told(user)).games.careerPath).toBe(0);
+      await allOn();
+      await sql`ALTER FUNCTION harness.local_today(uuid) RENAME TO local_today_gone`;
+      try { expect(await told(user)).toEqual(NOTHING); } finally { await sql`ALTER FUNCTION harness.local_today_gone(uuid) RENAME TO local_today`; }
+      await set('local-content.market.ge.on', false);
+      expect(await told(user)).toEqual(NOTHING);
+    });
   });
 
   it('a hard one comes in the place of a hard one, or every third day', async () => {

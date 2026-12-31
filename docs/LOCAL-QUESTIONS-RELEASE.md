@@ -70,11 +70,41 @@ switch within a minute, the database at once. The country is the one in the play
 An old server beside a new one: it knows the draw for Money Drop alone, and gives way to the world's question in a game that a
 new server has prepared.
 
+## The gate `spot_check` (migration `20261231390400`)
+
+The owner decided on 31 December: an editor approves ideas and campaigns; a question goes live after the regular checks, and an
+editor can take any of them out. On `local_desk.gate.<country>` = `"spot_check"` a question is open only when all of this holds:
+
+- the regular checks passed for exactly the text it has now, in every language (`daily_home_items.checked_version`). Any change
+  closes it at once. A question of a country alone opens again when both checkers of the Question Checker, which asks edited
+  questions again at night, call the new text right (HQ looks every half hour); one of everybody when its points are passed for
+  the new text;
+- nobody took it out. A wish for another wording closes it until there is another text that passed the checks;
+- no doubt and no report that the fact is wrong is open.
+
+**Before the first country goes to `spot_check`:** the questions of everybody that are about a country (about 900) are closed on
+this gate until HQ's first look in the morning after the release (05:00 to 09:00). Look first that this gives about the number of
+ready ones:
+
+```sql
+SELECT h.market, h.challenge_type, count(*) AS ready, count(*) FILTER (WHERE h.checked_version = harness.local_version(q.prompt, p.payload)) AS checked_as_it_stands,
+       count(*) FILTER (WHERE harness.local_item_open(h.challenge_type, h.market, h.question_id)) AS open
+  FROM daily_home_items h JOIN questions q ON q.id = h.question_id JOIN question_payloads p ON p.question_id = q.id
+ WHERE h.ready_at IS NOT NULL AND h.out_at IS NULL GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+## What the home page is told (migration `20261231390500`)
+
+`GET /api/v1/local-content/me` gives `{ "country": "tr", "games": { "moneyDrop": 1, "careerPath": 0, "missingXi": 0, "countdown": 0 } }`: of
+how many places today's set has questions of this player's own country. Everything is 0 and `country` is null for a guest, for
+a player of a country that is off, and while the switches are off (then nobody is even looked up). It is kept for ten minutes per
+player and day, so a tile can say it for that long after a country was switched off; a game's places are followed within a minute.
+
 ## Rollback
 
-1. `local-content.on` = `false`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
+1. `local-content.on` = `false`, every `local_desk.gate.<country>` = `"wait_for_good"`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
-3. The rollback files, the newest first: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
+3. The rollback files, the newest first: `20261231390500`, `20261231390400`, `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that
 are in the bank are archived with every word somebody corrected, those of the desk's shelf too; nothing is deleted. The shelf

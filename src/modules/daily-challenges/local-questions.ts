@@ -1,3 +1,4 @@
+import { getOrLoadJson } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
@@ -22,11 +23,13 @@ const CATEGORY = {
   it: 'Calcio locale', id: 'Sepak bola lokal', ar: 'كرة القدم المحلية',
 };
 
-let known: { games: ReadonlySet<LocalDaily>; at: number } | null = null;
+let known: { games: ReadonlySet<LocalDaily>; countries: ReadonlySet<string>; at: number } | null = null;
 let timer: NodeJS.Timeout | null = null;
 
 /** Whether some country gets questions of its own in this daily now. Memory only. */
 export const localQuestionsOn = (game: string, now = Date.now()): game is LocalDaily => known !== null && isLocalDaily(game) && known.games.has(game) && now - known.at < KEEP_MS;
+/** Whether any daily of any country does. */
+export const anyLocalQuestions = (): boolean => Object.keys(LOCAL_DAILIES).some((game) => localQuestionsOn(game));
 export const forgetLocalSwitch = (): void => { known = null; };
 
 /** What the timer does. Never called on a player's way. */
@@ -34,8 +37,8 @@ export async function readLocalSwitch(): Promise<void> {
   try {
     const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%'`;
     const value = new Map(rows.map((r) => [r.key, r.value]));
-    const on = value.get('local-content.on') === true && rows.some((r) => /^local-content\.market\.[a-z]{2,8}\.on$/.test(r.key) && r.value === true);
-    known = { games: new Set(on ? (Object.keys(LOCAL_DAILIES) as LocalDaily[]).filter((g) => { const n = value.get(`local-content.places.${LOCAL_DAILIES[g]}`); return typeof n === 'number' && n > 0; }) : []), at: Date.now() };
+    const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));
+    known = { countries, games: new Set(value.get('local-content.on') === true && countries.size > 0 ? (Object.keys(LOCAL_DAILIES) as LocalDaily[]).filter((g) => { const n = value.get(`local-content.places.${LOCAL_DAILIES[g]}`); return typeof n === 'number' && n > 0; }) : []), at: Date.now() };
   } catch (error) {
     // What was known holds for a few minutes more, then it is off.
     logger.warn({ err: error }, 'Whether local questions are switched on could not be read');
@@ -48,6 +51,29 @@ export function startLocalQuestionsTimer(): void {
   void readLocalSwitch();
 }
 export function stopLocalQuestionsTimer(): void { if (timer) clearInterval(timer); timer = null; }
+
+/** What the home page is told: of how many places today's set has questions of the player's own country. `country`: only while one is switched on for them. */
+export interface LocalToday { country: string | null; games: Record<LocalDaily, number> }
+export const NO_LOCAL_TODAY: LocalToday = { country: null, games: { moneyDrop: 0, careerPath: 0, missingXi: 0, countdown: 0 } };
+const TODAY_SECONDS = 10 * 60;
+
+/** For one player, kept for ten minutes and never into the next day. Promises no more than the draw could give; when it cannot be read, nothing. */
+export async function localToday(user: { id: string; country: string | null } | undefined, now = new Date()): Promise<LocalToday> {
+  const code = user?.country?.trim().toUpperCase();
+  // The database has the last word on whose country this is (harness.local_desk_country); this only spares it the others.
+  if (!user || !code || !anyLocalQuestions() || !known?.countries.has(code === 'GB' ? 'uk' : code.toLowerCase())) return NO_LOCAL_TODAY;
+  try {
+    const found = await getOrLoadJson(`local-content:me:v1:${user.id}:${code}:${now.toISOString().slice(0, 10)}`, TODAY_SECONDS, () => withStatementTimeout(async (t) => {
+      const rows = await (t as unknown as typeof sql)<Array<{ country: string; game: LocalDaily; places: number }>>`SELECT * FROM harness.local_today(${user.id}::uuid)`;
+      return { country: rows[0]?.country ?? null, games: { ...NO_LOCAL_TODAY.games, ...Object.fromEntries(rows.map((r) => [r.game, r.places])) } };
+    }, DRAW_MS));
+    // A game switched off since is off within a minute.
+    return { ...found, games: Object.fromEntries(Object.entries(found.games).map(([game, n]) => [game, localQuestionsOn(game) ? n : 0])) as LocalToday['games'] };
+  } catch (error) {
+    logger.warn({ err: error, userId: user.id }, 'How many questions of the country a player gets today could not be read');
+    return NO_LOCAL_TODAY;
+  }
+}
 
 /** A question for this player, as one of the bank. `onShelf`: it stands on the local desk's own shelf, so the bank does not know its id. `version`: which text of it this is. */
 export interface LocalRow { row: QuestionContentRow; onShelf: boolean; version: string }

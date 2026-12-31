@@ -779,6 +779,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       try {
         const now = await shape();
         // The ordinary line, and the draw of the dailies, stand on all of these: they go first, and come back last.
+        await db.unsafe(await file('rollbacks/20261231390500_local_today_rollback.sql'));
+        await db.unsafe(await file('rollbacks/20261231390400_open_by_the_checks_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390300_local_questions_in_four_dailies_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390250_local_cards_follow_the_text_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390200_local_questions_by_the_line_rollback.sql'));
@@ -814,6 +816,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390200_local_questions_by_the_line.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390250_local_cards_follow_the_text.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390300_local_questions_in_four_dailies.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390400_open_by_the_checks.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390500_local_today.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }

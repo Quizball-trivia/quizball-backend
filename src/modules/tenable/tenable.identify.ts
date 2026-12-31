@@ -1,4 +1,5 @@
 import { NameHolders } from '../../core/name-holders.js';
+import { letterCount, PackedTexts } from '../../core/packed-texts.js';
 import { finishIndex, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
@@ -187,9 +188,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const names = new NameHolders();
   const words = new NameHolders();
   const shownOnly = new NameHolders();
-  // Parallel arrays avoid a tuple object per spelling. Only keys of length
-  // five or more can ever pass the typo test below.
-  const typoBuckets = new Map<string, { keys: string[]; owners: number[] }>();
+  // Only keys of length five or more can ever pass the typo test below. By first letter and length: numbers of them.
+  const typoKeys = new PackedTexts();
+  const typoOwners: number[] = [];
+  const typoBuckets = new Map<string, number[]>();
   const reverse = (word: string) => [...word].reverse().join('');
   function tailBuilder() {
     const last = new NameHolders();
@@ -245,10 +247,11 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       eager?.add(key, i);
       if (joined.length >= 5) {
         const bucketKey = joined.charAt(0) + joined.length;
-        let bucket = typoBuckets.get(bucketKey);
-        if (!bucket) typoBuckets.set(bucketKey, (bucket = { keys: [], owners: [] }));
-        bucket.keys.push(joined);
-        bucket.owners.push(i);
+        const bucket = typoBuckets.get(bucketKey);
+        const at = typoKeys.push(joined);
+        typoOwners.push(i);
+        if (bucket) bucket.push(at);
+        else typoBuckets.set(bucketKey, [at]);
       }
       // A name of several words identifies outright; a single word (a known name like "Vega", an alias, a surname)
       // always goes through the dominance rule, whichever way the release happened to classify it.
@@ -312,6 +315,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   // Build-only state shares the scope the returned functions keep alive.
   short.clear();
   other.clear();
+  typoKeys.trim();
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
     const sorted = men(holders);
@@ -350,11 +354,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const budget = typoBudget(target.length);
     if (budget === 0) return null;
     const near = new Set<number>();
+    const letters = letterCount(target);
     for (let length = target.length - budget; length <= target.length + budget; length += 1) {
-      const bucket = typoBuckets.get(target.charAt(0) + length);
-      if (!bucket) continue;
-      for (let j = 0; j < bucket.keys.length; j++) {
-        if (withinEdits(target, bucket.keys[j], budget)) near.add(bucket.owners[j]);
+      for (const at of typoBuckets.get(target.charAt(0) + length) ?? []) {
+        if (typoKeys.maybeNear(at, letters, budget) && withinEdits(target, typoKeys.at(at), budget)) near.add(typoOwners[at]);
       }
     }
     if (veto) for (const i of [...near]) if (veto(text, all[i])) near.delete(i);
@@ -462,7 +465,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     return found;
   };
   // Last words of every name, and every one-word name reversed and sorted (a word it ends with is a prefix there).
-  let tails: { last: NameHolders; reversed: string[]; owner: Int32Array } | undefined;
+  let tails: { last: NameHolders; reversed: PackedTexts; owner: Int32Array } | undefined;
   function* buildTails() {
     const builder = eager ?? tailBuilder();
     if (!eager) {
@@ -473,7 +476,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const { last, single } = builder;
     // Pushed in rising order of owner, which equal words keep.
     const sorted = yield* sortedByText(single, ([word]) => word);
-    const reversed: string[] = [];
+    const reversed = new PackedTexts();
     const owner = new Int32Array(sorted.length);
     for (let i = 0; i < sorted.length; i++) {
       if (i && i % 4096 === 0) yield;
@@ -481,7 +484,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       owner[i] = sorted[i][1];
     }
     single.length = 0;
-    return { last, reversed, owner };
+    return { last, reversed: reversed.trim(), owner };
   }
   if (warmTails) tails = yield* buildTails();
   /** Everyone with a name whose last word is this word. */
@@ -497,10 +500,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const found = new Set<number>();
     if ([...key].length >= 4 && !key.includes(' ')) {
       const prefix = reverse(key);
-      let lo = 0;
-      let hi = tails.reversed.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (tails.reversed[mid] < prefix) lo = mid + 1; else hi = mid; }
-      for (let i = lo; i < tails.reversed.length && tails.reversed[i].startsWith(prefix); i += 1) if (tails.reversed[i] !== prefix) found.add(tails.owner[i]);
+      const { reversed, owner } = tails;
+      for (let i = reversed.firstFrom(prefix); i < reversed.size && reversed.startsWith(i, prefix); i += 1) if (!reversed.is(i, prefix)) found.add(owner[i]);
     }
     return [...found].sort((a, b) => a - b).map((i) => all[i].eid);
   };
@@ -517,19 +518,14 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       if (!before.some((earlier) => earlier.has(key))) keys.push(key);
     }
   }
-  const prefixKeys = yield* sortedByText(keys, (key) => key);
+  const prefixKeys = new PackedTexts();
+  for (const key of yield* sortedByText(keys, (text) => text)) if (prefixKeys.push(key) % 4096 === 4095) yield;
+  prefixKeys.trim();
   keys.length = 0;
   const holdersOf = (k: string) => [...(names.get(k) ?? []), ...(words.get(k) ?? []), ...(shownOnly.get(k) ?? [])];
   const rank = (q: string, max: number): number[] => {
-    let lo = 0;
-    let hi = prefixKeys.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (prefixKeys[mid] < q) lo = mid + 1;
-      else hi = mid;
-    }
     const found = new Set<number>();
-    for (let i = lo; i < prefixKeys.length && prefixKeys[i].startsWith(q); i += 1) for (const h of holdersOf(prefixKeys[i])) found.add(h);
+    for (let i = prefixKeys.firstFrom(q); i < prefixKeys.size && prefixKeys.startsWith(i, q); i += 1) for (const h of holdersOf(prefixKeys.at(i))) found.add(h);
     const first: number[] = [];
     const rest: number[] = [];
     for (const i of men(found)) {

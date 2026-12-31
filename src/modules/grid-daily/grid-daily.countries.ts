@@ -97,9 +97,9 @@ export const gridDailyService = {
   async leaderboard(day: string | undefined, userId: string | null, { home, country }: { home: () => string | null; country?: string }): Promise<{ table: WithCountry<LeaderboardResponse> & { small?: boolean }; everybody: boolean }> {
     const on = day ?? boardDay(new Date());
     const asked = await days.named(country, on);
-    const market = asked ?? await days.choose({ player: userId ? { kind: 'member', userId } : null, day: on, home });
+    const { market, looked } = asked !== null ? { market: asked, looked: false } : await days.decide({ player: userId ? { kind: 'member', userId } : null, day: on, home });
     const table = named(await days.of(market).leaderboard(market === WORLD ? day : on, userId), market);
-    return { table: table.country === undefined ? table : { ...table, small: market !== WORLD && table.players < TABLE_FROM }, everybody: asked !== null || !days.on() };
+    return { table: table.country === undefined ? table : { ...table, small: market !== WORLD && table.players < TABLE_FROM }, everybody: !looked };
   },
   /** Whether somebody from there who starts now gets a board of their country: today's as a member, and without an account the one that has just closed. */
   async ownBoard(userId: string | null, home: string | null, now = new Date()): Promise<boolean> {

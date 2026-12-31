@@ -33,8 +33,8 @@ const { gridDailyContent } = await import('../../src/modules/grid-daily/grid-dai
 const { countryDailySwitches } = await import('../../src/modules/daily/daily.countries.settings.js');
 const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
 const { releaseDay } = await import('../../src/modules/grid-daily/grid-daily.days.js');
-const { buildCountryGridDays, daysOfBoards } = await import('../../src/modules/harness/harness.days.grid.countries.js');
-const { buildGridDays } = await import('../../src/modules/harness/harness.days.grid.js');
+const { buildCountryGridDays } = await import('../../src/modules/harness/harness.days.grid.countries.js');
+const { buildGridDays, daysOfBoards } = await import('../../src/modules/harness/harness.days.grid.js');
 const { ticTacToeBoards } = await import('../../src/modules/harness/harness.ranked-runway.js');
 const { footballGridRepo } = await import('../../src/modules/football-grid/football-grid.repo.js');
 
@@ -268,6 +268,16 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       }
     });
 
+    it('a table found by the visitor\'s place stays theirs, also when the switch goes off while it is read', async () => {
+      const turkish = gridDailyCountries.of('tr');
+      const read = turkish.leaderboard;
+      const off = vi.spyOn(turkish, 'leaderboard').mockImplementationOnce(async (...args) => { await switches({ on: false }); return read(...args); });
+      const { body, headers } = await table({ 'x-test-ip': IP.TR }, { country: 'ge' });
+      expect(off).toHaveBeenCalledTimes(1);
+      expect([body.country, headers['cache-control']]).toEqual(['tr', 'private, no-store']);
+      off.mockRestore();
+    });
+
     it('ranks a player only among those who had the same board; a small table of a country says that it is one', async () => {
       const [ana, bob, cem] = [await member('TR'), await member('TR'), await member('GE')];
       await playOut(ana!, 3); await playOut(bob!, 5); await playOut(cem!, 8);
@@ -401,6 +411,37 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect(await buildCountryGridDays('test')).toEqual({ tr: 2 });
       expect((await days()).map((d) => [d.day, d.id])).toEqual([[day(1), boards[8]!.id], [day(3), boards[9]!.id]]);
       await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
+    });
+
+    it('wishes for the world\'s days and the country\'s own days take from one allowance; what does not fit is said', async () => {
+      await many(6); await many(8, { theme: 'european' });
+      const wish = async (n: number) => (await db.sql<Array<{ id: string }>>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('grid-daily', 'tr', ${n}, 'Ann') RETURNING id`)[0]!.id;
+      const turkish = async () => (await db.sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM grid_daily_boards g JOIN football_grid_boards b ON b.id::text = g.board_id WHERE b.theme = 'turkey'`)[0]!.n;
+      const clear = async () => { await db.sql`DELETE FROM harness.day_wish_days`; await db.sql`DELETE FROM harness.day_wishes`; await db.sql`DELETE FROM harness.events WHERE type = 'day_build'`; };
+      await clear();
+      const { contentWishes } = await import('../../src/modules/harness/harness.wishes.js');
+      const left = async () => (await contentWishes.desk()).games['grid-daily']!.offer.markets!.find((m) => m.market === 'tr')?.left ?? 0;
+      expect(await left()).toBe(4);
+      // The country's own days take three of the four that may become one.
+      await policy('days.grid-daily.ahead', 3);
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 3 });
+      const id = await wish(2);
+      await db.sql`DELETE FROM grid_daily_days WHERE day > ${day(3)}`; await storeWorld(TODAY, { id: randomUUID(), checksum: 'w'.repeat(40) }, 1);
+      await buildGridDays('test');
+      expect(await turkish()).toBe(4);
+      expect(await db.sql`SELECT plain FROM harness.day_wish_days WHERE wish_id = ${id} ORDER BY plain`).toEqual([{ plain: false }, { plain: true }]);
+      expect((await db.sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'day_build' AND level = 'warn'`).map((e) => e.message)).toEqual([expect.stringMatching(/not enough boards for TR\. 1 of the days asked for gets a board like any other day/)]);
+      await clear();
+    });
+
+    it('while the countries\' days are off a wish takes boards as it always did', async () => {
+      await many(6);
+      await switches({ ...ON, 'game.grid-daily.on': false });
+      await db.sql`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('grid-daily', 'tr', 6, 'Ann')`;
+      await db.sql`DELETE FROM grid_daily_days`; await policy('days.grid-daily.ahead', 5);
+      expect(await buildGridDays('test')).toHaveLength(6);
+      expect((await db.sql`SELECT count(*)::int AS n FROM harness.day_wish_days WHERE NOT plain`)[0]!.n).toBe(6);
+      await db.sql`DELETE FROM harness.day_wish_days`; await db.sql`DELETE FROM harness.day_wishes`;
     });
 
     it('two servers at once: each day once, each board once, nothing left half done', async () => {

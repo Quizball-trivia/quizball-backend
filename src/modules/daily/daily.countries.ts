@@ -139,10 +139,15 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
     return row?.market ?? null;
   }
 
-  /** Whose day a player gets: what they have begun, else the one a link names, else their country's, else the world's. */
-  async function choose({ player, day, home: homeOf, asked }: Chooser): Promise<string> {
+  /**
+   * Whose day a player gets: what they have begun, else the one a link names, else their country's, else the world's.
+   * `looked`: who they are or where they are from was asked for it. Said here, once: the switches can change a moment later.
+   */
+  async function decide(who: Chooser): Promise<{ market: string; looked: boolean }> {
     const markets = marketsOn();
-    if (markets.size === 0) return WORLD;
+    return markets.size === 0 ? { market: WORLD, looked: false } : { market: await among(markets, who), looked: true };
+  }
+  async function among(markets: ReadonlySet<string>, { player, day, home: homeOf, asked }: Chooser): Promise<string> {
     const has = player && await begun(player, day);
     if (has !== null) return has;
     if (asked === WORLD_NAME) return WORLD;
@@ -159,7 +164,8 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
   return {
     on,
     of,
-    choose,
+    decide,
+    choose: async (who: Chooser): Promise<string> => (await decide(who)).market,
     begun,
     remember,
     /** A move of a run, on the day it was started on. */

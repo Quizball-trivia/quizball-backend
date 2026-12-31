@@ -3,31 +3,19 @@ import { sql } from '../../db/index.js';
 import { countryDailySwitches } from '../daily/daily.countries.settings.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
-import { assertSeesAll, boardsLeft, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, NOT_OFF, policy } from './harness.days.grid.js';
-import { PLACES } from './harness.wishes.days.js';
+import { assertSeesAll, boardsLeft, countriesOn, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, policy, roomOf } from './harness.days.grid.js';
 
 // The daily Tic Tac Toe of a country (daily_country_days), for the countries that are switched on: tomorrow and the days after it,
 // one board of the country each, in the same steps as the world's days (harness.days.grid.ts): reserved, checked against live
 // matches, published. While a switch is off nothing is written. A day without a board is the world's day.
 
 type Db = typeof sql;
-/** Of a country's boards at most so many become days: the rest stays for its players online. */
-const DAYS_SHARE = 2 / 3;
 /** A board fewer than this many people met online comes first: whoever met it gets the world's board that day. */
 const HARDLY_MET = 20;
+/** More than any country has. */
+const MOST_BOARDS = 2_000;
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
-
-/** The countries whose daily is switched on and that have boards of their own. The switches are held to the end of the transaction. */
-async function countriesOn(tx: Db): Promise<Array<{ market: string; theme: string }>> {
-  const rows = await tx<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('local-content.on', ${`local-content.game.${GRID_DAILY_GAME}.on`}) OR key LIKE 'local-content.market.%.on' ORDER BY key FOR SHARE`;
-  const on = new Set(rows.filter((r) => r.value === true).map((r) => r.key));
-  if (!on.has('local-content.on') || !on.has(`local-content.game.${GRID_DAILY_GAME}.on`)) return [];
-  return Object.entries(PLACES).flatMap(([market, { boards }]) => (boards && on.has(`local-content.market.${market}.on`) ? [{ market, theme: boards }] : []));
-}
-
-/** Pure: how many more days a country gets out of `all` its boards, `used` of which were a day already. */
-export const daysOfBoards = (all: number, used: number): number => Math.max(0, Math.floor(all * DAYS_SHARE) - used);
 
 async function reserve(token: string, now: Date): Promise<number> {
   return sql.begin(async (t) => {
@@ -48,12 +36,9 @@ async function reserve(token: string, now: Date): Promise<number> {
       // Never today: somebody may have begun the world's.
       const missing = world.filter((day) => !stored.has(market + day));
       if (missing.length === 0) continue;
-      const [count] = await tx<[{ all: number; used: number }]>`
-        SELECT count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum))::int AS used
-          FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' WHERE b.theme = ${theme} AND ${DEALABLE(tx)} AND ${NOT_OFF(tx)}`;
-      const room = daysOfBoards(count.all, count.used);
+      const room = (await roomOf(tx, [theme])).get(theme) ?? 0;
       if (room === 0) continue;
-      const left = await boardsLeft(tx, { theme, minScore, limit: count.all, dealable: true });
+      const left = await boardsLeft(tx, { theme, minScore, limit: MOST_BOARDS, dealable: true });
       const met = new Map((await tx<Array<{ checksum: string; people: number }>>`
         SELECT b.canonical_checksum AS checksum, count(DISTINCT e.user_id)::int AS people FROM football_grid_boards b JOIN football_grid_board_exposures e ON e.board_id = b.id
          WHERE b.canonical_checksum = ANY(${tx.array(left.map((b) => b.checksum))}::text[]) GROUP BY 1`).map((r) => [r.checksum, r.people]));

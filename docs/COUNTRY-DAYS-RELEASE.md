@@ -39,7 +39,9 @@ player's country if there is one, else the world's. The run keeps it to the end,
 
 With all of them on HQ fills the days by itself, from tomorrow on, up to `.ahead` days, in the same round as the world's days. The first
 country board is therefore played the next day. A country gets boards of its own theme only, the best and least met ones first, and
-at most two thirds of those that can be played (certified, not switched off): the rest stays for online play. When they are used up it is the world's day again; HQ's list of days
+at most two thirds of those that can be played (certified, not switched off): the rest stays for online play. What HQ is asked for on
+the world's days ("content wishes") takes from the same allowance while the country is on; a wish that is too big is refused with "Not enough
+boards", and a day that no longer fits gets an ordinary board, with a warning in HQ's log. While the switch is off wishes are filled as before. When they are used up it is the world's day again; HQ's list of days
 per country is red under ten days.
 
 ## To look (read only)

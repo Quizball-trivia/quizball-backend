@@ -1,7 +1,9 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
-import { bringForward, markPlain, withWishes } from './harness.wishes.days.js';
+import { switchesOf } from '../daily/daily.countries.settings.js';
+import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
+import { bringForward, markPlain, PLACES, withWishes } from './harness.wishes.days.js';
 
 // Daily Tic Tac Toe days, drawn by HQ. A day is one board from the pool the online game already plays.
 //
@@ -94,7 +96,15 @@ async function reserve(token: string, also: readonly string[], now: Date): Promi
     if (days.length === 0) return { reserved: 0, short: 0 };
     const given = new Set<string>();
     const reserveFor = async (theme: string, wanted: string[]) => { for (const day of await reserveBoards(tx, token, theme, minScore, wanted)) given.add(day); };
-    for (const theme of new Set([...leans.values()].flatMap((p) => p.boards ?? []))) await reserveFor(theme, days.filter((d) => leans.get(d)?.boards === theme));
+    // Where a country has days of its own, both take from one allowance: a third of its boards stays for online play.
+    const shared = new Map((leans.size ? await countriesOn(tx) : []).map((c) => [c.theme, c.market]));
+    const room = shared.size ? await roomOf(tx, [...shared.keys()]) : new Map<string, number>();
+    for (const theme of new Set([...leans.values()].flatMap((p) => p.boards ?? []))) {
+      const wanted = days.filter((d) => leans.get(d)?.boards === theme);
+      const fits = shared.has(theme) ? wanted.slice(0, room.get(theme) ?? 0) : wanted;
+      await reserveFor(theme, fits);
+      if (fits.length < wanted.length) await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'warn', ${`${GRID_DAILY.label}: not enough boards for ${shared.get(theme)!.toUpperCase()}. ${wanted.length - fits.length} of the days asked for ${wanted.length - fits.length === 1 ? 'gets' : 'get'} a board like any other day: the rest of the country's boards stay for its own days and for online play`})`;
+    }
     // Every other day, and those a country has too few good boards for.
     const rest = days.filter((d) => !given.has(d));
     await reserveFor(EVERYWHERE, rest);
@@ -120,6 +130,26 @@ export const NOT_OFF = (tx: Db) => tx`NOT EXISTS (
                      AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
                 )
            )`;
+
+/** Of a country's boards at most so many become days: the rest stays for its players online. */
+const DAYS_SHARE = 2 / 3;
+/** Pure: how many more days a country gets out of `all` its boards, `used` of which were a day already. */
+export const daysOfBoards = (all: number, used: number): number => Math.max(0, Math.floor(all * DAYS_SHARE) - used);
+
+/** The countries whose daily is switched on and that have boards of their own. Inside a transaction the switches are held to its end. */
+export async function countriesOn(tx: Db, hold = true): Promise<Array<{ market: string; theme: string }>> {
+  const rows = await tx<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('local-content.on', ${`local-content.game.${GRID_DAILY_GAME}.on`}) OR key LIKE 'local-content.market.%.on' ORDER BY key ${hold ? tx`FOR SHARE` : tx``}`;
+  const { games, markets } = switchesOf(rows);
+  return games.has(GRID_DAILY_GAME) ? Object.entries(PLACES).flatMap(([market, { boards }]) => (boards && markets.has(market) ? [{ market, theme: boards }] : [])) : [];
+}
+
+/** How many more boards of each theme may become a day, the world's or the country's, with enough left for online play. */
+export async function roomOf(tx: Db, themes: readonly string[]): Promise<Map<string, number>> {
+  const rows = await tx<Array<{ theme: string; all: number; used: number }>>`
+    SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum))::int AS used
+      FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' WHERE b.theme = ANY(${tx.array([...themes])}::text[]) AND ${DEALABLE(tx)} AND ${NOT_OFF(tx)} GROUP BY 1`;
+  return new Map(rows.map((r) => [r.theme, daysOfBoards(r.all, r.used)]));
+}
 
 /**
  * The boards of a theme that can still become a day. Best-known boards first, a measured difficulty before an estimated one. No

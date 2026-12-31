@@ -24,7 +24,7 @@ export function describeMemory(head: Node): { totalMiB: number; top: string[] } 
   const open: Array<{ node: Node; stack: readonly string[] }> = [{ node: head, stack: [] }];
   for (let next = open.pop(); next; next = open.pop()) {
     const { functionName, url, lineNumber } = next.node.callFrame;
-    const stack = [`${functionName.replaceAll('|', '@')}|${url}|${lineNumber + 1}`, ...next.stack];
+    const stack = [`${functionName.replaceAll('|', '@')}|${url.replaceAll('|', '@')}|${lineNumber + 1}`, ...next.stack];
     if (next.node.selfSize > 0) {
       const places = stack.map(place).filter((found) => found !== null);
       const own = places.filter((found) => found.own);

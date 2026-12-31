@@ -2,16 +2,15 @@ const TOP = 6;
 
 /** Function names are code; one that does not look like it (a computed name) is not written down. */
 const CODE_NAME = /^[\w$.<> ]{1,80}$/;
-/** A place in code ends in a file of code; a module made of text or an address with a query is not written down. */
-const CODE_FILE = /^[\w@.+-]+(\/[\w@.+-]+)?\.[cm]?[jt]s$/;
+/** A file of code on this server or a part of Node itself; a module made of text or an address with a query is not written down. */
+const CODE_FILE = /^(?:node:[\w/]+|(?:file:\/\/)?\/[\w@.+/ -]+\.[cm]?[jt]s)$/;
 
 /** One frame, "name|file|line". Null for the engine's own frames and those of the question itself, which have no file. */
 export function place(frame: string): { text: string; own: boolean } | null {
   const [name, file, line] = frame.split('|');
   if (!file) return null;
-  const where = file.split(/[\\/]/).slice(-2).join('/');
   return {
-    text: `${!name ? '(anonymous)' : CODE_NAME.test(name) ? name : '(name hidden)'} ${file.startsWith('node:') || CODE_FILE.test(where) ? where : '(file hidden)'}:${line}`,
+    text: `${!name ? '(anonymous)' : CODE_NAME.test(name) ? name : '(name hidden)'} ${CODE_FILE.test(file) ? file.split('/').slice(-2).join('/') : '(file hidden)'}:${/^\d+$/.test(line) ? line : '?'}`,
     own: !file.startsWith('node:') && !file.includes('/node_modules/'),
   };
 }

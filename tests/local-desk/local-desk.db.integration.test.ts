@@ -209,6 +209,9 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     const deskRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk?country=ge', token: 'tok-editor' });
     expect(deskRes.status).toBe(200);
     expect(deskRes.record.role).toBe('user');
+    // Whose AI account the helper runs on, and how much of it is used, is for admins.
+    expect(deskRes.text).not.toMatch(/seatLabel|weekly|"agent"/);
+    expect((await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk?country=ge', token: 'tok-admin' })).body).toHaveProperty('agent.weeklyUsed');
 
     // Plain user without grant -> 403 on BOTH /me and /
     const plainMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
@@ -221,7 +224,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     // must answer 401 without login and 403 for the desk editor, NEVER 2xx!
     // (An editor with every right there is.)
     await sql`UPDATE harness.local_desk_editors SET goals = true, answers = true WHERE user_id = ${EDITOR_1_ID}::uuid`;
-    expect(adminRoutes.map((r) => `${r.method} ${r.template}`)).toEqual(expect.arrayContaining(['PATCH /api/v1/admin/harness/settings', 'PUT /api/v1/admin/harness/local-desk-editors/:userId/rights', 'GET /api/v1/admin/goal-boards', 'PUT /api/v1/admin/doubt-checker/:id/decision', 'PUT /api/v1/admin/harness/refused/:id/state', 'PUT /api/v1/admin/harness/makers/:id/on']));
+    expect(adminRoutes.map((r) => `${r.method} ${r.template}`)).toEqual(expect.arrayContaining(['PATCH /api/v1/admin/harness/settings', 'PUT /api/v1/admin/harness/local-desk-editors/:userId/right', 'GET /api/v1/admin/goal-boards', 'PUT /api/v1/admin/doubt-checker/:id/decision', 'PUT /api/v1/admin/harness/refused/:id/state', 'PUT /api/v1/admin/harness/makers/:id/on']));
     for (const r of adminRoutes) {
       const unauth = await guarded.send({ method: r.method, path: r.samplePath });
       expect(unauth.status, `UNAUTH ${r.method} ${r.template} (${r.samplePath})`).toBe(401);
@@ -274,14 +277,17 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   }, 60_000);
 
   it('an editor decides under their own name, is no member of HQ by it, and loses a page while it is open', async () => {
-    const answersAt = '/api/v1/admin/harness/local-desk/answers', id = 'e'.repeat(16), rightsAt = `/api/v1/admin/harness/local-desk-editors/${EDITOR_1_ID}/rights`;
+    const answersAt = '/api/v1/admin/harness/local-desk/answers', id = 'e'.repeat(16), rightAt = `/api/v1/admin/harness/local-desk-editors/${EDITOR_1_ID}/right`;
     await sql`DELETE FROM harness.refused_answers`;
     await sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, state) VALUES (${id}, '2030-01-02', 'pebble-toss', 'Mossford × Fernland', 'Ollo Brindle', 7, 'right', 'held')`;
-    const give = (body: Record<string, unknown>, token = 'tok-admin') => guarded.send({ method: 'PUT', path: rightsAt, token, body });
-    // Nobody gives rights to themselves, and all three are said.
-    expect((await give({ desk: true, goals: true, answers: true }, 'tok-editor')).status).toBe(403);
-    expect((await give({ answers: true })).status).toBe(422);
-    expect((await give({ desk: false, goals: false, answers: true })).body).toEqual({ userId: EDITOR_1_ID, rights: { desk: false, goals: false, answers: true } });
+    const give = (body: Record<string, unknown>, token = 'tok-admin') => guarded.send({ method: 'PUT', path: rightAt, token, body });
+    // Nobody gives rights to themselves, and one is changed at a time.
+    expect((await give({ right: 'goals', on: true }, 'tok-editor')).status).toBe(403);
+    for (const wrong of [{ desk: true, goals: true, answers: true }, { right: 'active', on: true }, { right: 'goals' }, { right: 'goals', on: true, desk: true }]) expect((await give(wrong)).status, JSON.stringify(wrong)).toBe(422);
+    expect((await give({ right: 'goals', on: true })).body).toEqual({ userId: EDITOR_1_ID, rights: { desk: true, goals: true, answers: false } });
+    // Two admins at once, and one with an old page: each changes what they ticked and nothing else.
+    await Promise.all([give({ right: 'answers', on: true }), give({ right: 'goals', on: false })]);
+    expect((await give({ right: 'desk', on: false })).body).toEqual({ userId: EDITOR_1_ID, rights: { desk: false, goals: false, answers: true } });
     const list = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk-editors', token: 'tok-admin' });
     expect((list.body as { items: Array<{ userId: string }> }).items.find((e) => e.userId === EDITOR_1_ID)).toMatchObject({ rights: { desk: false, goals: false, answers: true } });
     const page = await guarded.send({ method: 'GET', path: answersAt, token: 'tok-editor' });
@@ -294,16 +300,16 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     expect(await sql`SELECT id FROM hq.members WHERE user_id = ${EDITOR_1_ID}::uuid`).toHaveLength(0);
     const { last } = (await guarded.send({ method: 'GET', path: answersAt, token: 'tok-editor' })).body as { last: { id: string } };
     // The right is taken: the next click is refused, and changes nothing.
-    await give({ desk: true, goals: false, answers: false });
+    await give({ right: 'answers', on: false });
     expect((await guarded.send({ method: 'DELETE', path: `${answersAt}/decisions/${last.id}`, token: 'tok-editor' })).status).toBe(403);
     expect((await sql`SELECT state FROM harness.refused_answers WHERE id = ${id}`)[0]).toMatchObject({ state: 'ready' });
-    await give({ desk: true, goals: false, answers: true });
+    await give({ right: 'answers', on: true });
     expect((await guarded.send({ method: 'DELETE', path: `${answersAt}/decisions/${last.id}`, token: 'tok-editor' })).status).toBe(200);
     expect((await sql`SELECT state, state_by FROM harness.refused_answers WHERE id = ${id}`)[0]).toMatchObject({ state: 'held', state_by: null });
-    expect(await sql`SELECT 1 FROM public.audit_logs WHERE action = 'local_desk_editor.rights' AND entity_id = ${EDITOR_1_ID}::uuid`).not.toHaveLength(0);
+    expect(await sql`SELECT 1 FROM public.audit_logs WHERE action = 'local_desk_editor.right' AND entity_id = ${EDITOR_1_ID}::uuid`).not.toHaveLength(0);
     // Somebody who was switched off gets nothing, and who comes back has local questions alone.
     await sql`UPDATE harness.local_desk_editors SET active = false WHERE user_id = ${EDITOR_1_ID}::uuid`;
-    expect((await give({ desk: true, goals: true, answers: true })).status).toBe(404);
+    expect((await give({ right: 'goals', on: true })).status).toBe(404);
     await sql`DELETE FROM harness.refused_answers`;
   });
 

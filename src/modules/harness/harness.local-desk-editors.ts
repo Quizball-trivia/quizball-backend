@@ -26,7 +26,7 @@ import {
   type CandidateAccountRow,
 } from '../partners/partner-staff.service.js';
 import { maskEmail } from '../partners/partner-staff-invites.js';
-import type { EditorRights } from './local-editor.js';
+import { EDITOR_RIGHTS, type EditorRights } from './local-editor.js';
 
 type Db = typeof sql;
 
@@ -42,8 +42,9 @@ export type LocalDeskEditorAddBody = z.infer<typeof localDeskEditorAddBodySchema
 export const localDeskEditorParamSchema = z.object({ userId: z.string().uuid() });
 export type LocalDeskEditorParam = z.infer<typeof localDeskEditorParamSchema>;
 
-/** Which pages somebody has: all three are said each time, so that nobody gives one without seeing the others. */
-export const localDeskEditorRightsBodySchema = z.object({ desk: z.boolean(), goals: z.boolean(), answers: z.boolean() }).strict();
+/** One page at a time: two admins who change different ones never undo each other. */
+export const localDeskEditorRightBodySchema = z.object({ right: z.enum(EDITOR_RIGHTS), on: z.boolean() }).strict();
+export type LocalDeskEditorRightBody = z.infer<typeof localDeskEditorRightBodySchema>;
 
 export interface LocalDeskEditorItem {
   userId: string;
@@ -329,18 +330,18 @@ export const localDeskEditorsService = {
     };
   },
 
-  /** Gives and takes pages. Read fresh on every request, so it holds from that person's next click. */
-  async setRights(targetUserId: string, rights: EditorRights, actorUserId: string): Promise<{ userId: string; rights: EditorRights }> {
-    await sql.begin('ISOLATION LEVEL READ COMMITTED, READ WRITE', async (t) => {
+  /** Gives or takes one page, and leaves the others as they are. Read fresh on every request, so it holds from that person's next click. */
+  async setRight(targetUserId: string, { right, on }: LocalDeskEditorRightBody, actorUserId: string): Promise<{ userId: string; rights: EditorRights }> {
+    const rights = await sql.begin('ISOLATION LEVEL READ COMMITTED, READ WRITE', async (t) => {
       const tx = t as unknown as Db;
-      const [was] = await tx<Array<{ rights: EditorRights }>>`SELECT ${rightsOf(tx)} AS rights FROM harness.local_desk_editors e WHERE e.user_id = ${targetUserId}::uuid AND e.active FOR UPDATE`;
-      if (!was) throw new NotFoundError('This person cannot work here any more. Load the page again.');
-      await tx`UPDATE harness.local_desk_editors SET desk = ${rights.desk}, goals = ${rights.goals}, answers = ${rights.answers} WHERE user_id = ${targetUserId}::uuid`;
+      const [now] = await tx<Array<{ rights: EditorRights }>>`UPDATE harness.local_desk_editors e SET ${tx(right)} = ${on} WHERE e.user_id = ${targetUserId}::uuid AND e.active RETURNING ${rightsOf(tx)} AS rights`;
+      if (!now) throw new NotFoundError('This person cannot work here any more. Load the page again.');
       await tx`
         INSERT INTO public.audit_logs (user_id, action, entity_type, entity_id, metadata)
-        VALUES (${actorUserId}::uuid, 'local_desk_editor.rights', 'local_desk_editor', ${targetUserId}::uuid, ${tx.json({ was: { ...was.rights }, now: { ...rights } })})`;
-    });
-    logger.info({ actorUserId, targetUserId, rights }, 'Local desk editor rights');
+        VALUES (${actorUserId}::uuid, 'local_desk_editor.right', 'local_desk_editor', ${targetUserId}::uuid, ${tx.json({ right, on })})`;
+      return now.rights;
+    }) as EditorRights;
+    logger.info({ actorUserId, targetUserId, right, on }, 'Local desk editor right');
     return { userId: targetUserId, rights };
   },
 

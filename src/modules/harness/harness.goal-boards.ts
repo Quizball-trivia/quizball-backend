@@ -143,6 +143,8 @@ const moved = async (db: Db, row: Row, move: GoalMove): Promise<number> => (awai
   UPDATE harness.goal_boards SET state = ${move.state}, board = ${orNull(db, move.board)}, game = ${orNull(db, move.game)}, said = ${json(db, move.said)}, rounds = ${move.rounds}, lost = ${Math.min(move.lost, 99)}, reason = ${move.reason},
          answer = NULL, job_id = NULL, updated_at = now() WHERE id = ${row.id} AND job_id IS NOT DISTINCT FROM ${row.job_id} AND state = ${row.state} AND said ? 'hand' = ${'hand' in row.said}`).count;
 
+interface GoalWord { action: 'publish' | 'again' | 'refuse' | 'bonus'; at: string; note?: string }
+
 /** The day this server last found too little to draw, and how many it was asked for. */
 let looked = '';
 
@@ -399,61 +401,65 @@ export const goalBoards = {
   },
 
   /** A person's word on a goal: into the game, drawn again with a note, not at all, or its extra question back under it. `at`: the drawing they looked at (GoalCard.at). */
-  async decide(id: string, what: { action: 'publish' | 'again' | 'refuse' | 'bonus'; at: string; note?: string }, by: string): Promise<{ state: string }> {
+  async decide(id: string, what: GoalWord, by: string): Promise<{ state: string }> {
+    const read = what.action === 'publish' ? await goalBoards.readClip(id) : null;
+    return sql.begin((t) => goalBoards.decideIn(t as unknown as Db, id, what, by, read)) as Promise<{ state: string }>;
+  },
+  /** The clip of a goal that waits, when it can be read where the game plays it. Before anything is locked; whatever changes meanwhile is found by the decision. */
+  async readClip(id: string): Promise<string | null> {
+    const [g] = await sql<Array<{ clip: string; source: string | null }>>`SELECT b.clip, ${sourceOf(sql)} AS source FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id} AND b.state = 'waiting'`;
+    return g && clipSha(g.clip) && (await clipStands(g.clip, g.source)) ? g.clip : null;
+  },
+  /** The same in a transaction from outside. `read`: readClip, for a goal that goes in the game. */
+  async decideIn(tx: Db, id: string, what: GoalWord, by: string, read: string | null): Promise<{ state: string }> {
     const note = what.note?.trim() ?? '';
-    // Before anything is locked; whatever changes meanwhile is found below.
-    const [g] = what.action === 'publish' ? await sql<Array<{ clip: string; source: string | null }>>`SELECT b.clip, ${sourceOf(sql)} AS source FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id} AND b.state = 'waiting'` : [];
-    const read = g && clipSha(g.clip) && (await clipStands(g.clip, g.source)) ? g.clip : null;
-    return sql.begin(async (t) => {
-      const tx = t as unknown as Db;
-      const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; created_at: Date; decided_at: Date | null; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
-      if (!row) throw new NotFoundError('This goal is not here any more.');
-      if (row.updated_at.toISOString() !== timeIn(what.at)) throw new ConflictError(CHANGED);
-      const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE`;
-      const name = `${goal!.scorer}, ${goal!.match_label}`;
-      const decided = tx`decided_by = ${by}, decided_at = now(), updated_at = now()`;
-      if (what.action === 'again') {
-        if (!['waiting', 'refused', 'no_clip', 'dropped', 'undone'].includes(row.state)) throw new ConflictError('It cannot be drawn again now.');
-        if (note.length < 5) throw new BadRequestError('Say what is not right, so that it can be put right.');
-        const [other] = await tx`SELECT 1 FROM harness.goal_boards WHERE goal_id = ${row.goal_id} AND id <> ${id} AND state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[])`;
-        if (other) throw new ConflictError('This goal is already on its way.');
-        const [{ spent }] = (await tx`SELECT CASE WHEN (SELECT count(*) FROM harness.goal_calls c WHERE c.goal_id = ${row.goal_id}) >= harness.goal_calls_most('goals.calls_per_goal') THEN harness.goal_calls_most('goals.calls_per_goal') END AS spent`) as unknown as [{ spent: number | null }];
-        if (spent) throw new ConflictError(usedUp(goal!, row.said, spent));
-        const seen = (await badMarks(tx, row.goal_id, id)).map((m) => m.key);
-        // What has its bytes in the name stays; any other address is read afresh, for there may be another file by now.
-        const kept = (goal!.mirrored_url === row.clip && clipSha(row.clip) !== null) || (sameClip(goal!, row) && bytesNamed(goal!.mirrored_url) !== null);
-        const clip = kept ? row.clip : goal!.mirrored_url ?? row.clip;
-        const last = clipSha(row.clip) ? row.clip : row.said.drawn_on;
-        const drawnOn = !kept && last && sameClip(goal!, row) ? { drawn_on: last } : {};
-        await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${clip}, said = (said - '{person,silent,ended,twice,gate,read,look,check,facts,claims,tried,held,repairs,gate_work,spent,stood,no_copy,new_file,drawn_on,gate_version}'::text[] - ${clip === row.clip ? '' : 'from'}::text) || ${json(tx, { hand: true, seen, ...drawnOn, fixes: [`${by} looked at it next to the clip: ${note}`] })} || ${seenNow(tx)}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
-        await event(tx, `Guess the Goal: ${by} sent ${name} back to be drawn again`);
-        return { state: 'draw' };
-      }
-      if (what.action === 'bonus') {
-        const bonus = (row as unknown as { before: Before | null }).before?.bonus ?? null;
-        if (row.state !== 'live' || goal!.bonus || !bonus) throw new ConflictError('There is no extra question to put back under this goal.');
-        const another = otherGoal(goal!, row.game, (row as unknown as { before: Before }).before.of);
-        // As the page showed it: the goal with the question that is to come back.
-        if (markIn(what.at) !== shownMark({ ...goal!, bonus, clip: row.clip, game: row.game })) throw new ConflictError(CHANGED);
-        if (another) throw new ConflictError(`The extra question may be about another goal: ${another}. Write a new one instead.`);
-        const faults = [...languagesMissing({ ...goal!, bonus }).map((l) => `nothing in ${l}`), ...brokenIn({ title: null, options: null, fun_fact: null, bonus }), ...fitted({ ...goal!, bonus }, drawnSchema.parse(row.game)).faults];
-        if (faults.length) throw new ConflictError(`The game would not take it: ${faults.slice(0, 3).join('; ')}`);
-        await tx`UPDATE goal_choreographies SET bonus = ${json(tx, bonus)}, updated_at = now() WHERE id = ${row.goal_id}`;
-        const leave = ((row.said.leave as Array<{ about: string }> | undefined) ?? []).filter((l) => l.about !== 'bonus');
-        await tx`UPDATE harness.goal_boards SET said = said || ${json(tx, { leave, bonus_by: by })}, updated_at = now() WHERE id = ${id}`;
-        await event(tx, `Guess the Goal: ${by} added the extra question of ${name}`);
-        return { state: 'live' };
-      }
-      if (row.state !== 'waiting') throw new ConflictError('Somebody decided on this goal already.');
-      if (what.action === 'refuse') {
-        await tx`UPDATE harness.goal_boards SET state = 'refused', said = said || '{"person": true}', reason = ${note || `${by} turned it down`}, ${decided} WHERE id = ${id}`;
-        return { state: 'refused' };
-      }
-      // The yes is about what was on the page: every language, and which answer is right.
-      if (markIn(what.at) !== shownMark({ ...goal!, clip: row.clip, game: row.game })) throw new ConflictError(CHANGED);
-      await putIn(tx, row, goal!, by, read === row.clip);
+    const [row] = await tx<Array<Omit<Row, 'state'> & { state: string; created_at: Date; decided_at: Date | null; updated_at: Date }>>`SELECT * FROM harness.goal_boards WHERE id = ${id} FOR UPDATE`;
+    if (!row) throw new NotFoundError('This goal is not here any more.');
+    if (row.updated_at.toISOString() !== timeIn(what.at)) throw new ConflictError(CHANGED);
+    const [goal] = await tx<Goal[]>`SELECT ${goalOf(tx)} FROM goal_choreographies g WHERE g.id = ${row.goal_id} FOR UPDATE`;
+    const name = `${goal!.scorer}, ${goal!.match_label}`;
+    const decided = tx`decided_by = ${by}, decided_at = now(), updated_at = now()`;
+    if (what.action === 'again') {
+      if (!['waiting', 'refused', 'no_clip', 'dropped', 'undone'].includes(row.state)) throw new ConflictError('It cannot be drawn again now.');
+      if (note.length < 5) throw new BadRequestError('Say what is not right, so that it can be put right.');
+      const [other] = await tx`SELECT 1 FROM harness.goal_boards WHERE goal_id = ${row.goal_id} AND id <> ${id} AND state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[])`;
+      if (other) throw new ConflictError('This goal is already on its way.');
+      const [{ spent }] = (await tx`SELECT CASE WHEN (SELECT count(*) FROM harness.goal_calls c WHERE c.goal_id = ${row.goal_id}) >= harness.goal_calls_most('goals.calls_per_goal') THEN harness.goal_calls_most('goals.calls_per_goal') END AS spent`) as unknown as [{ spent: number | null }];
+      if (spent) throw new ConflictError(usedUp(goal!, row.said, spent));
+      const seen = (await badMarks(tx, row.goal_id, id)).map((m) => m.key);
+      // What has its bytes in the name stays; any other address is read afresh, for there may be another file by now.
+      const kept = (goal!.mirrored_url === row.clip && clipSha(row.clip) !== null) || (sameClip(goal!, row) && bytesNamed(goal!.mirrored_url) !== null);
+      const clip = kept ? row.clip : goal!.mirrored_url ?? row.clip;
+      const last = clipSha(row.clip) ? row.clip : row.said.drawn_on;
+      const drawnOn = !kept && last && sameClip(goal!, row) ? { drawn_on: last } : {};
+      await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${clip}, said = (said - '{person,silent,ended,twice,gate,read,look,check,facts,claims,tried,held,repairs,gate_work,spent,stood,no_copy,new_file,drawn_on,gate_version}'::text[] - ${clip === row.clip ? '' : 'from'}::text) || ${json(tx, { hand: true, seen, ...drawnOn, fixes: [`${by} looked at it next to the clip: ${note}`] })} || ${seenNow(tx)}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
+      await event(tx, `Guess the Goal: ${by} sent ${name} back to be drawn again`);
+      return { state: 'draw' };
+    }
+    if (what.action === 'bonus') {
+      const bonus = (row as unknown as { before: Before | null }).before?.bonus ?? null;
+      if (row.state !== 'live' || goal!.bonus || !bonus) throw new ConflictError('There is no extra question to put back under this goal.');
+      const another = otherGoal(goal!, row.game, (row as unknown as { before: Before }).before.of);
+      // As the page showed it: the goal with the question that is to come back.
+      if (markIn(what.at) !== shownMark({ ...goal!, bonus, clip: row.clip, game: row.game })) throw new ConflictError(CHANGED);
+      if (another) throw new ConflictError(`The extra question may be about another goal: ${another}. Write a new one instead.`);
+      const faults = [...languagesMissing({ ...goal!, bonus }).map((l) => `nothing in ${l}`), ...brokenIn({ title: null, options: null, fun_fact: null, bonus }), ...fitted({ ...goal!, bonus }, drawnSchema.parse(row.game)).faults];
+      if (faults.length) throw new ConflictError(`The game would not take it: ${faults.slice(0, 3).join('; ')}`);
+      await tx`UPDATE goal_choreographies SET bonus = ${json(tx, bonus)}, updated_at = now() WHERE id = ${row.goal_id}`;
+      const leave = ((row.said.leave as Array<{ about: string }> | undefined) ?? []).filter((l) => l.about !== 'bonus');
+      await tx`UPDATE harness.goal_boards SET said = said || ${json(tx, { leave, bonus_by: by })}, updated_at = now() WHERE id = ${id}`;
+      await event(tx, `Guess the Goal: ${by} added the extra question of ${name}`);
       return { state: 'live' };
-    }) as Promise<{ state: string }>;
+    }
+    if (row.state !== 'waiting') throw new ConflictError('Somebody decided on this goal already.');
+    if (what.action === 'refuse') {
+      await tx`UPDATE harness.goal_boards SET state = 'refused', said = said || '{"person": true}', reason = ${note || `${by} turned it down`}, ${decided} WHERE id = ${id}`;
+      return { state: 'refused' };
+    }
+    // The yes is about what was on the page: every language, and which answer is right.
+    if (markIn(what.at) !== shownMark({ ...goal!, clip: row.clip, game: row.game })) throw new ConflictError(CHANGED);
+    await putIn(tx, row, goal!, by, read === row.clip);
+    return { state: 'live' };
   },
 
   /** Out of the game again, as it was before. `at`: as in decide. */
@@ -469,22 +475,19 @@ export const goalBoards = {
     }) as Promise<{ state: string }>;
   },
 
-  waitingCount: async (): Promise<number> => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.goal_boards WHERE state = 'waiting'`)[0]!.n,
-  /** One board whole, to be put back as it was (putBack). */
-  async asItIs(id: string): Promise<{ row: J; at: string; title: string }> {
-    const [r] = await sql<Array<{ row: J; updated_at: Date; title: string }>>`SELECT to_jsonb(b) AS row, b.updated_at, g.scorer || ', ' || g.match_label AS title FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id}`;
-    if (!r) throw new NotFoundError('This goal is not here any more.');
-    return { row: r.row, at: r.updated_at.toISOString(), title: r.title };
+  /** Goals that wait and are not and never were in the game: what an editor is shown (harness.editor-pages.ts). */
+  async newOnes(): Promise<string[]> {
+    return (await sql<Array<{ id: string }>>`SELECT b.id FROM harness.goal_boards b WHERE b.state = 'waiting' AND NOT EXISTS (SELECT 1 FROM harness.goals_published p WHERE p.goal_id = b.goal_id)`).map((r) => r.id);
   },
-  /** Takes a person's own word back: the goal waits again, as it did (`was`: asItIs before it). `at`: when their word was written; whatever changed since stops it. */
-  async putBack(id: string, word: string, was: J, at: string, by: string): Promise<void> {
-    if (word === 'yes') await goalBoards.undo(id, at, by);
-    const back = await sql`
-      UPDATE harness.goal_boards b SET state = 'waiting', clip = w.clip, said = w.said, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, decided_by = w.decided_by, decided_at = w.decided_at, job_id = NULL, updated_at = now()
-        FROM jsonb_populate_record(NULL::harness.goal_boards, ${json(sql, was)}) w
-       WHERE b.id = ${id} AND b.decided_by = ${by} AND b.state = ${word === 'yes' ? 'undone' : word === 'no' ? 'refused' : 'draw'} AND b.job_id IS NULL AND (${word === 'yes'} OR date_trunc('milliseconds', b.updated_at) = ${at}::text::timestamptz)
-         AND NOT EXISTS (SELECT 1 FROM harness.goal_boards o WHERE o.goal_id = b.goal_id AND o.id <> b.id AND o.state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[]))`;
-    if (back.count === 0) throw new ConflictError(word === 'again' ? 'It is being drawn again already.' : CHANGED);
+  /** Takes a word back that nobody has touched since: the goal waits again, as it did. `was`: the row before it, as JSON. The caller holds the row. */
+  async putBackIn(tx: Db, id: string, was: string, by: string): Promise<void> {
+    const [live] = await tx<Array<{ id: string; goal_id: string; clip: string; game: unknown; before: Before }>>`SELECT id, goal_id, clip, game, before FROM harness.goal_boards WHERE id = ${id} AND state = 'live'`;
+    if (live) {
+      await takeBack(tx, live, by);
+      await event(tx, `Guess the Goal: ${by} took a goal out again`);
+    }
+    await tx`UPDATE harness.goal_boards b SET state = w.state, clip = w.clip, said = w.said, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, answer = w.answer, job_id = w.job_id, decided_by = w.decided_by, decided_at = w.decided_at, updated_at = now()
+      FROM jsonb_populate_record(NULL::harness.goal_boards, ${was}::text::jsonb) w WHERE b.id = ${id}`;
   },
 
   /** Everything the page shows: how the stock stands, and the goals on their way, waiting first. */

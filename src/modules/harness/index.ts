@@ -36,6 +36,6 @@ export {
 export {
   localDeskEditorAddBodySchema,
   localDeskEditorParamSchema,
-  localDeskEditorRightsBodySchema,
+  localDeskEditorRightBodySchema,
 } from './harness.local-desk-editors.js';
 export { editorAnswerBodySchema, editorGoalBodySchema } from './harness.editor-pages.js';

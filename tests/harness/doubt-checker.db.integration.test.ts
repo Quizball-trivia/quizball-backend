@@ -997,9 +997,108 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       // The night has put it in the game: too late.
       await editorPages.decideRefused(REF(1), { word: 'yes' }, TATO);
       await s()`UPDATE harness.refused_answers SET state = 'added', state_at = now() WHERE id = ${REF(1)}`;
-      await expect(editorPages.undo('answers', (await page()).last!.id, TATO)).rejects.toThrow('the game may take it already');
+      await expect(editorPages.undo('answers', (await page()).last!.id, TATO)).rejects.toThrow('Somebody worked on this since');
+      expect((await page()).last).toMatchObject({ changed: true });
       // Not theirs to decide at all.
       for (const n of [3, 4, 5, 6, 7]) await expect(editorPages.decideRefused(REF(n), { word: 'yes' }, TATO), String(n)).rejects.toThrow('Somebody decided it meanwhile');
+    });
+
+    it('leaves nothing behind when a decision or taking it back fails half way, whatever it had done by then', async () => {
+      const id = await waits(30), { id: check } = await only(), before = await only();
+      await refuse(1);
+      const said = () => s()<J[]>`SELECT word, undone_at FROM harness.editor_decisions ORDER BY decided_at`;
+      const breaks = vi.spyOn(doubtChecker, 'reads').mockRejectedValueOnce(new Error('the line went dead'));
+      // By then the question had left the game.
+      await expect(editorPages.decideDoubt(check, { word: 'no' }, TATO)).rejects.toThrow('the line went dead');
+      expect([await only(), await live(id), await said(), (await page()).total]).toEqual([before, 'published', [], 2]);
+      breaks.mockRestore();
+      // Nobody has to clean up: it can be decided at once.
+      await editorPages.decideDoubt(check, { word: 'no' }, TATO);
+      const left = await only(), real = doubtChecker.putBackIn;
+      vi.spyOn(doubtChecker, 'putBackIn').mockImplementationOnce(async (...a) => { await real(...a); throw new Error('the line went dead'); });
+      await expect(editorPages.undo('answers', (await page()).last!.id, TATO)).rejects.toThrow('the line went dead');
+      expect([await only(), await live(id), await said()]).toEqual([left, 'archived', [{ word: 'no', undone_at: null }]]);
+      expect((await page()).last).toMatchObject({ word: 'no', changed: false });
+      await editorPages.undo('answers', (await page()).last!.id, TATO);
+      expect([await live(id), (await only()).state]).toEqual(['published', 'person']);
+    });
+
+    it('gives an item to the next one only when it is back', async () => {
+      await refuse(1);
+      await editorPages.decideRefused(REF(1), { word: 'yes' }, TATO);
+      const real = refusedAnswers.putBackIn;
+      let meanwhile = '';
+      vi.spyOn(refusedAnswers, 'putBackIn').mockImplementationOnce(async (...a) => {
+        await real(...a);
+        // It is back, and not yet for others: whoever wants it now is told, and nothing of theirs is written.
+        meanwhile = await editorPages.decideRefused(REF(1), { word: 'no' }, OTHER).then(() => 'decided', (e: Error) => e.message);
+      });
+      await editorPages.undo('answers', (await page()).last!.id, TATO);
+      expect([meanwhile, await refused(1), (await page()).last]).toEqual([expect.stringContaining('meanwhile'), { state: 'held', decided: null, state_by: null }, null]);
+      await editorPages.decideRefused(REF(1), { word: 'no' }, OTHER);
+      expect(await refused(1)).toEqual({ state: 'held', decided: 'held', state_by: 'Moss Other' });
+    });
+
+    it('takes nothing back that somebody worked on since: the doubt, its question, or the answer', async () => {
+      const id = await waits(30), { id: check } = await only();
+      const work: Array<[string, 'yes' | 'no' | 'unsure', () => PromiseLike<unknown>]> = [
+        ['the team put it back', 'no', () => doubtChecker.decide(check, { action: 'undo' }, 'Tova')],
+        ['the question was corrected', 'yes', () => s()`UPDATE question_payloads SET payload = jsonb_set(payload, '{answer_groups,0,display,en}', '"Ollo Brindle the Elder"') WHERE question_id = ${id}`],
+        ['a note was written', 'unsure', () => s()`UPDATE harness.doubt_checks SET note = 'Tova looks at it'`],
+        ['it was read again', 'yes', () => s()`UPDATE harness.quality_readings SET verdict = verdict`],
+      ];
+      for (const [what, word, change] of work) {
+        await editorPages.decideDoubt(check, { word }, TATO);
+        const last = (await page()).last!;
+        expect(last.changed, what).toBe(false);
+        await change();
+        const now = await only();
+        expect((await page()).last, what).toMatchObject({ id: last.id, changed: true });
+        await expect(editorPages.undo('answers', last.id, TATO), what).rejects.toThrow('Somebody worked on this since. Ask the team.');
+        expect(await only(), what).toEqual(now);
+        // The next one: as if nobody had said anything.
+        await s()`DELETE FROM harness.editor_decisions`;
+        await s()`UPDATE harness.doubt_checks SET state = 'person', decided_by = NULL, fix = NULL, note = 'Asked twice.'`; await s()`UPDATE harness.quality_readings SET doubt = 'Pim Dovarel was never mayor.'`; await s()`UPDATE questions SET status = 'published' WHERE id = ${id}`;
+      }
+      await refuse(1); await editorPages.decideRefused(REF(1), { word: 'unsure' }, TATO);
+      await refusedAnswers.decideAs(REF(1), { state: 'held' }, 'Tova');
+      await expect(editorPages.undo('answers', (await page()).last!.id, TATO)).rejects.toThrow('Ask the team');
+      expect(await refused(1)).toMatchObject({ state: 'held', state_by: 'Tova' });
+    });
+
+    it('gives back what somebody of the team had said before, not only the note', async () => {
+      await waits(30);
+      const fix = { way: 'rows', rows: [{ table: 'room_pool', key: ['x', 'y'], before: 'a', after: 'b' }] };
+      await s()`UPDATE harness.doubt_checks SET decided_by = 'Tova', note = 'Tova says it is wrong, and no program could change it.', fix = ${s().json(fix as never)}`;
+      const before = await stored(), { id: check } = await only();
+      for (const word of ['yes', 'no', 'unsure'] as const) {
+        await editorPages.decideDoubt(check, { word }, TATO);
+        await editorPages.undo('answers', (await page()).last!.id, TATO);
+        expect(await stored(), word).toEqual(before);
+      }
+    });
+
+    it('leaves a day that has to be made again to the next round, which takes minutes, and that can be taken back until then', async () => {
+      await waits();
+      const day = inDays(9);
+      const stand = topDay(day, 'doubt-release', { key: 'moss-ten', list: { kind: 'player' as const, tier: 'medium' as const, title: L('Invented ten of Mossford') as never, note: null, asOf: null, slots: Array.from({ length: 10 }, (_, k) => ({ eid: `doubt-man-${k}`, figure: { value: 40 - k, unit: 'goals' as const } })) } });
+      await s()`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${day}, ${stand.number}, ${stand.contentVersion}, ${s().json(stand.content as never)})`;
+      h.remake.planDays.mockResolvedValue({ plan: { days: [] }, skipped: new Map() });
+      await s()`UPDATE harness.doubt_checks SET shelf = 'days', game = 'tenable', item_id = ${`${day}:0`}`; await s()`UPDATE harness.quality_readings SET shelf = 'days', game = 'tenable', item_id = ${`${day}:0`}`;
+      const whole = await readWhole(s() as never, 'tenable', 'days', `${day}:0`);
+      expect(whole).toBeTruthy();
+      await s()`UPDATE harness.doubt_checks SET item = ${wholeText(whole!)}`;
+      const before = await stored(), { id: check } = await only();
+      expect(await editorPages.decideDoubt(check, { word: 'no' }, TATO)).toEqual({ note: 'Moss Tato says it is wrong.' });
+      expect(await only()).toMatchObject({ state: 'wrong', decided_by: 'Moss Tato', fix: null });
+      expect(h.remake.planDays).not.toHaveBeenCalled();
+      await editorPages.undo('answers', (await page()).last!.id, TATO);
+      expect(await stored()).toEqual(before);
+      // The next round begins with one that stands, and from then on it is not to be taken back.
+      await editorPages.decideDoubt(check, { word: 'no' }, TATO);
+      await run();
+      expect(h.remake.planDays).toHaveBeenCalled();
+      expect((await page()).last).toMatchObject({ word: 'no', changed: true });
     });
 
     it('of two who decide at once one is told, whoever the other is', async () => {

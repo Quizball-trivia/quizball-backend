@@ -32,11 +32,12 @@ import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks
 import { countries } from './harness.countries.js';
 import { localDesk, type LocalDeskActor } from './harness.local-desk.js';
 import { editorPages, type EditorAnswerBody, type EditorGoalBody, type EditorPage } from './harness.editor-pages.js';
-import { editorRights, type EditorRights } from './local-editor.js';
+import { editorRights } from './local-editor.js';
 import {
   localDeskEditorsService,
   type LocalDeskEditorAddBody,
   type LocalDeskEditorParam,
+  type LocalDeskEditorRightBody,
 } from './harness.local-desk-editors.js';
 import type {
   LocalDeskConfirmIdeaBody,
@@ -543,9 +544,10 @@ export const harnessController = {
   /** HQ -> Local content (Tato's desk): access probe, fast prepared read, review/undo, orders, and ideas. */
   async localDeskMe(req: Request, res: Response): Promise<void> {
     const admin = req.user?.role === 'admin';
-    // (Goals and answers have pages of their own for admins.)
-    const rights = admin ? { desk: true, goals: false, answers: false } : await editorRights(req.user?.id);
-    res.json({ localEditor: true, role: admin ? 'admin' : 'local_editor', rights, waiting: await editorPages.waiting(rights, localDeskActor(req)!) });
+    // (Goals and answers have pages of their own for admins, and their menu has no numbers.)
+    if (admin) return void res.json({ localEditor: true, role: 'admin', rights: { desk: true, goals: false, answers: false } });
+    const rights = await editorRights(req.user?.id);
+    res.json({ localEditor: true, role: 'local_editor', rights, waiting: await editorPages.waiting(rights, localDeskActor(req)!) });
   },
   async editorGoals(req: Request, res: Response): Promise<void> {
     res.json(await editorPages.goals(localDeskActor(req)!));
@@ -602,10 +604,10 @@ export const harnessController = {
     const result = await localDeskEditorsService.add(req.validated.body as LocalDeskEditorAddBody, actorId);
     res.status(result.alreadyActive ? 200 : 201).json(result);
   },
-  async localDeskEditorsRights(req: Request, res: Response): Promise<void> {
+  async localDeskEditorsRight(req: Request, res: Response): Promise<void> {
     const actorId = userId(req);
     if (!actorId) throw new AuthorizationError('Authentication required');
-    res.json(await localDeskEditorsService.setRights((req.validated.params as LocalDeskEditorParam).userId, req.validated.body as EditorRights, actorId));
+    res.json(await localDeskEditorsService.setRight((req.validated.params as LocalDeskEditorParam).userId, req.validated.body as LocalDeskEditorRightBody, actorId));
   },
   async localDeskEditorsDisable(req: Request, res: Response): Promise<void> {
     const actorId = userId(req);

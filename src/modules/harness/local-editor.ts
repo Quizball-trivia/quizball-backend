@@ -10,7 +10,7 @@ import { sql } from '../../db/index.js';
 
 export interface EditorRights { desk: boolean; goals: boolean; answers: boolean }
 export type EditorRight = keyof EditorRights;
-export const EDITOR_RIGHTS: readonly EditorRight[] = ['desk', 'goals', 'answers'];
+export const EDITOR_RIGHTS = ['desk', 'goals', 'answers'] as const satisfies readonly EditorRight[];
 const NONE: EditorRights = { desk: false, goals: false, answers: false };
 
 export async function editorRights(userId: string | undefined): Promise<EditorRights> {

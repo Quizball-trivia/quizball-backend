@@ -606,7 +606,8 @@ export const localDesk = {
       openCountsByCountry,
       failedCountsByCountry,
       reviewedToday,
-      agent,
+      // Whose AI account the helper runs on, and how much of it is used, is for admins.
+      ...(actor.isAdmin ? { agent } : {}),
       countries,
       needs,
       reviewQueue,

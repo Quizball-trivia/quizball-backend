@@ -1,4 +1,5 @@
 import { NameHolders } from '../../core/name-holders.js';
+import { letterCount, PackedTexts } from '../../core/packed-texts.js';
 import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
 import {
   firstLetterOfCyrillicKey, firstLetterOfGreekKey, firstLetterOfKey, lastLetterCyrillic, lastLetterOfGreekKey, lastLetterOfKey, normalizeName, normalizeNameCyrillic, normalizeNameGreek, normalizeNameArabic,
@@ -180,7 +181,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const byLetter = new Map<string, string[]>();
   // A typo-eligible query has at least six characters. A single edit, including
   // an adjacent swap, leaves either its first two or its last two intact.
-  const fullNames: string[] = [];
+  const fullNames = new PackedTexts();
   const typoBuckets = new Map<string, number[]>();
   const bucketKeys = (key: string, length: number) => [length + ':' + key.slice(0, 2), -length + ':' + key.slice(-2)];
   for (const [i, p] of players.entries()) {
@@ -248,6 +249,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     ear.add(i, own, [surnameOfKey(own[0])]);
   }
   yield* ear.ready();
+  fullNames.trim();
+  for (const held of [exact, surnames, otherSurnames, firstNames]) held.trim();
 
   type Member = ((pid: string) => boolean) | null;
   const isIn = (member: Member, i: number) => member === null || member(players[i].pid);
@@ -259,10 +262,11 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     if (hit?.length) return hit.map(pidOf);
     if (key.length < TYPO_MIN_LENGTH) return [];
     const found = new Set<number>();
+    const letters = letterCount(key);
     for (const length of [key.length - 1, key.length, key.length + 1]) {
       for (const id of bucketKeys(key, length)) {
         for (const player of typoBuckets.get(id) ?? []) {
-          if (withinOneEdit(key, fullNames[player]) && isIn(member, player)) found.add(player);
+          if (fullNames.maybeNear(player, letters, 1) && withinOneEdit(key, fullNames.at(player)) && isIn(member, player)) found.add(player);
         }
       }
     }

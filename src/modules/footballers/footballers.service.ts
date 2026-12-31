@@ -67,6 +67,11 @@ export const footballersService = {
     return loading;
   },
 
+  /** The releases in memory or on their way there, without asking for any or counting as a use. */
+  held(): ReadonlyArray<Promise<Universe>> {
+    return [...held.values()];
+  },
+
   /** Tests only. */
   forget(): void {
     held.clear();

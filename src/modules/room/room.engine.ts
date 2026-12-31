@@ -76,6 +76,8 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   commandSchema: z.ZodType<Command>;
   /** Validates a stored pack; null when it is not this engine's content. */
   parseContent(raw: unknown): Content | null;
+  /** The same answer, letting other players' work run in between: for a pack that takes long. */
+  parseContentInSlices?(raw: unknown): Promise<Content | null>;
   /** Validates a room's options (what the host chose: which clubs, how hard); undefined when they are not this game's. */
   parseOptions(raw: unknown): Options | undefined;
   /**

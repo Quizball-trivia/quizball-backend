@@ -8,13 +8,14 @@ import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
-import { activeGreekVersion, greekIndex, heldGreekIndex } from '../footballers/footballers.greek.js';
-import { activeArabicVersion, arabicIndex, heldArabicIndex } from '../footballers/footballers.arabic.js';
-import { activeRussianVersion, heldRussianIndex, russianIndex } from '../footballers/footballers.russian.js';
+import { activeGreekVersion, greekIndex, greekView, heldGreekIndex, knownActiveGreekVersion, peekGreekIndex } from '../footballers/footballers.greek.js';
+import { activeArabicVersion, arabicIndex, arabicView, heldArabicIndex, knownActiveArabicVersion, peekArabicIndex } from '../footballers/footballers.arabic.js';
+import { activeRussianVersion, heldRussianIndex, judgingUniverse, knownActiveRussianVersion, peekRussianIndex, russianIndex, russianView } from '../footballers/footballers.russian.js';
+import { footballersService } from '../footballers/footballers.service.js';
 import { rejected } from '../daily/daily.errors.js';
 import type { Universe } from '../footballers/footballers.universe.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
-import { draw, pickStart } from '../room/games/name-chain/name-chain.core.js';
+import { draw, pickStart, startsReady, warmStarts } from '../room/games/name-chain/name-chain.core.js';
 import {
   ANSWER_GRACE_MS, CONTENT_REFRESH_MS, frozenUniverse, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP, overlaysForStart, withUniverses,
 } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -258,6 +259,51 @@ export const nameChainDailyService = createNameChainDailyService({
   reports: wordgameReportsService,
 });
 
+/**
+ * Works out the starting names of the releases in memory before a player needs them: the first one to start a chain (here
+ * or in a room) held everybody on the server up for a second. Never on a player's way: whoever comes first still gets the
+ * same name. It uses only what this process holds and reads nothing: a list on its way is left for the next tick, and one
+ * loaded anew starts from nothing.
+ */
+export async function prepareStarts(): Promise<number> {
+  let prepared = 0;
+  for (const loading of footballersService.held()) {
+    const universe = await Promise.race([loading.catch(() => null), new Promise<null>((done) => { setImmediate(done, null); })]);
+    if (!universe) continue;
+    const [ov, oe, oa] = [knownActiveRussianVersion(), knownActiveGreekVersion(), knownActiveArabicVersion()];
+    const [ru, el, ar] = [ov ? peekRussianIndex(ov) : null, oe ? peekGreekIndex(oe) : null, oa ? peekArabicIndex(oa) : null];
+    // Every set of letters is read with the Russian and Greek names; the Arabic ones are missed by their own set only.
+    if (ru === undefined || el === undefined) continue;
+    const [russian, greek, arabic] = [ru && russianView(universe, ru), el && greekView(universe, el), ar && arabicView(universe, ar)];
+    // As runs and rooms freeze them: Arabic names only where somebody plays in Arabic.
+    const played = [judgingUniverse(universe, russian, 'latin', greek), ...(russian ? [judgingUniverse(universe, russian, 'cyrillic', greek)] : []),
+      ...(greek ? [judgingUniverse(universe, russian, 'greek', greek)] : []), ...(arabic ? [judgingUniverse(universe, russian, 'arabic', greek, arabic)] : [])];
+    for (const names of played) {
+      if (startsReady(names)) continue;
+      await warmStarts(names);
+      prepared += 1;
+    }
+  }
+  return prepared;
+}
+
+const PREPARE_EVERY_MS = 30_000;
+let prepareTimer: NodeJS.Timeout | null = null;
+let preparing = false;
+function keepStartsPrepared(): void {
+  if (prepareTimer) return;
+  const run = () => {
+    if (preparing) return;
+    preparing = true;
+    void prepareStarts()
+      .catch((error: unknown) => logger.warn({ err: error }, 'Name chain: starting names not prepared'))
+      .finally(() => { preparing = false; });
+  };
+  prepareTimer = setInterval(run, PREPARE_EVERY_MS);
+  prepareTimer.unref?.();
+  run();
+}
+
 let settleTimer: NodeJS.Timeout | null = null;
 let settling = false;
 
@@ -277,6 +323,7 @@ export function startNameChainDailySweep(): void {
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startNameChainDailyReadinessCheck(): Promise<void> {
   startNameChainDailySweep();
+  keepStartsPrepared();
   return playableDays().then(
     (index) => {
       if (index.size === 0) logger.warn('No name chain days loaded (name_chain_days is empty)');

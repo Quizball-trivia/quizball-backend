@@ -2,7 +2,7 @@ import { ValidationError } from '../../core/errors.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { contentHash } from '../room/content-checks.js';
 import { CHECKERS, pairTrouble } from './harness.content-care.js';
-import { HOME_GAMES, NEEDS_SEARCH, isHomeGame, lettersTrouble, seenOf, statesOf, shownOf, typedTrouble, type CheckRow, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
+import { HOME_GAMES, NEEDS_SEARCH, isHomeGame, lettersTrouble, linesOf, seenOf, statesOf, shownOf, typedTrouble, type CheckRow, type HomeGame, type HomeQuestion, type Point, type State, type UnreadLine, type UnreadPart } from './harness.home-checks.rules.js';
 import { closedQuestion } from './harness.question-repairs.js';
 
 // The checks of the home items (daily_home_items), kept a point at a time (harness.home_item_checks). Whoever checks
@@ -19,6 +19,9 @@ const LOAD_MS = 120_000;
 const PIECE = 200;
 export const BY_CODE = 'code';
 const BY_PERSON = /^person:/;
+const byPerson = (id: string) => `person:${id}`.slice(0, 80);
+/** What a person's word replaced. */
+export interface ReadBefore { check: Record<string, unknown> | null; items: Array<{ market: string; checked: Parts | null }> }
 
 export interface NewCheck {
   game: string; questionId: string; point: Point;
@@ -39,6 +42,16 @@ type Check = CheckRow & { covers: Parts | null };
 interface ItemRow extends Read { game: HomeGame; market: string; ready: boolean }
 
 const GAMES = Object.keys(HOME_GAMES);
+
+/** Why a question is neither live nor taken out. */
+export interface Held {
+  /** `said`: a check found it wrong. `changed`: since its checks. `unfinished`: they are not done yet. */
+  why: 'said' | 'doubt' | 'changed' | 'unfinished';
+  /** What the check found, in English. */
+  said: string[];
+  /** Only where one person's word is all it lacks: which text that word is for, and everything in it that nobody has checked, to be read. */
+  read?: { whole: string; parts: Array<{ part: UnreadPart; lines: UnreadLine[] }> };
+}
 
 /** `own`: also those made for one country alone. They passed the question line, not these points. */
 async function questionsOf(db: Db, ids: readonly string[], own = false, late = () => undefined): Promise<Map<string, Read>> {
@@ -139,13 +152,21 @@ async function agreedOn(db: Db, questions: ReadonlyArray<HomeQuestion & { catego
  * it checked). `agreed`: the Question Checker read every language of it since.
  */
 export function covered(now: Parts, checks: readonly Check[], agreed: boolean, had: Parts | null = null): boolean {
+  return uncovered(now, checks, agreed, had).length === 0;
+}
+/** Pure: which parts of it no check was made on as they are now. */
+function uncovered(now: Parts, checks: readonly Check[], agreed: boolean, had: Parts | null): UnreadPart[] {
   const by = (points: readonly Point[]) => [...(had ? [had] : []), ...checks.filter((c) => c.passed && c.covers && points.includes(c.point)).map((c) => c.covers!)];
   const facts = by(['a', 'b']);
-  return facts.some((c) => c.r === now.r) && (now.c === null || facts.some((c) => c.c === now.c)) && (agreed || by(['a', 'b', 'f']).some((c) => c.w === now.w));
+  return [
+    ...(agreed || by(['a', 'b', 'f']).some((c) => c.w === now.w) ? [] : ['words' as const]),
+    ...(now.c === null || facts.some((c) => c.c === now.c) ? [] : ['clue' as const]),
+    ...(facts.some((c) => c.r === now.r) ? [] : ['facts' as const]),
+  ];
 }
 
 /** The questions of the question line ('local') that were changed: they are open again once all of the new text is covered, and its letters are in order. All of them each time, so none waits behind another. */
-async function checkedAgain(db: Db, late: () => undefined): Promise<number> {
+async function checkedAgain(db: Db, late: () => undefined, ids?: readonly string[]): Promise<number> {
   type Row = Read & { game: string; market: string; category_id: string; had: Parts | null };
   let done = 0;
   let after = '00000000-0000-0000-0000-000000000000';
@@ -154,7 +175,7 @@ async function checkedAgain(db: Db, late: () => undefined): Promise<number> {
       SELECT h.challenge_type AS game, h.market, h.checked AS had, q.id, q.difficulty, q.prompt, q.category_id, p.payload, x.parts
         FROM daily_home_items h JOIN questions q ON q.id = h.question_id AND q.visibility = 'local' AND q.status = 'published' JOIN question_payloads p ON p.question_id = q.id
         CROSS JOIN LATERAL (SELECT harness.local_parts(q.id) AS parts) x
-       WHERE h.question_id > ${after}::uuid AND h.out_at IS NULL AND h.checked ->> 'v' IS DISTINCT FROM x.parts ->> 'v' ORDER BY h.question_id LIMIT ${PIECE}`;
+       WHERE h.question_id > ${after}::uuid ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``} AND h.out_at IS NULL AND h.checked ->> 'v' IS DISTINCT FROM x.parts ->> 'v' ORDER BY h.question_id LIMIT ${PIECE}`;
     late();
     const agreed = await agreedOn(db, rows);
     const checks = await checksOf(db, rows.map((r) => r.id));
@@ -239,6 +260,35 @@ async function save(db: Db, checks: readonly NewCheck[]): Promise<Saved> {
   return { saved, old: known.length - saved, unknown: checks.length - known.length };
 }
 
+type HeldRow = Read & { game: HomeGame; market: string; category_id: string; explanation: Record<string, string> | null; own: boolean; had: Parts | null; doubt: boolean };
+/** Why each of these questions of one country is not live. For those that are not taken out, and that no player gets. */
+async function heldOf(db: Db, market: string, items: ReadonlyArray<{ game: string; id: string }>): Promise<Map<string, Held>> {
+  if (items.length === 0) return new Map();
+  // Its words and its hashes in one look: what is shown is what is signed.
+  const rows = await db<HeldRow[]>`
+    SELECT h.challenge_type AS game, h.market, h.checked AS had, q.id, q.difficulty, q.prompt, q.explanation, q.category_id, q.visibility = 'local' AS own, p.payload, harness.local_parts(q.id) AS parts, harness.question_in_doubt(q.id) AS doubt
+      FROM daily_home_items h JOIN questions q ON q.id = h.question_id AND q.status = 'published' JOIN question_payloads p ON p.question_id = q.id
+     WHERE h.market = ${market} AND h.out_at IS NULL AND h.question_id = ANY(${db.array(items.map((i) => i.id))}::uuid[])`;
+  const wanted = rows.filter((r) => items.some((i) => i.id === r.id && i.game === r.game));
+  const agreed = await agreedOn(db, wanted.filter((r) => r.payload.type === 'mcq_single'));
+  const checks = await checksOf(db, wanted.map((r) => r.id));
+  return new Map(wanted.map((r): [string, Held] => {
+    const mine = checks.get(`${r.game}|${r.id}`) ?? [];
+    // Those of the question line passed that line, not these points.
+    const states = r.own ? [] : statesOf(r.game, market, r, mine);
+    const letters = lettersTrouble(r);
+    const said = [...states.filter((s) => s.state === 'failed').map((s) => s.note ?? ''), ...(r.own ? letters : [])].filter(Boolean).slice(0, 5);
+    if (said.length > 0 || states.some((s) => s.state === 'failed')) return [r.id, { why: 'said', said }];
+    if (r.doubt) return [r.id, { why: 'doubt', said: [] }];
+    const parts = uncovered(r.parts, mine, agreed.has(r.id), r.own ? r.had : null);
+    if (parts.length === 0 || !(r.had || mine.some((c) => c.covers))) return [r.id, { why: 'unfinished', said: [] }];
+    // The letters and the typed answers are looked at by code the moment somebody hands a check in.
+    const byCodeAlone = (point: Point) => (point === 'f' && letters.length === 0) || (point === 'g' && !NEEDS_SEARCH.has(r.game) && typedTrouble(r).length === 0);
+    const enough = states.every((s) => s.point === 'a' || s.state === 'passed' || byCodeAlone(s.point));
+    return [r.id, { why: 'changed', said: [], ...(enough && { read: { whole: r.parts.v, parts: parts.map((part) => ({ part, lines: linesOf(part, r) })) } }) }];
+  }));
+}
+
 /** Georgia time: after the content jobs of the night, before people play. */
 const HOURS = { from: 5, to: 9 };
 /** A look takes about a second. One that takes this long, both its rounds together, is stopped, and nothing of the round it is in stays. */
@@ -260,6 +310,42 @@ export const homeChecks = {
   /** Takes what others checked. All of it or nothing; a check of a text that has changed since is left out. */
   save(checks: readonly NewCheck[]): Promise<Saved> {
     return withStatementTimeout((tx) => save(tx as unknown as Db, checks), READ_MS);
+  },
+
+  held: (market: string, items: ReadonlyArray<{ game: string; id: string }>): Promise<Map<string, Held>> => withStatementTimeout((tx) => heldOf(tx as unknown as Db, market, items), READ_MS),
+
+  /**
+   * Somebody read what nobody had checked (`parts`, of the text `whole`) and says it is right: point a, under their name. Null: it is
+   * another text by now, or a word alone does not open it. In the caller's transaction, with what was there before, for `unread`.
+   */
+  async read(db: Db, it: { game: HomeGame; market: string; id: string; whole: string; parts: readonly UnreadPart[] }, person: { id: string; name: string }): Promise<ReadBefore | null> {
+    const [check] = await db<Array<{ row: Record<string, unknown> }>>`SELECT to_jsonb(c) AS row FROM harness.home_item_checks c WHERE challenge_type = ${it.game} AND question_id = ${it.id} AND point = 'a' AND market = '' FOR UPDATE`;
+    const items = await db<ReadBefore['items'][number][]>`SELECT market, checked FROM daily_home_items WHERE challenge_type = ${it.game} AND question_id = ${it.id} ORDER BY market FOR UPDATE`;
+    const { read } = (await heldOf(db, it.market, [it])).get(it.id) ?? {};
+    if (!read || read.whole !== it.whole || read.parts.some((p) => !it.parts.includes(p.part))) return null;
+    const question = (await questionsOf(db, [it.id], true)).get(it.id);
+    const seen = question && seenOf('a', question);
+    if (!seen) return null;
+    const url = typeof check?.row.url === 'string' ? check.row.url : null;
+    const { saved } = await save(db, [{ game: it.game, questionId: it.id, point: 'a', passed: true, by: byPerson(person.id), note: `${person.name} read it and says it is right (${it.parts.join(', ')})`, url, seen, whole: it.whole }]);
+    if (saved !== 1) return null;
+    await checkedAgain(db, () => undefined, [it.id]);
+    return { check: check?.row ?? null, items: [...items] };
+  },
+
+  /** Takes that word back: the check before it stands again, and the question is as closed as it was. False: another check stands there by now. */
+  async unread(db: Db, it: { game: HomeGame; id: string; at: string }, personId: string, before: ReadBefore): Promise<boolean> {
+    const [mine] = await db<Array<{ whole: string }>>`
+      DELETE FROM harness.home_item_checks WHERE challenge_type = ${it.game} AND question_id = ${it.id} AND point = 'a' AND market = '' AND checked_by = ${byPerson(personId)} AND passed AND checked_at = ${it.at}::text::timestamptz
+      RETURNING covers ->> 'v' AS whole`;
+    if (!mine) return false;
+    if (before.check) await db`INSERT INTO harness.home_item_checks SELECT * FROM jsonb_populate_record(NULL::harness.home_item_checks, ${db.json(before.check as never)}::jsonb)`;
+    // Those of the question line keep what they were checked as; for the others `settle` works it out.
+    await db`
+      UPDATE daily_home_items h SET checked = b.checked FROM jsonb_to_recordset(${db.json(before.items as never)}::jsonb) AS b (market text, checked jsonb)
+       WHERE h.challenge_type = ${it.game} AND h.question_id = ${it.id} AND h.market = b.market AND h.checked ->> 'v' = ${mine.whole}`;
+    await settle(db, [it.id]);
+    return true;
   },
 
   /** A list made outside: which questions are whose, and what was checked. Nothing is written with `write` false; the counts are those it would have. */

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { HomeGame, HomeQuestion, Point, State } from './harness.home-checks.rules.js';
+import { UNREAD_PARTS, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
 import type { HomeStockLine } from './harness.home-stock.js';
 
 // Pure helpers and schemas for HQ -> Local content (Tato's desk): player-view extraction, weekly need ranking,
@@ -27,7 +27,7 @@ export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
 export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
-  filter: z.enum(['open', 'seen', 'out', 'failed', 'all']).default('open'),
+  filter: z.enum(['open', 'seen', 'out', 'held', 'failed', 'all']).default('open'),
   /**
    * Which question of the list is looked at, by its own place in time and not by a number: others come and go meanwhile. `at`: the
    * `key` of the one on screen; alone it is that one, or the one after it when it is gone. With `step` the one after or before it.
@@ -83,6 +83,15 @@ export const localDeskBringBackBodySchema = z.object({
   seen: z.array(z.object({ id: z.string().uuid(), at: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$/) })).min(1).max(50),
 });
 export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
+
+/** "I read it, it is right", for a question that was changed since its checks: just the parts nobody has checked (`held.read` of the card), of exactly the text on screen. */
+export const localDeskReadItBodySchema = z.object({
+  game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  /** `textHash` of the card, and `whole` of what was read. */
+  text: z.string().regex(/^[0-9a-f]{32}$/), whole: z.string().regex(/^[0-9a-f]{32}$/),
+  parts: z.array(z.enum(UNREAD_PARTS)).min(1).max(UNREAD_PARTS.length),
+});
+export type LocalDeskReadItBody = z.infer<typeof localDeskReadItBodySchema>;
 
 export const localDeskReviewBodySchema = z
   .object({

@@ -562,6 +562,86 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect(await openFor(id)).toBe(true);
       });
 
+      describe('"Show why", and "I read it, it is right"', () => {
+        const heldNow = () => desk.read(TATO, { country: 'ge', filter: 'held' } as never);
+        const card = async (id: string) => (await heldNow()).reviewQueue.find((c) => c.id === id);
+        const press = async (id: string, more = {}, who = TATO) => {
+          const c = (await card(id))!;
+          return desk.readIt(id, { game: c.game, market: 'ge', text: c.textHash, whole: c.held?.read?.whole ?? '0'.repeat(32), parts: c.held?.read?.parts.map((p) => p.part) ?? ['clue'], ...more } as never, who);
+        };
+        const clue = (id: string, en: string) => sql`UPDATE questions SET explanation = ${sql.json({ en, tr: `tr ${en}` })} WHERE id = ${id}`;
+        const checksThere = (id: string) => sql`SELECT * FROM harness.home_item_checks WHERE question_id = ${id} ORDER BY point`;
+
+        it('a changed clue is shown whole, in every language, and opens by the word of who read it; the undo closes it again', async () => {
+          const id = await proper();
+          expect(await heldNow()).toMatchObject({ live: { held: 0 }, reviewQueue: [] });
+          await clue(id, 'He was born in Orvel');
+          const before = await sql`SELECT checked FROM daily_home_items WHERE question_id = ${id}`;
+          expect(await heldNow()).toMatchObject({ live: { held: 1 }, reviewTotal: 1, openCountsByGame: { moneyDrop: 1 } });
+          const c = await card(id);
+          expect(c!.held).toMatchObject({ why: 'changed', said: [], read: { parts: [{ part: 'clue' }] } });
+          expect(c!.held!.read!.parts[0]!.lines.filter((l) => ['en', 'tr', 'ka'].includes(l.label)).map((l) => [l.label, l.text]).sort()).toEqual([['en', 'He was born in Orvel'], ['ka', '—'], ['tr', 'tr He was born in Orvel']]);
+          const done = await press(id);
+          expect(done).toMatchObject({ live: true, desk: { live: { held: 0 } } });
+          expect(await openFor(id)).toBe(true);
+          expect(await checksThere(id)).toMatchObject([{ point: 'a', passed: true, checked_by: `person:${TATO.id}`, note: 'Tarn Editor read it and says it is right (clue)' }]);
+          await expect(desk.undoDecision(done.decisionId, OTHER)).rejects.toMatchObject({ statusCode: 403 });
+          await desk.undoDecision(done.decisionId, TATO);
+          expect(await openFor(id)).toBe(false);
+          expect(await checksThere(id)).toEqual([]);
+          expect(await sql`SELECT checked FROM daily_home_items WHERE question_id = ${id}`).toEqual(before);
+          await looks();
+          expect(await openFor(id)).toBe(false);
+          await expect(desk.undoDecision(done.decisionId, TATO)).rejects.toMatchObject({ statusCode: 422 });
+        });
+
+        it('only for the text on screen: one that is changed again meanwhile, or has more to read by now, is not taken', async () => {
+          const id = await proper();
+          await clue(id, 'He was born in Orvel');
+          const seen = (await card(id))!;
+          await clue(id, 'He was born in Dunmere');
+          const as = { whole: seen.held!.read!.whole };
+          await expect(press(id, as)).rejects.toMatchObject({ statusCode: 409 });
+          await expect(press(id, { text: '0'.repeat(32) })).rejects.toMatchObject({ statusCode: 409 });
+          // Another word of the question is new too: that has to be on the screen as well.
+          await change(id);
+          expect((await card(id))!.held!.read!.parts.map((p) => p.part)).toEqual(['words', 'clue']);
+          await expect(press(id, { parts: ['clue'] })).rejects.toMatchObject({ statusCode: 409 });
+          expect(await checksThere(id)).toEqual([]);
+          expect(await press(id)).toMatchObject({ live: true });
+          // Changed after it was read: closed, and the undo of that word gives nothing back that is of another text.
+          await clue(id, 'He was born in Tarnwick');
+          expect(await openFor(id)).toBe(false);
+          expect((await card(id))!.held!.read!.parts.map((p) => p.part)).toEqual(['clue']);
+        });
+
+        it('a doubt, letters that are not in order, a "no" and a question that is live are not for one person to open here', async () => {
+          const id = await proper();
+          await expect(desk.readIt(id, { game: 'moneyDrop', market: 'ge', text: await seenOf(sql, id), whole: String((await sql`SELECT harness.local_whole(${id}::uuid) AS w`)[0]!.w), parts: ['clue'] }, TATO)).rejects.toMatchObject({ statusCode: 409 });
+          await clue(id, 'He was born in Orvel');
+          await sql`INSERT INTO game_reports (game, place, context, shelf, item_id, kind, locale) VALUES ('ranked', 'daily', 'x', 'bank', ${id}, 'question_wrong', 'ka')`;
+          expect((await card(id))!.held).toEqual({ why: 'doubt', said: [] });
+          await expect(press(id)).rejects.toMatchObject({ statusCode: 409 });
+          await sql`DELETE FROM game_reports`;
+          await change(id, { ka: 'Tarnwick again' });
+          expect((await card(id))!.held).toMatchObject({ why: 'said', said: [expect.stringMatching(/^ka: /)] });
+          expect((await card(id))!.held!.read).toBeUndefined();
+          await change(id, { ka: 'ტარნი' });
+          await say(id, 'not_good', OTHER, 'too_hard');
+          expect(await card(id)).toBeUndefined();
+          await expect(desk.readIt(id, { game: 'moneyDrop', market: 'ge', text: await seenOf(sql, id), whole: String((await sql`SELECT harness.local_whole(${id}::uuid) AS w`)[0]!.w), parts: ['clue'] }, TATO)).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/Bring it back/) });
+        });
+
+        it('an undo that comes after somebody else’s check takes nothing back', async () => {
+          const id = await proper();
+          await clue(id, 'He was born in Orvel');
+          const done = await press(id);
+          await sql`UPDATE harness.home_item_checks SET checked_by = 'reader', checked_at = now() WHERE question_id = ${id}`;
+          await expect(desk.undoDecision(done.decisionId, TATO)).rejects.toMatchObject({ statusCode: 409 });
+          expect(await openFor(id)).toBe(true);
+        });
+      });
+
       it('handed in twice and changed before it was written down, both count as old', async () => {
         const id = await proper();
         const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
@@ -754,6 +834,57 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await sql`UPDATE question_payloads SET payload = payload || '{"score_checked": "y"}' WHERE question_id = ${id}`;
         if (game === 'missingXi') await at('verified,checkedAt', '2027-01-01')(id);
         expect(await openFor(id, 'ge', game)).toBe(true);
+      });
+
+      it('one of everybody: a person who read a changed score opens it, not one whose English is another; the undo gives the check before it back', async () => {
+        const id = await make('missingXi');
+        await pass('missingXi', id);
+        await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, has_failed, preview_en, preview_ka, proof, checks) VALUES ('missingXi', 'ge', ${id}, 'easy', true, false, '{}', '{}', '{}', '[]')`;
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const held = async () => (await desk.read(TATO, { country: 'ge', filter: 'held' } as never)).reviewQueue[0];
+        const before = await sql`SELECT * FROM harness.home_item_checks WHERE question_id = ${id} ORDER BY point`;
+        await at('score', '3-1')(id);
+        await at('slots,3,number', 99)(id);
+        for (const settled of [false, true]) {
+          if (settled) await homeChecks.settle();
+          const c = (await held())!;
+          expect(c.held).toMatchObject({ why: 'changed', read: { parts: [{ part: 'facts' }] } });
+          const lines = c.held!.read!.parts[0]!.lines;
+          expect(lines).toContainEqual({ label: 'score', text: '3-1' });
+          expect(lines.find((l) => l.label === 'Moss d')!.text).toMatch(/number: 99/);
+          const done = await desk.readIt(id, { game: 'missingXi', market: 'ge', text: c.textHash, whole: c.held!.read!.whole, parts: ['facts'] }, TATO);
+          expect(done.live).toBe(true);
+          expect((await sql`SELECT url, checked_by FROM harness.home_item_checks WHERE question_id = ${id} AND point = 'a'`)[0]).toEqual({ url: 'https://orvel.example/1', checked_by: `person:${TATO.id}` });
+          await desk.undoDecision(done.decisionId, TATO);
+          expect(await sql`SELECT * FROM harness.home_item_checks WHERE question_id = ${id} ORDER BY point`).toEqual(before);
+          expect(await openFor(id, 'ge', 'missingXi')).toBe(false);
+        }
+        // The other readers' points were about the English: they are made again first.
+        await at('match_label,en', 'Semi-final')(id);
+        const c = (await held())!;
+        expect(c.held).toEqual({ why: 'changed', said: [] });
+        await expect(desk.readIt(id, { game: 'missingXi', market: 'ge', text: c.textHash, whole: String((await sql`SELECT harness.local_whole(${id}::uuid) AS w`)[0]!.w), parts: ['words', 'facts'] }, TATO)).rejects.toMatchObject({ statusCode: 409 });
+        // What a check found wrong is said.
+        await sql`UPDATE harness.home_item_checks SET passed = false, note = 'It was 2-1' WHERE question_id = ${id} AND point = 'b'`;
+        await at('match_label,en', 'Final')(id);
+        expect((await held())!.held).toEqual({ why: 'said', said: ['It was 2-1'] });
+      });
+
+      it('nothing that is hashed is left out of what is shown', async () => {
+        const { linesOf } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+        const shown = async (id: string) => {
+          const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, q.explanation, p.payload, harness.local_parts(q.id) AS parts FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+          return { parts: q!.parts as Record<string, string>, of: Object.fromEntries((['words', 'clue', 'facts'] as const).map((p) => [p, JSON.stringify(linesOf(p, q as never))])) };
+        };
+        for (const game of Object.keys(GAMES) as Name[]) {
+          const id = await make(game);
+          for (const [what, change] of [...everywhere(), ...fields[game]()]) {
+            const a = await shown(id);
+            await change(id);
+            const b = await shown(id);
+            for (const [part, key] of [['words', 'w'], ['clue', 'c'], ['facts', 'r']] as const) if (a.parts[key] !== b.parts[key]) expect(b.of[part], `${game}, ${what}: ${part}`).not.toBe(a.of[part]);
+          }
+        }
       });
 
       it.each([['the score', at('score', '3-1')], ['the formation', at('formation', '4-4-2')], ['a shirt number', at('slots,3,number', 99)], ['a position', at('slots,3,position', 'GK')], ['a place on the pitch', at('slots,3,x', 77)], ['a face', at('slots,3,tm_id', 1)], ['a clue', (id: string) => sql`UPDATE questions SET explanation = '{"en": "Another clue"}' WHERE id = ${id}`],

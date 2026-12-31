@@ -14,10 +14,34 @@ const { alone } = await import('../../src/modules/harness/harness.past-days.js')
 describe.skipIf(!url)('the rounds of the servers, on real Postgres', () => {
   afterAll(() => db.sql.end());
 
+  it('a round that began earlier and ends later changes nothing', async () => {
+    const name = 'rounds.test', WHAT = 'Invented rounds not taken';
+    await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;
+    const wait = () => new Promise((ok) => setTimeout(ok, 5));
+    const fails = async () => { throw new Error('invented'); };
+    const two = async (older: () => Promise<unknown>, newer: () => Promise<unknown>) => {
+      await wait();
+      const first = new Round(name);
+      await wait();
+      const second = new Round(name);
+      await first.run(WHAT, older); await second.run(WHAT, newer);
+      first.whole = second.whole = true;
+      await second.over();
+      const between = await roundState(db.sql as never, name);
+      await first.over();
+      expect(await roundState(db.sql as never, name)).toEqual(between);
+      return [...between!.broken.keys()];
+    };
+    // The newer one is good again: the old failure does not come back. And the other way round.
+    expect(await two(fails, async () => 1)).toEqual([]);
+    expect(await two(async () => 1, fails)).toEqual([WHAT]);
+    await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;
+  });
+
   it('only a server that finished a step ends its failure, not one that found another server at it', async () => {
     const name = 'rounds.test', WHAT = 'Invented rounds not taken';
     await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;
-    const go = async (work: () => Promise<unknown>, whole = true, what = WHAT) => { const r = new Round(name); await r.run(what, work); r.whole = whole; await r.over(); return roundState(db.sql as never, name); };
+    const go = async (work: () => Promise<unknown>, whole = true, what = WHAT) => { await new Promise((ok) => setTimeout(ok, 3)); const r = new Round(name); await r.run(what, work); r.whole = whole; await r.over(); return roundState(db.sql as never, name); };
     const take = () => alone('invented', async () => 1);
     const first = await go(async () => { throw new Error('invented'); });
     expect([...first!.broken.keys()]).toEqual([WHAT]);

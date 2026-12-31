@@ -39,15 +39,16 @@ export class Round {
   }
   async note(tx: Db): Promise<void> {
     const [key, at] = [keyOf(this.name), this.began.toISOString()];
-    await tx`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${tx.json({ at, of: {} })}, 'Written by HQ itself: the rounds of its servers') ON CONFLICT (key) DO NOTHING`;
+    await tx`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${tx.json({ at: new Date(0).toISOString(), of: {} })}, 'Written by HQ itself: the rounds of its servers') ON CONFLICT (key) DO NOTHING`;
     const [row] = await tx<Array<{ value: Kept }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR UPDATE`;
     const old = row!.value;
     const known = new Set([...this.failed, ...this.left]);
     const of = Object.fromEntries([
-      ...Object.entries(old.of).filter(([what, since]) => this.done.includes(what) ? since > at : known.has(what) || !this.whole),
+      ...Object.entries(old.of).filter(([what]) => !this.done.includes(what) && (known.has(what) || !this.whole)),
       ...this.failed.filter((what) => !(what in old.of)).map((what) => [what, at]),
     ]);
-    await tx`UPDATE harness.policies SET value = ${tx.json({ at: old.at > at ? old.at : at, of })}, updated_at = now() WHERE key = ${key}`;
+    // A round that began before the one that wrote last knows less than what stands there, however late it ends.
+    await tx`UPDATE harness.policies SET value = ${tx.json({ at, of })}, updated_at = now() WHERE key = ${key} AND (value ->> 'at')::timestamptz < ${at}::timestamptz`;
   }
 }
 

@@ -45,6 +45,7 @@ import type {
   LocalDeskDecisionParam,
   LocalDeskDeclineIdeaBody,
   LocalDeskCampaignParam,
+  LocalDeskTopicParam,
   LocalDeskIdeaParam,
   LocalDeskOrderParam,
   LocalDeskPressParam,
@@ -609,6 +610,9 @@ export const harnessController = {
   },
   async localDeskStopCampaign(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.stopCampaign((req.validated.params as LocalDeskCampaignParam).campaignId, localDeskActor(req)));
+  },
+  async localDeskStopTopic(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.stopTopic((req.validated.params as LocalDeskTopicParam).topicId, localDeskActor(req)));
   },
   async localDeskDeclineIdea(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.declineIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskDeclineIdeaBody, localDeskActor(req)));

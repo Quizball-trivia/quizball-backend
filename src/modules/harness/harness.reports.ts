@@ -393,6 +393,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.seen-before.js')).seenBefore.runDue().catch((err: unknown) => logger.warn({ err }, 'Repeats not counted'));
     // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
     await (await import('./harness.content-writer.js')).contentWriter.runDue().catch((err: unknown) => logger.warn({ err }, 'Kick Off writer not started'));
+    // Kick Off topics of one country: opens what is full, hands in number questions, suggests the next.
+    await (await import('./harness.local-topics.js')).localTopics.runDue().catch((err: unknown) => logger.warn({ err }, 'Country topics not looked at'));
     // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
     const { feedbackInbox } = await import('./harness.feedback.js');
     // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.

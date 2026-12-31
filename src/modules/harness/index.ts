@@ -34,6 +34,7 @@ export {
   localDeskReadQuerySchema,
   localDeskReviewBodySchema,
   localDeskReviewParamSchema,
+  localDeskTopicParamSchema,
 } from './harness.local-desk.pure.js';
 export {
   localDeskEditorAddBodySchema,

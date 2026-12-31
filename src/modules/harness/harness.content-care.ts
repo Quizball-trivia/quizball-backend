@@ -38,7 +38,7 @@ type Text = Record<string, string>;
 const GAME = 'zone_match';
 const PER_ROUND = 20;
 const NEW_PER_ROUND = 5;
-/** Written questions one round asks about at most: they wait for nothing else. */
+/** Written questions one round asks about at most, unless content_check.zone_match.written_per_round says less: they wait for nothing else. */
 const WRITTEN_PER_ROUND = 10;
 /** A category with this many questions gets no new ones (the editors, 23 December 2026: a category grows to 300). */
 export const ENOUGH = 300;
@@ -718,7 +718,7 @@ export function shown(asked: Asked, payload: Record<string, unknown>, category: 
     : { id: asked.id, category, numberQuestion: en(payload.prompt), unit: en(payload.unit) || undefined, decimals: asked.precision ?? 0, otherLanguages };
 }
 
-async function policy<T>(db: Db, name: 'on' | 'per_day', fallback: T): Promise<T> {
+async function policy<T>(db: Db, name: 'on' | 'per_day' | 'written_per_round', fallback: T): Promise<T> {
   const [row] = await db<Array<{ value: T }>>`SELECT value FROM harness.policies WHERE key = ${`content_check.${GAME}.${name}`}`;
   return row?.value ?? fallback;
 }
@@ -743,7 +743,7 @@ async function startRound(): Promise<boolean> {
     // New questions never take the places kept for rechecks (liveQuestions fills them, or live ones when none wait).
     const room = roomForNew(size);
     const written = (await writerTables(tx))
-      ? await writtenQuestions(tx, Math.min(WRITTEN_PER_ROUND, room)) : [];
+      ? await writtenQuestions(tx, Math.min(WRITTEN_PER_ROUND, room, Math.max(0, Math.floor(Number(await policy(tx, 'written_per_round', WRITTEN_PER_ROUND)) || 0)))) : [];
     const free = room - written.length;
     const waiting = await pendingQuestions(tx, Math.min(NEW_PER_ROUND, free));
     const found = await newQuestions(tx, free, [...written, ...waiting].map((a) => String((a.candidate!.payload.prompt as Record<string, string> | undefined)?.en ?? '')));

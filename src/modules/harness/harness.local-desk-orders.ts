@@ -19,6 +19,7 @@ import {
   type NightLimits,
   type OrderableGame,
 } from './harness.local-desk.pure.js';
+import { placeTopic, stopTopic, topicsFor } from './harness.local-topics.js';
 import { cancelBriefs, notWritten, placeBrief } from './harness.repo.js';
 import { forPlayersIn, inSentence } from './harness.wishes.days.js';
 
@@ -238,14 +239,14 @@ export const deskOrders = {
     const day = georgiaDay();
     // Shut for this person: not a word of the orders of others either.
     if (!(await mayOrder(actor))) {
-      return { canOrder: false, makers: [], ideas: [], ideasMissing: [], orders: [], campaigns: [], nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
+      return { canOrder: false, makers: [], ideas: [], ideasMissing: [], orders: [], campaigns: [], topics: [], nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
     }
     // One after the other: the page reads something else beside it (HQ_DB_CONCURRENCY).
-    const [makers, orders, used, ideas, limits, missing, campaigns] = await boundedAll([
+    const [makers, orders, used, ideas, limits, missing, campaigns, topics] = await boundedAll([
       () => makersRunning(), () => ordersWhere(sql, sql`o.created_at > now() - interval '14 days' AND o.campaign_id IS NULL`), () => usedOn(sql, day),
       () => sql<Array<{ id: string; country: string; day: string; plan: unknown }>>`
         -- The best of every country, then their second ones: never a page of one country.
-        SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new' AND (kind <> 'campaign' OR harness.local_campaigns_on())
+        SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new' AND CASE kind WHEN 'campaign' THEN harness.local_campaigns_on() WHEN 'topic' THEN harness.local_topics_on() ELSE true END
          ORDER BY place, (country IN (SELECT jsonb_array_elements_text(value) FROM harness.policies WHERE key = 'local_desk.ideas.every_day' AND jsonb_typeof(value) = 'array')) DESC, created_at DESC, id LIMIT ${IDEAS_ON_PAGE}`,
       () => limitsNow(),
       () => sql<IdeasMissing[]>`SELECT country, why FROM harness.local_ideas_missing()`,
@@ -254,6 +255,7 @@ export const deskOrders = {
         const over = sql`(k.stopped_at IS NOT NULL OR k.ends < ${gameDay()}::date)`;
         return [...await campaignsWhere(sql, sql`NOT ${over}`, actor), ...await campaignsWhere(sql, sql`${over} AND k.ends >= ${gameDay()}::date - 7`, actor, 10)];
       },
+      () => topicsFor(actor),
     ], 1);
     const total = used.reduce((n, r) => n + r.total, 0);
     return {
@@ -264,6 +266,7 @@ export const deskOrders = {
       ideasMissing: [...missing],
       orders: orders.map((r) => shownOrder(r, actor)),
       campaigns,
+      topics,
       nightlyCap: {
         nightDay: day, maxTotal: limits.total, usedTotal: total, remainingTotal: Math.max(0, limits.total - total),
         maxPerGameCountry: limits.perCountry, usedByGameCountry: Object.fromEntries(used.map((r) => [`${r.game}:${r.market}`, r.own])),
@@ -334,6 +337,12 @@ export const deskOrders = {
     return { market: country, campaign: (await campaignsWhere(sql, sql`k.id = ${campaignId}::uuid`, actor))[0]! };
   },
 
+  async stopTopic(topicId: string, actor: Actor) {
+    await assertOpen(actor);
+    const market = await locked((db) => stopTopic(db, topicId, actor));
+    return { market, topicId };
+  },
+
   /** A person's click makes the idea an order, or a campaign its orders; a second click, or somebody else's, finds the same. */
   async confirmIdea(ideaId: string, change: LocalDeskConfirmIdeaBody, actor: Actor) {
     await assertOpen(actor);
@@ -345,7 +354,7 @@ export const deskOrders = {
       if (!read.success) throw new ConflictError('This idea cannot be used.');
       const plan = read.data;
       const night = georgiaDay();
-      if (idea.status === 'ordered' && (idea.order_id || plan.kind === 'campaign')) return { id: idea.order_id, market: plan.country };
+      if (idea.status === 'ordered' && (idea.order_id || plan.kind !== 'questions')) return { id: idea.order_id, market: plan.country };
       if (idea.status !== 'new') throw new ConflictError('This idea is no longer open.');
       if (plan.kind === 'campaign') {
         if (!(await db<Array<{ on: boolean }>>`SELECT harness.local_campaigns_on() AS on`)[0]!.on) throw new ConflictError('Campaigns are switched off.');
@@ -354,13 +363,18 @@ export const deskOrders = {
         await placeCampaign(db, night, actor, ideaId, plan, change.note);
         return { id: null, market: plan.country };
       }
+      if (plan.kind === 'topic') {
+        assertCountry(plan.country);
+        await placeTopic(db, actor, ideaId, plan);
+        return { id: null, market: plan.country };
+      }
       const count = change.count ?? plan.count;
       assertCountry(plan.country);
       await assertMaker(plan.game);
       await assertRoom(db, night, plan.country, count);
       return { id: await place(db, night, actor, { market: plan.country, count, difficulty: change.difficulty ?? plan.difficulty, topic: plan.topic, note: change.note, ideaId }), market: plan.country };
     });
-    return { ideaId, status: 'ordered' as const, market, order: id ? await orderOf(id, actor) : null, campaign: id ? null : (await campaignsWhere(sql, sql`k.idea_id = ${ideaId}::uuid`, actor))[0]! };
+    return { ideaId, status: 'ordered' as const, market, order: id ? await orderOf(id, actor) : null, campaign: id ? null : (await campaignsWhere(sql, sql`k.idea_id = ${ideaId}::uuid`, actor))[0] ?? null, topic: id ? null : (await topicsFor(actor, ideaId))[0] ?? null };
   },
 
   /** The reason may come after the no. Only whoever said no, or an admin, changes it. */

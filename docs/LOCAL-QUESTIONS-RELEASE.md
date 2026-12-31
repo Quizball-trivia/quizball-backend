@@ -240,3 +240,33 @@ SELECT c.slug, c.market, c.is_active, (SELECT count(*) FROM room_pool p WHERE p.
   FROM categories c WHERE c.market_only AND c.slug NOT LIKE 'local-football-%';
 
 ```
+
+## Kick Off topics as ideas (migration `20261231391200`)
+
+Tato can be offered a Kick Off topic for one country: one that was switched off (its old questions come back through today's checks) or a
+new one. The list is prepared by hand and lies in `harness.local_topics`, its number questions in `harness.local_topic_numbers`; both are
+loaded from a private file, never from this repository. A topic is suggested only with a picture, its name in every language and 12
+number questions at least. A yes makes its category the country's own and still closed (`market_only`, `is_active` = false) and puts its slug
+into `classic.kick_off.next`, so the ordinary line writes its four-option questions. The backend hands its number questions to the daily check
+by itself; nobody writes them, and the checkers never see our number. With 30 questions and 20 number questions (or all it can get, 12 at
+least) it opens by itself.
+
+1. Everything of "Kick Off categories of one country" above first: every older server is "Removed".
+2. Migration and backend, then the CMS. All of it is switched off.
+3. `npx tsx scripts/local-topics-load.ts --target production --file <private file>`: read what it would do, then the same with `--write`. Twice
+   changes nothing. `--remove <slug>` takes one topic out again.
+4. `local_desk.ideas.by_country` has to be `true`. Then `local_desk.ideas.topics` = `true`. The first ideas come within a few minutes.
+
+Settings (`harness.policies`): `local_topics.at_once` (2 topics filled at a time, one a country), `local_topics.numbers` (20 a topic),
+`local_topics.numbers_per_day` (40 in all), `content_check.zone_match.written_per_round` (10 of the 20 places of a round at most; the other half
+always stays for questions that are live). What the checkers refused, and why:
+
+```sql
+SELECT w.item_id, w.note, w.decided_at FROM harness.content_write_items w JOIN harness.content_write_requests r ON r.id = w.request_id
+ WHERE r.requested_by = 'country topics' AND w.status = 'turned_down' ORDER BY w.decided_at DESC;
+```
+
+Off: `local_desk.ideas.topics` = `false`. Nothing is suggested, handed in or opened any more. The line still writes for a topic that is on its
+list: "Stop" at the topic on the Local page takes it off. To close one that is open: `is_active` = false in the CMS.
+
+**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231391200_local_topics_rollback.sql` before all others here. It refuses while a topic is being filled.

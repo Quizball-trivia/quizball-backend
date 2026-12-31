@@ -1234,6 +1234,13 @@ export const localDesk = {
     return this.withDesk(actor, stopped.market, stopped);
   },
 
+  async stopTopic(topicId: string, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    const actor = assertActor(actorInput);
+    const stopped = await deskOrders.stopTopic(topicId, actor);
+    return this.withDesk(actor, stopped.market, stopped);
+  },
+
   async declineIdea(ideaId: string, body: LocalDeskDeclineIdeaBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     return deskOrders.declineIdea(ideaId, body, assertActor(actorInput));

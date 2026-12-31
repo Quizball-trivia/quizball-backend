@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { inSlices } from '../../../../core/index-build.js';
 import type { RoomEngineStanding, RoomSeatChange, RoomSeatStatus } from '../../room.engine.js';
 import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
@@ -126,7 +127,7 @@ const seatLoadoutSchema = z.object({
 }).strict();
 export type ZoneSeatLoadout = { celebration: string; tifo: string; moments?: { kickoffSave?: string[]; kickoffWon?: string[] } };
 
-export const zoneMatchPackSchema = z.object({
+const packObject = z.object({
   seed: z.number().int().min(0).max(0xffffffff),
   /** Season 3 items (engine v7): seat 0's and seat 1's celebration and tifo. */
   loadouts: z.tuple([seatLoadoutSchema, seatLoadoutSchema]).optional(),
@@ -140,11 +141,39 @@ export const zoneMatchPackSchema = z.object({
     counters: z.boolean(), downsides: z.boolean(), attackerWinsTies: z.boolean(), energy: z.boolean(), hiddenLoadouts: z.boolean(),
     bicycle: z.enum(['comeback', 'faster']),
   }).strict(),
-}).strict().refine(
-  (pack) => !pack.draft || pack.draft.pool.every((id) => pack.categories.some((c) => c.id === id)),
-  'a draft category is missing from the pack',
-);
+}).strict();
+const draftInPack = (pack: { draft?: { pool: string[] }; categories: Array<{ id: string }> }): boolean =>
+  !pack.draft || pack.draft.pool.every((id) => pack.categories.some((c) => c.id === id));
+const DRAFT_MISSING = 'a draft category is missing from the pack';
+export const zoneMatchPackSchema = packObject.refine(draftInPack, DRAFT_MISSING);
 export type ZoneMatchContent = z.infer<typeof zoneMatchPackSchema>;
+
+/** The pack around its questions, which `parsePackInSlices` has checked one by one. */
+const packAroundQuestions = packObject.extend({
+  mcqs: z.array(z.custom<z.infer<typeof mcqSchema>>()).min(20),
+  numerics: z.array(z.custom<z.infer<typeof numericSchema>>()).min(5),
+}).refine(draftInPack, DRAFT_MISSING);
+
+/**
+ * What `zoneMatchPackSchema` makes of a pack; null when it refuses it. A pack is about 200 questions in twelve languages:
+ * checked at once they hold every player on the server up for half a second.
+ */
+export async function parsePackInSlices(raw: unknown): Promise<ZoneMatchContent | null> {
+  const pack = raw as { mcqs?: unknown; numerics?: unknown } | null;
+  if (typeof pack !== 'object' || pack === null || !Array.isArray(pack.mcqs) || !Array.isArray(pack.numerics)) return null;
+  const mcqs: unknown[] = [], numerics: unknown[] = [];
+  let refused = false;
+  const check = (schema: z.ZodTypeAny, into: unknown[]) => (item: unknown) => {
+    const parsed = refused ? null : schema.safeParse(item);
+    if (parsed?.success) into.push(parsed.data);
+    else refused = true;
+  };
+  await inSlices(pack.mcqs, check(mcqSchema, mcqs));
+  await inSlices(pack.numerics, check(numericSchema, numerics));
+  if (refused) return null;
+  const whole = packAroundQuestions.safeParse({ ...pack, mcqs, numerics });
+  return whole.success ? whole.data : null;
+}
 
 /** Every command names the moment it was sent for (a late or repeated one never lands on the next). */
 export const zoneMatchCommandSchema = z.discriminatedUnion('type', [

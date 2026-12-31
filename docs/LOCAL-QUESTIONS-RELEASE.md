@@ -156,3 +156,36 @@ come back empty before this release; if it does not, stop and undo them with the
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that
 are in the bank are archived with every word somebody corrected, those of the desk's shelf too; nothing is deleted. The shelf
 stands alone again with its own words, and one that was corrected, taken out or deleted in the bank is not dealt from it. The regular line goes on as before.
+
+## The morning's ideas country by country (migration `20261231390800`)
+
+While `local_desk.ideas.by_country` is true every country of `local-content.countries` has a run of its own: those of
+`local_desk.ideas.every_day` each morning, the others every second one. Three AI runs a country, so 15 a morning, and up to three
+times as many when tries fail. Off, everything is as before.
+
+| Step | Do | Look at, before the next step |
+| --- | --- | --- |
+| 1 | Backend, everything switched off | `/health` is well. The Local page opens. |
+| 2 | Wait until the old backend servers are gone (up to 30 minutes) | Railway: every older deployment is "Removed". |
+| 3 | Agents: restart the worker | `SELECT skill, seen_at FROM harness.worker_skills WHERE skill = 'ideas:country'` is of the last minutes. |
+| 4 | CMS | The page shows two more reasons to decline an idea. |
+| 5 | `local_desk.ideas.by_country` = `true`, in the evening | The next morning: `SELECT * FROM harness.local_idea_mornings ORDER BY day DESC LIMIT 1` says `country` and the countries. |
+
+- **`local_desk.per_night` (20) and `local_desk.per_country_night` (5) stay as they are until step 2 is over.** An old server does
+  not know them and goes on allowing 20 and 5, so a lower limit would not hold.
+- A morning has one way. It is written down in `harness.local_idea_mornings` at seven o'clock in Georgia, or when orders are
+  opened later that day. The switch counts for the next morning. A job of the other way does nothing that day.
+- From noon on HQ says whose ideas did not come and why, on its page of alarms and on the Local page
+  (`SELECT * FROM harness.local_ideas_missing()`).
+- What was thrown away: `SELECT idea_day, country, dropped FROM harness.local_desk_jobs WHERE kind = 'local_ideas' ORDER BY idea_day DESC`.
+  `forbidden`: a word that is never asked about. `doubt`: the second reader did not say a plain no. `club`: the club rests.
+
+### Back
+
+**FIRST THE SERVER, THEN THE SQL.** The new backend reads `harness.local_desk_ideas.place` and `harness.local_ideas_missing()` also while
+everything is switched off. Without them the Local page does not open.
+
+1. `local_desk.ideas.by_country` = `false`. Often this is all that is needed, from the next morning on.
+2. The backend from before, and wait until every newer deployment is "Removed" (up to 30 minutes).
+3. Only then `supabase/rollbacks/20261231390800_local_ideas_by_country_rollback.sql`. The file cannot check step 2. It takes away the
+   jobs of single countries, the mornings, what was thrown away, and the reasons "one club" and "wrong date" of declined ideas.

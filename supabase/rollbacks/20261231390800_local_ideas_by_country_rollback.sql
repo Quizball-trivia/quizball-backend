@@ -1,9 +1,17 @@
--- Undoes 20261231390800_local_ideas_by_country.sql. First local_desk.ideas.by_country to false; ideas of one country that are open are given up.
+-- Undoes 20261231390800_local_ideas_by_country.sql.
+--
+-- FIRST THE SERVERS, THEN THIS FILE. THE BACKEND THAT CAME WITH THE MIGRATION READS harness.local_desk_ideas.place AND
+-- harness.local_ideas_missing() EVEN WHILE EVERYTHING IS SWITCHED OFF. RUN THIS ONLY WHEN THE BACKEND FROM BEFORE IS BACK AND EVERY NEWER
+-- DEPLOYMENT IS "REMOVED" ON RAILWAY (UP TO 30 MINUTES), OR THE LOCAL PAGE OF HQ STOPS OPENING. NOTHING HERE CAN CHECK THAT.
+--
+-- Before it: local_desk.ideas.by_country to false. Lost: the jobs of single countries, what was thrown away, and the reasons "one club"
+-- and "wrong date" of declined ideas (the no itself stays).
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 DELETE FROM harness.local_desk_jobs WHERE kind = 'local_ideas' AND country IS NOT NULL;
 UPDATE harness.local_desk_ideas SET decline_reason = NULL WHERE decline_reason IN ('one_club', 'wrong_date');
 DROP INDEX harness.local_desk_jobs_ideas_once;
+ALTER TABLE harness.local_desk_jobs DROP COLUMN dropped;
 ALTER TABLE harness.local_desk_jobs ADD CONSTRAINT local_desk_jobs_idea_day_key UNIQUE (idea_day);
 ALTER TABLE harness.local_desk_ideas DROP COLUMN kind, DROP COLUMN place,
   DROP CONSTRAINT local_desk_ideas_decline_reason_check,
@@ -163,7 +171,8 @@ BEGIN
   PERFORM harness.local_desk_settle(j.order_id);
   RETURN 'ok';
 END $$;
-DROP FUNCTION harness.local_ideas_by_country(), harness.local_idea_countries(date), harness.local_ideas_played(text);
+DROP FUNCTION harness.local_ideas_begin(timestamptz), harness.local_ideas_missing(timestamptz), harness.local_ideas_counts(harness.local_desk_jobs), harness.local_ideas_by_country(), harness.local_idea_countries(date), harness.local_ideas_played(text);
+DROP TABLE harness.local_idea_mornings;
 DELETE FROM harness.policies WHERE key IN ('local_desk.ideas.by_country', 'local_desk.ideas.every_day', 'local_desk.per_night', 'local_desk.per_country_night');
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN

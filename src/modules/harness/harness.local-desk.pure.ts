@@ -469,6 +469,21 @@ export function mapReviewToMark(body: LocalDeskReviewBody): {
   };
 }
 
+/** Why a country has no new ideas by noon, as harness.local_ideas_missing says it. */
+export type IdeasMissingWhy = 'no_worker' | 'accounts' | 'login' | 'shut' | 'tries' | 'waiting';
+export interface IdeasMissing { country: string; why: IdeasMissingWhy }
+const MISSING_WORDS: Record<IdeasMissingWhy, string> = {
+  no_worker: 'no agent that runs can make them: the agents have to be released or started again', accounts: 'the AI accounts are used up', login: 'an AI account has to be logged in again',
+  shut: 'HQ is paused, or its AI runs of the day are used up', tries: 'it was tried to the end and nothing usable came', waiting: 'they are still being made or wait for their turn',
+};
+/** Pure: what HQ says of a morning that did not bring all its ideas; null when nothing is missing. */
+export function ideasMissingSays(missing: readonly IdeasMissing[]): string | null {
+  if (missing.length === 0) return null;
+  const by = new Map<IdeasMissingWhy, string[]>();
+  for (const m of missing) by.set(m.why, [...(by.get(m.why) ?? []), COUNTRY_META[m.country]?.name ?? m.country.toUpperCase()]);
+  return `Local ideas of this morning are missing. ${[...by].map(([why, names]) => `${names.join(', ')}: ${MISSING_WORDS[why] ?? why}`).join('. ')}`;
+}
+
 /** Pure: validates nightly order caps. */
 export function checkNightlyOrderCap(params: {
   wanted: number;

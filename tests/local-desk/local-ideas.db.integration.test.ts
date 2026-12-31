@@ -1,21 +1,19 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { GAMES, idea, line, open, throwaway, wipe, type Job } from './desk-line.js';
+import { beginMorning, GAMES, idea, line, noIdeasToday, open, throwaway, wipe, type Job } from './desk-line.js';
 
 const TEST_DB = process.env.LOCAL_IDEAS_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
 
 const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', isAdmin: false };
 const KNOWS = [...GAMES, 'ideas:country'];
-const TODAY = `(now() AT TIME ZONE 'Asia/Tbilisi')::date`;
 
 (TEST_DB ? describe : describe.skip)('the ideas of one country, on Postgres', () => {
   let sql: typeof import('../../src/db/index.js').sql;
   let desk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
   let w: ReturnType<typeof line>;
   const set = (key: string, value: unknown) => sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-  /** After seven the database asks for them itself; before it a test does. */
-  const morning = async (...countries: string[]) => { for (const c of countries) await sql.unsafe(`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, country) VALUES ('local_ideas', 'local-helper', 'moneyDrop', ${TODAY}, '${c}') ON CONFLICT DO NOTHING`); };
+  const morning = (...countries: string[]) => beginMorning(sql, 'country', countries);
   const answer = async (job: Job, ideas: unknown[]) => { await w.run(job); return w.done(job, { ideas }); };
   const news = () => sql<Array<{ country: string; place: number; status: string }>>`SELECT country, place, status FROM harness.local_desk_ideas ORDER BY country, created_at, place`;
 
@@ -46,24 +44,88 @@ const TODAY = `(now() AT TIME ZONE 'Asia/Tbilisi')::date`;
     expect(await w.claim()).toBeUndefined();
     const jobs: Job[] = [];
     for (let j = await w.claim(KNOWS); j; j = await w.claim(KNOWS)) jobs.push(j);
-    expect(new Set(jobs.map((j) => j.country)).size).toBe(jobs.length);
-    expect(jobs.map((j) => j.country)).toEqual(expect.arrayContaining(['ge', 'es']));
-    expect(jobs.every((j) => j.kind === 'local_ideas')).toBe(true);
+    expect(jobs.map((j) => [j.kind, j.country]).sort()).toEqual([['local_ideas', 'es'], ['local_ideas', 'ge']]);
   });
 
-  it('switched off it is one job for all, as before, also for a worker that knows', async () => {
-    await set('local_desk.ideas.by_country', false);
-    await sql.unsafe(`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day) VALUES ('local_ideas', 'local-helper', 'moneyDrop', ${TODAY})`);
-    const job = (await w.claim(KNOWS))!;
-    expect([job.kind, job.country]).toEqual(['local_ideas', null]);
-    expect(await answer(job, [idea(1), idea(2), idea(3, 'tr')])).toBe('ok');
-    expect(await w.claim(KNOWS)).toBeUndefined();
-    expect((await desk.read(TATO)).ideas).toHaveLength(3);
+  describe('a morning has one way', () => {
+    const at = '2027-01-05T07:30:00+04:00';
+    const begun = async (when = at) => { await sql`SELECT harness.local_ideas_begin(${when}::timestamptz)`; return sql<Array<{ mode: string; countries: string[] }>>`SELECT mode, countries FROM harness.local_idea_mornings WHERE day = (${when}::timestamptz AT TIME ZONE 'Asia/Tbilisi')::date`; };
+    const jobs = async () => (await sql<Array<{ country: string | null }>>`SELECT country FROM harness.local_desk_jobs WHERE idea_day = '2027-01-05' ORDER BY country`).map((j) => j.country);
+
+    it('written down when it begins, from seven on and only while orders are open; the switch counts for the next one', async () => {
+      expect(await begun('2027-01-05T06:59:00+04:00')).toHaveLength(0);
+      await set('local_desk.orders_on', 'off');
+      expect(await begun()).toHaveLength(0);
+      await open(sql);
+      await set('local_desk.ideas.by_country', false); await set('local_desk.idea_countries', ['ge', 'tr']);
+      expect(await begun()).toEqual([{ mode: 'all', countries: ['ge', 'tr'] }]);
+      await set('local_desk.ideas.by_country', true);
+      expect(await begun()).toEqual([{ mode: 'all', countries: ['ge', 'tr'] }]);
+      expect(await jobs()).toEqual([null]);
+      expect((await begun('2027-01-06T08:00:00+04:00'))[0]!.mode).toBe('country');
+    });
+
+    it('a job of the other way is not handed out, and what one brings that runs already changes nothing', async () => {
+      const add = (country: string | null, status = 'queued') => sql`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, country, status) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date, ${country}, ${status})`;
+      const keep = () => sql`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan) SELECT 'new', current_date, c, 'Tarnwick', ${sql.json({ ...idea(9), game: 'moneyDrop' } as never)} FROM unnest(ARRAY['ge', 'es']) AS c`;
+      await morning('ge');
+      const old = (await w.claim(KNOWS))!;
+      expect(old.country).toBe('ge');
+      await add(null);
+      expect(await w.claim(KNOWS)).toBeUndefined();
+      await keep();
+      // The morning is one for all by now: what the job of a country brings is late.
+      await sql`UPDATE harness.local_idea_mornings SET mode = 'all'`;
+      expect(await answer(old, [idea(1)])).toBe('stale');
+      expect((await news()).map((n) => n.status)).toEqual(['new', 'new']);
+      // And the other way round, and a day later.
+      const all = (await w.claim(KNOWS))!;
+      expect(all.country).toBeNull();
+      await sql`UPDATE harness.local_idea_mornings SET mode = 'country'`;
+      expect(await answer(all, [idea(1), idea(2), idea(3, 'tr')])).toBe('stale');
+      expect(await news()).toHaveLength(2);
+      expect((await sql`SELECT DISTINCT status FROM harness.local_desk_jobs`)[0]!.status).toBe('cancelled');
+    });
+
+    it('one run for all ends only ideas of the countries it was asked about, and brings none of another', async () => {
+      await sql`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan) SELECT 'new', current_date, c, 'Tarnwick', ${sql.json({ ...idea(9), game: 'moneyDrop' } as never)} FROM unnest(ARRAY['ge', 'es']) AS c`;
+      await beginMorning(sql, 'all', ['ge', 'tr']);
+      expect(await answer((await w.claim(KNOWS))!, [idea(1), idea(2, 'uk'), idea(3, 'tr')])).toBe('ok');
+      expect((await news()).map((n) => `${n.country} ${n.status}`)).toEqual(['es new', 'ge expired', 'ge new', 'tr new']);
+    });
+
+    it('from noon on it says whose ideas did not come, and why', async () => {
+      const { ideasMissing } = await import('../../src/modules/harness/harness.local-desk-orders.js');
+      const missing = async (when: string) => Object.fromEntries((await sql<Array<{ country: string; why: string }>>`SELECT country, why FROM harness.local_ideas_missing(${when}::timestamptz)`).map((m) => [m.country, m.why]));
+      await set('local-content.countries', ['uk', 'es', 'it', 'tr', 'ge']); await set('local_desk.ideas.every_day', ['uk', 'es', 'it', 'tr', 'ge']);
+      await begun();
+      const noon = '2027-01-05T12:00:00+04:00';
+      expect(await missing('2027-01-05T11:59:00+04:00')).toEqual({});
+      // Nobody that runs can do it: the word of a worker is half an hour old at most.
+      await sql`DELETE FROM harness.worker_skills WHERE skill = 'ideas:country'`;
+      expect(await missing(noon)).toEqual({ uk: 'no_worker', es: 'no_worker', it: 'no_worker', tr: 'no_worker', ge: 'no_worker' });
+      await sql`INSERT INTO harness.worker_skills (skill, seen_at) VALUES ('ideas:country', ${noon}::timestamptz)`;
+      const job = (country: string, status: string, error: string | null) => sql`UPDATE harness.local_desk_jobs SET status = ${status}, error = ${error} WHERE country = ${country}`;
+      await job('uk', 'done', null); await job('es', 'failed', 'no usable idea: none came'); await job('it', 'queued', 'waiting for an account: x'); await job('tr', 'queued', 'no proof of a subscription: x');
+      expect(await missing(noon)).toEqual({ es: 'tries', it: 'accounts', tr: 'login', ge: 'waiting' });
+      await sql`UPDATE harness.settings SET paused = true`;
+      expect((await missing(noon)).ge).toBe('shut');
+      await sql`UPDATE harness.settings SET paused = false`;
+      // Orders opened in the afternoon: two hours are left for it.
+      await sql`UPDATE harness.local_idea_mornings SET began_at = '2027-01-05T15:00:00+04:00'`;
+      expect(await missing('2027-01-05T16:59:00+04:00')).toEqual({});
+      expect(Object.keys(await missing('2027-01-05T17:00:00+04:00'))).toHaveLength(4);
+      await sql`DELETE FROM harness.worker_skills WHERE skill = 'ideas:country'`;
+      expect(await ideasMissing()).toEqual(expect.any(Array));
+    });
   });
 
   it('new ideas of a country put out its own and nobody else\'s; none of another country and never more than three', async () => {
-    const jobFor = async (country: string) => { await sql`DELETE FROM harness.local_desk_jobs`; await sql`UPDATE harness.policies SET value = '[]' WHERE key = 'local-content.countries'`; await morning(country); return (await w.claim(KNOWS))!; };
-    await answer(await jobFor('ge'), [idea(1), idea(2)]);
+    const jobFor = async (country: string) => { await sql`DELETE FROM harness.local_desk_jobs`; await morning(country); return (await w.claim(KNOWS))!; };
+    const first = await jobFor('ge');
+    await w.run(first);
+    await w.done(first, { ideas: [idea(1), idea(2)], dropped: { forbidden: 2 } });
+    expect((await sql`SELECT dropped FROM harness.local_desk_jobs WHERE id = ${first.id}`)[0]!.dropped).toEqual({ forbidden: 2 });
     await answer(await jobFor('es'), [idea(3, 'es')]);
     await answer(await jobFor('ge'), [idea(4)]);
     expect(await news()).toEqual([
@@ -76,7 +138,7 @@ const TODAY = `(now() AT TIME ZONE 'Asia/Tbilisi')::date`;
   });
 
   it('the page shows eight, the best of each country before anybody\'s second, and an idea of two days ago is gone', async () => {
-    await sql`UPDATE harness.policies SET value = '[]' WHERE key = 'local-content.countries'`;
+    await noIdeasToday(sql);
     const add = (country: string, place: number, old = 0) => sql`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan, place, created_at) VALUES ('new', current_date, ${country}, 'Tarnwick', ${sql.json({ ...idea(place, country), game: 'moneyDrop' } as never)}, ${place}, now() - make_interval(hours => ${old}))`;
     for (const c of ['es', 'ge', 'uk', 'tr']) for (const place of [1, 2, 3]) await add(c, place);
     await add('br', 1, 49);

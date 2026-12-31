@@ -10,6 +10,8 @@ import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
 import { DAYS_AHEAD } from './harness.days.js';
+import { ideasMissing } from './harness.local-desk-orders.js';
+import { ideasMissingSays } from './harness.local-desk.pure.js';
 import { kickOffCopies } from './harness.kick-off-copies.js';
 import { dailyTypes } from './harness.daily-types.js';
 import { goalBoards } from './harness.goal-boards.js';
@@ -660,6 +662,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
+  const ideas = await read('local-ideas', 'the ideas for the local questions', (tx) => ideasMissing(tx));
   const show = await read('show', 'the questions of the Monday show', (tx) => readShowQuestions(tx, now));
   const stock = await readSupply(it, today);
   /** What each line rests on: without it the line is not known. */
@@ -763,6 +766,8 @@ async function look(now: Date): Promise<OutputBoard> {
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
   const board = { paused: switches?.paused ?? false, outputs, seats, queues, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
+  const noIdeas = ideasMissingSays(ideas ?? []);
+  if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   // A check that switched itself off waits for a person, and nothing else tells it.
   for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });

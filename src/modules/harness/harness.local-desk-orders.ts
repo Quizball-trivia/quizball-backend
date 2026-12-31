@@ -12,6 +12,7 @@ import {
   orderStage,
   type LocalDeskConfirmIdeaBody,
   type LocalDeskCreateOrderBody,
+  type IdeasMissing,
   type LocalDeskDeclineIdeaBody,
   type NightLimits,
   type OrderableGame,
@@ -173,28 +174,40 @@ async function orderOf(id: string, actor: Actor) {
   return shownOrder(row!, actor);
 }
 
+/**
+ * The countries whose ideas should have come this morning and did not, from noon on. A morning no worker asked about has not begun:
+ * then it begins here, and what is missing is seen.
+ */
+export const ideasMissing = async (db: Db = sql): Promise<IdeasMissing[]> => {
+  await db`SELECT harness.local_ideas_begin()`;
+  return [...await db<IdeasMissing[]>`SELECT country, why FROM harness.local_ideas_missing()`];
+};
+
 export const deskOrders = {
   /** All the desk page shows of ideas and orders. */
   async read(actor: Actor) {
     const day = georgiaDay();
     // Shut for this person: not a word of the orders of others either.
     if (!(await mayOrder(actor))) {
-      return { canOrder: false, makers: [], ideas: [], orders: [], nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
+      return { canOrder: false, makers: [], ideas: [], ideasMissing: [], orders: [], nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
     }
     // One after the other: the page reads something else beside it (HQ_DB_CONCURRENCY).
-    const [makers, orders, used, ideas, limits] = await boundedAll([
+    const [makers, orders, used, ideas, limits, missing] = await boundedAll([
       () => makersRunning(), () => ordersWhere(sql, sql`o.created_at > now() - interval '14 days'`), () => usedOn(sql, day),
       () => sql<Array<{ id: string; country: string; day: string; plan: unknown }>>`
         -- The best of every country, then their second ones: never a page of one country.
         SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new'
          ORDER BY place, (country IN (SELECT jsonb_array_elements_text(value) FROM harness.policies WHERE key = 'local_desk.ideas.every_day' AND jsonb_typeof(value) = 'array')) DESC, created_at DESC, id LIMIT ${IDEAS_ON_PAGE}`,
       () => limitsNow(),
+      () => sql<IdeasMissing[]>`SELECT country, why FROM harness.local_ideas_missing()`,
     ], 1);
     const total = used.reduce((n, r) => n + r.total, 0);
     return {
       // Whose presses these are: the page keeps an unanswered one in the browser, which somebody else may use next.
       editorId: actor.id, canOrder: true, makers,
       ideas: ideas.flatMap((i) => { const plan = deskIdeaPlanSchema.safeParse(i.plan); return plan.success ? [{ id: i.id, day: i.day, ...plan.data }] : []; }),
+      /** From noon on: whose ideas of this morning did not come, and why. */
+      ideasMissing: [...missing],
       orders: orders.map((r) => shownOrder(r, actor)),
       nightlyCap: {
         nightDay: day, maxTotal: limits.total, usedTotal: total, remainingTotal: Math.max(0, limits.total - total),

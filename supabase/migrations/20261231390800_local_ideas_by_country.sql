@@ -1,11 +1,30 @@
 -- The local desk's ideas, one run a country: a bad run costs one country, and all of them get their turn. Off until
--- local_desk.ideas.by_country is true; then only a worker that knows it ('ideas:country') gets such a job.
+-- local_desk.ideas.by_country is true; then only a worker that knows it ('ideas:country') gets such a job. Which of the two ways a
+-- morning has is written down when it begins and stays for that day; the switch counts for the next one.
 -- Locks: harness.local_desk_jobs and harness.local_desk_ideas ACCESS EXCLUSIVE for a moment (a few hundred rows, no player reads them).
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
 ALTER TABLE harness.local_desk_jobs DROP CONSTRAINT local_desk_jobs_idea_day_key;
 CREATE UNIQUE INDEX local_desk_jobs_ideas_once ON harness.local_desk_jobs (idea_day, (coalesce(country, ''))) WHERE kind = 'local_ideas';
+
+-- How many ideas a run threw away, and why: {"forbidden": 2, "club": 1}.
+ALTER TABLE harness.local_desk_jobs ADD COLUMN dropped jsonb;
+
+-- What a morning began as. 'all': one run for all of `countries`; 'country': one for each. Nothing of the other way does anything that day.
+CREATE TABLE harness.local_idea_mornings (
+  day date PRIMARY KEY,
+  mode text NOT NULL CHECK (mode IN ('all', 'country')),
+  countries text[] NOT NULL,
+  began_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE harness.local_idea_mornings ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON harness.local_idea_mornings FROM PUBLIC, anon, authenticated;
+GRANT ALL ON harness.local_idea_mornings TO service_role;
+-- Mornings that had their job before this.
+INSERT INTO harness.local_idea_mornings (day, mode, countries, began_at)
+SELECT idea_day, 'all', ARRAY(SELECT jsonb_array_elements_text(value) FROM harness.policies WHERE key = 'local_desk.idea_countries' AND jsonb_typeof(value) = 'array'), created_at
+  FROM harness.local_desk_jobs WHERE kind = 'local_ideas';
 
 ALTER TABLE harness.local_desk_ideas
   ADD COLUMN kind text NOT NULL DEFAULT 'questions' CHECK (kind IN ('questions')),
@@ -35,6 +54,46 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT coalesce(array_agg(c ORDER BY every DESC, n), '{}') FROM turns WHERE every OR (2 * nth <= many + 1) = ((p_day - date '2026-01-01') % 2 = 0)
 $$;
 
+-- Begins a morning from seven o'clock in Georgia, once, while orders are open: which way, for whom, and its jobs. They are there
+-- also when no worker can take them, so that somebody sees them wait.
+CREATE FUNCTION harness.local_ideas_begin(p_now timestamptz DEFAULT now()) RETURNS void
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  v_local timestamp := p_now AT TIME ZONE 'Asia/Tbilisi';
+  m harness.local_idea_mornings;
+BEGIN
+  IF extract(hour FROM v_local) < 7 OR harness.local_desk_orders_for() = 'off' THEN RETURN; END IF;
+  INSERT INTO harness.local_idea_mornings (day, mode, countries, began_at)
+  SELECT v_local::date, CASE WHEN by.country THEN 'country' ELSE 'all' END,
+         CASE WHEN by.country THEN harness.local_idea_countries(v_local::date)
+              ELSE ARRAY(SELECT jsonb_array_elements_text(value) FROM harness.policies WHERE key = 'local_desk.idea_countries' AND jsonb_typeof(value) = 'array') END, p_now
+    FROM (SELECT harness.local_ideas_by_country() AS country) AS by
+  ON CONFLICT (day) DO NOTHING RETURNING * INTO m;
+  IF NOT FOUND THEN RETURN; END IF;
+  INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, country)
+  SELECT 'local_ideas', 'local-helper', 'moneyDrop', m.day, c FROM unnest(CASE m.mode WHEN 'country' THEN m.countries ELSE ARRAY[NULL::text] END) AS c ON CONFLICT DO NOTHING;
+END $$;
+
+-- From noon on (two hours after a late beginning): whose ideas should be here and are not, and why. 'no_worker': none that runs can
+-- make them. 'accounts', 'login': no AI account to do it. 'shut': HQ is paused or its runs are used up. 'tries': tried to the end.
+-- 'waiting': being made, or waiting for its turn.
+CREATE FUNCTION harness.local_ideas_missing(p_now timestamptz DEFAULT now()) RETURNS TABLE (country text, why text)
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT c, CASE
+      WHEN j.error LIKE 'no proof of a subscription%' THEN 'login'
+      WHEN j.error LIKE 'waiting for an account%' THEN 'accounts'
+      WHEN j.status IN ('failed', 'cancelled') THEN 'tries'
+      WHEN j.status = 'running' THEN 'waiting'
+      WHEN NOT EXISTS (SELECT 1 FROM harness.worker_skills s WHERE s.skill = CASE m.mode WHEN 'country' THEN 'ideas:country' ELSE 'local_line:moneyDrop' END AND s.seen_at > p_now - interval '30 minutes') THEN 'no_worker'
+      WHEN harness.local_desk_shut() IS NOT NULL THEN 'shut'
+      ELSE 'waiting' END
+    FROM harness.local_idea_mornings m CROSS JOIN LATERAL unnest(m.countries) AS c
+    LEFT JOIN harness.local_desk_jobs j ON j.kind = 'local_ideas' AND j.idea_day = m.day AND j.country IS NOT DISTINCT FROM CASE m.mode WHEN 'country' THEN c END
+   WHERE m.day = (p_now AT TIME ZONE 'Asia/Tbilisi')::date AND harness.local_desk_orders_for() <> 'off'
+     AND p_now >= greatest((m.day + time '12:00') AT TIME ZONE 'Asia/Tbilisi', m.began_at + interval '2 hours') AND j.status IS DISTINCT FROM 'done'
+   ORDER BY 1
+$$;
+
 -- What players did with the questions of a country, by the order they came from (null: from no order), for the next ideas.
 -- Money Drop has no "right": it counts when at least half of what was placed stood on the right answer.
 CREATE FUNCTION harness.local_ideas_played(p_country text) RETURNS jsonb
@@ -53,6 +112,13 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
   orders AS (SELECT o.topic, max(o.created_at) AS at, count(*) AS questions, sum(e.answered)::integer AS answered, sum(e.good)::integer AS good, sum(e.reports)::integer AS reports
                FROM each e LEFT JOIN harness.local_desk_orders o ON o.id = e.order_id GROUP BY e.order_id, o.topic HAVING sum(e.answered) > 0 OR sum(e.reports) > 0)
   SELECT coalesce(jsonb_agg(jsonb_build_object('topic', topic, 'questions', questions, 'answered', answered, 'good', good, 'reports', reports)), '[]') FROM (SELECT * FROM orders ORDER BY at DESC NULLS LAST LIMIT 30) AS x
+$$;
+
+-- Whether the ideas of a job are for today, and made in the way this morning began.
+CREATE FUNCTION harness.local_ideas_counts(p_job harness.local_desk_jobs) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT EXISTS (SELECT 1 FROM harness.local_idea_mornings m WHERE m.day = p_job.idea_day AND m.day = (now() AT TIME ZONE 'Asia/Tbilisi')::date
+                    AND CASE m.mode WHEN 'country' THEN p_job.country = ANY (m.countries) ELSE p_job.country IS NULL END)
 $$;
 
 -- As before, but for the ideas.
@@ -91,21 +157,13 @@ BEGIN
   -- An idea nobody decided on for two days is about a morning that is over.
   UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new' AND created_at < now() - interval '48 hours';
 
+  PERFORM harness.local_ideas_begin();
   IF harness.local_desk_shut() IS NOT NULL THEN RETURN; END IF;
-
-  IF extract(hour FROM v_local) >= 7 THEN
-    IF NOT harness.local_ideas_by_country() THEN
-      INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day) SELECT 'local_ideas', 'local-helper', 'moneyDrop', v_local::date WHERE 'moneyDrop' = ANY (p_games) ON CONFLICT DO NOTHING;
-    ELSIF v_country THEN
-      INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, country)
-      SELECT 'local_ideas', 'local-helper', 'moneyDrop', v_local::date, c FROM unnest(harness.local_idea_countries(v_local::date)) AS c ON CONFLICT DO NOTHING;
-    END IF;
-  END IF;
 
   -- The order is taken before the job, as everywhere. An older server cancels the order alone: its jobs go here.
   FOR e IN
     SELECT c.id, c.order_id FROM harness.local_desk_jobs c JOIN harness.agents a ON a.slug = c.agent_slug
-     WHERE c.status = 'queued' AND c.not_before <= now() AND a.status = 'active' AND c.game = ANY (p_games) AND (c.kind <> 'local_ideas' OR c.country IS NULL OR v_country)
+     WHERE c.status = 'queued' AND c.not_before <= now() AND a.status = 'active' AND c.game = ANY (p_games) AND (c.kind <> 'local_ideas' OR (harness.local_ideas_counts(c) AND (c.country IS NULL OR v_country)))
      ORDER BY c.created_at LIMIT 20
   LOOP
     IF NOT harness.local_desk_goes_on(e.order_id) THEN CONTINUE; END IF;
@@ -128,13 +186,19 @@ DECLARE
   v_next text;
   v_input jsonb := '{}';
   v_right jsonb;
+  v_asked text[];
 BEGIN
   IF NOT harness.local_desk_goes_on((SELECT order_id FROM harness.local_desk_jobs WHERE id = p_job)) THEN RETURN 'stale'; END IF;
   SELECT * INTO j FROM harness.local_desk_jobs WHERE id = p_job AND status = 'running' AND lease_token = p_token AND lease_until > now() FOR UPDATE;
   IF NOT FOUND THEN RETURN 'stale'; END IF;
   SELECT * INTO r FROM harness.runs WHERE id = j.run_id AND status = 'succeeded';
   IF NOT FOUND THEN RAISE EXCEPTION 'no finished run stands behind this result'; END IF;
-  UPDATE harness.local_desk_jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL, error = NULL WHERE id = p_job;
+  -- Of another day, or of the way this morning did not begin with: it says nothing any more, and no idea goes for it.
+  IF j.kind = 'local_ideas' AND NOT harness.local_ideas_counts(j) THEN
+    UPDATE harness.local_desk_jobs SET status = 'cancelled', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL, error = 'its morning is over, or began another way' WHERE id = p_job;
+    RETURN 'stale';
+  END IF;
+  UPDATE harness.local_desk_jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL, error = NULL, dropped = p_result -> 'dropped' WHERE id = p_job;
 
   IF j.kind = 'local_ideas' AND j.country IS NOT NULL THEN
     IF jsonb_array_length(p_result -> 'ideas') NOT BETWEEN 1 AND 3 THEN RAISE EXCEPTION 'a country has 1 to 3 ideas a morning'; END IF;
@@ -147,9 +211,11 @@ BEGIN
 
   IF j.kind = 'local_ideas' THEN
     IF jsonb_array_length(p_result -> 'ideas') NOT BETWEEN 3 AND 5 THEN RAISE EXCEPTION 'a morning has 3 to 5 ideas'; END IF;
-    UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new';
+    -- Only the countries it was asked about.
+    v_asked := (SELECT countries FROM harness.local_idea_mornings WHERE day = j.idea_day);
+    UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new' AND country = ANY (v_asked);
     INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan)
-    SELECT 'new', j.idea_day, i ->> 'country', i ->> 'topic', i || jsonb_build_object('game', j.game) FROM jsonb_array_elements(p_result -> 'ideas') AS i;
+    SELECT 'new', j.idea_day, i ->> 'country', i ->> 'topic', i || jsonb_build_object('game', j.game) FROM jsonb_array_elements(p_result -> 'ideas') AS i WHERE i ->> 'country' = ANY (v_asked);
     RETURN 'ok';
   END IF;
 
@@ -232,6 +298,6 @@ BEGIN
   RETURN 'ok';
 END $$;
 
-REVOKE ALL ON FUNCTION harness.local_ideas_by_country(), harness.local_idea_countries(date), harness.local_ideas_played(text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION harness.local_ideas_by_country(), harness.local_idea_countries(date), harness.local_ideas_played(text) TO service_role;
+REVOKE ALL ON FUNCTION harness.local_ideas_by_country(), harness.local_idea_countries(date), harness.local_ideas_played(text), harness.local_ideas_begin(timestamptz), harness.local_ideas_missing(timestamptz), harness.local_ideas_counts(harness.local_desk_jobs) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION harness.local_ideas_by_country(), harness.local_idea_countries(date), harness.local_ideas_played(text), harness.local_ideas_begin(timestamptz), harness.local_ideas_missing(timestamptz), harness.local_ideas_counts(harness.local_desk_jobs) TO service_role;
 NOTIFY pgrst, 'reload schema';

@@ -34,7 +34,7 @@ export class PackedTexts {
   /** The number the text got. */
   push(text: string): number {
     const i = this.count++;
-    if (i === this.ends.length) this.ends = grownNumbers(this.ends, i * 2);
+    if (i === this.ends.length) this.ends = grownNumbers(this.ends, Math.max(16, i * 2));
     const start = this.startOf(i);
     const end = start + text.length;
     if (end > this.letters.length) this.letters = grownNumbers(this.letters, Math.max(end, this.letters.length * 2));

@@ -27,6 +27,12 @@ it('NameHolders says what a plain map of lists says, however many names it grows
     expect(holders.has(name)).toBe(plain.has(name));
     expect(holders.get(name)).toEqual(plain.get(name));
   }
+  holders.trim();
+  holders.add('added after the trim', 7);
+  holders.add('added after the trim', 8);
+  expect(holders.get('added after the trim')).toEqual([7, 8]);
+  for (const [name, list] of plain) expect([...holders.at(holders.idOf(name))]).toEqual(list);
+  expect(holders.idOf('nobody at all')).toBe(-1);
   holders.add('', 1);
   expect(holders.get('')).toBeUndefined();
 });
@@ -37,11 +43,17 @@ it('a list handed out is the caller\'s own', () => {
   holders.add('vord', 2);
   (holders.get('vord') as number[]).push(9);
   expect(holders.get('vord')).toEqual([1, 2]);
+  const empty = new NameHolders().trim();
+  empty.add('vord', 1);
+  empty.add('vord', 2);
+  expect(empty.get('vord')).toEqual([1, 2]);
 });
 
 it('PackedTexts keeps, orders and compares texts as strings do', () => {
   const text = texts(seeded(9));
   const sorted = Array.from({ length: 4_000 }, text).concat('', 'x'.repeat(3_000)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const none = PackedTexts.of([]);
+  expect([none.push('abc'), none.at(0), none.size]).toEqual([0, 'abc', 1]);
   const packed = PackedTexts.of(sorted);
   expect(packed.size).toBe(sorted.length);
   sorted.forEach((held, i) => expect(packed.at(i)).toBe(held));

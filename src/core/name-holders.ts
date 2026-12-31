@@ -59,8 +59,9 @@ export class NameHolders {
     if ((last === -1 ? this.first[id] : this.holders[last]) === index) return;
     const link = this.links++;
     if (link === this.holders.length) {
-      this.holders = grownNumbers(this.holders, link * 2);
-      this.next = grownNumbers(this.next, link * 2);
+      const length = Math.max(16, link * 2);
+      this.holders = grownNumbers(this.holders, length);
+      this.next = grownNumbers(this.next, length);
     }
     this.holders[link] = index;
     this.next[link] = -1;
@@ -72,10 +73,11 @@ export class NameHolders {
   private addText(key: string, hash: number, slot: number, index: number): void {
     const id = this.texts.push(key);
     if (id === this.hashes.length) {
-      this.hashes = grownNumbers(this.hashes, id * 2);
-      this.first = grownNumbers(this.first, id * 2);
-      this.chain = grownNumbers(this.chain, id * 2).fill(-1, id);
-      this.lastLink = grownNumbers(this.lastLink, id * 2).fill(-1, id);
+      const length = Math.max(16, id * 2);
+      this.hashes = grownNumbers(this.hashes, length);
+      this.first = grownNumbers(this.first, length);
+      this.chain = grownNumbers(this.chain, length).fill(-1, id);
+      this.lastLink = grownNumbers(this.lastLink, length).fill(-1, id);
     }
     this.hashes[id] = hash;
     this.first[id] = index;
@@ -84,14 +86,32 @@ export class NameHolders {
   }
 
   get(key: string): readonly number[] | undefined {
-    const id = this.find(key, NameHolders.hash(key));
-    if (id < 0) return undefined;
-    const held = [this.first[id]];
-    for (let link = this.chain[id]; link !== -1; link = this.next[link]) held.push(this.holders[link]);
-    return held;
+    const id = this.idOf(key);
+    return id < 0 ? undefined : [...this.at(id)];
   }
 
-  has(key: string): boolean { return this.find(key, NameHolders.hash(key)) >= 0; }
+  /** The number of the text, for `at`; negative when nobody holds it. */
+  idOf(key: string): number { return Math.max(-1, this.find(key, NameHolders.hash(key))); }
+
+  /** The holders of the text with this number. */
+  *at(id: number): IterableIterator<number> {
+    yield this.first[id];
+    for (let link = this.chain[id]; link !== -1; link = this.next[link]) yield this.holders[link];
+  }
+
+  /** Gives back the room kept for more names. */
+  trim(): this {
+    const names = this.texts.trim().size;
+    this.hashes = grownNumbers(this.hashes, names);
+    this.first = grownNumbers(this.first, names);
+    this.chain = grownNumbers(this.chain, names);
+    this.lastLink = grownNumbers(this.lastLink, names);
+    this.holders = grownNumbers(this.holders, this.links);
+    this.next = grownNumbers(this.next, this.links);
+    return this;
+  }
+
+  has(key: string): boolean { return this.idOf(key) >= 0; }
 
   /** Every text, in the order they were added. */
   *keys(): IterableIterator<string> {

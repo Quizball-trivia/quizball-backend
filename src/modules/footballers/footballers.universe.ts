@@ -249,6 +249,8 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     ear.add(i, own, [surnameOfKey(own[0])]);
   }
   yield* ear.ready();
+  fullNames.trim();
+  for (const held of [exact, surnames, otherSurnames, firstNames]) held.trim();
 
   type Member = ((pid: string) => boolean) | null;
   const isIn = (member: Member, i: number) => member === null || member(players[i].pid);

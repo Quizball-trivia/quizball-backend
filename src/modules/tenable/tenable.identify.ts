@@ -316,6 +316,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   short.clear();
   other.clear();
   typoKeys.trim();
+  for (const held of [names, words, shownOnly]) held.trim();
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
     const sorted = men(holders);
@@ -484,7 +485,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       owner[i] = sorted[i][1];
     }
     single.length = 0;
-    return { last, reversed: reversed.trim(), owner };
+    return { last: last.trim(), reversed: reversed.trim(), owner };
   }
   if (warmTails) tails = yield* buildTails();
   /** Everyone with a name whose last word is this word. */
@@ -519,13 +520,20 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     }
   }
   const prefixKeys = new PackedTexts();
-  for (const key of yield* sortedByText(keys, (text) => text)) if (prefixKeys.push(key) % 4096 === 4095) yield;
+  // Its number among each of the three, so that a common beginning is answered without making its thousands of keys anew.
+  const kinds = [names, words, shownOnly].map((held) => ({ held, ids: new Int32Array(keys.length) }));
+  for (const key of yield* sortedByText(keys, (text) => text)) {
+    const at = prefixKeys.push(key);
+    for (const { held, ids } of kinds) ids[at] = held.idOf(key);
+    if (at % 4096 === 4095) yield;
+  }
   prefixKeys.trim();
   keys.length = 0;
-  const holdersOf = (k: string) => [...(names.get(k) ?? []), ...(words.get(k) ?? []), ...(shownOnly.get(k) ?? [])];
   const rank = (q: string, max: number): number[] => {
     const found = new Set<number>();
-    for (let i = prefixKeys.firstFrom(q); i < prefixKeys.size && prefixKeys.startsWith(i, q); i += 1) for (const h of holdersOf(prefixKeys.at(i))) found.add(h);
+    for (let i = prefixKeys.firstFrom(q); i < prefixKeys.size && prefixKeys.startsWith(i, q); i += 1) {
+      for (const { held, ids } of kinds) if (ids[i] >= 0) for (const h of held.at(ids[i])) found.add(h);
+    }
     const first: number[] = [];
     const rest: number[] = [];
     for (const i of men(found)) {

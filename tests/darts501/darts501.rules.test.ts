@@ -209,6 +209,10 @@ describe('content', () => {
     expect(categoryProblems(category(), twice, coverage)).toEqual([[one, two].sort().join(' and ') + ' are one footballer']);
   });
 
+  it('categoryProblems: names a broken word in the title or the note', () => {
+    const c = category();
+    expect(categoryProblems({ ...c, title: { ...c.title, en: 'Most games for Br\u0456sa Town' } }, directory, coverage)).toEqual([expect.stringMatching(/^title\.en: .*Br\u0456sa/)]);
+  });
   it('categoryProblems: every entry must be in the release and covered', () => {
     expect(categoryProblems(category(), directory, coverage)).toEqual([]);
     const bad = { ...category(), entries: [...category().entries, { eid: 'ghost', value: 3 }, { eid: UNCOVERED, value: 4 }] };

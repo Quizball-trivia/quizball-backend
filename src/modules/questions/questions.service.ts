@@ -27,6 +27,7 @@ import { getLocalizedString } from '../../lib/localization.js';
 import { logAudit } from '../activity/audit.js';
 import postgres from 'postgres';
 import { storeQuestionPayloadImages, type QuestionImageIngestCache } from './question-image-storage.service.js';
+import { brokenTexts, everyBrokenWord } from './broken-words.js';
 import { validateQuestionContent, blockingIssues, formatIssues } from './question-content-validation.js';
 
 export const normalizePayload = (payload: Json | undefined, context: string): Json | undefined => {
@@ -43,15 +44,27 @@ export const normalizePayload = (payload: Json | undefined, context: string): Js
   return normalized as Json;
 };
 
-export function assertPublishableContent(input: {
-  id?: string;
-  type: string;
-  prompt: unknown;
-  explanation?: unknown;
-  payload: unknown;
-}): void {
+type PublishableContent = { id?: string; type: string; prompt: unknown; explanation?: unknown; payload: unknown };
+/** Some old payloads are stored as a JSON string; the check reads them parsed. */
+const parsed = (payload: unknown): unknown => { if (typeof payload !== 'string') return payload; try { return JSON.parse(payload); } catch { return null; } };
+const brokenIn = ({ prompt, explanation, payload }: PublishableContent) =>
+  brokenTexts({ prompt, explanation, payload: parsed(payload) }, '', everyBrokenWord)
+    .map(({ path, words }) => ({ path, words: words.map((word) => `${path.split('.').at(-1)} ${word}`) }));
+
+/**
+ * `live`: the question as players have it now. A broken word that stands in it already does not stop a correction of
+ * something else; a new one does, and an old one that stands there more often than before.
+ */
+export function assertPublishableContent(input: PublishableContent, live?: PublishableContent): void {
   const issues = validateQuestionContent(input);
-  const blockers = blockingIssues(issues);
+  const was = live ? brokenIn(live) : [];
+  const now = was.length > 0 ? brokenIn(input) : [];
+  const often = (texts: typeof was, word: string, path?: string) =>
+    texts.filter((text) => path === undefined || text.path === path).flatMap((text) => text.words).filter((w) => w === word).length;
+  const onlyOld = new Set(now
+    .filter(({ path, words }) => words.every((word) => often(now, word, path) <= often(was, word, path) || often(now, word) <= often(was, word)))
+    .map((text) => text.path));
+  const blockers = blockingIssues(issues).filter((issue) => issue.code !== 'broken-word' || !onlyOld.has(issue.path));
   const review = issues.filter((issue) => issue.severity === 'review');
   if (review.length > 0) {
     logger.info({ questionId: input.id, issues: review }, 'Question content review signals');
@@ -228,19 +241,20 @@ export const questionsService = {
         id,
         type: data.type ?? existing.type,
         prompt: data.prompt ?? existing.prompt,
-        explanation: data.explanation ?? existing.explanation,
+        // null clears it: the old text is not what will be published.
+        explanation: data.explanation === undefined ? existing.explanation : data.explanation,
         payload: normalizedPayload !== undefined ? normalizedPayload : existing.payload,
-      });
+      }, existing.status === 'published' ? existing : undefined);
     }
 
     let updatedQuestion: QuestionWithPayload | null;
 
     // Use atomic update when payload is provided
     if (normalizedPayload !== undefined) {
-      updatedQuestion = await questionsRepo.updateWithPayload(id, data, normalizedPayload);
+      updatedQuestion = await questionsRepo.updateWithPayload(id, data, normalizedPayload, existing);
     } else {
       // No payload update - just update question fields
-      const question = await questionsRepo.update(id, data);
+      const question = await questionsRepo.update(id, data, existing);
       if (!question) {
         throw new NotFoundError('Question not found');
       }
@@ -299,10 +313,11 @@ export const questionsService = {
         prompt: existing.prompt,
         explanation: existing.explanation,
         payload: existing.payload,
-      });
+      }, existing.status === 'published' ? existing : undefined);
     }
 
-    await questionsRepo.updateStatus(id, status);
+    // Only what passed the check above goes live. (Taking one out never waits for that.)
+    await (status === 'published' ? questionsRepo.updateStatus(id, status, existing) : questionsRepo.updateStatus(id, status));
     invalidateCategoryCache();
 
     logger.info({ questionId: id, status }, 'Updated question status');
@@ -639,8 +654,7 @@ export const questionsService = {
 
     for (const group of duplicateGroups) {
       const duplicateQuestions = group.question_ids
-        .map(id => questionMap.get(id))
-        .filter((q): q is QuestionWithPayload => q != null); // != null checks both null and undefined
+        .flatMap((id): QuestionWithPayload[] => { const q = questionMap.get(id); return q ? [q] : []; });
 
       if (duplicateQuestions.length <= 1) continue;
 

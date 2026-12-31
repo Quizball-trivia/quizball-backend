@@ -8,13 +8,15 @@
  *   … --target production --write --expect 102 [--undo undo.json]                                            writes (DATABASE_URL, port 5432)
  *   npx tsx scripts/desk-questions-import.ts --back --undo undo.json --target production [--write]            takes it back
  *
+ * DATABASE_CA (the CA certificate from the Supabase settings, as text or as a file): the server has to prove who it is.
+ *
  * Again with the same files: nothing happens. With other checks: only the checks of those questions change.
  */
 import 'dotenv/config';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import postgres from 'postgres';
-import { importQuestions, readChecks, readQuestions, rowsOf, undoImport, type ImportUndo } from './desk-questions-import.lib.js';
+import { importQuestions, lineTo, readChecks, readQuestions, refusedByDatabase, rowsOf, undoImport, type ImportUndo } from './desk-questions-import.lib.js';
 import { resolveScriptConnection, wrapReadOnlyPermissionError } from './local-desk-load.lib.js';
 
 const value = (name: string): string | undefined => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
@@ -39,7 +41,9 @@ async function main(): Promise<void> {
 
   const { url, target } = resolveScriptConnection({ wantedTarget: value('target'), write });
   if (write && !back && target.kind === 'production' && expect === undefined) throw new Error('--target production --write needs --expect <how many are new>, from the dry run');
-  const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
+  const { ssl, say } = lineTo(target.kind);
+  if (say) console.warn(say);
+  const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl });
   const undoFile = value('undo') ?? path.join(path.dirname(file ?? '.'), `undo-desk-questions-${target.kind}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`);
   let kept = false;
   try {
@@ -54,8 +58,8 @@ async function main(): Promise<void> {
     if (kept) console.log(`Undo: npx tsx scripts/desk-questions-import.ts --back --undo ${undoFile} --target ${target.kind} --write`);
     else if (!write) console.log(`To write: --write --expect ${r.added.length}`);
   } catch (error) {
-    // A refusal of the database came before the end: nothing was written. Without its code nobody knows, and the file stays.
-    if (kept && existsSync(undoFile) && /^[0-9A-Z]{5}$/.test((error as { code?: string }).code ?? '')) renameSync(undoFile, `${undoFile}.not-written`);
+    // The database refused: nothing was written. After anything else nobody knows, and the file stays.
+    if (kept && existsSync(undoFile) && refusedByDatabase(error)) renameSync(undoFile, `${undoFile}.not-written`);
     else if (kept) console.error(`Whether it was written is not known. Look at the database; the undo file stays: ${undoFile}`);
     throw wrapReadOnlyPermissionError(error, target.kind, write);
   } finally {

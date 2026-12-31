@@ -367,6 +367,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await correct('2027-03-04');
     await look(GAME, NOW);
     const before = await everything();
+    await db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race', 'pistas', 'darts501', 'tenable', 'minuto'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
     const byItself = async () => {
       await switchTo('hurt.auto', true);
       await switchTo('days.conexiones.store', true);
@@ -462,14 +463,17 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
   it('asks by itself only when it is switched on, and not again for a day a person put back', async () => {
     await switchTo('hurt.auto', true);
     await correct('2027-03-05');
-    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'tenable', 'minuto'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
-    // Three asked for within a day are enough.
-    for (const day of ['2027-04-01', '2027-04-02', '2027-04-03']) await db.sql`INSERT INTO harness.hurt_days (game, day, version, what, state, asked_by, asked_at) VALUES ('dato-falso', ${day}, 1, '{x}', 'person', 'HQ', now())`;
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(['shared-player', 'buscaminas', 'dato-falso', 'football-race', 'pistas', 'darts501', 'tenable', 'minuto'].map((g) => [g, { at: NIGHT.toISOString() }])))}, 'test')`;
+    await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'days.conexiones.store'`;
     await hurtDays.runDue(NIGHT);
-    expect((await hurtDays.board(NIGHT)).days.find((d) => d.game === GAME)).toMatchObject({ day: '2027-03-05', state: 'found' });
-    await db.sql`DELETE FROM harness.hurt_days WHERE game = 'dato-falso'`;
+    expect(await only()).toMatchObject({ day: '2027-03-05', state: 'found' });
+    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'days.conexiones.store'`;
+    // Three later days asked for within a day are enough of those, but one of the next ten does not wait for them.
+    for (const day of ['2027-04-01', '2027-04-02', '2027-04-03']) await db.sql`INSERT INTO harness.hurt_days (game, day, version, what, state, asked_by, asked_at) VALUES ('dato-falso', ${day}, 1, '{x}', 'person', 'HQ', ${NIGHT})`;
     await db.sql`UPDATE harness.policies SET value = value - ${GAME}::text WHERE key = 'hurt.looks'`;
     await hurtDays.runDue(NIGHT);
+    expect((await hurtDays.board(NIGHT)).days.find((d) => d.game === GAME)).toMatchObject({ day: '2027-03-05', state: 'asked' });
+    await db.sql`DELETE FROM harness.hurt_days WHERE game = 'dato-falso'`;
     expect(await only()).toMatchObject({ day: '2027-03-05', state: 'asked' });
     await work(NIGHT);
     await answer('good');

@@ -29,7 +29,7 @@ export interface KeptDay { row: MadeDay; keys: ReadonlySet<string> }
 export type Kept = ReadonlyMap<string, KeptDay>;
 
 /** `wrong`: what the facts say against a day, in words. `unseen`: puzzles with a part they say nothing sure about: no mistake was found there, and none was ruled out. */
-export interface Held { wrong: ReadonlyMap<string, readonly string[]>; unseen: number }
+export interface Held { wrong: ReadonlyMap<string, readonly string[]>; unseen: number; /** Days another machine has to look at, and has not. */ unread?: number }
 
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {
@@ -60,7 +60,7 @@ export interface DayMaker {
   /** What is put in order before the missing days are counted, under the game's lock. */
   before?(tx: Db): Promise<void>;
   /** These stored days held against the facts of today. Reads only. */
-  wrongNow?(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'>>, today: string): Promise<Held>;
+  wrongNow?(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'content' | 'apart'> & { version?: string }>, today: string, now?: Date): Promise<Held>;
   /** What else the game writes when a day is stored, in the same transaction. */
   stored?(tx: Db, row: MadeDay): Promise<void>;
   /** Whether what the game plays on a stored day is not what the day says any more: somebody changed one of the two by hand. */

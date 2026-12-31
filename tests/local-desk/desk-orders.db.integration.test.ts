@@ -309,6 +309,20 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect(await sql`SELECT 1 FROM harness.local_desk_orders`).toHaveLength(1);
     });
 
+    it('sent again after its answer was lost it gives back the order that is there, also when the worker is away by then; a new one is refused', async () => {
+      const press = order(2);
+      const made = await desk.createOrder(press, TATO);
+      await sql`UPDATE harness.worker_skills SET seen_at = now() - interval '1 hour'`;
+      expect(await desk.createOrder(press, TATO)).toMatchObject({ id: made.id });
+      await expect(desk.createOrder(order(1), TATO)).rejects.toThrow(/helper is not running/);
+      // The same key of somebody else is a press of their own.
+      await expect(desk.createOrder(press, OTHER)).rejects.toThrow(/helper is not running/);
+      expect(await sql`SELECT 1 FROM harness.local_desk_orders`).toHaveLength(1);
+      // Orders are shut: that comes first.
+      await sql`UPDATE harness.policies SET value = '"off"' WHERE key = 'local_desk.orders_on'`;
+      await expect(desk.createOrder(press, TATO)).rejects.toThrow(/not open yet/);
+    });
+
     it('a press whose answer was lost: its order is found by its key alone; looking changes nothing, and only given up it never makes one, however late it comes', async () => {
       const press = order(1);
       const made = await desk.createOrder(press, TATO);
@@ -692,6 +706,55 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       } finally { await db.end(); }
     });
 
+    it('no question becomes ready, and no card is made, without exactly one right option', async () => {
+      for (const [mark, right] of [['none', []], ['two', [0, 1]]] as const) {
+        await wipe(sql); await noIdeasToday(sql);
+        const made = await desk.createOrder(order(1), TATO);
+        const write = (await w.claim())!;
+        await w.run(write);
+        const q = question(mark);
+        await w.done(write, { questions: [{ ...q, options: q.options.map((o, i) => ({ ...o, is_correct: (right as readonly number[]).includes(i) })) }] });
+        for (let i = 0; i < 4; i += 1) await w.step(mark);
+        const read = (await w.claim())!;
+        expect(read.kind).toBe('local_read');
+        await w.run(read);
+        await expect(w.done(read, { pass: true }), mark).rejects.toThrow(/one_right/);
+        expect((await questions(made.id)).map((x) => x.state)).toEqual(['translated']);
+        expect(await sql`SELECT 1 FROM harness.local_desk_cards`).toHaveLength(0);
+      }
+    });
+
+    it('the rule of one right option comes over a question that breaks it, leaves that one alone, and holds for the next', async () => {
+      const db = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+      const file = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
+      const valid = async () => (await db`SELECT convalidated FROM pg_constraint WHERE conname = 'local_desk_questions_one_right'`)[0]?.convalidated as boolean | undefined;
+      const put = () => db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290200_desk_question_one_right.sql')); });
+      const back = async () => { await db.unsafe(await file('rollbacks/20261231290200_desk_question_one_right_rollback.sql')); };
+      try {
+        const made = await desk.createOrder(order(2), TATO);
+        await w.all('zorp', 2);
+        const [old, other] = await questions(made.id);
+        expect(await valid()).toBe(true);
+        await back();
+        expect(await valid()).toBeUndefined();
+        const bad = db`(SELECT jsonb_agg(o || '{"is_correct": false}') FROM jsonb_array_elements(options) AS o)`;
+        await db`UPDATE harness.local_desk_questions SET options = ${bad} WHERE id = ${old!.id}`;
+        const before = JSON.stringify(await db`SELECT * FROM harness.local_desk_questions ORDER BY id`);
+        await put();
+        expect(await valid()).toBe(false);
+        expect(JSON.stringify(await db`SELECT * FROM harness.local_desk_questions ORDER BY id`)).toBe(before);
+        for (const wrong of [bad, db`(SELECT jsonb_agg(o - 'is_correct') FROM jsonb_array_elements(options) AS o)`, db`(SELECT jsonb_agg(o || '{"is_correct": true}') FROM jsonb_array_elements(options) AS o)`])
+          await expect(db`UPDATE harness.local_desk_questions SET options = ${wrong} WHERE id = ${other!.id}`).rejects.toThrow(/one_right/);
+        // The old one can still be taken out.
+        await db`UPDATE harness.local_desk_questions SET state = 'refused', refused_why = 'broken' WHERE id = ${old!.id}`;
+        await back(); await put();
+        expect(await valid()).toBe(true);
+      } finally {
+        if ((await valid()) === undefined) await put();
+        await db.end();
+      }
+    });
+
     it('the migrations go back and forth, with work in them and with orders from before', async () => {
       const trial = await desk.createOrder(order(1), TATO);
       await w.all('zorp');
@@ -722,6 +785,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         + JSON.stringify(await db`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'local_%' ORDER BY 1`);
       try {
         const now = await shape();
+        await db.unsafe(await file('rollbacks/20261231290200_desk_question_one_right_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231290100_desk_questions_by_hand_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231290000_desk_questions_in_money_drop_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231280100_desk_questions_stay_out_rollback.sql'));
@@ -749,6 +813,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231280100_desk_questions_stay_out.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290000_desk_questions_in_money_drop.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290100_desk_questions_by_hand.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290200_desk_question_one_right.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }
@@ -764,7 +829,7 @@ it('these suites run on nothing but a throwaway database of this machine', () =>
 it('the migrations pass the release runner\'s rules, and none waits long for a table the game reads', async () => {
   const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
   const file = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
-  for (const name of ['20261231280000_desk_orders', '20261231280100_desk_questions_stay_out', '20261231290000_desk_questions_in_money_drop', '20261231290100_desk_questions_by_hand']) {
+  for (const name of ['20261231280000_desk_orders', '20261231280100_desk_questions_stay_out', '20261231290000_desk_questions_in_money_drop', '20261231290100_desk_questions_by_hand', '20261231290200_desk_question_one_right']) {
     expect(classifyMigration(await file(`migrations/${name}.sql`)).nonTransactional, name).toBe(false);
   }
   for (const body of [await file('migrations/20261231280100_desk_questions_stay_out.sql'), await file('rollbacks/20261231280100_desk_questions_stay_out_rollback.sql')]) {

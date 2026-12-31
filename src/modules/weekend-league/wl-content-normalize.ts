@@ -9,6 +9,7 @@
  * dealt wl_questions row catches that.
  */
 
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import type { I18nField } from '../../db/types.js';
 
 export type WlContentKind = 'true_false' | 'put_in_order' | 'mcq_single' | 'career_path' | 'clue_chain';
@@ -181,6 +182,10 @@ export function expandAcceptedAnswers(displayAnswer: I18nField, existing: readon
 // ─── WL shape rules ───────────────────────────────────────────────────────────
 
 export interface WlShapeIssue { code: string; message: string; severity: 'error' | 'warning' }
+
+/** A word half in another alphabet, or left in a foreign language, in any text of the question. */
+export const wlWordIssues = (question: Record<string, unknown>): WlShapeIssue[] =>
+  brokenTexts(question).map(({ path, words }) => ({ code: 'broken_word', message: `${path}: ${brokenNote(words)}`, severity: 'error' }));
 
 export const WL_PIO_ITEMS = 4;
 export const WL_WHOAMI_CLUES = 5;

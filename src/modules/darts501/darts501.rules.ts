@@ -2,11 +2,12 @@ import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { type D501Locale } from './darts501.content.js';
-import { currentFootballerNames } from '../footballers/footballers.names.js';
+import { currentFootballerNames, respacedHolders } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord } from '../footballers/footballers.universe.js';
 import { earFor, heardAs, isGeorgian } from '../name-reader/name-ear.js';
-import { nearestKnown } from '../name-reader/name-reader.js';
+import { NAME_RULES, nearestKnown } from '../name-reader/name-reader.js';
 import { isTeamName } from '../name-reader/name-teams.js';
+import { compact as plainText, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, isCyrillicText, isGreekText, normalizeName, normalizeNameArabic, surnameOf, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits } from '../footballers/footballers.text.js';
 
 /**
@@ -474,9 +475,14 @@ function knownInCategory(board: Board, text: string): string | null {
 export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: number, text: string, picked: string | null, pro = false): Read {
   const used = everyRecord(thrown, board.directory.entity);
   const read = readOnce(board, used, remaining, text, picked, pro);
-  if (read.verdict === 'unknown') return readInPlace(board, used, remaining, text, pro) ?? read;
   if (picked && board.directory.entity(picked)) return read;
   if (read.free && read.reason === 'board_surname') return read;
+  const said = saidAgain(board, used, remaining, text, read, pro);
+  return readInPlace(board, used, remaining, text, said, pro) ?? said;
+}
+
+/** What the category's own rules say: a name that would miss, or ask "which one?", may be a man who scored said again. */
+function saidAgain(board: Board, used: ReadonlySet<string>, remaining: number, text: string, read: Read, pro: boolean): Read {
   if (read.free ? read.verdict !== 'ambiguous' : read.value !== null) return read;
   if (isTypoReading(board.directory, text)) return read;
   const inCategory = (eid: string) => board.entries.has(heldRecord(board, eid));
@@ -486,10 +492,28 @@ export function readDart(board: Board, thrown: ReadonlySet<string>, remaining: n
   return holders.includes(first.eid) && holders.every((eid) => used.has(eid)) ? { free: true, verdict: 'repeat', eid: first.eid } : read;
 }
 
-/** Last, a text nobody is known by, listed for a footballer of the category only (`ownOfBoard`). Never a team's name, nor before the clubs are loaded. */
-function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number, text: string, pro: boolean): Read | null {
-  const eid = ownOfBoard(board.directory, board.entries, () => [...board.entries.keys()], text, (typed) => readOnce(board, used, remaining, typed, null, pro).verdict === 'unknown');
-  if (eid === null || used.has(eid) || !board.coverage.has(eid)) return null;
+/**
+ * Last, a text listed for a footballer of the category only where he is an answer (`ownOfBoard`): it is his number, whoever
+ * outside the category the text was read as. Not when it was read as somebody in it, nor when it may mean a footballer
+ * people have heard of whose numbers we lack: he may be in it too. Said again, he is "already thrown".
+ */
+function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number, text: string, said: Read, pro: boolean): Read | null {
+  // (A repeat of somebody outside the category, thrown before, does not stop it: the text is still his here.)
+  if ((said.verdict === 'repeat' && (!said.eid || board.entries.has(heldRecord(board, said.eid)))) || (!said.free && said.value !== null)) return null;
+  const eids = () => [...board.entries.keys()];
+  const eid = ownOfBoard(board.directory, board.entries, eids, text, (typed) => {
+    const read = readOnce(board, new Set(), remaining, typed, null, pro);
+    return read.eid !== null && board.entries.has(read.eid) ? read.eid : null;
+  });
+  if (eid === null || !board.coverage.has(eid)) return null;
+  const his = new Set(board.directory.entity(eid)?.records ?? [eid]);
+  const lacking = (other: string): boolean => !board.coverage.has(heldRecord(board, other)) && !his.has(other) && (board.directory.entity(other)?.fame ?? 0) >= NAME_RULES.heardOf;
+  // Whoever the text was read as: a man of that name whose numbers we lack may be the one who is meant, however it is written.
+  const [names, form] = [currentFootballerNames(), plainText(normalizeAnswer(text))];
+  const named = [...(said.eid ? [said.eid] : []), ...[text, form].flatMap((typed) => board.directory.namesakes(typed)),
+    ...(names ? respacedHolders(names, form) : [])];
+  if (named.some(lacking)) return null;
+  if (used.has(eid)) return { free: true, verdict: 'repeat', eid };
   const value = board.entries.get(eid)!;
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };
 }

@@ -29,8 +29,10 @@ function isFootballer(accepted: readonly string[], names: FootballerNames): bool
  * Whether a text names the footballer a question's accepted names are of, read by the reader every game shares
  * (name-reader.ts): by its sound, by the spelling list, with a slip, and never when it is another known man's name. False
  * for an answer that is no footballer, and while the footballers' names are not loaded: the game's own rules decide there.
+ * `only`: he is the one right answer of the question, so a text listed as his only there is his too; false for one of
+ * several, and for a text the question itself has said.
  */
-export function namesFootballer(typed: string, accepted: readonly string[], names: FootballerNames | null): boolean {
+export function namesFootballer(typed: string, accepted: readonly string[], names: FootballerNames | null, { only = true }: { only?: boolean } = {}): boolean {
   if (!names || accepted.length === 0 || !isFootballer(accepted, names)) return false;
-  return readName(nameList([{ names: [], aliases: accepted }], { people: true }), typed, names).kind === 'one';
+  return readName(nameList([{ names: [], aliases: accepted }], { people: true }), typed, names, { whole: only }).kind === 'one';
 }

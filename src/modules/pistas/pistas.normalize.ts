@@ -16,12 +16,12 @@ const lists = new WeakMap<object, NameList>();
 
 /**
  * Whether a guess names the hidden footballer (one of whose accepted forms it must be), read by the shared reader
- * (name-reader.ts). `accepted` is kept with the content, so its index is too.
+ * (name-reader.ts). He is the only right answer, so nobody else can be meant by a text that is his only there. `accepted` is kept with the content, so its index is too.
  */
 export function isAcceptedGuess(accepted: ReadonlySet<string> | readonly string[], typed: string, names: FootballerNames | null = currentFootballerNames()): boolean {
   let list = lists.get(accepted);
   if (!list) lists.set(accepted, (list = nameList([{ names: [], aliases: [...accepted].map(compatible) }], { people: true })));
-  return readName(list, compatible(typed), names).kind === 'one';
+  return readName(list, compatible(typed), names, { whole: true }).kind === 'one';
 }
 
 /**

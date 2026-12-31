@@ -6,6 +6,7 @@ import { kindOf } from './harness.days.mines.js';
 import { pairsNow } from './harness.days.pairs.js';
 import { BIG_NATIONS } from './harness.days.race.js';
 import { listsAround, movedLists, unrest, type NearList } from './harness.days.top10.js';
+import type { OwnKey } from './harness.days.own.js';
 import type { Plan, RemadeGame } from './harness.days.remake.js';
 
 // What a plan to make stored days again changes, in numbers: the same ones for the days as they are and as they would be.
@@ -96,7 +97,7 @@ const cards: Count = (rows) => {
   };
 };
 
-const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft' | NewGameKey>, (today: string) => Promise<Count>> = {
+const COUNTS: Record<Exclude<RemadeGame, 'tenable' | 'codenames' | 'draft' | OwnKey | NewGameKey>, (today: string) => Promise<Count>> = {
   'shared-player': pairs, conexiones: boards, buscaminas: () => Promise.resolve(mines), 'dato-falso': () => Promise.resolve(() => ({})), 'football-race': () => Promise.resolve(race), 'card-detective': () => Promise.resolve(cards),
 };
 
@@ -107,7 +108,7 @@ export async function numbersOf(plan: Plan): Promise<{ before: Numbers; after: N
     const lists = await listsAround(sql, days[0]!, days.at(-1)!);
     return { before: orderNumbers(lists, days), after: orderNumbers(movedLists(lists, new Map(plan.days.map((d) => [d.day, d.from!]))), days) };
   }
-  if (plan.game === 'codenames' || plan.game === 'draft' || isNewGame(plan.game)) return { before: {}, after: {} };
+  if (plan.game === 'codenames' || plan.game === 'draft' || plan.game === 'pistas' || plan.game === 'darts501' || isNewGame(plan.game)) return { before: {}, after: {} };
   const count = await COUNTS[plan.game](plan.madeAt.slice(0, 10));
   return { before: count(plan.days.map((d) => ({ day: d.day, content: d.before.content }))), after: count(plan.days.map((d) => ({ day: d.day, content: d.after.content }))) };
 }

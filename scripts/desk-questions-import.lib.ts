@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs';
 import type postgres from 'postgres';
 import { z } from 'zod';
 import { COUNTRY_META, buildPlayerPreview } from '../src/modules/harness/harness.local-desk.pure.js';
@@ -7,6 +8,8 @@ import { LOCAL_DESK_LOAD_LOCK } from './local-desk-load.lib.js';
 // migration 20261231290100) and as cards onto the checking page. Never into the question bank.
 
 export const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
+/** As the database gives it back, so that a file with capital letters finds its own questions again. */
+const uuid = z.string().uuid().toLowerCase();
 const line = (max: number) => z.string().trim().min(1).max(max);
 const everyLanguage = (max: number) => z.object(Object.fromEntries(LANGS.map((l) => [l, line(max)])) as Record<(typeof LANGS)[number], z.ZodString>).strict();
 
@@ -16,11 +19,16 @@ const quoteSchema = z.object({
   heading: z.string().trim().max(1000).optional(), columns: z.string().trim().max(1000).optional(),
   kind: z.string().optional(), section: z.string().optional(), table: z.string().optional(),
 }).strict();
+/** One quote as the card shows it: where it stands, the column names over a table row, the words. */
+const shown = (q: z.infer<typeof quoteSchema>) => [q.heading || q.title, q.columns, q.quote].filter(Boolean).join('\n');
+const passageOf = (quotes: ReadonlyArray<z.infer<typeof quoteSchema>>) => quotes.map(shown).join('\n\n');
+/** What harness.local_desk_questions.passage takes. A proof is never cut to fit. */
+const PASSAGE_MAX = 20_000;
 const difficulty = z.enum(['easy', 'medium', 'hard']);
 const questionSchema = z.object({
-  key: line(40), type: z.literal('moneyDrop'), market: z.string().refine((m) => Object.hasOwn(COUNTRY_META, m), 'no country of the desk'), id: z.string().uuid(), difficulty, why: line(500),
+  key: line(40), type: z.literal('moneyDrop'), market: z.string().refine((m) => Object.hasOwn(COUNTRY_META, m), 'no country of the desk'), id: uuid, difficulty, why: line(500),
   content: z.object({
-    id: z.string().uuid(), type: z.literal('mcq_single'), prompt: everyLanguage(400), difficulty, explanation: z.unknown().optional(),
+    id: uuid, type: z.literal('mcq_single'), prompt: everyLanguage(400), difficulty, explanation: z.unknown().optional(),
     payload: z.object({ type: z.literal('mcq_single'), options: z.array(z.object({ id: z.string().uuid(), text: everyLanguage(200), is_correct: z.boolean() }).strict()).length(4) }).strict(),
   }).strict(),
   quotes: z.array(quoteSchema).min(1).max(10),
@@ -30,8 +38,10 @@ const questionSchema = z.object({
   if (q.content.difficulty !== q.difficulty) wrong('its content has another difficulty');
   const { options } = q.content.payload;
   if (options.filter((o) => o.is_correct).length !== 1) wrong('not exactly one right option');
-  if (new Set(options.map((o) => o.id)).size !== 4) wrong('two options with one id');
+  if (new Set(options.map((o) => o.id.toLowerCase())).size !== 4) wrong('two options with one id');
   for (const l of LANGS) if (new Set(options.map((o) => o.text[l].toLocaleLowerCase())).size !== 4) wrong(`two options are the same in ${l}`);
+  const letters = [...passageOf(q.quotes)].length;
+  if (letters > PASSAGE_MAX) wrong(`its quotes with their headings have ${letters} letters together, the shelf takes ${PASSAGE_MAX}: leave out what proves nothing`);
   if (q.quotes[0] && q.quotes[0].quote.length < 20) wrong('its first quote is shorter than 20 letters: put the telling one first');
 });
 export type HandQuestion = z.infer<typeof questionSchema>;
@@ -62,7 +72,9 @@ export function readQuestions(raw: unknown): HandQuestion[] {
 }
 /** Pure: {"<id>": {"source": "passed", "blind": {"state": "failed", "by": "…", "note": "…"}, "language": "not done"}}, for exactly these questions. */
 export function readChecks(raw: unknown, questions: readonly HandQuestion[]): Map<string, HandChecks> {
-  const all = new Map(Object.entries(read(z.record(z.string().uuid(), checksOfOne), raw, 'The file of checks is not right'))) as Map<string, HandChecks>;
+  const double = twice(Object.keys((raw ?? {}) as object).map((id) => id.toLowerCase()));
+  if (double.length) throw new Error(`Twice in the file of checks: ${double.join(', ')}`);
+  const all = new Map(Object.entries(read(z.record(uuid, checksOfOne), raw, 'The file of checks is not right'))) as Map<string, HandChecks>;
   const missing = questions.filter((q) => !all.has(q.id)).map((q) => q.key);
   const strange = [...all.keys()].filter((id) => !questions.some((q) => q.id === id));
   if (missing.length || strange.length) throw new Error(`The checks are not of these questions.${missing.length ? ` Without checks: ${missing.join(', ')}.` : ''}${strange.length ? ` Of no question here: ${strange.join(', ')}.` : ''}`);
@@ -72,8 +84,6 @@ export function readChecks(raw: unknown, questions: readonly HandQuestion[]): Ma
 export interface ShelfRow { id: string; country: string; difficulty: string; state: 'written' | 'ready'; prompt: unknown; options: unknown; why_local: string; proof: unknown; passage: string; by_hand: { key: string; made_by: string; quotes: unknown[]; checks: HandChecks } }
 export interface CardRow { market: string; question_id: string; difficulty: string; sort_order: number; all_passed: boolean; has_failed: boolean; blocked_reason: string | null; blocked_reason_ka: string | null; preview_en: unknown; preview_ka: unknown; proof: unknown; checks: unknown }
 
-/** One quote as the card shows it: where it stands, the column names over a table row, the words. */
-const shown = (q: z.infer<typeof quoteSchema>) => [q.heading || q.title, q.columns, q.quote].filter(Boolean).join('\n');
 const SAID = { passed: ['Passed', 'passed'], failed: ['Failed', 'failed'], 'not done': ['Not done yet', 'open'] } as const;
 
 /** Pure: what the checks make of a question. `all_passed` is what the database calls ready. */
@@ -96,10 +106,10 @@ export function verdict(difficulty: HandQuestion['difficulty'], c: HandChecks) {
   };
 }
 
-/** Pure: the row of the shelf and the card. `place` keeps the order of the file, before what is on the page already. */
+/** Pure: the row of the shelf and the card. */
 export function rowsOf(q: HandQuestion, checks: HandChecks, place: number): { shelf: ShelfRow; card: CardRow } {
   const [first] = q.quotes;
-  const text = q.quotes.map(shown).join('\n\n');
+  const text = passageOf(q.quotes);
   const { checks: points, ...v } = verdict(q.difficulty, checks);
   const pages = q.quotes.map(({ url, title }) => ({ url, title })).filter((p, i, all) => all.findIndex((x) => x.url === p.url) === i);
   const as = { prompt: q.content.prompt, payload: q.content.payload } as unknown as Parameters<typeof buildPlayerPreview>[0];
@@ -122,8 +132,8 @@ const contentOf = (r: ShelfRow) => canonical([r.id, r.country, r.difficulty, r.p
 
 const undoSchema = z.object({
   version: z.literal(1), target: z.enum(['local', 'staging', 'production']), writtenAt: z.string(),
-  added: z.array(z.object({ id: z.string().uuid(), market: z.string(), content: z.string(), checks: z.unknown() }).strict()),
-  rechecked: z.array(z.object({ id: z.string().uuid(), market: z.string(), before: z.unknown(), after: z.unknown() }).strict()),
+  added: z.array(z.object({ id: uuid, market: z.string(), content: z.string(), checks: z.unknown() }).strict()),
+  rechecked: z.array(z.object({ id: uuid, market: z.string(), before: z.unknown(), after: z.unknown() }).strict()),
 }).strict();
 export type ImportUndo = z.infer<typeof undoSchema>;
 
@@ -165,7 +175,7 @@ export interface ImportResult { added: string[]; same: string[]; rechecked: stri
  * refused, and with it everything. `keep` gets the undo before anything is written.
  */
 export async function importQuestions(sql: postgres.Sql, questions: readonly HandQuestion[], checks: ReadonlyMap<string, HandChecks>, how: { write: boolean; target: ImportUndo['target']; expect?: number; keep?: (undo: ImportUndo) => void }): Promise<ImportResult> {
-  const rows = questions.map((q, i) => rowsOf(q, checks.get(q.id)!, i - questions.length));
+  const rows = questions.map((q) => rowsOf(q, checks.get(q.id)!, 0));
   const ids = questions.map((q) => q.id);
   const key = new Map(questions.map((q) => [q.id, q.key]));
   return transaction(sql, how.write, async (tx) => {
@@ -186,6 +196,9 @@ export async function importQuestions(sql: postgres.Sql, questions: readonly Han
     if (trouble.length) throw new Error(`Nothing is imported:\n  ${trouble.join('\n  ')}`);
 
     const added = rows.filter((r) => !there.has(r.shelf.id));
+    // In the order of the file, and before everything its country has, also what an import before this one put first.
+    const first = new Map((await tx<Array<{ market: string; first: number }>>`SELECT market, min(sort_order)::int AS first FROM harness.local_desk_cards GROUP BY 1`).map((r) => [r.market, r.first]));
+    for (const [i, { card }] of added.entries()) card.sort_order = Math.min(0, first.get(card.market) ?? 0) - added.length + i;
     const rechecked = rows.filter((r) => there.has(r.shelf.id) && canonical(there.get(r.shelf.id)!.by_hand.checks) !== canonical(r.shelf.by_hand.checks));
     const result: ImportResult = {
       added: added.map((r) => r.shelf.id), rechecked: rechecked.map((r) => r.shelf.id), same: ids.filter((id) => there.has(id) && !rechecked.some((r) => r.shelf.id === id)),
@@ -255,4 +268,27 @@ export async function undoImport(sql: postgres.Sql, raw: unknown, how: { write: 
     }
     return { removed: ids.length, rechecked: undo.rechecked.length };
   });
+}
+
+/**
+ * Whether the database itself has said that nothing was written: it refused, and with that the transaction is over. A line that
+ * broke, a server that went down or a pooler that lost its server say nothing of the kind, whatever their code looks like.
+ */
+export function refusedByDatabase(error: unknown): boolean {
+  const { name, code } = (error ?? {}) as { name?: string; code?: unknown };
+  return name === 'PostgresError' && typeof code === 'string' && code !== '40003' && /^(?:(?:22|23|25|40|42|44|54|55|P0)[0-9A-Z]{3}|57014)$/.test(code);
+}
+
+/**
+ * How the script speaks to the database. With DATABASE_CA (the certificate of its issuer, as text or as a file) the server has
+ * to prove who it is. Without it the line is only encrypted, as it always was, and `say` says so. One that cannot be read stops
+ * the script: whoever sets it wants the proof.
+ */
+export function lineTo(kind: 'local' | 'staging' | 'production', env: NodeJS.ProcessEnv = process.env): { ssl: false | 'require' | { ca: string; rejectUnauthorized: true }; say: string | null } {
+  if (kind === 'local') return { ssl: false, say: null };
+  const set = env.DATABASE_CA?.trim();
+  if (!set) return { ssl: 'require', say: 'The line is encrypted, but nobody checks that it is really the database that answers: DATABASE_CA is not set (the CA certificate from the Supabase settings, as text or as a file).' };
+  const ca = set.includes('-----BEGIN') ? set.replaceAll('\\n', '\n') : existsSync(set) ? readFileSync(set, 'utf8') : '';
+  if (!/-----BEGIN CERTIFICATE-----[^]+-----END CERTIFICATE-----/.test(ca)) throw new Error('DATABASE_CA is neither a certificate nor a file with one');
+  return { ssl: { ca, rejectUnauthorized: true }, say: null };
 }

@@ -764,6 +764,12 @@ export async function warnThin(tx: Db, off: readonly string[]): Promise<void> {
   }
 }
 
+/** Those of these Kick Off copies whose question is not in the games now. (A copy's id is made from its question's: all that are off are read once, for all of them.) */
+async function questionsOff(tx: Db, copies: readonly string[]): Promise<Set<string>> {
+  const rows = await tx<Array<{ item_id: string }>>`SELECT m.item_id FROM (SELECT unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions WHERE type IN ('mcq_single', 'true_false') AND status <> 'published') m WHERE m.item_id = ANY(${copies as string[]}::text[])`;
+  return new Set(rows.map((r) => r.item_id));
+}
+
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
 async function settle(round: Round): Promise<void> {
   await sql.begin(async (t) => {
@@ -852,6 +858,7 @@ async function settle(round: Round): Promise<void> {
     };
     const POOR = 'The quality judge does not call it good as it reads now';
     let writerLeft: boolean | undefined;
+    let offInBank: Set<string> | undefined;
     for (const r of results) {
       // Turned down for its quality alone: no check is kept, so a better judgement later brings it back.
       const poor = r.outcome === 'added' && !goodEnough(r.asked);
@@ -881,9 +888,8 @@ async function settle(round: Round): Promise<void> {
           AND (checker = 'person' OR verdict NOT IN ('ok', 'unsure')) AND NOT (checker = ANY(${[...DAILY]}::text[]))`;
         const [twin] = await tx`SELECT 1 FROM room_pool WHERE game = ${GAME} AND enabled AND item_id <> ${r.asked.id}
           AND zone_prompt_key(payload->'prompt'->>'en') = zone_prompt_key(${String((r.asked.candidate.payload.prompt as Record<string, unknown> | undefined)?.en ?? '')})`;
-        // Its question was taken off meanwhile, by a person or the Question Checker: a load of the pool may have put the copy on the list again.
-        const [off] = await tx`SELECT 1 FROM harness.question_watch w JOIN questions q ON q.id = w.question_id WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND ${r.asked.id} IN (${kickOffPoolId(sql`w.question_id`)}, ${kickOffStatPoolId(sql`w.question_id`)})`;
-        if (off) r.turnedDownWhy = 'Its question was taken out of the games';
+        // Its question is off, whoever took it off: a load of the pool may have put the copy on the list again.
+        if ((offInBank ??= await questionsOff(tx, results.flatMap((x) => (x.asked.candidate?.pooled ? [x.asked.id] : [])))).has(r.asked.id)) r.turnedDownWhy = 'Its question was taken out of the games';
         else if (!waiting) r.turnedDownWhy = 'No longer waiting for the daily check (taken out of the pool load, or decided by a person)';
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';

@@ -17,7 +17,7 @@ it('pauses inside a question with hundreds of answers, and says the same as in o
   const steps = problemSteps('q', content);
   let step = steps.next();
   while (!step.done) { pauses += 1; step = steps.next(); }
-  expect(pauses).toBeGreaterThanOrEqual(16);
+  expect(pauses).toBeGreaterThanOrEqual(24);
   expect(step.value).toEqual([]);
   expect(problemsOf('q', content)).toEqual([]);
 });

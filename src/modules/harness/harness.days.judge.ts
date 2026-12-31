@@ -27,6 +27,10 @@ export const AGENT = 'day-judge';
 const GIVE_UP_HOURS = 24;
 /** Readings of one game in 24 hours, and the wait after one that came to nothing: a judge who likes nothing must not cost more every round. */
 export const READINGS_A_DAY = 8;
+/** Readings of stored days that today's facts call wrong: one day each, so they are counted apart and take nothing from the days that are missing. */
+const MISTAKES_A_DAY = 24;
+/** How the `seen` of such a reading begins. */
+export const MISTAKE = 'mistake:';
 const REST_HOURS = 3;
 const SWITCHED_OFF = 'HQ stopped storing this game';
 /** Made this many times, a day may keep one weak puzzle rather than stay empty, once players are this near to it. One that looks untrue never passes. */
@@ -217,7 +221,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   const open = await openReading(tx, game);
   if (!open) {
     const [lately] = await tx<Array<{ n: number; rests: boolean }>>`
-      SELECT (count(*) FILTER (WHERE created_at > now() - interval '24 hours'))::int AS n,
+      SELECT (count(*) FILTER (WHERE created_at > now() - interval '24 hours' AND NOT starts_with(seen, ${MISTAKE})))::int AS n,
              coalesce(bool_or(status = 'failed' AND error IS DISTINCT FROM ${SWITCHED_OFF} AND finished_at > now() - make_interval(hours => ${REST_HOURS})), false) AS rests
         FROM harness.day_readings WHERE game = ${game} AND created_at > now() - interval '48 hours'`;
     if (lately!.rests || lately!.n >= READINGS_A_DAY) return { store: [], make: null };
@@ -268,10 +272,11 @@ export async function toMake(tx: Db, game: string, maker: DayMaker, days: readon
 }
 
 /** Whether the judge has room for a reading of stored days: none open, and some left today for the days that are missing. */
-export async function hasRoom(tx: Db, game: string): Promise<boolean> {
+export async function hasRoom(tx: Db, game: string, mistake = false): Promise<boolean> {
   const [row] = await tx<Array<{ open: boolean; n: number }>>`
-    SELECT coalesce(bool_or(status = 'reading'), false) AS open, (count(*) FILTER (WHERE created_at > now() - interval '24 hours'))::int AS n FROM harness.day_readings WHERE game = ${game}`;
-  return !row!.open && row!.n < READINGS_A_DAY - 2;
+    SELECT coalesce(bool_or(status = 'reading'), false) AS open,
+           (count(*) FILTER (WHERE created_at > now() - interval '24 hours' AND starts_with(seen, ${MISTAKE}) = ${mistake}))::int AS n FROM harness.day_readings WHERE game = ${game}`;
+  return !row!.open && row!.n < (mistake ? MISTAKES_A_DAY : READINGS_A_DAY - 2);
 }
 export const openReadingId = async (tx: Db, game: string): Promise<string | null> => (await openReading(tx, game))?.id ?? null;
 

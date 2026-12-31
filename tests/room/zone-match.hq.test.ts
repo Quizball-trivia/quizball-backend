@@ -49,7 +49,7 @@ describe('Kick Off in HQ', () => {
     h.rows = [
       question('a', 1, { prompt: { ...L('Look at the badge in the picture'), ka: '' } }),
       question('a', 2, { correctIndex: 7 }),
-      question('a', 3, { prompt: L('The same?') }), question('b', 4, { prompt: L('the same') }),
+      question('a', 3, { prompt: L('The same?') }), question('b', 4, { prompt: L('The Same') }),
       question('a', 5, { correctIndex: 9 }, false),
     ];
     const { problems } = await kickOffHq.overview();

@@ -30,6 +30,8 @@ async function scopedTransaction(sql, fn, { readOnly = false } = {}) {
     // A transaction lock serializes chunks without pinning a cloud connection
     // through operator pauses. The row receipts make retries idempotent.
     if (!readOnly) await tx`SELECT pg_advisory_xact_lock(20260919,33342)`;
+    // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+    if (!readOnly) await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
     return fn(tx);
   });
 }

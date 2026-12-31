@@ -10,6 +10,7 @@ import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
+import { factDays, type FactDays } from './harness.fact-days.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
 import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
@@ -269,6 +270,10 @@ export const harnessController = {
   async receiveFootball(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The football database does not live on this machine');
     res.json(await footballDatabase.receive(req.validated.body as FootballCopy));
+  },
+  /** A machine: which stored boards the match records call wrong. Only from the computer they live on (watchMachineAuth). */
+  async receiveFactDays(req: Request, res: Response): Promise<void> {
+    res.json(await factDays.receive(req.validated.body as FactDays));
   },
   /** A machine: one day of refused answers, read again. Only from the computer the check runs on. */
   async receiveRefused(req: Request, res: Response): Promise<void> {

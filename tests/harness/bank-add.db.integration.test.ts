@@ -17,7 +17,7 @@ const { contentHash, englishHash } = await import('../../src/modules/room/conten
 
 const LANGS = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 const OWN: Record<string, string> = { ka: 'მთვარე', ru: 'Луна', el: 'Φεγγάρι', ar: 'القمر' };
-const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} ${en}` : en]));
+const L = (en: string) => Object.fromEntries(LANGS.map((l) => [l, OWN[l] ? `${OWN[l]} “${en}”` : en]));
 const CAT = '77777777-7777-4777-8777-777777777778';
 const OTHER = '77777777-7777-4777-8777-777777777779';
 const category = { id: CAT, name: L('Moon League'), imageUrl: null, icon: null };

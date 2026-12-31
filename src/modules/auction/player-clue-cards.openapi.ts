@@ -77,7 +77,7 @@ export function registerPlayerClueCardsOpenApi(registry: OpenAPIRegistry): void 
     security: [{ bearerAuth: [] }],
     body: bulkUpdateStatusRequestSchema,
     responses: {
-      200: { description: 'Number of updated cards', schema: z.object({ updated: z.number() }) },
+      200: { description: 'Number of updated cards', schema: z.object({ updated: z.number(), refused: z.array(z.object({ id: z.string(), why: z.string() })) }) },
       401: { description: 'Not authenticated', schema: errorResponseSchema },
       403: { description: 'Not an admin', schema: errorResponseSchema },
     },

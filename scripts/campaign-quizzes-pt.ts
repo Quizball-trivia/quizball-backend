@@ -452,6 +452,8 @@ async function apply() {
     await write(async (tx) => {
       await tx`SET LOCAL lock_timeout = '2s'`;
       await tx`SET LOCAL statement_timeout = '30s'`;
+      // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+      await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
       // Quiz Page questions are guarded by trg_protect_campaign_quiz_manual_question; this is the CMS's own transaction-local switch.
       await tx`SELECT set_config('quizball.campaign_quiz_write', 'on', true)`;
       // Fresh rows, so a long run never writes back JSON that was edited meanwhile.

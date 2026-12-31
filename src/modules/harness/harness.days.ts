@@ -1,10 +1,12 @@
 import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { BROKEN_NOTE } from '../questions/broken-words.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addDays, dayNumber } from '../pistas/pistas.days.js';
 import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
 import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js';
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
+import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
@@ -137,6 +139,9 @@ export function storedRound(checked: CheckedRound, localized: LocalizedRound, ch
   const third = foot ?? decade ?? ((checked.foot === 'left' || checked.foot === 'right') ? chip('foot', checked.foot) : null);
   if (!third) return fail('no wording for the foot or the decade');
   const profile = third.kind === 'foot' ? [third, confed, position] : [confed, position, third];
+  // The chips come from older days: they are read with the rest.
+  const broken = brokenTexts({ display, facts, profile })[0];
+  if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   const accepted = [...new Set([...checked.accepted, ...(Array.isArray(localized.accepted) ? localized.accepted : []), ...Object.values(display)].map((a) => (typeof a === 'string' ? a.trim() : '')).filter((a) => normalizeAnswer(a).length > 0))];
   return {
     ok: true as const,
@@ -188,7 +193,7 @@ async function storing(game: DayGame, db: Db = sql, held = false): Promise<boole
 type Answer = { display: string[]; accepted: string[] };
 
 /** Every footballer a daily answer may not be: the ones in stored days, and the ones in the duel pool. */
-async function takenPlayers(db: Db): Promise<Answer[]> {
+export async function takenPlayers(db: Db): Promise<Answer[]> {
   const stored = await db<Array<{ answer: { display?: Record<string, string>; accepted?: string[] } }>>`
     SELECT r->'answer' AS answer FROM public.pistas_days d, jsonb_array_elements(d.rounds) AS r`;
   const [pool] = await db<Array<{ present: boolean }>>`SELECT to_regclass('public.duel_pool') IS NOT NULL AS present`;
@@ -252,7 +257,9 @@ async function assemble(game: DayGame): Promise<string[]> {
         SELECT id, number, game, status, difficulty, subject, checked, localized, note, used_on, created_at, updated_at
           FROM harness.day_rounds WHERE game = ${game} AND status = 'ready' ORDER BY updated_at, number FOR UPDATE`;
       const drop = async (row: { id: string }, why: string) => {
-        await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
+        // A word that looks broken can be a false stop: the round stays, with the reason, until the word is allowed (words.allowed) or corrected.
+        if (why.includes(BROKEN_NOTE)) await tx`UPDATE harness.day_rounds SET note = ${why.slice(0, 1000)} WHERE id = ${row.id} AND note IS DISTINCT FROM ${why.slice(0, 1000)}`;
+        else await tx`UPDATE harness.day_rounds SET status = 'dropped', note = ${why.slice(0, 1000)}, updated_at = now() WHERE id = ${row.id}`;
       };
       // Minuto: a round is one goal, stored through Minuto's own seed.
       if (game === 'minuto') {
@@ -417,12 +424,17 @@ export function minutoOrder(
   return { easy: first.easy + rest.easy, medium: first.medium + rest.medium, hard: first.hard + rest.hard };
 }
 
+/** Orders for a stored day that has to change a footballer, in any seven days, when hurt.pistas_orders does not say otherwise. Rounds that fail or are dropped count like the others: this is what bounds the AI calls. */
+const REPLACING_A_WEEK = 3;
+
 /** Orders more rounds when days are missing and too few rounds are on their way. Returns how many were asked for. */
 async function order(game: DayGame, by: string): Promise<number> {
   const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);
   const maxOpen = await policyNumber(`days.${game}.max_open_rounds`, DAY_GAMES[game].maxOpen);
   const short = Math.max(0, ahead - (await daysLeft(game)));
-  let missing = short;
+  // A stored day with an old mistake waits for another footballer (harness.days.clues.ts): then one day's worth is kept coming.
+  const waits = game === 'pistas' && short === 0 && (await storing(game)) && (await sql`SELECT 1 FROM harness.hurt_days WHERE game = 'pistas' AND state = 'asked' LIMIT 1`).length > 0;
+  let missing = waits ? 1 : short;
   // Minuto: only the days its candidates can still make are ordered for, counting medium goals that take easy places
   // once easy runs out (the last easy candidates are still ordered first).
   let left: Record<PistasDifficulty, number> | null = null;
@@ -454,10 +466,18 @@ async function order(game: DayGame, by: string): Promise<number> {
     const want = roundsToOrder(missing, open, maxOpen, DAY_GAMES[game].perDay);
     const total = want.easy + want.medium + want.hard;
     if (total <= 0) return 0;
+    if (waits) {
+      const most = await policyNumber('hurt.pistas_orders', REPLACING_A_WEEK, tx, true);
+      const [had] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = ${game} AND input->'replaces' = 'true'::jsonb AND created_at > now() - interval '7 days'`;
+      if (had.n >= most) {
+        await onceADay(tx, 'warn', `${DAY_GAMES[game].label}: a stored day has to change a footballer and none is ready, but no more are asked for: ${had.n} of ${most} such orders in the last 7 days`);
+        return 0;
+      }
+    }
     await tx`
       INSERT INTO harness.jobs (kind, agent_slug, priority, input)
-      VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: await takenNames(tx, game), today: new Date().toISOString().slice(0, 10) } as never)})`;
-    await event(tx, 'info', `${DAY_GAMES[game].label}: ${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
+      VALUES ('round_plan', ${WRITER}, 3, ${sql.json({ game, want, taken: await takenNames(tx, game), today: new Date().toISOString().slice(0, 10), ...(waits && { replaces: true }) } as never)})`;
+    await event(tx, 'info', `${DAY_GAMES[game].label}: ${waits ? 'a stored day has to change a footballer' : `${missing} day${missing === 1 ? '' : 's'} short of ${ahead} ahead`}, asked for ${total} ${DAY_GAMES[game].unit}${total === 1 ? '' : 's'} (${want.easy} easy, ${want.medium} medium, ${want.hard} hard), by ${by}`);
     return total;
   });
 }

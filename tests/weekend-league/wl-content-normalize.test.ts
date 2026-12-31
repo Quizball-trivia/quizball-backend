@@ -5,6 +5,7 @@ import {
   expandAcceptedAnswers,
   normalizeText,
   wlShapeIssues,
+  wlWordIssues,
 } from '../../src/modules/weekend-league/wl-content-normalize.js';
 import { findCrestClub } from '../../src/modules/weekend-league/wl-crest-registry.js';
 import { isForbiddenHostname, isPrivateAddress } from '../../src/modules/weekend-league/wl-content-net.js';
@@ -45,6 +46,14 @@ describe('expandAcceptedAnswers', () => {
     const out = expandAcceptedAnswers({ en: 'Neymar Junior', ka: 'ნეიმარი' });
     expect(out).not.toContain('Junior');
     expect(out).toContain('Neymar');
+  });
+});
+
+describe('wlWordIssues', () => {
+  it('refuses a row with a word half in another alphabet and says where', () => {
+    const row = { prompt: { en: 'Who is it?', ka: 'ვინ არის?' }, payload: { clues: [{ content: { en: 'I play for Lunara.', ka: 'ლუნaრაში ვთამაშობ.' } }] } };
+    expect(wlWordIssues(row)).toEqual([{ code: 'broken_word', severity: 'error', message: expect.stringMatching(/^payload\.clues\[0\]\.content\.ka: .*"ლუნaრაში"/) }]);
+    expect(wlWordIssues({ prompt: row.prompt })).toEqual([]);
   });
 });
 

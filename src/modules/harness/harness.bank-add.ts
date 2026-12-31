@@ -82,8 +82,9 @@ async function putIn(tx: Db, ready: readonly Ready[], done: ReadonlyMap<string, 
 }
 
 /**
- * Adds every such question inside the caller's transaction, at most `max` to a category. The long texts are read first
- * and their bank rows held, only then come the locks every publisher waits for; whatever decides is read under them.
+ * Adds every such question inside the caller's transaction, at most `max` to a category. The long texts are read first,
+ * without a lock; then come the locks every publisher waits for, and only after them the bank rows are held, those nobody
+ * wrote to since they were read (the other way round this and a correction could wait for each other).
  * `notThere`: judged good, in a category Kick Off does not have.
  */
 export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; max?: number }): Promise<{ categories: CategoryAdd[]; notThere: number }> {
@@ -96,13 +97,17 @@ export async function addFromBank(tx: Db, { run, max = ENOUGH }: { run: string; 
     SELECT id::text AS id, category_id::text AS category_id FROM questions WHERE type = 'mcq_single' AND status = 'published'` : []).filter((q) => good.has(poolIdOf(q.id)));
   // One nobody agreed with stays out whatever it says (loadable), so its text is not read.
   const agreed = waiting.filter((q) => good.get(poolIdOf(q.id))! > 0);
-  const read = agreed.length ? await tx<BankRow[]>`
-    SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
-     WHERE q.id = ANY(${agreed.map((q) => q.id)}::uuid[]) AND ${rankedBankSql(true).open} ORDER BY q.id
-       -- Held until they are in the pool: an edit of one waits, then is a new version.
-       FOR SHARE OF q, qp` : [];
+  // (`at`: who wrote the two rows last.)
+  const texts = agreed.length ? await tx<Array<BankRow & { at: string }>>`
+    SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload, q.xmin::text || ' ' || qp.xmin::text AS at FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+     WHERE q.id = ANY(${agreed.map((q) => q.id)}::uuid[]) AND ${rankedBankSql(true).open} ORDER BY q.id` : [];
 
   await takeLocks(tx);
+  // Held until they are in the pool: an edit of one waits, then is a new version. One edited since it was read is left for the next load.
+  const same = new Map((texts.length ? await tx<Array<{ id: string; at: string }>>`
+    SELECT q.id, q.xmin::text || ' ' || qp.xmin::text AS at FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+     WHERE q.id = ANY(${texts.map((r) => r.id)}::uuid[]) AND ${rankedBankSql(true).open} ORDER BY q.id FOR SHARE OF q, qp` : []).map((r) => [r.id, r.at]));
+  const read = texts.filter((r) => same.get(r.id) === r.at);
   const pool = new Map((await tx<Array<{ id: string; category: Record<string, unknown>; prompts: string[] }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category' ORDER BY item_id))[1] AS category, array_agg(payload->'prompt'->>'en') AS prompts FROM room_pool
      WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] AND payload->'category'->>'id' ~ '^[0-9a-f-]{36}$' GROUP BY 1`).map((c) => [c.id, c]));

@@ -141,10 +141,12 @@ export const deskOrders = {
   async create(body: LocalDeskCreateOrderBody, actor: Actor) {
     await assertOpen(actor);
     assertCountry(body.market);
-    await assertMaker(body.game);
+    // Asked before the lock, and of weight only for a new order: one that is there already is there, whoever is away now.
+    const nobody = await assertMaker(body.game).then(() => null, (error: unknown) => error);
     const id = await locked(async (db) => {
       const [had] = await db<Array<{ id: string }>>`SELECT id FROM harness.local_desk_orders WHERE editor_id = ${actor.id}::uuid AND request_key = ${body.requestKey}::uuid`;
       if (had) return had.id;
+      if (nobody) throw nobody;
       await assertRoom(db, body.market, body.count);
       return place(db, actor, { market: body.market, count: body.count, difficulty: body.difficulty, topic: body.topic, note: body.note, key: body.requestKey });
     });

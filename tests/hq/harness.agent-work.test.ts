@@ -55,6 +55,11 @@ describe('one line per agent', () => {
   it('says why when the latest one failed', () => {
     expect(workOf(agents, [row({}), row({ status: 'failed', jobs: 2, n: 0 })], [last({ status: 'failed', error: 'usage limit' })], [], [])[0]).toMatchObject({ failed: 2, failing: 'The AI account had reached its limit' });
     // Also days later, when nothing ran since.
+    // Its next try waits for an AI account: that is no fault, whatever the last one said. With one job that does not wait for it, it is.
+    const queued = (seatless: boolean) => [{ agent: 'fact-checker', n: 1, seatless }];
+    expect(workOf(agents, [], [last({ status: 'failed', error: 'exit 1' })], [], queued(true))[0]!.failing).toMatch(/\blimit\b.*goes on by itself/);
+    expect(workOf(agents, [], [last({ status: 'failed', error: 'exit 1' })], [], queued(false))[0]!.failing).not.toMatch(/goes on by itself/);
+    expect(workOf(agents, [], [last()], [], queued(true))[0]!.failing).toBeNull();
     expect(workOf(agents, [], [last({ status: 'failed', error: 'usage limit' })], [], [])).toMatchObject([{ failed: 0, failing: 'The AI account had reached its limit', lastAt: at.toISOString() }]);
   });
 

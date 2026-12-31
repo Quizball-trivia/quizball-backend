@@ -39,19 +39,21 @@ const BANK_KINDS = new Set(['plan', 'make', 'fact_check', 'quality_judge', 'loca
 export const gameOf = (j: Pick<OpenJob, 'kind' | 'game' | 'line'>): string | null =>
   BANK_KINDS.has(j.kind) || j.kind === 'content_check' || j.kind === 'content_write' ? 'zone-match' : j.kind === 'show_check' ? 'orshabatoba' : gameKey(j.game);
 
+/** Its last try failed and the next one waits for room: nothing is broken. (HQ's page knows it by the word "limit".) */
+const NO_ACCOUNT = 'Its AI accounts are at their limit. It goes on by itself when one is free';
 /** Pure: the counted rows as one line per agent. */
-export function workOf(agents: ReadonlyArray<Pick<AgentNow, 'slug' | 'provider' | 'model' | 'used' | 'usedProvider'>>, ended: readonly EndedRow[], lasts: readonly LastRow[], open: readonly NowRow[], queued: ReadonlyArray<{ agent: string; n: number }>): AgentWork[] {
+export function workOf(agents: ReadonlyArray<Pick<AgentNow, 'slug' | 'provider' | 'model' | 'used' | 'usedProvider'>>, ended: readonly EndedRow[], lasts: readonly LastRow[], open: readonly NowRow[], queued: ReadonlyArray<{ agent: string; n: number; /** All of them wait for an AI account with room. */ seatless?: boolean }>): AgentWork[] {
   return agents.flatMap((a): AgentWork[] => {
     const mine = ended.filter((r) => r.agent === a.slug);
     const now = open.filter((j) => j.agent === a.slug);
-    const waits = queued.find((q) => q.agent === a.slug)?.n ?? 0;
+    const { n: waits = 0, seatless = false } = queued.find((q) => q.agent === a.slug) ?? {};
     const last = lasts.find((r) => r.agent === a.slug);
     if (!mine.length && !now.length && !waits && !last) return [];
     return [{
       agent: a.slug, ...modelNow(a), queued: waits,
       now: now.map((j) => ({ id: j.id, doing: doing(j), game: gameOf(j), since: j.since.toISOString() })),
       made: madeOf(mine.filter((r) => r.status === 'done')), failed: mine.filter((r) => r.status === 'failed').reduce((t, r) => t + r.jobs, 0),
-      lastAt: last?.at.toISOString() ?? null, failing: last?.status === 'failed' ? whyFailed(last.error) || 'No reason was kept' : null,
+      lastAt: last?.at.toISOString() ?? null, failing: last?.status !== 'failed' ? null : seatless ? NO_ACCOUNT : whyFailed(last.error) || 'No reason was kept',
     }];
   });
 }
@@ -99,7 +101,7 @@ async function work(now: Date): Promise<AgentsWork> {
         FROM harness.jobs j LEFT JOIN harness.items i ON i.id = j.item_id LEFT JOIN harness.briefs b ON b.id = j.brief_id
         LEFT JOIN categories c ON c.id = coalesce(i.category_id, b.category_id) LEFT JOIN harness.day_rounds d ON d.id = j.day_round_id
        WHERE j.status = 'running' AND j.lease_until > now() AND j.kind = ANY(${WORK_KINDS}) ORDER BY j.started_at DESC LIMIT 40`,
-    () => sql<Array<{ agent: string; n: number }>>`SELECT agent_slug AS agent, count(*)::int AS n FROM harness.jobs WHERE status = 'queued' AND kind = ANY(${WORK_KINDS}) GROUP BY 1`,
+    () => sql<Array<{ agent: string; n: number; seatless: boolean }>>`SELECT agent_slug AS agent, count(*)::int AS n, bool_and(coalesce(error, '') LIKE 'waiting for an account%') AS seatless FROM harness.jobs WHERE status = 'queued' AND kind = ANY(${WORK_KINDS}) GROUP BY 1`,
     agentsNow,
   ], 2);
   const list = workOf(agents, ended, lasts, open, queued);

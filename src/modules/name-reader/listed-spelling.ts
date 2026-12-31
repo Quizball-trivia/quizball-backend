@@ -1,4 +1,5 @@
-import { holdersOfText, MAX_RESPACED_LETTERS, type FootballerNames } from '../footballers/footballers.names.js';
+import { holdersOfText, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
+import { earFor, heardAsName } from './name-ear.js';
 import { isNoTeamName } from './name-teams.js';
 import { compact, normalizeAnswer } from './name-text.js';
 
@@ -18,9 +19,15 @@ export function hasRun(name: string, key: string): boolean {
   });
 }
 
+/** The same, and for a key in other letters also when it is just how a Latin name or any words of it in a row sound: few men have every name in every script. */
+export function mayBePartOfName(name: string, key: string): boolean {
+  if (isPartOfName(name, key)) return true;
+  const sound = earFor(key);
+  const words = sound ? normalizeAnswer(name).split(' ') : [];
+  return words.some((_, from) => words.slice(from).some((__, to) => heardAsName(sound!, words.slice(from, from + to + 1).join(''), 0) !== null));
+}
+
 export interface ListedAsk<T> {
-  /** `spelled`: his everywhere. `inPlace`: his only where he is a right answer, so only for a game that has them all at hand. */
-  from: 'spelled' | 'inPlace';
   /** The game itself makes nothing at all of a text: not several men, not a first name alone, not somebody who is wrong here. */
   unread: (text: string) => boolean;
   /** Whom of the question these footballers are, used ones too. */
@@ -30,24 +37,50 @@ export interface ListedAsk<T> {
 }
 
 /**
- * The one rule by which every game takes a text for a listed spelling of somebody, asked last. The text is brought to one
- * form (no spaces, hyphens, dots, capitals, accents) and that form alone is measured, looked up and compared, so no spacing
- * says more than the plain text. Null when it is short, when it means two men of the question or is also a name of another
- * one, when it is somebody else's whole name, and when the game makes anything of it, as typed or in that form.
+ * The one rule by which a game takes a text for a spelling that is somebody's everywhere, asked last. The text is brought to
+ * one form (no spaces, hyphens, dots, capitals, accents) and that form alone is measured, looked up and compared, so no
+ * spacing says more than the plain text. Null when it is short, when it means two men of the question or is also a name of
+ * another one, when it is somebody else's whole name, and when the game makes anything of it, as typed or in that form.
  */
-export function listedSpelling<T>(names: FootballerNames | null, given: string, { from, unread, mine, called }: ListedAsk<T>): T | null {
+export function listedSpelling<T>(names: FootballerNames | null, given: string, { unread, mine, called }: ListedAsk<T>): T | null {
   const key = compact(normalizeAnswer(given));
   if (!names || key.length < LISTED_MIN_LETTERS) return null;
-  const own = names[from]?.(key) ?? [];
+  const own = names.spelled?.(key) ?? [];
   if (own.length === 0) return null;
-  // His only here: never a team's name, nor a text too long to tell whose name it is without its spaces.
-  if (from === 'inPlace' && (key.length > MAX_RESPACED_LETTERS || !isNoTeamName(given))) return null;
   const his = new Set(mine(own));
   if (his.size !== 1) return null;
   const [him] = his;
   for (const other of called(key)) if (other !== him) return null;
-  // Whoever else the text is listed for here is not on the list, but it may still be his name, or his everywhere.
+  // Whoever else the text is listed for here is not on the list, but it may still be his name.
   const records = new Set(own.filter((pid) => [...mine([pid])].includes(him!)).flatMap((pid) => names.player?.(pid)?.records ?? [pid]));
-  if ([...names.holders(given), ...holdersOfText(names, key), ...(from === 'inPlace' ? names.spelled?.(key) ?? [] : [])].some((pid) => !records.has(pid))) return null;
+  if ([...names.holders(given), ...holdersOfText(names, key)].some((pid) => !records.has(pid))) return null;
   return unread(given) && unread(key) ? him! : null;
+}
+
+export interface InPlaceAsk<T> {
+  /** Whom of the question these footballers are, used ones too. */
+  mine: (pids: readonly string[]) => Iterable<T>;
+  /**
+   * Whom of the question the text, or its one form, may mean as well, used ones too: called so in whole or in part, or read
+   * so by the game. Left out where every man of the question is as right as the next and it does not matter who is meant.
+   */
+  others?: (key: string) => Iterable<T>;
+}
+
+/**
+ * Whom of a question a text means that is listed as his only in a question he answers ("Olo" of Olo Varnik). Two readers
+ * said that there it means him, so whoever else in the world is called so does not stop it: only somebody who may be the
+ * answer of this very question does, for then nobody knows who is meant. Nobody for two letters, for a team's name, and
+ * while the names the text is read with, or the clubs, are not loaded: every server must say the same.
+ */
+export function listedInPlace<T>(names: FootballerNames | null, given: string, { mine, others }: InPlaceAsk<T>): T[] {
+  // (The lookup comes first: it is all that nearly every refused text costs.)
+  const own = names?.inPlace?.(given) ?? [];
+  const key = own.length === 0 ? '' : compact(normalizeAnswer(given));
+  if (!names || key.length < LISTED_MIN_LETTERS || namesPending(names, given) || !isNoTeamName(given)) return [];
+  // Asking for the Russian names is what loads them.
+  if (scriptOf(given) === 'cyrillic' && names.russian?.() === false) return [];
+  const his = [...new Set(mine([...new Set(own.flatMap((pid) => names.player?.(pid)?.records ?? [pid]))]))];
+  if (!others || his.length === 0) return his;
+  return his.length === 1 && [...others(key)].every((other) => other === his[0]) ? his : [];
 }

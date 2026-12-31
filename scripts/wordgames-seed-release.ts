@@ -13,6 +13,7 @@ import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { checkRelease } from '../src/modules/footballers/footballers.seed.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { brokenNames, stopAt } from '../src/modules/questions/check-words.js';
 
 const SEED_BATCH = 2_000;
 
@@ -43,6 +44,8 @@ async function main(): Promise<void> {
     throw new Error(`${args.file}: unreadable or not JSON`);
   }
   const { file, fingerprint } = checkRelease(raw);
+  // Plain names, no texts by language: both are shown to players.
+  await stopAt(target, () => brokenNames(args.file!, file.players.map((p) => ({ id: p.pid, names: [p.name, p.game] }))));
   const { id, matcherVersion } = file.release;
   console.log(`word game release ${id}: ${file.players.length} footballers, matcher ${matcherVersion}, fingerprint ${fingerprint} -> ${target.label}`);
   if (!args.write) {

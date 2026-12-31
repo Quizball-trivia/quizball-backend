@@ -20,7 +20,7 @@ import { judgeNow, NOW_WAIT_MS, settleLater, type JudgeOptions } from './sky-sho
 import { createLookups, type Lookup } from './sky-shot.lookups.js';
 import { answerKey, buildMatcher, type Matcher } from './sky-shot.match.js';
 import * as rules from './sky-shot.rules.js';
-import { buildDays } from './sky-shot.seed.js';
+import { buildDays, type BuildOutcome } from './sky-shot.seed.js';
 import { STREAK_WINDOW_DAYS, streakOf, type Streak } from './sky-shot.streak.js';
 
 const SETTLE_BATCH = 100;
@@ -331,14 +331,18 @@ export async function keepDaysAhead(): Promise<number> {
   if (outcome.built > 0) {
     skyShotContent.invalidate();
     logger.info({ built: outcome.built, from: outcome.from, through: outcome.through }, 'Sky Shot days built ahead');
-  } else if (outcome.ready > 0 && outcome.ready < rules.KICKS_PER_DAY) {
-    logger.warn({ ready: outcome.ready }, 'Sky Shot library has too few reviewed questions for another day');
   }
-  // stored is -1 when every day ahead is there already.
-  if (outcome.built) makerRan('sky-shot-days', 'ok', `Added ${outcome.built} ${outcome.built === 1 ? 'day' : 'days'}`);
-  else if (outcome.stored === -1) makerRan('sky-shot-days', 'ok', `All ${config.SKY_SHOT_DAYS_AHEAD} days ahead are ready`);
-  else makerRan('sky-shot-days', 'nothing', `Not enough ready questions for the next day: ${outcome.ready} of ${rules.KICKS_PER_DAY}`);
+  if (outcome.missing > 0) logger.info({ left: outcome.left, missing: outcome.missing }, 'Sky Shot library has too few reviewed questions for all days ahead');
+  makerRan('sky-shot-days', outcome.built || outcome.missing === 0 ? 'ok' : 'nothing', sayDays(outcome, config.SKY_SHOT_DAYS_AHEAD));
   return outcome.built;
+}
+
+/** Pure: what HQ hears of a round: what was added, how many of the days it should keep are there, and what the rest waits for. */
+export function sayDays({ built, left, missing }: Pick<BuildOutcome, 'built' | 'left' | 'missing'>, ahead: number): string {
+  const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`;
+  const added = built ? `Added ${days(built)}. ` : '';
+  if (missing === 0) return `${added}All ${ahead} days ahead are ready`;
+  return `${added}${ahead - missing} of ${ahead} days ahead are ready. Ready questions still missing for ${days(missing)}: ${missing * rules.KICKS_PER_DAY - left}`;
 }
 
 function startKeepingDays(): void {

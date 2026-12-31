@@ -25,7 +25,7 @@ import {
 // wording, crests and flags are those the stored cards already have.
 
 type Db = typeof sql;
-type Kind = Extract<DfCategory, 'clubs' | 'leagues' | 'trophies'>;
+export type Kind = Extract<DfCategory, 'clubs' | 'leagues' | 'trophies'>;
 
 /**
  * How strict a day is made. `player`: days before a footballer comes back, `kind`: before he comes back with the same
@@ -351,6 +351,17 @@ const cardItems = async (_tx: Db, rows: ReadonlyArray<{ content: object }>): Pro
   text: `[${c.category}, ${c.difficulty}] ${c.player.name.en} | ${c.options.map((o, i) => `${i === c.fake ? '*' : ''}${o.label.en}`).join(' / ')}`,
 })));
 
+/** Pure: whether a claim about a footballer is true, by the answer set and by his career page together. Null: nothing sure can be said. `squads`: who was in the squad when a trophy was won. */
+export function claimIs(kind: Kind, t: Pick<Topic, 'key' | 'refs' | 'players' | 'names'>, id: string, career: Career, squads: ReadonlyMap<string, ReadonlySet<string>>): boolean | null {
+  const played = kind === 'leagues' ? countriesOf(career) : null;
+  const onPage = kind === 'clubs' ? mentions(career, t.names) : kind === 'leagues' ? !played || played.has(t.key) : career.honours.length === 0 || career.honours.some((h) => TROPHIES[t.key]!.page.test(h));
+  const surely = kind === 'clubs' ? mentions(career, t.names, true) : kind === 'leagues' ? !!played?.has(t.key) : wonThere(career, TROPHIES[t.key]!.page, TROPHIES[t.key]!.country);
+  if (t.players.has(id)) return surely ? true : null;
+  // A club of that country he may have been at, by a clue nobody ruled out: then the league is not sure either.
+  const unsure = kind === 'leagues' && t.refs.some((r) => !LEAGUES.has(r) && career.asked.has(r) && !career.never.has(r));
+  return career.whole && !unsure && !onPage && !squads.get(t.key)?.has(id) && rulesOut(career, kind === 'leagues' ? t.refs.filter((r) => LEAGUES.has(r)) : t.refs) ? false : null;
+}
+
 /** False claims that turned out true, and true ones the footballer's career rules out. Both what the answer set lists and what the page says count here. */
 async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
   const days = rows.map((r) => ({ day: r.day, cards: dayCardsSchema.parse(r.content).cards }));
@@ -365,16 +376,6 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   const topics = topicsOf(lists, await wordings(tx), new Map(people.map((p) => [p.id, p.fame])));
   const squads = new Map(lists.filter((c) => c.family === 'trophy_award' && c.how !== 'winning-campaign-appearance').map((c) => [c.ref, c.players]));
   const careerOf = withoutNamesakes(await careers(tx, version, [...new Set(days.flatMap((d) => d.cards.map(playerOf)))].filter(isPlayerId)), people, lists);
-  /** Null: nothing sure can be said. */
-  const isTrue = (id: string, career: Career, kind: Kind, t: Topic): boolean | null => {
-    const played = kind === 'leagues' ? countriesOf(career) : null;
-    const onPage = kind === 'clubs' ? mentions(career, t.names) : kind === 'leagues' ? !played || played.has(t.key) : career.honours.length === 0 || career.honours.some((h) => TROPHIES[t.key]!.page.test(h));
-    const surely = kind === 'clubs' ? mentions(career, t.names, true) : kind === 'leagues' ? !!played?.has(t.key) : wonThere(career, TROPHIES[t.key]!.page, TROPHIES[t.key]!.country);
-    if (t.players.has(id)) return surely ? true : null;
-    // A club of that country he may have been at, by a clue nobody ruled out: then the league is not sure either.
-    const unsure = kind === 'leagues' && t.refs.some((r) => !LEAGUES.has(r) && career.asked.has(r) && !career.never.has(r));
-    return career.whole && !unsure && !onPage && !squads.get(t.key)?.has(id) && rulesOut(career, kind === 'leagues' ? t.refs.filter((r) => LEAGUES.has(r)) : t.refs) ? false : null;
-  };
   const unseen = new Set<object>();
   const found = new Map(days.flatMap(({ day, cards }) => {
     const wrong = cards.flatMap((c) => {
@@ -383,7 +384,7 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
       if (!career || !Object.hasOwn(topics, kind)) { unseen.add(c); return []; }
       return c.options.flatMap((o, i) => {
         const topic = topics[kind].find((t) => t.option.label.en === o.label.en);
-        const is = topic ? isTrue(playerOf(c), career, kind, topic) : null;
+        const is = topic ? claimIs(kind, topic, playerOf(c), career, squads) : null;
         // One given as true that the answer set lists is as sure as it gets.
         if (is === null && (i === c.fake || !topic?.players.has(playerOf(c)))) unseen.add(c);
         if (i === c.fake && is === true) return [`${c.player.name.en}: “${o.label.en}” is given as the false one, but it is true`];

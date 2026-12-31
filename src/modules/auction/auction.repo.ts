@@ -1,5 +1,6 @@
 import { sql, type TransactionSql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
+import { cleanWith, editKeepsWords } from './clue-cards.words.js';
 import type {
   AuctionCardStatus,
   AuctionCardType,
@@ -354,7 +355,7 @@ export const auctionRepo = {
     input: UpdateAuctionCardRequest
   ): Promise<AuctionCardColumns | null> {
     return sql.begin(async (tx) => {
-      return updateCardFields(tx, id, input);
+      return input.clues ? editKeepsWords(tx, id, () => updateCardFields(tx, id, input)) : updateCardFields(tx, id, input);
     });
   },
 
@@ -379,6 +380,8 @@ export const auctionRepo = {
     // own lifecycle; only the publish gate is mirrored. A ka card updated directly
     // still updates exactly one row (the sibling lookup keys off an `en` source).
     const rowId = await sql.begin(async (tx) => {
+      // `force` passes a missing approval, not a broken word: a word that is right after all is passed in HQ (words.allowed).
+      const clean = status === 'published' ? await cleanWith(tx, id) : [];
       const rows = await tx.unsafe<
         {
           id: string;
@@ -430,8 +433,9 @@ export const auctionRepo = {
                  AND football_player_id = $4::uuid
                )
              )
-             AND status <> 'published'`,
-          [row.card_family_id, forceNote, row.variant_key, row.football_player_id]
+             AND status <> 'published'
+             AND id = ANY($5::uuid[])`,
+          [row.card_family_id, forceNote, row.variant_key, row.football_player_id, clean]
         );
       }
 
@@ -465,12 +469,13 @@ async function updateCardFields(
         ? input.verification_notes
         : undefined;
 
+  // English clues are never written into a Georgian card.
   const rows = await tx.unsafe<{ id: string }[]>(
     `UPDATE player_clue_cards
      SET
-       clue_1 = CASE WHEN $2 THEN $3 ELSE clue_1 END,
-       clue_2 = CASE WHEN $4 THEN $5 ELSE clue_2 END,
-       clue_3 = CASE WHEN $6 THEN $7 ELSE clue_3 END,
+       clue_1 = CASE WHEN $2 AND locale <> 'ka' THEN $3 ELSE clue_1 END,
+       clue_2 = CASE WHEN $4 AND locale <> 'ka' THEN $5 ELSE clue_2 END,
+       clue_3 = CASE WHEN $6 AND locale <> 'ka' THEN $7 ELSE clue_3 END,
        difficulty = CASE WHEN $8 THEN $9 ELSE difficulty END,
        review_notes = CASE WHEN $10 THEN $11 ELSE review_notes END,
        updated_at = NOW()
@@ -494,18 +499,21 @@ async function updateCardFields(
   if (!row) return null;
 
   // Edited Georgian clues persist to the ka sibling row (same football_player_id,
-  // locale='ka'), since clues are stored per-locale. Only writes provided values.
+  // locale='ka'), since clues are stored per-locale. Only writes provided values. A Georgian card opened
+  // by its own id changes alone, and a rejected one is not rewritten with a card in use.
   if (clueKa1 !== undefined || clueKa2 !== undefined || clueKa3 !== undefined) {
     await tx.unsafe(
       `UPDATE player_clue_cards ka
        SET
-         clue_1 = CASE WHEN $2 THEN $3 ELSE clue_1 END,
-         clue_2 = CASE WHEN $4 THEN $5 ELSE clue_2 END,
-         clue_3 = CASE WHEN $6 THEN $7 ELSE clue_3 END,
+         clue_1 = CASE WHEN $2 THEN $3 ELSE ka.clue_1 END,
+         clue_2 = CASE WHEN $4 THEN $5 ELSE ka.clue_2 END,
+         clue_3 = CASE WHEN $6 THEN $7 ELSE ka.clue_3 END,
          updated_at = NOW()
        FROM player_clue_cards en
        WHERE en.id = $1
          AND ka.locale = 'ka'
+         AND (en.locale = 'en' OR ka.id = en.id)
+         AND (ka.status <> 'rejected' OR en.status = 'rejected')
          AND (
            (
              en.variant_key IS NOT NULL

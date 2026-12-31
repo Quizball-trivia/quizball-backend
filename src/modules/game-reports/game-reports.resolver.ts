@@ -13,6 +13,7 @@ import { drawnCard } from '../room/games/football-treble/football-treble.room.js
 import { roomService } from '../room/room.service.js';
 import { homePairOf, sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.countries.js';
 import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
+import { countryItemId } from '../harness/harness.days.out.js';
 import type { GameReportBody } from './game-reports.schemas.js';
 
 /** An item as HQ files it: the shelf and the id on it (harness.game-shelves.ts). */
@@ -107,9 +108,10 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   const refused = kind === 'answer_right' ? REFUSED_DAILY[game] : undefined;
   const claim = refused ? await refused(player, day, round, typed ?? '') : undefined;
   if (claim === null) return null;
-  // A pair of the player's country stands in no day HQ lists by its place: the report says which clubs it is about.
+  // A pair of the player's country is an item of its own, and the report says which clubs it is about. A refused answer goes by the
+  // clubs alone: the check of those knows only the places of the world's day.
   const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round) : null;
-  if (home) return { ...NOTHING, subject: home, checked: claim !== undefined };
+  if (home) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market: home.market, day }, round!), run.version)), subject: home.clubs, checked: claim !== undefined };
   return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
 }
 

@@ -82,11 +82,11 @@ export const sharedPlayerDailyService = {
 };
 
 /** The clubs of a pair of the player's own country ('a|b'), and null for one of the world's. */
-export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<string | null> {
+export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<{ market: string; clubs: string } | null> {
   const market = await days.begun(player, day);
   const own = market ? await days.day(market, day) : undefined;
   const pair = own?.home.includes(place) ? own.pairs[place] : undefined;
-  return pair ? [pair.a.key, pair.b.key].sort().join('|') : null;
+  return market && pair ? { market, clubs: [pair.a.key, pair.b.key].sort().join('|') } : null;
 }
 
 const SETTLE_EVERY_MS = 30_000;

@@ -36,14 +36,14 @@ vi.mock('../../src/http/client-ip.js', async (orig) => ({ ...(await orig<object>
 
 // Loaded from here on: what stands above would open the database before its name is set.
 const { sql, disconnectDb } = await import('../../src/db/index.js');
-const { RELEASE, storeCareers, storeUniverse, text, universe } = await import('../hq/daily-makers.fixtures.js');
+const { neverPlayedFor, RELEASE, storeCareers, storeUniverse, text, universe } = await import('../hq/daily-makers.fixtures.js');
 const { sharedPlayerDailyRoutes } = await import('../../src/http/routes/shared-player-daily.routes.js');
 const { localContentRoutes } = await import('../../src/http/routes/local-content.routes.js');
 const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
 const { composePairs, homePairsSchema, sharedPlayerCountries } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
 const { indexDay, sharedPlayerDailyContent } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
-const { countryDailySwitches, switchesOf } = await import('../../src/modules/daily/daily.countries.settings.js');
-const { buildCountryPairs, forgetRests, readingOf } = await import('../../src/modules/harness/harness.days.pairs.countries.js');
+const { countryDailySwitches, cupRuleIn, switchesOf } = await import('../../src/modules/daily/daily.countries.settings.js');
+const { buildCountryPairs, forgetRests, holdCountryPairs, readingOf } = await import('../../src/modules/harness/harness.days.pairs.countries.js');
 const { sharedPlayerRows } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
@@ -71,6 +71,11 @@ describe('the owner has to say how a country\'s day counts for the cup', () => {
   it('not said, or anything but the two words: the game cannot be switched on; a game without a cup needs no word', () => {
     for (const cup of [undefined, null, true, '', 'yes', 'Counts']) expect([...switchesOf(rows(cup)).games], String(cup)).toEqual(['grid-daily']);
     for (const cup of ['counts', 'apart']) expect([...switchesOf(rows(cup)).games].sort()).toEqual(['grid-daily', 'shared-player']);
+  });
+  it('a season is added up by the word it was played under, whatever was said since', () => {
+    expect(cupRuleIn(4, 'counts', undefined)).toBe('counts');
+    const until = { 4: 'counts', 6: 'apart' };
+    expect([3, 4, 5, 6, 7].map((season) => cupRuleIn(season, null, until))).toEqual(['counts', 'counts', 'apart', 'apart', null]);
   });
 });
 
@@ -221,6 +226,40 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       expect((await homes()).map((h) => h.day)).toEqual(['2027-03-02']);
     });
 
+    it('a pair the facts of today call wrong: a coming day is made anew by itself, an opened one is taken out, and too many at once change nothing', async () => {
+      await build();
+      const [a] = await homes();
+      const pair = a!.content.pairs[0]!.pair;
+      const club = u.clubs.find((c) => [pair.a.key, pair.b.key].includes(c.key))!;
+      const man = pair.accepted[0]!;
+      const holding = (list: Awaited<ReturnType<typeof homes>>) => list.filter((h) => h.content.pairs.some(({ pair: p }) => [p.a.key, p.b.key].includes(club.key) && p.accepted.slice(0, p.examples).includes(man))).map((h) => h.day);
+      // The same pairs on a day that has opened by the real clock.
+      const today = releaseDay(new Date());
+      await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('shared-player', 'es', ${today}, 1, 77, ${sql.json(a!.content as never)})`;
+      expect(await holdCountryPairs(25)).toMatchObject({ days: 5, wrong: 0 });
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+      try {
+        await neverPlayedFor(own, man, club);
+        const wrong = holding(await homes());
+        expect(wrong.length).toBeGreaterThanOrEqual(2);
+        const before = await homes();
+        expect(await holdCountryPairs(1)).toMatchObject({ wrong: wrong.length, stopped: true });
+        expect(await homes()).toEqual(before);
+        await switches({ ...ON, 'game.shared-player.on': false });
+        expect(await holdCountryPairs(25)).toBeNull();
+        await switches(ON);
+        expect(await holdCountryPairs(25)).toEqual({ days: 5, wrong: wrong.length, stopped: false });
+        const after = await homes();
+        expect(after.map((h) => h.day)).toEqual(before.map((h) => h.day).filter((d) => d === today || !wrong.includes(d)));
+        expect((await sql`SELECT day::text AS day FROM daily_country_days WHERE out_at IS NOT NULL`).map((r) => r.day)).toEqual([today]);
+        expect(await build()).toEqual({ es: wrong.filter((d) => d !== today) });
+        expect(holding((await homes()).filter((h) => h.day !== today))).toEqual([]);
+      } finally {
+        await storeUniverse(own, u); await storeCareers(own, u, []);
+        await own.end();
+      }
+    });
+
     it('two servers at once make each day once', async () => {
       const got = await Promise.all([build(), build(), build()]);
       expect(got.flatMap((g) => g.es ?? []).sort()).toEqual(['2027-03-02', '2027-03-03', '2027-03-04', '2027-03-05']);
@@ -361,7 +400,7 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       await start(as(id, 'ES'));
       const player = { kind: 'member' as const, userId: id };
       const pairKey = (p: Pack['pairs'][number]) => [p.a.key, p.b.key].sort().join('|');
-      expect(await homePairOf(player, TODAY, 0)).toBe(pairKey(home.pairs[0]!.pair));
+      expect(await homePairOf(player, TODAY, 0)).toEqual({ market: 'es', clubs: pairKey(home.pairs[0]!.pair) });
       expect(await homePairOf(player, TODAY, 1)).toBeNull();
       const gap = async (key: string, typed: string) => {
         const [g] = await sql<Array<{ id: string }>>`INSERT INTO content_gaps (game, mode, board_key, context_fp, norm, verdict) VALUES ('shared_player', 'daily', ${key}, 'x', ${typed}, 'miss') RETURNING id`;
@@ -371,6 +410,80 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       const report = async (round: number) => (await sql<Array<{ id: string }>>`INSERT INTO game_reports (game, place, context, round, kind, comment, locale, user_id) VALUES ('shared-player', 'daily', ${TODAY}, ${round}, 'other', 'zorq', 'es', ${id}) RETURNING id`)[0]!.id;
       expect(await refusedThere(sql, await report(0))).toEqual(['zorq home']);
       expect(await refusedThere(sql, await report(1))).toEqual(['zorq second']);
+    });
+
+    it('a pair both checkers call wrong takes the country\'s day out by itself: who has begun plays on, who starts gets the world\'s', async () => {
+      const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
+      const { playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
+      const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
+      const id = await user('ES');
+      const ana = as(id, 'ES');
+      let { body } = await start(ana);
+      ({ body } = await move(ana, 'next', { runId: body.run.id, version: body.run.version }));
+      const night = new Date(`${new Date().toISOString().slice(0, 10)}T21:00:00Z`);
+      setSwitch('report-reader', true);
+      for (const t of ['harness.report_items', 'game_reports']) await sql.unsafe(`DELETE FROM ${t}`);
+      await sql`UPDATE harness.settings SET paused = false`;
+      await sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
+      try {
+        expect(await gameReportsService.file({ game: 'shared-player', place: 'daily', context: TODAY, round: 0, kind: 'question_wrong', locale: 'en' } as never, { kind: 'member', userId: id }, 'web')).toBe(true);
+        expect(await sql`SELECT shelf, item_id, content_version FROM game_reports`).toMatchObject([{ shelf: 'days', item_id: `${TODAY}:es:0`, content_version: '201' }]);
+        await playerReports.runDue(night);
+        const [round] = await sql<Array<{ id: string; asked: Array<{ id: string; order: number[] }> }>>`SELECT id, asked FROM harness.content_rounds WHERE game = 'player_reports' AND status = 'checking'`;
+        const [job] = await sql<Array<{ input: { questions: Array<{ question: string }> } }>>`SELECT input FROM harness.jobs WHERE content_round_id = ${round!.id} LIMIT 1`;
+        // They are asked about the country's pair, not about the world's in that place.
+        expect(job!.input.questions[0]!.question).toContain(home.pairs[0]!.pair.a.label.en);
+        expect(job!.input.questions[0]!.question).not.toContain(today.pairs[0]!.a.label.en);
+        for (const [checker, model] of [['codex', 'gpt-6.3-astra'], ['claude', 'claude-opus-5-6']] as const) {
+          const said = round!.asked.map((q) => ({ id: q.id, answer: 'AB'[q.order.indexOf(1)], verdict: 'ok', how: 'web', note: 'looked', url: 'https://www.vantaria-football.net/x', translations: [] }));
+          await sql`INSERT INTO harness.content_round_answers (round_id, checker, model, items) VALUES (${round!.id}, ${checker}, ${model}, ${sql.json(said as never)})`;
+        }
+        await playerReports.runDue(night);
+        expect(await sql`SELECT state FROM harness.report_items`).toMatchObject([{ state: 'out' }]);
+        expect(await sql`SELECT 1 FROM daily_country_days WHERE day = ${TODAY} AND out_at IS NOT NULL`).toHaveLength(1);
+        // No mark that somebody would have to deal with.
+        expect(await sql`SELECT 1 FROM harness.content_marks WHERE item_id = ${`${TODAY}:es:0`}`).toHaveLength(0);
+        expect((await start(await member('ES'))).body.country).toBe('world');
+        ({ body } = await move(ana, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(home.pairs[0]!.pair.accepted[0]!) }));
+        expect([body.country, body.state.score]).toEqual(['es', 1]);
+      } finally {
+        setSwitch('report-reader', false);
+        await sql`UPDATE harness.settings SET paused = true`;
+        await sql`UPDATE daily_country_days SET out_at = NULL WHERE day = ${TODAY}`; await sql`DELETE FROM harness.report_items`;
+        forget();
+      }
+    });
+
+    it('the word for the cup changed in a running season holds from the next one on; before a country\'s day has opened it changes at once', async () => {
+      const cup = 'local-content.game.shared-player.cup';
+      const until = async () => (await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${`${cup}.until`}`)[0]?.value;
+      const said = (word: string | null) => (word ? policy(cup, word) : sql`DELETE FROM harness.policies WHERE key = ${cup}`);
+      const reset = (n: number, ago: string) => sql`INSERT INTO ranked_reset_batches (season_number, started_at, completed_at) VALUES (${n}, now() - ${ago}::interval, now() - ${ago}::interval)`;
+      const other = 'local-content.game.tenable.cup';
+      try {
+        // The last reset was a moment ago: today's country day is played in season 10.
+        await reset(8, '1 minute'); await reset(9, '1 second');
+        await policy(cup, 'counts');
+        await policy(cup, 'apart'); await policy(cup, 'counts');
+        // Season 10 is played under "counts": the first change says so, and no later one takes it back.
+        expect(await until()).toEqual({ 10: 'counts' });
+        await said(null); await said('apart');
+        expect(await until()).toEqual({ 10: 'counts' });
+        // Another game no country has had a day of.
+        await policy(other, 'counts'); await policy(other, 'apart');
+        expect(await sql`SELECT 1 FROM harness.policies WHERE key = ${`${other}.until`}`).toHaveLength(0);
+        const ana = await user('ES');
+        await playOut(as(ana, 'ES'), spanish(today, home), 7);
+        const points = async (season: number) => {
+          const read = await sql.begin((tx) => readSeason(tx, { season, from: new Date(Date.now() - 86_400_000), to: new Date(Date.now() + 86_400_000) }, randomUUID())) as Awaited<ReturnType<typeof readSeason>>;
+          return read.scores.played_for_both!.find((x) => x.userId === ana)?.value ?? 0;
+        };
+        expect([await points(10), await points(11)]).toEqual([7, 0]);
+      } finally {
+        await sql`DELETE FROM harness.policies WHERE key LIKE ${`${other}%`} OR key = ${`${cup}.until`}`;
+        await sql`DELETE FROM ranked_reset_batches WHERE season_number IN (8, 9)`;
+        await sql`DELETE FROM harness.policies WHERE key = ${`${cup}.until`}`;
+      }
     });
 
     it('the season cup adds a country\'s day only when the owner said "counts"', async () => {

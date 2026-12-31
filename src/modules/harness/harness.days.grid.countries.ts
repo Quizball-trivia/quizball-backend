@@ -3,7 +3,8 @@ import { sql } from '../../db/index.js';
 import { countryDailySwitches } from '../daily/daily.countries.settings.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
-import { assertSeesAll, boardsLeft, countriesOn, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, policy, roomOf } from './harness.days.grid.js';
+import { takeOutCountryDay } from './harness.days.out.js';
+import { assertSeesAll, boardsLeft, countriesOn, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, NOT_OFF, policy, roomOf } from './harness.days.grid.js';
 
 // The daily Tic Tac Toe of a country (daily_country_days), for the countries that are switched on: tomorrow and the days after it,
 // one board of the country each, in the same steps as the world's days (harness.days.grid.ts): reserved, checked against live
@@ -16,6 +17,29 @@ const HARDLY_MET = 20;
 const MOST_BOARDS = 2_000;
 const DAY_MS = 86_400_000;
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+
+/**
+ * Days whose board turned out wrong after it was stored: somebody switched it off, or the answers of today no longer fill its squares.
+ * One that has opened is taken out, and one that has not gets another board below. Not checked yet by the answers in use says nothing.
+ */
+async function dropWrong(): Promise<number> {
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SET LOCAL statement_timeout = '30s'`;
+    await lockGrid(tx, '5s');
+    if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return 0;
+    const wrong = await tx<Array<{ market: string; day: string; off: boolean }>>`
+      SELECT * FROM (
+        SELECT d.market, d.day::text AS day, NOT (${NOT_OFF(tx)}) AS off, EXISTS (
+                 SELECT 1 FROM football_grid_board_certifications c JOIN football_grid_judge_versions v ON v.id = c.judge_version_id AND v.status = 'active'
+                  WHERE c.board_id = b.id AND (c.status <> 'certified' OR c.metrics->>'dealable' = 'false')) AS unfilled
+          FROM daily_country_days d JOIN football_grid_boards b ON b.id::text = d.content->>'boardId'
+         WHERE d.game = ${GRID_DAILY_GAME} AND d.out_at IS NULL AND NOT jsonb_exists(d.content, 'reserved')) x
+       WHERE x.off OR x.unfilled ORDER BY x.day, x.market`;
+    for (const { market, day, off } of wrong) await takeOutCountryDay(tx, { game: GRID_DAILY_GAME, market, day }, off ? 'Its board was switched off.' : 'The answers in use now do not fill every square of its board.');
+    return wrong.length;
+  }) as Promise<number>;
+}
 
 async function reserve(token: string, now: Date): Promise<number> {
   return sql.begin(async (t) => {
@@ -84,11 +108,12 @@ async function settle(token: string, now: Date): Promise<{ published: Array<{ ma
   }) as Promise<{ published: Array<{ market: string; day: string }>; dropped: number; waiting: boolean }>;
 }
 
-/** Adds the missing days of the countries. Returns how many each got. A stored day is never changed. */
+/** Adds the missing days of the countries. Returns how many each got. A stored day is changed only when its board turned out wrong. */
 export async function buildCountryGridDays(by: string, now: Date = new Date()): Promise<Record<string, number>> {
   // Nothing switched on: not even a look at the days.
   const switches = await countryDailySwitches.get();
   if (!switches.games.has(GRID_DAILY_GAME) || switches.markets.size === 0) return {};
+  await dropWrong();
   await assertSeesAll();
   const token = randomUUID();
   const got: Record<string, number> = {};

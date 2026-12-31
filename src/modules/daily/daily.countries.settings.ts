@@ -21,6 +21,13 @@ export const cupKey = (game: string): string => `local-content.game.${game}.cup`
 export type CupRule = 'counts' | 'apart';
 /** Pure. Anything else than the two words is no decision. */
 export const cupRuleOf = (value: unknown): CupRule | null => (value === 'counts' || value === 'apart' ? value : null);
+/** The words of seasons that were played before the word was changed: by the number of the last season each held for. Written by the database (migration 20261231391400). */
+export const cupUntilKey = (game: string): string => `${cupKey(game)}.until`;
+/** Pure: the word a season was played under. */
+export function cupRuleIn(season: number, now: unknown, until: unknown): CupRule | null {
+  const kept = Object.entries(until && typeof until === 'object' ? until : {}).filter(([last]) => Number(last) >= season).sort(([a], [b]) => Number(a) - Number(b));
+  return cupRuleOf(kept.length ? kept[0]![1] : now);
+}
 
 const OFF: CountryDailySwitches = { games: new Set(), markets: new Set(), places: new Map() };
 const MOST_PLACES = 5;

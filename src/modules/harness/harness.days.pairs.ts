@@ -412,8 +412,9 @@ export async function sharedPlayerRows(tx: Db, days: readonly string[], today: s
 
 /** The names players see at the end. The rest of the list only judges what is typed, and the judge should not doubt a pair for it. */
 const shownNames = (x: { accepted: string[]; examples: number }) => x.accepted.slice(0, x.examples);
+const pairsOfPack = (content: object): SharedPlayerItem[] => sharedPlayerPackSchema.parse(content).pairs;
 /** What the Day Judge reads of each day's pairs. */
-export async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = (c) => sharedPlayerPackSchema.parse(c).pairs): Promise<JudgedItem[][]> {
+export async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack): Promise<JudgedItem[][]> {
   const packs = rows.map((r) => ({ pairs: pairsOf(r.content) }));
   const names = new Map((await tx<Array<{ pid: string; name: string }>>`
     SELECT DISTINCT ON (pid) pid, name FROM wordgame_players WHERE pid = ANY(${tx.array([...new Set(packs.flatMap((p) => p.pairs.flatMap((x) => shownNames(x))))])}::text[]) ORDER BY pid, release_id DESC`).map((r) => [r.pid, r.name]));
@@ -424,8 +425,8 @@ export async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>
 }
 
 /** Names shown at the end of a pair, of footballers whose career rules one of its clubs out and whose page does not have it. */
-async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held> {
-  const packs = rows.map((r) => ({ day: r.day, pairs: sharedPlayerPackSchema.parse(r.content).pairs }));
+export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack): Promise<Held> {
+  const packs = rows.map((r) => ({ day: r.day, pairs: pairsOf(r.content) }));
   const { clubs: stored, release: before } = await used(tx);
   const release = await playersList(tx, before);
   if (!release) throw new Error('No footballer release with all its names is here for Played for Both');
@@ -452,6 +453,6 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
 }
 
 export const SHARED_PLAYER: DayMaker = {
-  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: (tx, rows) => pairItems(tx, rows), wrongNow,
+  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: (tx, rows) => pairItems(tx, rows), wrongNow: (tx, rows) => pairsWrongNow(tx, rows),
   unfit: async (tx) => swapClash((await used(tx)).shown.filter((s) => !s.home)),
 };

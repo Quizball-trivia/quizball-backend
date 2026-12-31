@@ -1,6 +1,6 @@
 import type { TransactionSql } from '../../db/index.js';
 import { sql } from '../../db/index.js';
-import { cupKey, cupRuleOf } from '../daily/daily.countries.settings.js';
+import { cupKey, cupRuleIn, cupUntilKey } from '../daily/daily.countries.settings.js';
 import { TIER_NAMES } from '../rank/rank.formula.js';
 import { CUP_GAMES, type MemberActivity, type QuizMatchStats, type RankedFinal, type Rival, type Score, type SeasonInput } from './season-awards.rules.js';
 
@@ -133,9 +133,11 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
       if (!table) throw new Error(`season awards: no run table for ${g.key}`);
       // The daily leaderboards' rule: ranked, finished runs only (no archive or late practice runs; ranked runs are
       // always a member's). Football Draft packs its score (points × 1,000,000 + tiebreakers): its points are summed.
-      // Runs of a country's own day count only when the owner said so. Not said, or taken back since: they do not.
+      // Runs of a country's own day count only when the owner said so, by the word this season was played under.
       const own = COUNTRY_DAYS[g.key];
-      const counts = own ? cupRuleOf((await q<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${cupKey(own)}`)[0]?.value) === 'counts' : true;
+      const words = own ? await q<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN (${cupKey(own)}, ${cupUntilKey(own)})` : [];
+      const word = (key: string) => words.find((r) => r.key === key)?.value;
+      const counts = own ? cupRuleIn(w.season, word(cupKey(own)), word(cupUntilKey(own))) === 'counts' : true;
       const points = g.key === 'football_draft' ? q`floor(r.score / 1000000)` : q`r.score`;
       scores[g.key] = toScores(await q`
         SELECT r.user_id, sum(${points})::bigint AS value, count(DISTINCT r.day)::int AS days

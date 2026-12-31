@@ -8,8 +8,9 @@ import { homePairsSchema, type HomePairs } from '../shared-player-daily/shared-p
 import { SHARED_PLAYER_GAME } from '../shared-player-daily/shared-player-daily.service.js';
 import { clubPairKey, contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, daysApart, seeded, type DayMaker, type MadeDay } from './harness.days.facts.js';
+import { takeOutCountryDay } from './harness.days.out.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
-import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
+import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsNow, pairsWrongNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
 import { PLACES } from './harness.wishes.days.js';
 
 // The pairs of a country in Played for Both (daily_country_days): beside each coming day of the world a few pairs with a club of the
@@ -18,6 +19,7 @@ import { PLACES } from './harness.wishes.days.js';
 // pairs are put beside the new one here, or made again when they do not go with it.
 //
 // Made from the same facts and by the same rules as the world's pairs, and read by the Day Judge like them (one reading for a country).
+// And held against the facts every night like them (holdCountryPairs): a day with a mistake is taken out, or made anew.
 
 type Db = typeof sql;
 
@@ -147,6 +149,13 @@ async function look(tx: Db, market: string, world: readonly WorldDay[], today: s
   return missing;
 }
 
+/** The pairs players reported in a country's day and both checkers called wrong. They are asked in no country again, as long as nobody says otherwise. */
+const calledWrong = async (tx: Db): Promise<string[]> => (await tx<Array<{ key: string }>>`
+  SELECT DISTINCT least(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') || '|' || greatest(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') AS key
+    FROM harness.report_items i JOIN daily_country_days d ON d.game = i.game AND i.item_id LIKE d.day::text || ':' || d.market || ':%'
+    CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p
+   WHERE i.game = ${SHARED_PLAYER_GAME} AND i.shelf = 'days' AND i.state = 'out' AND i.item_id = d.day::text || ':' || d.market || ':' || (p->>'at')`).map((r) => r.key);
+
 const event = (tx: Db, message: string) => tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${message.slice(0, 1000)})`;
 const labelOf = (market: string) => `${SHARED_PLAYER.label}, ${market.toUpperCase()}`;
 const pairsOf = (content: object) => homePairsSchema.parse(content).pairs.map((p) => p.pair);
@@ -186,10 +195,11 @@ async function build(market: string, by: string, now: Date, seedOf: () => number
     const missing = await look(tx, market, world, today);
     if (missing.length === 0) return { added: [], make: null };
     const rest = { world, count: s.count };
-    if (!s.judge) return { added: [], make: { days: missing, avoid: await turnedDown(tx, SHARED_PLAYER_GAME, SHARED_PLAYER), kept: new Map(), seen: '', ...rest } };
-    const next = await nextStep(tx, key, maker, missing, today);
     // What was turned down for the world's days is no better in a country's.
-    return { added: await put(tx, market, next.store, today, by), make: next.make && { ...next.make, avoid: new Set([...next.make.avoid, ...await turnedDown(tx, SHARED_PLAYER_GAME, SHARED_PLAYER)]), ...rest } };
+    const avoid = async (more: Iterable<string> = []) => new Set([...more, ...await turnedDown(tx, SHARED_PLAYER_GAME, SHARED_PLAYER), ...await calledWrong(tx)]);
+    if (!s.judge) return { added: [], make: { days: missing, avoid: await avoid(), kept: new Map(), seen: '', ...rest } };
+    const next = await nextStep(tx, key, maker, missing, today);
+    return { added: await put(tx, market, next.store, today, by), make: next.make && { ...next.make, avoid: await avoid(next.make.avoid), ...rest } };
   }) as { added: string[]; make: (NonNullable<NextStep['make']> & { world: WorldDay[]; count: number }) | null };
   if (!plan.make || (by === SCHEDULE && now.getTime() < (restsUntil.get(market) ?? 0))) return plan.added;
 
@@ -247,4 +257,42 @@ export async function buildCountryPairs(by: string, now: Date = new Date(), seed
     if (days.length) got[market] = days;
   }
   return got;
+}
+
+/**
+ * Holds the countries' pairs against the facts of today: those of the coming days, and of the two that players can start now (today's, and
+ * yesterday's without an account). A day with a mistake is taken out or made anew (takeOutCountryDay). When more than `most` are called
+ * wrong at once, it is the facts that are wrong: then nothing changes. Null: nothing is switched on.
+ */
+export async function holdCountryPairs(most: number, now: Date = new Date()): Promise<{ days: number; wrong: number; stopped: boolean } | null> {
+  const { games, markets } = await countryDailySwitches.get();
+  if (!games.has(SHARED_PLAYER_GAME) || markets.size === 0) return null;
+  const { rows, wrong } = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true), set_config('idle_in_transaction_session_timeout', '60s', true)`;
+    const stored = await tx<Array<{ market: string; day: string; version: string; content: object }>>`
+      SELECT market, day::text AS day, content_version::text AS version, content FROM daily_country_days
+       WHERE game = ${SHARED_PLAYER_GAME} AND out_at IS NULL AND day >= ${addDays(releaseDay(now), -1)}::date ORDER BY day, market`;
+    const held = stored.length ? await pairsWrongNow(tx, stored.map((r) => ({ day: `${r.market} ${r.day}`, content: r.content })), pairsOf) : { wrong: new Map<string, string[]>() };
+    return { rows: stored, wrong: held.wrong };
+  }) as { rows: Array<{ market: string; day: string; version: string }>; wrong: ReadonlyMap<string, string[]> };
+  const bad = rows.filter((r) => wrong.has(`${r.market} ${r.day}`));
+  if (bad.length > most) {
+    await event(sql, `${SHARED_PLAYER.label}, countries: the facts call ${bad.length} days wrong at once, more than ${most}. None was changed: a person has to look at the facts first`);
+    return { days: rows.length, wrong: bad.length, stopped: true };
+  }
+  if (bad.length > 0) {
+    await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await lock(tx);
+      const s = await settings(tx);
+      if (!s.store) return;
+      for (const { market, day, version } of bad) {
+        // Made again since it was read: the next night looks at the new one.
+        const [same] = await tx`SELECT 1 FROM daily_country_days WHERE game = ${SHARED_PLAYER_GAME} AND market = ${market} AND day = ${day}::date AND content_version = ${version}::bigint FOR UPDATE`;
+        if (same && (await takeOutCountryDay(tx, { game: SHARED_PLAYER_GAME, market, day }, `${wrong.get(`${market} ${day}`)!.join('. ')}.`)) === 'again') restsUntil.delete(market);
+      }
+    });
+  }
+  return { days: rows.length, wrong: bad.length, stopped: false };
 }

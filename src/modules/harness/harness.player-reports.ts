@@ -8,7 +8,8 @@ import { COMMENT_MAX, TYPED_MAX, type ReportKind } from '../game-reports/game-re
 import { hqService } from '../hq/hq.service.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId } from '../room/content-checks.js';
 import { CHECKERS, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, standsIn, type Answer, type Asked, type Judged } from './harness.content-care.js';
-import { GAME_SHELVES, SHELVES, TYPE_NAMES, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
+import { countryItemOf, takeOutCountryDay } from './harness.days.out.js';
+import { GAME_SHELVES, poolItems, SHELVES, TYPE_NAMES, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { GAME_CHECKS } from './harness.game-checks.js';
 import { SAME_AS } from './harness.games.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
@@ -396,9 +397,21 @@ async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<
 const placeOf = (game: string, shelf: string, item: Pick<ShelfItem, 'id' | 'tags'>) =>
   READ_PLACES.find((p) => p.game === game && p.shelf === shelf && (!p.group || (shelf === 'types' ? item.tags.includes(TYPE_NAMES[p.group] ?? '') : item.id.startsWith(`${p.group}:`))));
 
+/** A pair of a country's day, read like one of the friends' pool. Null: nobody can start that day any more. */
+async function readCountryItem(game: string, itemId: string, { day, market, part }: { day: string; market: string; part: number }): Promise<ShelfItem | null> {
+  if (game !== 'shared-player') return null;
+  const [r] = await sql<Array<{ pair: unknown; made: Date }>>`
+    SELECT p->'pair' AS pair, d.created_at AS made FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p
+     WHERE d.game = ${game} AND d.market = ${market} AND d.day = ${day}::date AND d.out_at IS NULL AND (p->>'at')::int = ${part}`;
+  const [item] = r ? await poolItems([{ game: 'shared_player', item_id: itemId, difficulty: '', enabled: true, payload: r.pair, tags: [], created_at: r.made, total: 1 }]) : [];
+  return item ? { ...item, id: itemId, tags: [`The day of ${market.toUpperCase()}`] } : null;
+}
+
 /** The item as HQ shows it now, or null when it is not in the game any more. */
 async function readItem(game: string, shelf: ShelfKey, itemId: string): Promise<ShelfItem | null> {
   if (!(GAME_SHELVES[game] ?? []).includes(shelf) || shelf === 'boards') return null;
+  const own = countryItemOf(shelf, itemId);
+  if (own) return readCountryItem(game, itemId, own);
   if (shelf !== 'days') return (await SHELVES[shelf].items(game, { page: 0, ids: [itemId] })).items.find((i) => i.id === itemId && i.live) ?? null;
   const { items } = await SHELVES.days.items(game, { page: 0, group: itemId.slice(0, 10) });
   return (READ_PLACES.some((p) => p.whole && p.game === game && p.shelf === shelf) ? asOne(items) : items).find((i) => i.id === itemId) ?? null;
@@ -551,7 +564,11 @@ async function settleRound(round: Round): Promise<void> {
       // Whoever marks it this very moment waits for this row, and then takes the Bad mark back (marked).
       const who = state === 'out' ? await calledFine(tx, r) : null;
       if (who) [state, said] = ['person', `${who} called it fine, and both checkers object. ${said}`];
-      if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
+      const own = countryItemOf(r.shelf, r.item_id);
+      if (state === 'out' && own) {
+        // Not a mark somebody has to act on: whoever starts from now on gets the world's day.
+        await takeOutCountryDay(tx, { game: r.game, ...own }, 'Players reported it, and both checkers call it wrong.');
+      } else if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
       await settleItem(tx, r, state, said);
       count[state] = (count[state] ?? 0) + 1;
     }
@@ -707,6 +724,8 @@ export const playerReports = {
       if (left > 0 && ['waiting', 'asked', 'person'].includes(item.state)) await db`UPDATE harness.report_items SET out_why = ${mark === 'bad' ? said : null} WHERE ${same(item as ItemRow)}`;
       else await db`UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, out_why = NULL, said = ${said}, round_id = NULL, decided_at = now(), decided_by = ${by} WHERE ${same(item as ItemRow)}`;
     }
+    const own = mark === 'bad' ? countryItemOf(shelf, itemId) : null;
+    if (own) for (const game of new Set(items.map((i) => i.game))) await takeOutCountryDay(db, { game, ...own }, `${said}.`);
     // Any bad mark keeps an item out of a game: a person who calls it fine takes the reader's own back.
     if (mark === 'good') await db`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
   },

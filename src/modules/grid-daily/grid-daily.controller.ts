@@ -15,7 +15,7 @@ function playerOf(req: Request): Player {
 export const gridDailyController = {
   async start(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as StartRequest;
-    res.json(await gridDailyService.start(playerOf(req), body, homeOf(req)));
+    res.json(await gridDailyService.start(playerOf(req), body, () => homeOf(req)));
   },
   async guess(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as GuessRequest;
@@ -55,10 +55,9 @@ export const gridDailyController = {
   /** Members see their own row in `me`; guests are never on the board. */
   async leaderboard(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as DayQuery;
-    const board = await gridDailyService.leaderboard(query.day, req.user?.id ?? null, { home: homeOf(req), country: query.country });
-    // Without a country in the address, the table depends on where the visitor is once countries have days of their own.
-    const anonymous = !req.headers.authorization && !req.cookies?.qb_access_token && (query.country !== undefined || !(await gridDailyService.split()));
+    const { table, everybody } = await gridDailyService.leaderboard(query.day, req.user?.id ?? null, { home: () => homeOf(req), country: query.country });
+    const anonymous = everybody && !req.headers.authorization && !req.cookies?.qb_access_token;
     res.setHeader('Cache-Control', anonymous ? 'public, max-age=15' : 'private, no-store');
-    res.json(board);
+    res.json(table);
   },
 };

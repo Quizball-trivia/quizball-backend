@@ -109,6 +109,18 @@ export const DEALABLE = (tx: Db) => tx`((SELECT id FROM football_grid_judge_vers
               WHERE jc.judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND jc.board_id = b.id
                 AND jc.status = 'certified' AND jc.metrics->>'dealable' IS DISTINCT FROM 'false'))`;
 
+/** Nobody has switched the board or its release off. (As the online picker asks.) */
+export const NOT_OFF = (tx: Db) => tx`NOT EXISTS (
+             SELECT 1 FROM football_grid_content_quarantines q
+              WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
+                AND (q.expires_at IS NULL OR q.expires_at > now())
+                AND NOT EXISTS (
+                  SELECT 1 FROM football_grid_content_quarantines newer
+                   WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
+                     AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
+                )
+           )`;
+
 /**
  * The boards of a theme that can still become a day. Best-known boards first, a measured difficulty before an estimated one. No
  * board is used for two days, the world's or a country's, whatever release it is in, and a board someone is playing online right
@@ -137,16 +149,7 @@ export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }:
                JOIN football_grid_boards mb ON mb.id = m.board_id
               WHERE mb.canonical_checksum = b.canonical_checksum AND m.phase <> 'terminal'
            )
-           AND NOT EXISTS (
-             SELECT 1 FROM football_grid_content_quarantines q
-              WHERE q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
-                AND (q.expires_at IS NULL OR q.expires_at > now())
-                AND NOT EXISTS (
-                  SELECT 1 FROM football_grid_content_quarantines newer
-                   WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
-                     AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
-                )
-           )
+           AND ${NOT_OFF(tx)}
            ${dealable ? tx`AND ${DEALABLE(tx)}` : tx``}
          ORDER BY b.canonical_checksum, (d.basis = 'measured') DESC, b.familiarity_score DESC, md5(b.id::text)
       ) pool

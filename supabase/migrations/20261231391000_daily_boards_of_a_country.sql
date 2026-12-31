@@ -1,11 +1,13 @@
 -- A country's own day of the daily Tic Tac Toe: whose day a run is, and one place that says which boards are any day's. The days
 -- themselves and their switches are there since 20261231180000. Nothing is switched on and no day is stored here.
+-- Locks: public.grid_daily_runs ACCESS EXCLUSIVE, for the moment it takes to write the column and the rule down: no row is read or
+-- rewritten. The rows are held against the rule by 20261231391100, which holds nobody up.
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 
 ALTER TABLE public.grid_daily_runs ADD COLUMN IF NOT EXISTS market text NOT NULL DEFAULT '';
 ALTER TABLE public.grid_daily_runs DROP CONSTRAINT IF EXISTS chk_grid_daily_runs_market;
-ALTER TABLE public.grid_daily_runs ADD CONSTRAINT chk_grid_daily_runs_market CHECK (market ~ '^([a-z]{2,8})?$');
+ALTER TABLE public.grid_daily_runs ADD CONSTRAINT chk_grid_daily_runs_market CHECK (market ~ '^([a-z]{2,8})?$') NOT VALID;
 COMMENT ON COLUMN public.grid_daily_runs.market IS 'Whose day the run is: a code of public.markets, empty for the world''s. Written once, at the start.';
 
 -- A closed day's answers are public, so a board that is any day's is never dealt online and never a day a second time. Reserved

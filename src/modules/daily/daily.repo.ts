@@ -217,6 +217,15 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       return row ? Number(row.content_version) : null;
     },
 
+    /** Asked while `lockDay` holds the row, so taking a day out and starting it wait for each other. Only the countries' days can be taken out. */
+    ...(opts.scope?.days && {
+      async takenOut(tx: TransactionSql, day: string): Promise<boolean> {
+        const q = exec(tx);
+        const [row] = await q<Array<{ out: boolean }>>`SELECT out_at IS NOT NULL AS out FROM ${q.unsafe(DAYS)} WHERE day = ${day}${q.unsafe(ofDays())}`;
+        return row?.out === true;
+      },
+    }),
+
     /** Plain read, to tell why a run UPDATE matched no row. */
     async dayVersion(tx: TransactionSql, day: string): Promise<number | null> {
       const q = exec(tx);

@@ -143,8 +143,33 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
 
     it.each(['on', 'game.grid-daily.on', 'market.tr.on'])('everybody the world\'s while %s is off', async (key) => {
       await switches({ [key]: false });
-      expect((await start(await member('TR'))).body.country).toBe('world');
+      const { status, body } = await start(await member('TR'));
+      expect([status, (await db.sql`SELECT market FROM grid_daily_runs WHERE id = ${body.run.id}`)[0]!.market]).toEqual([200, '']);
       expect(await home(await member('TR'))).not.toHaveProperty('days');
+    });
+
+    it('with everything off no country\'s day is read or waited for, and every answer has the shape of before', async () => {
+      const [before, who] = [await member('TR'), await member('TR')];
+      const turkish = (await start(before)).body;
+      await switches({ on: false }); forget();
+      // Whoever reads the table now fails.
+      await db.sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+      try {
+        const done = await playOut(who, 2);
+        expect(done).not.toHaveProperty('country');
+        for (const answer of [await start(who), await request(app).get('/g/current').set(who).query({ day: TODAY }), await table(who)]) {
+          expect(answer.status).toBe(200);
+          expect(answer.body).not.toHaveProperty('country'); expect(answer.body).not.toHaveProperty('small');
+        }
+        expect((await table({ 'x-test-ip': IP.TR })).headers['cache-control']).toContain('public');
+        expect(await home(who)).not.toHaveProperty('days');
+      } finally { await db.sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+      // A run of a country's day from before goes on, asked for in every way there is.
+      forget();
+      const again = await start(before);
+      expect([again.body.run.id, again.body.country]).toEqual([turkish.run.id, 'tr']);
+      expect((await request(app).get('/g/current').set(before).query({ day: TODAY })).body.country).toBe('tr');
+      expect((await move(before, 'kickoff', { runId: turkish.run.id, version: turkish.run.version })).body.country).toBe('tr');
     });
 
     it('a member by the profile, wherever they are; one without a country in it the world\'s', async () => {
@@ -192,14 +217,55 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect(await home(as(id, 'TR'))).not.toHaveProperty('days');
     });
 
-    it('starts nobody on a day that was taken out, and lets the started ones play on', async () => {
+    it('starts nobody on a day that was taken out, from the very moment, and lets the started ones play on', async () => {
       const who = await member('TR');
       const { body } = await start(who);
+      // This server has read the days a moment ago and does not know it yet.
       await db.sql`UPDATE daily_country_days SET out_at = now() WHERE market = 'tr' AND day = ${TODAY}`;
-      gridDailyCountries.refresh();
       expect((await start(await member('TR'))).body.country).toBe('world');
+      expect((await start(who)).body).toMatchObject({ country: 'tr', run: { id: body.run.id } });
       const kick = await move(who, 'kickoff', { runId: body.run.id, version: body.run.version });
       expect([kick.status, kick.body.country]).toEqual([200, 'tr']);
+    });
+
+    it('taking a day out and a start at the same moment wait for each other: who comes after it gets the world\'s board', async () => {
+      const [first, late] = [await member('TR'), await member('TR')];
+      await start(first);
+      let started: Awaited<ReturnType<typeof start>> | undefined;
+      let waiting: Promise<void> | undefined;
+      await db.sql.begin(async (tx) => {
+        await tx`UPDATE daily_country_days SET out_at = now() WHERE market = 'tr' AND day = ${TODAY}`;
+        waiting = start(late).then((r) => { started = r; });
+        await new Promise((done) => { setTimeout(done, 400); });
+        expect(started).toBeUndefined();
+      });
+      await waiting;
+      expect(started!.body.country).toBe('world');
+      expect(await db.sql`SELECT count(*)::int AS n FROM grid_daily_runs WHERE market = 'tr'`).toEqual([{ n: 1 }]);
+    });
+
+    it('no country\'s day where the world has none of that date', async () => {
+      const [stored] = await db.sql<Array<{ board: Board }>>`DELETE FROM grid_daily_days WHERE day = ${TODAY} RETURNING board`;
+      forget();
+      try {
+        expect((await start(await member('TR'))).status).toBe(404);
+        expect(await home(await member('TR'))).not.toHaveProperty('days');
+      } finally {
+        await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${TODAY}, 101, 101, ${db.sql.json(stored!.board as never)})`;
+        forget();
+      }
+    });
+
+    it('a table is kept for everybody only when the address alone names it', async () => {
+      const ask = async (ip: string, country?: string) => { const { body, headers } = await table({ 'x-test-ip': ip }, country ? { country } : {}); return [body.country, headers['cache-control']]; };
+      // Georgia has no board that day: each gets the one of their own place, so nobody else may be given it.
+      expect(await ask(IP.TR, 'ge')).toEqual(['tr', 'private, no-store']);
+      expect(await ask(IP.GB, 'ge')).toEqual(['uk', 'private, no-store']);
+      expect(await ask(IP.TR)).toEqual(['tr', 'private, no-store']);
+      for (const ip of [IP.TR, IP.GB]) {
+        expect(await ask(ip, 'tr')).toEqual(['tr', 'public, max-age=15']);
+        expect(await ask(ip, 'world')).toEqual(['world', 'public, max-age=15']);
+      }
     });
 
     it('ranks a player only among those who had the same board; a small table of a country says that it is one', async () => {
@@ -281,7 +347,9 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       await empty();
       await policy('days.grid-daily.store', true); await policy('days.grid-daily.ahead', 5);
       await switches({ ...ON, 'market.uk.on': false });
+      for (let n = 1; n <= 20; n += 1) await storeWorld(day(n), { id: randomUUID(), checksum: `world-${String(n).padStart(32, '0')}` }, n);
     });
+    const worldless = (...ns: number[]) => db.sql`DELETE FROM grid_daily_days WHERE day = ANY(${ns.map(day)}::date[])`;
     afterAll(async () => { await db.sql`DELETE FROM harness.policies WHERE key IN ('days.grid-daily.store', 'days.grid-daily.ahead')`; await switches({ on: false }); });
     const many = async (n: number, over: Parameters<typeof board>[0] = {}) => { const out: Board[] = []; for (let i = 0; i < n; i += 1) out.push(await board({ ...over, familiarity: 90 - i })); return out; };
 
@@ -308,7 +376,7 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
 
     it('not a board that is a day of the world already, too hard, being played, or unknown to the judge; one many people met comes last', async () => {
       const [world, hard, live, known, unjudged, fine, ...more] = await many(12);
-      await storeWorld(day(3), world!, 7);
+      await db.sql`UPDATE grid_daily_days SET board = ${db.sql.json({ boardId: world!.id, checksum: world!.checksum })} WHERE day = ${day(3)}`;
       await db.sql`UPDATE football_grid_board_difficulty SET score = 0.2 WHERE board_id = ${hard!.id}`;
       await playing(live!);
       for (let i = 0; i < 21; i += 1) await write(async (tx) => tx`INSERT INTO football_grid_board_exposures (user_id, board_id, match_id) VALUES (${randomUUID()}, ${known!.id}, ${randomUUID()})`);
@@ -324,6 +392,54 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       for (const b of [world, hard, live, unjudged]) expect(ids).not.toContain(b!.id);
       expect(ids).toHaveLength(6);
     });
+
+    it('only beside a day the world has, and at most two thirds of the boards that can be played', async () => {
+      const boards = await many(12);
+      await worldless(2);
+      for (const b of boards.slice(0, 8)) await write((tx) => tx`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor) VALUES (${RELEASE}, ${b.id}, 'disable', 'zorq', 'test')`);
+      // Four are left to play: two of them may become days.
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 2 });
+      expect((await days()).map((d) => [d.day, d.id])).toEqual([[day(1), boards[8]!.id], [day(3), boards[9]!.id]]);
+      await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
+    });
+
+    it('two servers at once: each day once, each board once, nothing left half done', async () => {
+      await many(12);
+      const got = await Promise.all([buildCountryGridDays('one'), buildCountryGridDays('two'), buildCountryGridDays('three')]);
+      expect(got.reduce((n, g) => n + (g.tr ?? 0), 0)).toBe(5);
+      const stored = await days();
+      expect(stored.map((d) => d.day)).toEqual([1, 2, 3, 4, 5].map(day));
+      expect(new Set(stored.map((d) => d.id)).size).toBe(5);
+      expect(stored.some((d) => d.reserved)).toBe(false);
+    }, 30_000);
+
+    it('a match that picked a board before it was reserved keeps it, and none that starts later gets a reserved one', async () => {
+      const boards = await many(6);
+      await policy('days.grid-daily.ahead', 3);
+      let filled: Promise<Record<string, number>> | undefined;
+      let over = false;
+      const later = new Set<string | null>();
+      const picked = await db.sql.begin(async (tx) => {
+        const id = await footballGridRepo.selectBoardIdForUsers(tx as never, [], 'turkey', boards.slice(1).map((b) => b.id)) as string;
+        filled = buildCountryGridDays('test').finally(() => { over = true; });
+        for (let i = 0; i < 100 && (await days()).length === 0; i += 1) await new Promise((done) => { setTimeout(done, 20); });
+        // Reserved, and waiting for this very transaction.
+        const held = (await days()).filter((d) => d.reserved).map((d) => d.id);
+        expect(held).toContain(id); expect(held).toHaveLength(3);
+        for (let i = 0; i < 6; i += 1) later.add(await db.sql.begin((other) => footballGridRepo.selectBoardIdForUsers(other as never, [], 'turkey')) as string | null);
+        expect([...later].filter((x) => x && held.includes(x))).toEqual([]);
+        expect(over).toBe(false);
+        await tx`SET LOCAL session_replication_role = replica`;
+        await tx`INSERT INTO football_grid_matches (match_id, pairing_token, board_id, content_release_id, alias_release_id, resolver_policy_version, board_checksum, status, phase, origin, opener_user_id)
+          VALUES (${randomUUID()}, ${randomUUID()}, ${id}, ${RELEASE}, ${RELEASE}, 1, ${boards[0]!.checksum}, 'active', 'turn', 'random', ${randomUUID()})`;
+        return id;
+      }) as string;
+      expect(await filled).toEqual({ tr: 3 });
+      const stored = await days();
+      expect(stored).toHaveLength(3);
+      expect(stored.map((d) => d.id)).not.toContain(picked);
+      expect(stored.some((d) => d.reserved)).toBe(false);
+    }, 30_000);
 
     it('a board somebody started to play in the meantime is given back, and the day gets another one', async () => {
       const boards = await many(6);
@@ -344,6 +460,7 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect([...dealt]).toEqual([b!.id]);
       expect(await ticTacToeBoards(['european'])).toMatchObject([{ theme: 'european', boards: 1, all: 2 }]);
       await policy('days.grid-daily.ahead', 1);
+      await db.sql`DELETE FROM grid_daily_days`;
       expect(await buildGridDays('test')).toHaveLength(1);
       expect((await db.sql`SELECT board->>'boardId' AS id FROM grid_daily_days`).map((r) => r.id)).toEqual([b!.id]);
     });
@@ -361,6 +478,9 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       await run('rollbacks/20261231391000_daily_boards_of_a_country_rollback.sql');
       expect(await own`SELECT 1 FROM information_schema.columns WHERE table_name = 'grid_daily_runs' AND column_name = 'market'`).toHaveLength(0);
       await run('migrations/20261231391000_daily_boards_of_a_country.sql');
+      expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_grid_daily_runs_market'`)[0]!.v).toBe(false);
+      await run('migrations/20261231391100_daily_boards_of_a_country_validate.sql');
+      expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_grid_daily_runs_market'`)[0]!.v).toBe(true);
     } finally { await own.end(); }
     expect(await shape()).toBe(before);
   });

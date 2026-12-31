@@ -3,7 +3,7 @@ import { sql } from '../../db/index.js';
 import { countryDailySwitches } from '../daily/daily.countries.settings.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
-import { assertSeesAll, boardsLeft, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, policy } from './harness.days.grid.js';
+import { assertSeesAll, boardsLeft, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, NOT_OFF, policy } from './harness.days.grid.js';
 import { PLACES } from './harness.wishes.days.js';
 
 // The daily Tic Tac Toe of a country (daily_country_days), for the countries that are switched on: tomorrow and the days after it,
@@ -41,20 +41,22 @@ async function reserve(token: string, now: Date): Promise<number> {
     const minScore = gridMinScore(await policy(tx, 'days.grid-daily.min-score', true));
     const today = releaseDay(now);
     const stored = new Set((await tx<Array<{ key: string }>>`SELECT market || day::text AS key FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND day > ${today}::date`).map((r) => r.key));
+    // Only beside a day everybody has: who does not get the country's board has that one.
+    const world = (await tx<Array<{ day: string }>>`SELECT day::text AS day FROM grid_daily_days WHERE day > ${today}::date AND day <= ${addDays(today, ahead)}::date AND NOT jsonb_exists(board, 'reserved') ORDER BY day`).map((r) => r.day);
     let reserved = 0;
     for (const { market, theme } of countries) {
       // Never today: somebody may have begun the world's.
-      const missing = Array.from({ length: ahead }, (_, i) => addDays(today, i + 1)).filter((day) => day <= gridDailyCalendar.LAST_DAY && !stored.has(market + day));
+      const missing = world.filter((day) => !stored.has(market + day));
       if (missing.length === 0) continue;
       const [count] = await tx<[{ all: number; used: number }]>`
         SELECT count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum))::int AS used
-          FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' WHERE b.theme = ${theme} AND ${DEALABLE(tx)}`;
+          FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' WHERE b.theme = ${theme} AND ${DEALABLE(tx)} AND ${NOT_OFF(tx)}`;
       const room = daysOfBoards(count.all, count.used);
       if (room === 0) continue;
       const left = await boardsLeft(tx, { theme, minScore, limit: count.all, dealable: true });
       const met = new Map((await tx<Array<{ checksum: string; people: number }>>`
-        SELECT b.canonical_checksum AS checksum, count(DISTINCT e.user_id)::int AS people FROM football_grid_board_exposures e JOIN football_grid_boards b ON b.id = e.board_id
-         WHERE e.board_id IN (SELECT id FROM football_grid_boards WHERE theme = ${theme}) GROUP BY 1`).map((r) => [r.checksum, r.people]));
+        SELECT b.canonical_checksum AS checksum, count(DISTINCT e.user_id)::int AS people FROM football_grid_boards b JOIN football_grid_board_exposures e ON e.board_id = b.id
+         WHERE b.canonical_checksum = ANY(${tx.array(left.map((b) => b.checksum))}::text[]) GROUP BY 1`).map((r) => [r.checksum, r.people]));
       const known = (b: { checksum: string }) => (met.get(b.checksum) ?? 0) > HARDLY_MET;
       const boards = [...left.filter((b) => !known(b)), ...left.filter(known)].slice(0, room);
       // The nearest days first: when the boards run short, it is the far days that wait.
@@ -86,10 +88,10 @@ async function settle(token: string, now: Date): Promise<{ published: Array<{ ma
     await lockGrid(tx, '30s');
     await tx`SET LOCAL lock_timeout = '5s'`;
     const on = (await policy(tx, 'days.grid-daily.store', true)) === true ? (await countriesOn(tx)).map((c) => c.market) : [];
-    // Switched off during the wait: nobody was shown these, and their boards go back to online play.
+    // Switched off during the wait, or the world's day went: nobody was shown these, and their boards go back to online play.
     const dropped = await tx`
       DELETE FROM daily_country_days d WHERE d.game = ${GRID_DAILY_GAME} AND d.content->>'reserved' = ${token}
-         AND (d.market <> ALL(${tx.array(on)}::text[]) OR EXISTS (
+         AND (d.market <> ALL(${tx.array(on)}::text[]) OR NOT EXISTS (SELECT 1 FROM grid_daily_days w WHERE w.day = d.day AND NOT jsonb_exists(w.board, 'reserved')) OR EXISTS (
            SELECT 1 FROM football_grid_matches m JOIN football_grid_boards mb ON mb.id = m.board_id WHERE m.phase <> 'terminal' AND mb.canonical_checksum = d.content->>'checksum'))`;
     const published = await tx<Array<{ market: string; day: string }>>`
       UPDATE daily_country_days SET content = content - 'reserved' WHERE game = ${GRID_DAILY_GAME} AND content->>'reserved' = ${token} RETURNING market, day::text AS day`;

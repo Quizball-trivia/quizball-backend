@@ -57,6 +57,7 @@ import { startNewGamesReadinessCheck } from './modules/new-games/new-games.servi
 import { warmRaceTournaments } from './modules/room/games/football-race/football-race.releases.js';
 import { isRoomGameEnabled } from './modules/room/room.config.js';
 import { dailyBoardWarmer } from './modules/grid-daily/grid-daily.warm.js';
+import { countryBoardsToWarm } from './modules/grid-daily/grid-daily.countries.js';
 import { gridDailyContent } from './modules/grid-daily/grid-daily.service.js';
 import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
@@ -228,6 +229,7 @@ footballGridJudgeWarmer.start();
 const warmBoards = dailyBoardWarmer({
   version: footballGridJudgeWarmer.warmedVersion,
   days: () => gridDailyContent.get(),
+  countries: () => countryBoardsToWarm(),
   load: (id, version) => footballGridJudge.getJudgedBoard(id, version),
   failed: (err) => logger.warn({ err }, 'Grid daily board prefetch failed'),
 });

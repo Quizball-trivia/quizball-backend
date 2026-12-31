@@ -9,7 +9,10 @@ const daySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD')
 
 export const contentVersionSchema = z.number().int().min(1).max(2 ** 32);
 
-export const startSchema = z.object({ day: daySchema, contentVersion: contentVersionSchema.optional() });
+/** Whose day a shared link opens: a code of public.markets, or 'world'. One that has no such day is as none. */
+const countrySchema = z.string().regex(/^[a-z]{2,8}$/).optional().catch(undefined);
+
+export const startSchema = z.object({ day: daySchema, contentVersion: contentVersionSchema.optional(), country: countrySchema });
 export type StartRequest = z.infer<typeof startSchema>;
 
 /** Every move names the run and the version the client last saw; the server row decides. */
@@ -35,8 +38,8 @@ export const reportSchema = z.object({
 });
 export type ReportRequest = z.infer<typeof reportSchema>;
 
-export const dayQuerySchema = z.object({ day: daySchema.optional() });
+export const dayQuerySchema = z.object({ day: daySchema.optional(), country: countrySchema });
 export type DayQuery = z.infer<typeof dayQuerySchema>;
 
-export const reviewQuerySchema = z.object({ day: daySchema });
+export const reviewQuerySchema = z.object({ day: daySchema, country: countrySchema });
 export type ReviewQuery = z.infer<typeof reviewQuerySchema>;

@@ -10,25 +10,38 @@ const LEADERBOARD_STATEMENT_MS = 4_000;
 
 const exec = (tx: TransactionSql): typeof sql => tx as unknown as typeof sql;
 
+/** Column -> value: the part of a table one daily owns, when several share it (a country's days, the runs of one country). */
+export type DailyScope = Readonly<Record<string, string>>;
+export interface DailyScopes { runs?: DailyScope; days?: DailyScope }
+
+/** The scope as SQL text on one table alias. Fixed configuration (checked here), never input. */
+function scopeSql(scope: DailyScope | undefined): (alias?: string) => string {
+  const parts = Object.entries(scope ?? {});
+  for (const [column, value] of parts) if (!/^[a-z][a-z0-9_]*$/.test(column) || !/^[a-z0-9-]*$/.test(value)) throw new Error(`Bad scope: ${column}`);
+  return (alias) => parts.map(([column, value]) => ` AND ${alias ? `${alias}.` : ''}${column} = '${value}'`).join('');
+}
+
 /**
  * One round trip for daily moves. Table names and the projection are fixed repo constants.
  * The day lock feeds the join, so FOR UPDATE can only lock the run after the day (seed order).
  * A missing day returns a null version. The outer projection reads time after any lock wait.
  */
 export function createDailyMoveLock<Raw, Row>(
-  RUNS: string, DAYS: string, RUN_COLUMNS: string, toRow: (row: Raw) => Row | null,
+  RUNS: string, DAYS: string, RUN_COLUMNS: string, toRow: (row: Raw) => Row | null, scope: DailyScopes = {},
 ) {
+  const ofRuns = scopeSql(scope.runs);
+  const ofDays = scopeSql(scope.days);
   return async (tx: TransactionSql, id: string) => {
     const q = exec(tx);
     const [result] = await q<Array<Raw & { day_version: string | null; move_ms: number }>>`
       WITH locked_day AS MATERIALIZED (
         SELECT content_version AS day_version FROM ${q.unsafe(DAYS)}
-        WHERE day = (SELECT day FROM ${q.unsafe(RUNS)} WHERE id = ${id})
+        WHERE day = (SELECT day FROM ${q.unsafe(RUNS)} WHERE id = ${id}${q.unsafe(ofRuns())})${q.unsafe(ofDays())}
         FOR SHARE
       ), locked_run AS MATERIALIZED (
         SELECT r.*, d.day_version FROM ${q.unsafe(RUNS)} r
         LEFT JOIN locked_day d ON true
-        WHERE r.id = ${id} FOR UPDATE OF r
+        WHERE r.id = ${id}${q.unsafe(ofRuns('r'))} FOR UPDATE OF r
       )
       SELECT ${q.unsafe(RUN_COLUMNS)}, day_version, (extract(epoch FROM clock_timestamp()) * 1000)::float8 AS move_ms
       FROM locked_run
@@ -101,19 +114,29 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
    * the table has collected.
    * boardPartition: a state key whose value splits the board (runs only rank against runs of the same value; a missing
    * key is the empty partition). Name Chain splits by alphabet.
+   * scope: every query sees only the runs and days with these values.
+   * payloadAs: the name the game reads the content under, when a shared table calls it something else.
    */
-  opts: { statTiebreak?: boolean; statOrder?: 'asc' | 'desc'; openClockIndex?: boolean; boardPartition?: string } = {},
+  opts: {
+    statTiebreak?: boolean; statOrder?: 'asc' | 'desc'; openClockIndex?: boolean; boardPartition?: string;
+    scope?: DailyScopes; payloadAs?: string;
+  } = {},
 ) {
-  for (const name of Object.values(t)) if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`Bad table config: ${name}`);
+  for (const name of [...Object.values(t), opts.payloadAs ?? t.payload]) if (!/^[a-z][a-z0-9_]*$/.test(name)) throw new Error(`Bad table config: ${name}`);
   const RUNS = t.runs;
   const DAYS = t.days;
   const STAT = t.stat;
   const tiebreak = opts.statTiebreak === true;
+  const ofRuns = scopeSql(opts.scope?.runs);
+  const ofDays = scopeSql(opts.scope?.days);
+  const scopeColumns = Object.keys(opts.scope?.runs ?? {}).map((column) => `, ${column}`).join('');
+  const scopeValues = Object.values(opts.scope?.runs ?? {}).map((value) => `, '${value}'`).join('');
+  const named = (column: string, as: string | undefined) => (as && as !== column ? `${column} AS ${as}` : column);
   const STAT_DIR = opts.statOrder === 'asc' ? 'ASC' : 'DESC';
   const STAT_BEATS = opts.statOrder === 'asc' ? '<' : '>';
   if (opts.boardPartition !== undefined && !/^[a-z]+$/.test(opts.boardPartition)) throw new Error(`Bad board partition: ${opts.boardPartition}`);
   const partitionOf = (alias: string) => `coalesce(${alias}.state->>'${opts.boardPartition}', '')`;
-  const RUN_COLUMNS = `id, user_id, guest_id, day::text AS day, ranked, content_version, state, state_version, done, score, ${t.stat},
+  const RUN_COLUMNS = `id, user_id, guest_id, day::text AS day, ranked, content_version, state, state_version, done, score, ${STAT},
   created_at, completed_at, closes_at, clock_timestamp() >= closes_at AS closed`;
 
   type RawRow = Omit<Row, 'content_version'> & { content_version: string | number };
@@ -145,8 +168,8 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       const userId = data.player.kind === 'member' ? data.player.userId : null;
       const guestId = data.player.kind === 'guest' ? data.player.guestId : null;
       const [row] = await q<RawRow[]>`
-      INSERT INTO ${q.unsafe(RUNS)} (id, user_id, guest_id, day, ranked, content_version, state, state_version, closes_at)
-      VALUES (${data.id}, ${userId}, ${guestId}, ${data.day}, ${data.ranked}, ${data.contentVersion}, ${q.json(data.state as never)}, 0, ${data.closesAt})
+      INSERT INTO ${q.unsafe(RUNS)} (id, user_id, guest_id, day, ranked, content_version, state, state_version, closes_at${q.unsafe(scopeColumns)})
+      VALUES (${data.id}, ${userId}, ${guestId}, ${data.day}, ${data.ranked}, ${data.contentVersion}, ${q.json(data.state as never)}, 0, ${data.closesAt}${q.unsafe(scopeValues)})
       ON CONFLICT DO NOTHING
       RETURNING ${q.unsafe(RUN_COLUMNS)}
     `;
@@ -156,7 +179,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
     async lockOwnRun(tx: TransactionSql, player: DailyPlayer, day: string): Promise<Row | null> {
       const q = exec(tx);
       const [row] = await q<RawRow[]>`
-      SELECT ${q.unsafe(RUN_COLUMNS)} FROM ${q.unsafe(RUNS)} WHERE ${ownedBy(q, player)} AND day = ${day} FOR UPDATE
+      SELECT ${q.unsafe(RUN_COLUMNS)} FROM ${q.unsafe(RUNS)} WHERE ${ownedBy(q, player)} AND day = ${day}${q.unsafe(ofRuns())} FOR UPDATE
     `;
       return toRow(row);
     },
@@ -164,21 +187,21 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
     /** The run's day, unlocked: a move share-locks the day before it locks the run, the order a seed correction takes. */
     async runDay(tx: TransactionSql, id: string): Promise<string | null> {
       const q = exec(tx);
-      const [row] = await q<Array<{ day: string }>>`SELECT day::text AS day FROM ${q.unsafe(RUNS)} WHERE id = ${id}`;
+      const [row] = await q<Array<{ day: string }>>`SELECT day::text AS day FROM ${q.unsafe(RUNS)} WHERE id = ${id}${q.unsafe(ofRuns())}`;
       return row?.day ?? null;
     },
 
-    lockMove: createDailyMoveLock<RawRow, Row>(RUNS, DAYS, RUN_COLUMNS, toRow),
+    lockMove: createDailyMoveLock<RawRow, Row>(RUNS, DAYS, RUN_COLUMNS, toRow, opts.scope),
 
     async lockRun(tx: TransactionSql, id: string): Promise<Row | null> {
       const q = exec(tx);
-      const [row] = await q<RawRow[]>`SELECT ${q.unsafe(RUN_COLUMNS)} FROM ${q.unsafe(RUNS)} WHERE id = ${id} FOR UPDATE`;
+      const [row] = await q<RawRow[]>`SELECT ${q.unsafe(RUN_COLUMNS)} FROM ${q.unsafe(RUNS)} WHERE id = ${id}${q.unsafe(ofRuns())} FOR UPDATE`;
       return toRow(row);
     },
 
     async getRun(player: DailyPlayer, day: string): Promise<Row | null> {
       const [row] = await sql<RawRow[]>`
-      SELECT ${sql.unsafe(RUN_COLUMNS)} FROM ${sql.unsafe(RUNS)} WHERE ${ownedBy(sql, player)} AND day = ${day}
+      SELECT ${sql.unsafe(RUN_COLUMNS)} FROM ${sql.unsafe(RUNS)} WHERE ${ownedBy(sql, player)} AND day = ${day}${sql.unsafe(ofRuns())}
     `;
       return toRow(row);
     },
@@ -190,14 +213,14 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
      */
     async lockDay(tx: TransactionSql, day: string): Promise<number | null> {
       const q = exec(tx);
-      const [row] = await q<Array<{ content_version: string }>>`SELECT content_version FROM ${q.unsafe(DAYS)} WHERE day = ${day} FOR SHARE`;
+      const [row] = await q<Array<{ content_version: string }>>`SELECT content_version FROM ${q.unsafe(DAYS)} WHERE day = ${day}${q.unsafe(ofDays())} FOR SHARE`;
       return row ? Number(row.content_version) : null;
     },
 
     /** Plain read, to tell why a run UPDATE matched no row. */
     async dayVersion(tx: TransactionSql, day: string): Promise<number | null> {
       const q = exec(tx);
-      const [row] = await q<Array<{ content_version: string }>>`SELECT content_version FROM ${q.unsafe(DAYS)} WHERE day = ${day}`;
+      const [row] = await q<Array<{ content_version: string }>>`SELECT content_version FROM ${q.unsafe(DAYS)} WHERE day = ${day}${q.unsafe(ofDays())}`;
       return row ? Number(row.content_version) : null;
     },
 
@@ -227,7 +250,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
           done = ${c !== null}, score = ${c?.score ?? null}, ${q.unsafe(t.stat)} = ${c?.stat ?? null},
           completed_at = CASE WHEN ${c !== null} THEN ${settledAt ? q`${settledAt}::timestamptz` : q.unsafe('clock_timestamp()')} END
       WHERE id = ${id} AND (NOT ranked OR clock_timestamp() < closes_at${settledInTime})
-        AND EXISTS (SELECT 1 FROM ${q.unsafe(DAYS)} d WHERE d.day = ${q.unsafe(RUNS)}.day AND d.content_version = ${data.contentVersion})
+        AND EXISTS (SELECT 1 FROM ${q.unsafe(DAYS)} d WHERE d.day = ${q.unsafe(RUNS)}.day AND d.content_version = ${data.contentVersion}${q.unsafe(ofDays('d'))})
       RETURNING ${q.unsafe(RUN_COLUMNS)}
     `;
       return toRow(row);
@@ -250,8 +273,8 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
         // The same runs as below, asked the way the open-clock index answers: the deadline alone on one side.
         const due = await sql<Array<{ id: string }>>`
         SELECT r.id FROM ${sql.unsafe(RUNS)} r
-        JOIN ${sql.unsafe(DAYS)} d ON d.day = r.day AND d.content_version = r.content_version
-        WHERE NOT r.done AND r.state->>'open' = 'true' AND (r.state->>'dl')::float8 < ${nowMs - graceMs}::float8
+        JOIN ${sql.unsafe(DAYS)} d ON d.day = r.day AND d.content_version = r.content_version${sql.unsafe(ofDays('d'))}
+        WHERE NOT r.done${sql.unsafe(ofRuns('r'))} AND r.state->>'open' = 'true' AND (r.state->>'dl')::float8 < ${nowMs - graceMs}::float8
           AND (NOT r.ranked OR (r.state->>'dl')::float8 + ${graceMs} < extract(epoch FROM r.closes_at) * 1000)
         ORDER BY (r.state->>'dl')::float8
         LIMIT ${limit}
@@ -260,8 +283,8 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       }
       const rows = await sql<Array<{ id: string }>>`
       SELECT r.id FROM ${sql.unsafe(RUNS)} r
-      JOIN ${sql.unsafe(DAYS)} d ON d.day = r.day AND d.content_version = r.content_version
-      WHERE NOT r.done AND r.state->>'open' = 'true' AND (r.state->>'dl')::float8 + ${graceMs} < ${nowMs}
+      JOIN ${sql.unsafe(DAYS)} d ON d.day = r.day AND d.content_version = r.content_version${sql.unsafe(ofDays('d'))}
+      WHERE NOT r.done${sql.unsafe(ofRuns('r'))} AND r.state->>'open' = 'true' AND (r.state->>'dl')::float8 + ${graceMs} < ${nowMs}
         AND (NOT r.ranked OR (r.state->>'dl')::float8 + ${graceMs} < extract(epoch FROM r.closes_at) * 1000)
       ORDER BY r.updated_at
       LIMIT ${limit}
@@ -289,7 +312,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       const [row] = await q<RawRow[]>`
       UPDATE ${q.unsafe(RUNS)} SET content_version = ${contentVersion}, state = ${q.json(state as never)}, ranked = false, state_version = state_version + 1
       WHERE id = ${id} AND NOT done AND content_version <> ${contentVersion}
-        AND EXISTS (SELECT 1 FROM ${q.unsafe(DAYS)} d WHERE d.day = ${q.unsafe(RUNS)}.day AND d.content_version = ${contentVersion})
+        AND EXISTS (SELECT 1 FROM ${q.unsafe(DAYS)} d WHERE d.day = ${q.unsafe(RUNS)}.day AND d.content_version = ${contentVersion}${q.unsafe(ofDays('d'))})
       RETURNING ${q.unsafe(RUN_COLUMNS)}
     `;
       return toRow(row);
@@ -309,7 +332,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       SELECT
         1 + (
           SELECT count(*) FROM ${q.unsafe(RUNS)} o JOIN users ou ON ou.id = o.user_id
-          WHERE o.day = me.day AND o.ranked AND o.done
+          WHERE o.day = me.day AND o.ranked AND o.done${q.unsafe(ofRuns('o'))}
             ${q.unsafe(opts.boardPartition ? `AND ${partitionOf('o')} = ${partitionOf('me')}` : '')}
             AND ou.is_ai = false AND ou.is_guest = false AND ou.is_seed = false AND ou.is_deleted = false
             AND ou.deleted_at IS NULL AND ou.pending_deletion_at IS NULL
@@ -328,7 +351,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       FROM ${q.unsafe(RUNS)} me
       JOIN users u ON u.id = me.user_id
       LEFT JOIN ranked_profiles rp ON rp.user_id = u.id
-      WHERE me.user_id = ${userId} AND me.day = ${day} AND me.ranked AND me.done
+      WHERE me.user_id = ${userId} AND me.day = ${day} AND me.ranked AND me.done${q.unsafe(ofRuns('me'))}
         ${opts.boardPartition && partition !== undefined ? q`AND ${q.unsafe(partitionOf('me'))} = ${partition}` : q``}
         AND u.is_ai = false AND u.is_guest = false AND u.is_seed = false AND u.is_deleted = false
         AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
@@ -348,7 +371,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       for (const k of [key, where?.key]) if (k !== undefined && !/^[a-z]+$/.test(k)) throw new Error(`Bad state key: ${k}`);
       const [row] = await sql<Array<{ value: string }>>`
         SELECT state->>${key} AS value FROM ${sql.unsafe(RUNS)}
-        WHERE day = ${day} AND state ? ${key} ${where ? sql`AND state->>${where.key} = ${where.value}` : sql``}
+        WHERE day = ${day}${sql.unsafe(ofRuns())} AND state ? ${key} ${where ? sql`AND state->>${where.key} = ${where.value}` : sql``}
           -- Only runs started while the day was live: archive plays after it closed never change the answer.
           AND created_at < closes_at
         GROUP BY 1 ORDER BY count(*) DESC, 1 LIMIT 1
@@ -362,7 +385,7 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
       WITH eligible AS MATERIALIZED (
         SELECT r.id, r.user_id, r.score, r.${exec(tx).unsafe(t.stat)}, r.completed_at
         FROM ${exec(tx).unsafe(RUNS)} r JOIN users u ON u.id = r.user_id
-        WHERE r.day = ${day} AND r.ranked AND r.done
+        WHERE r.day = ${day} AND r.ranked AND r.done${exec(tx).unsafe(ofRuns('r'))}
           ${opts.boardPartition ? exec(tx)`AND ${exec(tx).unsafe(partitionOf('r'))} = ${partition}` : exec(tx)``}
           AND u.is_ai = false AND u.is_guest = false AND u.is_seed = false AND u.is_deleted = false
           AND u.deleted_at IS NULL AND u.pending_deletion_at IS NULL
@@ -398,14 +421,14 @@ export function createDailyRunsRepo<State, Row extends DailyRunRowBase<State>, E
     /** Changes on every seed that writes (updated_at is touched by trigger), and on any insert or delete. */
     async daysFingerprint(): Promise<string> {
       const [row] = await sql<Array<{ fingerprint: string }>>`
-      SELECT concat_ws(':', count(*), extract(epoch FROM max(updated_at)), sum(content_version)) AS fingerprint FROM ${sql.unsafe(DAYS)}
+      SELECT concat_ws(':', count(*), extract(epoch FROM max(updated_at)), sum(content_version)) AS fingerprint FROM ${sql.unsafe(DAYS)} WHERE true${sql.unsafe(ofDays())}
     `;
       return row?.fingerprint ?? '';
     },
 
     async loadDays(): Promise<DayRow[]> {
       const rows = await sql<Array<Record<string, unknown> & { contentVersion: string | number }>>`
-      SELECT day::text AS day, number, content_version AS "contentVersion", ${sql.unsafe(t.payload)} FROM ${sql.unsafe(DAYS)} ORDER BY day
+      SELECT day::text AS day, number, content_version AS "contentVersion", ${sql.unsafe(named(t.payload, opts.payloadAs))} FROM ${sql.unsafe(DAYS)} WHERE true${sql.unsafe(ofDays())} ORDER BY day
     `;
       return rows.map((row) => ({ ...row, contentVersion: Number(row.contentVersion) }) as unknown as DayRow);
     },

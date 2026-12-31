@@ -5,7 +5,7 @@ import { releaseDay } from '../daily/daily.calendar.js';
 import type { DailyPlayer } from '../daily/daily.repo.js';
 import { darts501DailyService } from '../darts501-daily/darts501-daily.service.js';
 import { normalizeTyped } from '../footballers/footballers.text.js';
-import { gridDailyService } from '../grid-daily/grid-daily.service.js';
+import { gridDailyService } from '../grid-daily/grid-daily.countries.js';
 import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
 import { newGameKeys } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';

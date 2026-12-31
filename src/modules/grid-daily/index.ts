@@ -1,6 +1,7 @@
 export { guestSessionRequired as gridDailyGuestSessionRequired } from '../daily/daily.errors.js';
 export { gridDailyController } from './grid-daily.controller.js';
-export { gridDailyService, createGridDailyService, startGridDailyReadinessCheck } from './grid-daily.service.js';
+export { createGridDailyService, startGridDailyReadinessCheck, worldGridDailyService } from './grid-daily.service.js';
+export { countryBoardsToWarm, gridDailyCountries, gridDailyService } from './grid-daily.countries.js';
 export { gridDailyRepo } from './grid-daily.repo.js';
 export { startSchema, moveSchema, guessSchema, reportSchema, dayQuerySchema, reviewQuerySchema } from './grid-daily.schemas.js';
 export * from './grid-daily.constants.js';

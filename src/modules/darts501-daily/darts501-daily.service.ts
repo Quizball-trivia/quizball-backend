@@ -6,10 +6,11 @@ import { dartsGap } from '../darts501/darts501.gaps.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
-import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
+import { createDailyService, LoadFirst, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { eachOnce } from '../footballers/footballers.universe.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
+import { boardReady, prepareBoard } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { oneAtATime } from '../tenable-daily/tenable-daily.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -227,6 +228,11 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
   const optional = <T>(what: string, read: Promise<T>): Promise<T | null> =>
     read.catch((error: unknown) => { logger.warn({ err: error, what }, 'Darts 501 calendar read failed; the days show without it'); return null; });
 
+  const readNames = (day: rules.Day): Promise<void> => {
+    const entries = entriesOf(day.category);
+    return prepareBoard(day.directory, entries, () => [...entries.keys()]);
+  };
+
   /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */
   async function refused(player: DailyPlayer, dayId: string, text: string, orFinished = false): Promise<{ runId: string; refusal: Refusal } | null> {
     const closed = await core.closedDay(dayId).catch(() => null);
@@ -240,13 +246,21 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
   }
 
   return {
-    start: (dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> => core.start(dayId, player, clientContentVersion, { locale }),
+    async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
+      const response = await core.start(dayId, player, clientContentVersion, { locale });
+      // Nobody waits for it: ready by the time the first name is typed.
+      const day = (await deps.content()).get(dayId);
+      if (day) void readNames(day).catch((error: unknown) => logger.warn({ err: error, day: dayId }, 'Darts 501: names of a day not read ahead'));
+      return response;
+    },
 
     /** One answer. A finished run is never judged again (a retry gets the current state through the version check). */
     async say(player: DailyPlayer, runId: string, version: number, text: string, pick: string | null): Promise<RunResponse> {
       // What this answer revealed, kept from the step that committed (a retried step replaces it) and recorded after.
       const seen: { gap: GapSeen | null; locale: string | null } = { gap: null, locale: null };
       const response = await core.mutate(player, runId, version, (s, day) => {
+        // Read outside the transaction, which holds the run's lock and a connection.
+        if (!pick && !s.done && !boardReady(day.directory, entriesOf(day.category))) throw new LoadFirst(() => readNames(day));
         const next = rules.say(s, day, text, pick);
         seen.gap = safeGap(() => (next.k > s.k && next.last ? dartsGap(next.last.v, next.last.t, next.last.e, day.category, day.directory) : null));
         seen.locale = next.lc;

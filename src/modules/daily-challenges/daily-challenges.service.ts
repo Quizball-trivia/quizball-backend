@@ -1,7 +1,7 @@
 import { portraitBalls } from '../badges/badges.flair.js';
 import { createHash } from 'node:crypto';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
-import { revisionOf } from '../content-gaps/content-gaps.context.js';
+import { prepareRevision, revisionOf } from '../content-gaps/content-gaps.context.js';
 import { safeGap } from '../content-gaps/content-gaps.buffer.js';
 import type { Json } from '../../db/types.js';
 import { getOrLoadJson, readJsonCache } from '../../core/json-cache.js';
@@ -64,7 +64,7 @@ import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
 import { recordsOfOneMan } from '../footballers/footballers.same-man.js';
-import { resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
+import { preparePassChainNames, resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
   moneyDropDifficultyQuota,
@@ -892,6 +892,7 @@ interface PassChainUniverse {
   records: (id: string) => readonly string[];
 }
 let passChainUniverseCache: PassChainUniverse | null = null;
+let passChainUniverseLoading: Promise<PassChainUniverse> | null = null;
 
 const PASS_CHAIN_GAP_DEDUPE_MS = 2 * 60_000;
 const passChainGapSeen = new Map<string, number>();
@@ -930,13 +931,17 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
 
 async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Promise<PassChainUniverse> {
   if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < maxAgeMs) return passChainUniverseCache;
-  return readPassChainUniverse();
+  // One read for everybody who finds it too old at the same moment.
+  passChainUniverseLoading ??= readPassChainUniverse().finally(() => { passChainUniverseLoading = null; });
+  return passChainUniverseLoading;
 }
 
 async function readPassChainUniverse(): Promise<PassChainUniverse> {
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
   // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
   const twice = new Map((await recordsOfOneMan('Pass Chain', readPassChainUniverse)).flatMap((ids) => ids.map((id) => [id, ids] as const)));
+  await preparePassChainNames(players);
+  await prepareRevision(players);
   passChainUniverseCache = {
     loadedAt: Date.now(),
     players,

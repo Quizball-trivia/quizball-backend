@@ -1,10 +1,10 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { letterCount, PackedTexts } from '../../core/packed-texts.js';
-import { finishIndex, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
+import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { nameList, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
@@ -866,6 +866,29 @@ function isOwnName(directory: Directory, eid: string, text: string): boolean {
     const own = normalizeTyped(name);
     return own === key || own.endsWith(` ${key}`) || compact(own) === compact(key);
   });
+}
+
+/** `readOnBoard` has the board's names at hand. */
+export function boardReady(directory: Directory, board: object): boolean {
+  const held = boardLists.get(board);
+  return held?.directory === directory && namesReady(held.list);
+}
+
+/**
+ * Reads the names of a long board ahead, with pauses: the first text `readOnBoard` is asked about a category of
+ * thousands held every player of the server up for a second.
+ */
+export async function prepareBoard(directory: Directory, board: object, eids: () => readonly string[]): Promise<void> {
+  let held = boardLists.get(board);
+  if (held?.directory !== directory) {
+    const all = eachOnce(eids(), directory.entity);
+    const entries: NameEntry[] = [];
+    await inSlices(all, (eid) => { entries.push(nameEntry(directory, eid)); });
+    // Somebody may have read it meanwhile.
+    held = boardLists.get(board);
+    if (held?.directory !== directory) boardLists.set(board, (held = { directory, eids: all, list: nameList(entries, { people: true }) }));
+  }
+  await prepareNames(held.list);
 }
 
 /**

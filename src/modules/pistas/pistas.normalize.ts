@@ -24,9 +24,9 @@ export function isAcceptedGuess(accepted: ReadonlySet<string> | readonly string[
   return readName(list, compatible(typed), names, { whole: true }).kind === 'one';
 }
 
-type PlayerAnswer = { display: Iterable<string>; accepted: Iterable<string> };
+type PlayerAnswer = { display: readonly string[]; accepted: readonly string[] };
 
-const readable = (values: Iterable<string>): string[] => [...values].map(normalizeAnswer).filter((name) => name.length > 2);
+const readable = (values: readonly string[]): string[] => values.map(normalizeAnswer).filter((name) => name.length > 2);
 
 /**
  * Whether two answer sets describe the same player: a display name of one is a display name or an accepted

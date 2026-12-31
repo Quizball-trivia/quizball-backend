@@ -37,7 +37,11 @@ describe('pistas answer normalisation', () => {
     expect(samePlayer({ display: ['Ana Sánchez'], accepted: ['Sánchez', 'Ana'] }, { display: ['Bea Sánchez'], accepted: ['Sánchez', 'Bea'] })).toBe(false);
   });
 
-  it('playersKnown: says of many players at once what samePlayer says of each, also of those added later', () => {
+  it('playersKnown: says of many players at once what comparing each pair says, also of those added later', () => {
+    type Player = { display: string[]; accepted: string[] };
+    const read = (values: string[]) => values.map(normalizeAnswer).filter((name) => name.length > 2);
+    const pair = (a: Player, b: Player) => read(a.display).some((name) => read([...b.display, ...b.accepted]).includes(name))
+      || read(b.display).some((name) => read([...a.display, ...a.accepted]).includes(name));
     const names = ['Ana Vord', 'Vord', 'ANA  vórd', 'Bea Lunt', 'Lunt', 'Jô', 'Beá', 'Kesto', 'Kesto Marn', 'Marn'];
     let seed = 7;
     const pick = (upTo: number) => { seed = (seed * 48271) % 2147483647; return Array.from({ length: seed % (upTo + 1) }, (_, i) => names[Math.floor(seed / (i + 3)) % names.length]!); };
@@ -48,7 +52,8 @@ describe('pistas answer normalisation', () => {
       const asked = player();
       const known = playersKnown(others.slice(0, 2));
       known.add(others[2]!);
-      const expected = others.some((other) => samePlayer(asked, other) || samePlayer(other, asked));
+      const expected = others.some((other) => pair(asked, other));
+      expect(samePlayer(asked, others[0]!)).toBe(pair(asked, others[0]!));
       expect(known.has(asked)).toBe(expected);
       said[expected ? 'yes' : 'no'] += 1;
     }

@@ -75,8 +75,7 @@ describe('the solo games of a country, without an account', () => {
       expect([db.asked, from.asked, underWay.mock.calls.length], what).toEqual([0, 0, 0]);
     };
     await same('never read');
-    await on({ 'local-content.guests': false }); await same('guests off');
-    await on({ 'local-content.on': false }); await same('everything off');
+    for (const off of ['local-content.guests', 'local-content.on']) { await on({ [off]: false }); db.sets = []; await readLocalSwitch(); await same(off); }
     expect(starts).not.toHaveBeenCalled();
   });
 
@@ -134,5 +133,27 @@ describe('the solo games of a country, without an account', () => {
     expect(starts).toHaveBeenLastCalledWith({ kind: 'guest', guestId: 'guest-1' }, 'moneyDrop', 'tr');
     // Not in a game that has no such sets.
     expect((await start('trueFalse')).status).toBe(404);
+    // Also when guests were switched off since; one who has not begun is not let in, and no address is looked up.
+    await on({ 'local-content.guests': false });
+    expect((await start('moneyDrop')).status).toBe(200);
+    underWay.mockResolvedValue(false);
+    expect((await start('moneyDrop')).status).toBe(404);
+    expect(from.asked).toBe(0);
+  });
+
+  it('when the switches cannot be read again a new guest is let in for one minute more, and one who has begun goes on', async () => {
+    await on();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+      later(119_000);
+      expect((await start('moneyDrop')).status).toBe(200);
+      expect((await me()).body.games.moneyDrop).toBe(2);
+      later(2_000);
+      expect((await start('moneyDrop')).status).toBe(404);
+      expect((await me()).body).toEqual(NOTHING);
+      underWay.mockResolvedValue(true);
+      expect((await start('moneyDrop')).status).toBe(200);
+    } finally { vi.useRealTimers(); }
   });
 });

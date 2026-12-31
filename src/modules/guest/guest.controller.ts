@@ -13,7 +13,8 @@ import { bucketIp } from '../../core/ip-bucket.js';
 import { guestCountry } from './guest-country.js';
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import type { CompleteDailyChallengeBody, DailyChallengeParam } from '../daily-challenges/daily-challenges.schemas.js';
-import { guestCountryFor } from '../daily-challenges/guest-days.js';
+import { inGuestSets } from '../daily-challenges/guest-reserve.js';
+import { guestCountryFor, utcDay } from '../daily-challenges/guest-days.js';
 import { guestsOn, isLocalDaily } from '../daily-challenges/local-questions.js';
 import { assertVerifiable, attemptRequired, verifiedDailies } from '../daily-challenges/daily-challenges.controller.js';
 import { dailyChallengeAttempts, type AttemptAction } from '../daily-challenges/verified/attempt.service.js';
@@ -53,11 +54,11 @@ export function publicStatSniperBoard(now = Date.now(), clock: () => number = Da
 
 /**
  * The country whose set this guest gets; none for one who goes on with a set they have begun. The address is looked up in this
- * server's own list and goes no further. While guests are switched off nothing is looked up at all.
+ * server's own list and goes no further. Without a set of today nothing is looked up at all, and with one, switched off since, only whether this guest has begun it.
  */
 async function openForGuest(req: Request, type: DailyChallengeType): Promise<string | undefined> {
-  if (isLocalDaily(type) && guestsOn()) {
-    const country = guestCountryFor(type, guestCountry(resolveTrustedClientIp(req) ?? undefined));
+  if (isLocalDaily(type) && (guestsOn() || inGuestSets(type, [utcDay(new Date())]).length > 0)) {
+    const country = guestsOn() ? guestCountryFor(type, guestCountry(resolveTrustedClientIp(req) ?? undefined)) : undefined;
     if (country || await dailyChallengeAttempts.underWay(req.guest!.id, type)) return country;
   }
   throw new NotFoundError('Daily challenge not available');

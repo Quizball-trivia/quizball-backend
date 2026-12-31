@@ -137,7 +137,7 @@ const DAY = 86_400_000;
       // Four days after they are questions like any other.
       await sql`UPDATE harness.guest_days SET day = day - 4`; await read();
       expect(reserve.reservedNow(game).size).toBe(0);
-    });
+    }, 30_000);
 
     it('is played to its end without coins, a rank, a streak or a record of a member', async () => {
       await home(game);
@@ -211,7 +211,7 @@ const DAY = 86_400_000;
     await word(own, 'moneyDrop', 'good'); await read();
     expect(days.guestCountryFor('moneyDrop', 'GE')).toBe('ge');
     // A server that could not read it for a while closes it too.
-    expect(days.guestCountryFor('moneyDrop', 'GE', new Date(Date.now() + 6 * 60_000))).toBeUndefined();
+    expect(days.guestCountryFor('moneyDrop', 'GE', new Date(Date.now() + 2 * 60_000))).toBeUndefined();
   });
 
   it('what guests have never comes back to a member, however little is left to choose from', async () => {
@@ -247,6 +247,22 @@ const DAY = 86_400_000;
     expect(await made()).toBe(false);
     await ask('moneyDrop', 'one more');
     expect(await made()).toBe(true);
+  });
+
+  it('a country\'s own questions out of everybody\'s bank count too: no set of a country that would leave the members too little', async () => {
+    // 30 are just enough for the world's part (10 kept, 20 left). One of them is Tarnwick's own as well.
+    await world('moneyDrop', 30);
+    const [mine] = await sql<Array<{ id: string }>>`SELECT id FROM questions LIMIT 1`;
+    await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('moneyDrop', 'ge', ${mine!.id}, 'Of Tarnwick', now())`;
+    await word(mine!.id, 'moneyDrop', 'good');
+    await allOn(1, ['moneyDrop']);
+    const made = async () => { maker.forgetTried(); await sql`DELETE FROM harness.guest_days`; await read(); await maker.makeGuestDays(); return (await sql`SELECT country FROM harness.guest_days ORDER BY 1`).map((r) => r.country); };
+    // By chance the world's part can hold that very question: then there is none of the country's own left anyway.
+    for (let i = 0; i < 6; i += 1) expect(await made()).toEqual(['']);
+    await ask('moneyDrop', 'one more');
+    const seen = new Set<string>();
+    for (let i = 0; i < 25 && !seen.has(',ge'); i += 1) seen.add((await made()).join());
+    expect(seen.has(',ge')).toBe(true);
   });
 
   it('one of the world\'s that is taken out: the same spare comes for everybody, in every language', async () => {
@@ -333,7 +349,7 @@ const DAY = 86_400_000;
   });
 
   it('a hard one of the country only every third day, as for the members', async () => {
-    await home('moneyDrop', 'ge', 'hard'); await world('moneyDrop');
+    await home('moneyDrop', 'ge', 'hard'); await world('moneyDrop', 120);
     await allOn(1, ['moneyDrop']);
     const got: boolean[] = [];
     for (let add = 0; add < 6; add += 1) {

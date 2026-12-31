@@ -19,17 +19,20 @@ export const utcDay = (at: Date, add = 0): string => new Date(at.getTime() + add
 /** The desk's name of the country whose set a guest from there may start in this game now; undefined: the game is closed for them. Memory only. */
 export function guestCountryFor(game: string, code: string | null | undefined, now = new Date()): string | undefined {
   const country = deskCountry(code);
-  if (!country || !guestsOn() || !localQuestionsOn(game, now.getTime()) || !localCountryOn(country)) return undefined;
+  if (!country || !guestsOn(now.getTime()) || !localQuestionsOn(game, now.getTime()) || !localCountryOn(country)) return undefined;
   return (guestSet(utcDay(now), game, country)?.open ?? 0) > 0 ? country : undefined;
 }
 
 /** What the home page is told for a visitor without an account: a game with a number is open for them, one with 0 is not. */
 export function guestToday(code: string | null | undefined, now = new Date()): LocalToday {
   const country = deskCountry(code);
-  if (!country || !guestsOn() || !localCountryOn(country)) return NO_LOCAL_TODAY;
+  if (!country || !guestsOn(now.getTime()) || !localCountryOn(country)) return NO_LOCAL_TODAY;
   const games = Object.fromEntries((Object.keys(LOCAL_DAILIES) as LocalDaily[]).map((game) => [game, guestCountryFor(game, code, now) ? guestSet(utcDay(now), game, country)!.open : 0]));
   return { country, games: games as LocalToday['games'] };
 }
+
+/** What the sets hold by now, the one written down a moment ago too. */
+export const heldForGuests = async (game: string): Promise<string[]> => (await sql<Array<{ id: string }>>`SELECT id FROM harness.guest_held(${game}) AS id`).map((r) => r.id);
 
 /** These questions of a country, those that may be played now, in this order. */
 export async function countryQuestions(game: string, country: string, ids: readonly string[]): Promise<LocalRow[]> {

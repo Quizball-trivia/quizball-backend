@@ -181,7 +181,7 @@ a member's; 500 guests in ten seconds, 95 of 100 under 10 ms.
 
 **To open:** `UPDATE harness.policies SET value = 'true', updated_at = now() WHERE key = 'local-content.guests'`. The next day look at `SELECT day, game,
 country, cardinality(questions), cardinality(own) FROM harness.guest_days ORDER BY 1 DESC, 2, 3`: for each game a line with an empty country and one
-for each country. **To close:** `false`; new starts end within a minute, and what guests have seen stays away from the members.
+for each country. **To close:** `false`; new starts end within a minute, within two on a server that cannot read the switches again; who has begun goes on, and what guests have seen stays away from the members.
 
 ## If a database already has another version of `20261231390400` or `20261231390500`
 
@@ -191,10 +191,11 @@ come back empty before this release; if it does not, stop and undo them with the
 
 ## Rollback
 
-0. When guests were switched on: `local-content.guests` = `false` first. The backend that knows it keeps what they have seen from the members until the last set is three days old: wait for that, or accept that a member may meet such a question. Then the rollback file of `20261231390700`, before all others.
+0. When guests were switched on: `local-content.guests` = `false` first. The backend that knows it keeps what they have seen from the members until the last set is three days old: wait for that, or accept that a member may meet such a question.
 1. `local-content.on` = `false`, every `local_desk.gate.<country>` = `"wait_for_good"`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
-3. The rollback files, the newest first. **To take back only the gate and the home page: `20261231390500`, then `20261231390400`, and
+3. The rollback files, the newest first, `20261231390700` before all others. **Never while a backend that knows it still runs**: it reads the guests' table in
+   the statement that reads the switches, and without the table it reads neither. **To take back only the gate and the home page: `20261231390500`, then `20261231390400`, and
    STOP.** The backend then goes to the release that ended with `390300`. Going on takes the whole line and the draw away: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that

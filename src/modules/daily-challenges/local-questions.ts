@@ -21,6 +21,8 @@ const DRAW_MS = 1_500;
 const READ_EVERY_MS = 60_000;
 const KEEP_MS = 5 * 60_000;
 const GUEST_DAYS = '(guest days)';
+/** A new guest is let in for one minute more at most when the switches cannot be read again. */
+const GUESTS_KEEP_MS = 2 * READ_EVERY_MS;
 const CATEGORY = {
   en: 'Local football', es: 'Fútbol local', ka: 'ადგილობრივი ფეხბურთი', tr: 'Yerel futbol', ru: 'Местный футбол', pt: 'Futebol local', de: 'Lokaler Fußball', fr: 'Football local', el: 'Τοπικό ποδόσφαιρο',
   it: 'Calcio locale', id: 'Sepak bola lokal', ar: 'كرة القدم المحلية',
@@ -36,7 +38,7 @@ const DESK_COUNTRIES: Readonly<Record<string, string>> = { GE: 'ge', TR: 'tr', G
 export const deskCountry = (code: string | null | undefined): string | undefined => DESK_COUNTRIES[code?.trim().toUpperCase() ?? ''];
 export const localCountryOn = (country: string): boolean => anyLocalQuestions() && known!.countries.has(country);
 /** Whether players without an account may have any of it. */
-export const guestsOn = (): boolean => anyLocalQuestions() && known!.guests;
+export const guestsOn = (now = Date.now()): boolean => anyLocalQuestions() && known!.guests && now - known!.at < GUESTS_KEEP_MS;
 /** The countries that are switched on, by the desk's name. */
 export const countriesOn = (): readonly string[] => (anyLocalQuestions() ? [...known!.countries] : []);
 /** Whether any daily of any country does. */

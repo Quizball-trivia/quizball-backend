@@ -96,11 +96,20 @@ describe('auction 2.0 match story', () => {
 
   it('leaves the special goals to midfielders and forwards, most of them to the star, and no dead ball or shot from distance to a defender', () => {
     const SPECIAL = ['bicycle', 'solo', 'chip', 'screamer', 'volley', 'curler', 'panenka', 'top_corner'];
+    // One clear star in every side: his last forward, a point better than anyone else.
+    const starred = [84, 80, 76, 72].map((rating, index) => {
+      const seat = squad(`seat-${index + 1}`, rating);
+      const best = Math.max(...Object.values(seat.team.slots).flat().map((footballer) => footballer.rating ?? 0));
+      const star = seat.team.slots.FWD.at(-1)!;
+      star.rating = best + 1;
+      return { seat, starId: star.id };
+    });
+    const stars = new Set(starred.map((entry) => entry.starId));
     for (const chanceEngine of [true, false]) {
       let special = 0, byStar = 0;
       const seen = new Set<string>();
       for (const seed of [...SEEDS, ...SEEDS.map((name) => `more-${name}`)]) {
-        const tournament = playTournament(seats, seed, [], seed, { computeOdds: false, chanceEngine });
+        const tournament = playTournament(starred.map((entry) => entry.seat), seed, [], seed, { computeOdds: false, chanceEngine });
         for (const fixture of [...tournament.league, tournament.final]) {
           for (const event of fixture.events!) {
             const line = event.playerId?.split('-')[2];
@@ -111,8 +120,7 @@ describe('auction 2.0 match story', () => {
             special++;
             seen.add(event.style);
             expect(['MID', 'FWD']).toContain(line);
-            // The best forward of these squads is his side's star.
-            if (event.playerId!.endsWith('FWD-2') || event.playerId!.endsWith('MID-2')) byStar++;
+            if (stars.has(event.playerId!)) byStar++;
             if (event.style === 'screamer' || event.style === 'curler') expect(event.how).toBe('long_shot');
             if (event.style === 'panenka') expect(event.how).toBe('penalty');
             if (event.style === 'top_corner') expect(event.how).toBe('free_kick');

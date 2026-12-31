@@ -232,7 +232,7 @@ function fidget(view: ZoneMatchView, d: Driver, now: number, say: (signal: RoomS
     if (choice) later(pickAt - delay(120, 500), { kind: 'touch', key: m.round, categoryId: choice.id });
   }
   const guessAt = m.numeric ? d.planned.get(`num-${m.numeric.key}`) : undefined;
-  if (m.battleStep === 'numeric' && m.numeric && guessAt !== undefined && guessAt > now && once(`typing-${m.numeric.key}`)) {
+  if (m.battleStep === 'numeric' && m.numeric && guessAt !== undefined && Number.isFinite(guessAt) && guessAt > now && once(`typing-${m.numeric.key}`)) {
     later(guessAt - delay(900, 2400), { kind: 'typing', key: m.numeric.key });
   }
 }

@@ -19,7 +19,7 @@ const fakeRedis = {
 };
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => fakeRedis }));
 
-type Seat = { user_id: string; is_ai: boolean; ai_kind: string | null };
+type Seat = { user_id: string; is_ai: boolean; ai_kind: string | null; ago_ms: number };
 let seats: Seat[];
 let met = 1;
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async (parts: TemplateStringsArray) => (parts.join('').includes('count(*)') ? [{ met }] : seats)) }));
@@ -31,7 +31,7 @@ vi.mock('../../src/modules/room/room.config.js', async (original) => ({ ...(awai
 const { zoneMatchRematchService: rematch, drawPlan, REMATCH_WAIT_MS } = await import('../../src/realtime/services/zone-match-rematch.service.js');
 
 const MATCH = '11111111-1111-4111-8111-111111111111';
-const human = (id: string): Seat => ({ user_id: id, is_ai: false, ai_kind: null });
+const human = (id: string): Seat => ({ user_id: id, is_ai: false, ai_kind: null, ago_ms: 5_000 });
 type Payload = { matchId: string; state: string; nextMatchId?: string };
 let online: Record<string, string[]>;
 let heard: Record<string, Payload[]>;
@@ -94,6 +94,25 @@ describe('kickoff rematch between two people', () => {
     expect(startRematch).not.toHaveBeenCalled();
   });
 
+  it('takes no new ask once the offer has run out, but lets one made in time be answered', async () => {
+    const a = tab('a'); const b = tab('b');
+    await rematch.handle(io, a, MATCH, 'look');
+    await rematch.handle(io, b, MATCH, 'look');
+    await vi.advanceTimersByTimeAsync(170_000);
+    await rematch.handle(io, a, MATCH, 'ask');
+    await vi.advanceTimersByTimeAsync(10_000);
+    await rematch.handle(io, b, MATCH, 'ask');
+    expect(startRematch).toHaveBeenCalledTimes(1);
+    hashes.clear(); startRematch.mockClear();
+    await rematch.handle(io, a, MATCH, 'look');
+    await rematch.handle(io, b, MATCH, 'look');
+    await vi.advanceTimersByTimeAsync(176_000);
+    await rematch.handle(io, a, MATCH, 'ask');
+    await rematch.handle(io, b, MATCH, 'ask');
+    expect(startRematch).not.toHaveBeenCalled();
+    for (const id of ['a', 'b']) expect(last(id)?.state).toBe('closed');
+  });
+
   it('gives up on an ask nobody answers; sooner when the other player is gone', async () => {
     tab('b');
     await rematch.handle(io, tab('a'), MATCH, 'ask');
@@ -139,7 +158,7 @@ describe('kickoff rematch between two people', () => {
 
 describe('kickoff rematch with a computer rival', () => {
   const roll = (value: number) => vi.spyOn(Math, 'random').mockReturnValue(value);
-  beforeEach(() => { seats = [human('a'), { user_id: 'r', is_ai: true, ai_kind: 'persistent' }]; });
+  beforeEach(() => { seats = [human('a'), { user_id: 'r', is_ai: true, ai_kind: 'persistent', ago_ms: 5_000 }]; });
 
   it('some accept after a moment, the same rival and no other', async () => {
     roll(0.4);

@@ -459,8 +459,14 @@ async function startRematch(io: QuizballServer, players: RematchPlayer[], botUse
     // its own (a search that started the match, or that something else replaced, is no longer in it).
     if (!matchId) {
       for (const search of searches) {
-        try {
+        // Under the session's lock: a new search started meanwhile must keep its own entry. (Never got the lock: the
+        // entry stops counting when its search runs out, see the session guard's liveZoneSearchId.)
+        const tidy = () => userSessionGuardService.withUserSessionLock(search.userId, async () => {
           if ((await redis.hGet(USER_MAP_KEY, search.userId)) === search.searchId) await expireSearch(io, search);
+          return true;
+        }, { waitMs: 1_200 });
+        try {
+          if (!(await tidy())) await tidy();
         } catch (error) {
           logger.warn({ error, userId: search.userId }, 'Kickoff rematch search cleanup failed');
         }

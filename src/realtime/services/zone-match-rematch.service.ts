@@ -25,7 +25,8 @@ export const REMATCH_WAIT_MS = 25_000;
 const IN_A_ROW = 3;
 
 type RivalKind = 'human' | 'roster' | 'other';
-interface Rival { id: string; kind: RivalKind }
+/** `until`: when the offer runs out (epoch ms); an ask made before that may still be answered. */
+interface Rival { id: string; kind: RivalKind; until: number }
 /** What a computer rival will do, drawn once per match: like people, most of them go. */
 export interface RivalPlan { asksAt: number | null; accepts: boolean; leavesAt: number }
 
@@ -46,8 +47,8 @@ const redisNow = () => {
 
 /** The rival to play again, if this match may have a rematch at all. */
 async function rivalIn(matchId: string, userId: string): Promise<Rival | null> {
-  const seats = await sql<Array<{ user_id: string; is_ai: boolean; ai_kind: string | null }>>`
-    SELECT s.user_id, u.is_ai, u.ai_kind
+  const seats = await sql<Array<{ user_id: string; is_ai: boolean; ai_kind: string | null; ago_ms: number }>>`
+    SELECT s.user_id, u.is_ai, u.ai_kind, (extract(epoch FROM clock_timestamp() - m.ended_at) * 1000)::float8 AS ago_ms
     FROM room_matches m JOIN room_seats s ON s.match_id = m.id AND s.admitted JOIN users u ON u.id = s.user_id
     WHERE m.id = ${matchId} AND m.game = 'zone_match' AND m.origin = 'queue' AND m.status = 'completed'
       AND m.ended_at > clock_timestamp() - make_interval(secs => ${OFFER_MS / 1000}) AND m.state->'end'->>'reason' = 'score'`;
@@ -58,7 +59,7 @@ async function rivalIn(matchId: string, userId: string): Promise<Rival | null> {
     FROM room_seats a JOIN room_seats b ON b.match_id = a.match_id AND b.user_id = ${rival.user_id} JOIN room_matches m ON m.id = a.match_id
     WHERE a.user_id = ${userId} AND m.game = 'zone_match' AND m.origin = 'queue' AND m.status = 'completed' AND m.ended_at > now() - interval '2 hours'`;
   if (met >= IN_A_ROW) return null;
-  return { id: rival.user_id, kind: !rival.is_ai ? 'human' : rival.ai_kind === 'persistent' ? 'roster' : 'other' };
+  return { id: rival.user_id, kind: !rival.is_ai ? 'human' : rival.ai_kind === 'persistent' ? 'roster' : 'other', until: Date.now() + OFFER_MS - Number(rival.ago_ms) };
 }
 
 const key = (matchId: string) => `${KEY}${matchId}`;
@@ -135,7 +136,9 @@ export const zoneMatchRematchService = {
     const found = rival;
     if (action === 'ask') {
       const before = await redis.hGetAll(key(matchId));
-      if (!before.end) {
+      const late = Date.now() > found.until && !before[`ask:${userId}`] && !before[`ask:${found.id}`];
+      if (late) await close(io, matchId, found.kind === 'human' ? [userId, found.id] : [userId]);
+      else if (!before.end) {
         const player: RematchPlayer = { userId, isGuest: socket.data.user.is_guest === true, socketId: socket.id };
         // (A screen that reconnected asks again: only the tab it asks from changes.)
         await redis.hSet(key(matchId), `ask:${userId}`, JSON.stringify(player));

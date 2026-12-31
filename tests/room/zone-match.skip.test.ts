@@ -75,6 +75,25 @@ describe('moving on before the time is up', () => {
 });
 
 describe("a computer seat's hand, on the rival's screen", () => {
+  it('types nothing for a number it will not send', () => {
+    vi.useFakeTimers();
+    try {
+      const now = Date.now();
+      const view = { phase: 'match', match: { stage: 'play', battleStep: 'numeric', round: 0, categories: {}, usedCategories: {}, possession: {}, numeric: { key: 4 } } } as never;
+      const typed = (at: number) => {
+        const said: unknown[] = [];
+        const d = { botUserId: 'b', running: null, timer: null, lease: null, planned: new Map([['num-4', at]]), startedAt: 0, play: null, mind: null, noticed: null };
+        zoneBotInternals.fidget(view, d, now, (signal) => { said.push(signal); });
+        vi.advanceTimersByTime(10_000);
+        return said;
+      };
+      expect(typed(Infinity)).toEqual([]);
+      expect(typed(now + 5_000)).toEqual([{ kind: 'typing', key: 4 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('ends on the category it then picks', () => {
     vi.useFakeTimers();
     try {

@@ -340,7 +340,10 @@ export const deskOrders = {
     const { id, market } = await locked(async (db) => {
       const [idea] = await db<Array<{ status: string; plan: unknown; order_id: string | null }>>`SELECT status, plan, order_id FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid FOR UPDATE`;
       if (!idea) throw new NotFoundError('Idea not found.');
-      const plan = deskIdeaPlanSchema.parse(idea.plan);
+      const read = deskIdeaPlanSchema.safeParse(idea.plan);
+      // The page does not show it either.
+      if (!read.success) throw new ConflictError('This idea cannot be used.');
+      const plan = read.data;
       const night = georgiaDay();
       if (idea.status === 'ordered' && (idea.order_id || plan.kind === 'campaign')) return { id: idea.order_id, market: plan.country };
       if (idea.status !== 'new') throw new ConflictError('This idea is no longer open.');

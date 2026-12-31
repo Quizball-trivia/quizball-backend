@@ -121,10 +121,25 @@ const questionsPlanSchema = z.object({
   title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });
 const day = z.string().regex(/^\d{4}-\d\d-\d\d$/);
-/** Questions over some days around a day in the country's calendar. `event`: that day, and the page on which code found it. */
+/** Whose website an address is: "www.orvel.co.uk." and "news.orvel.co.uk" are one. '' for what is no address of a page. */
+export function siteOf(url: string): string {
+  let u: URL;
+  try { u = new URL(url); } catch { return ''; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+  const parts = u.hostname.replace(/\.+$/, '').split('.');
+  const two = parts.length > 2 && parts[parts.length - 1]!.length === 2 && /^(?:com?|org|net|gov|gob|gouv|edu|ac|or|ne|gen|web|info)$/.test(parts[parts.length - 2]!);
+  return parts.slice(two ? -3 : -2).join('.');
+}
+/**
+ * The day of a campaign and the pages on which code found it. `past`: it is remembered on that day, and one page is enough. A match still to
+ * come needs two pages of two websites (`also`); an older worker, which does not say which of the two it is, is not believed.
+ */
+const eventSchema = z.object({ what: line(400), day, past: z.boolean(), url: z.string().max(500), also: z.string().max(500).optional() })
+  .refine((e) => siteOf(e.url) !== '' && (e.also === undefined ? e.past : siteOf(e.also) !== '' && (e.past || siteOf(e.also) !== siteOf(e.url))), 'its day is not proven');
+/** Questions over some days around a day in the country's calendar. */
 const campaignPlanSchema = z.object({
   kind: z.literal('campaign'), country: z.string().regex(/^[a-z]{2,8}$/), starts: day, ends: day,
-  event: z.object({ what: line(400), day, url: z.string().url().max(500), /** Of a match: the page of another website that says the same. */ also: z.string().url().max(500).optional() }),
+  event: eventSchema,
   days: z.array(z.object({ day, game: z.enum(Object.keys(DESK_MAKERS) as [OrderableGame, ...OrderableGame[]]), count: z.number().int().min(1).max(3), difficulty: z.enum(['easy', 'medium', 'mixed']), topic: line(250) })).min(2).max(6),
   clubs: z.array(line(80)).max(4).default([]), title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });

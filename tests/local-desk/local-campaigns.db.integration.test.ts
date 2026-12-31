@@ -14,7 +14,7 @@ const KNOWS = [...GAMES, 'ideas:country'];
 /** Days from today, in the days of the games (UTC). */
 const on = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 const campaign = (from = 4, days = 3, over: Record<string, unknown> = {}) => ({
-  kind: 'campaign', country: 'ge', game: 'moneyDrop', starts: on(from), ends: on(from + days - 1), event: { what: 'Tarnwick plays Orvel', day: on(from + days - 1), url: 'https://orvel.example/calendar', also: 'https://tarnwick.example/games' },
+  kind: 'campaign', country: 'ge', game: 'moneyDrop', starts: on(from), ends: on(from + days - 1), event: { what: 'Tarnwick plays Orvel', day: on(from + days - 1), past: false, url: 'https://orvel.example/calendar', also: 'https://tarnwick.example/games' },
   days: Array.from({ length: days }, (_, i) => ({ day: on(from + i), game: 'moneyDrop', count: 2, difficulty: 'mixed', topic: `Old derbies ${i + 1}` })), clubs: ['Tarnwick', 'Orvel'],
   title: { en: 'Derby week', ka: 'დერბის კვირა' }, why: { en: 'The derby is near.', ka: 'დერბი ახლოსაა.' }, examples: idea(1).examples, topic: 'Old derbies', ...over,
 });
@@ -58,6 +58,13 @@ const campaign = (from = 4, days = 3, over: Record<string, unknown> = {}) => ({
     // Six of the night, and none of the five a country has for single orders.
     expect(page.nightlyCap).toMatchObject({ usedTotal: 6, usedByGameCountry: { 'moneyDrop:ge': 0 } });
     expect((await desk.read(OTHER)).campaigns.map((c) => c.canStop)).toContain(two.campaign!.canStop && page.campaigns[0]!.canStop ? true : !page.campaigns[0]!.canStop);
+  });
+
+  it('one that is not proven is neither shown nor taken', async () => {
+    const plan = campaign(); plan.event.also = 'https://news.orvel.example/b';
+    const id = await suggest(plan);
+    expect((await desk.read(TATO)).ideas).toEqual([]);
+    await expect(desk.confirmIdea(id, {}, TATO)).rejects.toThrow(/cannot be used/);
   });
 
   it('none is made when the night has no room for all of it, when it would begin too soon, or when campaigns are off', async () => {
@@ -214,6 +221,17 @@ const campaign = (from = 4, days = 3, over: Record<string, unknown> = {}) => ({
       expect(await bring([campaign(), idea(1)])).toBe('ok');
       expect(await states()).toEqual(['questions new']);
       await expect(bring([campaign()])).rejects.toThrow(/1 to 3 ideas/);
+    });
+
+    it('of a worker from before, whose match has one page: left out without a word, the other ideas come', async () => {
+      for (const event of [{ past: undefined }, { past: undefined, also: undefined }, { also: undefined }]) {
+        await sql`DELETE FROM harness.local_desk_ideas`;
+        const old = campaign(); Object.assign(old.event, event);
+        expect(await bring([JSON.parse(JSON.stringify(old)), idea(1)])).toBe('ok');
+        expect(await states()).toEqual(['questions new']);
+      }
+      expect(await bring([campaign(4, 3, { event: { what: 'Tarnwick won the cup', day: on(6), past: true, url: 'https://orvel.example/a' } }), idea(1)])).toBe('ok');
+      expect((await states()).filter((s) => s === 'campaign new')).toHaveLength(1);
     });
 
     it('a big day brings its country every morning until somebody suggested a campaign for it', async () => {

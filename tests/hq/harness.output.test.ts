@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, holesToSay, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, holesToSay, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, roundAlarms, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
 const { roomAt, steady, stuckLines } = await import('../../src/modules/harness/harness.output.lines.js');
@@ -20,6 +20,16 @@ const seat = (s: Partial<Seat> = {}): Seat => ({
   id: 'moon-1', provider: 'codex', label: 'Moon', status: 'active', reserved_for_people: false, soft_pct: 90, state: 'ok', blocked_until: null, windows: {}, last_error: null, worked_at: ago(1), refused_at: null, ...s,
 });
 const checker = { slug: 'fact-checker', name: 'Fact Checker', status: 'active', provider: 'codex', alt_provider: null, alt_model: null, primary_account: 'moon-1', fallback_accounts: [], queued: 4, oldest: ago(30) };
+
+describe('the rounds that start the work', () => {
+  const round = (at: number, broken: Array<[string, number]> = []) => ({ at: ago(at), broken: new Map(broken.map(([what, h]) => [what, ago(h)])) });
+  it('are said when they do not end any more, and when one step fails for an hour', () => {
+    expect(roundAlarms([null, null], now)).toEqual([]);
+    expect(roundAlarms([round(1.4), round(0.1, [['Goals did not move on', 0.9]])], now)).toEqual([]);
+    expect(roundAlarms([round(1.6), round(0.1)], now)).toMatchObject([{ key: 'rounds', level: 'red', text: expect.stringContaining('no new work since 10 Mar 14:24') }]);
+    expect(roundAlarms([round(0.2, [['Quality Reader not started', 5], ['Repeats not counted', 0.2]]), round(0.1)], now)).toMatchObject([{ key: 'round-steps', level: 'orange', text: expect.stringMatching(/since 10 Mar 11:00: Quality Reader not started\. /) }]);
+  });
+});
 
 describe('a day missing between two others', () => {
   it('is said at once when it is near, and a day later when it is far: HQ took a good day from there and makes a new one', () => {
@@ -513,6 +523,21 @@ describe('work that waits and does not get done', () => {
 
   it('takes "no reading" for an account nobody knows the room of, not for one that may not', () => {
     expect(lines([kind({ words: ['waiting for an account: no reading'] })])).toMatchObject([{ cause: 'accounts', backAt: null }]);
+  });
+
+  it('says what fails before what waits its turn, also under one name and while all are busy', () => {
+    const busy = machine({ atWork: 4.6 });
+    const failing = kind({ kind: 'localize', oldest: ago(2), done: ago(5), failed: 3 });
+    expect(lines([failing], busy)).toMatchObject([{ key: 'new-questions', cause: 'fails', why: expect.stringContaining('3 jobs failed') }]);
+    const both = [kind({ kind: 'make', oldest: ago(9), done: ago(9) }), failing];
+    for (const kinds of [both, [...both].reverse()]) {
+      const [line, more] = lines(kinds, busy);
+      expect(more).toBeUndefined();
+      expect(line).toMatchObject({ key: 'new-questions', cause: 'fails', waiting: 6, since: ago(9) });
+      expect(steady([line!], new Map(), false, now).shown).toHaveLength(1);
+    }
+    // One that failed among others that get done is no stop.
+    expect(lines([{ ...failing, done: ago(0.2) }], busy)).toEqual([]);
   });
 
   it('says once that the accounts are empty, also when one has room for a moment in between', () => {

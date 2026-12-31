@@ -54,7 +54,7 @@ const CLEAR_MS = 3 * 3_600_000;
  * compares the version (daily.service.ts), so an old copy in a server's memory never becomes a run.
  */
 export const firstRepairDay = (now: Date): string => addDays(releaseDay(new Date(now.getTime() + CLEAR_MS)), 1);
-/** `near`: a mistake is put right, so the next day may change too. */
+/** `near`: a mistake is put right, so the next day may change too, once the owner has switched that on (harness.days.hurt.ts, TOMORROW). */
 const firstFor = (now: Date, near = false): string => (near ? firstRepairDay : firstOpenDay)(now);
 
 const COLUMNS: Partial<Record<RemadeGame, string>> = { 'football-race': 'race', codenames: 'boards', draft: 'setup' };

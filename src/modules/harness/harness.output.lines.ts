@@ -39,7 +39,7 @@ const LINES: ReadonlyArray<{ key: string; name: string; kinds: readonly string[]
 ];
 const lineOf = (kind: string) => LINES.find((l) => l.kinds.includes(kind)) ?? { key: kind, name: `${kind[0]!.toUpperCase()}${kind.slice(1).replaceAll('_', ' ')}` };
 
-/** One kind of job. `words`: what the worker wrote lately on those no account could take. `plain`: the oldest of the others. */
+/** One kind of job. `words`: what the worker wrote lately on those no account could take. `plain`: the oldest of the others. `running`: those an agent really works on: its hold on the job is alive, and it began within the hour. */
 export interface KindRow { kind: string; waiting: number; oldest: Date; words: string[] | null; plain: Date | null; done: Date | null; running: number; failed: number }
 /** `atWork`: how many agents were at work in the last hour, on average, of `places`. `seen`: when the worker last said that it is there. */
 export interface Machine { places: number; limit: number; claimed: number; atWork: number; lastRun: Date | null; seen: Date | null }
@@ -53,10 +53,14 @@ export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; 
         FROM harness.jobs j JOIN harness.agents a ON a.slug = j.agent_slug AND a.status = 'active'
        WHERE j.status = 'queued' AND j.kind !~ ${NOT_CONTENT} AND (j.not_before <= ${now} OR ${PUT_OFF(tx)})
          AND (j.item_id IS NULL OR EXISTS (SELECT 1 FROM harness.items i WHERE i.id = j.item_id AND i.version = j.item_version))),
+    kinds AS (SELECT kind, min(at) AS oldest FROM due GROUP BY 1),
+    -- Only the kinds that wait, agent by agent along (agent_slug, finished_at): the last one done since the oldest began to wait is enough.
     past AS (
-      SELECT kind, max(finished_at) FILTER (WHERE status = 'done') AS done, (count(*) FILTER (WHERE status = 'running'))::int AS running,
-             (count(*) FILTER (WHERE status = 'failed' AND finished_at > ${now}::timestamptz - interval '1 hour'))::int AS failed
-        FROM harness.jobs WHERE status = 'running' OR finished_at > ${now}::timestamptz - interval '30 days' GROUP BY 1)
+      SELECT k.kind, max(d.finished_at) AS done, coalesce(sum(f.n), 0)::int AS failed,
+             (SELECT count(*)::int FROM harness.jobs r WHERE r.status = 'running' AND r.kind = k.kind AND r.lease_until > ${now} AND r.started_at > ${now}::timestamptz - interval '1 hour') AS running
+        FROM kinds k CROSS JOIN harness.agents a
+        LEFT JOIN LATERAL (SELECT finished_at FROM harness.jobs WHERE agent_slug = a.slug AND finished_at > greatest(k.oldest, ${now}::timestamptz - interval '7 days') AND finished_at <= ${now} AND kind = k.kind AND status = 'done' ORDER BY finished_at DESC LIMIT 1) d ON true
+        LEFT JOIN LATERAL (SELECT count(*) AS n FROM harness.jobs WHERE agent_slug = a.slug AND finished_at > ${now}::timestamptz - interval '1 hour' AND finished_at <= ${now} AND kind = k.kind AND status = 'failed') f ON true GROUP BY k.kind)
     SELECT d.kind, count(*)::int AS waiting, min(d.at) AS oldest, (array_agg(d.error ORDER BY d.error_at DESC) FILTER (WHERE d.said))[1:20] AS words, min(d.at) FILTER (WHERE d.said IS NOT TRUE) AS plain,
            p.done, coalesce(p.running, 0) AS running, coalesce(p.failed, 0) AS failed
       FROM due d LEFT JOIN past p ON p.kind = d.kind GROUP BY d.kind, p.done, p.running, p.failed ORDER BY d.kind`;
@@ -77,6 +81,8 @@ export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; 
 export type StuckCause = 'accounts' | 'login' | 'turn' | 'nobody' | 'fails' | 'stands' | 'worker' | 'limit';
 export interface StuckLine { key: string; name: string; kinds: string[]; waiting: number; since: Date; cause: StuckCause; /** When an account can take it again, as near as can be told. */ backAt: Date | null; why: string }
 
+/** Of two causes under one name the one that is said. */
+const URGENT: readonly StuckCause[] = ['worker', 'limit', 'fails', 'stands', 'nobody', 'login', 'accounts', 'turn'];
 /** The account has room, only not for this. */
 const NOT_FOR_THIS = /would run on the writer's own model|of the writer's own make|: an? (codex|claude) account$/;
 const IS_BUSY = /: busy \(|is only busy/;
@@ -141,14 +147,16 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
     const of = (cause: StuckCause, why: string, back: Date | null = null) => [{ k, cause, back, why }];
     // Those no account was asked for yet, and all hands are full: they wait behind the others, whatever an account says of the rest.
     const inLine = busy && k.plain !== null && since(k.plain) > QUIET_MS;
+    // It was tried and it fails: that is no queue, however busy the others are.
+    const fails = k.failed > 0 && quiet > QUIET_MS;
     if (said('accounts').length && !inLine) {
       const backs = said('accounts').flatMap((w) => (w.back ? [w.back.getTime()] : []));
       return of('accounts', `${nothing}, it waits for ${names}`, backs.length ? new Date(Math.min(...backs)) : null);
     }
     if (said('login').length && !inLine) return of('login', `${nothing}, its ${names} account has to log in again`);
+    if (fails) return of('fails', `${nothing}: ${jobs(k.failed)} failed in the last hour. HQ → Agents shows the error`);
     if (inLine || said('turn').length) return of('turn', `${nothing}: more urgent work goes first. If it stays so, let more agents work at once or give them another account`);
     if (words.length && !k.plain) return of('nobody', `${nothing}: none of its accounts may take it, or they are missing on the worker. Give its agent another account in HQ`);
-    if (k.failed > 0) return of('fails', `${nothing}: ${jobs(k.failed)} failed in the last hour. HQ → Agents shows the error`);
     return of('stands', `${nothing}, although nothing keeps it. If it stays so, start the worker again on the HQ server`);
   });
 
@@ -162,8 +170,9 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
     const at = `${line.key}|${cause === 'accounts' ? 'accounts' : ''}`;
     const had = lines.get(at);
     if (!had) { lines.set(at, { key: line.key, name: line.name, kinds: [k.kind], waiting: k.waiting, since: k.oldest, cause, backAt: back, why }); continue; }
-    const first = k.oldest < had.since;
-    lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(first && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
+    // What is broken is said before what only waits its turn, and of two alike the older.
+    const first = k.oldest < had.since, says = URGENT.indexOf(cause) - URGENT.indexOf(had.cause) || (first ? -1 : 1);
+    lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(says < 0 && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
   }
   return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime());
 }

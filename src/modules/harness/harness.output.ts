@@ -26,7 +26,7 @@ import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow }
 import { dailyPoolAlarms, readDailyPoolHealth, type DailyPoolHealth } from './harness.daily-pool-health.js';
 import { trebleMen } from './harness.treble-men.js';
 import type { MovedMan, UnplacedMan } from './harness.treble-men.rules.js';
-import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
+import { databaseNow, noteSince, ROUNDS, roundState, shortly, sinceWhen } from './harness.since.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
 // into it, how much is still wanted, how long the oldest work waits, and why nothing comes when nothing comes. A job
@@ -665,15 +665,31 @@ export const holesToSay = (holes: readonly string[], since: ReadonlyMap<string, 
 
 /** Days still to come that are stored with a weak puzzle, because no good day was left to take their place. */
 export async function readWeakDays(tx: Db, today: string): Promise<Array<{ game: string; label: string; days: string[] }>> {
-  const games = await tx<Array<{ game: string }>>`
-    SELECT DISTINCT game FROM harness.day_readings WHERE status = 'done' AND created_at > now() - interval '45 days' AND jsonb_array_length(coalesce(result->'kept', '[]')) > 0 ORDER BY 1`;
+  const games = await tx<Array<{ game: string; kept: string[] }>>`
+    SELECT game, array_agg(DISTINCT k->>'day') AS kept FROM harness.day_readings CROSS JOIN LATERAL jsonb_array_elements(result->'kept') AS k
+     WHERE status = 'done' AND created_at > now() - interval '45 days' AND jsonb_array_length(coalesce(result->'kept', '[]')) > 0 AND k->>'day' >= ${today} GROUP BY 1 ORDER BY 1`;
   const out: Array<{ game: string; label: string; days: string[] }> = [];
-  for (const { game } of games) {
+  for (const { game, kept } of games) {
     const maker = makerOf(game);
-    const days = maker ? [...await daysWithWeak(game, maker.table, undefined, tx)].filter((d) => d >= today).sort() : [];
+    const days = maker ? [...await daysWithWeak(game, maker.table, kept, tx)].sort() : [];
     if (days.length) out.push({ game, label: maker!.label, days });
   }
   return out;
+}
+
+/** The servers' rounds that start the work: every half hour, and every three minutes. Two of the long ones, and time for it to run. */
+const ROUND_GONE_MS = 90 * 60_000;
+const STEP_BROKEN_MS = HOUR;
+type Round = Awaited<ReturnType<typeof roundState>>;
+/** Pure: nothing waits when nothing is started, so the rounds that start it are watched themselves. */
+export function roundAlarms(rounds: ReadonlyArray<Round>, now: Date): Alarm[] {
+  const ago = (at: Date) => now.getTime() - at.getTime();
+  const gone = rounds.flatMap((r) => (r && ago(r.at) > ROUND_GONE_MS ? [r.at] : [])).sort((a, b) => a.getTime() - b.getTime())[0];
+  const broken = rounds.flatMap((r) => [...(r?.broken ?? [])]).filter(([, at]) => ago(at) > STEP_BROKEN_MS).sort(([, a], [, b]) => a.getTime() - b.getTime());
+  return [
+    ...(gone ? [{ key: 'rounds', name: 'HQ', level: 'red' as const, ...same(`HQ's servers have started no new work since ${ge(gone)}: their round does not come to its end. Restart the backend servers one after the other`) }] : []),
+    ...(broken.length ? [{ key: 'round-steps', name: 'HQ', level: 'orange' as const, ...same(`Fails in every round of HQ's servers since ${ge(broken[0]![1])}: ${broken.map(([what]) => what).join('; ')}. Nothing new comes of it. The log of the backend servers shows the error`) }] : []),
+  ];
 }
 
 async function look(now: Date): Promise<OutputBoard> {
@@ -698,6 +714,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const lastLook = await read('last-look', 'the last look at new questions', readLastLook);
   // Switched off, nobody looks at the stored days, and an old list says nothing.
   const tooManyWrong = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? tooMany(tx, now) : null));
+  const rounds = await read('rounds', 'the rounds that start the work', async (tx) => [await roundState(tx, ROUNDS.half), await roundState(tx, ROUNDS.quick)]);
   const weakDays = await read('weak-days', 'stored days with a weak puzzle', (tx) => readWeakDays(tx, today));
   const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
@@ -812,6 +829,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
+  alarms.push(...roundAlarms(rounds ?? [], now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });
   // A check that switched itself off waits for a person, and nothing else tells it.
   for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });

@@ -198,6 +198,42 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(await queues()).toEqual([]);
   });
 
+  it('an agent is at work only while its hold on the job lives and it began within the hour; what was done or failed since is counted, also by another agent', async () => {
+    await atWork();
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-10T08:00:00Z');
+    const said = async () => (await one('pistas')).board.queues.map((q) => [q.agent, q.cause]);
+    expect(await said()).toEqual([['refused-answers', 'stands']]);
+    const [run] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at, started_at, lease_owner, lease_token, lease_until) VALUES ('refusal_read', 'refusal-reader-claude', 'running', '{"items":[],"round":2}', '2099-03-10T08:00:00Z', '2099-03-10T11:50:00Z', 'w', gen_random_uuid(), '2099-03-10T12:05:00Z') RETURNING id`;
+    expect(await said()).toEqual([]);
+    // Its worker is gone, or it hangs with its hold renewed again and again.
+    await db.sql`UPDATE harness.jobs SET lease_until = '2099-03-10T11:58:00Z' WHERE id = ${run!.id}`;
+    expect(await said()).toEqual([['refused-answers', 'stands']]);
+    await db.sql`UPDATE harness.jobs SET lease_until = '2099-03-10T12:05:00Z', started_at = '2099-03-10T10:30:00Z' WHERE id = ${run!.id}`;
+    expect(await said()).toEqual([['refused-answers', 'stands']]);
+    const over = (status: string, at: string) => db.sql`UPDATE harness.jobs SET status = ${status}, lease_owner = NULL, lease_token = NULL, lease_until = NULL, finished_at = ${new Date(at)} WHERE id = ${run!.id}`;
+    await over('failed', '2099-03-10T11:30:00Z');
+    expect(await said()).toEqual([['refused-answers', 'fails']]);
+    await over('done', '2099-03-10T10:50:00Z');
+    expect(await said()).toEqual([['refused-answers', 'stands']]);
+    await over('done', '2099-03-10T11:30:00Z');
+    expect(await said()).toEqual([]);
+  });
+
+  it('a round of the servers that does not end is red, and one that was never noted is nothing', async () => {
+    await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.rounds.%'`;
+    const said = async () => (await one('pistas')).board.alarms.filter((a) => a.key.startsWith('round')).map((a) => [a.key, a.level]);
+    expect(await said()).toEqual([]);
+    const { noteSince, ROUNDS } = await import('../../src/modules/harness/harness.since.js');
+    await noteSince(db.sql as never, ROUNDS.half, ['Quality Reader not started'], new Date('2099-03-10T10:20:00Z'));
+    await noteSince(db.sql as never, ROUNDS.half, ['Quality Reader not started'], new Date('2099-03-10T11:50:00Z'));
+    expect(await said()).toEqual([['round-steps', 'orange']]);
+    await noteSince(db.sql as never, ROUNDS.half, [], new Date('2099-03-10T11:55:00Z'));
+    expect(await said()).toEqual([]);
+    await db.sql`UPDATE harness.policies SET value = jsonb_set(value, '{at}', '"2099-03-10T10:20:00Z"') WHERE key = 'since.rounds.half'`;
+    expect(await said()).toEqual([['rounds', 'red']]);
+    await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.rounds.%'`;
+  });
+
   it('leaves out work that nobody would be given: of an agent that is switched off, and of a question that has moved on', async () => {
     await atWork();
     await db.sql`UPDATE harness.agents SET status = 'paused' WHERE slug = 'refusal-reader-codex'`;

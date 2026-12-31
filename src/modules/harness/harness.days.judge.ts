@@ -256,9 +256,11 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   const spares: Array<{ day: string; from: string }> = [];
   // Near, and nothing good after so many tries, whatever is wrong with it.
   const tired = (m: { day: string }) => isNear(m.day, today) && (tries.get(m.day)?.n ?? 0) + 1 >= PATIENCE && [...said.let, ...said.again].some((f) => f.day === m.day);
-  for (const m of changed ? [] : wanted.filter(tired)) {
-    const from = await spare(m.day);
-    if (from) spares.push({ day: m.day, from });
+  // Players stand before nothing today, then tomorrow: these come first. A day that could keep one weak puzzle is not empty.
+  const empty = missing.filter((day) => day <= addDays(today, 1) && !good.store.some((x) => x.day === day)).sort();
+  for (const day of changed ? [] : [...empty, ...wanted.filter((m) => tired(m) && !empty.includes(m.day)).map((m) => m.day).sort()]) {
+    const from = await spare(day);
+    if (from) spares.push({ day, from });
   }
   const came = new Set(spares.map((x) => x.day));
   const alone = changed ? [] : wanted.filter((m) => tired(m) && !came.has(m.day) && said.again.some((f) => f.day === m.day));
@@ -269,7 +271,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
   if (changed && wanted.length) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
-  for (const x of spares) await event(tx, 'info', `${maker.label}: ${x.day} was sent back ${PATIENCE} times or more, so the good day of ${x.from} comes in its place. A new one is made for ${x.from}`);
+  for (const x of spares) await event(tx, 'info', `${maker.label}: ${wanted.some((m) => m.day === x.day && tired(m)) ? `${x.day} was sent back ${PATIENCE} times or more` : `nothing was ready for ${x.day}`}, so the good day of ${x.from} comes in its place. A new one is made for ${x.from}`);
   for (const m of alone) await event(tx, 'warn', `${maker.label}: ${m.day} was sent back ${PATIENCE} times or more, nothing of it may be stored, and no spare day is left. It is made again`);
   for (const f of kept) await event(tx, 'warn', `${maker.label}: ${f.day} is stored with one weak puzzle, because it was sent back ${PATIENCE - 1} times or more, no spare day could take its place, and it would have been empty. HQ shows it at the day`);
   return { store: store.map((s) => s.row), make: null };

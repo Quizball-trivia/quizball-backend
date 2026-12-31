@@ -632,6 +632,40 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         expect(await readWeakDays(db.sql as never, '2027-04-01')).toEqual([]);
       });
 
+      it('is not one that was put right and can be undone, and one further on is found when the last ones may not go', async () => {
+        const before = await near();
+        const far = [...before.keys()].filter((d) => d >= '2027-03-08').sort();
+        const [first, ...later] = far;
+        await db.sql`INSERT INTO harness.replaced_days (game, day, number, content_version, content, kept, new_version, plan) SELECT ${GAME}, day, number, 1, '{}', '{}', content_version, 'p1' FROM shared_player_days WHERE day = ANY(${later})`;
+        // Fourteen days behind them that a wish holds: the first batch has nothing.
+        for (let i = 0; i < 14; i += 1) await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES ('2027-04-01'::date + ${i}::int, ${400 + i}, ${900 + i}, '{"pairs":[]}')`;
+        await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) SELECT ${GAME}, day, gen_random_uuid() FROM shared_player_days WHERE day >= '2027-04-01'`;
+        try {
+          expect(await db.sql.begin((tx) => bringSpare(tx as never, GAME, SHARED_PLAYER, NEAR, '2027-03-01', async () => new Set()))).toBe(first);
+          expect(await db.sql.begin((tx) => bringSpare(tx as never, GAME, SHARED_PLAYER, first!, '2027-03-01', async () => new Set()))).toBeNull();
+          await db.sql`UPDATE harness.replaced_days SET undone_at = now() WHERE day = ${later[0]!}`;
+          expect(await db.sql.begin((tx) => bringSpare(tx as never, GAME, SHARED_PLAYER, first!, '2027-03-01', async () => new Set()))).toBe(later[0]);
+        } finally { await db.sql`DELETE FROM harness.replaced_days`; }
+      });
+
+      it('goes to the nearest day that has nothing: today before one that came back weak', async () => {
+        const before = await near();
+        await build();
+        await answer({ [`${NEAR}:0`]: weak });
+        // Meanwhile today is gone, and only one day is left to spare.
+        const far = [...before.keys()].filter((d) => d >= '2027-03-08').sort();
+        for (const day of far.slice(1)) await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES (${GAME}, ${day}, gen_random_uuid())`;
+        await db.sql`DELETE FROM shared_player_days WHERE day = '2027-03-01'`;
+        await db.sql`UPDATE harness.day_readings SET seen = (SELECT md5(concat_ws('|', (SELECT string_agg(day || ':' || content_version, ',' ORDER BY day) FROM shared_player_days), (SELECT count(*) || ':' || max(updated_at) FROM room_pool WHERE game = 'shared_player')))) WHERE status = 'reading'`;
+        await build();
+        const after = await all();
+        expect(after.get('2027-03-01')?.v).toBe(before.get(far[0]!)!.v);
+        expect(cameFrom(before, after)).toBeUndefined();
+        expect((await reading()).result).toMatchObject({ spares: [{ day: '2027-03-01', from: far[0] }] });
+        // The weak one stays where it is: nothing was left for it.
+        expect((await reading()).result).toMatchObject({ kept: [{ day: NEAR }], stored: [NEAR] });
+      });
+
       it('is said to be missing when the near day may not be stored at all', async () => {
         const before = await near();
         for (const day of [...before.keys()].filter((d) => d >= '2027-03-08')) await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES (${GAME}, ${day}, gen_random_uuid())`;

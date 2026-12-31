@@ -387,8 +387,8 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await wrongDays('pistas', '2027-03-10', 5);
     await wrongDays('tenable', '2027-03-05', 1);
     await hurtDays.runDue(NIGHT);
-    // The 1st is today, opening in two and a half hours; the 2nd is put right too. Ten days on is the 11th.
-    const soon = [...Array.from({ length: 8 }, (_, i) => `darts501 ${add('2027-03-02', i)}`), 'darts501 2027-03-10', 'pistas 2027-03-10', 'darts501 2027-03-11', 'pistas 2027-03-11'];
+    // The 1st is today and the 2nd tomorrow; ten days on is the 11th.
+    const soon = [...Array.from({ length: 7 }, (_, i) => `darts501 ${add('2027-03-03', i)}`), 'darts501 2027-03-10', 'pistas 2027-03-10', 'darts501 2027-03-11', 'pistas 2027-03-11'];
     const first = [...soon, 'darts501 2027-03-12', 'pistas 2027-03-12', 'darts501 2027-03-13'];
     expect(await askedFor()).toEqual(first);
     // The same day again, three later ones are asked for already; a day later the next three have their turn, and one that has come near does not count as one of them.
@@ -488,7 +488,7 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     // Given to a person already, put back by one, too near by now: these are not counted.
     await wrongDays('darts501', '2027-03-06', 3, { state: 'person' });
     await wrongDays('darts501', '2027-03-10', 3, { asked_at: NIGHT, asked_by: 'Test' });
-    await wrongDays('darts501', '2027-02-27', 3);
+    await wrongDays('darts501', '2027-02-27', 4);
     expect(await tooMany(db.sql as never, NIGHT)).toBeNull();
     await hurtDays.runDue(NIGHT);
     expect(await askedFor()).toHaveLength(5);

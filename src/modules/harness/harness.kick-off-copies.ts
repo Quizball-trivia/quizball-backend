@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, takePublishLock } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
@@ -18,7 +19,7 @@ import { holdMarks } from './harness.marks.js';
 // ordinary ways, a person or two checkers who read it as it is. What else differs goes on a list, and the daily check
 // (harness.content-care.ts) reads a few of those a day before others.
 //
-// A copy a person called good stays. More than copies.most in 24 hours: it switches itself off and HQ raises an alarm. Those
+// A copy a person called good stays, as long as it reads as it did then: a rewritten one is judged anew. More than copies.most in 24 hours: it switches itself off and HQ raises an alarm. Those
 // 24 hours count whatever the switch did in between; only copies.count_from, set by a person, begins the count anew.
 // The switch is copies.mode: off, dry (looks and counts, changes nothing) or on. Off is also the way back.
 
@@ -104,13 +105,25 @@ const columns = () => sql`c.item_id, c.question_id::text AS question_id, q.statu
 const joined = () => sql`harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled
   LEFT JOIN questions q ON q.id = c.question_id LEFT JOIN question_payloads qp ON qp.question_id = q.id`;
 
-/** The copies a person called good as they are: marked so in HQ, or kept against the checkers. */
+/** Pure: a copy as HQ shows it in a list, in English (harness.game-shelves.ts, kickoffItem): what a Good mark there was about. */
+const shownAs = (c: Copy & { unit?: Text }): string => {
+  const cut = (s: string | null | undefined) => (s ?? '').trim().slice(0, 600);
+  return JSON.stringify([cut(c.prompt?.en), c.options?.length ? c.options.map((o, i) => [cut(o.en), i === c.correctIndex ? 'right' : 'wrong']) : [[cut(`${c.value ?? ''} ${c.unit?.en ?? ''}`), 'right']]]);
+};
+
+/** The copies a person called good as they read now: kept here or against the checkers by their hash, or marked Good in HQ with the same English on the screen. */
 async function calledGood(db: Db, rows: readonly Row[]): Promise<Set<string>> {
   if (rows.length === 0) return new Set();
   const ids = rows.map((r) => r.item_id);
-  const marks = await db<Array<{ item_id: string }>>`SELECT DISTINCT item_id FROM harness.content_marks WHERE shelf = 'kickoff' AND mark = 'good' AND item_id = ANY(${ids}::text[])`;
-  const kept = await db<Array<{ item_id: string; content_hash: string }>>`SELECT item_id, content_hash FROM content_checks WHERE game = ${GAME} AND checker = 'person' AND verdict = 'ok' AND item_id = ANY(${ids}::text[])`;
-  return new Set([...marks.map((m) => m.item_id), ...kept.filter((k) => contentHash(rows.find((r) => r.item_id === k.item_id)!.copy) === k.content_hash).map((k) => k.item_id)]);
+  const by = new Map(rows.map((r) => [r.item_id, r.copy]));
+  const marks = await db<Array<{ item_id: string; title: string; lines: Array<{ text: string; mark: string | null }> }>>`SELECT item_id, title, lines FROM harness.content_marks WHERE shelf = 'kickoff' AND mark = 'good' AND item_id = ANY(${ids}::text[])`;
+  const kept = await db<Array<{ item_id: string; hash: string }>>`
+    SELECT item_id, content_hash AS hash FROM content_checks WHERE game = ${GAME} AND checker = 'person' AND verdict = 'ok' AND item_id = ANY(${ids}::text[])
+    UNION ALL SELECT item_id, kept_hash FROM harness.kick_off_copies WHERE kept_hash IS NOT NULL AND item_id = ANY(${ids}::text[])`;
+  return new Set([
+    ...marks.filter((m) => JSON.stringify([m.title.trim(), m.lines.map((l) => [l.text.trim(), l.mark])]) === shownAs(by.get(m.item_id)!)).map((m) => m.item_id),
+    ...kept.filter((k) => contentHash(by.get(k.item_id)!) === k.hash).map((k) => k.item_id),
+  ]);
 }
 
 /** Switches these off, read again under the lock of every Kick Off publisher; what somebody writes just then waits for the next round. Returns how many went, and how many there was no room for. */
@@ -241,6 +254,10 @@ async function page(now: Date, turn: string, swept: boolean): Promise<{ looked: 
 
 export const copiesQuerySchema = z.object({ found: z.enum(['gone', 'off', 'answer', 'wording', 'texts', 'unclear', 'alone']).optional(), after: z.string().max(64).default(''), limit: z.coerce.number().int().min(1).max(200).default(100) });
 export type CopiesQuery = z.infer<typeof copiesQuerySchema>;
+export const copyParamSchema = z.object({ id: z.string().min(1).max(64) });
+/** `hash`: the version that was on the screen. */
+export const keepCopyBodySchema = z.object({ hash: z.string().regex(/^[0-9a-f]{32}$/), keep: z.boolean() }).strict();
+export type KeepCopyBody = z.infer<typeof keepCopyBodySchema>;
 
 export const kickOffCopies = {
   /** Every three minutes, on whichever server comes first: the round is that server's to the end. */
@@ -284,6 +301,43 @@ export const kickOffCopies = {
       })),
       next: rows.length === limit ? rows.at(-1)!.item_id : null,
     };
+  },
+
+  /** One copy beside its question, whole and as both are now. `bank` null: it has none (any more). `hash`, `revision`: what a person's decision about it is sent with. */
+  async pair(id: string) {
+    const [r] = await sql<Array<Parameters<typeof row>[0] & { enabled: boolean; rev: string }>>`
+      SELECT p.item_id, c.question_id::text AS question_id, q.status, q.prompt, CASE WHEN jsonb_typeof(qp.payload->'options') = 'array' THEN qp.payload->'options' END AS options, p.payload,
+             p.enabled, (extract(epoch FROM p.updated_at) * 1000000)::bigint::text AS rev
+        FROM room_pool p LEFT JOIN harness.kick_off_copies c ON c.item_id = p.item_id LEFT JOIN questions q ON q.id = c.question_id LEFT JOIN question_payloads qp ON qp.question_id = q.id
+       WHERE p.game = ${GAME} AND p.item_id = ${id}`;
+    if (!r) throw new NotFoundError('This copy is no longer there');
+    const [{ mine }] = await sql<[{ mine: string | null }]>`SELECT (SELECT kept_hash FROM harness.kick_off_copies WHERE item_id = ${id}) AS mine`;
+    const { prompt, options, correctIndex, value, unit } = r.payload as Copy & { unit?: Text };
+    const hash = contentHash(r.payload);
+    return {
+      id, enabled: r.enabled, hash, revision: r.rev, /** Kept here, in this very version. */ kept: mine === hash,
+      bank: r.status === null ? null : { status: r.status, prompt: r.prompt ?? {}, options: (r.options ?? []).map((o) => ({ text: o.text ?? {}, right: Boolean(o.is_correct) })) },
+      copy: { prompt: prompt ?? {}, options: (options ?? []).map((text, i) => ({ text, right: i === correctIndex })), value: value ?? null, unit: unit ?? {} },
+    };
+  },
+
+  /** A person keeps the copy as it was on the screen, or takes that back. It holds for that version alone: rewritten, it is judged anew. */
+  async keep(id: string, { hash, keep }: KeepCopyBody, by: string): Promise<{ id: string; kept: boolean }> {
+    return await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await tx`SELECT set_config('lock_timeout', '5s', true)`;
+      // The round decides under this lock too: it sees the word, or the copy went off before and that is said.
+      await takePublishLock(tx);
+      const [p] = await tx<Array<{ enabled: boolean; payload: Row['copy'] }>>`SELECT enabled, payload FROM room_pool WHERE game = ${GAME} AND item_id = ${id} FOR UPDATE`;
+      if (!p) throw new NotFoundError('This copy is no longer there');
+      if (contentHash(p.payload) !== hash) throw new ConflictError('This copy changed since you opened it. Load it again.');
+      if (keep && !p.enabled) throw new ConflictError('This copy is out of Kick Off already. Load it again.');
+      const [c] = await tx`UPDATE harness.kick_off_copies SET kept_hash = ${keep ? hash : null}, kept_by = ${keep ? by.slice(0, 120) : null}, kept_at = ${keep ? tx`now()` : null} WHERE item_id = ${id} RETURNING item_id`;
+      if (!c) throw new NotFoundError('This copy was not compared yet');
+      const good = await calledGood(tx, [row({ item_id: id, question_id: null, status: null, prompt: null, options: null, payload: p.payload })]);
+      await tx`UPDATE harness.kick_off_copies SET kept = ${good.has(id)} WHERE item_id = ${id}`;
+      return { id, kept: keep };
+    }) as { id: string; kept: boolean };
   },
 
   /** What HQ and Telegram say once it has switched itself off, until a person switches it on again. */

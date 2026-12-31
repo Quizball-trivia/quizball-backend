@@ -188,7 +188,7 @@ export const kickOffHq = {
   },
 
   async setEnabled(id: string, enabled: boolean, by = 'HQ', hash = '', revision = '') {
-    const [row, changed] = await sql.begin(async (t): Promise<[Row?, boolean?]> => {
+    const [row, changed, now] = await sql.begin(async (t): Promise<[Row?, boolean?, string?]> => {
       const tx = t as unknown as typeof sql;
       // Before any pool row, as every Kick Off publisher (shows, Weekend League, then publishing).
       if (enabled) {
@@ -202,7 +202,7 @@ export const kickOffHq = {
       // Either way only the version the editor looked at: a question changed since is neither approved nor switched off unseen.
       if (hash !== contentHash(current.payload)) throw new ConflictError('This question changed since you opened it. Reload it and look again.');
       // Already so (a second click, another tab): nothing changes, and no approval is made.
-      if (current.enabled === enabled) return [current, false];
+      if (current.enabled === enabled) return [current, false, current.rev];
       // Someone switched it since this page was loaded (off and on again looks the same by state alone): theirs stands.
       if (revision !== current.rev) throw new ConflictError('Someone changed this question since you opened it. Reload it and look again.');
       const item = enabled ? itemOf(current) : null;
@@ -239,11 +239,13 @@ export const kickOffHq = {
       }
       // A person decided: it is not waiting for the daily check any more, either way.
       await tx`DELETE FROM content_pending WHERE game = 'zone_match' AND item_id = ${id}`;
-      return [current, true];
+      const [after] = await tx<Array<{ rev: string }>>`SELECT (extract(epoch FROM updated_at) * 1000000)::bigint::text AS rev FROM room_pool WHERE game = 'zone_match' AND item_id = ${id}`;
+      return [current, true, after!.rev];
     });
     if (!row) throw new NotFoundError('No such Kick Off question');
     if (changed) zoneCategoryCatalog.forget();
-    return { id, enabled };
+    // `revision`: what it is now, so that whoever switched it can turn exactly that back.
+    return { id, enabled, revision: now! };
   },
 };
 

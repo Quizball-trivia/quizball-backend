@@ -13,14 +13,18 @@ CREATE TABLE harness.kick_off_copies (
   found        text CHECK (found IN ('gone', 'off', 'answer', 'wording', 'texts', 'unclear')),
   says         text,
   languages    text[] NOT NULL DEFAULT '{}',
-  -- a person called this copy good: it stays, whatever was found
+  -- a person called this copy good as it reads: it stays, whatever was found
   kept         boolean NOT NULL DEFAULT false,
   -- of the copy as it was compared (content-checks.ts, contentHash)
   content_hash text,
   found_at     timestamptz,
   seen_at      timestamptz,
   -- the round switched it off
-  off_at       timestamptz
+  off_at       timestamptz,
+  -- the version a person kept (contentHash), and who did: another version is judged anew
+  kept_hash    text,
+  kept_by      text,
+  kept_at      timestamptz
 );
 CREATE INDEX harness_kick_off_copies_question ON harness.kick_off_copies (question_id) WHERE question_id IS NOT NULL;
 CREATE INDEX harness_kick_off_copies_found ON harness.kick_off_copies (found, found_at) WHERE found IS NOT NULL;

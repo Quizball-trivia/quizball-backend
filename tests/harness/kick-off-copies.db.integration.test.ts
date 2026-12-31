@@ -182,17 +182,62 @@ describe.skipIf(!url)('the round of Kick Off copies, on real Postgres', { timeou
 
   it('leaves what a person marked Good, also when that comes at the last moment', async () => {
     const [good, late] = [await make(), await make()];
-    const mark = (item: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id) VALUES ('kick-off', 'kickoff', ${item}, 'good', 'x', 'Ada', 'ada')`;
+    const lines = OPTIONS.map((text, i) => ({ text, mark: i === 1 ? 'right' : 'wrong' }));
+    const mark = (q: { item: string; en: string }) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, lines, member, member_id) VALUES ('zone-match', 'kickoff', ${q.item}, 'good', ${q.en}, ${db.sql.json(lines)}, 'Ada', 'ada')`;
     await round();
-    await mark(good.item); await status(good.id, 'archived'); await status(late.id, 'archived');
+    await mark(good); await status(good.id, 'archived'); await status(late.id, 'archived');
     let go!: () => void; const free = new Promise<void>((r) => { go = r; }); let has!: () => void; const held = new Promise<void>((r) => { has = r; });
     const publisher = db.sql.begin(async (tx) => { await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`; has(); await free; });
     await held;
     const under = round();
-    await new Promise((r) => setTimeout(r, 400)); await mark(late.item); go(); await publisher;
+    await new Promise((r) => setTimeout(r, 400)); await mark(late); go(); await publisher;
     expect((await under).off).toEqual([]);
     expect(await on(good.item, late.item)).toEqual([true, true]);
     expect(await foundOf(good.item)).toMatchObject({ found: 'off', kept: true });
+    // What is marked is what was read: with another right answer it is another copy.
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{correctIndex}', '0') WHERE item_id = ${good.item}`;
+    expect((await round()).off).toEqual([good.item]);
+  });
+
+  it('keeps the very version that was on the screen, and judges a rewritten one anew', async () => {
+    const [kept, taken, moved] = [await make(), await make(), await make()];
+    await round();
+    for (const q of [kept, taken, moved]) await status(q.id, 'archived');
+    await set('copies.mode', 'dry'); await round();
+    const see = (q: { item: string }) => kickOffCopies.pair(q.item);
+    const seen = await see(kept);
+    expect(seen).toMatchObject({ enabled: true, kept: false, bank: { status: 'archived' }, copy: { prompt: L(kept.en), value: null } });
+    expect([seen.bank!.options.map((o) => o.right), seen.copy.options.map((o) => o.right)]).toEqual([[false, true, false, false], [false, true, false, false]]);
+    await kickOffCopies.keep(kept.item, { hash: seen.hash, keep: true }, 'Ada');
+    expect([await foundOf(kept.item), (await see(kept)).kept]).toEqual([expect.objectContaining({ kept: true }), true]);
+    // Taken back, it is as if nothing had been said.
+    await kickOffCopies.keep(taken.item, { hash: (await see(taken)).hash, keep: true }, 'Ada');
+    await kickOffCopies.keep(taken.item, { hash: (await see(taken)).hash, keep: false }, 'Ada');
+    // Somebody rewrote it between the look and the press: nothing is kept.
+    const before = await see(moved);
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,es}', '"otro"') WHERE item_id = ${moved.item}`;
+    await expect(kickOffCopies.keep(moved.item, { hash: before.hash, keep: true }, 'Ada')).rejects.toThrow('changed since you opened it');
+    await set('copies.mode', 'on');
+    expect((await round()).off.sort()).toEqual([taken.item, moved.item].sort());
+    await expect(kickOffCopies.keep(taken.item, { hash: (await see(taken)).hash, keep: true }, 'Ada')).rejects.toThrow('out of Kick Off already');
+    // Any other text of it, a translation too, is not what was kept.
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{prompt,es}', '"otro"') WHERE item_id = ${kept.item}`;
+    expect((await see(kept)).kept).toBe(false);
+    expect((await round()).off).toEqual([kept.item]);
+    await expect(kickOffCopies.pair('nope')).rejects.toThrow('no longer there');
+  });
+
+  it('puts back only what the person saw: the version from the screen, at the change that took it out', async () => {
+    const [q, rewritten, touched] = [await make(), await make(), await make()];
+    const out = async (item: string) => { const s = await kickOffCopies.pair(item); return { hash: s.hash, revision: (await kickOffHq.setEnabled(item, false, 'Ada', s.hash, s.revision)).revision }; };
+    const back = (item: string, s: { hash: string; revision: string }) => kickOffHq.setEnabled(item, true, 'Ada', s.hash, s.revision);
+    const [a, b, c] = [await out(q.item), await out(rewritten.item), await out(touched.item)];
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{correctIndex}', '0') WHERE item_id = ${rewritten.item}`;
+    await db.sql`UPDATE room_pool SET updated_at = updated_at + interval '1 second' WHERE item_id = ${touched.item}`;
+    await back(q.item, a);
+    await expect(back(rewritten.item, b)).rejects.toThrow('changed since you opened it');
+    await expect(back(touched.item, c)).rejects.toThrow('Someone changed this question');
+    expect(await on(q.item, rewritten.item, touched.item)).toEqual([true, false, false]);
   });
 
   it('decides by how both are once it has the lock, and waits for nobody who holds a question', async () => {

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { copiesQuerySchema } from '../../modules/harness/harness.kick-off-copies.js';
+import { copiesQuerySchema, copyParamSchema, keepCopyBodySchema } from '../../modules/harness/harness.kick-off-copies.js';
 import { decideReplyBodySchema, outreachSettingsSchema, setInvestorBodySchema } from '../../modules/harness/harness.outreach.js';
 import { validate } from '../middleware/validate.js';
 import { authMiddleware } from '../middleware/auth.js';
@@ -138,6 +138,8 @@ router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOr
 router.get('/makers', harnessController.makers);
 router.get('/output', harnessController.output);
 router.get('/kick-off-copies', validate({ query: copiesQuerySchema }), harnessController.kickOffCopies);
+router.get('/kick-off-copies/:id', validate({ params: copyParamSchema }), harnessController.kickOffCopy);
+router.put('/kick-off-copies/:id/keep', validate({ params: copyParamSchema, body: keepCopyBodySchema }), harnessController.keepKickOffCopy);
 router.get('/reads', harnessController.reads);
 router.put('/makers/:id/on', validate({ params: makerParamSchema, body: switchMakerBodySchema }), harnessController.switchMaker);
 router.post('/makers/:id/run', validate({ params: makerParamSchema }), harnessController.runMaker);

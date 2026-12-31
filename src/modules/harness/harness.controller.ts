@@ -49,7 +49,7 @@ import type {
 } from './harness.local-desk.pure.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
-import { kickOffCopies, type CopiesQuery } from './harness.kick-off-copies.js';
+import { kickOffCopies, type CopiesQuery, type KeepCopyBody } from './harness.kick-off-copies.js';
 import { contentWishes, type OrderGame } from './harness.wishes.js';
 import { harnessService } from './harness.service.js';
 import type {
@@ -346,7 +346,13 @@ export const harnessController = {
   },
   /** Kick Off's copies that are not as in the question bank. */
   async kickOffCopies(req: Request, res: Response): Promise<void> {
-    res.json(await kickOffCopies.status(req.validated.query as CopiesQuery));
+    res.json({ ...(await kickOffCopies.status(req.validated.query as CopiesQuery)), can: await harnessService.mayDecideCopies(userId(req)) });
+  },
+  async kickOffCopy(req: Request, res: Response): Promise<void> {
+    res.json(await kickOffCopies.pair((req.validated.params as { id: string }).id));
+  },
+  async keepKickOffCopy(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.keepCopy((req.validated.params as { id: string }).id, req.validated.body as KeepCopyBody, userId(req)));
   },
   /** What really came out for every game, the AI accounts, and what somebody must hear of. */
   async output(_req: Request, res: Response): Promise<void> {

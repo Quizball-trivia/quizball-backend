@@ -723,7 +723,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).rejects.toThrow('never live');
     // The old wording back: that very version was live, so it may go back on.
     await db.sql`UPDATE room_pool SET payload = ${db.sql.json(was as never)} WHERE item_id = 'live-5'`;
-    await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).resolves.toEqual({ id: 'live-5', enabled: true });
+    await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).resolves.toMatchObject({ id: 'live-5', enabled: true });
   });
 
   it('forgets an objection once the question is rewritten or a person has kept it', async () => {

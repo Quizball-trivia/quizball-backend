@@ -5,6 +5,7 @@ const redis = {
   get: vi.fn(),
   set: vi.fn(),
   del: vi.fn(),
+  eval: vi.fn(),
 };
 
 vi.mock('../../src/realtime/redis.js', () => ({
@@ -23,13 +24,15 @@ describe('getOrLoadJsonOnce', () => {
     vi.clearAllMocks(); kept.clear(); redis.isOpen = true;
     redis.get.mockImplementation(async (key: string) => kept.get(key) ?? null);
     redis.set.mockImplementation(async (key: string, value: string, how?: { NX?: boolean }) => { if (how?.NX && kept.has(key)) return null; kept.set(key, value); return 'OK'; });
-    redis.del.mockImplementation(async (key: string) => { kept.delete(key); return 1; });
+    // The one script there is: compare the token and delete, in one step.
+    redis.eval.mockImplementation(async (_script: string, { keys, arguments: args }: { keys: string[]; arguments: string[] }) => { if (kept.get(keys[0]!) !== args[0]) return 0; kept.delete(keys[0]!); return 1; });
   });
+  const once = (load: () => Promise<unknown>, waitMs = 1_000) => getOrLoadJsonOnce('dear', 60, load, { waitMs, answerMs: 50, pauseMs: 5 });
 
   it('while one replica works it out the others wait for what it finds', async () => {
     kept.set('dear:turn', '1');
     const loader = vi.fn();
-    const waits = getOrLoadJsonOnce('dear', 60, loader, 1_000, 5);
+    const waits = once(loader);
     await new Promise((resolve) => { setTimeout(resolve, 20); });
     kept.set('dear', '{"n":7}');
     await expect(waits).resolves.toEqual({ n: 7 });
@@ -37,17 +40,43 @@ describe('getOrLoadJsonOnce', () => {
   });
 
   it('works it out in its turn and gives the turn back, also when that fails; the next one takes over', async () => {
-    await expect(getOrLoadJsonOnce('dear', 60, async () => { throw new Error('gone'); }, 1_000, 5)).rejects.toThrow('gone');
+    await expect(once(async () => { throw new Error('gone'); })).rejects.toThrow('gone');
     expect([...kept.keys()]).toEqual([]);
-    await expect(getOrLoadJsonOnce('dear', 60, async () => 7, 1_000, 5)).resolves.toBe(7);
+    await expect(once(async () => 7)).resolves.toBe(7);
     expect([...kept.entries()]).toEqual([['dear', '7']]);
+  });
+
+  it('gives back only its own turn: one that ran out is another replica\'s by then', async () => {
+    await expect(once(async () => { kept.set('dear:turn', 'the next one'); return 7; })).resolves.toBe(7);
+    expect(kept.get('dear:turn')).toBe('the next one');
   });
 
   it('does not wait for ever, and without the shared cache works it out itself', async () => {
     kept.set('dear:turn', '1');
-    await expect(getOrLoadJsonOnce('dear', 60, vi.fn(), 20, 5)).rejects.toThrow('in time');
+    await expect(once(vi.fn(), 20)).rejects.toThrow('in time');
     redis.isOpen = false;
-    await expect(getOrLoadJsonOnce('dear', 60, async () => 7, 20, 5)).resolves.toBe(7);
+    await expect(once(async () => 7, 20)).resolves.toBe(7);
+  });
+});
+
+describe('a Redis that never answers', () => {
+  const never = () => new Promise<never>(() => undefined);
+  beforeEach(() => { vi.clearAllMocks(); redis.isOpen = true; for (const word of [redis.get, redis.set, redis.del, redis.eval]) word.mockImplementation(never); });
+
+  it('holds nobody: each word is waited for so long and no longer, and the replica works it out itself', async () => {
+    const started = performance.now();
+    const loader = vi.fn(async () => { await new Promise((resolve) => { setTimeout(resolve, 20); }); return 7; });
+    await expect(Promise.all([1, 2, 3].map(() => getOrLoadJsonOnce('silent', 60, loader, { waitMs: 10_000, answerMs: 40 })))).resolves.toEqual([7, 7, 7]);
+    await expect(getOrLoadJson('silent', 60, loader, 40)).resolves.toBe(7);
+    expect(performance.now() - started).toBeLessThan(1_500);
+    expect(loader).toHaveBeenCalledTimes(2);
+  });
+
+  it('that falls silent after the turn was taken: what was worked out is there all the same', async () => {
+    redis.get.mockResolvedValue(null);
+    redis.set.mockImplementationOnce(async () => 'OK');
+    await expect(getOrLoadJsonOnce('silent', 60, async () => 7, { waitMs: 10_000, answerMs: 40 })).resolves.toBe(7);
+    expect(redis.eval).toHaveBeenCalledTimes(1);
   });
 });
 

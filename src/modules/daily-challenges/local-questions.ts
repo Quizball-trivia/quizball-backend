@@ -64,9 +64,11 @@ const TODAY_SECONDS = 10 * 60;
 /** This server's own memory of it, also of a look-up that failed: while the shared cache or the database is away, nobody asks again for a minute. */
 const OPEN_SECONDS = 60;
 const OPEN_MS = 10_000;
+/** How long one word of the shared cache is waited for. */
+const CACHE_MS = 300;
 const HERE_MS = 60_000;
 const HERE_MOST = 5_000;
-const here = new Map<string, { value: LocalToday; until: number }>();
+const here = new Map<string, { value: Promise<LocalToday>; until: number }>();
 /** Says nothing of whose it is: the shared cache writes a key it could not read into the log. */
 const todayKey = (userId: string, country: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${country}|${now.toISOString().slice(0, 10)}`).digest('hex').slice(0, 32)}`;
 
@@ -79,7 +81,7 @@ function openIn(country: string): Promise<Open> {
   const value = getOrLoadJsonOnce(`local-content:open:v1:${country}`, OPEN_SECONDS, () => withStatementTimeout(async (t) => {
     const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[] }>>`SELECT * FROM harness.local_open_now(${country})`;
     return Object.fromEntries(rows.map(({ game, ...r }) => [game, r])) as Open;
-  }, OPEN_MS), OPEN_MS);
+  }, OPEN_MS), { waitMs: OPEN_MS, answerMs: CACHE_MS });
   value.catch(() => undefined);
   openHere.set(country, { value, until: Date.now() + HERE_MS });
   return value;
@@ -93,25 +95,29 @@ export async function localToday(user: { id: string; country: string | null } | 
   const country = deskCountry(user?.country);
   if (!user || !country || !localCountryOn(country)) return NO_LOCAL_TODAY;
   const key = todayKey(user.id, country, now);
-  let mine = here.get(key);
-  if (!mine || mine.until <= Date.now()) {
+  const mine = here.get(key);
+  const value = await (mine && mine.until > Date.now() ? mine.value : lookUp(key, user.id, country));
+  // A game switched off since is off within a minute.
+  return { ...value, games: Object.fromEntries(Object.entries(value.games).map(([game, n]) => [game, localQuestionsOn(game) ? n : 0])) as LocalToday['games'] };
+}
+/** Asked once by this server while it is on its way, however many pages of the player ask meanwhile. */
+function lookUp(key: string, userId: string, country: string): Promise<LocalToday> {
+  const asked = (async () => {
     let value = NO_LOCAL_TODAY;
     try {
       const open = await openIn(country);
       value = Object.keys(open).length === 0 ? NO_LOCAL_TODAY : await getOrLoadJson(key, TODAY_SECONDS, () => withStatementTimeout(async (t) => {
-        const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number }>>`SELECT * FROM harness.local_today(${user.id}::uuid, ${sql.json(open as never)})`;
+        const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number }>>`SELECT * FROM harness.local_today(${userId}::uuid, ${sql.json(open as never)})`;
         return { country, games: { ...NO_LOCAL_TODAY.games, ...Object.fromEntries(rows.map((r) => [r.game, r.places])) } };
-      }, DRAW_MS));
+      }, DRAW_MS), CACHE_MS);
     } catch (error) {
       logger.warn({ err: error }, 'How many questions of the country a player gets today could not be read');
     }
-    mine = { value, until: Date.now() + HERE_MS };
-    if (here.size >= HERE_MOST) here.clear();
-    here.set(key, mine);
-  }
-  const { value } = mine;
-  // A game switched off since is off within a minute.
-  return { ...value, games: Object.fromEntries(Object.entries(value.games).map(([game, n]) => [game, localQuestionsOn(game) ? n : 0])) as LocalToday['games'] };
+    return value;
+  })();
+  if (here.size >= HERE_MOST) here.clear();
+  here.set(key, { value: asked, until: Date.now() + HERE_MS });
+  return asked;
 }
 
 /** A question for this player, as one of the bank. `version`: harness.local_parts, all of it as it is now. */
@@ -140,7 +146,7 @@ export async function drawLocal<T>(userId: string, game: string, { have = [], ha
     if (drawn !== null) {
       const keys = Object.values(DESK_COUNTRIES).map((country) => todayKey(userId, country));
       for (const key of keys) here.delete(key);
-      void deleteJsonCacheKeys(keys);
+      void deleteJsonCacheKeys(keys).catch(() => undefined);
     }
     return drawn;
   } catch (error) {

@@ -51,6 +51,15 @@ describe('GET /api/v1/local-content/me', () => {
     expect([db.today.mock.calls.length, db.open.mock.calls.length, cache.seconds.length]).toEqual([0, 0, 0]);
   });
 
+  it('whatever hangs, the home page has its answer after two seconds, and it says nothing', async () => {
+    await on('money-drop');
+    db.open.mockReset().mockImplementation(() => new Promise(() => undefined));
+    const started = performance.now();
+    expect(await Promise.all([ask(), ask()])).toEqual([NOTHING, NOTHING]);
+    expect(performance.now() - started).toBeLessThan(2_600);
+    expect(db.open).toHaveBeenCalledTimes(1);
+  });
+
   it('what stands open for a country is asked once for all its players, also when that fails', async () => {
     await on('money-drop');
     for (const id of ['a', 'b', 'c']) { auth.user = { id, country: 'GB' }; expect((await ask()).games.moneyDrop).toBe(1); }

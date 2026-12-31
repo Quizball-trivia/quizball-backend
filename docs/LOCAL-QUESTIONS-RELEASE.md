@@ -132,7 +132,8 @@ how many places today's set has questions of this player's own country, never mo
 rounds). Everything is 0 and `country` is null for a guest, for a player of a country that is off, and while the switches are off
 (then nobody is even looked up). It is kept for ten minutes per player and day, so a tile can say it for that long after a
 question was taken out or a country was switched off; a game's places are followed within a minute, and a player's own set as
-soon as it is made. What stands open in a country is worked out once a minute for all its players.
+soon as it is made. What stands open in a country is worked out once a minute for all its players, by one server for all. A Redis
+that hangs is waited for 0.3 seconds a word, and whatever hangs, the answer is there after two seconds: then it says 0.
 
 Measured on 31 December on a busy laptop with 1,000 questions in one country: the first morning look 1.9 s, the later ones 0.8 s,
 the half-hour round 3 ms with nothing changed and 2.4 s with all 1,000 changed; what stands open in a country at most 1.4 s, once

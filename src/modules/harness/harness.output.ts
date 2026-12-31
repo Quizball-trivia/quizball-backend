@@ -593,6 +593,17 @@ const noteShort = (name: string, keys: readonly string[], unsure: readonly strin
   return shortly((tx) => sinceWhen(tx, name));
 });
 
+const CHECK_NAMES: Record<string, string> = { bank: 'Question Checker', zone_match: 'Kick Off daily check' };
+/** The checks of live questions that switched themselves off: off, and the last round is the one that did it. A person's "off" is no alarm. */
+export async function readStoppedChecks(tx: Db): Promise<Array<{ game: string; name: string; at: string; error: string }>> {
+  const rows = await tx<Array<{ game: string; at: Date; error: string | null }>>`
+    SELECT r.game, r.finished_at AS at, r.error FROM unnest(${Object.keys(CHECK_NAMES)}::text[]) g(game)
+      JOIN harness.policies p ON p.key = 'content_check.' || g.game || '.on' AND p.value = 'false'::jsonb
+      JOIN LATERAL (SELECT * FROM harness.content_rounds c WHERE c.game = g.game ORDER BY c.number DESC LIMIT 1) r ON r.status = 'held' AND p.updated_at <= r.finished_at
+     ORDER BY r.game`;
+  return rows.map((r) => ({ game: r.game, name: CHECK_NAMES[r.game]!, at: r.at.toISOString(), error: (r.error ?? '').slice(0, 200) }));
+}
+
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
   const it = parts.look(today);
@@ -614,6 +625,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const lastLook = await read('last-look', 'the last look at new questions', readLastLook);
   // Switched off, nobody looks at the stored days, and an old list says nothing.
   const tooManyWrong = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? tooMany(tx, now) : null));
+  const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
@@ -719,6 +731,8 @@ async function look(now: Date): Promise<OutputBoard> {
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
   const board = { paused: switches?.paused ?? false, outputs, seats, queues, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
+  // A check that switched itself off waits for a person, and nothing else tells it.
+  for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });
   // The round of Kick Off copies has stopped itself: said first.
   if (stopped) alarms.unshift({ key: 'kick-off-copies', name: 'Kick Off', level: 'red', ...same(stopped) });
   return { at: now.toISOString(), countedAt: stock.oldest?.toISOString() ?? null, ...board, alarms: [...alarms, ...notReadAlarm(board)] };

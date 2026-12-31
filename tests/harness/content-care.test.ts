@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn() }));
 vi.mock('../../src/modules/room/room.repo.js', () => ({ rankedBankSql: vi.fn() }));
-import { decide, fromBank, judge, judgeWithEvidence, letsIn, needsPicture, optionOrder, reasonOf, askedBefore, shown, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
+import { decide, fromBank, judge, judgeWithEvidence, letsIn, needsPicture, optionOrder, reasonOf, askedBefore, shown, scoreOf, trouble, type Asked, type Outcome } from '../../src/modules/harness/harness.content-care.js';
 import { contentHash, englishHash, type CheckVerdict } from '../../src/modules/room/content-checks.js';
 
 const L = ['en', 'ka', 'es', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
@@ -121,6 +121,21 @@ describe('the daily check of questions', () => {
     expect(trouble(live(20, (i) => (i < 11 ? ['ok', 'unsure', 'secondLook'] : ['ok', 'ok', 'confirmed'])), 0)).toMatchObject({ hold: false, why: expect.stringContaining('claude') });
     expect(trouble(live(10, () => ['ok', 'ok', 'confirmed']), 10)).toMatchObject({ hold: false });
     expect(trouble(live(3, () => ['wrong', 'wrong', 'switchedOff']), 0)).toBeNull();
+  });
+  it('does not call a checker broken for a few bad questions that came together', () => {
+    type V = CheckVerdict;
+    const live = (n: number, bad: number) => Array.from({ length: n }, (_, i) => ({ outcome: (i < bad ? 'secondLook' : 'confirmed') as Outcome,
+      judged: [{ checker: 'codex', verdict: (i < bad ? 'stale' : 'ok') as V, how: 'web' as const, note: null, url: null }, { checker: 'claude', verdict: 'ok' as V, how: 'web' as const, note: null, url: null }] }));
+    const before = (against: number) => ({ of: 15, off: 0, against: { codex: against, claude: 0 } });
+    expect(scoreOf(live(11, 4))).toEqual({ of: 11, off: 0, against: { codex: 4, claude: 0 } });
+    // Nothing earlier to compare with, or good rounds before it: the round counts, carefully.
+    expect(trouble(live(11, 4), 0)).toMatchObject({ hold: false, careful: true, why: expect.stringContaining('4 of 11') });
+    expect(trouble(live(11, 4), 0, [before(1), before(2)])).toMatchObject({ hold: false, careful: true });
+    // It goes on over the rounds, or it is nearly everything at once: that is the checker.
+    expect(trouble(live(11, 4), 0, [before(5), before(6)])).toMatchObject({ hold: true, why: expect.stringContaining('15 of 41') });
+    expect(trouble(live(10, 6), 0, [before(0), before(0)])).toMatchObject({ hold: true });
+    // Bad rounds before a good one are over.
+    expect(trouble(live(11, 1), 0, [before(9), before(9)])).toBeNull();
   });
   it('adds a new question only when both agree', () => {
     expect(decide(two('ok', 'ok'), { candidate: true})).toBe('added');

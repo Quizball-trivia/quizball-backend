@@ -7,7 +7,7 @@ import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categor
 import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, ownCopies, proposedRepairs, readsAs, renewCopies, settleRepairs, startRepairs, waitingCopies, WENT_OFF, whyOff, type OffWith } from './harness.question-repairs.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { holdMarks } from './harness.marks.js';
-import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
+import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, scoreOf, scoresBefore, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 import { bankClaims } from './harness.player-complaints.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
@@ -380,14 +380,17 @@ async function settle(round: Round): Promise<void> {
       const j = judged(asked);
       return [{ asked, judged: j, outcome: decide(j, { candidate: false }) as Outcome }];
     });
-    const bad = trouble(results.filter((r) => !r.asked.doubted), skipped);
+    const ordinary = results.filter((r) => !r.asked.doubted);
+    const score = scoreOf(ordinary);
+    const bad = trouble(ordinary, skipped, await scoresBefore(tx, GAME));
+    const careful = bad?.careful ? bad.why : null;
     const count = (o: Outcome) => results.filter((r) => r.outcome === o).length;
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), tests });
     const hold = async (why: string) => {
       await tx`UPDATE harness.policies SET value = 'false'::jsonb, updated_at = now() WHERE key = ${`content_check.${GAME}.on`}`;
       return giveUp(tx, round, `${why}. The check was switched off: look at the checkers first`, 'held', tally());
     };
-    if (bad) return bad.hold ? hold(bad.why) : giveUp(tx, round, bad.why, 'failed', tally());
+    if (bad && !careful) return bad.hold ? hold(bad.why) : giveUp(tx, round, bad.why, 'failed', tally());
     // (Only since it was last switched on: a person looked at the checkers then, and an old bad score must not end every new start.)
     const past = await tx<Array<{ tests: Record<string, number> | null }>>`
       SELECT result->'tests' AS tests FROM harness.content_rounds WHERE game = ${GAME} AND status = 'done'
@@ -414,7 +417,7 @@ async function settle(round: Round): Promise<void> {
     const against = new Set(standing ? (await tx<Array<{ key: string }>>`SELECT item_id || content_hash AS key FROM content_checks
       WHERE game = ${GAME} AND checker = 'codex' AND verdict NOT IN ('ok', 'unsure') AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key) : []);
     // Too few ordinary questions to tell a checker gone wrong from wrong questions: nothing goes off this round.
-    const enough = results.filter((r) => !r.asked.doubted).length >= ENOUGH_TO_JUDGE;
+    const enough = !careful && ordinary.length >= ENOUGH_TO_JUDGE;
     const fine = await calledFine(tx, results.flatMap((r) => (r.outcome === 'switchedOff' ? [r.asked.id] : [])));
     for (const a of live) {
       const r = results.find((x) => x.asked === a);
@@ -442,7 +445,7 @@ async function settle(round: Round): Promise<void> {
     // The repaired ones: back when both agree with the new text. One a checker left out is asked again, and so is every
     // one a second Claude answered: a Claude wrote the new text.
     let repaired = 0, stayOff = 0;
-    for (const a of standing ? [] : round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
+    for (const a of standing || careful ? [] : round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
       const j = judged(a);
       let now: Awaited<ReturnType<typeof decideRepair>> = 'gone';
       try { now = await t.savepoint((s) => decideRepair(s as unknown as Db, a.repair!, a.hash, j, round.id)); } catch (err) {
@@ -452,7 +455,7 @@ async function settle(round: Round): Promise<void> {
       }
       if (now === 'back') { repaired += 1; await keep(a, j); } else if (now === 'failed') stayOff += 1;
     }
-    const result = { ...tally(), pages, repaired, stayOff };
+    const result = { ...tally(), pages, repaired, stayOff, score, ...(careful ? { careful } : {}) };
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await say(tx, result.switchedOff ? 'warn' : 'info', `Question Checker round ${round.number}: ${result.confirmed} right, ${result.switchedOff} taken off, ${result.secondLook} to look at again${pages ? `, ${pages} on a quiz page` : ''}${repaired ? `, ${repaired} repaired and back` : ''}${stayOff ? `, ${stayOff} repairs turned down` : ''}; noticed ${tests.caught} of ${tests.planted} planted`);
   });

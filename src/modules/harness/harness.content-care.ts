@@ -175,24 +175,51 @@ export function decide(judged: ReadonlyArray<{ checker: string; verdict: CheckVe
 
 /** Pure: drawn as they come, so the answers to it say something about the checkers. */
 const drawn = (a: Asked): boolean => !a.candidate && !a.doubted && !a.listed;
-export interface Trouble { hold: boolean; why: string }
-/**
- * Pure: whether a round's answers look like a broken checker rather than bad questions; then nothing is changed.
- * `hold`: the check also switches itself off until a person has looked. Otherwise the round just does not count.
- */
-export function trouble(live: ReadonlyArray<{ outcome: Outcome; judged: ReadonlyArray<{ checker: string } & Judged> }>, skipped: number): Trouble | null {
+/** `hold`: the check switches itself off until a person has looked. `careful`: the round counts, but nothing goes off in it. Neither: the round does not count. */
+export interface Trouble { hold: boolean; careful?: boolean; why: string }
+type Settled = ReadonlyArray<{ outcome: Outcome; judged: ReadonlyArray<{ checker: string } & Judged> }>;
+/** What a round's ordinary questions said about its checkers, kept with the round. */
+export interface Score { of: number; off: number; against: Record<string, number> }
+export const scoreOf = (live: Settled): Score => ({
+  of: live.length, off: live.filter((r) => r.outcome === 'switchedOff').length,
+  against: Object.fromEntries((live[0]?.judged ?? []).map(({ checker }) => [checker, live.filter((r) => r.judged.some((j) => j.checker === checker && objects(j.verdict))).length])),
+});
+/** This share of one round is a broken checker without looking at others. */
+const PLAINLY_BROKEN = 0.6;
+/** From so many questions on a share above TOO_MANY is the checker, not a few bad questions that came together (questions of one batch share their faults). */
+const ENOUGH_TO_HOLD = 20;
+/** So many earlier rounds are counted with this one. */
+export const ROUNDS_BEFORE = 2;
+/** Pure: whether a round's answers look like a broken checker rather than bad questions. `before`: the scores of the last rounds, since the check was switched on. */
+export function trouble(live: Settled, skipped: number, before: readonly Score[] = []): Trouble | null {
   const size = live.length + skipped;
   if (skipped > 0 && skipped / size > TOO_MANY) return { hold: false, why: `${skipped} of ${size} questions were left unanswered by a checker` };
   if (live.length < ENOUGH_TO_JUDGE) return null;
-  const off = live.filter((r) => r.outcome === 'switchedOff').length;
-  if (off / live.length > TOO_MANY) return { hold: true, why: `${off} of ${live.length} live questions would have been switched off at once` };
+  const now = scoreOf(live);
+  const all = [now, ...before];
+  const of = all.reduce((n, s) => n + s.of, 0);
+  const found: Trouble[] = [];
+  const weigh = (count: (s: Score) => number, say: (n: number, of: number) => string) => {
+    const here = count(now); const sum = all.reduce((n, s) => n + count(s), 0);
+    if (here / now.of <= TOO_MANY) return;
+    if (here / now.of >= PLAINLY_BROKEN) found.push({ hold: true, why: say(here, now.of) });
+    else if (of >= ENOUGH_TO_HOLD && sum / of > TOO_MANY) found.push({ hold: true, why: say(sum, of) });
+    else found.push({ hold: false, careful: true, why: say(here, now.of) });
+  };
+  weigh((s) => s.off, (n, m) => `${n} of ${m} live questions would have been switched off`);
   for (const { checker } of live[0]!.judged) {
-    const of = live.map((r) => r.judged.find((j) => j.checker === checker)!.verdict);
-    const against = of.filter(objects).length; const unsure = of.filter((v) => v === 'unsure').length;
-    if (against / live.length > TOO_MANY) return { hold: true, why: `one checker (${checker}) objected to ${against} of ${live.length} live questions` };
-    if (unsure / live.length > 0.5) return { hold: false, why: `one checker (${checker}) could not confirm ${unsure} of ${live.length} questions` };
+    weigh((s) => s.against[checker] ?? 0, (n, m) => `one checker (${checker}) objected to ${n} of ${m} live questions`);
+    const unsure = live.filter((r) => r.judged.find((j) => j.checker === checker)!.verdict === 'unsure').length;
+    if (unsure / live.length > 0.5) found.push({ hold: false, why: `one checker (${checker}) could not confirm ${unsure} of ${live.length} questions` });
   }
-  return null;
+  return found.find((t) => t.hold) ?? found.find((t) => !t.careful) ?? found[0] ?? null;
+}
+/** The scores of the last rounds that counted, since the check was last switched on. */
+export async function scoresBefore(tx: Db, game: string): Promise<Score[]> {
+  const rows = await tx<Array<{ score: Score }>>`
+    SELECT result->'score' AS score FROM harness.content_rounds WHERE game = ${game} AND status = 'done' AND result ? 'score'
+       AND created_at >= (SELECT updated_at FROM harness.policies WHERE key = ${`content_check.${game}.on`}) ORDER BY number DESC LIMIT ${ROUNDS_BEFORE}`;
+  return rows.map((r) => r.score);
 }
 
 /**
@@ -829,7 +856,7 @@ async function settle(round: Round): Promise<void> {
     const now = new Map(round.asked.map((a) => [a.id, before.filter((b) => b.item_id === a.id && b.content_hash === a.hash)]));
     const by = answers.map((a) => ({ checker: a.checker, model: a.model, of: new Map(a.items.map((i) => [i.id, i])) }));
     let skipped = 0;
-    const results = round.asked.flatMap((asked) => {
+    let results = round.asked.flatMap((asked) => {
       const row = pool.get(asked.id);
       // Switched off, rewritten or added by someone while it was being checked: the answers are about something else.
       // Switched on by a person meanwhile: theirs is the last word.
@@ -844,8 +871,12 @@ async function settle(round: Round): Promise<void> {
     const count = (o: Outcome) => results.filter((r) => r.outcome === o).length;
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), added: count('added'), turnedDown: count('turnedDown') });
     // Judged by the live questions drawn as they come, not the doubted ones asked again on purpose.
-    const bad = trouble(results.filter((r) => drawn(r.asked)), skipped);
-    if (bad) {
+    const ordinary = results.filter((r) => drawn(r.asked));
+    const score = scoreOf(ordinary);
+    const bad = trouble(ordinary, skipped, await scoresBefore(tx, GAME));
+    // Many objections, too few to say whose fault: nothing goes off, and no new question is decided by it. Those come up again.
+    if (bad?.careful) results = results.filter((r) => !r.asked.candidate);
+    else if (bad) {
       if (bad.hold) await tx`UPDATE harness.policies SET value = 'false'::jsonb, updated_at = now() WHERE key = ${`content_check.${GAME}.on`}`;
       return giveUp(tx, round, bad.hold ? `${bad.why}. Nothing was changed and the daily check was switched off: look at the checkers first` : bad.why, bad.hold ? 'held' : 'failed', tally());
     }
@@ -854,7 +885,7 @@ async function settle(round: Round): Promise<void> {
          AND (at AT TIME ZONE 'Asia/Tbilisi')::date = (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
     for (const r of results.filter((x) => x.outcome === 'switchedOff').slice(Math.max(0, OFF_PER_DAY - offToday))) r.outcome = 'secondLook';
     // Too few questions drawn as they come to tell a checker gone wrong from bad questions: nothing goes off this round.
-    if (results.filter((r) => drawn(r.asked)).length < ENOUGH_TO_JUDGE) {
+    if (bad?.careful || ordinary.length < ENOUGH_TO_JUDGE) {
       for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
     }
     // A second Claude neither takes a live question off nor takes back what Codex said against it.
@@ -945,7 +976,7 @@ async function settle(round: Round): Promise<void> {
       // Asked once per version: decided either way, it is off the list (its checks say why).
       if (r.asked.candidate?.pooled) await tx`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${r.asked.id} AND content_hash = ${r.asked.hash}`;
     }
-    const result = tally();
+    const result = { ...tally(), score, ...(bad ? { careful: bad.why } : {}) };
     await warnThin(tx, results.filter((r) => r.outcome === 'switchedOff').map((r) => r.asked.id));
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await releaseWritten(tx, round);

@@ -2,7 +2,7 @@
 // share one computation, and a value is reused until it is `ttlMs` old. Only
 // successful results are cached, and of those only the ones `keep` accepts. For dashboard aggregates that change slowly
 // and are polled by several open tabs.
-export function ttlCache<K, V>(ttlMs: number, now: () => number = Date.now, keep: (value: V) => boolean = () => true) {
+export function ttlCache<K, V>(ttlMs: number, now: () => number = () => Date.now(), keep: (value: V) => boolean = () => true) {
   const values = new Map<K, { at: number; value: V }>();
   const inflight = new Map<K, Promise<V>>();
   // Bumped by clear(): a computation started before it never repopulates the cache.
@@ -38,9 +38,9 @@ export function ttlCache<K, V>(ttlMs: number, now: () => number = Date.now, keep
 
 /**
  * One value read again when it is `freshMs` old. A read that fails is not tried again for `restMs`, and meanwhile the
- * last good answer is given, marked `old`; without one the error is thrown.
+ * last good answer is given, marked `old`; without one the error is thrown. `freshMs` can depend on the answer.
  */
-export function steadyCache<V>(freshMs: number, restMs: number, now: () => number = Date.now) {
+export function steadyCache<V>(freshMs: number | ((value: V) => number), restMs: number, now: () => number = () => Date.now()) {
   let kept: { at: number; value: V } | null = null;
   let failed: { at: number; error: unknown } | null = null;
   let inflight: Promise<{ at: number; value: V; old: boolean }> | null = null;
@@ -48,7 +48,7 @@ export function steadyCache<V>(freshMs: number, restMs: number, now: () => numbe
   const instead = (error: unknown) => { if (kept) return { ...kept, old: true }; throw error; };
   return {
     async get(compute: () => Promise<V>): Promise<{ at: number; value: V; old: boolean }> {
-      if (kept && now() - kept.at < freshMs) return { ...kept, old: false };
+      if (kept && now() - kept.at < (typeof freshMs === 'number' ? freshMs : freshMs(kept.value))) return { ...kept, old: false };
       if (inflight) return inflight;
       if (failed && now() - failed.at < restMs) return instead(failed.error);
       const gen = generation;

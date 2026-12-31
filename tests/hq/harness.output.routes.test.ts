@@ -36,7 +36,7 @@ describe('what stands still', () => {
 
   it('names no account and repeats no word of a program', async () => {
     vi.mocked(output.alarms).mockRestore();
-    vi.spyOn(output, 'board').mockResolvedValue({ at: alarms.at, alarms: [{ key: 'seat:0a1b2c3d', name: 'Moon Premium', level: 'red', text: 'AI account Moon Premium is empty.', plain: 'One GPT account is empty.' }] } as never);
+    vi.spyOn(output, 'board').mockResolvedValue({ at: alarms.at, notRead: [], alarms: [{ key: 'seat:0a1b2c3d', name: 'Moon Premium', level: 'red', text: 'AI account Moon Premium is empty.', plain: 'One GPT account is empty.' }] } as never);
     const told = await request(app).get('/api/v1/agent/makers/alarms').set('Authorization', 'Bearer facts-token');
     expect(told.body.alarms).toEqual([{ key: 'seat:0a1b2c3d', name: 'AI account', level: 'red', text: 'One GPT account is empty.' }]);
   });

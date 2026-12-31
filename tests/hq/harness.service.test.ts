@@ -71,6 +71,7 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({
 }));
 
 const { harnessService } = await import('../../src/modules/harness/harness.service.js');
+const { dailyRunway } = await import('../../src/modules/harness/harness.runway.js');
 
 const NOW = new Date('2026-11-25T12:00:00Z');
 
@@ -117,6 +118,24 @@ describe('harness service (CMS Content tab)', () => {
         actions: [{ type: 'priority', categoryId: '11111111-1111-4111-8111-111111111111', priority: 'boost' }, { type: 'nonsense' }] },
     ]);
     repo.activeCategories.mockResolvedValue([{ id: 'c1', name: 'Manchester United' }, { id: 'c7', name: 'Inter Miami' }]);
+  });
+
+  it('opens also when the slow counts cannot be read: with what was known before, else without them, and says which', async () => {
+    repo.classicCap.mockResolvedValue(4711);
+    vi.mocked(dailyRunway).mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
+    repo.classicHealth.mockRejectedValueOnce(new Error('canceling statement due to statement timeout'));
+    const o = await harnessService.overview();
+    expect([o.classic.categories, o.today.live, o.notRead.map((p) => [p.key, p.at])]).toEqual([[], 5, [['health', null], ['runway', null]]]);
+    const whole = await harnessService.overview();
+    expect([whole.classic.categories.length, whole.runway.length, whole.notRead]).toEqual([2, 1, []]);
+    // Ten minutes later neither is fresh any more.
+    const later = Date.now() + 600_000;
+    vi.useFakeTimers({ now: later, toFake: ['Date'] });
+    try {
+      repo.classicHealth.mockRejectedValueOnce(new Error('down'));
+      const old = await harnessService.overview();
+      expect([old.classic.categories.length, old.notRead.map((p) => p.key), Date.parse(old.notRead[0]!.at!) < later - 500_000]).toEqual([2, ['health'], true]);
+    } finally { vi.useRealTimers(); }
   });
 
   it('refuses settings and policy changes from non-owners', async () => {

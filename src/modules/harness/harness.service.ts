@@ -10,6 +10,7 @@ import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
+import { partsKeeper } from './harness.output.parts.js';
 import { dailyRunway } from './harness.runway.js';
 import { gameChanges } from './harness.game-changes.js';
 import { ideas, ideaView } from './harness.ideas.js';
@@ -57,6 +58,8 @@ const num = (v: string | number | null | undefined) => (v === null || v === unde
 const runwayCache = ttlCache<string, Awaited<ReturnType<typeof dailyRunway>>>(300_000);
 const gapCache = ttlCache<string, Awaited<ReturnType<typeof harnessRepo.gptGap>>>(300_000);
 const healthCache = ttlCache<number, Awaited<ReturnType<typeof harnessRepo.classicHealth>>>(60_000);
+/** The two slow reads of the overview: without them HQ still opens, on what was known before or without them. */
+const overviewParts = partsKeeper({ eachMs: 30_000, allMs: 60_000 });
 const secondReaderCache = ttlCache<string, { waiting: WaitingRow[]; setAside: SetAsideResult; timedOut: number }>(60_000);
 const EMPTY_SECOND_READER: { waiting: WaitingRow[]; setAside: SetAsideResult; timedOut: number } = { waiting: [], setAside: { rows: [], total: 0, capped: false }, timedOut: 0 };
 
@@ -119,11 +122,12 @@ function liveChecksOf(rows: Awaited<ReturnType<typeof harnessRepo.liveChecks>>) 
 export const harnessService = {
   async overview() {
     const cap = await harnessRepo.classicCap();
-    const [settings, accounts, agents, health, stages, jobs, runs, events, policies, today, steering, live7d, liveToday, needsYou, recentLive, requests, activeCategories, contentEvents, proposals, asks, runway, show, queue] = await Promise.all([
+    const slow = overviewParts.look(String(cap));
+    const [settings, accounts, agents, healthRead, stages, jobs, runs, events, policies, today, steering, live7d, liveToday, needsYou, recentLive, requests, activeCategories, contentEvents, proposals, asks, runwayRead, show, queue] = await Promise.all([
       harnessRepo.settings(),
       harnessRepo.accounts(),
       harnessRepo.agents(),
-      healthCache.get(cap, () => harnessRepo.classicHealth(cap)),
+      slow.read('health', 'what every category of Kick Off has', () => healthCache.get(cap, () => harnessRepo.classicHealth(cap))),
       harnessRepo.stageCounts(),
       harnessRepo.jobCounts(),
       harnessRepo.recentRuns(),
@@ -140,10 +144,11 @@ export const harnessService = {
       harnessRepo.contentEvents(),
       harnessRepo.proposals(),
       harnessRepo.asks(),
-      runwayCache.get('daily', () => dailyRunway()),
+      slow.read('runway', 'how long the daily games last', () => runwayCache.get('daily', () => dailyRunway())),
       showPacks.state(),
       harnessRepo.queueNow(),
     ]);
+    const [health, runway] = [healthRead?.value ?? [], runwayRead?.value ?? []];
     // After the batch above, not inside it: the database lets only so many reads of one request wait at once
     // (12 running, 12 queued), and that batch is already close to it.
     const checkSeat = cardOfSeat();
@@ -217,6 +222,7 @@ export const harnessService = {
       today: { runs: num(today?.runs), costCents: num(today?.cost_cents), failed: num(today?.failed), live: liveToday },
       /** Days of content left per daily game, shortest first. */
       runway,
+      notRead: slow.notRead,
       /** The next ორშაბათობა show night and the pack prepared for it. */
       show,
       direction: typeof directionPolicy?.value === 'string' ? directionPolicy.value : '',

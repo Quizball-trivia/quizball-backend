@@ -108,6 +108,8 @@ export const guestController = {
   async createDailySession(req: Request, res: Response): Promise<void> {
     const { challengeType } = req.validated.params as DailyChallengeParam;
     const { locale } = (req.validated.query ?? {}) as { locale?: string };
+    // Never the old way, without the server's own record of the play: whether these are open is for the country and its switch to say.
+    if (isLocalDaily(challengeType) && !verifiedDailies()) throw new NotFoundError('Daily challenge not available');
     if (verifiedDailies()) {
       // Guests play only Stat Sniper for real (its own guest paper); the other guest sets share the members' pools
       // (Card Detective the members' very cards), so they are not served while the dailies are verified. Beside it the games
@@ -144,6 +146,7 @@ export const guestController = {
   async completeDaily(req: Request, res: Response): Promise<void> {
     if (verifiedDailies()) attemptRequired();
     const { challengeType } = req.validated.params as DailyChallengeParam;
+    if (isLocalDaily(challengeType)) throw new NotFoundError('Daily challenge not available');
     const body = req.validated.body as CompleteDailyChallengeBody;
     res.json(await dailyChallengesService.completeChallengeForGuest(req.guest!.id, challengeType as DailyChallengeType, body.score));
   },

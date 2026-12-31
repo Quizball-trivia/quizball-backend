@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
+import { forgetGuestDays, keepGuestDays, reservedNow } from './guest-reserve.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
 
 // A member's own share of a daily: questions about the player's country, or made for it alone, that passed the checks and the
@@ -19,6 +20,7 @@ export const isLocalDaily = (game: string): game is LocalDaily => Object.hasOwn(
 const DRAW_MS = 1_500;
 const READ_EVERY_MS = 60_000;
 const KEEP_MS = 5 * 60_000;
+const GUEST_DAYS = '(guest days)';
 const CATEGORY = {
   en: 'Local football', es: 'Fútbol local', ka: 'ადგილობრივი ფეხბურთი', tr: 'Yerel futbol', ru: 'Местный футбол', pt: 'Futebol local', de: 'Lokaler Fußball', fr: 'Football local', el: 'Τοπικό ποδόσφαιρο',
   it: 'Calcio locale', id: 'Sepak bola lokal', ar: 'كرة القدم المحلية',
@@ -39,13 +41,15 @@ export const guestsOn = (): boolean => anyLocalQuestions() && known!.guests;
 export const countriesOn = (): readonly string[] => (anyLocalQuestions() ? [...known!.countries] : []);
 /** Whether any daily of any country does. */
 export const anyLocalQuestions = (): boolean => Object.keys(LOCAL_DAILIES).some((game) => localQuestionsOn(game));
-export const forgetLocalSwitch = (): void => { known = null; here.clear(); openHere.clear(); };
+export const forgetLocalSwitch = (): void => { known = null; forgetGuestDays(); here.clear(); openHere.clear(); };
 
 /** What the timer does. Never called on a player's way. */
 export async function readLocalSwitch(): Promise<void> {
   try {
-    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%'`;
+    // With the guests' sets in one statement: whoever knows the one knows the other. While there are none it is a look into an empty table.
+    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now()`;
     const value = new Map(rows.map((r) => [r.key, r.value]));
+    keepGuestDays(value.get(GUEST_DAYS));
     const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));
     known = { countries, guests: value.get('local-content.guests') === true, games: new Set(value.get('local-content.on') === true && countries.size > 0 ? (Object.keys(LOCAL_DAILIES) as LocalDaily[]).filter((g) => { const n = value.get(`local-content.places.${LOCAL_DAILIES[g]}`); return typeof n === 'number' && n > 0; }) : []), at: Date.now() };
   } catch (error) {
@@ -83,7 +87,7 @@ export function openIn(country: string): Promise<Open> {
   const known = openHere.get(country);
   if (known && known.until > Date.now()) return known.value;
   const value = getOrLoadJsonOnce(`local-content:open:v1:${country}`, OPEN_SECONDS, () => withStatementTimeout(async (t) => {
-    const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[] }>>`SELECT * FROM harness.local_open_now(${country})`;
+    const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[] }>>`SELECT game, places, soft, hard FROM harness.local_open_now(${country})`;
     return Object.fromEntries(rows.map(({ game, ...r }) => [game, r])) as Open;
   }, OPEN_MS), { waitMs: OPEN_MS, answerMs: CACHE_MS });
   value.catch(() => undefined);
@@ -104,12 +108,14 @@ export async function localToday(user: { id: string; country: string | null } | 
   // A game switched off since is off within a minute.
   return { ...value, games: Object.fromEntries(Object.entries(value.games).map(([game, n]) => [game, localQuestionsOn(game) ? n : 0])) as LocalToday['games'] };
 }
+/** What the guests' sets hold is not dealt to this player, so it is not promised either. */
+const withoutReserved = (open: Open): Open => Object.fromEntries(Object.entries(open).map(([game, o]) => { const held = reservedNow(game); return [game, held.size ? { ...o, soft: o.soft.filter((id) => !held.has(id)), hard: o.hard.filter((id) => !held.has(id)) } : o]; }));
 /** Asked once by this server while it is on its way, however many pages of the player ask meanwhile. */
 function lookUp(key: string, userId: string, country: string): Promise<LocalToday> {
   const asked = (async () => {
     let value = NO_LOCAL_TODAY;
     try {
-      const open = await openIn(country);
+      const open = withoutReserved(await openIn(country));
       value = Object.keys(open).length === 0 ? NO_LOCAL_TODAY : await getOrLoadJson(key, TODAY_SECONDS, () => withStatementTimeout(async (t) => {
         const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number }>>`SELECT * FROM harness.local_today(${userId}::uuid, ${sql.json(open as never)})`;
         return { country, games: { ...NO_LOCAL_TODAY.games, ...Object.fromEntries(rows.map((r) => [r.game, r.places])) } };

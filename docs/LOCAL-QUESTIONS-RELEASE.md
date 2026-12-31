@@ -144,38 +144,53 @@ that takes over 60 seconds is stopped and leaves nothing behind, and only one se
 ## Players without an account (migration `20261231390700`)
 
 `local-content.guests` = `true` opens the four games to guests, in the countries that are switched on and nowhere else. It is
-`false` after the release. A guest's country is the one of the address, looked up in the server's own list in memory; the address
-is not kept, not logged and sent nowhere. Unknown means closed, and closed is the answer of today: 404.
+`false` after the release, and then nothing of this runs and both tables stay empty. Everywhere else a guest gets the answer of
+today: 404. The old way of these four games, without the server's own record of a play, is closed to guests in every case.
 
-**All guests of a country get one set a day and game**, the same in every language but for the choice among the same few of the
-world. A guest costs nothing to make, so whatever guests get is known to everybody. That is why these games were closed to them.
-So a set is written down the day before (`harness.guest_days`, by whichever server sees first that it is missing), and **no
-member is dealt a question of it from then until three days after its day**: neither from the bank nor as one of their country.
-Every server reads the sets once a minute. A member who has played out everything else in the sample of the day could still
-get one; with today's banks that does not happen (held are at most 50 of 15,700 closed questions, 20 of 775 lists, 30 of 1,063
-line-ups and 30 of 919 careers).
+**All guests of a country get one set a day and game**: the same questions in the same order in every language and from every server.
+A guest costs nothing to make, so whatever guests get is known to everybody. That is why these games were closed to them. So
+a set is written down the day before (`harness.guest_days`, by whichever server sees first that it is missing), with what stands in
+for a question that is taken out, and **no member is dealt a question of it from then until three days after its day**: neither from the
+bank nor as one of their country, however little is left to choose from. The home page promises members none of them either.
+A set that would leave the members less than four times what a day needs is not made.
 
-- **Switched on, it begins at 04:00 Georgia time of the next day**, and so does a country that is switched on later: a set of today could hold
-  what members have already. A set written down in the last five minutes of the day before does not count either.
-- A game is open only while a question of the country in today's set may be played. When the last one is taken out, it closes within two minutes.
-- A guest who has begun can finish. A question that was taken out or changed gives way to the world's when it is opened. A country
-  or the guests switched off: what was begun stays as it is. `local-content.on` off: the world's question comes.
-- With a small stock: each set keeps its questions of the country from the members for five days. A country with 40 questions and one
-  place has 35 left for them. Guests get a question again after 30 days, or sooner when there are no others.
+- **The list comes with the switches, in one statement**, once a minute. A member's draw never waits for it. A server that has just
+  started deals no local places yet and gets the list with the player's history; when that fails too, from the shared cache.
+- **Guests get in only while every server that takes players has said within three minutes that it knows the list**
+  (`harness.guest_day_servers`, held against the servers' own register in Redis). A server of an older version says nothing, so with one
+  of those running the games are closed. During a release they can be closed for a minute or two; who has begun goes on.
+- **Switched on, it begins at 04:00 Georgia time of the next day**, and so does a country that is switched on later. A set written down in the last hour
+  of the day before does not count.
+- A game is open only while a question of the country in today's set may be played. When the last one is taken out, it closes within two
+  minutes. One that is taken out before its day is replaced, up to an hour before the day begins.
+- A guest who has begun can finish. A question that was taken out or changed gives way when it is opened. A country or the guests
+  switched off: what was begun stays as it is. `local-content.on` off: the world's question comes.
+- With a small stock: each set keeps its questions of the country from the members for five days. With 40 questions and one place, 35 are
+  left. Guests get a question again after 30 days, or sooner when there are no others.
 - No coins, no rank, no streak, no board. What waits for a sign-up is what Stat Sniper gives: the first game that is really finished puts
-  the welcome coins, the first Matchday and Debut on the guest's tray, once.
-- What a guest had is not written into the account at sign-up. For three days it is not dealt to any member anyway.
-- Not covered: Kick Off, ranked games and rooms draw from the same bank of closed questions. A Money Drop question of a guests' set can be
-  asked there the same day, as one of Stat Sniper can today.
+  the welcome coins, the first Matchday and Debut on the guest's tray, once. What a guest had is not written into the account.
+- Not covered: Kick Off, ranked games and rooms draw from the same bank. A Money Drop question of a guests' set can be asked there.
 
-Measured on 31 December on a laptop, with 1,000 questions in each of three countries: writing down a day 1.8 s, once a day; the reading
-once a minute 17 ms; the numbers of the home page nothing at all; a guest's start 1 to 4 ms, against 15 ms of a member's; 500 guests in ten
-seconds, six times what was asked for, 95 of 100 under 5 ms.
+**What we keep of an address.** The country is looked up in the server's own list, in memory; for that nothing is stored, logged or sent
+anywhere. What guests already had before this stays: the limits for guests count calls per address in Redis, with the address itself
+in the key (IPv6 only its first half), for an hour; and a new guest session stores a keyed hash of the address, for as long as the
+session is kept (45 days after its last use).
 
-To open: the backend with the migration, the website after it, then `UPDATE harness.policies SET value = 'true', updated_at = now() WHERE key =
-'local-content.guests'`. In the evening before its first day look at `SELECT day, game, country, cardinality(questions) FROM harness.guest_days
-ORDER BY 1 DESC, 2, 3`: for each game a line with an empty country and one for each country. To close: `false`; new starts end within a minute.
-Rollback: the switch off, the backend back, then `20261231390700`'s rollback file.
+Measured on 31 December on a laptop, with 1,000 questions in each of three countries: writing down a day 1.8 s, once a day; the
+switches with five days of sets 18 ms, with none 1 ms; the numbers of the home page nothing at all; a guest's start 1 to 5 ms, against 14 ms of
+a member's; 500 guests in ten seconds, 95 of 100 under 10 ms.
+
+**To open:** the backend with the migration on every server, the website after it, then `UPDATE harness.policies SET value = 'true', updated_at =
+now() WHERE key = 'local-content.guests'`. In the evening look at `SELECT day, game, country, cardinality(questions), cardinality(own) FROM
+harness.guest_days ORDER BY 1 DESC, 2, 3` (for each game a line with an empty country and one for each country) and at `SELECT * FROM
+harness.guest_day_servers` (one line for each server, `knows` = tomorrow).
+
+**To close:** `false`. New starts end within a minute.
+
+**To take it back, in two steps:**
+1. The switch to `false`. The backend stays: it goes on keeping from the members what guests have seen.
+2. Four days after the last day guests could play, not before: the backend of before, then the rollback file. **Until then the file refuses.**
+   An older backend released earlier than that would deal members questions whose answers guests know.
 
 ## If a database already has another version of `20261231390400` or `20261231390500`
 

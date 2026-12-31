@@ -11,7 +11,7 @@ const redis = {
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => redis }));
 vi.mock('../../src/core/readiness.js', () => ({ readinessState: () => ({ ready, waiting: [] }) }));
 
-import { anotherServerIsServing, retireServer, startServingHeartbeat } from '../../src/realtime/serving-servers.js';
+import { anotherServerIsServing, retireServer, serverId, servingServers, startServingHeartbeat } from '../../src/realtime/serving-servers.js';
 
 describe('which servers take players', () => {
   afterEach(async () => { await retireServer(); hash.clear(); ready = true; redis.isReady = true; vi.useRealTimers(); });
@@ -42,5 +42,14 @@ describe('which servers take players', () => {
     expect(await anotherServerIsServing()).toBe(true);
     redis.isReady = false;
     expect(await anotherServerIsServing()).toBeNull();
+  });
+
+  it('names all that take players, itself too, of whatever version, and says when it cannot know', async () => {
+    startServingHeartbeat();
+    await vi.waitFor(() => expect(hash.size).toBe(1));
+    hash.set('older', String(Date.now())); hash.set('crashed', String(Date.now() - 60_000));
+    expect((await servingServers())!.sort()).toEqual([serverId, 'older'].sort());
+    redis.isReady = false;
+    expect(await servingServers()).toBeNull();
   });
 });

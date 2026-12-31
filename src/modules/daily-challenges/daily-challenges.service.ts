@@ -5,7 +5,7 @@ import { pacer } from '../harness/harness.days.facts.js';
 import { revisionOf } from '../content-gaps/content-gaps.context.js';
 import { safeGap } from '../content-gaps/content-gaps.buffer.js';
 import type { Json } from '../../db/types.js';
-import { getOrLoadJson, getOrLoadJsonOnce, readJsonCache } from '../../core/json-cache.js';
+import { getOrLoadJson, readJsonCache } from '../../core/json-cache.js';
 import {
   AuthorizationError,
   DailyChallengeAlreadyCompletedError,
@@ -60,8 +60,9 @@ import type {
   QuestionContentRow,
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
-import { countryQuestions, guestSet, heldForDraw, heldFromMembers, inGuestSets } from './guest-days.js';
-import { drawLocal, isDeskItem, localQuestionsOn, withLocal, type LocalDaily, type LocalRow } from './local-questions.js';
+import { countryQuestions } from './guest-days.js';
+import { guestSet, inGuestSets, knowsReserve, reservedCopy, reservedNow } from './guest-reserve.js';
+import { drawLocal, isDeskItem, isLocalDaily, localQuestionsOn, withLocal, type LocalDaily, type LocalRow } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
@@ -80,10 +81,11 @@ import {
 const GUEST_ACTOR = '00000000-0000-4000-8000-000000000000';
 const guestSetKey = (day: string, type: string, locale?: string) => `guest:daily:v1:${day}:${type}:${locale ?? 'en'}`;
 const guestSetMemo = new Map<string, { value: unknown; expiresAt: number }>();
-/** The sets of the countries' guests, by day, country, game and language. */
-const guestCountryMemo = new Map<string, Promise<unknown>>();
-const GUEST_WAIT_MS = 3_000;
-const GUEST_CACHE_MS = 300;
+/** The sets of the countries' guests as they are played, by day, country, game and language: put together from their row once a minute by each server, always the same. */
+const guestCountryMemo = new Map<string, { value: Promise<unknown>; until: number }>();
+const GUEST_SET_MS = 60_000;
+/** A guests' set may only take so many of the world's questions that a member's draw has this many times what it needs left. */
+const LEFT_FOR_MEMBERS = 4;
 function secondsUntilNextUtcDay(): number {
   const now = new Date();
   const next = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
@@ -350,7 +352,10 @@ export function pickChallengeQuestions<T>(
   return shuffle(picked);
 }
 
+const NO_IDS: ReadonlySet<string> = new Set();
 interface RecentlyServed {
+  /** What the guests' sets hold, when it was asked for with the rest. */
+  reserved?: ReadonlySet<string>;
   ids: Set<string>;
   answerKeys: Set<string>;
   /** From the draw for the player's country, however long ago. */
@@ -374,16 +379,17 @@ async function loadPersonalBest(userId: string, challengeType: DailyChallengeTyp
 const personalBestField = (personalBest: number | null | undefined) =>
   personalBest === undefined ? {} : { personalBest };
 
-async function loadRecentlyServed(userId: string): Promise<RecentlyServed> {
+/** `reservedOf`: a game of which this server does not know yet what the guests' sets hold: that comes with it. */
+async function loadRecentlyServed(userId: string, reservedOf?: string): Promise<RecentlyServed> {
   try {
-    const rows = await dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS);
-    const ids = new Set(rows.filter((row) => !row.by_country).map((row) => row.question_id));
+    const rows = await (reservedOf ? dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS, reservedOf) : dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS));
+    const ids = new Set(rows.filter((row) => !row.by_country && !row.reserved).map((row) => row.question_id));
     const local = new Set(rows.filter((row) => row.by_country).map((row) => row.question_id));
     const answerKeys = new Set(rows.flatMap((row) => row.answer_keys ?? []));
-    return { ids, answerKeys, local };
+    return { ids, answerKeys, local, ...(reservedOf && { reserved: new Set(rows.filter((row) => row.reserved).map((row) => row.question_id)) }) };
   } catch (error) {
     logger.warn({ err: error, userId }, 'Failed to load recently served daily challenge questions');
-    return { ids: new Set(), answerKeys: new Set(), local: new Set() };
+    return { ids: new Set(), answerKeys: new Set(), local: new Set(), ...(reservedOf && { reserved: await reservedCopy(reservedOf) }) };
   }
 }
 
@@ -1494,7 +1500,7 @@ export const dailyChallengesService = {
    * rules and real content but no completion gate and no served-history: they
    * have no users row, and their play must not consume a member's history.
    */
-  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null; /** For an attempt that stays on the server and opens its items one by one: it is told which are the local desk's, and what stands in for them. */ kept?: boolean; /** A guests' set of a country: made of these and nothing else. */ given?: { world: QuestionContentRow[]; local: LocalRow[]; places: number; country: string }; /** For a new guests' set: none of these while there are others. */ without?: ReadonlySet<string> } = {}) {
+  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null; /** For an attempt that stays on the server and opens its items one by one: it is told which are the local desk's, and what stands in for them. */ kept?: boolean; /** A guests' set of a country: these questions in this order. `own`: which of them are the country's, with what stands in; or `candidates`, of which at most `places` go into it. */ given?: { set: QuestionContentRow[]; country: string; own?: Array<{ local: LocalRow; spare: QuestionContentRow }>; candidates?: LocalRow[]; places?: number }; /** For a new guests' set: none of these. */ without?: ReadonlySet<string> } = {}) {
     const day = getDailyChallengeDay();
     const config = await dailyChallengesRepo.getConfig(challengeType);
     if (!config || !config.is_active) {
@@ -1511,18 +1517,29 @@ export const dailyChallengesService = {
     // Seeded sets never consult player history. For the remaining games the
     // history read can overlap loading settings and the first questions.
     const ownSet = !options.guest && !SAME_FOR_ALL.has(challengeType);
-    // What is in the guests' sets of the countries goes to no member. Without such a set there is nothing to leave out.
+    // What is in the guests' sets of the countries goes to no member. It is known by heart; a server that has just started gets it with the history.
+    const unread = ownSet && isLocalDaily(challengeType) && !knowsReserve();
     const history = ownSet
-      ? Promise.all([loadRecentlyServed(userId), heldForDraw(challengeType)]).then(([had, held]) => (held.size ? { ...had, local: new Set([...had.local, ...held]) } : had))
-      : Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>(), local: new Set<string>(options.without) });
+      ? loadRecentlyServed(userId, unread ? challengeType : undefined)
+      : Promise.resolve<RecentlyServed>({ ids: new Set<string>(), answerKeys: new Set<string>(), local: new Set<string>() });
+    const reserved = async (): Promise<ReadonlySet<string>> => (unread ? (await history).reserved! : options.without ?? (ownSet ? reservedNow(challengeType) : NO_IDS));
     // What HQ set for the player's country. Without any levels nothing below differs from a plain draw.
     const mix = ownSet ? await marketMixService.forMatch('daily_challenges', [userId]) : null;
     const levelOf = mix?.leveled.length ? ({ row }: { row: QuestionContentRow }) => mix.category(row.category_id) : undefined;
     // A wider sample, or a small category that is wanted more would seldom be in it at all.
-    const sample: typeof listTypedQuestionRows = async (categoryIds, type, wanted) => options.given ? typedRows(options.given.world, type) : listTypedQuestionRows(categoryIds, type,
-      levelOf && wanted?.limit ? { ...wanted, limit: Math.max(wanted.limit, Math.min(wanted.limit * 4, LEVELED_SAMPLE_MAX)) } : wanted);
+    const sample: typeof listTypedQuestionRows = async (categoryIds, type, wanted) => {
+      if (options.given) return typedRows(options.given.set, type);
+      const sampled = await listTypedQuestionRows(categoryIds, type,
+        levelOf && wanted?.limit ? { ...wanted, limit: Math.max(wanted.limit, Math.min(wanted.limit * 4, LEVELED_SAMPLE_MAX)) } : wanted);
+      const not = await reserved();
+      if (not.size === 0) return sampled;
+      const left = sampled.filter(({ row }) => !not.has(row.id));
+      // Out, before anything is chosen. Where that leaves too few to choose from, others are drawn; those never come back.
+      if (left.length === sampled.length || left.length >= (wanted?.limit ?? 0) / 2) return left;
+      return typedRows(await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, categoryIds, { ...wanted, notIds: [...not] }), type);
+    };
     const pick = <T extends { row: QuestionContentRow }>(items: T[], count: number, wanted: PickOptions<T>) =>
-      pickChallengeQuestions(items, count, levelOf ? { ...wanted, weightOf: levelOf } : wanted);
+      options.given ? items.slice(0, count) : pickChallengeQuestions(items, count, levelOf ? { ...wanted, weightOf: levelOf } : wanted);
     const markQuestionsServed = options.guest
       ? async () => undefined
       : (id: string, served: Array<{ id: string; answerKeys: string[] }>) => markQuestionsServedForUser(id, served);
@@ -1545,9 +1562,21 @@ export const dailyChallengesService = {
         const set = withLocal(chosen, can, { places: Math.min(places, among), among, ...(keysOf && { keysOf }) });
         return { set, took: [...set.spares.keys()].map(({ row }) => row.id) };
       };
-      const local = options.given ? choose(options.given.local, options.given.places).set
+      const { given } = options;
+      // As it was written down: nothing is chosen any more.
+      const asWritten = () => {
+        const spares = new Map(chosen.flatMap((item): Array<[Item, Item]> => {
+          const own = given!.own!.find((o) => o.local.row.id === item.row.id);
+          const payload = own && parsePayloadOfType(own.spare, type);
+          if (!own || !payload) return [];
+          from.set(item, own.local);
+          return [[item, { row: own.spare, payload }]];
+        }));
+        return { dealt: chosen, spares };
+      };
+      const local = given ? (given.own ? asWritten() : choose(given.candidates ?? [], given.places ?? 0).set)
         : ownSet && localQuestionsOn(challengeType) ? await drawLocal(userId, challengeType, {
-          have: [...chosen.map(({ row }) => row.id), ...heldFromMembers(challengeType)], hard: hardForHard && chosen.slice(0, among).some(({ row }) => row.difficulty === 'hard'),
+          have: [...chosen.map(({ row }) => row.id), ...await reserved()], hard: hardForHard && chosen.slice(0, among).some(({ row }) => row.difficulty === 'hard'),
         }, choose) : null;
       const { dealt, spares } = local ?? { dealt: chosen, spares: new Map<Item, Item>() };
       return {
@@ -2230,56 +2259,91 @@ export const dailyChallengesService = {
   },
 
   /**
-   * Today's set of a country's guests in a game with questions of their own (guest-days.ts), the same for all of them in this
-   * language. Without a country, or when it cannot be made, the game is what it was for guests: not there.
+   * Today's set of a country's guests in a game with questions of their own (guest-days.ts): the same questions in the same order
+   * for all of them, in every language and from every server. Without a country, or when it cannot be put together, the game is what
+   * it was for guests: not there.
    */
   async getGuestCountrySession(country: string | undefined, challengeType: LocalDaily, rawLocale?: string) {
     const closed = new NotFoundError('Daily challenge not available');
     if (!country) throw closed;
     const day = getDailyChallengeDay();
     const locale = normalizeDailyChallengeLocale(rawLocale);
-    const key = `guest:country:v1:${day}:${country}:${challengeType}:${locale}`;
+    const key = `${day}:${country}:${challengeType}:${locale}`;
     let made = guestCountryMemo.get(key);
-    if (!made) {
-      for (const old of guestCountryMemo.keys()) if (!old.startsWith(`guest:country:v1:${day}:`)) guestCountryMemo.delete(old);
-      made = getOrLoadJsonOnce(key, secondsUntilNextUtcDay(), async () => {
-        const [own, world] = [guestSet(day, challengeType, country), guestSet(day, challengeType, '')];
-        if (!own || !world) throw closed;
-        const { session, local } = await this.guestSession(challengeType, country, world.questions, own.questions, own.questions.length, locale);
-        if (local.length === 0) throw closed;
-        return session;
-      }, { waitMs: GUEST_WAIT_MS, answerMs: GUEST_CACHE_MS });
+    if (!made || made.until <= Date.now()) {
+      for (const [old, { until }] of guestCountryMemo) if (until <= Date.now()) guestCountryMemo.delete(old);
+      made = { value: this.guestSession(day, country, challengeType, locale), until: Date.now() + GUEST_SET_MS };
       guestCountryMemo.set(key, made);
-      made.catch(() => { if (guestCountryMemo.get(key) === made) guestCountryMemo.delete(key); });
+      const mine = made;
+      made.value.catch(() => { if (guestCountryMemo.get(key) === mine) guestCountryMemo.delete(key); });
     }
     try {
-      return await made;
+      const session = await made.value;
+      if (!session) throw closed;
+      return session;
     } catch (error) {
-      if (error !== closed) logger.warn({ err: error, country, challengeType }, 'A guests\' set could not be made; the game stays closed for them');
+      if (error !== closed) logger.warn({ err: error, country, challengeType }, 'A guests\' set could not be put together; the game stays closed for them');
       throw closed;
     }
   },
 
   forgetGuestCountrySets(): void { guestCountryMemo.clear(); },
 
-  /** A guests' set of these questions, with at most `places` of the country's own, in their order; `local`: those that are in it. */
-  async guestSession(challengeType: LocalDaily, country: string, world: readonly string[], own: readonly string[], places: number, locale: string) {
-    const [rows, local] = await Promise.all([
-      dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(getQuestionTypeForChallenge(challengeType)!, [], { questionIds: [...world] }),
-      countryQuestions(challengeType, country, own),
+  /** The set of the day as its row says. In the place of a question that was taken out since comes what the row says too. Null: none of the country's own is left, or too few are. */
+  async guestSession(day: string, country: string, challengeType: LocalDaily, locale: string) {
+    const set = guestSet(day, challengeType, country);
+    if (!set) return null;
+    const type = getQuestionTypeForChallenge(challengeType)! as QuestionPayloadType;
+    const [world, locals] = await Promise.all([
+      dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, [], { questionIds: [...set.questions.filter((id) => !set.own.includes(id)), ...set.instead, ...set.spares] }),
+      countryQuestions(challengeType, country, set.own),
     ]);
-    const session = await this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true, kept: true, given: { world: rows, local, places, country } });
-    return { session, local: guestItems(session).filter(isDeskItem).map((x) => x.id) };
+    const rows = new Map(typedRows(world, type).map(({ row }) => [row.id, row]));
+    const own = new Map(locals.filter(({ row }) => typedRows([row], type).length > 0).map((l) => [l.row.id, l]));
+    const kept = new Set([...set.questions, ...set.instead]);
+    const spares = set.spares.filter((id) => rows.has(id) && !kept.has(id));
+    const spare = () => rows.get(spares.shift() ?? '');
+    const questions: QuestionContentRow[] = [];
+    const ours: Array<{ local: LocalRow; spare: QuestionContentRow }> = [];
+    for (const id of set.questions) {
+      const at = set.own.indexOf(id);
+      const theirs = rows.get(at < 0 ? id : set.instead[at]!) ?? spare();
+      if (!theirs) return null;
+      const local = own.get(id);
+      if (local) ours.push({ local, spare: theirs });
+      questions.push(local?.row ?? theirs);
+    }
+    if (ours.length === 0) return null;
+    return this.getChallengeSession(GUEST_ACTOR, challengeType, locale, { guest: true, kept: true, given: { set: questions, own: ours, country } });
   },
 
-  /** Enough of the world's questions for a day of guests, and as many again for those that are taken out before it: the game's own choice, without `without`. */
-  async guestWorld(challengeType: LocalDaily, without: ReadonlySet<string>): Promise<string[]> {
-    const ids: string[] = [];
-    for (let i = 0; i < 2; i += 1) {
-      const session = await this.getChallengeSession(GUEST_ACTOR, challengeType, 'en', { guest: true, without: new Set([...without, ...ids]) });
-      ids.push(...guestItems(session).map((x) => x.id).filter((id) => !ids.includes(id)));
-    }
-    return ids;
+  /** For a new set of a country: the world's questions with at most `places` of these in them, the first that fit. Null: none fits. */
+  async guestCountrySet(challengeType: LocalDaily, country: string, world: { questions: readonly string[]; spares: readonly string[] }, own: readonly string[], places: number): Promise<{ questions: string[]; own: string[]; instead: string[] } | null> {
+    const type = getQuestionTypeForChallenge(challengeType)! as QuestionPayloadType;
+    const [rows, candidates] = await Promise.all([
+      dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, [], { questionIds: [...world.questions, ...world.spares] }), countryQuestions(challengeType, country, own),
+    ]);
+    const there = new Map(typedRows(rows, type).map(({ row }) => [row.id, row]));
+    const spares = world.spares.filter((id) => there.has(id));
+    const set = world.questions.flatMap((id) => there.get(id) ?? there.get(spares.shift() ?? '') ?? []);
+    const items = guestItems(await this.getChallengeSession(GUEST_ACTOR, challengeType, 'en', { guest: true, kept: true, given: { set, candidates, places, country } }));
+    const desk = items.filter(isDeskItem);
+    return desk.length ? { questions: items.map((x) => x.id), own: desk.map((x) => x.id), instead: desk.map((x) => x.spare.id) } : null;
+  },
+
+  /** The world's questions for a day of guests, by the game's own choice, and as many again for those that are taken out: none of `without`, and none that the members already have to do without. Null when too few would be left for them. */
+  async guestWorld(challengeType: LocalDaily, without: ReadonlySet<string>): Promise<{ questions: string[]; spares: string[] } | null> {
+    const held = [...reservedNow(challengeType), ...without];
+    const choose = async (not: readonly string[]) => guestItems(await this.getChallengeSession(GUEST_ACTOR, challengeType, 'en', { guest: true, without: new Set([...held, ...not]) })).map((x) => x.id);
+    const questions = await choose([]);
+    const spares = await choose(questions);
+    const config = await dailyChallengesRepo.getConfig(challengeType);
+    const { categoryIds = [] } = (config?.settings ?? {}) as { categoryIds?: string[] };
+    const limit = questions.length * LEFT_FOR_MEMBERS;
+    const left = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(getQuestionTypeForChallenge(challengeType)!, categoryIds, { limit, notIds: [...reservedNow(challengeType), ...questions, ...spares] });
+    if (left.length >= limit) return { questions, spares };
+    logger.warn({ challengeType }, 'No guests\' set: too few questions would be left for the members');
+    return null;
   },
 
   /**

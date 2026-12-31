@@ -33,6 +33,8 @@ export const setMarkBodySchema = z.object({
   lines: z.array(z.object({ text: text(600), mark: z.enum(['right', 'wrong']).nullable() })).max(60).default([]),
   tags: z.array(text(120)).max(20).default([]),
   madeBy: text(160).default(''),
+  /** Reports of players that were shown with it, by the ids the list of reports gives them: the mark answers these and no others. (Elsewhere none are shown, and it says nothing of them.) */
+  reports: z.array(z.string().uuid()).max(1_000).optional(),
 }).superRefine((b, ctx) => {
   if (b.mark && b.reasons.some((r) => !Object.hasOwn(MARK_REASONS[b.mark!], r))) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['reasons'], message: 'Unknown reason' });
 });
@@ -144,7 +146,7 @@ export const contentMarks = {
         if (before && !(await isPlayed(tx, shelf, body.itemId))) throw new ConflictError('The checkers took it out of the game this very moment. Load the page again: it can be put back there.');
         await write(tx);
       });
-      await (await import('./harness.player-reports.js')).playerReports.marked([game, home], shelf, body.itemId, body.mark, me.name).catch((err: unknown) => logger.warn({ err }, 'Players’ reports not settled by a mark'));
+      await (await import('./harness.player-reports.js')).playerReports.marked([game, home], shelf, body.itemId, body.mark, me.name, body.reports).catch((err: unknown) => logger.warn({ err }, 'Players’ reports not settled by a mark'));
     }
     const rows = await sql<Stored[]>`
       SELECT mark, reasons, note, member, member_id, marked_at FROM harness.content_marks

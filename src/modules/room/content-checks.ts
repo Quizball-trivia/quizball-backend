@@ -83,6 +83,13 @@ export const kickOffPoolId = (questionId: ReturnType<typeof sql>) => sql`'zq-' |
 export const kickOffStatPoolId = (questionId: ReturnType<typeof sql>) => sql`'zs-' || left(encode(sha256(convert_to('bank:' || ${questionId}::text, 'UTF8')), 'hex'), 16)`;
 
 /**
+ * Pure: whether a Kick Off question was made from a bank question. Those say nothing of where they come from, or "Question
+ * bank" (number questions); one that was written for Kick Off or counted from match data names its source.
+ */
+export const isBankCopy = (itemId: string, payload: Record<string, unknown>): boolean =>
+  /^z[qs]-/.test(itemId) && (String(payload.source ?? '').trim() || 'Question bank') === 'Question bank';
+
+/**
  * Whether Kick Off has this bank question in its pool, live or waiting: as itself, as a number question made from it,
  * or as any question with the same words in any language (a written one, or another bank row), as heldElsewhere
  * compares the other way round. Shows and Weekend League reveal answers, so they never take one; Kick Off in turn never

@@ -9,6 +9,7 @@ import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
 import { DAYS_AHEAD } from './harness.days.js';
+import { kickOffCopies } from './harness.kick-off-copies.js';
 import { dailyTypes } from './harness.daily-types.js';
 import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
@@ -711,6 +712,12 @@ export function seatWords(seats: readonly SeatView[]): Why {
   return { text: `AI account ${seats.map((s) => s.name).join(', ')} ${rest}`, plain: `Its ${[...new Set(seats.map((s) => aiName(s.provider)))].join(' and ')} ${seats.length > 1 ? 'accounts' : 'account'} ${rest}` };
 }
 
+/** The round of Kick Off copies has stopped itself: said first. */
+async function withCopies(b: OutputBoard): Promise<OutputBoard> {
+  const stopped = await kickOffCopies.alarm();
+  return stopped ? { ...b, alarms: [{ key: 'kick-off-copies', name: 'Kick Off', level: 'red', ...same(stopped) }, ...b.alarms] } : b;
+}
+
 /** Its waits are counted in hours, and counting Sky Shot's unused questions alone takes seconds. After a failure it rests. */
 const cache = steadyCache<OutputBoard>(10 * 60_000, 2 * 60_000);
 /** The day the kept board is about: at 07:00 a new one opens, and yesterday's answer says nothing of it. */
@@ -719,7 +726,7 @@ export const output = {
   async board(asked?: Date): Promise<OutputBoard> {
     const today = releaseDay(asked ?? new Date());
     if (today !== boardDay) { cache.clear(); boardDay = today; }
-    const { value, old } = await cache.get(async () => look(asked ?? await databaseNow()));
+    const { value, old } = await cache.get(async () => withCopies(await look(asked ?? await databaseNow())));
     // An old answer would say that nothing has changed. HQ and the watch both know what to do with none.
     if (old) throw new ExternalServiceError('What stands still could not be read');
     return value;

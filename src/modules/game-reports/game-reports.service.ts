@@ -33,7 +33,7 @@ export const gameReportsService = {
         ? { kind: 'other' as const, typed: null, comment: keptText([typed, body.comment].filter(Boolean).join(' · '), COMMENT_MAX) }
         : { kind: body.kind, typed: found.typed === undefined ? typed : keptText(found.typed, TYPED_MAX), comment: keptText(body.comment, COMMENT_MAX) };
       if (words.kind === 'answer_right' && !words.typed) return false;
-      return await gameReportsRepo.file({ game, place, context, round, locale, platform, ...words, item: found.item, subject: found.subject?.slice(0, 200) ?? null }, player, REPORT_DAILY_BUDGET);
+      return await gameReportsRepo.file({ game, place, context, round, locale, platform, ...words, refusalChecked: words.kind === 'answer_right' && found.checked === true, item: found.item, subject: found.subject?.slice(0, 200) ?? null }, player, REPORT_DAILY_BUDGET);
     } catch (error) {
       logger.warn({ err: error, game: body.game, place: body.place }, 'Game report not stored');
       return false;

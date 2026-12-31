@@ -5,6 +5,7 @@ import { drawnDays, isDrawnGame } from './harness.days.drawn.js';
 import { config } from '../../core/config.js';
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { ttlCache } from '../hq/hq.cache.js';
+import { kickOffCopies, type KeepCopyBody } from './harness.kick-off-copies.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
@@ -436,6 +437,16 @@ export const harnessService = {
   async refreshAccounts(userId: string | null | undefined) {
     const me = await steeringMember(userId, 'refresh account limits');
     return harnessRepo.requestAccountRefresh(who(me));
+  },
+
+  /** What the signed-in person may do with Kick Off's copies: HQ shuts the buttons that would be refused. */
+  async mayDecideCopies(userId: string | null | undefined): Promise<{ decide: boolean; switch: boolean }> {
+    const me = await hqService.actingMember(userId);
+    return { decide: me.kind === 'human' && me.status === 'active', switch: me.is_founder };
+  },
+  async keepCopy(id: string, body: KeepCopyBody, userId: string | null | undefined) {
+    const me = await steeringMember(userId, 'keep copies in Kick Off');
+    return kickOffCopies.keep(id, body, me.name);
   },
 
   async setPolicy(key: PolicyKeyParam['key'], value: unknown, userId: string | null | undefined) {

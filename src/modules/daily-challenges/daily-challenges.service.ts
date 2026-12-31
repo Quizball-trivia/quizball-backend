@@ -60,7 +60,7 @@ import type {
   QuestionContentRow,
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
-import { countryQuestions, heldForGuests } from './guest-days.js';
+import { countryQuestions } from './guest-days.js';
 import { guestSet, inGuestSets, knowsReserve, reservedNow } from './guest-reserve.js';
 import { drawLocal, isDeskItem, isLocalDaily, localQuestionsOn, withLocal, type LocalDaily, type LocalRow } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
@@ -2328,22 +2328,21 @@ export const dailyChallengesService = {
     const set = world.questions.flatMap((id) => there.get(id) ?? there.get(spares.shift() ?? '') ?? []);
     const items = guestItems(await this.getChallengeSession(GUEST_ACTOR, challengeType, 'en', { guest: true, kept: true, given: { set, candidates, places, country } }));
     const desk = items.filter(isDeskItem);
-    const chosen = desk.map((x) => x.id);
-    return desk.length && await this.leavesEnough(challengeType, items.length, chosen) ? { questions: items.map((x) => x.id), own: chosen, instead: desk.map((x) => x.spare.id) } : null;
+    return desk.length ? { questions: items.map((x) => x.id), own: desk.map((x) => x.id), instead: desk.map((x) => x.spare.id) } : null;
   },
 
-  /** The world's questions for a day of guests, by the game's own choice, and as many again for those that are taken out: none of `without`, and none that the members already have to do without. Null when too few would be left for them. */
-  async guestWorld(challengeType: LocalDaily, without: ReadonlySet<string>): Promise<{ questions: string[]; spares: string[] } | null> {
+  /** The world's questions for a day of guests, by the game's own choice, and as many again for those that are taken out: none of `without`, and none that the members already have to do without. */
+  async guestWorld(challengeType: LocalDaily, without: ReadonlySet<string>): Promise<{ questions: string[]; spares: string[] }> {
     const held = [...reservedNow(challengeType), ...without];
     const choose = async (not: readonly string[]) => guestItems(await this.getChallengeSession(GUEST_ACTOR, challengeType, 'en', { guest: true, without: new Set([...held, ...not]) })).map((x) => x.id);
     const questions = await choose([]);
     const spares = await choose(questions);
-    return await this.leavesEnough(challengeType, questions.length, [...questions, ...spares]) ? { questions, spares } : null;
+    return { questions, spares };
   },
 
-  /** Whether the members keep four times what a set of `size` needs when these are kept from them too, beside all that is by now: the country's own questions can be of everybody's bank. */
-  async leavesEnough(challengeType: LocalDaily, size: number, ids: readonly string[]): Promise<boolean> {
-    const [config, held] = await Promise.all([dailyChallengesRepo.getConfig(challengeType), heldForGuests(challengeType)]);
+  /** Whether the members keep four times what a set of `size` needs when these are kept from them too, beside what is `held` by now: the country's own questions can be of everybody's bank. */
+  async leavesEnough(challengeType: LocalDaily, size: number, ids: readonly string[], held: readonly string[]): Promise<boolean> {
+    const config = await dailyChallengesRepo.getConfig(challengeType);
     const { categoryIds = [] } = (config?.settings ?? {}) as { categoryIds?: string[] };
     const type = getQuestionTypeForChallenge(challengeType)! as QuestionPayloadType;
     const wanted = size * LEFT_FOR_MEMBERS;

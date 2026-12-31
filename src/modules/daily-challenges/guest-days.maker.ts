@@ -30,6 +30,22 @@ const before = async (day: string, game: string, country: string): Promise<Map<s
   SELECT q.id, max(s.day)::text AS day FROM harness.guest_days s CROSS JOIN LATERAL unnest(CASE WHEN s.country = '' THEN s.questions || s.spares ELSE s.own END) AS q (id)
    WHERE s.game = ${game} AND s.country = ${country} AND s.day > ${day}::date - ${REST_DAYS}::integer AND s.day < ${day}::date GROUP BY q.id`).map((r) => [r.id, r.day]));
 
+/**
+ * One lock for all games and countries, held for the count of what is left and the writing alone: two servers that write at the
+ * same moment, each for a country of its own, would both find enough left. Whoever does not get it tries again a minute later.
+ */
+async function store(day: string, game: LocalDaily, country: string, made: Made): Promise<'written' | 'busy' | 'no'> {
+  return await sql.begin(async (t) => {
+    const tx = t as unknown as typeof sql;
+    const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('guest-days.store')) AS got`;
+    if (!lock!.got) return 'busy';
+    const held = (await tx<Array<{ id: string }>>`SELECT id FROM harness.guest_held(${game}) AS id`).map((r) => r.id);
+    // Of a country's set only its own are new: the world's part is held already.
+    if (!(await dailyChallengesService.leavesEnough(game, made.questions.length, country ? made.own : [...made.questions, ...made.spares], held))) return 'no';
+    return (await tx`INSERT INTO harness.guest_days (day, game, country, questions, own, instead, spares) VALUES (${day}, ${game}, ${country}, ${ids(made.questions)}, ${ids(made.own)}, ${ids(made.instead)}, ${ids(made.spares)}) ON CONFLICT DO NOTHING`).count > 0 ? 'written' : 'no';
+  }) as 'written' | 'busy' | 'no';
+}
+
 export async function makeGuestDays(now = new Date()): Promise<void> {
   if (!guestsOn()) return;
   const day = utcDay(now, AHEAD_DAYS);
@@ -42,8 +58,9 @@ export async function makeGuestDays(now = new Date()): Promise<void> {
     try {
       const made = await make();
       if (!made) return;
-      await sql`INSERT INTO harness.guest_days (day, game, country, questions, own, instead, spares) VALUES (${day}, ${game}, ${country}, ${ids(made.questions)}, ${ids(made.own)}, ${ids(made.instead)}, ${ids(made.spares)}) ON CONFLICT DO NOTHING`;
-      wrote = true;
+      const put = await store(day, game, country, made);
+      if (put === 'busy') tried.delete(key);
+      if (put === 'written') wrote = true;
     } catch (error) {
       logger.warn({ err: error, game, country, day }, 'A guests\' set of the countries could not be written down');
     }
@@ -54,7 +71,7 @@ export async function makeGuestDays(now = new Date()): Promise<void> {
       const had = new Set((await before(day, game, '')).keys());
       // Rather one of the last month again than none.
       const world = await dailyChallengesService.guestWorld(game, had).catch(() => dailyChallengesService.guestWorld(game, new Set()));
-      return world && { ...world, own: [], instead: [] };
+      return { ...world, own: [], instead: [] };
     });
     const [world] = await sql<Array<{ questions: string[]; spares: string[] }>>`SELECT questions, spares FROM harness.guest_days WHERE day = ${day} AND game = ${game} AND country = ''`;
     if (!world) continue;

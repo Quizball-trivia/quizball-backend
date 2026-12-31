@@ -265,6 +265,27 @@ const DAY = 86_400_000;
     expect(seen.has(',ge')).toBe(true);
   });
 
+  it('two servers, each with another country, at the same moment: the second waits, counts what the first has taken, and does not go below', async () => {
+    // 31 questions: 10 are the world's part, 21 are left, and 20 have to be. Only one of the two countries can have its own.
+    await world('moneyDrop', 29);
+    for (const country of ['ge', 'tr']) { const id = await ask('moneyDrop', `own ${country}`); await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('moneyDrop', ${country}, ${id}, 'x', now())`; await word(id, 'moneyDrop', 'good', country); }
+    await allOn(1, ['moneyDrop']);
+    // The world's part first, without the two.
+    const own = new Set((await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items`).map((r) => r.question_id));
+    const plain = (await sql<Array<{ id: string }>>`SELECT id FROM questions`).map((r) => r.id).filter((id) => !own.has(id));
+    const day = days.utcDay(new Date(), 2);
+    await sql`INSERT INTO harness.guest_days (day, game, country, questions, spares) VALUES (${day}, 'moneyDrop', '', ${sql.array(plain.slice(0, 5))}::uuid[], ${sql.array(plain.slice(5, 10))}::uuid[])`;
+    await set('local-content.market.tr.on', true);
+    const real = daily.leavesEnough.bind(daily);
+    let counting = 0; let most = 0;
+    const count = vi.spyOn(daily, 'leavesEnough').mockImplementation(async (...a) => { counting += 1; most = Math.max(most, counting); await new Promise((r) => setTimeout(r, 60)); try { return await real(...a); } finally { counting -= 1; } });
+    try {
+      for (let i = 0; i < 4; i += 1) { maker.forgetTried(); await Promise.all([maker.makeGuestDays(), maker.makeGuestDays(), maker.makeGuestDays()]); }
+    } finally { count.mockRestore(); }
+    expect(most).toBe(1);
+    expect((await sql`SELECT country FROM harness.guest_days WHERE country <> ''`)).toHaveLength(1);
+  });
+
   it('one of the world\'s that is taken out: the same spare comes for everybody, in every language', async () => {
     await home('careerPath'); await world('careerPath');
     await allOn(1, ['careerPath']); await madeInTime();

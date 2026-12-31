@@ -31,9 +31,6 @@ export function guestToday(code: string | null | undefined, now = new Date()): L
   return { country, games: games as LocalToday['games'] };
 }
 
-/** What the sets hold by now, the one written down a moment ago too. */
-export const heldForGuests = async (game: string): Promise<string[]> => (await sql<Array<{ id: string }>>`SELECT id FROM harness.guest_held(${game}) AS id`).map((r) => r.id);
-
 /** These questions of a country, those that may be played now, in this order. */
 export async function countryQuestions(game: string, country: string, ids: readonly string[]): Promise<LocalRow[]> {
   const rows = await withStatementTimeout((t) => (t as unknown as typeof sql)<Array<QuestionContentRow & { version: string; for_one_country: boolean }>>`SELECT * FROM harness.guest_questions(${game}, ${country}, ${sql.array([...ids])}::uuid[])`, READ_MS);

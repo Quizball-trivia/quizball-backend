@@ -138,6 +138,10 @@ describe('the daily check of questions', () => {
     expect(trouble(live(11, 4), 0, [before(5), before(6)])).toMatchObject({ hold: true, why: expect.stringContaining('15 of 41') });
     expect(trouble(live(10, 6), 0, [before(0), before(0)])).toMatchObject({ hold: true });
     expect(trouble(live(8, 4), 0, [{ ...before(4), of: 8 }])).toMatchObject({ hold: true, why: expect.stringContaining('8 of 16') });
+    // Short rounds add up as well.
+    const short = { of: 7, off: 0, against: { codex: 3, claude: 0 } };
+    expect(trouble(live(7, 3), 0, [short])).toMatchObject({ hold: false, careful: true });
+    expect(trouble(live(7, 3), 0, [short, short])).toMatchObject({ hold: true, why: expect.stringContaining('9 of 21') });
     // Bad rounds before a good one are over.
     expect(trouble(live(11, 1), 0, [before(9), before(9)])).toBeNull();
   });

@@ -201,7 +201,10 @@ export function trouble(live: Settled, skipped: number, before: readonly Score[]
   if (live.length < ENOUGH_TO_JUDGE) {
     // Too few to call anybody broken, but a checker that objects to most of them does not decide about new questions either.
     const [checker, n] = Object.entries(now.against).sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
-    return n >= 2 && n / now.of > TOO_MANY ? { hold: false, careful: true, why: `one checker (${checker}) objected to ${n} of only ${now.of} live questions` } : null;
+    if (n < 2 || n / now.of <= TOO_MANY) return null;
+    const all = [now, ...before]; const of = all.reduce((m, s) => m + s.of, 0); const sum = all.reduce((m, s) => m + (s.against[checker] ?? 0), 0);
+    return of >= ENOUGH_TO_HOLD && sum / of > TOO_MANY ? { hold: true, why: `one checker (${checker}) objected to ${sum} of ${of} live questions` }
+      : { hold: false, careful: true, why: `one checker (${checker}) objected to ${n} of only ${now.of} live questions` };
   }
   const all = [now, ...before];
   const of = all.reduce((n, s) => n + s.of, 0);

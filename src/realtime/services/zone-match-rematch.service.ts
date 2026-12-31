@@ -124,17 +124,14 @@ export const zoneMatchRematchService = {
     if (!redis || !isKickOffQueueOpen() || !clientCanPlay('zone_match', socket.data.games, ZONE_MATCH_PAID_VERSION)) return closed();
     const known = await redis.hGet(key(matchId), `rival:${userId}`);
     let rival = known ? (JSON.parse(known) as Rival) : null;
-    if (action === 'leave') {
-      // Before looking (or never allowed to): there is no offer to end.
-      if (rival) await close(io, matchId, rival.kind === 'human' ? [userId, rival.id] : [userId]);
-      return;
-    }
     if (!rival) {
       rival = await rivalIn(matchId, userId);
-      if (!rival) return closed();
+      if (!rival) return action === 'leave' ? undefined : closed();
       await redis.multi().hSet(key(matchId), `rival:${userId}`, JSON.stringify(rival)).expire(key(matchId), TTL_SEC).exec();
-      if (rival.kind !== 'human') await playRival(io, matchId, userId, rival);
+      if (rival.kind !== 'human' && action !== 'leave') await playRival(io, matchId, userId, rival);
     }
+    // (Also from a player who never looked: the other one may already be waiting for them.)
+    if (action === 'leave') return close(io, matchId, rival.kind === 'human' ? [userId, rival.id] : [userId]);
     const found = rival;
     if (action === 'ask') {
       const before = await redis.hGetAll(key(matchId));

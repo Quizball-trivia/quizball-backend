@@ -27,7 +27,7 @@ export async function reserveZoneBot(humanId: string, lobbyId: string, again?: s
     const season = await rankRepo.openSeason();
     if (!season) return null;
     if (again) {
-      const rival = await opponentAgain(undefined, { gameKey: ZONE_RANK_KEY, seasonId: season.id, userId: again });
+      const rival = await opponentAgain(undefined, { gameKey: ZONE_RANK_KEY, seasonId: season.id, userId: again, tuning: await loadBotTuning() });
       const row = rival && (await syntheticBotsRepo.acquireReservation({ botUserId: rival.userId, lobbyId, holder: HOLDER, expiresAt: new Date(Date.now() + BOOKING_MS) }));
       return row ? rival : null;
     }

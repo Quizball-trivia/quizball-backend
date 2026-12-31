@@ -408,6 +408,12 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId })).toEqual(bot);
     await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, peak_rp, placement_played, games) VALUES ('bot', ${bot.userId}, 'zone_match', ${seasonId}, 1234, 1234, 1234, 3, 3)`;
     expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId })).toMatchObject({ elo: 1234, strength: bot.strength });
+    // The operator's daily cap holds for a rematch too, once the roster is throttled.
+    await db.sql`UPDATE synthetic_player_profiles SET matches_today = 5, matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date WHERE user_id = ${bot.userId}`;
+    const again = (tuning: { activityScale: number; maxDailyCap: number }) => opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId, tuning });
+    expect(await again({ activityScale: 1, maxDailyCap: 5 })).toBeNull();
+    expect(await again({ activityScale: 1, maxDailyCap: 6 })).toMatchObject({ userId: bot.userId });
+    expect(await again({ activityScale: 0, maxDailyCap: 1000 })).toBeNull();
     await db.sql`UPDATE synthetic_player_profiles SET selection_frozen = true WHERE user_id = ${bot.userId}`;
     expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId })).toBeNull();
     expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: await user() })).toBeNull();

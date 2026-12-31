@@ -1314,7 +1314,10 @@ export function reducer(s: MatchState, action: Action): MatchState {
     case 'GUESS': {
       const duel = s.numeric;
       if (!duel || duel.result || duel.guesses[action.side].value !== null) return s;
-      const guesses = { ...duel.guesses, [action.side]: { value: action.value, lockedAtMs: action.at ?? action.now } };
+      const at = action.at ?? action.now;
+      // The question is still being read: nobody can answer yet.
+      if (at < duel.startedAt) return s;
+      const guesses = { ...duel.guesses, [action.side]: { value: action.value, lockedAtMs: at } };
       const bothIn = guesses.player.value !== null && guesses.opponent.value !== null;
       const next = schedule(s, { numeric: { ...duel, guesses } }, s.advanceAt);
       return bothIn ? advance(next, NO_CONTENT, action.now) : next;

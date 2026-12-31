@@ -352,6 +352,15 @@ describe('zone queue: a rematch', () => {
     expect(queuedFor('u2')).toBeNull();
   });
 
+  it('leaves nobody marked as searching when preparing the second one fails', async () => {
+    socketOf('u1', 's-u1'); socketOf('u2', 's-u2');
+    vi.mocked(userSessionGuardService.prepareForQueueJoin).mockResolvedValueOnce({ ok: true } as never).mockRejectedValueOnce(new Error('database away'));
+    await expect(mm.startRematch(io, [player('u1'), player('u2')], null)).rejects.toThrow('database away');
+    expect(create).not.toHaveBeenCalled();
+    expect(queuedFor('u1')).toBeNull();
+    expect(queuedFor('u2')).toBeNull();
+  });
+
   it('never seats another computer player for the one asked for', async () => {
     socketOf('u1', 's-u1');
     expect(await mm.startRematch(io, [player('u1')], 'bot-9')).toBeNull();

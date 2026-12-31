@@ -84,6 +84,16 @@ describe('kickoff rematch between two people', () => {
     expect(startRematch).not.toHaveBeenCalled();
   });
 
+  it('ends for the one waiting when the other goes without ever having looked', async () => {
+    const b = tab('b');
+    await rematch.handle(io, tab('a'), MATCH, 'ask');
+    expect(last('b')?.state).toBe('asked');
+    await rematch.handle(io, b, MATCH, 'leave');
+    expect(last('a')?.state).toBe('closed');
+    await rematch.handle(io, b, MATCH, 'ask');
+    expect(startRematch).not.toHaveBeenCalled();
+  });
+
   it('gives up on an ask nobody answers; sooner when the other player is gone', async () => {
     tab('b');
     await rematch.handle(io, tab('a'), MATCH, 'ask');

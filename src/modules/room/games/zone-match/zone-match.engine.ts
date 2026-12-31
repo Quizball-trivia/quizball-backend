@@ -5,7 +5,7 @@ import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
-  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, questionMs, reducer, skippable, type Action, type Category, type Content, type MatchState, type NumericItem,
+  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, questionMs, reducer, skippable, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
 import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
@@ -502,7 +502,7 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
   const lost = openMcq
     ? nowMs - (openMcq.deadline - (swapped ? MCQ_MS : questionMs(openMcq)))
     : openNumeric
-      ? nowMs - (openNumeric.deadline - NUMERIC_MS)
+      ? nowMs - openNumeric.startedAt
       : openDraft !== null
         ? nowMs + DRAFT_LEAD_MS + DRAFT_BAN_MS - openDraft
         : Math.max(0, nowMs - s.deadline) + OUTAGE_MS;

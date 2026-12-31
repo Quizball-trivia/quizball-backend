@@ -435,26 +435,39 @@ async function startRematch(io: QuizballServer, players: RematchPlayer[], botUse
   let matchId: string | null = null;
   let delivery: Delivery | null = null;
   const searches: QueuedZoneSearch[] = [];
-  await withMatchmakingLock(async () => {
-    for (const player of players) {
-      const ready = await userSessionGuardService.withUserSessionLock(player.userId, async () => {
-        const existing = await redis.hGet(USER_MAP_KEY, player.userId);
-        if (existing && (await readSearch(existing))) return false;
-        const prepared = await userSessionGuardService.prepareForQueueJoin(io, player.userId, 'zone', { explicitJoin: true, preserveWaitingLobbies: false });
-        if (!prepared.ok) return false;
-        const now = Date.now();
-        const search: QueuedZoneSearch = { searchId: randomUUID(), ...player, queuedAt: now, fallbackAt: now, receivedAt: now };
-        await redis.multi().set(searchKey(search.searchId), JSON.stringify(search), { EX: REMATCH_SEARCH_TTL_SEC }).hSet(USER_MAP_KEY, player.userId, search.searchId).exec();
-        searches.push(search);
-        return true;
-      }, { waitMs: 1_200 });
-      if (!ready) return;
+  try {
+    await withMatchmakingLock(async () => {
+      for (const player of players) {
+        const ready = await userSessionGuardService.withUserSessionLock(player.userId, async () => {
+          const existing = await redis.hGet(USER_MAP_KEY, player.userId);
+          if (existing && (await readSearch(existing))) return false;
+          const prepared = await userSessionGuardService.prepareForQueueJoin(io, player.userId, 'zone', { explicitJoin: true, preserveWaitingLobbies: false });
+          if (!prepared.ok) return false;
+          const now = Date.now();
+          const search: QueuedZoneSearch = { searchId: randomUUID(), ...player, queuedAt: now, fallbackAt: now, receivedAt: now };
+          // (Noted first: a write that failed halfway is cleaned up too.)
+          searches.push(search);
+          await redis.multi().set(searchKey(search.searchId), JSON.stringify(search), { EX: REMATCH_SEARCH_TTL_SEC }).hSet(USER_MAP_KEY, player.userId, search.searchId).exec();
+          return true;
+        }, { waitMs: 1_200 });
+        if (!ready) return;
+      }
+      delivery = await startQueueMatch(io, searches, botUserId !== null, { botUserId, onMatch: (id) => { matchId = id; } });
+    });
+  } finally {
+    // Nothing started, or something failed on the way: the players are free again. By the map, which has no lifetime of
+    // its own (a search that started the match, or that something else replaced, is no longer in it).
+    if (!matchId) {
+      for (const search of searches) {
+        try {
+          if ((await redis.hGet(USER_MAP_KEY, search.userId)) === search.searchId) await expireSearch(io, search);
+        } catch (error) {
+          logger.warn({ error, userId: search.userId }, 'Kickoff rematch search cleanup failed');
+        }
+      }
     }
-    delivery = await startQueueMatch(io, searches, botUserId !== null, { botUserId, onMatch: (id) => { matchId = id; } });
-  });
+  }
   if (delivery) await runDeliveries([delivery]);
-  // Nothing started: the players are free again (a search that started the match has already gone).
-  if (!matchId) for (const search of searches) if (await readSearch(search.searchId)) await expireSearch(io, search);
   return matchId;
 }
 

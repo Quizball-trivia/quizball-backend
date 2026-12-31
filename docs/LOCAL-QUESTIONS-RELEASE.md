@@ -197,7 +197,9 @@ game. A question with a day is never dealt before that day and comes first on it
 migration replaces `harness.local_draw` and `harness.local_open_now` (now with a day, today when none is given). It needs nothing of the
 guests' migration `20261231390700`, nor that one of this: either may come first.
 
-1. Backend, then agents, then CMS, as above, all of it switched off. Wait until every older deployment is "Removed".
+1. Backend, then CMS, then agents, all of it switched off. Wait until every older deployment is "Removed" and the old worker is gone
+   (`SELECT skill, seen_at FROM harness.worker_skills WHERE skill LIKE 'local_%'` has only fresh rows of the new one). A match that an old
+   worker still hands in has one page: it is left out without a word, and the other ideas of that morning come.
 2. `local_desk.ideas.by_country` has to be `true` already. Then `local_desk.ideas.campaigns` = `true`.
 3. The next morning `SELECT * FROM harness.local_big_days ORDER BY day` has days with the page that says each. Look at two of them. A match
    needs two pages of two websites, so with 8 pages a country and morning at most four matches are found; the card in HQ links both pages.

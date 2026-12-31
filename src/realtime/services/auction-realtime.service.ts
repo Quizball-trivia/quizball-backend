@@ -641,12 +641,12 @@ export async function attachUserSocketsToAuctionMatch(
   userId: string,
   matchId: string,
   sourceSocket?: QuizballSocket
-): Promise<ReadonlyArray<{ id: string; rooms: ReadonlySet<string> }>> {
+): Promise<void> {
   if (sourceSocket?.data.user?.id === userId) {
     sourceSocket.data.lobbyId = undefined;
     sourceSocket.data.matchId = matchId;
     sourceSocket.join(`match:${matchId}`);
-    return [sourceSocket];
+    return;
   }
 
   await io.in(`user:${userId}`).socketsJoin(`match:${matchId}`);
@@ -655,7 +655,6 @@ export async function attachUserSocketsToAuctionMatch(
     socket.data.lobbyId = undefined;
     socket.data.matchId = matchId;
   });
-  return sockets;
 }
 
 /**

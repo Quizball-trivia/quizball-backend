@@ -25,16 +25,6 @@ const redis = vi.hoisted(() => ({
   expire: vi.fn(async (key: string, seconds: number) => { redisState.ttls.set(key, seconds); return true; }),
   sAdd: vi.fn(async () => 1),
   sRem: vi.fn(async () => 1),
-  sets: new Map<string, Set<string>>(),
-  exists: vi.fn(async (key: string) => (redis.sets.get(key)?.size ? 1 : 0)),
-  multi: vi.fn(() => {
-    const tx = {
-      sAdd: (key: string, ids: string[]) => { redis.sets.set(key, new Set([...redis.sets.get(key) ?? [], ...ids])); return tx; },
-      expire: () => tx,
-      exec: async () => [1, true],
-    };
-    return tx;
-  }),
   zAdd: vi.fn(async () => 1),
   zRem: vi.fn(async () => 1),
   eval: vi.fn(async (script: string, opts: { keys: string[]; arguments: string[] }) => {
@@ -75,7 +65,6 @@ import {
   saveAuctionBlob,
 } from '../../src/modules/auction/auction-state.store.js';
 import {
-  auction2MatchLockKey,
   auction2MatchStateKey,
   auction2PresenceKey,
   auction2StateStore,
@@ -114,32 +103,6 @@ describe('Auction 2.0 state store performance & atomic fencing', () => {
     expect(before?.version).toBe(7);
     expect((before?.seats[0] as any).budget).toBe(100);
     expect(redisState.getCount).toBe(1);
-  });
-
-  it('knows after each save whether a page at the table needs all of it', async () => {
-    const matchId = 'm-whole';
-    redis.sets.clear();
-    redisState.kv.set(auction2MatchStateKey(matchId), JSON.stringify({ matchId, version: 1, phase: 'bidding', seats: [] }));
-    const save = async () => {
-      // (The stand-in for Redis never lets a lock go.)
-      redisState.kv.delete(auction2MatchLockKey(matchId));
-      return auction2StateStore.mutate(matchId, (current) => saveAuction2(current, (saved) => saved));
-    };
-    expect(auction2StateStore.needsWhole(await save())).toBe(false);
-
-    // Listed by another server while the save was being written: found, since it is asked afterwards.
-    const run = redis.eval.getMockImplementation()!;
-    redis.eval.mockImplementation(async (script, opts) => {
-      if (script.includes('cjson')) await auction2StateStore.addWholeReaders(matchId, ['phone']);
-      return run(script, opts);
-    });
-    expect(auction2StateStore.needsWhole(await save())).toBe(true);
-    redis.eval.mockImplementation(run);
-    redis.sets.clear();
-    redis.exists.mockRejectedValueOnce(new Error('Redis went away'));
-    expect(auction2StateStore.needsWhole(await save())).toBe(true);
-    // Any state this process did not save itself.
-    expect(auction2StateStore.needsWhole({ matchId } as Auction2MatchState)).toBe(true);
   });
 
   it('P1: skipped mutation does zero extra JSON.stringify or extra Redis GETs', async () => {

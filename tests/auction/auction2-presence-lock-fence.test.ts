@@ -65,9 +65,6 @@ const store = vi.hoisted(() => {
       failNextSaveOnce = false;
       failPresenceRead = false;
     },
-    needsWhole: () => true,
-    async addWholeReaders() {},
-    async removeWholeReader() {},
     async bumpPresence(matchId: string, userId: string): Promise<number> {
       if (failPresenceRead) throw new Error('redis presence error');
       const key = `${matchId}:${userId}`;
@@ -217,9 +214,7 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   AuctionPracticeStartAbandonedError: class extends Error {},
   anonymizeAuctionBots: (_matchId: string, bots: unknown[]) => bots,
   attachUserSocketsToAuctionMatch: vi.fn(async (io: any, userId: string, matchId: string) => {
-    const sockets = await io.in(`user:${userId}`).fetchSockets();
-    for (const socket of sockets) socket.rooms?.add(`match:${matchId}`);
-    return sockets.map((socket: any) => ({ id: socket.id, rooms: socket.rooms ?? new Set() }));
+    for (const socket of await io.in(`user:${userId}`).fetchSockets()) socket.rooms?.add(`match:${matchId}`);
   }),
   generateAuctionBotProfiles: vi.fn(async (count: number) => Array.from({ length: count }, (_, i) => ({
     userId: null, displayName: `Bot ${i + 1}`, avatarUrl: null, botProfile: null, tier: 'gold', rp: 1500 + i,

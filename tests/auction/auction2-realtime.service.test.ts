@@ -60,12 +60,6 @@ const store = vi.hoisted(() => {
       return mutation.map(saved);
     },
     before: (saved: object): any => replaced.get(saved),
-    wholeReaders: new Map<string, Set<string>>(),
-    needsWhole: (saved: any): boolean => (api.wholeReaders.get(saved.matchId)?.size ?? 0) > 0,
-    async addWholeReaders(matchId: string, ids: string[]) {
-      if (ids.length) api.wholeReaders.set(matchId, new Set([...api.wholeReaders.get(matchId) ?? [], ...ids]));
-    },
-    async removeWholeReader(matchId: string, id: string) { api.wholeReaders.get(matchId)?.delete(id); },
     async delete(matchId: string) { states.delete(matchId); },
     async clearIndexes() {},
     async clearUserMatchIndex(userId: string, expected?: string) {
@@ -134,9 +128,7 @@ vi.mock('../../src/realtime/services/auction-realtime.service.js', () => ({
   AuctionPracticeStartAbandonedError: class extends Error {},
   anonymizeAuctionBots: (_matchId: string, bots: unknown[]) => bots,
   attachUserSocketsToAuctionMatch: vi.fn(async (io: any, userId: string, matchId: string) => {
-    const sockets = await io.in(`user:${userId}`).fetchSockets();
-    for (const socket of sockets) socket.rooms?.add(`match:${matchId}`);
-    return sockets.map((socket: any) => ({ id: socket.id, rooms: socket.rooms ?? new Set() }));
+    for (const socket of await io.in(`user:${userId}`).fetchSockets()) socket.rooms?.add(`match:${matchId}`);
   }),
   generateAuctionBotProfiles: vi.fn(async (count: number) => Array.from({ length: count }, (_, i) => ({
     userId: null, displayName: `Rival ${i + 1}`, avatarUrl: null, botProfile: null, tier: 'gold', rp: 1500 + i,
@@ -255,7 +247,6 @@ beforeEach(() => {
   store.states.clear();
   store.userIndex.clear();
   store.unsaved.clear();
-  store.wholeReaders.clear();
   timers.pending.clear();
   pool.value = makePool() as Record<string, unknown[]>;
   persist.fn.mockReset();
@@ -568,52 +559,6 @@ describe('auction 2.0 realtime', () => {
     // Another page on the same connection that does not read them.
     await service.handleAuction2Sync(io, page.socket);
     expect(readsPatches()).toBe(false);
-  });
-
-  it('sends the table whole only while a page at it needs that, and never while an older server may still hold one', async () => {
-    const uptime = vi.spyOn(process, 'uptime').mockReturnValue(24 * 60 * 60);
-    const reader = { id: 's1', data: {} as Record<string, unknown>, leave: () => undefined, rooms: new Set(['auction2:patch-readers']) };
-    const { io, emitted } = makeIo(new Map([['u1', [reader]]]));
-    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
-    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
-    const sent = () => emitted.splice(0).filter((e) => e.target === `match:${started.matchId}` && e.event.startsWith('auction2:')).map((e) => e.event);
-    const first = sent();
-    expect(first[0]).toBe('auction2:state');
-    expect(first.slice(1).every((event) => event === 'auction2:patch')).toBe(true);
-    expect(first.length).toBeGreaterThan(1);
-
-    // The phone app comes to the same table.
-    const phone = makeSocket('u1');
-    await service.handleAuction2Sync(io, phone.socket, started.matchId);
-    expect(phone.sent[0].event).toBe('auction2:state');
-    sent();
-    const next = async () => { const { version } = store.states.get(started.matchId) as Auction2MatchState; await runUntil(io, started.matchId, (state) => (state?.version ?? 0) > version); return sent(); };
-    expect(await next()).toEqual(['auction2:patch', 'auction2:state']);
-
-    // The same page after an update that reads patches.
-    await service.handleAuction2Sync(io, phone.socket, started.matchId, true);
-    sent();
-    expect(await next()).toEqual(['auction2:patch']);
-
-    uptime.mockReturnValue(60);
-    expect(await next()).toEqual(['auction2:patch', 'auction2:state']);
-    uptime.mockRestore();
-  });
-
-  it('writes a page down before it reads the table', async () => {
-    const { io } = makeIo(new Map());
-    const started = await service.startAuction2MatchForHumans(io, { humanPlayers: humans('u1'), locale: 'en' });
-    await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
-    const page = makeSocket('u1');
-    const order: string[] = [];
-    const add = vi.spyOn(store, 'addWholeReaders').mockImplementation(async () => { order.push('listed'); });
-    const { join } = page.raw;
-    page.raw.join = (name: string) => { if (name === `match:${started.matchId}`) order.push('joined'); join(name); };
-    const { emit } = page.raw;
-    page.raw.emit = (event: string, payload: unknown) => { order.push(event); emit(event, payload); };
-    await service.handleAuction2Sync(io, page.socket, started.matchId);
-    expect(order.slice(0, 3)).toEqual(['listed', 'joined', 'auction2:state']);
-    add.mockRestore();
   });
 
   it('sends a returning page the state as it is once the page is in the room, not as it was before', async () => {

@@ -28,6 +28,8 @@ export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
   filter: z.enum(['open', 'seen', 'out', 'failed', 'all']).default('open'),
+  /** The place in the list that is looked at, from 0: the answer is the page it stands on. */
+  at: z.coerce.number().int().min(0).max(100_000).default(0),
 });
 export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
 

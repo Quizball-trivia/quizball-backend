@@ -548,7 +548,9 @@ export const localDesk = {
       n: filter === 'failed' ? r.failed_n : (openCountsByCountry[r.market] ?? 0) + (filter === 'all' ? r.failed_n : 0),
     })));
     reviewCountsByCountry[selectedCountry] = reviewTotal;
-    const pageIds = page?.slice(0, REVIEW_PAGE_SIZE).map((x) => x.id) ?? [];
+    // The page with the asked place on it; past the end, the last one.
+    const from = Math.floor(Math.min(query.at ?? 0, Math.max(0, reviewTotal - 1)) / REVIEW_PAGE_SIZE) * REVIEW_PAGE_SIZE;
+    const pageIds = page?.slice(from, from + REVIEW_PAGE_SIZE).map((x) => x.id) ?? [];
     const failedTotal = failedCountsByCountry[selectedCountry] ?? 0;
 
     // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
@@ -560,7 +562,7 @@ export const localDesk = {
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
          WHERE ${page ? sql`c.market = ${selectedCountry} AND c.out_at IS NULL AND c.question_id = ANY(${sql.array(pageIds)}::uuid[])` : listed}
          ORDER BY ${page ? sql`array_position(${sql.array(pageIds)}::uuid[], c.question_id)` : sql`c.sort_order, c.question_id`}
-         LIMIT ${REVIEW_PAGE_SIZE}`,
+         LIMIT ${REVIEW_PAGE_SIZE} OFFSET ${page ? 0 : from}`,
       () => loadAgent(policies),
       () => sql<Array<{ game: string; open_n: number; failed_n: number }>>`
         SELECT c.challenge_type AS game, count(*) FILTER (WHERE NOT c.has_failed AND NOT ${refused()})::int AS open_n, count(*) FILTER (WHERE c.has_failed)::int AS failed_n
@@ -662,7 +664,9 @@ export const localDesk = {
       reviewTotal,
       openTotal,
       failedTotal,
-      hasMore: reviewTotal > reviewQueue.length,
+      /** The place in the list of the first card here. */
+      from,
+      hasMore: reviewTotal > from + reviewQueue.length,
       reviewCountsByCountry,
       openCountsByCountry,
       failedCountsByCountry,

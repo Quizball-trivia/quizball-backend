@@ -833,6 +833,29 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect((await page('open', 'tr')).openCountsByCountry).toMatchObject({ ge: 0, tr: 1 });
     });
 
+    it('a list can be looked through to its end, a page at a time, without a word on any of them', async () => {
+      const { id: many } = await desk.createOrder(order(1), TATO);
+      await sql`UPDATE harness.briefs SET count = 45 WHERE order_id = ${many}`;
+      const all = await made.all(many, 'zorp');
+      expect(all).toHaveLength(45);
+      for (const kind of ['wait_for_good', 'spot_check'] as const) {
+        await gate(kind);
+        const at = async (place: number) => desk.read(TATO, { country: 'ge', filter: 'open', at: place } as never);
+        const pages = [await at(0), await at(20), await at(40)];
+        expect(pages.map((p) => [p.from, p.reviewQueue.length, p.reviewTotal, p.hasMore])).toEqual([[0, 20, 45, true], [20, 20, 45, true], [40, 5, 45, false]]);
+        expect(new Set(pages.flatMap((p) => p.reviewQueue.map((c) => c.id)))).toEqual(new Set(all));
+        // Any place on a page gives that page; one past the end, the last.
+        expect((await at(39)).reviewQueue.map((c) => c.id)).toEqual(pages[1]!.reviewQueue.map((c) => c.id));
+        expect(await at(900)).toMatchObject({ from: 40 });
+      }
+      // The place is in the list as it stands: with one gone, the next one stands there.
+      const before = await desk.read(TATO, { country: 'ge', filter: 'open', at: 20 } as never);
+      await say(before.reviewQueue[0]!.id, 'not_good', TATO, 'too_hard');
+      expect((await desk.read(TATO, { country: 'ge', filter: 'open', at: 20 } as never)).reviewQueue[0]!.id).toBe(before.reviewQueue[1]!.id);
+      expect(await page('out')).toMatchObject({ from: 0, reviewTotal: 1 });
+      expect(await desk.read(TATO, { country: 'tr', filter: 'open', at: 20 } as never)).toMatchObject({ from: 0, reviewTotal: 0, reviewQueue: [], hasMore: false });
+    });
+
     it('one that is changed, doubted or taken out by somebody is not shown as live', async () => {
       const [a, b, c, d] = [await one('ge', 'zorp'), await one('ge', 'quax'), await one('ge', 'tarn'), await one('ge', 'orvel')];
       await gate('spot_check');

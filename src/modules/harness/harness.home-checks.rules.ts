@@ -123,39 +123,26 @@ export function shownOf(question: HomeQuestion): { title: string; lines: Array<{
   }
 }
 
-/** The parts of a question that no check point looks at by itself (harness.local_parts: `w`, `c`, `r`): every language of its words, its clue, and whatever else a player reads or is scored by. */
-export const UNREAD_PARTS = ['words', 'clue', 'facts'] as const;
-export type UnreadPart = (typeof UNREAD_PARTS)[number];
-export interface UnreadLine { label: string; text: string }
-/** All of one part, to be read by a person: what harness.local_parts hashes for it, and nothing left out. */
-export function linesOf(part: UnreadPart, question: HomeQuestion & { explanation: Text | null }): UnreadLine[] {
-  const { payload, explanation } = question;
-  if (part !== 'facts') {
-    const texts = part === 'clue' ? [explanation ?? {}] : wordsOf(question);
-    const langs = [...new Set([...ROOM_LOCALES, ...texts.flatMap((t) => Object.keys(t))])];
-    return langs.map((l) => ({ label: l, text: texts.map((t) => t[l] ?? '—').join(' · ') }));
-  }
-  const without = (v: Record<string, unknown>, keys: readonly string[]) => Object.entries(v).filter(([k]) => !keys.includes(k));
-  const say = (entries: Array<[string, unknown]>) => entries.map(([k, v]) => `${k}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v)}`).join(', ');
-  const rest = without(payload, ['type', 'score_checked', 'verified', ...WORDS_IN[String(payload.type)] ?? []]);
-  const source = (payload.verified as { source?: unknown } | undefined)?.source;
-  return [
-    ...rest.map(([k, v]) => ({ label: k, text: typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v) })),
-    ...(source === undefined ? [] : [{ label: 'source', text: String(source) }]),
-    ...[...list(payload.slots).map((s) => ({ of: s, name: text(s.name) })), ...list(payload.answer_groups).map((g) => ({ of: g, name: text(g.display) }))]
-      .map(({ of, name }) => ({ label: name.en ?? '', text: say(without(of, ['name', 'display', 'accepted_answers'])) })),
-  ];
-}
+/** What one person may read and call right after a change: the clue, and whatever else a player reads or is scored by (harness.local_parts: `c`, `r`). Its words are for the two checkers. */
+export const READ_PARTS = ['clue', 'facts'] as const;
+export type ReadPart = (typeof READ_PARTS)[number];
+export interface ReadLine { label: string; text: string }
 /** Where a payload keeps its words, and what is typed: no part of the facts. */
 const WORDS_IN: Record<string, readonly string[]> = {
   mcq_single: ['options'], career_path: ['clubs', 'display_answer', 'accepted_answers'], missing_xi: ['team', 'opponent', 'match_label', 'slots'], countdown_list: ['prompt', 'answer_groups'],
 };
-/** Every text of it, the right option marked. */
-function wordsOf(question: HomeQuestion): Text[] {
-  if (question.payload.type === 'mcq_single') return [text(question.prompt), ...list(question.payload.options).map((o) => (o.is_correct === true ? Object.fromEntries(Object.entries(text(o.text)).map(([l, t]) => [l, `✓ ${t}`])) : text(o.text)))];
-  const parts = partsOf(question);
-  // The question of the game itself stands above the clubs, the eleven or the list, where there is one.
-  return [...(question.prompt ? [question.prompt] : []), ...(parts?.texts ?? [])];
+/** All of one part, to be read by a person: what harness.local_parts hashes for it, and nothing left out. */
+export function linesOf(part: ReadPart, { payload, explanation }: HomeQuestion & { explanation: Text | null }): ReadLine[] {
+  if (part === 'clue') return [...new Set([...ROOM_LOCALES, ...Object.keys(explanation ?? {})])].map((l) => ({ label: l, text: explanation?.[l] ?? '—' }));
+  const say = (v: unknown) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
+  const without = (v: Record<string, unknown>, keys: readonly string[]) => Object.entries(v).filter(([k]) => !keys.includes(k));
+  const source = (payload.verified as { source?: unknown } | undefined)?.source;
+  return [
+    ...without(payload, ['type', 'score_checked', 'verified', ...WORDS_IN[String(payload.type)] ?? []]).map(([k, v]) => ({ label: k, text: say(v) })),
+    ...(source === undefined ? [] : [{ label: 'source', text: say(source) }]),
+    ...[...list(payload.slots).map((s) => ({ of: s, name: text(s.name) })), ...list(payload.answer_groups).map((g) => ({ of: g, name: text(g.display) }))]
+      .map(({ of, name }) => ({ label: name.en ?? '', text: without(of, ['name', 'display', 'accepted_answers']).map(([k, v]) => `${k}: ${say(v)}`).join(', ') })),
+  ];
 }
 
 export type State = 'passed' | 'failed' | 'not done';

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UNREAD_PARTS, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
+import { READ_PARTS, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
 import type { HomeStockLine } from './harness.home-stock.js';
 
 // Pure helpers and schemas for HQ -> Local content (Tato's desk): player-view extraction, weekly need ranking,
@@ -84,12 +84,12 @@ export const localDeskBringBackBodySchema = z.object({
 });
 export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
 
-/** "I read it, it is right", for a question that was changed since its checks: just the parts nobody has checked (`held.read` of the card), of exactly the text on screen. */
+/** "I read it, it is right", for a clue or a fact that was changed since the checks: just what nobody has checked (`held.read` of the card), of exactly the text on screen. */
 export const localDeskReadItBodySchema = z.object({
   game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
   /** `textHash` of the card, and `whole` of what was read. */
   text: z.string().regex(/^[0-9a-f]{32}$/), whole: z.string().regex(/^[0-9a-f]{32}$/),
-  parts: z.array(z.enum(UNREAD_PARTS)).min(1).max(UNREAD_PARTS.length),
+  parts: z.array(z.enum(READ_PARTS)).min(1).max(READ_PARTS.length),
 });
 export type LocalDeskReadItBody = z.infer<typeof localDeskReadItBodySchema>;
 

@@ -603,16 +603,59 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
           const as = { whole: seen.held!.read!.whole };
           await expect(press(id, as)).rejects.toMatchObject({ statusCode: 409 });
           await expect(press(id, { text: '0'.repeat(32) })).rejects.toMatchObject({ statusCode: 409 });
-          // Another word of the question is new too: that has to be on the screen as well.
-          await change(id);
-          expect((await card(id))!.held!.read!.parts.map((p) => p.part)).toEqual(['words', 'clue']);
+          // A fact is new too: that has to be on the screen as well.
+          await sql`UPDATE question_payloads SET payload = payload || '{"image": "x"}' WHERE question_id = ${id}`;
+          expect((await card(id))!.held!.read!.parts).toMatchObject([{ part: 'clue' }, { part: 'facts', lines: [{ label: 'image', text: 'x' }] }]);
           await expect(press(id, { parts: ['clue'] })).rejects.toMatchObject({ statusCode: 409 });
           expect(await checksThere(id)).toEqual([]);
           expect(await press(id)).toMatchObject({ live: true });
-          // Changed after it was read: closed, and the undo of that word gives nothing back that is of another text.
+          // Changed after it was read: closed.
           await clue(id, 'He was born in Tarnwick');
           expect(await openFor(id)).toBe(false);
           expect((await card(id))!.held!.read!.parts.map((p) => p.part)).toEqual(['clue']);
+        });
+
+        it('words, in any language, are for both checkers: no button, whatever else was changed, and their yes opens it', async () => {
+          const id = await proper();
+          await change(id);
+          expect((await card(id))!.held).toEqual({ why: 'checkers', said: [] });
+          await expect(press(id, { whole: String((await sql`SELECT harness.local_whole(${id}::uuid) AS w`)[0]!.w) })).rejects.toMatchObject({ statusCode: 409 });
+          await clue(id, 'He was born in Orvel');
+          expect((await card(id))!.held).toEqual({ why: 'checkers', said: [] });
+          await called(id);
+          expect((await card(id))!.held).toMatchObject({ why: 'changed', read: { parts: [{ part: 'clue' }] } });
+          expect(await press(id)).toMatchObject({ live: true });
+          // An option, or which one is right, is one of its words too.
+          await sql`UPDATE question_payloads SET payload = jsonb_set(jsonb_set(payload, '{options,1,is_correct}', 'false'), '{options,2,is_correct}', 'true') WHERE question_id = ${id}`;
+          expect((await card(id))!.held).toEqual({ why: 'checkers', said: [] });
+        });
+
+        it('the undo takes the word back whatever was changed and passed since; only another check that covers it keeps it open', async () => {
+          const id = await proper();
+          await clue(id, 'He was born in Orvel');
+          const done = await press(id);
+          // Another level, and the look that opens it again by itself: that rests on the word as well.
+          await sql`UPDATE questions SET difficulty = 'medium' WHERE id = ${id}`; await looks();
+          expect(await openFor(id)).toBe(true);
+          await desk.undoDecision(done.decisionId, TATO);
+          expect(await openFor(id)).toBe(false);
+          await looks();
+          expect(await openFor(id)).toBe(false);
+          expect((await card(id))!.held).toMatchObject({ why: 'changed', read: { parts: [{ part: 'clue' }] } });
+          // Without the clue it is what had passed, on another level: open.
+          const again = await press(id);
+          await sql`UPDATE questions SET explanation = NULL WHERE id = ${id}`; await looks();
+          await desk.undoDecision(again.decisionId, TATO);
+          expect(await openFor(id)).toBe(true);
+          // Another reader covers the clue of now.
+          await clue(id, 'He was born in Orvel');
+          const third = await press(id);
+          const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+          const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+          const { seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+          await homeChecks.save([{ game: 'moneyDrop', questionId: id, point: 'b', passed: true, by: 'reader', seen: seen('b', q as never)!, whole: String(q!.whole) }]);
+          await desk.undoDecision(third.decisionId, TATO);
+          expect(await openFor(id)).toBe(true);
         });
 
         it('a doubt, letters that are not in order, a "no" and a question that is live are not for one person to open here', async () => {
@@ -859,22 +902,38 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
           expect(await sql`SELECT * FROM harness.home_item_checks WHERE question_id = ${id} ORDER BY point`).toEqual(before);
           expect(await openFor(id, 'ge', 'missingXi')).toBe(false);
         }
-        // The other readers' points were about the English: they are made again first.
+        // Its words are for others: the points about the English are made again first, and another language is no word of one person.
+        await at('match_label,tr', 'Yarı final')(id);
+        expect((await held())!.held).toEqual({ why: 'changed', said: [] });
         await at('match_label,en', 'Semi-final')(id);
         const c = (await held())!;
         expect(c.held).toEqual({ why: 'changed', said: [] });
-        await expect(desk.readIt(id, { game: 'missingXi', market: 'ge', text: c.textHash, whole: String((await sql`SELECT harness.local_whole(${id}::uuid) AS w`)[0]!.w), parts: ['words', 'facts'] }, TATO)).rejects.toMatchObject({ statusCode: 409 });
+        await expect(desk.readIt(id, { game: 'missingXi', market: 'ge', text: c.textHash, whole: String((await sql`SELECT harness.local_whole(${id}::uuid) AS w`)[0]!.w), parts: ['facts'] }, TATO)).rejects.toMatchObject({ statusCode: 409 });
         // What a check found wrong is said.
         await sql`UPDATE harness.home_item_checks SET passed = false, note = 'It was 2-1' WHERE question_id = ${id} AND point = 'b'`;
         await at('match_label,en', 'Final')(id);
         expect((await held())!.held).toEqual({ why: 'said', said: ['It was 2-1'] });
       });
 
+      it('one that never passed is not "changed": its checks are not finished, whatever was edited', async () => {
+        const id = await make('missingXi');
+        await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, has_failed, preview_en, preview_ka, proof, checks) VALUES ('missingXi', 'ge', ${id}, 'easy', false, false, '{}', '{}', '{}', '[]')`;
+        const held = async () => (await desk.read(TATO, { country: 'ge', filter: 'held' } as never)).reviewQueue[0]!.held;
+        await pass('missingXi', id, ['c']);
+        expect(await held()).toEqual({ why: 'unfinished', said: [] });
+        await pass('missingXi', id, ['a', 'c', 'd', 'e']);
+        await at('score', '3-1')(id);
+        expect(await held()).toEqual({ why: 'unfinished', said: [] });
+        await pass('missingXi', id);
+        await at('score', '4-1')(id);
+        expect(await held()).toMatchObject({ why: 'changed', read: { parts: [{ part: 'facts' }] } });
+      });
+
       it('nothing that is hashed is left out of what is shown', async () => {
         const { linesOf } = await import('../../src/modules/harness/harness.home-checks.rules.js');
         const shown = async (id: string) => {
           const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, q.explanation, p.payload, harness.local_parts(q.id) AS parts FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
-          return { parts: q!.parts as Record<string, string>, of: Object.fromEntries((['words', 'clue', 'facts'] as const).map((p) => [p, JSON.stringify(linesOf(p, q as never))])) };
+          return { parts: q!.parts as Record<string, string>, of: Object.fromEntries((['clue', 'facts'] as const).map((p) => [p, JSON.stringify(linesOf(p, q as never))])) };
         };
         for (const game of Object.keys(GAMES) as Name[]) {
           const id = await make(game);
@@ -882,7 +941,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
             const a = await shown(id);
             await change(id);
             const b = await shown(id);
-            for (const [part, key] of [['words', 'w'], ['clue', 'c'], ['facts', 'r']] as const) if (a.parts[key] !== b.parts[key]) expect(b.of[part], `${game}, ${what}: ${part}`).not.toBe(a.of[part]);
+            for (const [part, key] of [['clue', 'c'], ['facts', 'r']] as const) if (a.parts[key] !== b.parts[key]) expect(b.of[part], `${game}, ${what}: ${part}`).not.toBe(a.of[part]);
           }
         }
       });

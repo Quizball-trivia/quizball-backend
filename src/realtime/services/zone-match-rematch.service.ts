@@ -106,7 +106,7 @@ async function playRival(io: QuizballServer, matchId: string, userId: string, ri
   if (plan.asksAt !== null) {
     later(plan.asksAt, 'rival asks', async () => {
       const offer = await redis.hGetAll(key(matchId));
-      if (offer.end || offer[`ask:${userId}`]) return;
+      if (offer.end || offer[`ask:${userId}`] || Date.now() > rival.until) return;
       await redis.hSet(key(matchId), `ask:${rival.id}`, '1');
       send(io, userId, { matchId, state: 'asked' });
     });

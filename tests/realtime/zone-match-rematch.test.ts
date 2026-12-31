@@ -180,6 +180,16 @@ describe('kickoff rematch with a computer rival', () => {
     expect(last('a')?.state).toBe('matched');
   });
 
+  it('does not ask once the offer has run out', async () => {
+    roll(0.1);
+    seats = seats.map((seat) => ({ ...seat, ago_ms: 179_000 }));
+    await rematch.handle(io, tab('a'), MATCH, 'look');
+    await vi.advanceTimersByTimeAsync(9_100);
+    expect(last('a')?.state).toBe('open');
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(last('a')?.state).toBe('closed');
+  });
+
   it('the others leave, asked or not', async () => {
     roll(0.9);
     await rematch.handle(io, tab('a'), MATCH, 'look');

@@ -131,6 +131,50 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await isOn('live-3')).toBe(false);
   });
 
+  it('asks a few copies a day before others because they read differently from their question, and says of the checkers nothing by them', async () => {
+    const policy = (key: string, value: unknown) => db.sql`UPDATE harness.policies SET value = ${db.sql.json(value as never)} WHERE key = ${key}`;
+    await contentCare.runDue();
+    await answer(() => undefined);
+    await contentCare.runDue();
+    await answer(() => undefined);
+    const hashes = new Map((await db.sql<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND enabled`).map((r) => [r.item_id, contentHash(r.payload)]));
+    const list = ['live-7', 'live-8', 'live-9', 'live-10', 'live-11'];
+    for (const [i, id] of list.entries()) await db.sql`INSERT INTO harness.kick_off_copies (item_id, question_id, of_bank, ask, found, says, languages, content_hash, found_at) VALUES (${id}, gen_random_uuid(), true, ${i === 1}, ${i === 4 ? 'wording' : i === 1 ? 'answer' : 'texts'}, 'x', ${i === 4 ? [] : i === 2 ? ['en'] : ['ka']}::text[], ${hashes.get(id)!}, clock_timestamp())`;
+    type AskedRow = { id: string; listed?: boolean };
+    const asked = async () => (await db.sql<Array<{ asked: AskedRow[] }>>`SELECT asked FROM harness.content_rounds ORDER BY number DESC LIMIT 1`)[0]!.asked.filter((a) => a.listed).map((a) => a.id);
+    try {
+      // Off, or only looking: nobody is asked before others.
+      await policy('copies.checks_per_day', 4);
+      await contentCare.runDue();
+      expect(await asked()).toEqual([]);
+      await answer(() => undefined);
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() + CASE item_id WHEN 'live-10' THEN 1 WHEN 'live-11' THEN 2 WHEN 'live-9' THEN 3 WHEN 'live-8' THEN 4 ELSE 0 END * interval '1 millisecond'`;
+      await policy('copies.mode', 'on');
+      await contentCare.runDue();
+      // The one whose right answer reads differently first, then the English one, though they were found last, and no more than four that day.
+      const four = ['live-7', 'live-8', 'live-9', 'live-11'];
+      expect((await asked()).sort()).toEqual([...four].sort());
+      // All four found wrong by one checker: of twelve that would look like a broken checker, had they been drawn.
+      const before = await db.sql`SELECT item_id, payload FROM room_pool WHERE item_id = ANY(${list}::text[]) ORDER BY 1`;
+      await answer((checker, q) => (four.includes(q.id) && checker === 'codex' ? { translations: [{ lang: 'tr', problem: 'asks about another cup' }] } : undefined));
+      // The last one still waits, but not today.
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() WHERE item_id = 'live-10'`;
+      await contentCare.runDue();
+      expect((await last())!.status).toBe('done');
+      expect(await asked()).toEqual([]);
+      expect(await db.sql`SELECT item_id, payload FROM room_pool WHERE item_id = ANY(${list}::text[]) ORDER BY 1`).toEqual(before);
+      // The next day the last one has its turn; the four that were read do not come up again for this.
+      await db.sql`UPDATE harness.content_rounds SET created_at = created_at - interval '1 day'`;
+      await answer(() => undefined);
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = CASE item_id WHEN 'live-10' THEN clock_timestamp() ELSE found_at - interval '2 days' END`;
+      await contentCare.runDue();
+      expect(await asked()).toEqual(['live-10']);
+    } finally {
+      await policy('copies.mode', 'off');
+      await db.sql`DELETE FROM harness.kick_off_copies`;
+    }
+  });
+
   it('checks a number question blind: added only when both checkers find our number themselves', async () => {
     const r = await rankedRunway.ask({ categoryId: CAT, kind: 'stat', wanted: 2 }, 'a test');
     await db.sql`SELECT harness.content_write_take('stat', 'facts writer')`;
@@ -253,19 +297,28 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     }
   });
 
-  it.each(['by a person, in the checkers’ window', 'on its own page'])('a copy whose question was taken off meanwhile (%s) does not go in, also when a load of the pool put it on the list again', async (how) => {
+  it.each(['by a person, in the checkers’ window', 'on its own page', 'deleted'])('a copy whose question was taken off meanwhile (%s) does not go in, also when a load of the pool put it on the list again', async (how) => {
     const id = randomUUID();
     const copy = `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
     const payload = { id: copy, category, prompt: L('Which harbour side won the drowned cup?'), options: OPTIONS.map(L), correctIndex: 2 };
     try {
-      await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'archived', ${db.sql.json(payload.prompt)})`;
-      if (how !== 'on its own page') await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_at, off_reason, off_by) VALUES (${id}::uuid, now(), now(), now(), 'Taken out by Ada', 'Ada')`;
+      if (how !== 'deleted') await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}::uuid, ${CAT}::uuid, 'mcq_single', 'easy', 'archived', ${db.sql.json(payload.prompt)})`;
+      if (how.startsWith('by a person')) await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, off_at, off_reason, off_by) VALUES (${id}::uuid, now(), now(), now(), 'Taken out by Ada', 'Ada')`;
       await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${copy}, 'easy', 'f-off', ${db.sql.json(payload)}, ARRAY['mcq'], false)`;
       await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${copy}, ${contentHash(payload)})`;
       await contentCare.runDue(); await answer(() => undefined); await contentCare.runDue();
       expect((await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${copy}`)[0]!.enabled).toBe(false);
       expect((await db.sql<Array<{ result: { turnedDown: number } }>>`SELECT result FROM harness.content_rounds WHERE status = 'done' ORDER BY number DESC LIMIT 1`)[0]!.result).toMatchObject({ added: 0, turnedDown: 1 });
     } finally { await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}::uuid`; }
+  });
+
+  it('one that was written for Kick Off never had a question, and goes in', async () => {
+    const copy = 'zq-00000000000000aa';
+    const payload = { id: copy, category, prompt: L('Which harbour side won the floating cup?'), options: OPTIONS.map(L), correctIndex: 2, source: 'Written by the moon desk' };
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags, enabled) VALUES ('zone_match', ${copy}, 'easy', 'f-written', ${db.sql.json(payload)}, ARRAY['mcq'], false)`;
+    await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${copy}, ${contentHash(payload)})`;
+    await contentCare.runDue(); await answer(() => undefined); await contentCare.runDue();
+    expect(await isOn(copy)).toBe(true);
   });
 
   it('opens a category being prepared only when it has its picture and a name in every language', async () => {
@@ -670,7 +723,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).rejects.toThrow('never live');
     // The old wording back: that very version was live, so it may go back on.
     await db.sql`UPDATE room_pool SET payload = ${db.sql.json(was as never)} WHERE item_id = 'live-5'`;
-    await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).resolves.toEqual({ id: 'live-5', enabled: true });
+    await expect(kickOffHq.setEnabled('live-5', true, 'Ann', await hashOf('live-5'), await revOf('live-5'))).resolves.toMatchObject({ id: 'live-5', enabled: true });
   });
 
   it('forgets an objection once the question is rewritten or a person has kept it', async () => {

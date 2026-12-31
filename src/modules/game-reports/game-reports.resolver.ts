@@ -27,6 +27,8 @@ export type Resolved = {
   unproven?: boolean;
   /** The refused name as the game got it. */
   typed?: string;
+  /** "I was right": the game was asked just now, and says that it refused this name to this player there. */
+  checked?: boolean;
 };
 
 export type Report = Pick<GameReportBody, 'game' | 'place' | 'context' | 'round' | 'ref' | 'kind' | 'typed'>;
@@ -105,7 +107,7 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   const refused = kind === 'answer_right' ? REFUSED_DAILY[game] : undefined;
   const claim = refused ? await refused(player, day, round, typed ?? '') : undefined;
   if (claim === null) return null;
-  return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null };
+  return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
 }
 
 async function dayItem(game: string, day: string, round: number | undefined, run: Run): Promise<Resolved> {
@@ -170,19 +172,20 @@ async function match(report: Report, player: DailyPlayer): Promise<Resolved | nu
   if (game === 'football-treble') return treble(context, row, ref);
   const shown = roundsOfMatch(row.state);
   if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;
-  let subject: string | null = null;
+  let subject: string | null = null, checked = false;
   if (kind === 'answer_right' && place === 'room' && REFUSED_ROOM.has(game)) {
     if (round === undefined || row.items === null || row.state === null) return { ...NOTHING, unproven: true };
     try {
       const refusal = await roomService.refusal(context, row.me, round, typed ?? '');
       if (!refusal) return null;
       subject = refusal.subject;
+      checked = true;
     } catch (err) {
       logger.warn({ err, game }, 'A reported answer was not looked up');
       return { ...(shown === null ? NOTHING : roomItem(game, row.items[round])), unproven: true };
     }
   }
-  return { ...(shown === null || round === undefined ? NOTHING : roomItem(game, row.items?.[round])), subject };
+  return { ...(shown === null || round === undefined ? NOTHING : roomItem(game, row.items?.[round])), subject, checked };
 }
 
 /** Kick Off is dealt far more than it asks, so the browser says which one it saw: one that was asked in this match. */
@@ -222,8 +225,8 @@ async function footballGrid({ context, round, kind, typed }: Report, player: Dai
     sent = said.find((t) => t.refused)?.typed;
     if (!sent || said.some((t) => !t.refused)) return null;
   }
-  if (!row.row_label || !row.column_label) return { ...NOTHING, typed: sent };
-  return { typed: sent, ...itemOf('football-grid', 'boards', `${row.board}:${round}`, row.version), subject: kind === 'answer_right' ? `${row.row_key}|${row.column_key}` : `${row.row_label} × ${row.column_label}` };
+  if (!row.row_label || !row.column_label) return { ...NOTHING, typed: sent, checked: sent !== undefined };
+  return { typed: sent, checked: sent !== undefined, ...itemOf('football-grid', 'boards', `${row.board}:${round}`, row.version), subject: kind === 'answer_right' ? `${row.row_key}|${row.column_key}` : `${row.row_label} × ${row.column_label}` };
 }
 
 /** Party Quiz runs on the old match tables, with questions of the bank. */

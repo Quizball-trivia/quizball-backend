@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, kickOffPoolId, kickOffStatPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { CHECKER_FAMILY, isBankCopy, kickOffPoolId, kickOffStatPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -90,7 +90,7 @@ const VERDICTS = new Set(['ok', 'wrong', 'ambiguous', 'stale', 'off_category', '
 const LETTERS = 'ABCD';
 
 /** `value`: our number, for a number question; the checkers are not shown it and work out their own. */
-export interface Asked { id: string; hash: string; doubted?: boolean; /** Read by a second Claude last time, asked again because GPT has room. */ again?: boolean; order: number[] | null; correctIndex: number | null; value?: number | null; precision?: number | null; candidate?: { difficulty: string; fingerprint: string; payload: Record<string, unknown>; tag?: 'mcq' | 'stat'; written?: boolean; bankId?: string; pooled?: boolean } }
+export interface Asked { id: string; hash: string; doubted?: boolean; /** Read by a second Claude last time, asked again because GPT has room. */ again?: boolean; /** Asked before others because it reads differently from its question in the bank (harness.kick-off-copies.ts). */ listed?: boolean; order: number[] | null; correctIndex: number | null; value?: number | null; precision?: number | null; candidate?: { difficulty: string; fingerprint: string; payload: Record<string, unknown>; tag?: 'mcq' | 'stat'; written?: boolean; bankId?: string; pooled?: boolean } }
 export interface Answer { id: string; answer: string | null; value?: number | null; verdict: string; how: string; note: string | null; url: string | null; translations?: Array<{ lang: string; problem: string }> | null }
 export interface Judged { verdict: CheckVerdict; how: 'known' | 'web' | 'unsure'; note: string | null; url: string | null }
 
@@ -173,6 +173,8 @@ export function decide(judged: ReadonlyArray<{ checker: string; verdict: CheckVe
   return new Set(now).size >= 2 ? 'switchedOff' : 'secondLook';
 }
 
+/** Pure: drawn as they come, so the answers to it say something about the checkers. */
+const drawn = (a: Asked): boolean => !a.candidate && !a.doubted && !a.listed;
 export interface Trouble { hold: boolean; why: string }
 /**
  * Pure: whether a round's answers look like a broken checker rather than bad questions; then nothing is changed.
@@ -575,7 +577,7 @@ async function stillInBank(db: Db, bankId: string, category: Record<string, unkn
 }
 
 const DAILY = CHECKERS.map((c) => c.checker);
-interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?: boolean; again?: boolean }
+interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?: boolean; again?: boolean; listed?: boolean }
 
 /** Each live question's review hash, by the md5 of its stored payload: only a changed row is read again. */
 const hashCache = new Map<string, { md5: string; hash: string }>();
@@ -597,6 +599,24 @@ export async function kickOffChecked(db: Db): Promise<Map<string, Date>> {
   const rows = await db<Array<{ item_id: string; content_hash: string; at: Date }>>`
     SELECT item_id, content_hash, max(checked_at) AS at FROM content_checks WHERE game = ${GAME} AND checker = ANY(${DAILY}::text[]) GROUP BY 1, 2`;
   return new Map(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).sort((a, b) => a.at.getTime() - b.at.getTime()).map((r) => [r.item_id, r.at]));
+}
+
+/**
+ * Copies that read differently from their question in the bank, not read by both checkers since that was found: so many a day
+ * are asked before others: a right answer that reads differently first, then the other English ones. Nobody corrects them here: the checkers read the copy as it is.
+ */
+async function listedCopies(db: Db, hashes: ReadonlyMap<string, string>): Promise<Set<string>> {
+  const settings = new Map((await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('copies.mode', 'copies.checks_per_day')`).map((p) => [p.key, p.value]));
+  if (settings.get('copies.mode') !== 'on') return new Set();
+  const [{ n }] = await db<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.content_rounds r, jsonb_array_elements(r.asked) a WHERE r.game = ${GAME} AND a->'listed' = 'true'::jsonb
+    AND r.created_at > now() - interval '2 days' AND (r.created_at AT TIME ZONE 'Asia/Tbilisi')::date = (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
+  const left = Number(settings.get('copies.checks_per_day') ?? 0) - n;
+  if (left <= 0) return new Set();
+  const rows = await db<Array<{ item_id: string; content_hash: string }>>`
+    SELECT c.item_id, c.content_hash FROM harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled
+     WHERE (c.found IN ('wording', 'texts', 'unclear') OR c.ask) AND (SELECT count(*) FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = c.item_id AND k.checker = ANY(${DAILY}::text[]) AND k.content_hash = c.content_hash AND k.checked_at >= c.found_at) < ${CHECKERS.length}
+     ORDER BY c.ask DESC, c.found = 'wording' DESC, 'en' = ANY(c.languages) DESC, c.found_at, c.item_id LIMIT ${left}`;
+  return new Set(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).map((r) => r.item_id));
 }
 
 /**
@@ -632,14 +652,18 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
   // RECHECKS_PER_ROUND always (the round kept those places for them), more only while enough others are left.
   const most = Math.max(Math.min(RECHECKS_PER_ROUND, wanted), wanted - ENOUGH_TO_JUDGE);
   const doubted = ranked.filter((r) => r.objected).slice(0, most);
-  const picked = [...doubted, ...ranked.filter((r) => !r.objected)];
+  // Those on the list are picked too, not drawn: they share the places of the doubted ones.
+  const onList = await listedCopies(db, hashes);
+  const listed = ranked.filter((r) => !r.objected && onList.has(r.id)).slice(0, most - doubted.length);
+  const isListed = new Set(listed.map((r) => r.id));
+  const picked = [...doubted, ...listed, ...ranked.filter((r) => !r.objected && !isListed.has(r.id))];
   const isDoubted = new Set(doubted.map((r) => r.id));
   // Read again as they are now: one switched off or changed since the hashes were taken is left for another day.
   const ids = picked.slice(0, wanted * 2).map((r) => r.id);
   const rows = (await db<Array<LiveRow & { enabled: boolean }>>`SELECT item_id, payload, enabled FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[])`)
     .filter((r) => r.enabled && contentHash(r.payload) === hashes.get(r.item_id));
   const order = new Map(ids.map((id, i) => [id, i]));
-  return rows.sort((a, b) => order.get(a.item_id)! - order.get(b.item_id)!).slice(0, wanted).map(({ item_id, payload }) => ({ item_id, payload, doubted: isDoubted.has(item_id), again: again.has(item_id) }));
+  return rows.sort((a, b) => order.get(a.item_id)! - order.get(b.item_id)!).slice(0, wanted).map(({ item_id, payload }) => ({ item_id, payload, doubted: isDoubted.has(item_id), again: again.has(item_id), listed: isListed.has(item_id) }));
 }
 
 // ── a round ────────────────────────────────────────────────────────────────
@@ -700,7 +724,7 @@ async function startRound(): Promise<boolean> {
     const asked: Asked[] = [
       ...live.map((r) => {
         const mcq = Array.isArray(r.payload.options);
-        return { id: r.item_id, hash: contentHash(r.payload), doubted: r.doubted ?? false, ...(r.again ? { again: true } : {}), order: mcq ? optionOrder(r.item_id, salt) : null, correctIndex: mcq ? Number(r.payload.correctIndex) : null, value: mcq ? null : Number(r.payload.value), precision: mcq ? null : Number(r.payload.precision ?? 0) };
+        return { id: r.item_id, hash: contentHash(r.payload), doubted: r.doubted ?? false, ...(r.again ? { again: true } : {}), ...(r.listed ? { listed: true } : {}), order: mcq ? optionOrder(r.item_id, salt) : null, correctIndex: mcq ? Number(r.payload.correctIndex) : null, value: mcq ? null : Number(r.payload.value), precision: mcq ? null : Number(r.payload.precision ?? 0) };
       }),
       ...fresh.map((a) => ({ ...a, order: a.candidate!.tag === 'stat' ? null : optionOrder(a.id, salt) })),
     ];
@@ -764,10 +788,11 @@ export async function warnThin(tx: Db, off: readonly string[]): Promise<void> {
   }
 }
 
-/** Those of these Kick Off copies whose question is not in the games now. (A copy's id is made from its question's: all that are off are read once, for all of them.) */
-async function questionsOff(tx: Db, copies: readonly string[]): Promise<Set<string>> {
-  const rows = await tx<Array<{ item_id: string }>>`SELECT m.item_id FROM (SELECT unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions WHERE type IN ('mcq_single', 'true_false') AND status <> 'published') m WHERE m.item_id = ANY(${copies as string[]}::text[])`;
-  return new Set(rows.map((r) => r.item_id));
+/** Those of these Kick Off copies whose question is not in the games now, or not in the bank any more. (A copy's id is made from its question's: the ids of the bank are read once, for all of them.) */
+async function questionsOff(tx: Db, copies: ReadonlyArray<{ id: string; payload: Record<string, unknown> }>): Promise<Set<string>> {
+  const rows = await tx<Array<{ item_id: string; status: string }>>`SELECT m.item_id, m.status FROM (SELECT status, unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions) m WHERE m.item_id = ANY(${copies.map((c) => c.id)}::text[])`;
+  const status = new Map(rows.map((r) => [r.item_id, r.status]));
+  return new Set(copies.filter((c) => (status.get(c.id) ?? (isBankCopy(c.id, c.payload) ? 'deleted' : 'published')) !== 'published').map((c) => c.id));
 }
 
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
@@ -812,14 +837,14 @@ async function settle(round: Round): Promise<void> {
       if (asked.candidate?.pooled ? !row || row.enabled || contentHash(row.payload) !== asked.hash || now.get(asked.id)!.some((b) => b.checker === 'person')
         : asked.candidate ? row : !row?.enabled || contentHash(row.payload) !== asked.hash || now.get(asked.id)!.some((b) => b.checker === 'person')) return [];
       // Left out by a checker: not an opinion. It comes up again.
-      if (by.some((b) => !b.of.has(asked.id))) { if (!asked.candidate && !asked.doubted) skipped += 1; return []; }
+      if (by.some((b) => !b.of.has(asked.id))) { if (drawn(asked)) skipped += 1; return []; }
       const judged = by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(asked, b.of.get(asked.id)) }));
       return [{ asked, judged, outcome: decide(judged, { candidate: Boolean(asked.candidate) }), turnedDownWhy: undefined as string | undefined }];
     });
     const count = (o: Outcome) => results.filter((r) => r.outcome === o).length;
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), added: count('added'), turnedDown: count('turnedDown') });
     // Judged by the live questions drawn as they come, not the doubted ones asked again on purpose.
-    const bad = trouble(results.filter((r) => !r.asked.candidate && !r.asked.doubted), skipped);
+    const bad = trouble(results.filter((r) => drawn(r.asked)), skipped);
     if (bad) {
       if (bad.hold) await tx`UPDATE harness.policies SET value = 'false'::jsonb, updated_at = now() WHERE key = ${`content_check.${GAME}.on`}`;
       return giveUp(tx, round, bad.hold ? `${bad.why}. Nothing was changed and the daily check was switched off: look at the checkers first` : bad.why, bad.hold ? 'held' : 'failed', tally());
@@ -829,7 +854,7 @@ async function settle(round: Round): Promise<void> {
          AND (at AT TIME ZONE 'Asia/Tbilisi')::date = (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
     for (const r of results.filter((x) => x.outcome === 'switchedOff').slice(Math.max(0, OFF_PER_DAY - offToday))) r.outcome = 'secondLook';
     // Too few questions drawn as they come to tell a checker gone wrong from bad questions: nothing goes off this round.
-    if (results.filter((r) => !r.asked.candidate && !r.asked.doubted).length < ENOUGH_TO_JUDGE) {
+    if (results.filter((r) => drawn(r.asked)).length < ENOUGH_TO_JUDGE) {
       for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
     }
     // A second Claude neither takes a live question off nor takes back what Codex said against it.
@@ -889,7 +914,7 @@ async function settle(round: Round): Promise<void> {
         const [twin] = await tx`SELECT 1 FROM room_pool WHERE game = ${GAME} AND enabled AND item_id <> ${r.asked.id}
           AND zone_prompt_key(payload->'prompt'->>'en') = zone_prompt_key(${String((r.asked.candidate.payload.prompt as Record<string, unknown> | undefined)?.en ?? '')})`;
         // Its question is off, whoever took it off: a load of the pool may have put the copy on the list again.
-        if ((offInBank ??= await questionsOff(tx, results.flatMap((x) => (x.asked.candidate?.pooled ? [x.asked.id] : [])))).has(r.asked.id)) r.turnedDownWhy = 'Its question was taken out of the games';
+        if ((offInBank ??= await questionsOff(tx, results.flatMap((x) => (x.asked.candidate?.pooled ? [{ id: x.asked.id, payload: x.asked.candidate.payload }] : [])))).has(r.asked.id)) r.turnedDownWhy = 'Its question was taken out of the games';
         else if (!waiting) r.turnedDownWhy = 'No longer waiting for the daily check (taken out of the pool load, or decided by a person)';
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';

@@ -9,8 +9,12 @@ import { hqService } from '../hq/hq.service.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId } from '../room/content-checks.js';
 import { CHECKERS, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, standsIn, type Answer, type Asked, type Judged } from './harness.content-care.js';
 import { GAME_SHELVES, SHELVES, TYPE_NAMES, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
+import { GAME_CHECKS } from './harness.game-checks.js';
 import { SAME_AS } from './harness.games.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
+import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutContent, notePressed, openAgain, outstandingOf, PASSED_ON, RIGHT, UNCHECKED, wordKey, type Complaint, type ReachOf, type WordClass, type WordItem } from './harness.player-complaints.js';
+import { forPeople, isMatch, namesIn } from './harness.player-names.js';
+import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
@@ -24,7 +28,9 @@ import { closedQuestion } from './harness.question-repairs.js';
 //    without a report (takeStrange);
 //  - anything else is asked in a round of its own, and one both checkers call wrong gets the "Bad" mark a person would give.
 // Players never take anything out by themselves: two accounts are easily made. How many they are decides who is asked
-// about first, and an agent never sees what they wrote.
+// about first, and no agent that has tools sees what they wrote. While the policy reports.words.on is true an AI without tools
+// reads every written report, at any hour (harness.player-words.ts). What players say is then kept one by one
+// (harness.player-complaints.ts), an item is closed only when nothing of it is open, and everything has one day, not two.
 
 type Db = typeof sql;
 type J = Record<string, unknown>;
@@ -57,7 +63,9 @@ const GIVE_UP_HOURS = 6;
 /** Rounds that came to nothing before an item waits for a person; days the checkers have for one, from the night it was read. */
 const TRIES = 3;
 const CHECKER_DAYS = 2;
-const TOO_LATE = `The checkers did not get to it in ${CHECKER_DAYS} days`;
+/** The same while the words of players are read: then nothing waits for the night to be looked at for the first time. */
+const CHECKER_DAYS_WITH_READERS = 1;
+const tooLate = (days: number) => `The checkers did not get to it in ${days === 1 ? 'a day' : `${days} days`}`;
 const NO_PICTURES = 'It has a picture, and the checkers see only text';
 const OTHER_WORDS = 'Kick Off asks it in other words than the question bank, and the checkers read the bank';
 /** Handed to a person at once; the rest a minute later. */
@@ -84,9 +92,27 @@ const keyOf = (r: { game: string; shelf: string; item_id: string }) => `${r.game
 /** The row as it was read, and not decided since: what a person says of an item is never written over. */
 const asRead = (r: ItemRow) => sql`${same(r)} AND state = ${r.state} AND decided_at IS NULL`;
 
-async function settleItem(db: Db, r: ItemRow, state: ItemState, said = '', title?: string): Promise<void> {
-  await db`UPDATE harness.report_items SET state = ${state}, said = ${said.slice(0, 600)}, title = coalesce(nullif(${title?.trim().slice(0, 600) ?? ''}, ''), title), round_id = NULL,
+async function writeItem(db: Db, r: ItemRow, state: ItemState, said: string, title?: string, outWhy: string | null = null): Promise<void> {
+  // (That it is out already holds for as long as it is open.)
+  await db`UPDATE harness.report_items SET state = ${state}, said = ${said.slice(0, 600)}, title = coalesce(nullif(${title?.trim().slice(0, 600) ?? ''}, ''), title), round_id = NULL, out_why = CASE WHEN ${state === 'waiting' || state === 'person'} THEN coalesce(${outWhy?.slice(0, 600) ?? null}, out_why) END,
     decided_at = CASE WHEN ${state === 'waiting'} THEN NULL ELSE now() END, decided_by = NULL WHERE ${asRead(r)}`;
+}
+/** The one way to say what became of an item. While players' words are read it is closed only when nothing they say is open: what else there is goes on to whoever answers it. */
+async function settleItem(tx: Db, r: ItemRow, state: ItemState, said = '', title?: string): Promise<void> {
+  if (state === 'waiting' || state === 'asked') return writeItem(tx, r, state, said, title);
+  const [item] = await tx<Array<{ out_why: string | null }>>`SELECT out_why FROM harness.report_items WHERE ${asRead(r)} FOR UPDATE`;
+  if (!item) return;
+  // A person has called it wrong, and what they had not seen is no reason to bring it back.
+  if (!(await wordsOn(tx))) return state === 'fine' && item.out_why ? writeItem(tx, r, 'out', item.out_why, title) : writeItem(tx, r, state, said, title);
+  await notePressed(tx, (rows) => reachOf(tx, rows), await wordsSince(tx), r);
+  const open = await closeBy(tx, r, state, said);
+  const out = state === 'out' ? said || 'Both checkers call it wrong' : item.out_why;
+  if (state === 'person') return writeItem(tx, r, 'person', said, title, out);
+  if (open.again) {
+    await writeItem(tx, r, 'waiting', '', title, out);
+    await tx`UPDATE harness.report_items SET waiting_since = now(), tries = 0 WHERE ${same(r)}`;
+  } else if (open.person) await writeItem(tx, r, 'person', `${said.slice(0, 300)}${/[.!?]$/.test(said) ? '' : '.'} Still open: ${open.person}`, title, out);
+  else await writeItem(tx, r, state, said, title);
 }
 
 // ── older reports ──────────────────────────────────────────────────────────
@@ -148,27 +174,53 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
 /** The shelf of a report that names no item: it is a row of its own (game_reports.about), for a person. */
 const NO_ITEM = 'none';
 
+/** What a row is known by until HQ has read its item. `r`: its reports, `k`: the item. */
+const titleOf = (tx: Db) => tx`coalesce(max(r.subject), CASE WHEN k.shelf <> ${NO_ITEM} THEN '' WHEN min(r.context) = 'rating' THEN 'A comment left with few stars' ELSE
+             CASE min(r.place) WHEN 'daily' THEN 'The day ' || min(r.context) WHEN 'solo' THEN 'A game played alone, ' || left(min(r.context), 8) ELSE 'A match, ' || left(min(r.context), 8) END || coalesce(', round ' || (min(r.round) + 1), '') END)`;
+
 /** Adds what is new, the oldest first, to the items it is about. Returns how many reports it read. */
-export async function groupReports(tx: Db, limit = BATCH): Promise<number> {
-  const fresh = await tx<Array<{ game: string; shelf: string; item_id: string }>>`
+export async function groupReports(tx: Db, limit = BATCH, withReaders = false): Promise<number> {
+  const fresh = await tx<Array<{ game: string; shelf: string; item_id: string; pressed: boolean }>>`
     UPDATE game_reports SET read_at = now() WHERE id IN (SELECT id FROM game_reports WHERE read_at IS NULL AND kind <> 'answer_right' ORDER BY created_at LIMIT ${limit} FOR UPDATE SKIP LOCKED)
-    RETURNING game, coalesce(shelf, ${NO_ITEM}) AS shelf, about AS item_id`;
-  const items = [...new Map(fresh.map((f) => [keyOf(f), f])).values()];
-  // What was decided is opened again by a new kind of complaint, or after a while. What a person said: after a while only.
-  const again = tx`(i.state NOT IN ('waiting', 'asked') AND ((i.decided_by IS NULL AND NOT excluded.kinds <@ i.kinds) OR i.decided_at < now() - make_interval(days =>
+    RETURNING game, coalesce(shelf, ${NO_ITEM}) AS shelf, about AS item_id, (NOT ${withReaders} OR kind <> 'other' OR comment IS NULL) AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = game_reports.id) AS pressed`;
+  // (What is only written opens an item when it is read, and only if somebody has to answer it. What a person answered before it was grouped opens none.)
+  const items = [...new Map(fresh.map((f) => [keyOf(f), { game: f.game, shelf: f.shelf, item_id: f.item_id, pressed: fresh.some((x) => x.pressed && keyOf(x) === keyOf(f)) }])).values()];
+  // What was decided is opened again by a new kind of complaint, or after a while. What a person said: after a while only. What
+  // was closed for its words alone says nothing of the question, so any new report opens it.
+  const again = tx`(i.state NOT IN ('waiting', 'asked') AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${tx.json(items as never)}) AS p(game text, shelf text, item_id text, pressed boolean) WHERE p.pressed AND p.game = i.game AND p.shelf = i.shelf AND p.item_id = i.item_id) AND ((i.decided_by IS NULL AND (NOT excluded.kinds <@ i.kinds OR i.said IN (${NOT_ABOUT}, ${PASSED_ON}))) OR i.decided_at < now() - make_interval(days =>
     CASE WHEN i.decided_by IS NOT NULL THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
+  // What was said before is over then, unless it still waited for a person: that nobody has answered.
+  const over = tx`(${again} AND (i.state <> 'person' OR i.decided_by IS NOT NULL))`;
   if (items.length > 0) await tx`
     INSERT INTO harness.report_items AS i (game, shelf, item_id, title, kinds, players, first_at, last_at, waiting_since)
     SELECT k.game, k.shelf, k.item_id,
-           coalesce(max(r.subject), CASE WHEN k.shelf <> ${NO_ITEM} THEN '' WHEN min(r.context) = 'rating' THEN 'A comment left with few stars' ELSE
-             CASE min(r.place) WHEN 'daily' THEN 'The day ' || min(r.context) WHEN 'solo' THEN 'A game played alone, ' || left(min(r.context), 8) ELSE 'A match, ' || left(min(r.context), 8) END || coalesce(', round ' || (min(r.round) + 1), '') END),
+           ${titleOf(tx)},
            array_agg(DISTINCT r.kind), greatest(count(DISTINCT coalesce(r.user_id, r.guest_id)), 1)::int, min(r.created_at), max(r.created_at), now()
       FROM game_reports r JOIN jsonb_to_recordset(${tx.json(items as never)}) AS k(game text, shelf text, item_id text) ON k.game = r.game AND k.item_id = r.about AND k.shelf = coalesce(r.shelf, ${NO_ITEM})
      WHERE r.kind <> 'answer_right' GROUP BY 1, 2, 3
     ON CONFLICT (game, shelf, item_id) DO UPDATE SET kinds = excluded.kinds || CASE WHEN 'strange' = ANY(i.kinds) THEN ARRAY['strange'] ELSE '{}'::text[] END, players = greatest(i.players, excluded.players), last_at = excluded.last_at, title = coalesce(nullif(i.title, ''), excluded.title),
       state = CASE WHEN ${again} THEN 'waiting' ELSE i.state END, tries = CASE WHEN ${again} THEN 0 ELSE i.tries END, waiting_since = CASE WHEN ${again} THEN now() ELSE i.waiting_since END,
+      words_since = CASE WHEN ${over} THEN now() ELSE i.words_since END, out_why = CASE WHEN ${over} THEN NULL ELSE i.out_why END,
       decided_at = CASE WHEN ${again} THEN NULL ELSE i.decided_at END, decided_by = CASE WHEN ${again} THEN NULL ELSE i.decided_by END`;
   return fresh.length;
+}
+
+/** What the check of refused answers may have: refusals the game confirmed as the report came in, those our own records have (passed on by us), and reports from before that was noted. */
+const PROVED = (db: Db) => db`refusal_checked IS DISTINCT FROM false`;
+/** "My answer was right" where no game was asked. While the words of players are read, it is no refusal but a claim: a person looks at it, and that check never gets it. */
+async function takeUnproved(tx: Db): Promise<number> {
+  const rows = await tx<Array<WordItem & { id: string; typed: string }>>`
+    UPDATE game_reports SET read_at = now() WHERE id IN (SELECT id FROM game_reports WHERE read_at IS NULL AND kind = 'answer_right' AND NOT ${PROVED(tx)} AND typed IS NOT NULL ORDER BY created_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)
+    RETURNING id, game, coalesce(shelf, ${NO_ITEM}) AS shelf, about AS item_id, typed`;
+  if (rows.length === 0) return 0;
+  await tx`
+    INSERT INTO harness.report_items AS i (game, shelf, item_id, title, kinds, players, first_at, last_at, waiting_since)
+    SELECT k.game, k.shelf, k.item_id, ${titleOf(tx)}, ARRAY['answer_right'], greatest(count(DISTINCT coalesce(r.user_id, r.guest_id)), 1)::int, min(r.created_at), max(r.created_at), now()
+      FROM jsonb_to_recordset(${tx.json(rows as never)}) AS k(id uuid, game text, shelf text, item_id text) JOIN game_reports r ON r.id = k.id GROUP BY 1, 2, 3
+    ON CONFLICT (game, shelf, item_id) DO UPDATE SET players = greatest(i.players, excluded.players), last_at = greatest(i.last_at, excluded.last_at), kinds = CASE WHEN 'answer_right' = ANY(i.kinds) THEN i.kinds ELSE i.kinds || excluded.kinds END`;
+  await tx`INSERT INTO harness.report_complaints (game, shelf, item_id, report_id, class, route, why, name)
+    SELECT k.game, k.shelf, k.item_id, k.id, 'answer_refused', 'person', ${UNCHECKED}, k.typed FROM jsonb_to_recordset(${tx.json(rows as never)}) AS k(id uuid, game text, shelf text, item_id text, typed text) ON CONFLICT DO NOTHING`;
+  return rows.length;
 }
 
 /**
@@ -215,33 +267,44 @@ async function openKinds(tx: Db, r: ItemRow): Promise<ItemKind[]> {
   return row!.wrote ? [...r.kinds, 'other'] : r.kinds;
 }
 
+/** What stays open when both checkers call it right, as long as nobody reads the words; then each complaint says so for itself. */
+const left = async (tx: Db, r: ItemRow, bank: boolean): Promise<string | null> => (await wordsOn(tx) ? null : leftOver(await openKinds(tx, r), bank));
+
+/** The games whose refused answers are checked every day. A choice of answers is never refused. */
+const typedGame = (r: WordItem, bank: boolean) => !bank && r.shelf !== 'kickoff' && r.shelf !== 'bank' && (GAME_CHECKS[homeOf(r.game, r.shelf, r.item_id)]?.typed?.length ?? 0) > 0;
+/** Who can answer what is said of these items. */
+async function reachOf(tx: Db, items: readonly WordItem[]): Promise<ReachOf> {
+  const banks = await bankIds(tx, items);
+  return (r) => { const bank = banks.has(wordKey(r)); return { bank, typed: typedGame(r, bank), why: forPerson(['question_wrong'], r.shelf, bank) }; };
+}
+
 // ── questions of the bank: the Question Checker's ──────────────────────────
 
 /** The bank question behind an item, where there is one: itself, or the one its Kick Off copy was made from. */
-async function bankIds(db: Db, rows: readonly ItemRow[]): Promise<Map<string, string>> {
+async function bankIds(db: Db, rows: readonly WordItem[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const own = rows.filter((r) => r.shelf === 'bank' || r.shelf === 'types');
   if (own.length > 0) {
     const ids = own.map((r) => r.item_id).filter((id) => z.string().uuid().safeParse(id).success);
     const asked = new Set((await db<Array<{ id: string }>>`SELECT id FROM questions WHERE id = ANY(${ids}::uuid[]) AND type IN ('mcq_single', 'true_false')`).map((q) => q.id));
-    for (const r of own) if (asked.has(r.item_id)) out.set(keyOf(r), r.item_id);
+    for (const r of own) if (asked.has(r.item_id)) out.set(wordKey(r), r.item_id);
   }
   const copies = rows.filter((r) => r.shelf === 'kickoff');
   if (copies.length > 0) {
     const ids = copies.map((r) => r.item_id);
     const found = await db<Array<{ id: string; pool: string; stat: string }>>`
       SELECT id, pool, stat FROM (SELECT q.id, ${kickOffPoolId(sql`q.id`)} AS pool, ${kickOffStatPoolId(sql`q.id`)} AS stat FROM questions q WHERE q.type = 'mcq_single') x WHERE pool = ANY(${ids}::text[]) OR stat = ANY(${ids}::text[])`;
-    for (const r of copies) { const q = found.find((f) => f.pool === r.item_id || f.stat === r.item_id); if (q) out.set(keyOf(r), q.id); }
+    for (const r of copies) { const q = found.find((f) => f.pool === r.item_id || f.stat === r.item_id); if (q) out.set(wordKey(r), q.id); }
   }
   return out;
 }
 
 /** What waited too long: a person's, and nobody else's any more. */
-const late = () => sql`coalesce(waiting_since, first_at) < now() - make_interval(days => ${CHECKER_DAYS})`;
+const late = (days: number) => sql`coalesce(waiting_since, first_at) < now() - make_interval(days => ${days})`;
 
 /** Held until the night's step ends, so that a person who decides meanwhile has the last word; one being decided now is left out. */
-const waiting = (db: Db, limit: number) => db<ItemRow[]>`
-  SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND NOT ${late()} ORDER BY least(players, 2) DESC, tries, players DESC, first_at LIMIT ${limit} FOR UPDATE SKIP LOCKED`;
+const waiting = (db: Db, limit: number, days: number) => db<ItemRow[]>`
+  SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND NOT ${late(days)} ORDER BY least(players, 2) DESC, tries, players DESC, first_at LIMIT ${limit} FOR UPDATE SKIP LOCKED`;
 
 interface BankQuestion { status: string; live: boolean; title: string; picture: boolean; doubts: number; askedAt: Date | null; offAt: Date | null; offReason: string | null; objections: string | null; kept: boolean; agreed: boolean; copied: boolean }
 /**
@@ -290,18 +353,24 @@ export async function handToChecker(tx: Db, rows: readonly ItemRow[], banks: Rea
 }
 
 /** What has waited too long goes to a person, the oldest first: the checker is off, the money is spent, or too much was reported. */
-async function lateToPerson(tx: Db): Promise<void> {
+async function lateToPerson(tx: Db, days: number, withReaders: boolean): Promise<void> {
+  if (withReaders) {
+    const rows = await tx<ItemRow[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND ${late(days)}
+      ORDER BY coalesce(waiting_since, first_at) LIMIT ${LATE_AT_ONCE} FOR UPDATE SKIP LOCKED`;
+    for (const r of rows) await settleItem(tx, r, 'person', tooLate(days));
+    return;
+  }
   await tx`
-    UPDATE harness.report_items SET state = 'person', said = ${TOO_LATE}, round_id = NULL, decided_at = now(), decided_by = NULL
-     WHERE (game, shelf, item_id) IN (SELECT game, shelf, item_id FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND ${late()}
+    UPDATE harness.report_items SET state = 'person', said = ${tooLate(days)}, round_id = NULL, decided_at = now(), decided_by = NULL
+     WHERE (game, shelf, item_id) IN (SELECT game, shelf, item_id FROM harness.report_items WHERE state = 'waiting' AND decided_at IS NULL AND ${late(days)}
                                        ORDER BY coalesce(waiting_since, first_at) LIMIT ${LATE_AT_ONCE} FOR UPDATE SKIP LOCKED)`;
 }
 
 type Handed = ItemRow & { late: boolean };
 /** What was handed to the Question Checker and waits for its word. */
-const handedOn = (tx: Db) => tx<Handed[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late()} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
+const handedOn = (tx: Db, days: number) => tx<Handed[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late(days)} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
 /** What it has said since of these. */
-async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<string, string>): Promise<void> {
+async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<string, string>, days: number): Promise<void> {
   for (const r of rows) {
     const q = await bankQuestion(tx, banks.get(keyOf(r)), r);
     const since = (at: Date | null | undefined) => Boolean(at && at > r.asked_at!);
@@ -310,10 +379,10 @@ async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<
     else if (q.picture || !q.copied) await settleItem(tx, r, 'person', q.picture ? NO_PICTURES : OTHER_WORDS);
     // It had its turn and nobody objects: that alone is no yes.
     else if (since(q.askedAt) && q.doubts === 0) {
-      const left = q.agreed ? leftOver(await openKinds(tx, r), true) : 'Not both checkers could say that it is right';
-      await settleItem(tx, r, left ? 'person' : 'fine', left ?? 'Both checkers call it right');
+      const open = q.agreed ? await left(tx, r, true) : 'Not both checkers could say that it is right';
+      await settleItem(tx, r, open ? 'person' : 'fine', open ?? RIGHT);
     } else if (since(q.askedAt) && q.doubts >= 3) await settleItem(tx, r, 'person', q.objections ?? 'The checkers do not agree about it');
-    else if (r.late) await settleItem(tx, r, 'person', q.objections ?? TOO_LATE);
+    else if (r.late) await settleItem(tx, r, 'person', q.objections ?? tooLate(days));
   }
 }
 
@@ -371,7 +440,7 @@ async function tooDear(db: Db, since: Date): Promise<boolean> {
 }
 
 /** Orders the next round, when none is open and neither the night's number nor the day's money is used up. */
-async function startRound(tx: Db, rows: readonly ItemRow[], now: Date, since: Date): Promise<number> {
+async function startRound(tx: Db, rows: readonly ItemRow[], now: Date, since: Date, said: ReadonlyMap<string, Complaint[]> | null): Promise<number> {
   const [state] = await tx<Array<{ open: boolean; tonight: number; active: number; paused: boolean }>>`
     SELECT coalesce(bool_or(status = 'checking'), false) AS open, coalesce(sum(jsonb_array_length(asked)) FILTER (WHERE created_at >= ${since}), 0)::int AS tonight,
            (SELECT count(*)::int FROM harness.agents WHERE slug = ANY(${CHECKERS.map((c) => c.slug)}::text[]) AND status = 'active') AS active, coalesce((SELECT paused FROM harness.settings LIMIT 1), false) AS paused
@@ -393,7 +462,8 @@ async function startRound(tx: Db, rows: readonly ItemRow[], now: Date, since: Da
     const id = keyOf(r);
     const order = optionOrder(id, salt).filter((i) => i < 2);
     asked.push({ id, hash: hashOf(text), order, correctIndex: 0, game: r.game, shelf: r.shelf });
-    questions.push({ id, category: place?.name ?? r.game, question: text, options: Object.fromEntries(order.map((o, i) => [LETTERS[i], OPTIONS[o]])), otherLanguages: {} });
+    const claim = claimOf(said?.get(id), item);
+    questions.push({ id, category: place?.name ?? r.game, question: claim ? `${text}\n${claim}` : text, options: Object.fromEntries(order.map((o, i) => [LETTERS[i], OPTIONS[o]])), otherLanguages: {} });
     await tx`UPDATE harness.report_items SET title = ${item.title.trim().slice(0, 600)} WHERE ${same(r)}`;
   }
   if (asked.length === 0) return 0;
@@ -428,13 +498,12 @@ async function markBad(tx: Db, game: string, shelf: ShelfKey, item: ShelfItem, k
 }
 
 /** Pure: what a round says of one item. Out only when two makers' checkers both name a fault, each with evidence. */
-export function wordOf(judged: ReadonlyArray<{ checker: string; model: string | null } & Judged>, standing: boolean, kinds: readonly ItemKind[]): { state: ItemState; said: string } {
+export function wordOf(judged: ReadonlyArray<{ checker: string; model: string | null } & Judged>, standing: boolean, /** What stays open when both call it right. */ left: string | null): { state: ItemState; said: string } {
   const objects = judged.filter((j) => j.verdict !== 'ok' && j.verdict !== 'unsure');
   if (objects.length >= CHECKERS.length && !standing) return { state: 'out', said: reasonOf(judged) };
   if (objects.length > 0) return { state: 'person', said: reasonOf(judged) };
   if (judged.some((j) => j.verdict === 'unsure')) return { state: 'person', said: 'The checkers could not find out' };
-  const left = leftOver(kinds, false);
-  return left ? { state: 'person', said: left } : { state: 'fine', said: 'Both checkers call it right' };
+  return left ? { state: 'person', said: left } : { state: 'fine', said: RIGHT };
 }
 
 /** Gives every row words to be known by: the item's own, or its id when HQ has it no more. */
@@ -474,7 +543,7 @@ async function settleRound(round: Round): Promise<void> {
       if (!item) { await settleItem(tx, r, 'gone', 'It is no longer in the game'); continue; }
       // Changed while it was asked about, or left out by a checker: the answers do not count.
       if (hashOf(statement(item, placeOf(a.game, a.shelf, item)?.about ?? '')) !== a.hash || by.some((b) => !b.of.has(a.id))) { await again(r, 'It changed, or a checker left it out'); continue; }
-      let { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, await openKinds(tx, r));
+      let { state, said } = wordOf(by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(a, twoWay(a, b.of.get(a.id))) })), standing, await left(tx, r, false));
       // Whoever marks it this very moment waits for this row, and then takes the Bad mark back (marked).
       const who = state === 'out' ? await calledFine(tx, r) : null;
       if (who) [state, said] = ['person', `${who} called it fine, and both checkers object. ${said}`];
@@ -487,6 +556,24 @@ async function settleRound(round: Round): Promise<void> {
   });
 }
 
+// ── the words of players ───────────────────────────────────────────────────
+
+/** Takes in what the readers said, opens what has to be answered, and orders what is missing. */
+async function wordsStep(tx: Db): Promise<number> {
+  const reach = (rows: readonly WordItem[]) => reachOf(tx, rows), since = await wordsSince(tx);
+  await takeUnproved(tx);
+  await notePressed(tx, reach, since);
+  await takeReadings(tx, reach);
+  await openAgain(tx);
+  // Of what was opened just now too, before anything decides about it.
+  await notePressed(tx, reach, since);
+  return askReaders(tx, since, async (r) => {
+    const item = await readItem(r.game, r.shelf as ShelfKey, r.item_id).catch(() => null);
+    const [row] = item?.title ? [] : await tx<Array<{ title: string }>>`SELECT title FROM harness.report_items WHERE ${same(r as ItemRow)}`;
+    return { title: item?.title ?? row?.title ?? '', item };
+  });
+}
+
 // ── what HQ shows and the answer check fetches ─────────────────────────────
 
 export const answersQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(200) });
@@ -495,7 +582,9 @@ export const answersReadSchema = z.object({ ids: z.array(z.string().uuid()).min(
 const REPORTS_PAGE = 25;
 export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone']).optional() });
 export type ReportsQuery = z.infer<typeof reportsQuerySchema>;
-export const closeReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200) }).strict();
+export const closeReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200),
+  /** The reports the person was shown, by the ids the list gives them. Only these are closed. (An older HQ does not say.) */
+  reports: z.array(z.string().uuid()).max(1_000).optional() }).strict();
 export type CloseReport = z.infer<typeof closeReportSchema>;
 
 export interface ReportedAnswer { id: string; game: string; place: string; context: string; round: number | null; itemId: string | null; version: string | null; typed: string; subject: string | null; locale: string | null; players: number; at: string; ids: string[] }
@@ -503,13 +592,15 @@ export interface ReportedAnswer { id: string; game: string; place: string; conte
 export const playerReports = {
   /**
    * "My answer was right", the same answer to the same question once. The answer check fetches these and says which it has,
-   * until none is left: all ids of one answer to it fit in one call back.
+   * until none is left: all ids of one answer to it fit in one call back. While the words of players are read, only refusals that are
+   * proved (PROVED): the rest is a person's (takeUnproved).
    */
   async answers(limit: number): Promise<{ answers: ReportedAnswer[] }> {
+    const only = await wordsOn() ? sql`AND ${PROVED(sql)}` : sql``;
     const rows = await sql<Array<Omit<ReportedAnswer, 'at'> & { at: Date }>>`
       SELECT (array_agg(id ORDER BY created_at))[1] AS id, game, min(place) AS place, min(context) AS context, min(round)::int AS round, max(CASE WHEN shelf = 'boards' THEN split_part(item_id, ':', 1) ELSE item_id END) AS "itemId", max(content_version) AS version, min(typed) AS typed, max(subject) AS subject,
              min(locale) AS locale, count(DISTINCT coalesce(user_id, guest_id))::int AS players, min(created_at) AS at, array_agg(id) AS ids
-        FROM (SELECT * FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL ORDER BY created_at LIMIT ${BATCH}) r
+        FROM (SELECT * FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL ${only} ORDER BY created_at LIMIT ${BATCH}) r
        GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL THEN round END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
   },
@@ -520,13 +611,16 @@ export const playerReports = {
 
   /** For the page of refused answers: how much came in, what waits and what was spent. The rows are `list`. */
   async summary() {
+    // A refused answer found in the words is there twice.
+    const passedOn = sql`coalesce(starts_with(source_ref, 'words:'), false)`;
     const [counts] = await sql<Array<{ week: number; players: number; answers: number; old: number }>>`
-      SELECT count(*) FILTER (WHERE created_at > now() - interval '7 days')::int AS week, count(DISTINCT coalesce(user_id, guest_id)) FILTER (WHERE created_at > now() - interval '7 days')::int AS players,
-             count(*) FILTER (WHERE kind = 'answer_right' AND read_at IS NULL)::int AS answers, count(*) FILTER (WHERE source_ref IS NOT NULL)::int AS old FROM game_reports`;
+      SELECT count(*) FILTER (WHERE created_at > now() - interval '7 days' AND NOT ${passedOn})::int AS week, count(DISTINCT coalesce(user_id, guest_id)) FILTER (WHERE created_at > now() - interval '7 days')::int AS players,
+             count(*) FILTER (WHERE kind = 'answer_right' AND read_at IS NULL)::int AS answers, count(*) FILTER (WHERE source_ref IS NOT NULL AND NOT ${passedOn})::int AS old FROM game_reports`;
     const states = await sql<Array<{ state: ItemState; n: number }>>`SELECT state, count(*)::int AS n FROM harness.report_items GROUP BY 1`;
     return {
       on: makerIsOn(REPORT_READER), week: counts!.week, players: counts!.players, answersWaiting: counts!.answers, oldTaken: counts!.old,
       states: Object.fromEntries(states.map((s) => [s.state, s.n])), spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
+      words: { on: await wordsOn(), notAbout: await notAboutContent(), ...await readersToday() },
     };
   },
 
@@ -534,32 +628,50 @@ export const playerReports = {
   async list({ page, state }: ReportsQuery) {
     const where = state ? sql`WHERE state = ${state}` : sql``;
     const [{ total }] = await sql<[{ total: number }]>`SELECT count(*)::int AS total FROM harness.report_items ${where}`;
-    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ItemKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; comments: string[]; picked: { right: number; wrong: number; all: number } | null }>>`
+    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ItemKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; comments: Array<{ comment: string; place: string; context: string }>; out: boolean; complaints: Array<{ class: WordClass; english: string | null; name: string | null; language: string | null; open: boolean; place: string | null; context: string | null }>; picked: { right: number; wrong: number; all: number } | null }>>`
       SELECT game, shelf, item_id AS "itemId", kinds, players, state, title, said, last_at AS "lastAt",
-             ARRAY(SELECT r.comment FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, ${NO_ITEM}) = i.shelf AND r.comment IS NOT NULL ORDER BY r.created_at DESC LIMIT 3) AS comments,
+             (SELECT coalesce(jsonb_agg(c), '[]') FROM (SELECT r.comment, r.place, r.context FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, ${NO_ITEM}) = i.shelf AND r.comment IS NOT NULL ORDER BY r.created_at DESC LIMIT 3) c) AS comments,
+             out_why IS NOT NULL AS out,
+             (SELECT coalesce(jsonb_agg(jsonb_build_object('class', c.class, 'english', c.english, 'name', c.name, 'language', c.language, 'open', c.closed_at IS NULL, 'place', r.place, 'context', r.context) ORDER BY c.closed_at IS NOT NULL, c.created_at DESC, c.n), '[]')
+                FROM (SELECT * FROM harness.report_complaints x WHERE x.game = i.game AND x.shelf = i.shelf AND x.item_id = i.item_id AND x.n > 0 AND x.class <> 'unread' ORDER BY x.closed_at IS NOT NULL, x.created_at DESC, x.n LIMIT 6) c LEFT JOIN game_reports r ON r.id = c.report_id) AS complaints,
              CASE WHEN 'strange' = ANY(kinds) THEN (SELECT jsonb_build_object('right', max(n) FILTER (WHERE o = (p.payload->>'correctIndex')::int + 1), 'wrong', max(n) FILTER (WHERE o <> (p.payload->>'correctIndex')::int + 1), 'all', sum(n))
                FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id CROSS JOIN LATERAL unnest(c.picks) WITH ORDINALITY u(n, o) WHERE p.game = 'zone_match' AND p.item_id = i.item_id HAVING sum(n) > 0) END AS picked
         FROM harness.report_items i ${where}
        ORDER BY CASE state WHEN 'person' THEN 0 WHEN 'out' THEN 1 WHEN 'asked' THEN 2 WHEN 'waiting' THEN 3 ELSE 4 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
+    // Everything that is open, however much, whether or not an AI reads it: a person closes only what they were shown.
+    const open = await outstandingOf(sql, items.map((i) => ({ game: i.game, shelf: i.shelf, item_id: i.itemId })), await wordsSince());
+    // Players of a match are people: their names are not shown beside what somebody says of them.
+    const names = await namesIn(sql, items.flatMap((i) => [...i.comments, ...i.complaints].filter(isMatch).map((c) => c.context!)));
     return {
       total, page, pageSize: REPORTS_PAGE,
-      items: items.map((i) => ({ ...i, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
+      items: items.map((i) => ({ ...i, comments: i.comments.map((c) => forPeople(c.comment, names.get(c.context))!), complaints: i.complaints.map(({ place: _place, context, ...c }) => ({ ...c, name: context && forPeople(c.name, names.get(context)), english: context && forPeople(c.english, names.get(context)) })),
+        outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
     };
   },
 
-  /** "It is fine": a person closes a row of the list, whatever it is about. */
-  async fine({ game, shelf, itemId }: CloseReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string }> {
+  /** "It is fine": a person closes the reports they were shown, and with the last of them the row of the list, whatever it is about. `left`: what is open still. */
+  async fine({ game, shelf, itemId, reports }: CloseReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string; left?: number }> {
     const me = await hqService.actingMember(userId);
     const games = [game, homeOf(game, shelf, itemId)];
-    // Their own Bad mark would still keep it out of the game.
+    const item = { game, shelf, item_id: itemId };
     return await sql.begin(async (t) => {
       const tx = t as unknown as Db;
-      await tx`DELETE FROM harness.content_marks WHERE member_id = ${me.id} AND mark = 'bad' AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${games}::text[])`;
-      await playerReports.marked(games, shelf, itemId, 'good', me.name, tx);
-      const [row] = await tx<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
+      const read = async () => (await tx<Array<{ state: ItemState; said: string; out_why: string | null }>>`SELECT state, said, out_why FROM harness.report_items WHERE ${same(item as ItemRow)} FOR UPDATE`)[0];
+      const row = await read();
       if (!row) throw new NotFoundError('Report not found');
-      return { ...row };
-    }) as { state: ItemState; said: string };
+      // An older HQ names no reports. While nobody reads the words it closes the row as it always did, and answers none of them.
+      const left = reports || await wordsOn(tx) ? await coverBy(tx, item, reports ?? [], me.name, await wordsSince(tx)) : 0;
+      if (left > 0) return { state: row.state, said: row.said, left };
+      // Out of the game already: what they have done is the rest that players said, and out it stays.
+      if (row.out_why !== null) await tx`UPDATE harness.report_items SET state = 'out', said = out_why, out_why = NULL, round_id = NULL, decided_at = now(), decided_by = ${me.name} WHERE ${same(item as ItemRow)}`;
+      else {
+        // Their own Bad mark would still keep it out of the game.
+        await tx`DELETE FROM harness.content_marks WHERE member_id = ${me.id} AND mark = 'bad' AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${games}::text[])`;
+        await playerReports.marked(games, shelf, itemId, 'good', me.name, reports, tx);
+      }
+      const now = (await read())!;
+      return { state: now.state, said: now.said };
+    }) as { state: ItemState; said: string; left?: number };
   },
 
   /** Needs no agent and no switch. Who wrote a report and their words go after a while, read or not. That something was said of an item stays, and is still read; an old report is not copied again. */
@@ -569,57 +681,83 @@ export const playerReports = {
              read_at = CASE WHEN kind = 'answer_right' OR context = 'rating' THEN coalesce(read_at, now()) ELSE read_at END
        WHERE id IN (SELECT id FROM game_reports WHERE stored_at < now() - make_interval(days => ${FORGET_DAYS}) AND (user_id IS NOT NULL OR guest_id IS NOT NULL OR typed IS NOT NULL OR comment IS NOT NULL)
                      ORDER BY stored_at LIMIT ${BATCH} FOR UPDATE SKIP LOCKED)`;
+    await forgetReadings(FORGET_DAYS, BATCH);
     await sql`DELETE FROM game_reports WHERE id IN (SELECT id FROM game_reports WHERE created_at < now() - make_interval(days => ${KEEP_DAYS}) AND source_ref IS NULL LIMIT ${BATCH})`;
     return count;
   },
 
-  /** A person's word on an item (a Good or Bad mark, wherever in HQ it was given) settles what players said of it. */
-  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string, db: Db = sql): Promise<void> {
-    await db`
-      UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, said = ${mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`}, round_id = NULL, decided_at = now(), decided_by = ${by}
-       WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[]))`;
+  /**
+   * A person's word on an item (a Good or Bad mark, wherever in HQ it was given) answers the reports they were shown with it (`seen`), and
+   * settles the item when nothing else is open. Elsewhere in HQ no reports are shown, so there it answers none: it settles the item
+   * while nobody reads the words, as it always did, and otherwise only what nothing is open of.
+   */
+  async marked(games: readonly string[], shelf: string, itemId: string, mark: 'good' | 'bad', by: string, seen?: readonly string[], db?: Db): Promise<void> {
+    if (!db) return await sql.begin(async (t) => playerReports.marked(games, shelf, itemId, mark, by, seen, t as unknown as Db)) as unknown as Promise<void>;
+    const byName = seen !== undefined || await wordsOn(db), since = await wordsSince(db);
+    const items = await db<Array<WordItem & { state: ItemState }>>`
+      SELECT game, shelf, item_id, state FROM harness.report_items WHERE shelf = ${shelf} AND item_id = ${itemId} AND (shelf = 'duel' OR game = ANY(${[...games]}::text[])) ORDER BY game FOR UPDATE`;
+    const said = mark === 'bad' ? `${by} called it wrong` : `${by} called it fine`;
+    for (const item of items) {
+      const left = byName ? await coverBy(db, item, seen ?? [], by, since) : 0;
+      // What is open stays open: with whoever has it, and out of the game when that is what the person said.
+      if (left > 0 && ['waiting', 'asked', 'person'].includes(item.state)) await db`UPDATE harness.report_items SET out_why = ${mark === 'bad' ? said : null} WHERE ${same(item as ItemRow)}`;
+      else await db`UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, out_why = NULL, said = ${said}, round_id = NULL, decided_at = now(), decided_by = ${by} WHERE ${same(item as ItemRow)}`;
+    }
     // Any bad mark keeps an item out of a game: a person who calls it fine takes the reader's own back.
     if (mark === 'good') await db`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
   },
 
-  /** The loop's step. What was asked is settled at any hour; reading and asking is for the night, on one server at a time. */
+  /**
+   * The loop's step, on one server at a time. What was asked is settled at any hour, and asking the checkers is for the night.
+   * Reading is for the night too, unless the words of players are read: then it goes on all day, and so does what needs no checker.
+   */
   async runDue(now = new Date()): Promise<void> {
     const open = await sql<Round[]>`SELECT id, number, asked, created_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS old FROM harness.content_rounds WHERE game = ${GAME} AND status = 'checking'`;
     for (const round of open) await settleRound(round).catch((err: unknown) => logger.warn({ err, round: round.number }, 'Report Reader round not settled'));
     const { night, since } = nightOf(now);
-    if (!night || !makerIsOn(REPORT_READER)) return;
+    if (!makerIsOn(REPORT_READER) || (!night && !(await wordsOn()))) return;
     try {
       await sql.begin(async (t: TransactionSql) => {
         const tx = t as unknown as Db;
         await tx`SET LOCAL statement_timeout = '30s'`;
         const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${REPORT_READER})) AS got`;
         if (!lock!.got) return;
-        const [first] = await tx<Array<{ yes: boolean }>>`SELECT NOT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${REPORT_READER} AND last_ok_at >= ${since}) AS yes`;
-        const old = first!.yes ? await takeOld(tx) : 0;
-        const read = await groupReports(tx);
+        const withReaders = await wordsOn(tx);
+        const days = withReaders ? CHECKER_DAYS_WITH_READERS : CHECKER_DAYS;
+        const [row] = await tx<Array<{ yes: boolean }>>`SELECT NOT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${REPORT_READER} AND last_ok_at >= ${since}) AS yes`;
+        const first = night && row!.yes;
+        const old = first ? await takeOld(tx) : 0;
+        const read = await groupReports(tx, BATCH, withReaders);
         // Off unless somebody switches it on: the first fourteen it would have taken were all right, only hard.
         const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
-        const strange = first!.yes && wanted!.on ? await takeStrange(tx) : 0;
-        await lateToPerson(tx);
-        const before = await handedOn(tx);
-        const all = await waiting(tx, 200);
+        const strange = first && wanted!.on ? await takeStrange(tx) : 0;
+        const readings = withReaders ? await wordsStep(tx) : 0;
+        await lateToPerson(tx, days, withReaders);
+        const before = await handedOn(tx, days);
+        const all = await waiting(tx, 200, days);
         const banks = await bankIds(tx, [...before, ...all]);
+        const said = withReaders ? await complaintsOf(tx, all) : null;
+        const reading = await readingState(tx, said ? all : [], await wordsSince(tx));
+        const stood = new Map(said ? (await tx<Array<WordItem & { since: Date | null; out: string | null }>>`SELECT game, shelf, item_id, coalesce(waiting_since, first_at) AS since, out_why AS out FROM harness.report_items WHERE state = 'waiting'`).map((i) => [wordKey(i), i]) : []);
         const ask: ItemRow[] = [], bank: ItemRow[] = [];
         for (const r of all) {
-          const isBank = banks.has(keyOf(r));
-          const why = forPerson(r.kinds, r.shelf, isBank);
-          if (why) await settleItem(tx, r, 'person', why, (await readItem(r.game, r.shelf, r.item_id).catch(() => null))?.title);
-          else (isBank ? bank : ask).push(r);
+          const isBank = banks.has(keyOf(r)), key = keyOf(r);
+          const why = said ? null : forPerson(r.kinds, r.shelf, isBank);
+          const next = said ? nextOf(said.get(key)!, { ...(reading.get(key) ?? { reading: false, unread: false }), strange: r.kinds.includes('strange'), since: stood.get(key)?.since ?? null, outWhy: stood.get(key)?.out ?? null, night })
+            : why ? { state: 'person' as const, said: why } : { state: 'check' as const, said: '' };
+          if (next.state === 'wait' || next.state === 'later') continue;
+          if (next.state === 'check') (isBank ? bank : ask).push(r);
+          else await settleItem(tx, r, next.state, next.said, (await readItem(r.game, r.shelf, r.item_id).catch(() => null))?.title);
         }
-        const asked = await startRound(tx, ask, now, since);
+        const asked = night ? await startRound(tx, ask, now, since, said) : 0;
         await nameItems(tx);
         // The Question Checker holds the questions of a round too, in another order: one after the other, so that neither has to be broken off.
         // What takes long is done by now, so that it is not kept waiting.
         await tx`SELECT pg_advisory_xact_lock(hashtext('harness_content_round'))`;
-        await settleHanded(tx, before, banks);
-        const handed = await handToChecker(tx, bank, banks, since);
+        await settleHanded(tx, before, banks, days);
+        const handed = night ? await handToChecker(tx, bank, banks, since) : 0;
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;
-        if (first!.yes || read + handed + asked > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports${strange ? `, took ${strange} ${strange === 1 ? 'question' : 'questions'} with strange answers` : ''}. Asked the checkers about ${handed + asked} items.` }, now, tx);
+        if (first || read + handed + asked + readings > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports${strange ? `, took ${strange} ${strange === 1 ? 'question' : 'questions'} with strange answers` : ''}. Asked the checkers about ${handed + asked} items${readings ? `, and the readers about the words of ${readings}` : ''}.` }, now, tx);
       });
     } catch (error) {
       await reportMaker(REPORT_READER, { event: 'end', result: 'failed', says: 'It stopped on an error. Nothing was changed.' }, now);

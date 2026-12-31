@@ -14,6 +14,12 @@ export type UpdateHarnessSettingsBody = z.infer<typeof updateHarnessSettingsBody
 
 /** The policies the CMS may change, with the values each accepts. */
 export const EDITABLE_POLICIES = {
+  // Kick Off copies held against the question bank (harness.kick-off-copies.ts): the switch, how many may go off in 24 hours, and how many that only read differently the daily check reads first.
+  'copies.mode': z.enum(['off', 'dry', 'on']),
+  'copies.most': z.number().int().min(0).max(500),
+  // From when the 24 hours count, set by a person who allows as many again; a time to come counts as the moment it was set; empty: always the last 24 hours.
+  'copies.count_from': z.union([z.literal(''), z.string().datetime({ offset: true })]),
+  'copies.checks_per_day': z.number().int().min(0).max(200),
   'classic.release_status': z.enum(['draft', 'published']),
   'classic.brief_size': z.number().int().min(1).max(50),
   'classic.max_open_briefs_per_category': z.number().int().min(1).max(20),

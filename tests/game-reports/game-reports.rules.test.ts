@@ -63,18 +63,18 @@ describe('what becomes of a reported item', () => {
     expect(forPerson(['question_wrong', 'other'], 'days', false)).toBeNull();
   });
   it('goes out only when two makers’ checkers both call it wrong', () => {
-    expect(wordOf([said('wrong'), said('wrong', 'claude')], false, ['question_wrong']).state).toBe('out');
-    expect(wordOf([said('wrong'), said('wrong', 'claude')], true, ['question_wrong']).state).toBe('person');
-    expect(wordOf([said('wrong'), said('ok', 'claude')], false, ['question_wrong']).state).toBe('person');
-    expect(wordOf([said('unsure'), said('ok', 'claude')], false, ['question_wrong']).state).toBe('person');
-    expect(wordOf([said('ok'), said('ok', 'claude')], false, ['question_wrong']).state).toBe('fine');
+    expect(wordOf([said('wrong'), said('wrong', 'claude')], false, null).state).toBe('out');
+    expect(wordOf([said('wrong'), said('wrong', 'claude')], true, null).state).toBe('person');
+    expect(wordOf([said('wrong'), said('ok', 'claude')], false, null).state).toBe('person');
+    expect(wordOf([said('unsure'), said('ok', 'claude')], false, null).state).toBe('person');
+    expect(wordOf([said('ok'), said('ok', 'claude')], false, null).state).toBe('fine');
   });
   it('keeps a picture or a translation open when the English words are right', () => {
     expect(leftOver(['picture_or_name_wrong'], true)).toContain('picture');
     expect(leftOver(['translation_wrong'], false)).toContain('translations');
     expect(leftOver(['translation_wrong'], true)).toBeNull();
     expect(leftOver(['question_wrong', 'other'], true)).toContain('read it');
-    expect(wordOf([said('ok'), said('ok', 'claude')], false, ['picture_or_name_wrong']).state).toBe('person');
+    expect(wordOf([said('ok'), said('ok', 'claude')], false, leftOver(['picture_or_name_wrong'], false)).state).toBe('person');
   });
   it('shows a checker which answer is ours, and which are wrong on purpose', () => {
     const text = statement({ title: 'Who captained North Field?', tags: ['easy'], lines: [{ text: 'Milo Vantar', mark: 'right' }, { text: 'Teo Grana', mark: 'wrong' }] }, 'Four options');

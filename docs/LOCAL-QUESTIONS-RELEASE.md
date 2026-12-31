@@ -11,7 +11,7 @@ question has passed the country's gate.
 | Step | Do | Look at, before the next step |
 | --- | --- | --- |
 | 0 | Before the release: how many stand ready on the desk's shelf | The query "Ready on the shelf" below. On 31 December: 74. |
-| 1 | Backend (migrations `20261231390000`, `390100`, `390200`, `390250`, `390300`) | `/health` is well. The five migrations are in `supabase_migrations.schema_migrations`. A migration that gave up on a lock changes nothing: run the release again. The query "In the bank" below says the number of step 0, three times. |
+| 1 | Backend (migrations `20261231390000`, `390100`, `390200`, `390250`, `390300`; in the release after that `390400` and `390500`) | `/health` is well. The migrations of this release are in `supabase_migrations.schema_migrations`. A migration that gave up on a lock changes nothing: run the release again. The query "In the bank" below says the number of step 0, three times. |
 | 2 | Wait until the old backend servers are gone (up to 30 minutes) | Railway: every older deployment is "Removed". |
 | 3 | Agents: restart the one worker | `SELECT skill, seen_at FROM harness.worker_skills WHERE skill LIKE 'local_%'` has `local_line:moneyDrop`, seen in the last minutes. The next Kick Off question goes in as usual. |
 | 4 | CMS | HQ, Local: the cards open, and a decision can be taken and undone. HQ, Ask for content, Daily challenges with a country: no category is asked for. |
@@ -72,43 +72,78 @@ new server has prepared.
 
 ## The gate `spot_check` (migration `20261231390400`)
 
-The owner decided on 31 December: an editor approves ideas and campaigns; a question goes live after the regular checks, and an
-editor can take any of them out. On `local_desk.gate.<country>` = `"spot_check"` a question is open only when all of this holds:
+The owner decided on 31 December: an editor approves ideas; a question goes live after the regular checks, and an editor can
+take any of them out. On `local_desk.gate.<country>` = `"spot_check"` a question is open only when all of this holds:
 
-- the regular checks passed for exactly the text it has now, in every language (`daily_home_items.checked_version`). Any change
-  closes it at once. A question of a country alone opens again when both checkers of the Question Checker, which asks edited
-  questions again at night, call the new text right (HQ looks every half hour); one of everybody when its points are passed for
-  the new text;
-- nobody took it out. A wish for another wording closes it until there is another text that passed the checks;
+- everything a player reads of it, or is scored by, is what was checked (`daily_home_items.checked`, `harness.local_parts`): the
+  words in every language, the answers, the clue, the level, the category, and in a line-up the score, the formation, every
+  man's place, number, position and face. Any change closes it at once;
+- nobody's "no" and nobody's wish for a change stands. It stands whatever the text says by now and whoever calls it fine: only
+  "Bring it back" on the Local page (or the one who said it, by "Undo") takes it away. This holds on `wait_for_good` too;
 - no doubt and no report that the fact is wrong is open.
 
-On the Local page such a country has no pile to approve and no number: its live questions, those the editor has not looked at
-first, with "Fine, next" and "Take out". What was called fine stays in a list of its own and can still be taken out. The number
-in an editor's menu counts ideas and the questions of the other countries. Release the backend before the CMS; either order works.
+How a changed question opens again:
 
-**Before the first country goes to `spot_check`:** the questions of everybody that are about a country (about 900) are closed on
-this gate until HQ's first look in the morning after the release (05:00 to 09:00). Look first that this gives about the number of
-ready ones:
+| What was changed | What opens it |
+| --- | --- |
+| Words of a multiple choice question, in any language | Both checkers of the Question Checker call the new text right. It asks edited questions again at night. HQ looks every half hour for the countries' own questions, and every morning for those of everybody |
+| The English, the level, the answers of any other question | Its points handed in again (`harness.home_item_checks`), as before |
+| The clue, a score, a formation, a number, a position, a face, a season, or another language of a career, line-up or list | Point `a` handed in again by a person or by a script that held it against our football database. The old checks do not count for it. Until then it stays closed; the Local page counts it under "not live" |
+
+Nothing is dealt from the desk's own shelf any more. What is imported there joins the bank within half an hour, for its country
+alone, with what was checked written beside it.
+
+On the Local page a country on `spot_check` has no pile to approve and no number: its live questions, those the editor has not looked at
+first, with "Fine, next" and "Take out"; what was looked at; and what was taken out, with "Bring it back". Whoever may use the
+page sees and takes out every live question, whatever `local_desk.orders_on` says. The number in an editor's menu counts ideas
+and the questions of the other countries. Release the backend before the CMS.
+
+### Before the first country goes to `spot_check`
+
+The players' switches stay off until step 4.
+
+1. **Before the release**, write down what there is:
 
 ```sql
-SELECT h.market, h.challenge_type, count(*) AS ready, count(*) FILTER (WHERE h.checked_version = harness.local_version(q.prompt, p.payload)) AS checked_as_it_stands,
-       count(*) FILTER (WHERE harness.local_item_open(h.challenge_type, h.market, h.question_id)) AS open
-  FROM daily_home_items h JOIN questions q ON q.id = h.question_id JOIN question_payloads p ON p.question_id = q.id
- WHERE h.ready_at IS NOT NULL AND h.out_at IS NULL GROUP BY 1, 2 ORDER BY 1, 2;
+SELECT market, challenge_type, count(*) AS items, count(*) FILTER (WHERE ready_at IS NOT NULL) AS ready FROM daily_home_items WHERE out_at IS NULL GROUP BY 1, 2 ORDER BY 1, 2;
 ```
+
+2. Release. Until HQ's first look in the morning (05:00 to 09:00) the questions of everybody (about 900) are closed on `spot_check`;
+   the countries' own are open. `SELECT value FROM harness.policies WHERE key = 'home-checks.settled_on'` says the last morning it ran.
+3. After that look, ask the gate each country WILL have, not the one it has now:
+
+```sql
+SELECT h.market, h.challenge_type, count(*) AS items, count(*) FILTER (WHERE h.ready_at IS NOT NULL) AS ready,
+       count(*) FILTER (WHERE h.checked ->> 'v' = harness.local_whole(h.question_id)) AS checked_as_it_stands,
+       count(*) FILTER (WHERE harness.local_item_open_at(h.challenge_type, h.market, h.question_id, 'spot_check')) AS would_be_open
+  FROM daily_home_items h WHERE h.out_at IS NULL GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+   `items` has to be that of step 1, or more by what was made since. `ready` may be a few less than in step 1: which ones, and
+   whether each lost it for a reason, is looked at one by one (`SELECT * FROM harness.home_item_checks WHERE question_id = ...`).
+   `would_be_open` is what players would get: `ready` less what is doubted, reported or taken out.
+4. Only then the gate, then the country, the places, and last `local-content.on`.
 
 ## What the home page is told (migration `20261231390500`)
 
 `GET /api/v1/local-content/me` gives `{ "country": "tr", "games": { "moneyDrop": 1, "careerPath": 0, "missingXi": 0, "countdown": 0 } }`: of
-how many places today's set has questions of this player's own country. Everything is 0 and `country` is null for a guest, for
-a player of a country that is off, and while the switches are off (then nobody is even looked up). It is kept for ten minutes per
-player and day, so a tile can say it for that long after a country was switched off; a game's places are followed within a minute.
+how many places today's set has questions of this player's own country, never more than the game plays (a Countdown is two
+rounds). Everything is 0 and `country` is null for a guest, for a player of a country that is off, and while the switches are off
+(then nobody is even looked up). It is kept for ten minutes per player and day, so a tile can say it for that long after a
+question was taken out or a country was switched off; a game's places are followed within a minute, and a player's own set as
+soon as it is made. What stands open in a country is worked out once a minute for all its players.
+
+Measured on 31 December on a busy laptop with 1,000 questions in one country: the first morning look 1.9 s, the later ones 0.8 s,
+the half-hour round 3 ms with nothing changed and 2.4 s with all 1,000 changed; what stands open in a country at most 1.4 s, once
+a minute, and then 1 to 2 ms a player, also when nearly all are closed; a draw when nearly all are closed 0.23 s. A round
+that takes over 60 seconds is stopped and leaves nothing behind, and only one server does it at a time.
 
 ## Rollback
 
 1. `local-content.on` = `false`, every `local_desk.gate.<country>` = `"wait_for_good"`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
-3. The rollback files, the newest first: `20261231390500`, `20261231390400`, `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
+3. The rollback files, the newest first. **To take back only the gate and the home page: `20261231390500`, then `20261231390400`, and
+   STOP.** The backend then goes to the release that ended with `390300`. Going on takes the whole line and the draw away: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that
 are in the bank are archived with every word somebody corrected, those of the desk's shelf too; nothing is deleted. The shelf

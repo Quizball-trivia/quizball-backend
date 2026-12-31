@@ -1515,8 +1515,7 @@ export const dailyChallengesService = {
       : (id: string, served: Array<{ id: string; answerKeys: string[] }>) => markQuestionsServedForUser(id, served);
 
     /**
-     * The country's own questions in a chosen set, and what is written into the history of the bank: a question of the local
-     * desk's shelf is not in the bank, and who had it the draw has written down itself. `playable`: the game's own rule for what it
+     * The country's own questions in a chosen set. `playable`: the game's own rule for what it
      * can deal. `keep` marks them for an attempt that opens its items one by one, with the version it was made of.
      */
     const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<DailyItem<TType>>, { hardForHard = false, among = chosen.length, playable = () => true, keysOf }: { hardForHard?: boolean; among?: number; playable?: (item: DailyItem<TType>) => boolean; keysOf?: (item: DailyItem<TType>) => string[] } = {}) => {
@@ -1538,7 +1537,6 @@ export const dailyChallengesService = {
       const { dealt, spares } = local ?? { dealt: chosen, spares: new Map<Item, Item>() };
       return {
         dealt, spares, any: local !== null,
-        history: dealt.filter((item) => !from.get(item)?.onShelf),
         keep: <S extends object>(item: Item, shown: (x: Item) => S): S | (S & { desk: true; version: string; spare: S }) => {
           const spare = options.kept ? spares.get(item) : undefined;
           return spare ? { ...shown(item), desk: true, version: from.get(item)!.version, spare: shown(spare) } : shown(item);
@@ -1586,7 +1584,7 @@ export const dailyChallengesService = {
       );
       const country = await withCountry('mcq_single', selected, { playable, keysOf: ({ payload }) => answerKeysOf(payload.options.find((o) => o.is_correct)?.text as Json) });
       const dealt = country.any ? orderByDifficultyAscending(country.dealt, ({ row }) => row.difficulty) : selected;
-      await markQuestionsServed(userId, servedEntriesOf(country.history));
+      await markQuestionsServed(userId, servedEntriesOf(country.dealt));
       const personalBest = await personalBestPromise;
 
       const shown = ({ row, payload }: (typeof selected)[number]) => ({
@@ -1715,7 +1713,7 @@ export const dailyChallengesService = {
               .map(String)
           ))
         ),
-        markQuestionsServed(userId, servedEntriesOf(country.history, ({ payload }) => answerKeysOf(payload.team as Json))),
+        markQuestionsServed(userId, servedEntriesOf(country.dealt, ({ payload }) => answerKeysOf(payload.team as Json))),
       ]);
       markGameplay('facesLoaded');
 
@@ -1766,7 +1764,7 @@ export const dailyChallengesService = {
         { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids, hadLocallyIds: recentlyServed.local }
       );
       const country = await withCountry('countdown_list', selected, { among: COUNTDOWN_PLAYED_ROUNDS, hardForHard: true });
-      await markQuestionsServed(userId, servedEntriesOf(country.history));
+      await markQuestionsServed(userId, servedEntriesOf(country.dealt));
       const personalBest = await personalBestPromise;
 
       return {
@@ -1932,7 +1930,7 @@ export const dailyChallengesService = {
         }
       );
       const country = await withCountry('career_path', selected, { keysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json), hardForHard: true });
-      await markQuestionsServed(userId, servedEntriesOf(country.history));
+      await markQuestionsServed(userId, servedEntriesOf(country.dealt));
 
       return {
         challengeType,

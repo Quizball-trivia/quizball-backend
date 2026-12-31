@@ -1,4 +1,5 @@
-import { getOrLoadJson } from '../../core/json-cache.js';
+import { createHash } from 'node:crypto';
+import { deleteJsonCacheKeys, getOrLoadJson } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
@@ -28,9 +29,13 @@ let timer: NodeJS.Timeout | null = null;
 
 /** Whether some country gets questions of its own in this daily now. Memory only. */
 export const localQuestionsOn = (game: string, now = Date.now()): game is LocalDaily => known !== null && isLocalDaily(game) && known.games.has(game) && now - known.at < KEEP_MS;
+/** harness.local_desk_country: the desk's name of a player's country. */
+const DESK_COUNTRIES: Readonly<Record<string, string>> = { GE: 'ge', TR: 'tr', GB: 'uk', DE: 'de', ES: 'es', IT: 'it', FR: 'fr', BR: 'br', PT: 'pt', AR: 'ar', NL: 'nl' };
+export const deskCountry = (code: string | null | undefined): string | undefined => DESK_COUNTRIES[code?.trim().toUpperCase() ?? ''];
+const localCountryOn = (country: string): boolean => anyLocalQuestions() && known!.countries.has(country);
 /** Whether any daily of any country does. */
 export const anyLocalQuestions = (): boolean => Object.keys(LOCAL_DAILIES).some((game) => localQuestionsOn(game));
-export const forgetLocalSwitch = (): void => { known = null; };
+export const forgetLocalSwitch = (): void => { known = null; here.clear(); openHere.clear(); };
 
 /** What the timer does. Never called on a player's way. */
 export async function readLocalSwitch(): Promise<void> {
@@ -56,27 +61,61 @@ export function stopLocalQuestionsTimer(): void { if (timer) clearInterval(timer
 export interface LocalToday { country: string | null; games: Record<LocalDaily, number> }
 export const NO_LOCAL_TODAY: LocalToday = { country: null, games: { moneyDrop: 0, careerPath: 0, missingXi: 0, countdown: 0 } };
 const TODAY_SECONDS = 10 * 60;
+/** This server's own memory of it, also of a look-up that failed: while the shared cache or the database is away, nobody asks again for a minute. */
+const OPEN_SECONDS = 60;
+const OPEN_MS = 10_000;
+const HERE_MS = 60_000;
+const HERE_MOST = 5_000;
+const here = new Map<string, { value: LocalToday; until: number }>();
+/** Says nothing of whose it is: the shared cache writes a key it could not read into the log. */
+const todayKey = (userId: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${now.toISOString().slice(0, 10)}`).digest('hex').slice(0, 32)}`;
 
-/** For one player, kept for ten minutes and never into the next day. Promises no more than the draw could give; when it cannot be read, nothing. */
-export async function localToday(user: { id: string; country: string | null } | undefined, now = new Date()): Promise<LocalToday> {
-  const code = user?.country?.trim().toUpperCase();
-  // The database has the last word on whose country this is (harness.local_desk_country); this only spares it the others.
-  if (!user || !code || !anyLocalQuestions() || !known?.countries.has(code === 'GB' ? 'uk' : code.toLowerCase())) return NO_LOCAL_TODAY;
-  try {
-    const found = await getOrLoadJson(`local-content:me:v1:${user.id}:${code}:${now.toISOString().slice(0, 10)}`, TODAY_SECONDS, () => withStatementTimeout(async (t) => {
-      const rows = await (t as unknown as typeof sql)<Array<{ country: string; game: LocalDaily; places: number }>>`SELECT * FROM harness.local_today(${user.id}::uuid)`;
-      return { country: rows[0]?.country ?? null, games: { ...NO_LOCAL_TODAY.games, ...Object.fromEntries(rows.map((r) => [r.game, r.places])) } };
-    }, DRAW_MS));
-    // A game switched off since is off within a minute.
-    return { ...found, games: Object.fromEntries(Object.entries(found.games).map(([game, n]) => [game, localQuestionsOn(game) ? n : 0])) as LocalToday['games'] };
-  } catch (error) {
-    logger.warn({ err: error, userId: user.id }, 'How many questions of the country a player gets today could not be read');
-    return NO_LOCAL_TODAY;
-  }
+type Open = Partial<Record<LocalDaily, { places: number; soft: string[]; hard: string[] }>>;
+const openHere = new Map<string, { value: Promise<Open>; until: number }>();
+/** What stands open for a country now, game by game. The same for all its players, so it is worked out once a minute for all servers together, and by each at most once a minute, also when that fails. */
+function openIn(country: string): Promise<Open> {
+  const known = openHere.get(country);
+  if (known && known.until > Date.now()) return known.value;
+  const value = getOrLoadJson(`local-content:open:v1:${country}`, OPEN_SECONDS, () => withStatementTimeout(async (t) => {
+    const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[] }>>`SELECT * FROM harness.local_open_now(${country})`;
+    return Object.fromEntries(rows.map(({ game, ...r }) => [game, r])) as Open;
+  }, OPEN_MS));
+  value.catch(() => undefined);
+  openHere.set(country, { value, until: Date.now() + HERE_MS });
+  return value;
 }
 
-/** A question for this player, as one of the bank. `onShelf`: it stands on the local desk's own shelf, so the bank does not know its id. `version`: which text of it this is. */
-export interface LocalRow { row: QuestionContentRow; onShelf: boolean; version: string }
+/**
+ * For one player, kept for ten minutes and never into the next day. Promises no more than the draw could give, but for a question
+ * the game drops because another one of the day has the same answer; when it cannot be read, nothing.
+ */
+export async function localToday(user: { id: string; country: string | null } | undefined, now = new Date()): Promise<LocalToday> {
+  const country = deskCountry(user?.country);
+  if (!user || !country || !localCountryOn(country)) return NO_LOCAL_TODAY;
+  const key = todayKey(user.id, now);
+  let mine = here.get(key);
+  if (!mine || mine.until <= Date.now()) {
+    let value = NO_LOCAL_TODAY;
+    try {
+      const open = await openIn(country);
+      value = Object.keys(open).length === 0 ? NO_LOCAL_TODAY : await getOrLoadJson(key, TODAY_SECONDS, () => withStatementTimeout(async (t) => {
+        const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number }>>`SELECT * FROM harness.local_today(${user.id}::uuid, ${sql.json(open as never)})`;
+        return { country, games: { ...NO_LOCAL_TODAY.games, ...Object.fromEntries(rows.map((r) => [r.game, r.places])) } };
+      }, DRAW_MS));
+    } catch (error) {
+      logger.warn({ err: error }, 'How many questions of the country a player gets today could not be read');
+    }
+    mine = { value, until: Date.now() + HERE_MS };
+    if (here.size >= HERE_MOST) here.clear();
+    here.set(key, mine);
+  }
+  const { value } = mine;
+  // A game switched off since is off within a minute.
+  return { ...value, games: Object.fromEntries(Object.entries(value.games).map(([game, n]) => [game, localQuestionsOn(game) ? n : 0])) as LocalToday['games'] };
+}
+
+/** A question for this player, as one of the bank. `version`: harness.local_parts, all of it as it is now. */
+export interface LocalRow { row: QuestionContentRow; version: string }
 
 /**
  * `have`: what is in the set already. `hard`: the set has a hard one, so a hard local one makes the day no harder; without it one
@@ -87,18 +126,21 @@ export async function drawLocal<T>(userId: string, game: string, { have = [], ha
   if (!localQuestionsOn(game)) return null;
   try {
     // One transaction, and the question comes whole out of the statement that asked whether it is open.
-    return await withStatementTimeout(async (t) => {
+    const drawn = await withStatementTimeout(async (t) => {
       const tx = t as unknown as typeof sql;
       const found = await tx<Array<QuestionContentRow & { places: number; on_shelf: boolean; version: string; for_one_country: boolean }>>`
         SELECT * FROM harness.local_draw(${userId}::uuid, ${game}, ${sql.array(have)}::uuid[], ${hard})`;
       if (!found.length) return null;
-      const { took, set } = choose(found.map(({ places: _places, on_shelf: onShelf, version, for_one_country: own, ...row }) => ({ onShelf, version, row: { ...row, category_id: row.category_id ?? '', category_name: own ? CATEGORY : row.category_name } as QuestionContentRow })), found[0]!.places);
+      const { took, set } = choose(found.map(({ places: _places, on_shelf: _shelf, version, for_one_country: own, ...row }) => ({ version, row: { ...row, category_id: row.category_id ?? '', category_name: own ? CATEGORY : row.category_name } as QuestionContentRow })), found[0]!.places);
       if (!took.length) return null;
       await tx`SELECT harness.local_took(${userId}::uuid, ${game}, ${sql.array(took)}::uuid[])`;
       return set;
     }, DRAW_MS);
+    // The home page tells what is in the set now, not what might have been.
+    if (drawn !== null) { here.delete(todayKey(userId)); void deleteJsonCacheKeys([todayKey(userId)]); }
+    return drawn;
   } catch (error) {
-    logger.warn({ err: error, userId, game }, 'Local questions could not be drawn; the daily goes on without');
+    logger.warn({ err: error, game }, 'Local questions could not be drawn; the daily goes on without');
     return null;
   }
 }
@@ -141,7 +183,7 @@ export async function mayStillPlay(tx: TransactionSql, userId: string, game: str
       return row?.yes === true;
     }) as boolean;
   } catch (error) {
-    logger.warn({ err: error, userId, game, questionId }, 'Whether a local question may still be played could not be read; the player gets another one');
+    logger.warn({ err: error, game, questionId }, 'Whether a local question may still be played could not be read; the player gets another one');
     return false;
   }
 }

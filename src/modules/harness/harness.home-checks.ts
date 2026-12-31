@@ -7,8 +7,10 @@ import { closedQuestion } from './harness.question-repairs.js';
 
 // The checks of the home items (daily_home_items), kept a point at a time (harness.home_item_checks). Whoever checks
 // something, an agent, a script or a person, hands it in here; the letters and the typed answers are checked here. An
-// item whose every point is passed for its text of now is ready, and only a ready one reaches a player. Which text that was is
-// written down beside it (checked_version): on the gate 'spot_check' any other text is closed until it is checked too.
+// item whose every point is passed for its text of now is ready, and only a ready one reaches a player. The points look at the
+// English, the level, the letters and the typed answers. What none of them looks at (the clue, a score, a shirt number, the
+// other languages) has to be covered too, by a check made on exactly that; and all that was checked is written down beside the
+// item (`checked`): on the gate 'spot_check' anything else is closed.
 
 type Db = typeof sql;
 const READ_MS = 30_000;
@@ -25,20 +27,27 @@ export interface NewCheck {
   passed: boolean; by: string; guess?: boolean; note?: string | null; url?: string | null;
   /** seenOf the text it was made on. */
   seen: string;
+  /** Parts.v of the question it was made on. Without it the check counts for the question as it is when it is handed in. */
+  whole?: string;
 }
 export interface NewItem { game: string; market: string; questionId: string; why: string }
 export interface Saved { saved: number; /** Made on another text than today's. */ old: number; unknown: number }
-type Read = HomeQuestion & { /** harness.local_version: all of it, in every language. */ version: string };
+/** harness.local_parts: `v` all of a question, `w` its words in every language, `c` its clue, `r` whatever else a player reads. */
+interface Parts { v: string; w: string; c: string | null; r: string }
+type Read = HomeQuestion & { parts: Parts };
+type Check = CheckRow & { covers: Parts | null };
 interface ItemRow extends Read { game: HomeGame; market: string; ready: boolean }
 
 const GAMES = Object.keys(HOME_GAMES);
 
-async function questionsOf(db: Db, ids: readonly string[]): Promise<Map<string, Read>> {
+/** `own`: also those made for one country alone. They passed the question line, not these points. */
+async function questionsOf(db: Db, ids: readonly string[], own = false, late = () => undefined): Promise<Map<string, Read>> {
   const found = new Map<string, Read>();
   for (let i = 0; i < ids.length; i += PIECE) {
     const rows = await db<Read[]>`
-      SELECT q.id, q.difficulty, q.prompt, qp.payload, harness.local_version(q.prompt, qp.payload) AS version FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
-       WHERE q.id = ANY(${db.array(ids.slice(i, i + PIECE))}::uuid[]) AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible`;
+      SELECT q.id, q.difficulty, q.prompt, qp.payload, harness.local_parts(q.id) AS parts FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+       WHERE q.id = ANY(${db.array(ids.slice(i, i + PIECE))}::uuid[]) AND q.status = 'published' AND (q.visibility = 'public' AND q.ranked_eligible OR ${own} AND q.visibility = 'local')`;
+    late();
     for (const row of rows) found.set(row.id, row);
   }
   return found;
@@ -57,18 +66,18 @@ function weigh(c: NewCheck): string | null {
 async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<void> {
   if (rows.length === 0) return;
   await db`
-    INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen)
-    SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen
+    INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen, covers)
+    SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen, CASE WHEN r.checked_by <> ${BY_CODE} THEN harness.local_parts(r.question_id) END
       FROM jsonb_to_recordset(${db.json(rows.map((c) => ({
     game: c.game, question_id: c.questionId, point: c.point, market: c.market ?? '', passed: c.passed, checked_by: c.by, guess: c.guess ?? false,
     note: c.note?.trim().slice(0, 600) || null, url: c.url ?? null, seen: c.seen,
   })))}::jsonb) AS r (game text, question_id uuid, point text, market text, passed boolean, checked_by text, guess boolean, note text, url text, seen text)
     ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
-      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, checked_at = now()`;
+      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, covers = EXCLUDED.covers, checked_at = now()`;
 }
 
 /** Points f and g of these questions. What a person decided on the same text stays. */
-async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: HomeQuestion }>, had: ReadonlyMap<string, CheckRow[]>): Promise<void> {
+async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: HomeQuestion }>, had: ReadonlyMap<string, Check[]>): Promise<void> {
   const rows: NewCheck[] = [];
   const undone: Array<{ game: string; questionId: string }> = [];
   for (const { game, question } of items) {
@@ -91,59 +100,90 @@ async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: H
   }
 }
 
-async function checksOf(db: Db, ids: readonly string[]): Promise<Map<string, CheckRow[]>> {
-  const of = new Map<string, CheckRow[]>();
-  const rows = await db<Array<CheckRow & { game: string; id: string }>>`
-    SELECT challenge_type AS game, question_id AS id, point, market, passed, guess, seen, note, checked_by FROM harness.home_item_checks WHERE question_id = ANY(${db.array([...ids])}::uuid[])`;
+async function checksOf(db: Db, ids: readonly string[]): Promise<Map<string, Check[]>> {
+  const of = new Map<string, Check[]>();
+  const rows = await db<Array<Check & { game: string; id: string }>>`
+    SELECT challenge_type AS game, question_id AS id, point, market, passed, guess, seen, note, checked_by, covers FROM harness.home_item_checks WHERE question_id = ANY(${db.array([...ids])}::uuid[])`;
   for (const { game, id, ...c } of rows) of.set(`${game}|${id}`, [...(of.get(`${game}|${id}`) ?? []), c]);
   return of;
 }
 
-async function itemsOf(db: Db, ids?: readonly string[]): Promise<ItemRow[]> {
+async function itemsOf(db: Db, ids?: readonly string[], late?: () => undefined): Promise<ItemRow[]> {
   const rows = await db<Array<{ game: HomeGame; market: string; id: string; ready: boolean }>>`
     SELECT challenge_type AS game, market, question_id AS id, ready_at IS NOT NULL AS ready FROM daily_home_items
      WHERE out_at IS NULL AND challenge_type = ANY(${db.array(GAMES)}::text[]) ${ids ? db`AND question_id = ANY(${db.array([...ids])}::uuid[])` : db``}`;
-  const questions = await questionsOf(db, [...new Set(rows.map((r) => r.id))]);
+  const questions = await questionsOf(db, [...new Set(rows.map((r) => r.id))], false, late);
   return rows.flatMap((r) => { const q = questions.get(r.id); return q ? [{ ...r, ...q }] : []; });
 }
 
-/**
- * A question of the question line ('local') whose text was changed: it counts as checked again once both checkers of the Question
- * Checker, which asks an edited one again at night, called exactly this text right, in every language, and its letters are in order.
- */
-async function checkedAgain(db: Db): Promise<number> {
-  const rows = await db<Array<Read & { game: string; market: string; category_id: string; said: Array<{ checker: string; model: string | null; hash: string }> }>>`
-    SELECT h.challenge_type AS game, h.market, q.id, q.difficulty, q.prompt, q.category_id, p.payload, v.version, s.said
-      FROM daily_home_items h JOIN questions q ON q.id = h.question_id AND q.visibility = 'local' AND q.status = 'published' JOIN question_payloads p ON p.question_id = q.id
-      CROSS JOIN LATERAL (SELECT harness.local_version(q.prompt, p.payload) AS version) v
-      CROSS JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('checker', c.checker, 'model', c.model, 'hash', c.content_hash)) AS said, max(c.checked_at) AS at FROM content_checks c
-                           WHERE c.game = 'bank' AND c.item_id = q.id::text AND c.verdict = 'ok' AND c.checker <> 'person') s
-     WHERE h.out_at IS NULL AND h.checked_version IS DISTINCT FROM v.version AND s.said IS NOT NULL ORDER BY s.at DESC LIMIT ${PIECE}`;
-  const right = rows.filter((r) => {
-    const words = closedQuestion({ category_id: r.category_id, prompt: r.prompt ?? {}, options: r.payload.options as never });
+/** Which of these questions both checkers of the Question Checker called right as they read now, in every language. It asks an edited one again at night. */
+async function agreedOn(db: Db, questions: ReadonlyArray<HomeQuestion & { category_id: string }>): Promise<Set<string>> {
+  const said = await db<Array<{ id: string; checker: string; model: string | null; hash: string }>>`
+    SELECT item_id AS id, checker, model, content_hash AS hash FROM content_checks WHERE game = 'bank' AND verdict = 'ok' AND checker <> 'person' AND item_id = ANY(${questions.map((q) => q.id)}::text[])`;
+  return new Set(questions.filter((q) => {
+    const words = closedQuestion({ category_id: q.category_id, prompt: q.prompt ?? {}, options: q.payload.options as never });
     const hash = words && contentHash({ ...words });
-    const said = r.said.filter((c) => c.hash === hash);
-    return said.length === CHECKERS.length && !pairTrouble(said) && lettersTrouble(r).length === 0;
-  });
-  if (right.length === 0) return 0;
-  return (await db`
-    UPDATE daily_home_items h SET checked_version = r.version FROM jsonb_to_recordset(${db.json(right.map(({ game, market, id, version }) => ({ game, market, id, version })))}::jsonb) AS r (game text, market text, id uuid, version text)
-     WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r.id`).count;
+    const now = said.filter((c) => c.id === q.id && c.hash === hash);
+    return now.length === CHECKERS.length && !pairTrouble(now);
+  }).map((q) => q.id));
+}
+
+/**
+ * Pure: whether what no point looks at is as it was when somebody or a script checked the facts (`had`: or when it came in, all of
+ * it checked). `agreed`: the Question Checker read every language of it since.
+ */
+export function covered(now: Parts, checks: readonly Check[], agreed: boolean, had: Parts | null = null): boolean {
+  const by = (points: readonly Point[]) => [...(had ? [had] : []), ...checks.filter((c) => c.passed && c.covers && points.includes(c.point)).map((c) => c.covers!)];
+  const facts = by(['a', 'b']);
+  return facts.some((c) => c.r === now.r) && (now.c === null || facts.some((c) => c.c === now.c)) && (agreed || by(['a', 'b', 'f']).some((c) => c.w === now.w));
+}
+
+/** The questions of the question line ('local') that were changed: they are open again once all of the new text is covered, and its letters are in order. All of them each time, so none waits behind another. */
+async function checkedAgain(db: Db, late: () => undefined): Promise<number> {
+  type Row = Read & { game: string; market: string; category_id: string; had: Parts | null };
+  let done = 0;
+  let after = '00000000-0000-0000-0000-000000000000';
+  for (;;) {
+    const rows = await db<Row[]>`
+      SELECT h.challenge_type AS game, h.market, h.checked AS had, q.id, q.difficulty, q.prompt, q.category_id, p.payload, x.parts
+        FROM daily_home_items h JOIN questions q ON q.id = h.question_id AND q.visibility = 'local' AND q.status = 'published' JOIN question_payloads p ON p.question_id = q.id
+        CROSS JOIN LATERAL (SELECT harness.local_parts(q.id) AS parts) x
+       WHERE h.question_id > ${after}::uuid AND h.out_at IS NULL AND h.checked ->> 'v' IS DISTINCT FROM x.parts ->> 'v' ORDER BY h.question_id LIMIT ${PIECE}`;
+    late();
+    const agreed = await agreedOn(db, rows);
+    const checks = await checksOf(db, rows.map((r) => r.id));
+    const right = rows.filter((r) => covered(r.parts, checks.get(`${r.game}|${r.id}`) ?? [], agreed.has(r.id), r.had) && lettersTrouble(r).length === 0);
+    if (right.length > 0) {
+      done += (await db`
+        UPDATE daily_home_items h SET checked = r.parts FROM jsonb_to_recordset(${db.json(right.map(({ game, market, id, parts }) => ({ game, market, id, parts })) as never)}::jsonb) AS r (game text, market text, id uuid, parts jsonb)
+         WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r.id`).count;
+    }
+    if (rows.length < PIECE) return done;
+    after = rows.at(-1)!.id;
+  }
 }
 
 /** Checks by code what is new, then writes which items are ready. */
-async function settle(db: Db, ids?: readonly string[]): Promise<{ items: number; ready: number }> {
-  const items = await itemsOf(db, ids);
+async function settle(db: Db, ids?: readonly string[], late: () => undefined = () => undefined): Promise<{ items: number; ready: number }> {
+  const items = await itemsOf(db, ids, late);
   const all = [...new Set(items.map((i) => i.id))];
   const once = new Map(items.map((i) => [`${i.game}|${i.id}`, { game: i.game, question: i }]));
   await byCode(db, [...once.values()], await checksOf(db, all));
+  late();
   const checks = await checksOf(db, all);
-  const ready = items.map((i) => ({ game: i.game, market: i.market, id: i.id, version: i.version, ready: statesOf(i.game, i.market, i, checks.get(`${i.game}|${i.id}`) ?? []).every((s) => s.state === 'passed') }));
+  const passed = items.filter((i) => statesOf(i.game, i.market, i, checks.get(`${i.game}|${i.id}`) ?? []).every((s) => s.state === 'passed'));
+  // Asked only where the words were changed since the checks: few.
+  const changed = passed.filter((i) => i.payload.type === 'mcq_single' && !covered(i.parts, checks.get(`${i.game}|${i.id}`) ?? [], false));
+  const agreed = changed.length ? await agreedOn(db, (await db<Array<{ id: string; category_id: string }>>`SELECT id, category_id FROM questions WHERE id = ANY(${db.array([...new Set(changed.map((i) => i.id))])}::uuid[])`)
+    .map((c) => ({ ...changed.find((i) => i.id === c.id)!, ...c }))) : new Set<string>();
+  const good = new Set(passed.filter((i) => covered(i.parts, checks.get(`${i.game}|${i.id}`) ?? [], agreed.has(i.id))));
+  const ready = items.map((i) => ({ game: i.game, market: i.market, id: i.id, parts: i.parts, ready: good.has(i) }));
+  late();
   await db`
-    UPDATE daily_home_items h SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END, checked_version = CASE WHEN r.ready THEN r.version END
-      FROM jsonb_to_recordset(${db.json(ready)}::jsonb) AS r (game text, market text, id uuid, version text, ready boolean)
+    UPDATE daily_home_items h SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END, checked = CASE WHEN r.ready THEN r.parts END
+      FROM jsonb_to_recordset(${db.json(ready as never)}::jsonb) AS r (game text, market text, id uuid, parts jsonb, ready boolean)
      WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r.id
-       AND ((h.ready_at IS NOT NULL) <> r.ready OR h.checked_version IS DISTINCT FROM CASE WHEN r.ready THEN r.version END)`;
+       AND ((h.ready_at IS NOT NULL) <> r.ready OR h.checked IS DISTINCT FROM CASE WHEN r.ready THEN r.parts END)`;
   // One of the question line ('local') has passed that line's checks and has none here: it is ready while it is in the bank. So
   // it is again after a server from before, or a day out of the bank, took that away.
   await db`
@@ -163,7 +203,7 @@ async function settle(db: Db, ids?: readonly string[]): Promise<{ items: number;
   return { items: items.length, ready: ready.filter((r) => r.ready).length };
 }
 
-export interface HomeItemShown extends ReturnType<typeof shownOf> { id: string; level: string; /** The page that says it. */ page: string | null; points: ReturnType<typeof statesOf> }
+export interface HomeItemShown extends ReturnType<typeof shownOf> { id: string; /** What a check of it hands back as `whole`. */ whole: string; level: string; /** The page that says it. */ page: string | null; points: ReturnType<typeof statesOf> }
 export interface HomeChecksLine {
   game: HomeGame; market: string; items: number;
   /** Every point passed. */
@@ -179,9 +219,9 @@ async function save(db: Db, checks: readonly NewCheck[]): Promise<Saved> {
   const wrong = checks.map(weigh).find((w) => w !== null);
   if (wrong) throw new ValidationError(wrong);
   const ids = [...new Set(checks.map((c) => c.questionId))];
-  const questions = await questionsOf(db, ids);
+  const questions = await questionsOf(db, ids, true);
   const known = checks.filter((c) => questions.has(c.questionId));
-  const now = known.filter((c) => seenOf(c.point, questions.get(c.questionId)!) === c.seen);
+  const now = known.filter((c) => seenOf(c.point, questions.get(c.questionId)!) === c.seen && (!c.whole || c.whole === questions.get(c.questionId)!.parts.v));
   const refused = now.find((c) => c.point === 'g' && c.passed && typedTrouble(questions.get(c.questionId)!).length > 0);
   if (refused) throw new ValidationError(`Point g of ${refused.questionId} cannot pass: an answer of its own is refused when typed`);
   // The same point handed in twice: the later one counts.
@@ -192,7 +232,16 @@ async function save(db: Db, checks: readonly NewCheck[]): Promise<Saved> {
 
 /** Georgia time: after the content jobs of the night, before people play. */
 const HOURS = { from: 5, to: 9 };
-let settledOn: string | null = null;
+/** One round takes about a second. One that takes this long is stopped, and nothing of it stays. */
+const ROUND_MS = 60_000;
+const SETTLED_ON = 'home-checks.settled_on';
+/** One server at a time, the others leave it to that one. `late` ends a round that takes too long. */
+const round = <T>(work: (db: Db, late: () => undefined) => Promise<T>): Promise<T | null> => withStatementTimeout(async (tx) => {
+  const db = tx as unknown as Db;
+  const end = Date.now() + ROUND_MS;
+  const [lock] = await db<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('home-checks.round')) AS got`;
+  return lock!.got ? work(db, () => { if (Date.now() > end) throw new Error('The look at the countries’ questions took too long'); return undefined; }) : null;
+}, READ_MS);
 
 export const homeChecks = {
   /** Takes what others checked. All of it or nothing; a check of a text that has changed since is left out. */
@@ -230,17 +279,18 @@ export const homeChecks = {
     return withStatementTimeout((tx) => settle(tx as unknown as Db, ids), READ_MS);
   },
 
-  /** Every half hour what was checked again, once a night all of it. Safe to run on several servers: the second writes nothing new. */
+  /** Every half hour what was changed and checked again, and what came onto the desk's shelf; once a night all of it, on one server. Null: not now. */
   async runDue(now = new Date()): Promise<{ items: number; ready: number } | null> {
+    await round(async (db, late) => { await db`SELECT harness.local_shelf_joins()`; await checkedAgain(db, late); });
     const local = new Date(now.getTime() + 4 * 3_600_000);
+    if (local.getUTCHours() < HOURS.from || local.getUTCHours() >= HOURS.to) return null;
     const day = local.toISOString().slice(0, 10);
-    let settled = null;
-    if (settledOn !== day && local.getUTCHours() >= HOURS.from && local.getUTCHours() < HOURS.to) {
-      settled = await this.settle();
-      settledOn = day;
-    }
-    await withStatementTimeout((tx) => checkedAgain(tx as unknown as Db), READ_MS);
-    return settled;
+    return round(async (db, late) => {
+      if ((await db`SELECT 1 FROM harness.policies WHERE key = ${SETTLED_ON} AND value = ${db.json(day)}`).length) return null;
+      const settled = await settle(db, undefined, late);
+      await db`INSERT INTO harness.policies (key, value, note) VALUES (${SETTLED_ON}, ${db.json(day)}, 'Written by HQ itself: the last morning all questions of the countries were looked at') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+      return settled;
+    });
   },
 
   /** One item with all its points, for HQ. */
@@ -257,7 +307,7 @@ export const homeChecks = {
       const items = (await itemsOf(db, ids)).filter((i) => i.game === game && i.market === market);
       const checks = await checksOf(db, ids);
       const urls = new Map((await db<Array<{ id: string; url: string }>>`SELECT question_id AS id, url FROM harness.home_item_checks WHERE challenge_type = ${game} AND point = 'a' AND passed AND url IS NOT NULL AND question_id = ANY(${db.array(ids)}::uuid[])`).map((r) => [r.id, r.url]));
-      const shown = items.map((i): HomeItemShown => ({ id: i.id, ...shownOf(i), level: i.difficulty, page: urls.get(i.id) ?? null, points: statesOf(game, market, i, checks.get(`${game}|${i.id}`) ?? []) }));
+      const shown = items.map((i): HomeItemShown => ({ id: i.id, whole: i.parts.v, ...shownOf(i), level: i.difficulty, page: urls.get(i.id) ?? null, points: statesOf(game, market, i, checks.get(`${game}|${i.id}`) ?? []) }));
       const rank = (i: HomeItemShown) => (i.points.some((p) => p.state === 'failed') ? 0 : i.points.some((p) => p.state === 'not done') ? 1 : 2);
       return shown.sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
     }, READ_MS);

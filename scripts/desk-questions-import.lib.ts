@@ -6,7 +6,7 @@ import { LOCAL_DESK_LOAD_LOCK } from './local-desk-load.lib.js';
 
 // Questions made by hand, with their proof, from a private file onto the local desk's shelf (harness.local_desk_questions,
 // migration 20261231290100) and as cards onto the checking page. Nothing here puts one
-// into the question bank: harness.local_shelf_joins() (20261231390300) does, for its country alone.
+// into the question bank: harness.local_shelf_joins() (20261231390300) does, for its country alone, and HQ calls it every half hour.
 
 export const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'] as const;
 /** As the database gives it back, so that a file with capital letters finds its own questions again. */

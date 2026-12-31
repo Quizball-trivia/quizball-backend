@@ -42,6 +42,8 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     await w.all(mark);
     const ids = (await sql<Array<{ id: string }>>`SELECT id FROM harness.local_desk_questions WHERE state = 'ready' AND id <> ALL(${sql.array(before)}::uuid[])`).map((q) => q.id);
     expect(ids).toHaveLength(n);
+    // As HQ does every half hour: nothing is dealt from the shelf.
+    await sql`SELECT harness.local_shelf_joins()`;
     if (good) for (const id of ids) await desk.review(id, { game: 'moneyDrop', market, action: 'good', note: '', seen: await seenOf(sql, id, market) }, TATO);
     return ids;
   };
@@ -81,9 +83,9 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     expect(local(s)[0]!.options).toHaveLength(4);
     const levels = ['easy', 'medium', 'hard'];
     expect(s.questions.map((q) => levels.indexOf(q.difficulty))).toEqual(s.questions.map((q) => levels.indexOf(q.difficulty)).sort());
-    // Its history of the bank has the others, not this one.
+    // It is one of the bank like the others, and so it stands in their history.
     const history = await sql`SELECT question_id FROM daily_challenge_served_questions WHERE user_id = ${user}`;
-    expect([history.length, history.some((h) => h.question_id === id)]).toEqual([s.questionCount - 1, false]);
+    expect([history.length, history.some((h) => h.question_id === id)]).toEqual([s.questionCount, true]);
   });
 
   it('in all twelve languages', async () => {
@@ -133,16 +135,18 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     expect(local(await play(await player('GE')))).toHaveLength(third ? 1 : 0);
   });
 
-  it('of two people the last word counts', async () => {
+  it('of two people a no counts, until somebody brings it back', async () => {
     const [id] = await made(1, false);
     await allOn();
     const plays = async () => (await play(await player('GE')).then(local)).map((q) => q.id);
     const say = async (action: 'good' | 'not_good', who: typeof TATO) => desk.review(id!, { game: 'moneyDrop', market: 'ge', action, note: '', seen: await seenOf(sql, id!), ...(action === 'good' ? {} : { reason: 'too_hard' as const }) }, who);
-    await say('not_good', TATO);
-    const { decisionId } = await say('good', OTHER);
+    await say('good', OTHER);
     expect(await plays()).toEqual([id]);
-    await desk.undoDecision(decisionId, OTHER);
+    await say('not_good', TATO);
     expect(await plays()).toEqual([]);
+    await expect(say('good', OTHER)).rejects.toThrow(/Bring it back/);
+    await desk.bringBack(id!, { game: 'moneyDrop', market: 'ge' }, OTHER);
+    expect(await plays()).toEqual([id]);
   });
 
   it('only what a person called good, not one sent back since and none taken out', async () => {
@@ -343,11 +347,11 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     } finally { await server.close(); for (const x of spies) x.mockRestore(); }
   }, 60_000);
 
-  it('it stays out of the question bank also while its country is on', async () => {
+  it('in the question bank it is of its country alone, also while that is on', async () => {
     const [id] = await made(1);
     await allOn();
     await play(await player('GE'));
-    expect(await sql`SELECT 1 FROM public.questions WHERE id = ${id!}`).toHaveLength(0);
-    expect((await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM public.questions t WHERE to_jsonb(t)::text LIKE ${`%${MARK}%`}`)[0]!.n).toBe(0);
+    expect(await sql`SELECT visibility, ranked_eligible FROM public.questions WHERE id = ${id!}`).toEqual([{ visibility: 'local', ranked_eligible: false }]);
+    expect((await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM public.questions t WHERE visibility <> 'local' AND to_jsonb(t)::text LIKE ${`%${MARK}%`}`)[0]!.n).toBe(0);
   });
 });

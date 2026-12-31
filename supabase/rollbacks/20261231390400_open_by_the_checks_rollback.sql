@@ -1,5 +1,7 @@
--- Undoes 20261231390400_open_by_the_checks.sql, before the rollback of 20261231390300. First every gate back to
--- 'wait_for_good' (the owner alone): without this, 'spot_check' opens a question whose text was changed after its checks.
+-- Undoes 20261231390400_open_by_the_checks.sql, after the rollback of 20261231390500. To take back this part alone, stop here.
+-- First the players' switches off, every gate back to 'wait_for_good', and the servers of this release gone (the owner alone):
+-- without this file 'spot_check' opens a question whose text was changed after its checks, and one person's "good" opens what
+-- another one took out.
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
@@ -20,9 +22,58 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
            ELSE coalesce(word.last, '') = 'good' END
     FROM there, word
 $$;
+CREATE OR REPLACE FUNCTION harness.local_desk_approved(p_question uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT EXISTS (SELECT 1 FROM harness.local_desk_questions q WHERE q.id = p_question AND harness.local_item_open(q.game, q.country, q.id))
+$$;
+CREATE OR REPLACE FUNCTION harness.local_plays(p_user uuid, p_game text, p_question uuid, p_version text) RETURNS boolean
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT harness.local_places(p_game) > 0
+     AND coalesce(p_version = coalesce((SELECT harness.local_version(q.prompt, p.payload) FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id WHERE q.id = p_question),
+                                       (SELECT harness.local_version(d.prompt, jsonb_build_object('type', 'mcq_single', 'options', d.options)) FROM harness.local_desk_questions d WHERE d.id = p_question AND d.bank_question_id IS NULL)), false)
+     AND EXISTS (SELECT 1 FROM public.users u CROSS JOIN LATERAL (SELECT harness.local_desk_country(u.country) AS country) c
+                  WHERE u.id = p_user AND c.country IS NOT NULL AND harness.local_country_on(c.country) AND harness.local_item_open(p_game, c.country, p_question))
+$$;
+CREATE OR REPLACE FUNCTION harness.local_draw(p_user uuid, p_game text, p_have uuid[] DEFAULT '{}', p_hard boolean DEFAULT false)
+RETURNS TABLE (places integer, id uuid, on_shelf boolean, version text, category_id uuid, category_name jsonb, for_one_country boolean, difficulty text, prompt jsonb, explanation jsonb, payload jsonb)
+LANGUAGE plpgsql SET search_path = '' AS $$
+#variable_conflict use_column
+DECLARE
+  v_day date := (now() AT TIME ZONE 'UTC')::date;
+  v_places integer := harness.local_places(p_game);
+  v_country text := (SELECT harness.local_desk_country(u.country) FROM public.users u WHERE u.id = p_user);
+BEGIN
+  IF v_places < 1 OR v_country IS NULL OR NOT harness.local_country_on(v_country) THEN RETURN; END IF;
+  -- Two tabs of one player: the second sees what the first took. (The key an older server takes for Money Drop.)
+  PERFORM pg_advisory_xact_lock(hashtextextended('local-desk-draw:' || p_user, 0));
+  v_places := v_places - (SELECT count(*) FROM harness.local_desk_served s WHERE s.user_id = p_user AND s.day = v_day AND s.game = p_game);
+  IF v_places < 1 THEN RETURN; END IF;
+  RETURN QUERY
+  WITH stock AS (
+    SELECT q.id, false AS on_shelf, q.category_id, k.name AS category_name, q.visibility = 'local' AS for_one_country, q.difficulty, q.prompt, q.explanation, p.payload
+      FROM public.daily_home_items h JOIN public.questions q ON q.id = h.question_id AND q.status = 'published' JOIN public.question_payloads p ON p.question_id = q.id JOIN public.categories k ON k.id = q.category_id
+     WHERE h.challenge_type = p_game AND h.market = v_country AND h.ready_at IS NOT NULL AND h.out_at IS NULL
+    UNION ALL
+    SELECT d.id, true, NULL, NULL, true, d.difficulty, d.prompt, NULL, jsonb_build_object('type', 'mcq_single', 'options', d.options)
+      FROM harness.local_desk_questions d WHERE d.game = p_game AND d.country = v_country AND d.state = 'ready' AND d.bank_question_id IS NULL
+  ), never_had AS MATERIALIZED (
+    SELECT s.* FROM stock s
+     WHERE s.id <> ALL (p_have) AND (s.difficulty <> 'hard' OR p_hard OR (v_day - date '2026-01-01') % 3 = 0)
+       AND NOT EXISTS (SELECT 1 FROM harness.local_desk_served x WHERE x.user_id = p_user AND x.question_id = s.id)
+       AND NOT EXISTS (SELECT 1 FROM public.daily_challenge_served_questions x WHERE x.user_id = p_user AND x.question_id = s.id)
+     ORDER BY random()
+  )
+  -- Asked one after the other until there are enough.
+  SELECT v_places, n.id, n.on_shelf, harness.local_version(n.prompt, n.payload), n.category_id, n.category_name, n.for_one_country, n.difficulty, n.prompt, n.explanation, n.payload
+    FROM never_had n WHERE harness.local_item_open(p_game, v_country, n.id) LIMIT v_places + 10;
+END $$;
+DROP FUNCTION harness.local_item_open_at(text, text, uuid, text);
 DROP TRIGGER home_item_as_checked ON public.daily_home_items;
 DROP FUNCTION harness.home_item_as_checked();
-ALTER TABLE public.daily_home_items DROP COLUMN checked_version;
+ALTER TABLE harness.home_item_checks DROP COLUMN covers;
+ALTER TABLE public.daily_home_items DROP COLUMN checked;
+DROP FUNCTION harness.local_parts(uuid), harness.local_whole(uuid), harness.local_read(jsonb);
+DELETE FROM harness.policies WHERE key = 'home-checks.settled_on';
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
     DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261231390400';

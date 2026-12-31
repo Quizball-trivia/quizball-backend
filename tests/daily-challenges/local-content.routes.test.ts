@@ -3,12 +3,12 @@ import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const auth = vi.hoisted(() => ({ user: undefined as { id: string; country: string } | undefined, asked: 0 }));
-const db = vi.hoisted(() => ({ policies: [] as Array<{ key: string; value: unknown }>, today: vi.fn() }));
+const db = vi.hoisted(() => ({ policies: [] as Array<{ key: string; value: unknown }>, today: vi.fn(), open: vi.fn() }));
 const cache = vi.hoisted(() => ({ kept: new Map<string, unknown>(), seconds: [] as number[] }));
 
 vi.mock('../../src/http/middleware/auth.js', () => ({ optionalAuthMiddleware: (req: { user?: unknown }, _res: unknown, next: () => void) => { auth.asked += 1; req.user = auth.user; next(); } }));
-vi.mock('../../src/db/index.js', () => ({ sql: async () => db.policies, withStatementTimeout: (run: (tx: unknown) => unknown) => run(() => db.today()) }));
-vi.mock('../../src/core/json-cache.js', () => ({ getOrLoadJson: async (key: string, seconds: number, load: () => Promise<unknown>) => { cache.seconds.push(seconds); if (!cache.kept.has(key)) cache.kept.set(key, await load()); return cache.kept.get(key); } }));
+vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(async () => db.policies, { json: (x: unknown) => x }), withStatementTimeout: (run: (tx: unknown) => unknown) => run((q: TemplateStringsArray) => (q.join('').includes('local_open_now') ? db.open() : db.today())) }));
+vi.mock('../../src/core/json-cache.js', () => ({ deleteJsonCacheKeys: async () => undefined, getOrLoadJson: async (key: string, seconds: number, load: () => Promise<unknown>) => { cache.seconds.push(seconds); if (!cache.kept.has(key)) cache.kept.set(key, await load()); return cache.kept.get(key); } }));
 
 const { localContentRoutes } = await import('../../src/http/routes/local-content.routes.js');
 const { forgetLocalSwitch, readLocalSwitch } = await import('../../src/modules/daily-challenges/local-questions.js');
@@ -20,8 +20,9 @@ const on = async (...games: string[]) => { db.policies = [{ key: 'local-content.
 
 describe('GET /api/v1/local-content/me', () => {
   beforeEach(() => {
-    auth.user = { id: 'tarn', country: 'GB' }; auth.asked = 0; cache.kept.clear(); cache.seconds = [];
-    db.today.mockReset().mockResolvedValue([{ country: 'uk', game: 'moneyDrop', places: 1 }, { country: 'uk', game: 'countdown', places: 0 }]);
+    auth.user = { id: 'tarn', country: 'GB' }; auth.asked = 0; cache.kept.clear(); cache.seconds = []; vi.useRealTimers();
+    db.today.mockReset().mockResolvedValue([{ game: 'moneyDrop', places: 1 }, { game: 'countdown', places: 0 }]);
+    db.open.mockReset().mockResolvedValue([{ game: 'moneyDrop', places: 1, soft: ['a'], hard: [] }]);
     forgetLocalSwitch();
   });
 
@@ -34,7 +35,9 @@ describe('GET /api/v1/local-content/me', () => {
     await on('money-drop', 'countdown');
     for (let i = 0; i < 3; i += 1) expect(await ask()).toEqual({ country: 'uk', games: { ...NOTHING.games, moneyDrop: 1 } });
     expect(db.today).toHaveBeenCalledTimes(1);
-    expect([...cache.kept.keys()]).toEqual([`local-content:me:v1:tarn:GB:${new Date().toISOString().slice(0, 10)}`]);
+    // The shared cache writes a key it cannot read into the log: it says nothing of the player.
+    expect([...cache.kept.keys()]).toEqual(['local-content:open:v1:uk', expect.stringMatching(/^local-content:me:v1:[0-9a-f]{32}$/)]);
+    expect(cache.seconds).toEqual([60, 600]);
     await on('countdown');
     expect((await ask()).games.moneyDrop).toBe(0);
   });
@@ -45,13 +48,32 @@ describe('GET /api/v1/local-content/me', () => {
     expect(await ask()).toEqual(NOTHING);
     auth.user = { id: 'orvel', country: 'ES' };
     expect(await ask()).toEqual(NOTHING);
-    expect([db.today.mock.calls.length, cache.seconds.length]).toEqual([0, 0]);
+    expect([db.today.mock.calls.length, db.open.mock.calls.length, cache.seconds.length]).toEqual([0, 0, 0]);
   });
 
-  it('when it cannot be read there is nothing, and that is not kept', async () => {
+  it('what stands open for a country is asked once for all its players, also when that fails', async () => {
     await on('money-drop');
-    db.today.mockRejectedValueOnce(new Error('gone'));
-    expect(await ask()).toEqual(NOTHING);
+    for (const id of ['a', 'b', 'c']) { auth.user = { id, country: 'GB' }; expect((await ask()).games.moneyDrop).toBe(1); }
+    expect([db.open.mock.calls.length, db.today.mock.calls.length]).toEqual([1, 3]);
+    forgetLocalSwitch(); cache.kept.clear(); await on('money-drop');
+    db.open.mockReset().mockRejectedValue(new Error('gone'));
+    for (const id of ['d', 'e', 'f']) { auth.user = { id, country: 'GB' }; expect(await ask()).toEqual(NOTHING); }
+    expect([db.open.mock.calls.length, db.today.mock.calls.length]).toEqual([1, 3]);
+  });
+
+  it('when it cannot be read there is nothing, nobody asks again for a minute, and the log says nothing of the player', async () => {
+    const { logger } = await import('../../src/core/logger.js');
+    const said = vi.spyOn(logger, 'warn').mockImplementation(() => undefined as never);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await on('money-drop');
+    db.today.mockRejectedValue(new Error('gone'));
+    for (let i = 0; i < 3; i += 1) expect(await ask()).toEqual(NOTHING);
+    expect(db.today).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(said.mock.calls)).not.toMatch(/tarn|GB|uk/);
+    db.today.mockResolvedValue([{ game: 'moneyDrop', places: 1 }]);
+    vi.setSystemTime(Date.now() + 61_000);
+    await on('money-drop');
     expect((await ask()).games.moneyDrop).toBe(1);
+    said.mockRestore();
   });
 });

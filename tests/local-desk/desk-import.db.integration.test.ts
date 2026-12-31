@@ -336,14 +336,19 @@ describe('what the checks of the pull request found', () => {
     await load(hand, { g02: unread });
     const user = randomUUID();
     await sql`INSERT INTO users (id, email, nickname, role, country) VALUES (${user}, ${`${user}@example.invalid`}, ${user.slice(0, 12)}, 'user', 'GE')`;
-    const plays = async () => (await Promise.all(hand.map(async (q) => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_desk_plays(${user}, ${q.id}) AS yes`)[0]!.yes)));
-    const drawn = async () => (await sql<Array<{ id: string }>>`SELECT id FROM harness.local_desk_draw(${user})`).map((r) => r.id);
+    const joined = () => sql`SELECT harness.local_shelf_joins()`;
+    const plays = async () => (await Promise.all(hand.map(async (q) => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_plays(${user}, 'moneyDrop', ${q.id}, harness.local_parts(${q.id}) ->> 'v') AS yes`)[0]!.yes)));
+    const drawn = async () => (await sql<Array<{ id: string }>>`SELECT id FROM harness.local_draw(${user}, 'moneyDrop')`).map((r) => r.id);
     for (const q of hand.slice(0, 2)) await desk.review(q.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, q.id) }, TATO);
     expect([await plays(), await drawn()]).toEqual([[false, false, false], []]);
     await sql`INSERT INTO harness.policies (key, value) VALUES ('local-content.on', 'true'), ('local-content.market.ge.on', 'true'), ('local-content.places.money-drop', '5')`;
+    // Not from the shelf: from the bank, once it is there.
+    expect([await plays(), await drawn()]).toEqual([[false, false, false], []]);
+    await joined();
     expect(await plays()).toEqual([true, false, false]);
     // The blind answer came, and it was ours: Tato's Good counts now. The other one's proof fell.
     await load(hand, { g01: { ...ALL_PASSED, source: { state: 'failed', note: 'the page says something else' } } });
+    await joined();
     expect(await plays()).toEqual([false, true, false]);
     expect(await drawn()).toEqual([hand[1]!.id]);
     expect((await sql`SELECT has_failed FROM harness.local_desk_cards WHERE question_id = ${hand[0]!.id}`)[0]!.has_failed).toBe(true);

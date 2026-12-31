@@ -48,6 +48,7 @@ import type {
   LocalDeskOrderParam,
   LocalDeskPressParam,
   LocalDeskReadQuery,
+  LocalDeskBringBackBody,
   LocalDeskReviewBody,
   LocalDeskReviewParam,
 } from './harness.local-desk.pure.js';
@@ -583,6 +584,9 @@ export const harnessController = {
   },
   async localDeskReview(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.review((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskReviewBody, localDeskActor(req)));
+  },
+  async localDeskBringBack(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.bringBack((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskBringBackBody, localDeskActor(req)));
   },
   async localDeskUndoDecision(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.undoDecision((req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)));

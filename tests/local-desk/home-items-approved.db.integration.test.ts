@@ -71,13 +71,13 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     expect([await dealt('ge'), await dealt('tr'), await dealt('it')]).toEqual([[], [id], []]);
   });
 
-  it('of two people the last word counts, and an undo gives the one before it back', async () => {
+  it('of two people a no counts, whoever says good and when, until it is taken back; and an undo gives the word before it back', async () => {
     const id = await ready('ge');
     const first = await say(id, 'ge', 'not_good', TATO);
-    const second = await say(id, 'ge', 'good', OTHER);
-    expect(await dealt('ge')).toEqual([id]);
-    await desk.undoDecision(second.decisionId, OTHER);
+    await expect(say(id, 'ge', 'good', OTHER)).rejects.toThrow(/Tarn Editor said no.*Bring it back/);
+    await sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id, text_seen) VALUES ('local-moneyDrop', 'home:ge', ${id}, 'good', 'an old server', 'y', harness.local_text_now(${id}))`;
     expect(await dealt('ge')).toEqual([]);
+    await sql`DELETE FROM harness.content_marks WHERE member_id = 'y'`;
     await desk.undoDecision(first.decisionId, TATO);
     await say(id, 'ge', 'good', OTHER);
     const no = await say(id, 'ge', 'change', TATO);

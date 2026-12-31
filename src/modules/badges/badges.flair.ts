@@ -157,7 +157,7 @@ async function categoryNames(ids: string[]): Promise<Map<string, Record<string, 
   if (ids.length === 0) return new Map();
   try {
     const catalog = await zoneCategoryCatalog.get();
-    return new Map(catalog.categories.filter((c) => ids.includes(c.id)).map((c) => [c.id, c.name]));
+    return new Map([...catalog.categories, ...(catalog.own ?? [])].filter((c) => ids.includes(c.id)).map((c) => [c.id, c.name]));
   } catch (error) {
     logger.warn({ err: error }, 'Flair: category names not loaded');
     return new Map();

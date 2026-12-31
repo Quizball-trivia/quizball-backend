@@ -68,15 +68,15 @@ export interface LocalRows {
   race: Array<{ day: string; racers: string[] }>;
   pairs: Array<{ day: string; clubs: string[] }>;
 }
-type Kick = Pick<ZoneCategoryCatalog, 'categories' | 'filling'>;
+type Kick = Pick<ZoneCategoryCatalog, 'categories' | 'filling' | 'own' | 'ownFilling'>;
 type Takes = Readonly<Record<OrderGame, ReadonlySet<string>>>;
 /** What is read on its own; null: it could not be. */
 export interface LocalParts { kickOff: Kick | null; takes: Takes | null; quiz: Record<QuizLine, readonly SteeredCategory[] | null> }
 
 /** Pure: a category as an editor reads it. */
 export function localCategory(row: CategoryRow, kickOff: Kick, takes: Takes | null): LocalCategory {
-  const open = kickOff.categories.find((c) => c.id === row.id);
-  const some = kickOff.filling?.find((c) => c.id === row.id);
+  const open = kickOff.categories.find((c) => c.id === row.id) ?? kickOff.own?.find((c) => c.id === row.id);
+  const some = [...(kickOff.filling ?? []), ...(kickOff.ownFilling ?? [])].find((c) => c.id === row.id);
   const inside = some !== undefined && some.questions > 0;
   return {
     id: row.id, name: row.name, bank: row.bank, questions: open?.questions ?? some?.questions ?? 0,

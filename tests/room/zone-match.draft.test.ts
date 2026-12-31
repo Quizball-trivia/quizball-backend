@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CATEGORY_COUNT, CATEGORY_REVEAL_MS, DRAFT_BAN_MS, DRAFT_BAN_REVEAL_MS, DRAFT_BANS, DRAFT_DEAL_MS, DRAFT_LEAD_MS, draftAvailable, type DraftState,
 } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
@@ -13,11 +13,11 @@ import { roomOptionsToken, roomOptionsVersion } from '../../src/realtime/client-
 import type { RoomPoolItem } from '../../src/modules/room/room.repo.js';
 
 // The catalog and the stats store are the database's; here they are invented stand-ins.
-const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], merged: null as { into: string; ids: string[] } | null, dealable: null as string[] | null, down: false, direct: null as string[] | null }, stats: vi.fn() }));
+const { catalog, stats } = vi.hoisted(() => ({ catalog: { ids: [] as string[], merged: null as { into: string; ids: string[] } | null, dealable: null as string[] | null, down: false, direct: null as string[] | null, own: [] as Array<{ id: string; market: string }> }, stats: vi.fn() }));
 vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () => ({
   zoneCategoryCatalog: { get: async () => {
     if (catalog.down) throw new Error('catalog read failed');
-    return { categories: catalog.ids.map((id) => ({ id, name: { en: `Category ${id.slice(3)}` }, imageUrl: null, icon: null })), merged: catalog.merged, ready: true, choosable: catalog.ids.length >= 14, dealable: catalog.dealable ?? catalog.ids };
+    return { categories: catalog.ids.map((id) => ({ id, name: { en: `Category ${id.slice(3)}` }, imageUrl: null, icon: null })), merged: catalog.merged, own: catalog.own, ready: true, choosable: catalog.ids.length >= 14, dealable: catalog.dealable ?? catalog.ids };
   } },
   zoneDealableIdsDirect: async () => {
     if (!catalog.direct) throw new Error('pool read failed');
@@ -25,12 +25,13 @@ vi.mock('../../src/modules/room/games/zone-match/zone-match.categories.js', () =
   },
 }));
 // What the players' markets see more or less of (even unless a test says otherwise).
-const { mix } = vi.hoisted(() => ({ mix: { weights: {} as Record<string, number>, one: null as Record<string, number> | null, asked: [] as string[][] } }));
+const { mix } = vi.hoisted(() => ({ mix: { weights: {} as Record<string, number>, one: null as Record<string, number> | null, asked: [] as string[][], countries: {} as Record<string, string>, late: false } }));
 vi.mock('../../src/modules/markets/market-mix.service.js', () => ({
   marketMixRepo: {},
-  marketMixService: { forMatch: async (_game: string, ids: string[]) => {
+  marketMixService: { forMatch: async (_game: string, ids: string[], { shared = false }: { shared?: boolean } = {}) => {
     mix.asked.push(ids);
-    return { category: (id: string) => mix.weights[id] ?? 1, oneCategory: (id: string) => (mix.one ?? mix.weights)[id] ?? 1, tag: () => 1 };
+    const of = [...new Set(ids.map((id) => mix.countries[id]))];
+    return { shared: shared && !mix.late && of.length === 1 ? of[0] ?? null : null, category: (id: string) => mix.weights[id] ?? 1, oneCategory: (id: string) => (mix.one ?? mix.weights)[id] ?? 1, tag: () => 1 };
   } },
 }));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ getCategoryStats: (...args: unknown[]) => stats(...args) }));
@@ -173,6 +174,63 @@ describe('zone match draft: the deal', () => {
       const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: ZONE_MATCH_DRAFT_VERSION });
       expect(zoneMatchPackSchema.parse(dealt!.content).draft!.pool).toHaveLength(14);
     }
+  });
+
+  describe('a category only one country sees', () => {
+    const HOME = { id: 'home', name: text('Home clubs'), imageUrl: null, icon: null };
+    const pool = [...POOL, ...mcqRows([HOME]), ...statRows([HOME])];
+    const TR = { [HUMAN.userId]: 'tr', [OTHER.userId]: 'tr' };
+    beforeEach(() => { catalog.own = [{ id: 'home', market: 'tr' }]; mix.weights = { home: 1_000 }; mix.countries = { ...TR }; mix.asked = []; });
+    afterEach(() => { catalog.own = []; mix.weights = {}; mix.countries = {}; mix.late = false; });
+    const has = async (players: Array<typeof HUMAN>) => (await deal(players, pool)).categories.some((c) => c.id === 'home');
+
+    it('is offered when everybody in the match is from there; a computer player has no say', async () => {
+      expect(await has([HUMAN, OTHER])).toBe(true);
+      delete mix.countries[OTHER.userId];
+      expect(await has([HUMAN, BOT])).toBe(true);
+    });
+
+    it.each([
+      ['one is from another country', [HUMAN, OTHER], { ...TR, [OTHER.userId]: 'ge' }], ['one\'s country is not known', [HUMAN, OTHER], { [HUMAN.userId]: 'tr' }],
+      ['one is a guest', [HUMAN, GUEST], TR], ['both are from another country', [HUMAN, OTHER], { [HUMAN.userId]: 'ge', [OTHER.userId]: 'ge' }],
+    ])('never when %s', async (_what, players, countries) => {
+      mix.countries = countries as Record<string, string>;
+      for (let i = 0; i < 3; i += 1) expect(await has(players)).toBe(false);
+    });
+
+    it('nor when the countries are not known in time, nor in a random deal of others; that of its own may have it', async () => {
+      mix.late = true;
+      expect(await has([HUMAN, OTHER])).toBe(false);
+      mix.late = false;
+      const random = async (players: Array<typeof HUMAN>) => {
+        const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, players, maxVersion: 2 });
+        const pack = zoneMatchPackSchema.parse(dealt!.content);
+        expect(pack.draft).toBeUndefined();
+        return pack.categories.some((c) => c.id === 'home');
+      };
+      expect(await random([HUMAN, OTHER])).toBe(true);
+      expect(await random([HUMAN, GUEST])).toBe(false);
+    });
+
+    it('where they are from is asked once for a match, whatever is tried after it, and not at all of a guest\'s', async () => {
+      // Too few for a draft and for a random deal: all four attempts are made.
+      const thin = pool.filter((row) => ['home', 'cat0', 'cat1'].includes(row.cat!));
+      expect(await zoneMatchRoomEngine.deal(pickFrom(thin), null, 2, { locales: ['en'], unknownLocale: false, players: [HUMAN, OTHER], maxVersion: ZONE_MATCH_DRAFT_VERSION })).toBeNull();
+      expect(mix.asked).toHaveLength(1);
+    });
+
+    it('a deal without anybody named, as the queue of the other games makes it, has none', async () => {
+      const dealt = await zoneMatchRoomEngine.deal(pickFrom(pool), null, 2, { locales: ['en'], unknownLocale: false, maxVersion: ZONE_MATCH_DRAFT_VERSION });
+      expect(zoneMatchPackSchema.parse(dealt!.content).categories.some((c) => c.id === 'home')).toBe(false);
+    });
+
+    it('comes three times as often as another one', async () => {
+      mix.weights = {};
+      let n = 0;
+      for (let i = 0; i < 150; i += 1) if (await has([HUMAN, OTHER])) n += 1;
+      // Of 21 fourteen are offered: an even draw gives 100 of 150, a triple weight some 145.
+      expect(n).toBeGreaterThan(125);
+    });
   });
 
   it("a joined category's record adds up all of its parts", async () => {

@@ -216,4 +216,22 @@ page (their questions may then come on any day), or wait until the last of these
 ```sql
 SELECT k.id, k.country, k.title ->> 'en' AS title, max(o.play_day) AS last_day FROM harness.local_campaigns k JOIN harness.local_desk_orders o ON o.campaign_id = k.id
  WHERE k.stopped_at IS NULL GROUP BY k.id HAVING max(o.play_day) > (now() AT TIME ZONE 'UTC')::date;
+
+**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231390900_local_campaigns_rollback.sql` before that of `390800`.
+
+## Kick Off categories of one country
+
+A category with `market` and `market_only` is offered in Kick Off only when every person in the match is from that country. A computer
+player has no say; with a guest, or somebody whose country is not known within 0.8 seconds, it does not come. While no such category is
+open nobody is asked where the players are from. It needs what every other category needs
+(30 questions, 12 number questions) and `is_active`: that is its switch. No migration.
+
+**NO SUCH CATEGORY GOES ON BEFORE EVERY OLD SERVER IS GONE (RAILWAY: EVERY OLDER DEPLOYMENT IS "REMOVED"). AN OLD SERVER OFFERS IT TO THE
+WHOLE WORLD. THE SAME BEFORE A ROLLBACK: FIRST `is_active` = false FOR ALL OF THEM AND THEIR QUESTIONS IN `room_pool` OFF, THEN THE OLD
+SERVER: IT DOES NOT ASK `is_active` EITHER.** Which ones there are:
+
+```sql
+SELECT c.slug, c.market, c.is_active, (SELECT count(*) FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND p.payload->'category'->>'id' = c.id::text) AS in_kick_off
+  FROM categories c WHERE c.market_only AND c.slug NOT LIKE 'local-football-%';
+
 ```

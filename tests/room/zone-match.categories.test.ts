@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The pool is the database's: here an invented one that can be made to fail.
-const db = vi.hoisted(() => ({ fail: false, failOnce: false, reads: 0, ids: 12, cups: 0, numbersOnly: false }));
+const db = vi.hoisted(() => ({ fail: false, failOnce: false, reads: 0, ids: 12, cups: 0, numbersOnly: false, own: [] as Array<{ id: string; only: string; open: boolean; questions?: number }> }));
 vi.mock('../../src/db/index.js', () => ({
   sql: async (strings: TemplateStringsArray) => {
     db.reads += 1;
@@ -11,8 +11,8 @@ vi.mock('../../src/db/index.js', () => ({
     const ids = Array.from({ length: db.ids }, (_, i) => `moon${i}`);
     if (query.includes('FROM categories')) return ids.map((id, i) => ({ id, slug: i === 0 && db.cups > 0 ? 'world-cup' : i < db.cups ? `world-cup-moon-${i}` : id }));
     return query.includes("ARRAY['mcq']")
-      ? ids.map((id) => ({ id, category: { id, name: { en: id } }, questions: 40 }))
-      : [...ids.map((id) => ({ id, n: 20 })), ...(db.numbersOnly ? [{ id: 'krill', n: 12 }] : [])];
+      ? [...ids.map((id) => ({ id, category: { id, name: { en: id } }, questions: 40, only: null, open: true })), ...db.own.map((o) => ({ category: { id: o.id, name: { en: o.id } }, questions: 40, ...o }))]
+      : [...db.own.map(({ id }) => ({ id, n: 20 })), ...ids.map((id) => ({ id, n: 20 })), ...(db.numbersOnly ? [{ id: 'krill', n: 12 }] : [])];
   },
 }));
 vi.mock('../../src/modules/room/room.category-stats.js', () => ({ categoryStatsRepo: { globalAccuracy: async () => new Map() } }));
@@ -27,6 +27,7 @@ describe('Kick Off category catalog', () => {
     db.ids = 12;
     db.cups = 0;
     db.numbersOnly = false;
+    db.own = [];
     zoneCategoryCatalog.forget();
   });
 
@@ -62,6 +63,18 @@ describe('Kick Off category catalog', () => {
     db.ids = 13;
     await before;
     expect((await zoneCategoryCatalog.get()).dealable).toHaveLength(13);
+  });
+
+  it('keeps what only one country sees apart from what everybody is offered, and only while it is open and has enough', async () => {
+    db.ids = 11;
+    db.own = [{ id: 'krill', only: 'tr', open: true }, { id: 'shut', only: 'tr', open: false }, { id: 'nobody', only: '', open: true }, { id: 'thin', only: 'ge', open: true, questions: 29 }];
+    const c = await zoneCategoryCatalog.get();
+    expect(c.own!.map((x) => [x.id, x.market])).toEqual([['krill', 'tr']]);
+    expect([c.categories, c.dealable!].map((l) => l.length)).toEqual([11, 11]);
+    // Eleven for everybody are too few, however many some country has besides.
+    expect(c.ready).toBe(false);
+    // What is short of it is told apart too: the list for everybody is public.
+    expect([c.filling, c.ownFilling!.map((x) => x.id)]).toEqual([[], ['thin']]);
   });
 
   it('says which categories still fill up, also one that has only number questions', async () => {

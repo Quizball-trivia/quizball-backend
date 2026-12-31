@@ -79,7 +79,7 @@ async function kickOffFits(fresh = false): Promise<(c: { id: string; slug: strin
     sql<Array<{ slug: string }>>`SELECT jsonb_array_elements_text(value) AS slug FROM harness.policies WHERE key = 'classic.kick_off.next' AND jsonb_typeof(value) = 'array'`,
   ]);
   if (fresh && catalog.oldSince !== null) throw new Error('The Kick Off catalog could not be read again');
-  const live = new Set(catalog.value.categories.map((c) => c.id));
+  const live = new Set([...catalog.value.categories, ...(catalog.value.own ?? [])].map((c) => c.id));
   const waiting = new Set(next.map((r) => r.slug));
   return (c) => live.has(c.id) || waiting.has(c.slug);
 }

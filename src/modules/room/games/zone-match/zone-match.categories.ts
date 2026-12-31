@@ -42,6 +42,13 @@ export interface ZoneCategoryCatalog {
   dealable?: string[];
   /** Categories with questions here but too few of a kind to be drafted, for HQ. */
   filling?: Array<{ id: string; questions: number; numbers: number }>;
+  /**
+   * Categories only one country sees (categories.market_only): offered when everybody in the match is from there, and in none of the
+   * lists above, which are for all. One that is switched off, or has too few questions, is not here either.
+   */
+  own?: Array<ZoneCategoryEntry & { market: string }>;
+  /** As `filling`, of those: for HQ alone. */
+  ownFilling?: Array<{ id: string; questions: number; numbers: number }>;
   /** Categories a match shows as one (the World Cup). */
   merged?: MergedTopic | null;
 }
@@ -57,10 +64,15 @@ const LAST_GOOD_MS = 60 * 60_000;
 let generation = 0;
 let inflight: Promise<CatalogRead> | null = null;
 
+interface PoolCategory { id: string; category: Record<string, unknown>; questions: number; only: string | null; open: boolean }
+
 async function load(): Promise<ZoneCategoryCatalog> {
   // The same shape checks the dealer's schema makes on the fields that matter (4 options, an index in range, English
   // text), so a listed category isn't one whose rows the dealer would throw away.
-  const rows = await sql<Array<{ id: string; category: Record<string, unknown>; questions: number }>>`
+  // `only`: the one country that sees it ('' when nobody said which, so nobody does). It is read with the questions: without it
+  // nothing is offered to anybody.
+  const rows = await sql<PoolCategory[]>`
+    SELECT x.id, x.category, x.questions, CASE WHEN c.market_only THEN coalesce(c.market, '') END AS only, coalesce(c.is_active, true) AS open FROM (
     SELECT p.payload->'category'->>'id' AS id, (array_agg(p.payload->'category'))[1] AS category, count(*)::int AS questions
     FROM room_pool p
     WHERE p.game = 'zone_match' AND p.enabled AND p.tags @> ARRAY['mcq']::text[]
@@ -71,14 +83,17 @@ async function load(): Promise<ZoneCategoryCatalog> {
       AND jsonb_typeof(p.payload->'prompt') = 'object' AND jsonb_typeof(p.payload->'category'->'name') = 'object'
       AND (p.payload->>'correctIndex') ~ '^[0-3]$'
       AND coalesce(p.payload->'prompt'->>'en', '') <> ''
-    GROUP BY 1
+    GROUP BY 1) x LEFT JOIN categories c ON c.id::text = x.id
   `;
-  const statRows = await sql<Array<{ id: string; n: number }>>`
+  const statRows = await sql<Array<{ id: string; n: number; only?: boolean }>>`
+    SELECT x.id, x.n, coalesce(c.market_only, false) AS only FROM (
     SELECT payload->'category'->>'id' AS id, count(*)::int AS n FROM room_pool
     WHERE game = 'zone_match' AND enabled AND tags @> ARRAY['stat']::text[] AND payload->'category'->>'id' IS NOT NULL
       AND jsonb_typeof(payload->'value') = 'number' AND coalesce(payload->'prompt'->>'en', '') <> ''
-    GROUP BY 1
+    GROUP BY 1) x LEFT JOIN categories c ON c.id::text = x.id
   `;
+  // One that has number questions alone stands in no row above.
+  const onlyNumbers = statRows.filter((r) => r.only).map((r) => r.id);
   const stats = new Map(statRows.map((r) => [r.id, r.n]));
   const statsOf = (id: string) => stats.get(id) ?? 0;
   // The counts are a nicety: without them the catalog still serves (no accuracy shown).
@@ -86,7 +101,8 @@ async function load(): Promise<ZoneCategoryCatalog> {
     logger.warn({ err: error }, 'Zone match category accuracy unavailable');
     return new Map<string, number>();
   });
-  const categories = rows
+  const forAll = rows.filter((r) => typeof r.only !== 'string');
+  const pickable = (some: readonly PoolCategory[]) => some
     .filter((r) => r.questions >= ZONE_PICKABLE_MIN && statsOf(r.id) >= ZONE_PICKABLE_STATS_MIN)
     .map((r) => {
       const c = r.category ?? {};
@@ -101,10 +117,15 @@ async function load(): Promise<ZoneCategoryCatalog> {
       };
     })
     .sort((a, b) => (a.name.en ?? a.id).localeCompare(b.name.en ?? b.id));
+  const categories = pickable(forAll);
+  const own = pickable(rows.filter((r) => r.only && r.open)).map((c) => ({ ...c, market: rows.find((r) => r.id === c.id)!.only! }));
   const written = new Map(rows.map((r) => [r.id, r.questions]));
-  const filling = [...new Set([...written.keys(), ...stats.keys()])].map((id) => ({ id, questions: written.get(id) ?? 0, numbers: statsOf(id) }))
+  const short = [...new Set([...written.keys(), ...stats.keys()])].map((id) => ({ id, questions: written.get(id) ?? 0, numbers: statsOf(id) }))
     .filter((c) => c.questions < ZONE_PICKABLE_MIN || c.numbers < ZONE_PICKABLE_STATS_MIN);
-  const dealable = rows.filter((r) => r.questions >= MATCH_PER_CATEGORY && statsOf(r.id) >= ZONE_STATS_PER_CATEGORY).map((r) => r.id);
+  const local = new Set([...rows.filter((r) => typeof r.only === 'string').map((r) => r.id), ...onlyNumbers]);
+  const filling = short.filter((c) => !local.has(c.id));
+  const ownFilling = short.filter((c) => local.has(c.id));
+  const dealable = forAll.filter((r) => r.questions >= MATCH_PER_CATEGORY && statsOf(r.id) >= ZONE_STATS_PER_CATEGORY).map((r) => r.id);
   const ready = dealable.length >= MATCH_CATEGORIES;
   // Without the slugs every category stands on its own, as before.
   const slugs = await sql<Array<{ id: string; slug: string | null }>>`
@@ -117,7 +138,7 @@ async function load(): Promise<ZoneCategoryCatalog> {
   // Joined only while enough cards are left for both kinds of deal: a match that can start always beats a tidier screen.
   const left = (ids: string[]) => ids.filter((id) => id === topic?.into || !topic?.ids.includes(id)).length;
   const merged = topic && left(categories.map((c) => c.id)) >= ZONE_DRAFT_MIN && left(dealable) >= MATCH_CATEGORIES ? topic : null;
-  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, filling, merged };
+  return { categories, ready, choosable: ready && categories.length >= ZONE_DRAFT_MIN, dealable, filling, own, ownFilling, merged };
 }
 
 /**
@@ -128,6 +149,7 @@ export async function zoneDealableIdsDirect(): Promise<string[]> {
   const rows = await sql<Array<{ id: string }>>`
     SELECT payload->'category'->>'id' AS id FROM room_pool
      WHERE game = 'zone_match' AND enabled AND payload->'category'->>'id' IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.market_only AND c.id::text = room_pool.payload->'category'->>'id')
      GROUP BY 1
     HAVING count(*) FILTER (WHERE tags @> ARRAY['mcq']::text[]) >= ${MATCH_PER_CATEGORY}
        AND count(*) FILTER (WHERE tags @> ARRAY['stat']::text[]) >= ${ZONE_STATS_PER_CATEGORY}`;

@@ -251,6 +251,7 @@ export const roomRepo = {
           AND (${tag}::text IS NULL OR p.tags @> ARRAY[${tag}]::text[])
           AND (${pastDays} OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS d(t) WHERE d.t LIKE 'day:%'))
           AND (${categories}::text[] IS NULL OR p.payload->'category'->>'id' = ANY(${categories}::text[]))
+          ${game === 'zone_match' && categories === null ? sql`AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.market_only AND c.id::text = p.payload->'category'->>'id')` : sql``}
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]
                OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS a(t) WHERE a.t LIKE 'aud:%'))

@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import { inSlices } from '../../../../core/index-build.js';
 import { logger } from '../../../../core/logger.js';
-import { marketMixService, weightedOrder, type MatchMix, type WeightOf } from '../../../markets/index.js';
+import { HOME_MARKET_WEIGHT, marketMixService, weightedOrder, type MatchMix, type WeightOf } from '../../../markets/index.js';
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
@@ -84,9 +84,30 @@ const offered = (ids: readonly string[], weightOf: WeightOf): string[] => weight
 /** The World Cup card is always offered to a player whose market does not see less of it. */
 export const alwaysOffered = (weight: number): boolean => weight >= 1;
 
-/** What the markets of the people in this match see more or less of (HQ's settings). */
-const mixOf = (ctx: RoomDealContext | undefined): Promise<MatchMix> =>
-  marketMixService.forMatch('zone_match', (ctx?.players ?? []).flatMap((p) => (p.isBot ? [] : [p.userId])));
+/**
+ * What the markets of the people in this match see more or less of (HQ's settings), and which categories that only one country sees
+ * they may have: those of the country every one of them is from. Both come from one look at where they are from, once for a match and
+ * all its attempts, within the time a start waits for it at most; not known by then, there are none. A computer player has no say; a
+ * guest is from nowhere.
+ */
+interface Audience { mix: MatchMix; own: ReadonlySet<string> }
+async function audienceOf(ctx: RoomDealContext | undefined, own: CountryCategories): Promise<Audience> {
+  const people = (ctx?.players ?? []).filter((p) => !p.isBot);
+  const mix = await marketMixService.forMatch('zone_match', people.map((p) => p.userId), { shared: own.length > 0 });
+  return { mix, own: new Set(own.filter((c) => mix.shared !== null && c.market === mix.shared).map((c) => c.id)) };
+}
+type CountryCategories = ReadonlyArray<{ id: string; market: string }>;
+/** Those that could come at all, from memory: the deal reads the same catalog right after. None: nobody is asked where they are from. */
+async function countryCategories(ctx: RoomDealContext | undefined): Promise<CountryCategories> {
+  const people = (ctx?.players ?? []).filter((p) => !p.isBot);
+  if (people.length === 0 || people.some((p) => p.isGuest)) return [];
+  try {
+    const { zoneCategoryCatalog } = await import('./zone-match.categories.js');
+    return (await zoneCategoryCatalog.get()).own ?? [];
+  } catch { return []; }
+}
+/** One of their own country comes more often, as everywhere. */
+const weightIn = ({ mix, own }: Audience): WeightOf => (id) => mix.category(id) * (own.has(id) ? HOME_MARKET_WEIGHT : 1);
 
 /**
  * Groups pool rows by their embedded category; each row checked on its own (a bad one is left out, not the deal).
@@ -179,16 +200,18 @@ async function dealStats(pick: RoomPoolPick, categories: string[], merged: Merge
 type Dealt = Pick<ZoneMatchContent, 'categories' | 'mcqs' | 'numerics' | 'draft'>;
 
 /** The draft's pool: ZONE_DRAFT_POOL draftable categories, each on its own quota; null when fewer than the draft needs. */
-async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined, mix: MatchMix, apart = false): Promise<Dealt | null> {
+async function dealDraft(pick: RoomPoolPick, ctx: RoomDealContext | undefined, who: Audience, apart = false): Promise<Dealt | null> {
   const { ids, merged: joined } = await draftable();
+  const { mix, own } = who;
+  const homeWeight = weightIn(who);
   const merged = apart ? null : joined;
   // The World Cup is always offered, once, and every other category competes for the rest of the cards. Only a market that
   // sees less of it makes it compete too: one player, drawn at random, decides that for the match, so each counts half.
   const cupWeight = merged ? mix.oneCategory(merged.into) : 1;
   const cup = merged && alwaysOffered(cupWeight) ? merged.into : null;
-  const weightOf: WeightOf = (id) => (id === merged?.into ? cupWeight : mix.category(id));
+  const weightOf: WeightOf = (id) => (id === merged?.into ? cupWeight : homeWeight(id));
   const competing = ids.filter((id) => (id === merged?.into ? cup === null : !merged?.ids.includes(id)));
-  const candidates = [...(cup ? [cup] : []), ...offered(competing, weightOf)].slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
+  const candidates = [...(cup ? [cup] : []), ...offered([...competing, ...own], weightOf)].slice(0, ZONE_DRAFT_POOL + DRAFT_SPARES);
   if (candidates.length < ZONE_DRAFT_MIN) return null;
   const parts = merged && candidates.includes(merged.into) ? offered(merged.ids.filter((id) => id !== merged.into), mix.category).slice(0, MERGED_PARTS - 1) : [];
   const { byCategory, seenAt, add } = collector(merged);
@@ -238,9 +261,8 @@ async function dealableIds(apart: boolean): Promise<string[]> {
  * categories cannot. Only without the catalogue (the database unreadable a moment ago) is that sample tried.
  * `apart`: the last resort, with joined categories each on their own again, when the others alone could not fill a match.
  */
-async function dealRandom(pick: RoomPoolPick, mix: MatchMix, apart = false): Promise<Dealt | null> {
-  const ids = await dealableIds(apart);
-  const candidates = offered(ids, mix.category).slice(0, CATEGORIES + DRAFT_SPARES);
+async function dealRandom(pick: RoomPoolPick, who: Audience, apart = false): Promise<Dealt | null> {
+  const candidates = offered([...await dealableIds(apart), ...who.own], weightIn(who)).slice(0, CATEGORIES + DRAFT_SPARES);
   const { byCategory, add } = collector();
   await inSlices(await (candidates.length >= CATEGORIES ? pick(ZONE_PICKED_WANTED, 'mcq', { categories: candidates }) : pick(ZONE_MCQS_WANTED, 'mcq')), add);
   const full = [...byCategory.values()].filter((b) => b.mcqs.length >= PER_CATEGORY);
@@ -287,12 +309,17 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   async deal(pick, _options, _seats, ctx) {
     // The draft only where every human seat's screen can draw it (an older or Season-3-off tab gets today's deal).
     const drafts = (ctx?.maxVersion ?? 0) >= ZONE_MATCH_DRAFT_VERSION;
-    const mix = await mixOf(ctx);
-    const dealt = (drafts ? await dealDraft(pick, ctx, mix) : null) ?? (await dealRandom(pick, mix))
+    const own = await countryCategories(ctx);
+    // Where the players are from is one more read before the deal, so what is read for them after it is read beside it instead: a match
+    // starts no later for it.
+    const early = own.length > 0 ? dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION) : null;
+    early?.catch(() => undefined);
+    const who = await audienceOf(ctx, own);
+    const dealt = (drafts ? await dealDraft(pick, ctx, who) : null) ?? (await dealRandom(pick, who))
       // The joined categories left too few after all: deal as if none were joined.
-      ?? (drafts ? await dealDraft(pick, ctx, mix, true) : null) ?? (await dealRandom(pick, mix, true));
+      ?? (drafts ? await dealDraft(pick, ctx, who, true) : null) ?? (await dealRandom(pick, who, true));
     if (!dealt) return null;
-    const loadouts = await dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION);
+    const loadouts = await (early ?? dealLoadouts(ctx, ZONE_MATCH_ITEMS_VERSION));
     const content = {
       seed: randomInt(0, 0x100000000),
       ...(loadouts ? { loadouts } : {}),

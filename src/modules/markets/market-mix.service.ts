@@ -68,21 +68,25 @@ export interface MatchMix {
   /** Everybody's levels averaged. */
   category: WeightOf;
   tag: WeightOf;
+  /** The one market everybody asked about is from; null when they are of several, or it is not known of each of them in time. */
+  shared: string | null;
   /** One player's own levels, that player drawn at random: for an all-or-nothing rule that averages cannot decide. */
   oneCategory: WeightOf;
   /** The categories some level is set for: every other one weighs 1. Empty: everything is as likely as without levels. */
   leveled: readonly string[];
 }
-const EVEN_MIX: MatchMix = { category: EVEN, tag: EVEN, oneCategory: EVEN, leveled: [] };
+const EVEN_MIX: MatchMix = { category: EVEN, tag: EVEN, oneCategory: EVEN, leveled: [], shared: null };
 
-async function mixFor(game: string, userIds: string[]): Promise<MatchMix> {
+async function mixFor(game: string, userIds: string[], wantsShared: boolean): Promise<MatchMix> {
   const rows = await rowsOf(game);
-  if (rows.length === 0) return EVEN_MIX;
-  const players = await playerMarkets([...new Set(userIds)]);
+  if (rows.length === 0 && !wantsShared) return EVEN_MIX;
+  const people = [...new Set(userIds)];
+  const players = await playerMarkets(people);
   if (players.length === 0) return EVEN_MIX;
+  const shared = players.length === people.length && players[0] && players.every((m) => m === players[0]) ? players[0] : null;
   const one = players[randomInt(0, players.length)];
   return {
-    category: weightsFor(rows, 'category', players), tag: weightsFor(rows, 'tag', players), oneCategory: weightsFor(rows, 'category', [one]),
+    shared, category: weightsFor(rows, 'category', players), tag: weightsFor(rows, 'tag', players), oneCategory: weightsFor(rows, 'category', [one]),
     leveled: [...new Set(rows.filter((r) => r.scope === 'category' && players.some((p) => (p ?? OTHER_MARKET) === r.market)).map((r) => r.key))],
   };
 }
@@ -121,8 +125,9 @@ export const marketMixService = {
    * nobody's audience). Never fails and never waits long: without the settings or the players' countries everything is
    * as likely as before.
    */
-  async forMatch(game: string, userIds: string[]): Promise<MatchMix> {
-    return userIds.length === 0 ? EVEN_MIX : inTime(game, mixFor(game, userIds), EVEN_MIX);
+  /** `shared`: also when no level is set for the game, because the caller needs to know whether they are from one country. */
+  async forMatch(game: string, userIds: string[], { shared = false }: { shared?: boolean } = {}): Promise<MatchMix> {
+    return userIds.length === 0 ? EVEN_MIX : inTime(game, mixFor(game, userIds, shared), EVEN_MIX);
   },
 
   /** As forMatch, for a caller that has already looked up its players' markets: it reads nothing about them. */

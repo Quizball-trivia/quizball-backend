@@ -189,7 +189,7 @@ describe('auction 2.0 pace: the league is optional to watch', () => {
     expect(changeWindowOpen(inFlight, started + old.closesMs - 1)).toBe(true);
     expect(changeWindowOpen(inFlight, started + old.closesMs)).toBe(false);
     expect(changeWindowOpen(state, started + old.closesMs)).toBe(true);
-    // The ranked league, start to closing screen: 444 s now (four more seconds a match, for the kick-off), 424 s before.
+    // The ranked league, start to closing screen: 444 s now (a match is two seconds longer than it was, for the kick-off), 424 s before.
     expect(auction2TournamentDurationMs(6)).toBe(444_000);
     expect(auction2TournamentDurationMs(6, false, null, false, false, AUCTION2_TIMELINE_LEGACY)).toBe(424_000);
   });

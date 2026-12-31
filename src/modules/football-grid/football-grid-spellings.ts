@@ -47,9 +47,10 @@ export class FootballGridPlayerSpellings {
 
   get records(): Aliases {
     if (this.unpacked) return this.unpacked;
-    const ids = this.ids!.split(FIELD);
-    this.unpacked = unpack(this.spelled!).map(([normalizedAlias, alias, locale, acceptancePolicy], i) =>
-      ({ id: ids[i], playerId: this.playerId, alias, normalizedAlias, locale, acceptancePolicy }) as FootballGridAliasRecord);
+    // A text cut from a longer one keeps all of that in memory: through JSON each becomes its own.
+    const [ids, fields] = JSON.parse(JSON.stringify([this.ids!.split(FIELD), unpack(this.spelled!)])) as [string[], Fields[]];
+    this.unpacked = fields.map(([normalizedAlias, alias, locale, acceptancePolicy], i) =>
+      ({ id: ids[i], playerId: this.playerId, alias: alias === normalizedAlias ? normalizedAlias : alias, normalizedAlias, locale, acceptancePolicy }) as FootballGridAliasRecord);
     this.spelled = this.ids = null;
     return this.unpacked;
   }

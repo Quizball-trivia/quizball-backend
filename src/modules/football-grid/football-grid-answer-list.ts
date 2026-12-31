@@ -84,11 +84,14 @@ async function indexOver(shared: FootballGridNameIndex | null, changed: Readonly
 }
 
 /** Of the lists in memory, the one a new list's first footballers are most like (the first of equals). */
-function closest(bases: readonly FootballGridSharedIndexes[], first: readonly FootballGridPlayerSpellings[]): FootballGridSharedIndexes | null {
+async function closest(bases: readonly FootballGridSharedIndexes[], first: readonly FootballGridPlayerSpellings[], slices: Slices): Promise<FootballGridSharedIndexes | null> {
   let best: { base: FootballGridSharedIndexes; same: number } | null = null;
   for (const base of bases) {
     let same = 0;
-    for (const player of first) if (base.aliasesByPlayer.packed(player.playerId)?.spelledLike(player)) same += 1;
+    for (const player of first) {
+      if (base.aliasesByPlayer.packed(player.playerId)?.spelledLike(player)) same += 1;
+      await slices.pause();
+    }
     if (!best || same > best.same) best = { base, same };
   }
   return best?.base ?? null;
@@ -111,7 +114,7 @@ export async function loadFootballGridAnswerListNames(versionId: string, bases: 
       await slices.pause();
     }
     // The ids of the first range that holds anybody are as good as random: enough to tell the lists apart.
-    if (!base && players.length > 0) base = closest(bases, players);
+    if (!base && players.length > 0) base = await closest(bases, players, slices);
     for (const player of players) {
       const { playerId } = player;
       const known = base?.aliasesByPlayer.packed(playerId);

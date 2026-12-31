@@ -317,7 +317,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
 
   it('what the one old note knew goes on in the three new ones', async () => {
     await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.short.%'`;
-    const move = () => db.sql.unsafe(readFileSync(new URL('../../supabase/migrations/20261231360200_since_short_apart.sql', import.meta.url), 'utf8'));
+    const move = () => db.sql.unsafe(readFileSync(new URL('../../supabase/migrations/20261231370200_since_short_apart.sql', import.meta.url), 'utf8'));
     await move();
     expect(await db.sql`SELECT 1 FROM harness.policies WHERE key LIKE 'since.short.%'`).toHaveLength(0);
     const since = new Date('2099-03-01T00:00:00Z');

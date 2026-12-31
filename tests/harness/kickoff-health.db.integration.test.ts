@@ -22,7 +22,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     // The old rule reads two tables this small database does not have.
     await sql`CREATE TABLE IF NOT EXISTS matches (id uuid PRIMARY KEY, mode text, is_dev boolean)`;
     await sql`CREATE TABLE IF NOT EXISTS match_questions (match_id uuid, question_id uuid, category_id uuid, shown_at timestamptz)`;
-    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play', '20261231230000_kick_off_health_exclude_imports', '20261231360000_kick_off_health_reads_less']) {
+    for (const file of ['20261224210000_health_follows_kick_off', '20261225110000_kick_off_waiting', '20261226240200_kick_off_by_play', '20261231230000_kick_off_health_exclude_imports', '20261231370000_kick_off_health_reads_less']) {
       await sql.begin((tx) => tx.unsafe(readFileSync(new URL(`../../supabase/migrations/${file}.sql`, import.meta.url), 'utf8')));
     }
   });
@@ -107,7 +107,7 @@ describe.skipIf(!url)('what the question agents are told is missing', () => {
     const all = (db: typeof sql) => db`SELECT * FROM harness.kick_off_health(40, 60, ARRAY['health-dddd'])`.then((r) => r.map((x) => ({ ...x })));
     const now = await all(sql);
     expect(now.reduce((n, r) => n + Number(r.pool), 0)).toBeGreaterThan(11 + 8);
-    const undo = readFileSync(new URL('../../supabase/rollbacks/20261231360000_kick_off_health_reads_less_rollback.sql', import.meta.url), 'utf8');
+    const undo = readFileSync(new URL('../../supabase/rollbacks/20261231370000_kick_off_health_reads_less_rollback.sql', import.meta.url), 'utf8');
     const old = /CREATE OR REPLACE FUNCTION[\s\S]*?\n\$\$;/.exec(undo)![0];
     expect(old).not.toContain('hopes');
     let before: unknown;

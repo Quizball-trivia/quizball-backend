@@ -1,4 +1,4 @@
--- Undoes 20261231360000_kick_off_health_reads_less.sql: the function as 20261231230000 made it.
+-- Undoes 20261231370000_kick_off_health_reads_less.sql: the function as 20261231230000 made it.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 CREATE OR REPLACE FUNCTION harness.kick_off_health(p_target integer, p_per_day integer, p_next text[])
@@ -151,7 +151,7 @@ AS $$
 $$;
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261231360000';
+    DELETE FROM supabase_migrations.schema_migrations WHERE version = '20261231370000';
   END IF;
 END $$;
 COMMIT;

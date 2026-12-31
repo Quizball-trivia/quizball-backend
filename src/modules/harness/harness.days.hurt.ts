@@ -260,8 +260,8 @@ export async function work(now?: Date): Promise<number> {
   for (; done < STEPS; done += 1) {
     // Taken one by one under a number of its own: a server that hangs and wakes up later finds that the day is no longer its.
     const [r] = await sql<Hurt[]>`
-      UPDATE harness.hurt_days h SET busy_until = clock_timestamp() + interval '10 minutes', claim = gen_random_uuid()
-        FROM (SELECT game, day, version FROM harness.hurt_days WHERE state = 'asked' AND (busy_until IS NULL OR busy_until < ${start}::text::timestamptz) ORDER BY busy_until NULLS FIRST, day LIMIT 1 FOR UPDATE SKIP LOCKED) x
+      WITH x AS MATERIALIZED (SELECT game, day, version FROM harness.hurt_days WHERE state = 'asked' AND (busy_until IS NULL OR busy_until < ${start}::text::timestamptz) ORDER BY busy_until NULLS FIRST, day LIMIT 1 FOR UPDATE SKIP LOCKED)
+      UPDATE harness.hurt_days h SET busy_until = clock_timestamp() + interval '10 minutes', claim = gen_random_uuid() FROM x
        WHERE h.game = x.game AND h.day = x.day AND h.version = x.version
       RETURNING h.game, h.day::text AS day, h.version::text AS version, h.claim::text AS claim, h.asked_by AS by, h.hash, h.tries, h.note, h.plan, h.asked_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS late`;
     if (!r) break;
@@ -406,11 +406,11 @@ async function askByItself(now?: Date): Promise<void> {
     // Of the later days: those HQ asked for in the last 24 hours, by how far they were then.
     const [{ n }] = await tx<[{ n: number }]>`
       SELECT count(*)::int AS n FROM harness.hurt_days WHERE asked_by = ${AUTO} AND asked_at > ${at}::timestamptz - interval '24 hours' AND day > (asked_at AT TIME ZONE 'Asia/Tbilisi')::date + ${SOON_DAYS}::int`;
-    // A day a person put back, or that HQ gave up on, waits for a person.
+    // A day a person put back, or that HQ gave up on, waits for a person. MATERIALIZED: as a part of the UPDATE the choice can be made more than once, and then the most is passed.
     const ask = (which: ReturnType<typeof tx>, most: number | null) => tx`
-      UPDATE harness.hurt_days h SET state = 'asked', asked_at = ${at}, asked_by = ${AUTO}, changed_at = now()
-        FROM (SELECT game, day, version FROM harness.hurt_days
-               WHERE state = 'found' AND asked_at IS NULL AND game = ANY(${tx.array(games)}::text[]) AND ${which} ORDER BY day, game LIMIT ${most} FOR UPDATE SKIP LOCKED) x
+      WITH x AS MATERIALIZED (SELECT game, day, version FROM harness.hurt_days
+               WHERE state = 'found' AND asked_at IS NULL AND game = ANY(${tx.array(games)}::text[]) AND ${which} ORDER BY day, game LIMIT ${most} FOR UPDATE SKIP LOCKED)
+      UPDATE harness.hurt_days h SET state = 'asked', asked_at = ${at}, asked_by = ${AUTO}, changed_at = now() FROM x
        WHERE h.game = x.game AND h.day = x.day AND h.version = x.version`;
     await ask(tx`day BETWEEN ${firstOpenDay(at)}::date AND ${soon}::date`, null);
     await ask(tx`day > ${soon}::date`, Math.max(0, AUTO_A_DAY - n));

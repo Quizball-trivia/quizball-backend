@@ -126,7 +126,7 @@ const OLD = 'NOT EXISTS (SELECT 1 FROM game_reports g WHERE g.source_ref =';
 
 /** The games with an "I was right" button of their own: the runs of their daily, and whether HQ keeps a day as one item. */
 const WORD_GAMES = [
-  { game: 'shared_player', key: 'shared-player', item: "d.day || ':' || w.round" }, { game: 'tenable', key: 'tenable', item: "d.day || ':0'" }, { game: 'darts501', key: 'darts501', item: "d.day || ':0'" },
+  { game: 'shared_player', key: 'shared-player', item: "CASE WHEN d.market = '' THEN d.day || ':' || w.round END" }, { game: 'tenable', key: 'tenable', item: "d.day || ':0'" }, { game: 'darts501', key: 'darts501', item: "d.day || ':0'" },
   { game: 'name_chain', key: 'name-chain', item: null }, { game: 'grid_daily', key: 'grid-daily', item: null },
 ] as const;
 
@@ -137,7 +137,7 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
   // (Names of tables and columns come from the list above.)
   const daily = WORD_GAMES.map((g) => `
     SELECT 'wordgame:' || w.id AS source_ref, '${g.key}' AS game, 'daily' AS place, coalesce(d.day::text, w.context_id::text) AS context, w.round::int AS round,
-           ${g.item ? `CASE WHEN d.day IS NOT NULL THEN 'days' END` : 'NULL'} AS shelf, ${g.item ?? 'NULL'} AS item_id, w.release_id AS content_version, w.typed, w.subject, w.user_id, w.guest_id, w.created_at
+           ${g.item ? `CASE WHEN (${g.item}) IS NOT NULL THEN 'days' END` : 'NULL'} AS shelf, ${g.item ?? 'NULL'} AS item_id, w.release_id AS content_version, w.typed, w.subject, w.user_id, w.guest_id, w.created_at
       FROM wordgame_reports w LEFT JOIN ${g.game}_runs d ON d.id = w.context_id WHERE w.game = '${g.game}' AND w.source = 'daily' AND ${OLD} 'wordgame:' || w.id)`);
   const played = `
     SELECT 'wordgame:' || w.id, replace(w.game, '_', '-'), 'room', w.context_id::text, w.round::int,

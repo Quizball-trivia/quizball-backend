@@ -1,11 +1,12 @@
 # A country's own day in the daily games: release, switches, way back
 
-**Read first: once `local-content.game.grid-daily.on` was ever true, never run a backend from before country days again.** Such a server
+**Read first: once `local-content.game.grid-daily.on` or `local-content.game.shared-player.on` was ever true, never run a backend from
+before that game's country days again.** Such a server
 moves an unfinished run of a country's day onto the world's board and starts it anew, puts all countries into one table, and deals the
 countries' boards online although their answers are public. The way back is the switch, and a redeploy only of versions that have
 `src/modules/daily/daily.countries.ts`.
 
-Built for: the daily Tic Tac Toe. A player opens the same card and the same page. At the start the server gives the day of the
+Built for: the daily Tic Tac Toe (a whole board) and Played for Both (two of ten pairs, see its own part below). A player opens the same card and the same page. At the start the server gives the day of the
 player's country if there is one, else the world's. The run keeps it to the end, whatever is switched off or moved to meanwhile.
 
 - **Member:** the country of the profile. **Without an account:** the country of the address, and only the day that has just closed.
@@ -66,3 +67,35 @@ UPDATE public.daily_country_days SET out_at = now() WHERE game = 'grid-daily' AN
    minute. If a server cannot read them it keeps the last ones for up to **ten minutes**; then it is off there too. Who has begun plays on.
 2. Redeploy only versions that know country days (see the top).
 3. The rollback file is only for a release that was never switched on. It refuses while there is a run of a country's day.
+
+## Played for Both: two of ten pairs
+
+A country's day is the world's day of the same date with two of its first three pairs, the easy places, changed for pairs with a club of the
+country. **The other eight are the world's own of that very day**: only the two are stored, with the version of the world's day they were
+made beside. If the world's day is changed before it opens, nobody starts the country's until HQ has put its pairs beside the new one.
+The day opens and closes with the world's, by the same clock: without an account nobody gets a pair or an answer of the open day,
+neither of the two nor of the eight.
+
+**The season cup is the owner's decision, and without it the game cannot be switched on.**
+
+| `local-content.game.shared-player.cup` | Means |
+| --- | --- |
+| not there, or anything else | The countries' pairs are off, whatever the switch says. Nothing is made, nobody gets one |
+| `"counts"` | A run of a country's day counts for the cup like any other |
+| `"apart"` | It does not count for the cup. Coins, streak and the day's table are the same |
+
+The cup is worked out at the end of the season by the word that stands then, for all runs of the season. So say it once and leave it.
+
+1. Migrations `20261231391200` (one column and one rule on `shared_player_runs`, about 22,000 runs; no row is read under the lock) and
+   `20261231391300` (holds the old rows against the rule while players go on). Then the backend, then wait until the old servers are gone.
+2. The owner's word: `local-content.game.shared-player.cup`. Then `local-content.game.shared-player.on` = true.
+3. In its next rounds HQ makes the pairs of the coming days, ten days a round. The Day Judge reads them before they are stored, as it
+   reads the world's (its reading is called `shared-player:tr`). The first country day is played the day after it is stored.
+
+- "Easy" means easy for the country's own players: they solve such pairs far more often than others do (Turkey: 67 of 100 against 28).
+- A pair rests 60 days in a country's days and after the world had it. The world's own days leave a country's pairs alone for their usual 120 (easy: 60).
+- A pair of the country that the world's day has in an easy place already counts as one and stays.
+- When a country has too few pairs left a day has one, or none: then it is the world's day.
+- `local-content.places.shared-player`: 1 to 3 pairs instead of two.
+- Way back: the switch off, as above. The rollback file is only for a release that was never switched on.
+- What HQ corrects in the world's days (a refused answer added, a doubt repaired) it does not correct in a country's two pairs: that waits for a person.

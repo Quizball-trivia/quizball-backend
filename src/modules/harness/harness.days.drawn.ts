@@ -17,6 +17,7 @@ import { CARD_DETECTIVE } from './harness.days.cards.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
+import { buildCountryPairs } from './harness.days.pairs.countries.js';
 import { TOP_TEN } from './harness.days.top10.js';
 import { NEW_MAKERS } from './harness.days.new.js';
 import { byNewGame } from '../games/new-games.js';
@@ -260,6 +261,11 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     const days = await buildGridDays(by, now);
     // The countries' boards after the world's: what goes wrong with them takes no day from everybody.
     await buildCountryGridDays(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for the daily Tic Tac Toe'));
+    return days;
+  }
+  if (game === 'shared-player') {
+    const days = await buildMade(game, by, now);
+    await buildCountryPairs(by, now).catch((err: unknown) => logger.error({ err }, 'Pairs of the countries could not be made for Played for Both'));
     return days;
   }
   if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);

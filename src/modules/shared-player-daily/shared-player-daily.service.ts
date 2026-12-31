@@ -5,6 +5,7 @@ import { sharedPlayerGap } from '../footballers/footballers.gaps.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { contentChanged } from '../daily/daily.errors.js';
+import { COUNTRY_DAYS, countryScope, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { activeGreekVersion } from '../footballers/footballers.greek.js';
@@ -21,7 +22,6 @@ import { RANKED_START, sharedPlayerCalendar } from './shared-player-daily.days.j
 import * as rules from './shared-player-daily.rules.js';
 
 const SETTLE_BATCH = 100;
-const SETTLE_EVERY_MS = 30_000;
 
 export interface SharedPlayerDayRow { day: string; number: number; contentVersion: number; pairs: unknown }
 export interface SharedPlayerRunRow extends DailyRunRowBase<rules.RunState> { speed: number | null }
@@ -29,8 +29,8 @@ export interface LeaderboardEntry {
   rank: number; userId: string; username: string; avatarUrl: string | null; avatarCustomization: AvatarCustomization | null;
   country: string | null; tier: string | null; score: number; speed: number;
 }
-interface IndexedDay { day: string; number: number; contentVersion: number; release: string; pairs: SharedPlayerItem[] }
-type ServedDay = IndexedDay & { universe: Universe };
+export interface IndexedDay { day: string; number: number; contentVersion: number; release: string; pairs: SharedPlayerItem[] }
+export type ServedDay = IndexedDay & { universe: Universe };
 
 /**
  * The day as one run sees it: Cyrillic (Greek) answers read with the Russian (Greek) names it froze, shown in Russian
@@ -45,10 +45,14 @@ export type RunResponse = DailyRunResponse<rules.PublicRunState>;
 export type LeaderboardResponse = DailyLeaderboardResponse<LeaderboardEntry>;
 export interface ReviewResponse { day: string; pairs: rules.PublicPairResult[] }
 
-/** The kit's runs repo for shared_player_runs / shared_player_days; equal scores rank by `speed` (faster first). */
-export const sharedPlayerDailyRepo = createDailyRunsRepo<rules.RunState, SharedPlayerRunRow, LeaderboardEntry, SharedPlayerDayRow>(
-  { runs: 'shared_player_runs', days: 'shared_player_days', payload: 'pairs', stat: 'speed' }, { statTiebreak: true, openClockIndex: true },
+export const SHARED_PLAYER_GAME = 'shared-player';
+export const SHARED_PLAYER_RUNS = 'shared_player_runs';
+/** The kit's runs repo for the world's days or one country's; equal scores rank by `speed` (faster first). */
+export const createSharedPlayerRepo = (market: string = WORLD) => createDailyRunsRepo<rules.RunState, SharedPlayerRunRow, LeaderboardEntry, SharedPlayerDayRow>(
+  { runs: SHARED_PLAYER_RUNS, days: market === WORLD ? 'shared_player_days' : COUNTRY_DAYS, payload: market === WORLD ? 'pairs' : 'content', stat: 'speed' },
+  { statTiebreak: true, openClockIndex: true, payloadAs: 'pairs', scope: market === WORLD ? WORLD_SCOPE : countryScope(SHARED_PLAYER_GAME, market) },
 );
+export const sharedPlayerDailyRepo = createSharedPlayerRepo();
 
 /** A stored day in serving form; null when the row is malformed (the seed validates fully, this only keeps a bad row out). */
 export function indexDay(row: SharedPlayerDayRow): IndexedDay | null {
@@ -74,6 +78,7 @@ export interface SharedPlayerDailyDeps {
  * "Played for both" on the daily-game kit. The pair clock is the server's (the database clock, read after the row
  * lock); the accepted footballers of a pair never leave the server before its day is closed.
  */
+export type SharedPlayerService = ReturnType<typeof createSharedPlayerDailyService>;
 export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
   const core = createDailyService<rules.RunState, SharedPlayerRunRow, LeaderboardEntry, ServedDay, rules.PublicRunState>(
     deps,
@@ -179,9 +184,10 @@ export function createSharedPlayerDailyService(deps: SharedPlayerDailyDeps) {
 }
 
 // Warm the same hydrated days used by requests, including archived releases.
-const playableDays = withUniverses(() => sharedPlayerDailyContent.get());
+export const playableDays = withUniverses(() => sharedPlayerDailyContent.get());
 
-export const sharedPlayerDailyService = createSharedPlayerDailyService({
+/** The world's days. Players go through `sharedPlayerDailyService` (shared-player-daily.countries.ts), which knows whose day they have. */
+export const worldSharedPlayerService = createSharedPlayerDailyService({
   repo: sharedPlayerDailyRepo,
   content: playableDays,
   contentStale: () => sharedPlayerDailyContent.invalidate(),
@@ -189,25 +195,8 @@ export const sharedPlayerDailyService = createSharedPlayerDailyService({
   reports: wordgameReportsService,
 });
 
-let settleTimer: NodeJS.Timeout | null = null;
-let settling = false;
-
-/** Every replica sweeps (row locks make it safe to overlap): a run left with an expired clock is settled even if the player never returns. */
-export function startSharedPlayerDailySweep(): void {
-  if (settleTimer) return;
-  settleTimer = setInterval(() => {
-    if (settling) return;
-    settling = true;
-    void sharedPlayerDailyService.settleOverdue()
-      .catch((error: unknown) => logger.warn({ err: error }, 'Played for both settle sweep failed'))
-      .finally(() => { settling = false; });
-  }, SETTLE_EVERY_MS);
-  settleTimer.unref?.();
-}
-
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */
 export async function startSharedPlayerDailyReadinessCheck(): Promise<void> {
-  startSharedPlayerDailySweep();
   return playableDays().then(
     (index) => {
       if (index.size === 0) logger.warn('No played-for-both days loaded (shared_player_days is empty)');

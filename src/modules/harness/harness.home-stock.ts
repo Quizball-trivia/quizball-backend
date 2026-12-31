@@ -14,7 +14,7 @@ const DEFAULTS = { floor: 30, alarm: 10 };
 const PLACES_BEFORE = 1;
 
 /** Games whose whole day can be a country's. */
-const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe' };
+const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe', 'shared-player': 'Played for Both' };
 
 /** red: somebody has to order more. yellow: short, but nothing to order yet. grey: not switched on. */
 export type Light = 'green' | 'yellow' | 'red' | 'grey';
@@ -96,7 +96,7 @@ export async function homeStock(today: string): Promise<{ floor: number; alarm: 
     };
   });
   const seen = new Set(whole.map((w) => `${w.game}|${w.market}`));
-  const wholeGames = new Set(['grid-daily', ...whole.map((w) => w.game)]);
+  const wholeGames = new Set(['grid-daily', ...switches.games, ...whole.map((w) => w.game)].filter((g) => Object.hasOwn(DAY_NAMES, g)));
   for (const game of wholeGames) for (const market of countries) if (!seen.has(`${game}|${market}`)) whole.push({ game, market, days: 0, stored: 0 });
   const days = whole.map((w): HomeStockLine => {
     const n = Math.min(floor, w.days);

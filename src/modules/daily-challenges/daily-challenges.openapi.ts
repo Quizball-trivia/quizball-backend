@@ -34,6 +34,8 @@ const localContentTodayResponseSchema = z.object({
   games: z.object({ moneyDrop: placesSchema, careerPath: placesSchema, missingXi: placesSchema, countdown: placesSchema }),
   /** The dailies whose whole day is the country's own for whoever starts now ('grid-daily'). Missing: none. */
   days: z.array(z.string()).optional(),
+  /** How many pairs of today's Played for Both are the country's own for whoever starts now. Missing: none. */
+  pairs: z.number().int().min(1).max(3).optional(),
 });
 
 export function registerDailyChallengesOpenApi(registry: OpenAPIRegistry): void {

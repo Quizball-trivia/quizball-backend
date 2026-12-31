@@ -1,0 +1,107 @@
+import { z } from 'zod';
+import { logger } from '../../core/logger.js';
+import { countryFront, createCountryDaily, type WithCountry } from '../daily/daily.countries.js';
+import type { DailyPlayer } from '../daily/daily.repo.js';
+import { releaseDay } from '../daily/daily.calendar.js';
+import { PACK_PAIRS, sharedPlayerItemSchema } from '../room/games/shared-player/shared-player.engine.js';
+import { CONTENT_REFRESH_MS, withUniverses } from '../wordgame-daily/wordgame-daily.shared.js';
+import { wordgameReportsService } from '../wordgame-reports/wordgame-reports.service.js';
+import { sharedPlayerCalendar } from './shared-player-daily.days.js';
+import {
+  createSharedPlayerDailyService, createSharedPlayerRepo, SHARED_PLAYER_GAME, SHARED_PLAYER_RUNS, sharedPlayerDailyContent, worldSharedPlayerService,
+  type IndexedDay, type LeaderboardResponse, type ReviewResponse, type RunResponse, type SharedPlayerService,
+} from './shared-player-daily.service.js';
+
+// Played for Both with some pairs of a country: a country's day is the world's day of the same date with a few of its easy pairs
+// changed for pairs of that country. Only those few are stored, with the version of the world's day they were chosen beside; the
+// others are the world's own, read from where the world's day stands. So the two can never part: when the world's day is
+// changed before it opens, nobody starts the country's until HQ has put it beside the new one (harness.days.pairs.countries.ts).
+//
+// The others are the open pairs of everybody: what holds for the world's day (its answers stay on the server until it has closed, and
+// without an account only closed days are played) holds for a country's by the same clock and the same code.
+
+export const homePairsSchema = z.object({
+  release: z.string().min(3).max(40),
+  /** The content version of the world's day these stand in. */
+  world: z.number().int().min(1).max(2 ** 32),
+  /** `at`: the place of the day, from 0. */
+  pairs: z.array(z.object({ at: z.number().int().min(0).max(PACK_PAIRS - 1), pair: sharedPlayerItemSchema }).strict()).min(1).max(5),
+}).strict().refine((c) => new Set(c.pairs.map((p) => p.at)).size === c.pairs.length && c.pairs.every((p) => p.pair.release === c.release), 'one place a pair, one release');
+export type HomePairs = z.infer<typeof homePairsSchema>;
+interface StoredHome { contentVersion: number; content: HomePairs }
+/** `home`: the places with a pair of the country. */
+type CountryDay = IndexedDay & { home: number[] };
+
+/** Pure: the country's day beside the world's. It can be started while both are of one making; begun, it is played to its end. */
+export function composePairs({ contentVersion, content }: StoredHome, world: IndexedDay | undefined): { day: CountryDay; open: boolean } | null {
+  // The names of a release judge the whole day.
+  if (!world || world.release !== content.release) return null;
+  const at = new Map(content.pairs.map((p) => [p.at, p.pair]));
+  return { day: { ...world, contentVersion, pairs: world.pairs.map((pair, i) => at.get(i) ?? pair), home: [...at.keys()].sort((a, b) => a - b) }, open: world.contentVersion === content.world };
+}
+
+export const sharedPlayerCountries = createCountryDaily<StoredHome, IndexedDay, CountryDay, SharedPlayerService>({
+  game: SHARED_PLAYER_GAME,
+  runs: SHARED_PLAYER_RUNS,
+  label: 'Played for Both of countries',
+  index: ({ contentVersion, content }) => { const parsed = homePairsSchema.safeParse(content); return parsed.success ? { contentVersion, content: parsed.data } : null; },
+  worldDays: () => sharedPlayerDailyContent.get(),
+  compose: composePairs,
+  world: worldSharedPlayerService,
+  service: (market, content) => createSharedPlayerDailyService({
+    repo: createSharedPlayerRepo(market), content: withUniverses(content.get), contentStale: content.stale, now: () => new Date(), reports: wordgameReportsService,
+  }),
+  refreshMs: CONTENT_REFRESH_MS,
+});
+const days = sharedPlayerCountries;
+const front = countryFront<RunResponse, LeaderboardResponse, SharedPlayerService>(days, {
+  world: worldSharedPlayerService, today: () => releaseDay(new Date()), boardDay: () => sharedPlayerCalendar.boardDay(new Date()),
+  start: (service, day, player, contentVersion, locale) => service.start(day, player, contentVersion, locale),
+});
+const { named } = front;
+
+/** Played for Both as players have it: everybody's own run, on the day it was started on. */
+export const sharedPlayerDailyService = {
+  start: front.start,
+  next: (player: DailyPlayer, runId: string, version: number): Promise<WithCountry<RunResponse>> =>
+    days.byRun(runId, async (service, market) => named(await service.next(player, runId, version), market)),
+  answer: (player: DailyPlayer, runId: string, version: number, text: string): ReturnType<SharedPlayerService['answer']> =>
+    days.byRun(runId, async (service, market) => named(await service.answer(player, runId, version, text), market)),
+  report: async (player: DailyPlayer, day: string, pair: number, text: string): Promise<void> => (await front.ofPlayer(player, day)).report(player, day, pair, text),
+  refused: async (player: DailyPlayer, day: string, pair: number, text: string) => (await front.ofPlayer(player, day)).refused(player, day, pair, text),
+  current: front.current,
+  boards: front.boards,
+  review: async (day: string, locale?: string, country?: string): Promise<ReviewResponse> => (await front.ofNamed(country, day)).review(day, locale),
+  leaderboard: front.leaderboard,
+  /** How many pairs of their country somebody from there gets who starts now. */
+  async ownPairs(userId: string | null, home: string | null, now = new Date()): Promise<number> {
+    const yesterday = new Date(Date.parse(`${releaseDay(now)}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+    const own = await front.own(userId, home, yesterday);
+    return own ? (await days.day(own.market, own.day))?.home.length ?? 0 : 0;
+  },
+};
+
+/** The clubs of a pair of the player's own country ('a|b'), and null for one of the world's. */
+export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<string | null> {
+  const market = await days.begun(player, day);
+  const own = market ? await days.day(market, day) : undefined;
+  const pair = own?.home.includes(place) ? own.pairs[place] : undefined;
+  return pair ? [pair.a.key, pair.b.key].sort().join('|') : null;
+}
+
+const SETTLE_EVERY_MS = 30_000;
+let settleTimer: NodeJS.Timeout | null = null;
+let settling = false;
+
+/** Every replica sweeps (row locks make it safe to overlap): a run left with an expired clock is settled even if the player never returns. */
+export function startSharedPlayerDailySweep(): void {
+  if (settleTimer) return;
+  settleTimer = setInterval(() => {
+    if (settling) return;
+    settling = true;
+    void (async () => { for (const market of ['', ...days.swept()]) await days.of(market).settleOverdue(); })()
+      .catch((error: unknown) => logger.warn({ err: error }, 'Played for both settle sweep failed'))
+      .finally(() => { settling = false; });
+  }, SETTLE_EVERY_MS);
+  settleTimer.unref?.();
+}

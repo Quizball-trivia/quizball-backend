@@ -1,0 +1,402 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import type { Server } from 'node:http';
+import 'express-async-errors';
+import express from 'express';
+import postgres from 'postgres';
+import request from 'supertest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import '../setup.js';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
+import { throwaway } from './desk-line.js';
+
+// Played for Both with two pairs of the player's country: who makes them, who gets them, that the other eight are the world's of the
+// same day, that no answer of an open day reaches a player without an account, and that the season cup does what the owner said.
+// Real PostgreSQL with every migration, invented football. The country is Spain here: the invented clubs have some there.
+
+const url = process.env.COUNTRY_PAIRS_TEST_DATABASE_URL;
+if (url) process.env.DATABASE_URL = throwaway(url);
+vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => {
+  const { inventedPlaces, word } = await import('../hq/daily-makers.fixtures.js');
+  const places = inventedPlaces(await real<typeof import('../../src/modules/harness/harness.days.places.js')>());
+  // A few clubs are of the country, as in life; the other invented Spanish ones play in Italy here.
+  const spanish = new Set([1, 4, 10, 13, 19, 28, 31, 37].map((i) => `club:${word(i).toLowerCase()}-fc`));
+  return { ...places, countryOf: (ref: string) => { const place = places.countryOf(ref); return place === 'es' && !spanish.has(ref) ? 'it' : place; } };
+});
+vi.mock('../../src/http/middleware/auth.js', () => {
+  const read = (req: { headers: Record<string, string>; user?: unknown }, _res: unknown, next: () => void) => {
+    if (req.headers['x-test-user']) req.user = { id: req.headers['x-test-user'], role: 'user', country: req.headers['x-test-country'] ?? null };
+    next();
+  };
+  return { authMiddleware: read, optionalAuthMiddleware: read };
+});
+vi.mock('../../src/http/middleware/guest-http-budget.js', () => { const pass = (_q: unknown, _s: unknown, next: () => void) => next(); return { guestHttpBudget: () => pass, requireGuestHttpEnabled: pass }; });
+vi.mock('../../src/modules/guest/guest.middleware.js', () => ({ guestAuthMiddleware: (req: { headers: Record<string, string>; guest?: unknown }, _res: unknown, next: () => void) => { req.guest = { id: req.headers['x-test-guest'] }; next(); } }));
+vi.mock('../../src/http/client-ip.js', async (orig) => ({ ...(await orig<object>()), resolveTrustedClientIp: (req: { headers: Record<string, string> }) => req.headers['x-test-ip'] }));
+
+// Loaded from here on: what stands above would open the database before its name is set.
+const { sql, disconnectDb } = await import('../../src/db/index.js');
+const { RELEASE, storeCareers, storeUniverse, text, universe } = await import('../hq/daily-makers.fixtures.js');
+const { sharedPlayerDailyRoutes } = await import('../../src/http/routes/shared-player-daily.routes.js');
+const { localContentRoutes } = await import('../../src/http/routes/local-content.routes.js');
+const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+const { composePairs, homePairsSchema, sharedPlayerCountries } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
+const { indexDay, sharedPlayerDailyContent } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
+const { countryDailySwitches, switchesOf } = await import('../../src/modules/daily/daily.countries.settings.js');
+const { buildCountryPairs, forgetRests, readingOf } = await import('../../src/modules/harness/harness.days.pairs.countries.js');
+const { sharedPlayerRows } = await import('../../src/modules/harness/harness.days.pairs.js');
+const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
+const { contentHash, clubPairKey } = await import('../../src/modules/wordgame-daily/wordgame-daily.seed.js');
+const { releaseDay } = await import('../../src/modules/daily/daily.calendar.js');
+const { readSeason } = await import('../../src/modules/season-awards/season-awards.sources.js');
+
+type HomePairs = import('../../src/modules/shared-player-daily/shared-player-daily.countries.js').HomePairs;
+type Pack = import('../../src/modules/room/games/shared-player/shared-player.engine.js').SharedPlayerPack;
+const server = express().use(express.json()).use('/p', sharedPlayerDailyRoutes).use('/local', localContentRoutes).use(errorHandler as never);
+/** On an address of this Mac alone: another program can hold the same port on the others. */
+let app: Server;
+const u = universe(40, 900);
+const IP = { ES: '88.0.0.1', GE: '188.169.0.1' } as const;
+const policy = (key: string, value: unknown) => sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+const switches = async (values: Record<string, unknown>) => {
+  for (const [key, value] of Object.entries(values)) { if (value === undefined) await sql`DELETE FROM harness.policies WHERE key = ${`local-content.${key}`}`; else await policy(`local-content.${key}`, value); }
+  countryDailySwitches.forget(); await countryDailySwitches.get();
+};
+const ON = { on: true, 'game.shared-player.on': true, 'game.shared-player.cup': 'counts', 'market.es.on': true, 'market.ge.on': true };
+const forget = () => { sharedPlayerDailyContent.invalidate(); sharedPlayerCountries.refresh(); };
+
+describe('the owner has to say how a country\'s day counts for the cup', () => {
+  const rows = (cup?: unknown) => [{ key: 'local-content.on', value: true }, { key: 'local-content.market.es.on', value: true }, { key: 'local-content.game.grid-daily.on', value: true }, { key: 'local-content.game.shared-player.on', value: true }, ...(cup === undefined ? [] : [{ key: 'local-content.game.shared-player.cup', value: cup }])];
+  it('not said, or anything but the two words: the game cannot be switched on; a game without a cup needs no word', () => {
+    for (const cup of [undefined, null, true, '', 'yes', 'Counts']) expect([...switchesOf(rows(cup)).games], String(cup)).toEqual(['grid-daily']);
+    for (const cup of ['counts', 'apart']) expect([...switchesOf(rows(cup)).games].sort()).toEqual(['grid-daily', 'shared-player']);
+  });
+});
+
+describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { timeout: 60_000 }, () => {
+  beforeAll(async () => {
+    expect((await sql`SELECT current_database() AS name`)[0]!.name).toBe(new URL(url!).pathname.slice(1));
+    const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+    try { await storeUniverse(own, u); await storeCareers(own, u, []); } finally { await own.end(); }
+  }, 120_000);
+  beforeAll(async () => { app = await listenOnLoopback(server); });
+  afterAll(async () => { await closeServer(app); await disconnectDb(); });
+  const empty = async () => {
+    await sql.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      for (const t of ['daily_country_days', 'shared_player_runs', 'shared_player_days', 'harness.day_readings', 'harness.jobs', 'harness.day_wish_days', 'harness.day_wishes']) await tx.unsafe(`DELETE FROM ${t}`);
+      await tx`DELETE FROM room_pool WHERE game = 'shared_player'`;
+    });
+    forget(); forgetRests();
+  };
+
+  describe('making them', () => {
+    const NOW = new Date('2027-03-01T15:00:00Z');
+    /** One whose four coming days all have room for two pairs of the country. */
+    const SEED = 1;
+    const side = (c: (typeof u.clubs)[number]) => ({ key: c.key, label: text(c.name), crest: `club:${c.name}` });
+    const first = { release: RELEASE, pairs: Array.from({ length: 10 }, (_, i) => ({ id: `invented-${i}`, release: RELEASE, a: side(u.clubs[i * 2]!), b: side(u.clubs[i * 2 + 1]!), accepted: u.players.slice(0, 3).map((p) => p.id), examples: 3 })) };
+    const rooms = Array.from({ length: 10 }, (_, i) => ({ id: `room-${i}`, release: RELEASE, a: side(u.clubs[20 + i * 2]!), b: side(u.clubs[21 + i * 2]!), accepted: u.players.slice(0, 3).map((p) => p.id), examples: 3 }));
+    const world = () => sql<Array<{ day: string; version: string; pairs: Pack }>>`SELECT day::text AS day, content_version::text AS version, pairs FROM shared_player_days ORDER BY day`;
+    const homes = async () => (await sql<Array<{ market: string; day: string; version: string; content: HomePairs }>>`SELECT market, day::text AS day, content_version::text AS version, content FROM daily_country_days WHERE game = 'shared-player' ORDER BY day`).map((r) => ({ ...r, content: homePairsSchema.parse(r.content) }));
+    const keyOf = (p: { a: { key: string }; b: { key: string } }) => clubPairKey(p.a.key, p.b.key);
+    const isHome = (p: { a: { crest: string; key: string }; b: { key: string } }) => [p.a.key, p.b.key].some((k) => countryOf(`club:${k}`) === 'es');
+    const build = () => buildCountryPairs('test', NOW, () => 11);
+    const reorder = (d: { day: string; pairs: Pack }, by: (a: Pack['pairs'][number], b: Pack['pairs'][number]) => number) => {
+      const pack_ = { ...d.pairs, pairs: [...d.pairs.pairs].sort(by) };
+      return sql`UPDATE shared_player_days SET pairs = ${sql.json(pack_ as never)}, content_version = ${contentHash(pack_)} WHERE day = ${d.day}`;
+    };
+    beforeEach(async () => {
+      await empty();
+      // Every club has a reviewed pair somewhere: only those are asked.
+      await sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES ('2027-02-01', 119, 1, ${sql.json(first as never)})`;
+      for (const [i, p] of rooms.entries()) await sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES ('shared_player', ${`r${i}`}, 'easy', ${`fp-${i}`}, ${sql.json(p as never)})`;
+      await policy('days.shared-player.store', true); await policy('days.shared-player.ahead', 4); await policy('days.shared-player.judge', false);
+      // Always the same invented days.
+      const made = await sharedPlayerRows(sql, [0, 1, 2, 3, 4].map((n) => `2027-03-0${n + 1}`), '2027-03-01', () => SEED);
+      for (const d of made) await sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES (${d.day}, ${d.number}, ${d.contentVersion}, ${sql.json(d.content as never)})`;
+      expect(made).toHaveLength(5);
+      // The easy places of the world's days hold none of the country, but where a test wants it.
+      for (const d of await world()) await reorder(d, (a, b) => Number(isHome(a)) - Number(isHome(b)));
+      await switches(ON);
+    });
+
+    it('nothing while a switch is off or the owner has not said how it counts, and none for a country without clubs', async () => {
+      for (const off of [{ on: false }, { 'game.shared-player.on': false }, { 'market.es.on': false }, { 'game.shared-player.cup': undefined }, { 'game.shared-player.cup': 'maybe' }]) {
+        await switches({ ...ON, ...off });
+        expect(await build(), JSON.stringify(off)).toEqual({});
+      }
+      expect(await homes()).toEqual([]);
+    });
+
+    it('two easy pairs of the country a day from tomorrow on, in the first three places; the other eight are the world\'s of that very day', async () => {
+      const days = await world();
+      expect(await build()).toEqual({ es: days.filter((d) => d.day > '2027-03-01').map((d) => d.day) });
+      const made = await homes();
+      expect(made).toHaveLength(4);
+      for (const { day, content, version } of made) {
+        const w = days.find((d) => d.day === day)!;
+        expect(content.pairs).toHaveLength(2);
+        expect(content.pairs.every((p) => p.at < 3 && isHome(p.pair) && p.pair.accepted.length >= 4)).toBe(true);
+        const theirs = indexDay({ day, number: 1, contentVersion: Number(w.version), pairs: w.pairs })!;
+        const { day: whole, open } = composePairs({ contentVersion: Number(version), content }, theirs)!;
+        expect(open).toBe(true);
+        expect(whole.pairs.filter((_, i) => !whole.home.includes(i))).toEqual(w.pairs.pairs.filter((_, i) => !whole.home.includes(i)));
+        const clubs = whole.pairs.flatMap((p) => [p.a.key, p.b.key]);
+        expect(new Set(clubs).size).toBe(20);
+        const best = whole.pairs.flatMap((p) => p.accepted.slice(0, 3));
+        expect(new Set(best).size).toBe(best.length);
+        expect(w.pairs.pairs.map(keyOf)).not.toContain(keyOf(content.pairs[0]!.pair));
+      }
+      const all = made.flatMap((m) => m.content.pairs.map((p) => keyOf(p.pair)));
+      expect(new Set(all).size).toBe(all.length);
+      expect(await build()).toEqual({});
+      expect(await homes()).toEqual(made);
+      // The world's later days ask none of them again.
+      await switches({ ...ON, 'game.shared-player.on': false });
+      await policy('days.shared-player.ahead', 9);
+      await drawnDays.build('shared-player', 'test', NOW);
+      const later = (await world()).filter((d) => d.day > '2027-03-05').flatMap((d) => d.pairs.pairs.map(keyOf));
+      expect(later).toHaveLength(50);
+      expect(later.filter((k) => all.includes(k))).toEqual([]);
+    });
+
+    it('a pair of the country the world has in an easy place already counts as one and stays', async () => {
+      const days = (await world()).filter((d) => d.day > '2027-03-01');
+      const some = days.filter((d) => d.pairs.pairs.some(isHome));
+      expect(some.length).toBeGreaterThan(0);
+      for (const d of some) { const theirs = d.pairs.pairs.find(isHome); await reorder(d, (a, b) => Number(b === theirs) - Number(a === theirs) || Number(isHome(a)) - Number(isHome(b))); }
+      await build();
+      for (const { day, content } of await homes()) {
+        const already = some.some((d) => d.day === day);
+        expect(content.pairs, day).toHaveLength(already ? 1 : 2);
+        if (already) expect(content.pairs[0]!.at).not.toBe(0);
+      }
+    });
+
+    it('follows a world\'s day that is changed before it opens; pairs that no longer go with it are made again', async () => {
+      await build();
+      const [a, b] = await homes();
+      const day = async (on: string) => (await world()).find((d) => d.day === on)!;
+      const change = async (on: string, edit: (pack: Pack) => void) => {
+        const w = await day(on); edit(w.pairs);
+        await sql`UPDATE shared_player_days SET pairs = ${sql.json(w.pairs as never)}, content_version = ${contentHash(w.pairs)} WHERE day = ${on}`;
+      };
+      const free = (h: HomePairs) => Array.from({ length: 10 }, (_, i) => i).find((i) => !h.pairs.some((p) => p.at === i))!;
+      // One more right answer somewhere.
+      await change(a!.day, (p) => { p.pairs[free(a!.content)]!.accepted.push(u.players[700]!.id); });
+      // And a pair that has a club of the country's pair now.
+      await change(b!.day, (p) => { p.pairs[free(b!.content)]!.a = b!.content.pairs[0]!.pair.a; });
+      const served = async (h: (typeof a)) => { const w = await day(h!.day); return composePairs({ contentVersion: Number(h!.version), content: h!.content }, indexDay({ day: h!.day, number: 1, contentVersion: Number(w.version), pairs: w.pairs })!)!.open; };
+      expect(await served(a)).toBe(false);
+      expect(await build()).toEqual({ es: [b!.day] });
+      const [a2, b2] = await homes();
+      expect(a2!.content.pairs).toEqual(a!.content.pairs);
+      expect(a2!.version).not.toBe(a!.version);
+      expect(await served(a2)).toBe(true); expect(await served(b2)).toBe(true);
+      expect(b2!.content.pairs.map((p) => keyOf(p.pair))).not.toEqual(b!.content.pairs.map((p) => keyOf(p.pair)));
+    });
+
+    it('the Day Judge reads them before they are stored, two a day, beside its reading of the world\'s days; switched off meanwhile, nothing comes of it', async () => {
+      await policy('days.shared-player.judge', true); await policy('days.shared-player.ahead', 2);
+      expect(await build()).toEqual({});
+      const jobs = () => sql<Array<{ input: { reading: string; game: string; market: string; items: Array<{ id: string; text: string }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'day_judge' AND status = 'queued'`;
+      const [job] = await jobs();
+      expect(job!.input).toMatchObject({ game: 'shared-player', market: 'es' });
+      expect(job!.input.items.map((i) => i.id)).toEqual(['2027-03-02:0', '2027-03-02:1', '2027-03-03:0', '2027-03-03:1']);
+      expect((await sql`SELECT game FROM harness.day_readings WHERE status = 'reading'`)[0]!.game).toBe(readingOf('es'));
+      expect(await build()).toEqual({}); expect(await homes()).toEqual([]);
+      const answer = async (weak: string[] = []) => { const [j] = await jobs(); await sql`UPDATE harness.day_readings SET answer = ${sql.json(j!.input.items.map((i) => ({ id: i.id, verdict: weak.includes(i.id) ? 'weak' : 'good', reasons: weak.includes(i.id) ? ['nobody known'] : [], right: 50, doubt: '', why: '' })) as never)} WHERE id = ${j!.input.reading}`; await sql`UPDATE harness.jobs SET status = 'done' WHERE input->>'reading' = ${j!.input.reading}`; };
+      await answer(['2027-03-03:1']);
+      expect(await build()).toEqual({ es: ['2027-03-02'] });
+      // The day that was sent back is made again without the weak pair, and only the new one is read.
+      await build();
+      expect((await jobs())[0]!.input.items).toHaveLength(1);
+      await switches({ ...ON, 'market.es.on': false });
+      await answer();
+      expect(await build()).toEqual({});
+      expect(await sql`SELECT 1 FROM harness.day_readings WHERE status = 'reading'`).toHaveLength(0);
+      await switches(ON);
+      expect((await homes()).map((h) => h.day)).toEqual(['2027-03-02']);
+    });
+
+    it('two servers at once make each day once', async () => {
+      const got = await Promise.all([build(), build(), build()]);
+      expect(got.flatMap((g) => g.es ?? []).sort()).toEqual(['2027-03-02', '2027-03-03', '2027-03-04', '2027-03-05']);
+      expect(await homes()).toHaveLength(4);
+    });
+  });
+
+  describe('playing them', () => {
+    const TODAY = releaseDay(new Date());
+    const day = (n: number) => new Date(Date.parse(`${TODAY}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+    // Each day its own clubs and its own answers, so that a word of the wrong day can be told anywhere.
+    const club = (d: string, n: number, s: 'a' | 'b') => ({ key: `zorq-${d}-${n}-${s}`, label: text(`Zorq ${d} ${n}${s}`), crest: `club:zorq-${d}-${n}-${s}` });
+    const men = (from: number) => u.players.slice(from, from + 3).map((p) => p.id);
+    const pairOf = (d: string, n: number, from: number) => ({ id: `z-${d}-${n}`, release: RELEASE, a: club(d, n, 'a'), b: club(d, n, 'b'), accepted: men(from), examples: 3 });
+    const pack = (d: string, from: number): Pack => ({ release: RELEASE, pairs: Array.from({ length: 10 }, (_, i) => pairOf(d, i, from + i * 3)) });
+    const [today, before] = [pack('open', 100), pack('over', 200)];
+    const homeOf = (d: string, from: number, version: number): HomePairs => ({ release: RELEASE, world: version, pairs: [{ at: 0, pair: pairOf(`${d}-home`, 0, from) }, { at: 2, pair: pairOf(`${d}-home`, 2, from + 3) }] });
+    const nameOf = (id: string) => u.players.find((p) => p.id === id)!.name;
+    const user = async (country: string | null) => { const id = randomUUID(); await sql`INSERT INTO users (id, nickname, country) VALUES (${id}, ${`Zorq ${id.slice(0, 6)}`}, ${country})`; return id; };
+    const as = (id: string, country: string | null = null) => ({ 'x-test-user': id, ...(country && { 'x-test-country': country }) });
+    const member = async (country: string) => as(await user(country), country);
+    const guest = async (ip: string) => { const id = randomUUID(); await sql`INSERT INTO guest_sessions (id, token_hash) VALUES (${id}, ${id})`; return { 'x-guest-token': 'a'.repeat(64), 'x-test-guest': id, 'x-test-ip': ip }; };
+    const start = (who: Record<string, string>, body: object = {}) => request(app).post('/p/start').set(who).send({ day: TODAY, locale: 'en', ...body });
+    const move = (who: Record<string, string>, path: string, body: object) => request(app).post(`/p/${path}`).set(who).send(body);
+    const get = (who: Record<string, string>, path: string, query: object = {}) => request(app).get(`/p/${path}`).set(who).query(query);
+    const clubsOf = (body: { state: { clubs: Array<{ key: string }> | null } }) => body.state.clubs?.map((c) => c.key);
+    /** Plays the ten pairs, `right` of them with a right answer. */
+    async function playOut(who: Record<string, string>, content: Pack, right: number) {
+      let { body } = await start(who);
+      const seen: string[] = [];
+      for (let i = 0; i < 10; i += 1) {
+        ({ body } = await move(who, 'next', { runId: body.run.id, version: body.run.version }));
+        seen.push(clubsOf(body)![0]!);
+        if (i < right) ({ body } = await move(who, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(content.pairs[i]!.accepted[0]!) }));
+        else { await sql`UPDATE shared_player_runs SET state = jsonb_set(state, '{dl}', to_jsonb(round(extract(epoch FROM clock_timestamp()) * 1000) - 5000)) WHERE id = ${body.run.id}`; ({ body } = await start(who)); }
+      }
+      return { body, seen };
+    }
+    const spanish = (p: Pack, h: HomePairs): Pack => ({ ...p, pairs: p.pairs.map((x, i) => h.pairs.find((y) => y.at === i)?.pair ?? x) });
+    const [home, homeBefore] = [homeOf('open', 300, 101), homeOf('over', 310, 100)];
+    beforeAll(async () => {
+      await empty();
+      await sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES (${day(-1)}, 1, 100, ${sql.json(before as never)}), (${TODAY}, 2, 101, ${sql.json(today as never)})`;
+      await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('shared-player', 'es', ${day(-1)}, 1, 200, ${sql.json(homeBefore as never)}), ('shared-player', 'es', ${TODAY}, 2, 201, ${sql.json(home as never)})`;
+      forget();
+    });
+    beforeEach(async () => { await sql`DELETE FROM shared_player_runs`; await switches(ON); });
+
+    it('the country\'s pairs in their two places and the world\'s in the others; a right answer to each counts', async () => {
+      const [ana, gia] = [await member('ES'), await member('GE')];
+      const mine = await playOut(ana, spanish(today, home), 10);
+      expect(mine.seen).toEqual(spanish(today, home).pairs.map((p) => p.a.key));
+      expect(mine.body).toMatchObject({ country: 'es', state: { done: true, score: 10, ranked: true, rank: 1 } });
+      const theirs = await playOut(gia, today, 3);
+      expect(theirs.seen).toEqual(today.pairs.map((p) => p.a.key));
+      expect(theirs.body).toMatchObject({ country: 'world', state: { done: true, score: 3, rank: 1 } });
+      expect(await sql`SELECT market, score FROM shared_player_runs ORDER BY market`).toMatchObject([{ market: '', score: 3 }, { market: 'es', score: 10 }]);
+      expect((await get(ana, 'leaderboard', { day: TODAY })).body).toMatchObject({ country: 'es', players: 1, small: true });
+      expect((await request(app).get('/local/me').set(await member('ES'))).body).toMatchObject({ country: 'es', pairs: 2 });
+    });
+
+    it('no answer and no club of the open day reaches a player without an account, neither the country\'s nor the world\'s part', async () => {
+      const secret = [...today.pairs, ...home.pairs.map((p) => p.pair)].flatMap((p) => [p.a.key, p.b.key, p.a.label.en, p.b.label.en, ...p.accepted.map(nameOf)]);
+      const heard: string[] = [];
+      for (const ip of [IP.ES, IP.GE]) {
+        const who = await guest(ip);
+        for (const country of [undefined, 'es', 'world', 'ge']) {
+          const more = country ? { country } : {};
+          const answers = [await start(who, more), await get(who, 'review', { day: TODAY, ...more }), await get({}, 'review', { day: TODAY, ...more }), await get(who, 'current', { day: TODAY, ...more }), await get({ 'x-test-ip': ip }, 'leaderboard', { day: TODAY, ...more }), await get(who, 'boards')];
+          expect(answers.slice(0, 3).map((a) => a.status)).toEqual([403, 404, 404]);
+          heard.push(...answers.map((a) => JSON.stringify(a.body)));
+        }
+        // What a guest does get: the day that is over, whole, with its answers at the end.
+        let { body } = await start(who, { day: day(-1) });
+        expect(body.country).toBe(ip === IP.ES ? 'es' : 'world');
+        for (let i = 0; i < 10; i += 1) {
+          ({ body } = await move(who, 'next', { runId: body.run.id, version: body.run.version }));
+          heard.push(JSON.stringify(body));
+          await sql`UPDATE shared_player_runs SET state = jsonb_set(state, '{dl}', to_jsonb(round(extract(epoch FROM clock_timestamp()) * 1000) - 5000)) WHERE id = ${body.run.id}`;
+          ({ body } = await start(who, { day: day(-1) }));
+          heard.push(JSON.stringify(body));
+        }
+        expect(body.state.done).toBe(true);
+        for (const country of [undefined, 'es', 'world']) {
+          const { status, body: review } = await get({}, 'review', { day: day(-1), ...(country && { country }) });
+          expect(status).toBe(200);
+          expect(review.pairs[0].clubs[0].key).toBe(country === 'es' ? homeBefore.pairs[0]!.pair.a.key : before.pairs[0]!.a.key);
+          heard.push(JSON.stringify(review));
+        }
+        // A guest's run of the closed day opens no pair of the open one, whatever they send.
+        const other = await start(await member('ES'));
+        expect((await move(who, 'next', { runId: other.body.run.id, version: 0 })).status).toBe(403);
+      }
+      const all = heard.join('\n');
+      expect(secret.filter((s) => all.includes(s))).toEqual([]);
+      expect(all).toContain(nameOf(homeBefore.pairs[0]!.pair.accepted[0]!));
+    });
+
+    it('a world\'s day changed since: nobody starts the country\'s, and who has begun it goes on', async () => {
+      const ana = await member('ES');
+      let { body } = await start(ana);
+      ({ body } = await move(ana, 'next', { runId: body.run.id, version: body.run.version }));
+      await sql`UPDATE shared_player_days SET content_version = 999 WHERE day = ${TODAY}`; forget();
+      try {
+        expect((await start(await member('ES'))).body.country).toBe('world');
+        ({ body } = await move(ana, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(home.pairs[0]!.pair.accepted[0]!) }));
+        expect([body.country, body.state.score]).toEqual(['es', 1]);
+        ({ body } = await move(ana, 'next', { runId: body.run.id, version: body.run.version }));
+        expect(clubsOf(body)![0]).toBe(today.pairs[1]!.a.key);
+      } finally { await sql`UPDATE shared_player_days SET content_version = 101 WHERE day = ${TODAY}`; forget(); }
+    });
+
+    it('a run nobody comes back to is settled by the clock on its own day', async () => {
+      const ana = await member('ES');
+      let { body } = await start(ana);
+      ({ body } = await move(ana, 'next', { runId: body.run.id, version: body.run.version }));
+      await sql`UPDATE shared_player_runs SET state = jsonb_set(state, '{dl}', to_jsonb(round(extract(epoch FROM clock_timestamp()) * 1000) - 5000)) WHERE id = ${body.run.id}`;
+      expect(sharedPlayerCountries.swept()).toContain('es');
+      expect(await sharedPlayerCountries.of('es').settleOverdue()).toBe(1);
+      expect((await sql`SELECT state->>'open' AS open, jsonb_array_length(state->'res') AS n FROM shared_player_runs WHERE id = ${body.run.id}`)[0]).toEqual({ open: 'false', n: 1 });
+    });
+
+    it('with everything off no country\'s day is read, and every answer has the shape of before', async () => {
+      await switches({ on: false }); forget();
+      await sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+      try {
+        const { body } = await playOut(await member('ES'), today, 2);
+        expect(body).not.toHaveProperty('country');
+        expect((await get({}, 'leaderboard', { day: TODAY })).headers['cache-control']).toContain('public');
+        expect((await request(app).get('/local/me').set(await member('ES'))).body).not.toHaveProperty('pairs');
+      } finally { await sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+    });
+
+    it('a report about a pair of the country is about its clubs, not about the world\'s pair in that place', async () => {
+      const { homePairOf } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
+      const { refusedThere } = await import('../../src/modules/harness/harness.player-refusals.js');
+      const id = await user('ES');
+      await start(as(id, 'ES'));
+      const player = { kind: 'member' as const, userId: id };
+      const pairKey = (p: Pack['pairs'][number]) => [p.a.key, p.b.key].sort().join('|');
+      expect(await homePairOf(player, TODAY, 0)).toBe(pairKey(home.pairs[0]!.pair));
+      expect(await homePairOf(player, TODAY, 1)).toBeNull();
+      const gap = async (key: string, typed: string) => {
+        const [g] = await sql<Array<{ id: string }>>`INSERT INTO content_gaps (game, mode, board_key, context_fp, norm, verdict) VALUES ('shared_player', 'daily', ${key}, 'x', ${typed}, 'miss') RETURNING id`;
+        await sql`INSERT INTO content_gap_days (gap_id, day, count) VALUES (${g!.id}, (now() AT TIME ZONE 'Asia/Tbilisi')::date, 1)`;
+      };
+      await gap(pairKey(home.pairs[0]!.pair), 'zorq home'); await gap(pairKey(today.pairs[0]!), 'zorq world'); await gap(pairKey(today.pairs[1]!), 'zorq second');
+      const report = async (round: number) => (await sql<Array<{ id: string }>>`INSERT INTO game_reports (game, place, context, round, kind, comment, locale, user_id) VALUES ('shared-player', 'daily', ${TODAY}, ${round}, 'other', 'zorq', 'es', ${id}) RETURNING id`)[0]!.id;
+      expect(await refusedThere(sql, await report(0))).toEqual(['zorq home']);
+      expect(await refusedThere(sql, await report(1))).toEqual(['zorq second']);
+    });
+
+    it('the season cup adds a country\'s day only when the owner said "counts"', async () => {
+      const [ana, gia] = [await user('ES'), await user('GE')];
+      await playOut(as(ana, 'ES'), spanish(today, home), 7); await playOut(as(gia, 'GE'), today, 4);
+      const cup = async (word: string | undefined) => {
+        await switches({ 'game.shared-player.cup': word });
+        const window = { season: 3, from: new Date(Date.now() - 86_400_000), to: new Date(Date.now() + 86_400_000) };
+        const read = await sql.begin((tx) => readSeason(tx, window, randomUUID())) as Awaited<ReturnType<typeof readSeason>>;
+        return new Map(read.scores.played_for_both!.map((s) => [s.userId, s.value]));
+      };
+      expect(await cup('counts')).toEqual(new Map([[ana, 7], [gia, 4]]));
+      for (const word of ['apart', undefined, 'nonsense']) expect(await cup(word), String(word)).toEqual(new Map([[gia, 4]]));
+    });
+  });
+
+  it('the migration can be taken back while nobody has played, and run again', async () => {
+    const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+    const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text_)); };
+    try {
+      await own`UPDATE shared_player_runs SET market = 'es' WHERE id = (SELECT id FROM shared_player_runs LIMIT 1)`;
+      await expect(run('rollbacks/20261231391200_pairs_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);
+      await own`DELETE FROM shared_player_runs`;
+      await run('rollbacks/20261231391200_pairs_of_a_country_rollback.sql');
+      await run('migrations/20261231391200_pairs_of_a_country.sql'); await run('migrations/20261231391300_pairs_of_a_country_validate.sql');
+      expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_shared_player_runs_market'`)[0]!.v).toBe(true);
+    } finally { await own.end(); }
+  });
+});

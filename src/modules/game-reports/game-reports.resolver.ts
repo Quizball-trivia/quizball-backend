@@ -11,7 +11,7 @@ import { newGameKeys } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';
 import { drawnCard } from '../room/games/football-treble/football-treble.room.js';
 import { roomService } from '../room/room.service.js';
-import { sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.service.js';
+import { homePairOf, sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.countries.js';
 import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
 import type { GameReportBody } from './game-reports.schemas.js';
 
@@ -107,6 +107,9 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   const refused = kind === 'answer_right' ? REFUSED_DAILY[game] : undefined;
   const claim = refused ? await refused(player, day, round, typed ?? '') : undefined;
   if (claim === null) return null;
+  // A pair of the player's country stands in no day HQ lists by its place: the report says which clubs it is about.
+  const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round) : null;
+  if (home) return { ...NOTHING, subject: home, checked: claim !== undefined };
   return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
 }
 

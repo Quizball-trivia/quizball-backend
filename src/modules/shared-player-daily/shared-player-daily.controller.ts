@@ -1,11 +1,13 @@
 import type { Request, Response } from 'express';
-import { playerOf, type AnswerRequest, type DayQuery, type MoveRequest, type PairReportRequest, type ReviewQuery, type StartRequest } from '../wordgame-daily/wordgame-daily.shared.js';
-import { sharedPlayerDailyService } from './shared-player-daily.service.js';
+import { homeOf } from '../daily/daily.home.js';
+import { playerOf, type AnswerRequest, type MoveRequest, type PairReportRequest } from '../wordgame-daily/wordgame-daily.shared.js';
+import { sharedPlayerDailyService } from './shared-player-daily.countries.js';
+import type { DayQuery, ReviewQuery, StartRequest } from './shared-player-daily.schemas.js';
 
 export const sharedPlayerDailyController = {
   async start(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as StartRequest;
-    res.json(await sharedPlayerDailyService.start(body.day, playerOf(req), body.contentVersion, body.locale));
+    res.json(await sharedPlayerDailyService.start(playerOf(req), body, () => homeOf(req)));
   },
   async next(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as MoveRequest;
@@ -32,17 +34,17 @@ export const sharedPlayerDailyController = {
   },
   /** Only closed days are served, and a closed day only changes through a (rare) correction. */
   async review(req: Request, res: Response): Promise<void> {
-    const { day, locale } = req.validated.query as ReviewQuery;
-    const review = await sharedPlayerDailyService.review(day, locale);
+    const { day, locale, country } = req.validated.query as ReviewQuery;
+    const review = await sharedPlayerDailyService.review(day, locale, country);
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.json(review);
   },
   /** Members see their own row in `me`; guests are never on the board. */
   async leaderboard(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as DayQuery;
-    const board = await sharedPlayerDailyService.leaderboard(query.day, req.user?.id ?? null);
-    const anonymous = !req.headers.authorization && !req.cookies?.qb_access_token;
+    const { table, everybody } = await sharedPlayerDailyService.leaderboard(query.day, req.user?.id ?? null, { home: () => homeOf(req), country: query.country });
+    const anonymous = everybody && !req.headers.authorization && !req.cookies?.qb_access_token;
     res.setHeader('Cache-Control', anonymous ? 'public, max-age=15' : 'private, no-store');
-    res.json(board);
+    res.json(table);
   },
 };

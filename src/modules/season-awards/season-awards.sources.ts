@@ -1,5 +1,6 @@
 import type { TransactionSql } from '../../db/index.js';
 import { sql } from '../../db/index.js';
+import { cupKey, cupRuleOf } from '../daily/daily.countries.settings.js';
 import { TIER_NAMES } from '../rank/rank.formula.js';
 import { CUP_GAMES, type MemberActivity, type QuizMatchStats, type RankedFinal, type Rival, type Score, type SeasonInput } from './season-awards.rules.js';
 
@@ -27,6 +28,9 @@ const RUN_TABLES: Record<string, string> = {
   what_minute: 'minuto_runs', darts_501: 'darts501_runs', name_chain: 'name_chain_runs', clues: 'pistas_runs', codenames: 'codenames_runs',
   dato_falso: 'dato_falso_runs', connections: 'conexiones_runs', horserace: 'football_race_runs', ultimo: 'ultimo_runs',
 };
+
+/** The daily cup games that can have a country's own day (daily.countries.ts), by the name of their switches. */
+const COUNTRY_DAYS: Record<string, string> = { played_for_both: 'shared-player' };
 
 export interface SeasonWindow { season: number; from: Date; to: Date }
 
@@ -129,11 +133,14 @@ export async function readSeason(tx: TransactionSql, w: SeasonWindow, resetBatch
       if (!table) throw new Error(`season awards: no run table for ${g.key}`);
       // The daily leaderboards' rule: ranked, finished runs only (no archive or late practice runs; ranked runs are
       // always a member's). Football Draft packs its score (points × 1,000,000 + tiebreakers): its points are summed.
+      // Runs of a country's own day count only when the owner said so. Not said, or taken back since: they do not.
+      const own = COUNTRY_DAYS[g.key];
+      const counts = own ? cupRuleOf((await q<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${cupKey(own)}`)[0]?.value) === 'counts' : true;
       const points = g.key === 'football_draft' ? q`floor(r.score / 1000000)` : q`r.score`;
       scores[g.key] = toScores(await q`
         SELECT r.user_id, sum(${points})::bigint AS value, count(DISTINCT r.day)::int AS days
           FROM ${q(table)} r JOIN users u ON u.id = r.user_id
-         WHERE r.done AND r.ranked AND r.completed_at >= ${w.from} AND r.completed_at < ${w.to} AND ${member} GROUP BY r.user_id`);
+         WHERE r.done AND r.ranked ${own && !counts ? q`AND r.market = ''` : q``} AND r.completed_at >= ${w.from} AND r.completed_at < ${w.to} AND ${member} GROUP BY r.user_id`);
     } else if (g.source === 'ttt_wins' || g.source === 'auction_wins') {
       const variant = g.source === 'ttt_wins' ? 'football_grid' : 'auction';
       scores[g.key] = toScores(await q`

@@ -211,7 +211,7 @@ async function main(): Promise<void> {
             return typeof a?.key === 'string' && typeof b?.key === 'string' ? [clubPairKey(a.key, b.key)] : [];
           });
           const [{ n: inDaily }] = await tx<Array<{ n: number }>>`
-            SELECT count(*)::int AS n FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p(pair)
+            SELECT count(*)::int AS n FROM (SELECT jsonb_array_elements(pairs->'pairs') AS pair FROM shared_player_days UNION ALL SELECT jsonb_array_elements(content->'pairs')->'pair' FROM daily_country_days WHERE game = 'shared-player') AS p
             WHERE p.pair->>'id' = ANY(${tx.array(rows.map((r) => r.item_id))}::text[])
                OR least(p.pair->'a'->>'key', p.pair->'b'->>'key') || '|' || greatest(p.pair->'a'->>'key', p.pair->'b'->>'key') = ANY(${tx.array(clubs)}::text[])`;
           if (inDaily > 0) throw new Error(`${inDaily} room pair(s) are also daily pairs; refused (a room reveal would hand out a daily answer)`);

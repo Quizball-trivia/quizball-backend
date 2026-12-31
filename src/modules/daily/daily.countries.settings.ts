@@ -12,6 +12,16 @@ export interface CountryDailySwitches {
   /** By the daily's own key ('moneyDrop'): how many of a member's set are the country's. */
   places: ReadonlyMap<string, number>;
 }
+/**
+ * The dailies whose scores a season cup adds up. Whether a run of a country's day counts there is the owner's decision
+ * (local-content.game.<key>.cup): until it is made, the game has no countries' days, whatever its switch says.
+ */
+const CUP_GAMES: ReadonlySet<string> = new Set(['shared-player', 'tenable', 'football-race']);
+export const cupKey = (game: string): string => `local-content.game.${game}.cup`;
+export type CupRule = 'counts' | 'apart';
+/** Pure. Anything else than the two words is no decision. */
+export const cupRuleOf = (value: unknown): CupRule | null => (value === 'counts' || value === 'apart' ? value : null);
+
 const OFF: CountryDailySwitches = { games: new Set(), markets: new Set(), places: new Map() };
 const MOST_PLACES = 5;
 const TTL_MS = 30_000;
@@ -26,7 +36,8 @@ export function switchesOf(rows: ReadonlyArray<{ key: string; value: unknown }>)
     const m = KEYS.places.exec(key);
     return m && typeof value === 'number' && Number.isInteger(value) && value > 0 ? [[m[1]!.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()), Math.min(MOST_PLACES, value)] as const] : [];
   }));
-  return { games: on(KEYS.game), markets: on(KEYS.market), places };
+  const decided = (game: string) => !CUP_GAMES.has(game) || cupRuleOf(rows.find((r) => r.key === cupKey(game))?.value) !== null;
+  return { games: new Set([...on(KEYS.game)].filter(decided)), markets: on(KEYS.market), places };
 }
 
 let cached: { switches: CountryDailySwitches; until: number; readAt: number } | null = null;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { countrySchema } from '../daily/daily.countries.js';
 import { REPORT_MAX_LENGTH } from '../wordgame-reports/wordgame-reports.service.js';
 
 /** A real calendar date: a malformed one is a 422, never a database error. */
@@ -8,9 +9,6 @@ const daySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD')
 }, 'Expected a valid date');
 
 export const contentVersionSchema = z.number().int().min(1).max(2 ** 32);
-
-/** Whose day a shared link opens: a code of public.markets, or 'world'. One that has no such day is as none. */
-const countrySchema = z.string().regex(/^[a-z]{2,8}$/).optional().catch(undefined);
 
 export const startSchema = z.object({ day: daySchema, contentVersion: contentVersionSchema.optional(), country: countrySchema });
 export type StartRequest = z.infer<typeof startSchema>;

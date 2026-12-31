@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import type { Server } from 'node:http';
 import 'express-async-errors';
 import express from 'express';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
+import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 import { throwaway } from './desk-line.js';
 
 // A country's own day of the daily Tic Tac Toe: who gets which board, that the run keeps it, who fills the days, and that online
@@ -39,7 +41,9 @@ const { ticTacToeBoards } = await import('../../src/modules/harness/harness.rank
 const { footballGridRepo } = await import('../../src/modules/football-grid/football-grid.repo.js');
 
 const db = { sql };
-const app = express().use(express.json()).use('/g', gridDailyRoutes).use('/local', localContentRoutes).use(errorHandler as never);
+const server = express().use(express.json()).use('/g', gridDailyRoutes).use('/local', localContentRoutes).use(errorHandler as never);
+/** On an address of this Mac alone: another program can hold the same port on the others. */
+let app: Server;
 const TODAY = releaseDay(new Date());
 const day = (n: number) => new Date(Date.parse(`${TODAY}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 const policy = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${db.sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
@@ -112,7 +116,8 @@ const empty = async () => {
 };
 
 describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country', () => {
-  afterAll(async () => { await disconnectDb(); });
+  beforeAll(async () => { app = await listenOnLoopback(server); });
+  afterAll(async () => { await closeServer(app); await disconnectDb(); });
 
   describe('who gets which board', () => {
     const boards: Record<'world' | 'tr' | 'uk' | 'worldBefore' | 'trBefore' | 'later' | 'held', Board> = {} as never;

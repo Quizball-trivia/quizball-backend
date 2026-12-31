@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { countryDailySwitches } from './daily.countries.settings.js';
@@ -15,6 +16,9 @@ export const WORLD = '';
 /** How the world's day is named to a client. */
 export const WORLD_NAME = 'world';
 export const COUNTRY_DAYS = 'daily_country_days';
+
+/** Whose day a shared link opens: a code of public.markets, or 'world'. One that has no such day is as none. */
+export const countrySchema = z.string().regex(/^[a-z]{2,8}$/).optional().catch(undefined);
 
 /** The part of the shared days table and of the game's runs that belongs to one country. */
 export const countryScope = (game: string, market: string): DailyScopes => ({ runs: { market }, days: { game, market } });
@@ -34,14 +38,19 @@ export interface Chooser {
   asked?: string;
 }
 
-export interface CountryDailyConfig<Day, Service> {
+/** A country's day as it is played. `open`: somebody may start it; else only who has begun it goes on. */
+export interface Composed<Day> { day: Day; open: boolean }
+
+export interface CountryDailyConfig<Stored, World, Day, Service> {
   game: string;
   /** The game's run table; it has a `market` column. */
   runs: string;
   label: string;
-  index: (row: { day: string; number: number; contentVersion: number; content: unknown }) => Day | null;
+  index: (row: { day: string; number: number; contentVersion: number; content: unknown }) => Stored | null;
   /** The world's days: a country has one of its own only beside the world's of the same date. */
-  worldDays: () => Promise<ReadonlyMap<string, unknown>>;
+  worldDays: () => Promise<ReadonlyMap<string, World>>;
+  /** The country's day beside the world's of that date (undefined: there is none). Null: it cannot be played at all. */
+  compose: (stored: Stored, world: World | undefined) => Composed<Day> | null;
   world: Service;
   service: (market: string, content: { get: () => Promise<ReadonlyMap<string, Day>>; stale: () => void }) => Service;
   /** The member knows this day's content from elsewhere: they get the world's day. */
@@ -52,8 +61,9 @@ export interface CountryDailyConfig<Day, Service> {
 const REMEMBERED_RUNS = 5_000;
 const NONE: CountryIndex<never> = new Map();
 const NOWHERE: ReadonlySet<string> = new Set();
+const NO_DAYS: ReadonlyMap<string, never> = new Map<string, never>();
 
-export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day, Service>) {
+export function createCountryDaily<Stored, World, Day, Service>(config: CountryDailyConfig<Stored, World, Day, Service>) {
   if (!/^[a-z][a-z0-9_]*$/.test(config.runs)) throw new Error(`Bad run table: ${config.runs}`);
 
   /** The countries that are on for this game, as this server knows it. */
@@ -64,7 +74,7 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
   const on = (): boolean => marketsOn().size > 0;
 
   // One store for every country. Its key is country and day together, for its rows are one list.
-  const store = createDailyContentStore<StoredDay, { market: string; date: string; out: boolean; day: Day }>({
+  const store = createDailyContentStore<StoredDay, { market: string; date: string; out: boolean; day: Stored }>({
     async fingerprint() {
       const [row] = await sql<Array<{ fingerprint: string }>>`
         SELECT concat_ws(':', count(*), extract(epoch FROM max(updated_at)), sum(content_version)) AS fingerprint FROM daily_country_days WHERE game = ${config.game}`;
@@ -82,19 +92,21 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
     return day && { market: row.market, date, out: row.out, day };
   }, { refreshMs: config.refreshMs, now: () => Date.now(), log: logger, label: config.label });
 
-  let sorted: { from: unknown; index: CountryIndex<Day> } | null = null;
+  let sorted: { from: unknown; beside: unknown; index: CountryIndex<Day> } | null = null;
   /** The days by country. What a run needs, so days that were taken out are in it. */
   async function strictIndex(): Promise<CountryIndex<Day>> {
-    const rows = await store.get();
-    if (sorted?.from === rows) return sorted.index;
+    const [rows, world] = await Promise.all([store.get(), config.worldDays()]);
+    if (sorted?.from === rows && sorted.beside === world) return sorted.index;
     const index = new Map<string, CountryDays<Day>>();
     for (const { market, date, out, day } of rows.values()) {
+      const made = config.compose(day, world.get(date));
+      if (!made) continue;
       let own = index.get(market);
       if (!own) index.set(market, own = { all: new Map(), open: new Set() });
-      own.all.set(date, day);
-      if (!out) own.open.add(date);
+      own.all.set(date, made.day);
+      if (!out && made.open && world.has(date)) own.open.add(date);
     }
-    sorted = { from: rows, index };
+    sorted = { from: rows, beside: world, index };
     return index;
   }
   /** The world's daily never fails with this: unreadable country days are no country days. */
@@ -109,7 +121,7 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
     let service = services.get(market);
     if (!service) {
       services.set(market, service = config.service(market, {
-        get: async () => (await strictIndex()).get(market)?.all ?? new Map(),
+        get: async () => (await strictIndex()).get(market)?.all ?? NO_DAYS,
         stale: () => store.invalidate(),
       }));
     }
@@ -152,8 +164,7 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
     if (has !== null) return has;
     if (asked === WORLD_NAME) return WORLD;
     const home = homeOf();
-    const [days, world] = await Promise.all([index(), config.worldDays()]);
-    if (!world.has(day)) return WORLD;
+    const days = await index();
     const open = (market: string | null | undefined): market is string => !!market && markets.has(market) && days.get(market)?.open.has(day) === true;
     const market = open(asked) ? asked : open(home) ? home : null;
     if (!market) return WORLD;
@@ -187,6 +198,8 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
       if (asked === WORLD_NAME) return WORLD;
       return (await index()).get(asked)?.all.has(day) ? asked : null;
     },
+    /** One country's day of a date, also one that can no longer be started. */
+    async day(market: string, date: string): Promise<Day | undefined> { return (await index()).get(market)?.all.get(date); },
     /** The days countries that are on can start, for these dates. */
     async open(dates: readonly string[]): Promise<Day[]> {
       const markets = marketsOn();
@@ -194,5 +207,84 @@ export function createCountryDaily<Day, Service>(config: CountryDailyConfig<Day,
       return [...await index()].flatMap(([market, own]) => (markets.has(market) ? dates.filter((d) => own.open.has(d)).map((d) => own.all.get(d)!) : []));
     },
     refresh: () => store.invalidate(),
+    /** Whose runs a sweep of this server looks after: the countries that are on, and those whose runs it has seen since it started. */
+    swept: (): string[] => [...new Set([...marketsOn(), ...known.values()])].filter((m) => m !== WORLD),
+  };
+}
+
+/** What the front needs of the countries' days, whatever they are made of. */
+type CountryDaily<Service> = Pick<ReturnType<typeof createCountryDaily<unknown, unknown, unknown, Service>>, 'on' | 'of' | 'choose' | 'decide' | 'begun' | 'remember' | 'named' | 'refresh'>;
+
+/** What a player asks of any daily, whichever it is. */
+interface DailyFace<Run, Table> {
+  current(player: DailyPlayer, day: string | undefined): Promise<Run | { run: null }>;
+  boards(): Promise<{ days: Record<string, number> }>;
+  leaderboard(day: string | undefined, userId: string | null): Promise<Table>;
+}
+/** `country`: whose board it is, for the link a player shares and for the table. Missing while no country is on, as before there were any. */
+export type WithCountry<T> = T & { country?: string };
+/** A country's table with fewer people than this is shown as "you and N others", not as an almost empty table. */
+export const TABLE_FROM = 10;
+
+/** The usual addresses of a daily that has countries' days: the same for every such game. */
+export function countryFront<Run extends { run: { id: string } }, Table extends { players: number }, Service extends DailyFace<Run, Table>>(
+  days: CountryDaily<Service>,
+  game: { world: Service; start: (service: Service, day: string, player: DailyPlayer, contentVersion: number | undefined, locale: string | undefined) => Promise<Run>; today: () => string; boardDay: () => string },
+) {
+  const named = <T extends object>(response: T, market: string): WithCountry<T> => (market === WORLD && !days.on() ? response : { ...response, country: market || WORLD_NAME });
+  return {
+    named,
+    async start(player: DailyPlayer, { day, contentVersion, country, locale }: { day: string; contentVersion?: number; country?: string; locale?: string }, home: () => string | null): Promise<WithCountry<Run>> {
+      const go = async (market: string) => {
+        // The list of days a client has seen is the world's, so that is the version it can name.
+        const seen = market !== WORLD && contentVersion !== undefined && (await game.world.boards()).days[day] === contentVersion ? undefined : contentVersion;
+        const run = await game.start(days.of(market), day, player, seen, locale);
+        if (market !== WORLD || days.on()) days.remember(run.run.id, market);
+        return named(run, market);
+      };
+      const market = await days.choose({ player, day, home, asked: country });
+      try {
+        return await go(market);
+      } catch (error) {
+        // Begun on another board: in another tab at the same moment, or before the switch went off. That one is the run.
+        const begun = await days.begun(player, day);
+        if (begun !== null && begun !== market) return go(begun);
+        if (begun !== null || market === WORLD) throw error;
+        // Taken out a moment ago: this server did not know it yet.
+        days.refresh();
+        const again = await days.choose({ player, day, home, asked: country });
+        if (again === market) throw error;
+        return go(again);
+      }
+    },
+    async current(player: DailyPlayer, day: string | undefined): Promise<WithCountry<Run> | { run: null }> {
+      const world = days.on() ? null : await game.world.current(player, day);
+      if (world?.run) return world;
+      const market = (await days.begun(player, day ?? game.today())) ?? WORLD;
+      const current = world && market === WORLD ? world : await days.of(market).current(player, day);
+      return current.run ? named(current, market) : current;
+    },
+    /** Every day has the world's board, so its list is the list of days. */
+    boards: () => game.world.boards(),
+    /** Whose service a player's own run of a day is asked of. */
+    ofPlayer: async (player: DailyPlayer, day: string): Promise<Service> => days.of((await days.begun(player, day)) ?? WORLD),
+    /** Whose closed day a client asks for. */
+    ofNamed: async (country: string | undefined, day: string): Promise<Service> => days.of((await days.named(country, day)) ?? WORLD),
+    /**
+     * The table of the board the player has: the one a link names, else the one they began or would get. `everybody`: it hangs on
+     * the address of the request alone, on nobody's place or person, so one answer can be kept for all.
+     */
+    async leaderboard(day: string | undefined, userId: string | null, { home, country }: { home: () => string | null; country?: string }): Promise<{ table: WithCountry<Table> & { small?: boolean }; everybody: boolean }> {
+      const on = day ?? game.boardDay();
+      const asked = await days.named(country, on);
+      const { market, looked } = asked !== null ? { market: asked, looked: false } : await days.decide({ player: userId ? { kind: 'member', userId } : null, day: on, home });
+      const table = named(await days.of(market).leaderboard(market === WORLD ? day : on, userId), market);
+      return { table: table.country === undefined ? table : { ...table, small: market !== WORLD && table.players < TABLE_FROM }, everybody: !looked };
+    },
+    /** The country's day somebody from there would get if they started now: today's as a member, and without an account the one that has just closed. */
+    async own(userId: string | null, home: string | null, yesterday: string) {
+      const day = userId ? game.today() : yesterday;
+      return home !== null && (await days.choose({ player: userId ? { kind: 'member', userId } : null, day, home: () => home })) === home ? { market: home, day } : null;
+    },
   };
 }

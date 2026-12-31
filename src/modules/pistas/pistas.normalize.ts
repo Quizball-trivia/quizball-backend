@@ -24,15 +24,36 @@ export function isAcceptedGuess(accepted: ReadonlySet<string> | readonly string[
   return readName(list, compatible(typed), names).kind === 'one';
 }
 
+type PlayerAnswer = { display: Iterable<string>; accepted: Iterable<string> };
+
+const readable = (values: Iterable<string>): string[] => [...values].map(normalizeAnswer).filter((name) => name.length > 2);
+
 /**
  * Whether two answer sets describe the same player: a display name of one is a display name or an accepted
  * answer of the other. A nickname shown on one side and accepted on the other overlaps; two players who only
  * share an accepted surname do not.
  */
-export function samePlayer(a: { display: Iterable<string>; accepted: Iterable<string> }, b: { display: Iterable<string>; accepted: Iterable<string> }): boolean {
-  const norm = (values: Iterable<string>) => new Set([...values].map(normalizeAnswer).filter((v) => v.length > 2));
-  const [aDisplay, aAll, bDisplay, bAll] = [norm(a.display), norm([...a.display, ...a.accepted]), norm(b.display), norm([...b.display, ...b.accepted])];
-  for (const name of aDisplay) if (bAll.has(name)) return true;
-  for (const name of bDisplay) if (aAll.has(name)) return true;
-  return false;
+export function samePlayer(a: PlayerAnswer, b: PlayerAnswer): boolean {
+  return playersKnown([b]).has(a);
+}
+
+/**
+ * Many players to hold others against with `samePlayer`: each one's names are read once, however many are asked about.
+ * Read anew for every question, some 1,300 of them held a game server up for a second.
+ */
+export function playersKnown(players: Iterable<PlayerAnswer> = []): { has(player: PlayerAnswer): boolean; add(player: PlayerAnswer): void } {
+  const shown = new Set<string>();
+  const all = new Set<string>();
+  const known = {
+    has(player: PlayerAnswer): boolean {
+      const display = readable(player.display);
+      return display.some((name) => all.has(name)) || readable(player.accepted).some((name) => shown.has(name));
+    },
+    add(player: PlayerAnswer): void {
+      for (const name of readable(player.display)) { shown.add(name); all.add(name); }
+      for (const name of readable(player.accepted)) all.add(name);
+    },
+  };
+  for (const player of players) known.add(player);
+  return known;
 }

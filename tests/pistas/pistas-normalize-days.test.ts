@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { containsWords, isAcceptedGuess, normalizeAnswer, samePlayer } from '../../src/modules/pistas/pistas.normalize.js';
+import { containsWords, isAcceptedGuess, normalizeAnswer, playersKnown, samePlayer } from '../../src/modules/pistas/pistas.normalize.js';
 import {
   addDays, boardDay, CONTENT_START, dayEndsAt, isClosedDay, isPlayableDay, RANKED_START, rankedDay, releaseDay,
 } from '../../src/modules/pistas/pistas.days.js';
@@ -35,6 +35,24 @@ describe('pistas answer normalisation', () => {
     expect(samePlayer({ display: ['Juanca'], accepted: ['Juanca'] }, longName)).toBe(true);
     expect(samePlayer(longName, { display: ['Juanca'], accepted: [] })).toBe(true);
     expect(samePlayer({ display: ['Ana Sánchez'], accepted: ['Sánchez', 'Ana'] }, { display: ['Bea Sánchez'], accepted: ['Sánchez', 'Bea'] })).toBe(false);
+  });
+
+  it('playersKnown: says of many players at once what samePlayer says of each, also of those added later', () => {
+    const names = ['Ana Vord', 'Vord', 'ANA  vórd', 'Bea Lunt', 'Lunt', 'Jô', 'Beá', 'Kesto', 'Kesto Marn', 'Marn'];
+    let seed = 7;
+    const pick = (upTo: number) => { seed = (seed * 48271) % 2147483647; return Array.from({ length: seed % (upTo + 1) }, (_, i) => names[Math.floor(seed / (i + 3)) % names.length]!); };
+    const player = () => ({ display: pick(2), accepted: pick(3) });
+    const said = { yes: 0, no: 0 };
+    for (let round = 0; round < 500; round += 1) {
+      const others = [player(), player(), player()];
+      const asked = player();
+      const known = playersKnown(others.slice(0, 2));
+      known.add(others[2]!);
+      const expected = others.some((other) => samePlayer(asked, other) || samePlayer(other, asked));
+      expect(known.has(asked)).toBe(expected);
+      said[expected ? 'yes' : 'no'] += 1;
+    }
+    expect(Math.min(said.yes, said.no)).toBeGreaterThan(50);
   });
 
   it('matches whole words only', () => {

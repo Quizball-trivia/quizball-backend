@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ConflictError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { doubtChecker } from './harness.doubts.js';
 import { forgetRepairs, lockRepairs } from './harness.doubts.fix.js';
 import { goalBoards } from './harness.goal-boards.js';
@@ -44,7 +45,7 @@ const TABLE = { goal: 'harness.goal_boards', doubt: 'harness.doubt_checks', refu
 const hold = async (tx: Db, kind: Kind, id: string): Promise<string | undefined> => (await tx<Array<{ row: string }>>`SELECT to_jsonb(r)::text AS row FROM ${tx(TABLE[kind])} r WHERE r.id = ${id} FOR UPDATE`)[0]?.row;
 /** The versions of everything a decision touches (xmin: whoever writes a row changes it, and no writer can forget to); of a doubt also how its item reads. Null: something of it is gone. */
 async function versions(db: Db, kind: Kind, id: string): Promise<string | null> {
-  const [now] = kind === 'goal' ? await db<Array<{ v: string }>>`SELECT b.xmin || '/' || g.xmin AS v FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id}`
+  const [now] = kind === 'goal' ? await db<Array<{ v: string }>>`SELECT concat_ws('/', b.xmin, g.xmin, p.xmin) AS v FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id LEFT JOIN harness.goals_published p ON p.goal_id = g.id WHERE b.id = ${id}`
     : kind === 'refused' ? await db<Array<{ v: string }>>`SELECT xmin::text AS v FROM harness.refused_answers WHERE id = ${id}`
     : await db<Array<{ v: string }>>`SELECT c.xmin || '/' || q.xmin AS v FROM harness.doubt_checks c JOIN harness.quality_readings q ON q.game = c.game AND q.shelf = c.shelf AND q.item_id = c.item_id AND q.read_at = c.read_at WHERE c.id = ${id}`;
   if (!now) return null;
@@ -93,14 +94,14 @@ export const editorPages = {
     const count = async (has: boolean, of: () => Promise<number>) => (has ? of().catch((err: unknown) => { logger.warn({ err }, 'What waits for an editor could not be counted'); return null; }) : null);
     // One after the other: this is asked with every page, and the games of players use the same connections.
     const desk = await count(rights.desk, () => localDesk.waiting(by));
-    const goals = await count(rights.goals, async () => (await goalBoards.newOnes()).length);
+    const goals = await count(rights.goals, async () => goalBoards.newCount());
     const answers = await count(rights.answers, async () => (await doubtChecker.waitingCount(openDoubts())) + (await refusedAnswers.waitingCount(openRefused())));
     return { desk, goals, answers };
   },
 
   async goals(by: LocalDeskActor): Promise<{ goals: Array<Omit<GoalCard, 'by'>>; last: LastDecision | null }> {
-    const [{ cards }, mine, open] = await Promise.all([goalBoards.view(), last('goals', by), goalBoards.newOnes()]);
-    return { goals: cards.filter((c) => c.state === 'waiting' && open.includes(c.id)).map(({ by: _by, ...c }) => c), last: mine };
+    const [cards, mine] = await boundedAll([() => goalBoards.newCards(), () => last('goals', by)]);
+    return { goals: cards.map(({ by: _by, ...c }) => c), last: mine };
   },
 
   /** Only a goal that is not and never was in the game: one that players know is the team's. */
@@ -108,16 +109,15 @@ export const editorPages = {
     // Read over the network, so before anything is held.
     const clip = body.word === 'yes' ? await goalBoards.readClip(id) : null;
     return decide('goal', id, body.word, by, async (tx) => {
-      const [goal] = await tx<Array<{ title: string; known: boolean }>>`SELECT g.scorer || ', ' || g.match_label AS title, EXISTS (SELECT 1 FROM harness.goals_published p WHERE p.goal_id = g.id) AS known
-        FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id} AND b.state = 'waiting' FOR UPDATE OF g`;
-      if (!goal || goal.known) throw new ConflictError(MEANWHILE);
-      return { title: goal.title, result: await goalBoards.decideIn(tx, id, { action: body.word === 'yes' ? 'publish' : body.word === 'no' ? 'refuse' : 'again', at: body.at, ...('note' in body ? { note: body.note } : {}) }, by.name, clip) };
+      const title = await goalBoards.newGoalIn(tx, id);
+      if (!title) throw new ConflictError(MEANWHILE);
+      return { title, result: await goalBoards.decideIn(tx, id, { action: body.word === 'yes' ? 'publish' : body.word === 'no' ? 'refuse' : 'again', at: body.at, ...('note' in body ? { note: body.note } : {}) }, by.name, clip) };
     });
   },
 
   async answers(by: LocalDeskActor) {
-    const [doubts, refused, doubtCount, refusedCount, mine] = await Promise.all([
-      doubtChecker.waiting(openDoubts()), refusedAnswers.waiting(openRefused()), doubtChecker.waitingCount(openDoubts()), refusedAnswers.waitingCount(openRefused()), last('answers', by),
+    const [doubts, refused, doubtCount, refusedCount, mine] = await boundedAll([
+      () => doubtChecker.waiting(openDoubts()), () => refusedAnswers.waiting(openRefused()), () => doubtChecker.waitingCount(openDoubts()), () => refusedAnswers.waitingCount(openRefused()), () => last('answers', by),
     ]);
     return { doubts, refused, total: doubtCount + refusedCount, last: mine };
   },
@@ -152,8 +152,9 @@ export const editorPages = {
       const d = await lastOf(tx, page, by, true);
       if (!d || d.id !== decisionId || d.undone || d.kind !== kind) throw new ConflictError('Only your own last decision can be undone, and only once.');
       await hold(tx, d.kind, d.item_id);
-      if (d.kind === 'goal') await tx`SELECT 1 FROM goal_choreographies WHERE id = (SELECT goal_id FROM harness.goal_boards WHERE id = ${d.item_id}) FOR UPDATE`;
-      if (!(await untouched(tx, d))) throw new ConflictError(SINCE);
+      // (A yes has published the goal itself, and `untouched` knows that record from any other.)
+      const isNew = d.kind !== 'goal' || (await goalBoards.newGoalIn(tx, d.item_id)) !== null || d.word === 'yes';
+      if (!isNew || !(await untouched(tx, d))) throw new ConflictError(SINCE);
       if (d.kind === 'goal') await goalBoards.putBackIn(tx, d.item_id, d.before, by.name);
       else if (d.kind === 'doubt') await doubtChecker.putBackIn(tx, d.item_id, d.before, by.name);
       else await refusedAnswers.putBackIn(tx, d.item_id, d.before);

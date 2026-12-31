@@ -101,6 +101,18 @@ async function takeBack(tx: Db, row: { id: string; goal_id: string; clip: string
 /** A goal the game would take today with a good board in it. */
 const ready = (g: Goal): boolean => languagesMissing(g).length === 0 && ownFaults(g).length === 0 && brokenIn(g).length === 0;
 
+/** Of `goal_choreographies g`: not in the game, and never was. */
+const isNew = (db: Db) => db`(g.status = 'draft' AND NOT EXISTS (SELECT 1 FROM harness.goals_published p WHERE p.goal_id = g.id))`;
+
+type CardRow = GoalCardRow & { board: J | null; facts: unknown; slug: string; schema_version: number; video_url: string | null };
+/** The latest board of every goal, waiting first. `and`: only of these (of `b` and `g`). */
+const cardRows = (and = sql``) => sql<CardRow[]>`
+  SELECT b.board, g.slug, g.schema_version, g.video_url, CASE WHEN b.state = 'waiting' THEN (SELECT f.facts FROM harness.goal_facts f WHERE f.goal_id = b.goal_id) END AS facts, b.id, b.goal_id, b.state, b.clip, b.game, b.said, b.rounds, b.reason, b.decided_by, b.updated_at, g.scorer, g.match_label, g.year, g.difficulty, g.status AS goal_status, g.title, g.options, g.fun_fact, CASE WHEN b.state = 'live' THEN coalesce(g.bonus, nullif(b.before -> 'bonus', 'null'::jsonb)) ELSE g.bonus END AS bonus, g.goal_ordinal, g.mirrored_url, g.clip_start_s, g.clip_end_s,
+         (SELECT j.status FROM harness.jobs j WHERE j.id = b.job_id) AS job
+    FROM (SELECT DISTINCT ON (goal_id) * FROM harness.goal_boards ORDER BY goal_id, created_at DESC) b JOIN goal_choreographies g ON g.id = b.goal_id ${and}
+   ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'read', 'look', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 1000`;
+const cardOf = (r: CardRow): GoalCard => goalCard(r, r.state === 'waiting' ? gated({ board: r.board, game: r.game as J | null, said: r.said as J }, withClipOf({ ...r, id: r.goal_id, status: r.goal_status, players: null, steps: null }, r), r.facts) : undefined);
+
 /** Hours after which a clip that could not be copied is tried again. After the last one a person is told. */
 const COPY_AGAIN_H = [1, 4, 12];
 
@@ -475,29 +487,32 @@ export const goalBoards = {
     }) as Promise<{ state: string }>;
   },
 
-  /** Goals that wait and are not and never were in the game: what an editor is shown (harness.editor-pages.ts). */
-  async newOnes(): Promise<string[]> {
-    return (await sql<Array<{ id: string }>>`SELECT b.id FROM harness.goal_boards b WHERE b.state = 'waiting' AND NOT EXISTS (SELECT 1 FROM harness.goals_published p WHERE p.goal_id = b.goal_id)`).map((r) => r.id);
+  /** The goals an editor is shown (harness.editor-pages.ts): those that wait and are not and never were in the game. One read. */
+  async newCards(): Promise<GoalCard[]> {
+    return (await cardRows(sql`WHERE b.state = 'waiting' AND ${isNew(sql)}`)).map(cardOf);
   },
-  /** Takes a word back that nobody has touched since: the goal waits again, as it did. `was`: the row before it, as JSON. The caller holds the row. */
+  newCount: async (): Promise<number> => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.state = 'waiting' AND ${isNew(sql)}`)[0]!.n,
+  /** Whether it is such a goal; its name, or null. Holds the goal first and looks then: a look in the statement that waited for the lock would not see who published it meanwhile. */
+  async newGoalIn(tx: Db, id: string): Promise<string | null> {
+    await tx`SELECT 1 FROM goal_choreographies WHERE id = (SELECT goal_id FROM harness.goal_boards WHERE id = ${id}) FOR UPDATE`;
+    const [goal] = await tx<Array<{ title: string }>>`SELECT g.scorer || ', ' || g.match_label AS title FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id} AND ${isNew(tx)}`;
+    return goal?.title ?? null;
+  },
+  /** Takes a word back that nobody has touched since: the goal waits again, as it did. One that was in the game is for a person from then on, never for the gate. `was`: the row before it, as JSON. The caller holds the row. */
   async putBackIn(tx: Db, id: string, was: string, by: string): Promise<void> {
     const [live] = await tx<Array<{ id: string; goal_id: string; clip: string; game: unknown; before: Before }>>`SELECT id, goal_id, clip, game, before FROM harness.goal_boards WHERE id = ${id} AND state = 'live'`;
     if (live) {
       await takeBack(tx, live, by);
       await event(tx, `Guess the Goal: ${by} took a goal out again`);
     }
-    await tx`UPDATE harness.goal_boards b SET state = w.state, clip = w.clip, said = w.said, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, answer = w.answer, job_id = w.job_id, decided_by = w.decided_by, decided_at = w.decided_at, updated_at = now()
+    await tx`UPDATE harness.goal_boards b SET state = w.state, clip = w.clip, said = w.said || CASE WHEN ${live !== undefined} AND NOT w.said ? 'hand' THEN '{"hand": true}'::jsonb ELSE '{}'::jsonb END, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, answer = w.answer, job_id = w.job_id, decided_by = w.decided_by, decided_at = w.decided_at, updated_at = now()
       FROM jsonb_populate_record(NULL::harness.goal_boards, ${was}::text::jsonb) w WHERE b.id = ${id}`;
   },
 
   /** Everything the page shows: how the stock stands, and the goals on their way, waiting first. */
   async view(): Promise<GoalsView> {
     const [cards, goals] = await Promise.all([
-      sql<Array<GoalCardRow & { board: J | null; facts: unknown; slug: string; schema_version: number; video_url: string | null }>>`
-        SELECT b.board, g.slug, g.schema_version, g.video_url, CASE WHEN b.state = 'waiting' THEN (SELECT f.facts FROM harness.goal_facts f WHERE f.goal_id = b.goal_id) END AS facts, b.id, b.goal_id, b.state, b.clip, b.game, b.said, b.rounds, b.reason, b.decided_by, b.updated_at, g.scorer, g.match_label, g.year, g.difficulty, g.status AS goal_status, g.title, g.options, g.fun_fact, CASE WHEN b.state = 'live' THEN coalesce(g.bonus, nullif(b.before -> 'bonus', 'null'::jsonb)) ELSE g.bonus END AS bonus, g.goal_ordinal, g.mirrored_url, g.clip_start_s, g.clip_end_s,
-               (SELECT j.status FROM harness.jobs j WHERE j.id = b.job_id) AS job
-          FROM (SELECT DISTINCT ON (goal_id) * FROM harness.goal_boards ORDER BY goal_id, created_at DESC) b JOIN goal_choreographies g ON g.id = b.goal_id
-         ORDER BY array_position(ARRAY['waiting', 'draw', 'check', 'facts', 'read', 'look', 'no_clip', 'live'], b.state) NULLS LAST, b.updated_at DESC LIMIT 1000`,
+      cardRows(),
       sql<Array<Goal & { undrawn: boolean; no_clip: boolean }>>`
         SELECT ${goalOf(sql)}, (${undrawn(sql)}) AS undrawn, NOT EXISTS (SELECT 1 FROM harness.goal_boards b WHERE b.goal_id = g.id AND b.state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[]))
                AND (g.mirrored_url IS NULL OR ${poorClip(sql)} OR EXISTS (SELECT 1 FROM harness.goal_boards b WHERE b.goal_id = g.id AND b.state = 'no_clip' AND ${onItsClip(sql)})) AS no_clip
@@ -506,7 +521,7 @@ export const goalBoards = {
     const next = goals.filter((g) => g.undrawn);
     const can = next.filter(ready).length;
     return {
-      cards: cards.map((r) => goalCard(r, r.state === 'waiting' ? gated({ board: r.board, game: r.game as J | null, said: r.said as J }, withClipOf({ ...r, id: r.goal_id, status: r.goal_status, players: null, steps: null }, r), r.facts) : undefined)),
+      cards: cards.map(cardOf),
       stock: {
         live: goals.filter((g) => g.status === 'published').length, fromClips: cards.filter((c) => c.state === 'live').length, next: can, notReady: next.length - can,
         noClip: goals.filter((g) => g.no_clip).length,

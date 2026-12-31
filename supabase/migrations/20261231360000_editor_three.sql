@@ -2,16 +2,13 @@
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '60s';
 
-ALTER TABLE harness.local_desk_editors
-  ADD COLUMN IF NOT EXISTS desk boolean NOT NULL DEFAULT true,
-  ADD COLUMN IF NOT EXISTS goals boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS answers boolean NOT NULL DEFAULT false;
+-- Goals that are or were in Guess the Goal: an editor is never shown one.
+CREATE TABLE harness.goals_published (goal_id uuid PRIMARY KEY, since timestamptz NOT NULL DEFAULT now());
+-- What is known of the time before. First what players were given, the one long read: nothing here holds a lock on a table in use yet.
+INSERT INTO harness.goals_published (goal_id) SELECT goal_id FROM public.guess_the_goal_sessions GROUP BY goal_id;
 
--- Goals that are or were in Guess the Goal: an editor is never shown one. Whoever puts one in, from HQ or by hand, is noticed.
-CREATE TABLE harness.goals_published (
-  goal_id uuid PRIMARY KEY REFERENCES public.goal_choreographies (id) ON DELETE CASCADE,
-  since timestamptz NOT NULL DEFAULT now()
-);
+-- From here on whoever puts one in, from HQ or by hand, is noticed.
+ALTER TABLE harness.goals_published ADD CONSTRAINT goals_published_goal_fkey FOREIGN KEY (goal_id) REFERENCES public.goal_choreographies (id) ON DELETE CASCADE;
 CREATE FUNCTION harness.note_goal_published() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
@@ -21,12 +18,16 @@ END $$;
 REVOKE ALL ON FUNCTION harness.note_goal_published() FROM PUBLIC;
 CREATE TRIGGER trg_goal_published AFTER INSERT OR UPDATE OF status ON public.goal_choreographies
   FOR EACH ROW WHEN (NEW.status = 'published') EXECUTE FUNCTION harness.note_goal_published();
--- What is known of the time before: in the game now, put in or replaced by the Goal maker, or given to a player.
+-- And after it, so that none slips through between: what is in the game now, and what the Goal maker put in or replaced. (Some hundred rows.)
 INSERT INTO harness.goals_published (goal_id)
 SELECT g.id FROM public.goal_choreographies g
  WHERE g.status = 'published' OR EXISTS (SELECT 1 FROM harness.goal_boards b WHERE b.goal_id = g.id AND (b.state IN ('live', 'undone') OR b.before ->> 'status' = 'published'))
-    OR EXISTS (SELECT 1 FROM public.guess_the_goal_sessions s WHERE s.goal_id = g.id)
 ON CONFLICT DO NOTHING;
+
+ALTER TABLE harness.local_desk_editors
+  ADD COLUMN IF NOT EXISTS desk boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS goals boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS answers boolean NOT NULL DEFAULT false;
 
 -- What an editor decided about goals and answers. (Local questions keep theirs in harness.local_desk_decisions.)
 CREATE TABLE harness.editor_decisions (

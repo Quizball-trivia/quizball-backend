@@ -1,5 +1,6 @@
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import {
   COUNTRY_META,
   DESK_MAKERS,
@@ -119,11 +120,12 @@ export const deskOrders = {
     if (!(await mayOrder(actor))) {
       return { canOrder: false, makers: [], ideas: [], orders: [], nightlyCap: { nightDay: day, maxTotal: MAX_ITEMS_PER_NIGHT, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT, usedByGameCountry: {} } };
     }
-    const [makers, orders, used, ideas] = await Promise.all([
-      makersRunning(), ordersWhere(sql, sql`o.created_at > now() - interval '14 days'`), usedOn(sql, day),
-      sql<Array<{ id: string; country: string; day: string; plan: unknown }>>`
+    // One after the other: the page reads something else beside it (HQ_DB_CONCURRENCY).
+    const [makers, orders, used, ideas] = await boundedAll([
+      () => makersRunning(), () => ordersWhere(sql, sql`o.created_at > now() - interval '14 days'`), () => usedOn(sql, day),
+      () => sql<Array<{ id: string; country: string; day: string; plan: unknown }>>`
         SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new' ORDER BY created_at DESC, id LIMIT ${IDEAS_ON_PAGE}`,
-    ]);
+    ], 1);
     const total = used.reduce((n, r) => n + r.total, 0);
     return {
       // Whose presses these are: the page keeps an unanswered one in the browser, which somebody else may use next.

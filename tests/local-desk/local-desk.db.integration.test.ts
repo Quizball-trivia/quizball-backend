@@ -276,6 +276,22 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     expect((await guarded.send({ method: 'GET', path: DOOR, token: 'tok-admin' })).status).toBe(200);
   }, 60_000);
 
+  it('asks the database for two things at a time at most on each page, whatever there is on it', async () => {
+    const { dbPoolStats } = await import('../../src/db/index.js');
+    await sql`UPDATE harness.local_desk_editors SET goals = true, answers = true WHERE user_id = ${EDITOR_1_ID}::uuid`;
+    await seedPreparedCard('ge', Q_GE_TR_ID);
+    // (A last decision on both pages, so that it is looked up too.)
+    await sql`INSERT INTO harness.editor_decisions (user_id, member, kind, item_id, word, before, after) VALUES (${EDITOR_1_ID}, 'Tato Test', 'goal', gen_random_uuid()::text, 'no', '{}', 'x'), (${EDITOR_1_ID}, 'Tato Test', 'doubt', gen_random_uuid()::text, 'no', '{}', 'x')`;
+    for (const path of ['', '/goals', '/answers', '/me']) {
+      let most = 0, on = true;
+      const watch = (async () => { while (on) { most = Math.max(most, dbPoolStats().active); await new Promise((r) => { setImmediate(r); }); } })();
+      for (let i = 0; i < 5; i += 1) expect((await guarded.send({ method: 'GET', path: `/api/v1/admin/harness/local-desk${path}`, token: 'tok-editor' })).status, path).toBe(200);
+      on = false; await watch;
+      expect(most, path).toBeGreaterThan(0);
+      expect(most, path).toBeLessThanOrEqual(2);
+    }
+  });
+
   it('an editor decides under their own name, is no member of HQ by it, and loses a page while it is open', async () => {
     const answersAt = '/api/v1/admin/harness/local-desk/answers', id = 'e'.repeat(16), rightAt = `/api/v1/admin/harness/local-desk-editors/${EDITOR_1_ID}/right`;
     await sql`DELETE FROM harness.refused_answers`;

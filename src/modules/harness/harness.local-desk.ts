@@ -1,6 +1,7 @@
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
 import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
 import { deskOrders, mayOrder } from './harness.local-desk-orders.js';
 import { TITLE } from './harness.marks.js';
@@ -413,15 +414,15 @@ export const localDesk = {
     // Cards made for an order are only for whom orders are open; the ones made by hand have no order and are for every editor.
     const ordered = await mayOrder(actor);
     const shown = ordered ? sql`` : sql`AND c.order_id IS NULL`;
-    const [policyRows, stored, countRows, todayRow, desk, made] = await Promise.all([
-      sql<PolicyRow[]>`
+    const [policyRows, stored, countRows, todayRow, desk, made] = await boundedAll([
+      () => sql<PolicyRow[]>`
         SELECT key, value FROM harness.policies
          WHERE key LIKE 'local_desk.%' OR key IN ('local-content.floor', 'local-content.alarm')`,
-      sql<StoredSummaryRow[]>`
+      () => sql<StoredSummaryRow[]>`
         SELECT market, game, places, items_total, items_ready, items_open, items_failed,
                items_soft, items_hard, days_consecutive, days_stored, owner_live
           FROM harness.local_desk_summaries`,
-      sql<Array<{ market: string; open_n: number; failed_n: number }>>`
+      () => sql<Array<{ market: string; open_n: number; failed_n: number }>>`
         SELECT c.market,
                count(*) FILTER (WHERE NOT c.has_failed)::int AS open_n,
                count(*) FILTER (WHERE c.has_failed)::int AS failed_n
@@ -436,14 +437,14 @@ export const localDesk = {
                 AND m.member_id = ${actor.id}
            )
          GROUP BY c.market`,
-      sql<Array<{ n: number }>>`
+      () => sql<Array<{ n: number }>>`
         SELECT count(*)::int AS n
           FROM harness.local_desk_decisions
          WHERE editor_id = ${actor.id}::uuid
            AND undone_at IS NULL
            AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${todayGe}::date`,
-      deskOrders.read(actor),
-      sql<DeskMadeRow[]>`
+      () => deskOrders.read(actor),
+      () => sql<DeskMadeRow[]>`
         SELECT market, challenge_type AS game, count(*) FILTER (WHERE NOT has_failed AND difficulty <> 'hard')::int AS soft, count(*) FILTER (WHERE NOT has_failed AND difficulty = 'hard')::int AS hard,
                count(*) FILTER (WHERE all_passed)::int AS ready, count(*) FILTER (WHERE NOT all_passed AND NOT has_failed)::int AS open, count(*) FILTER (WHERE has_failed)::int AS failed
           FROM harness.local_desk_cards WHERE out_at IS NULL AND (by_hand OR (order_id IS NOT NULL AND ${ordered})) GROUP BY 1, 2`,
@@ -489,8 +490,8 @@ export const localDesk = {
           : sql``;
 
     // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
-    const [cards, agent, gameRows] = await Promise.all([
-      sql<StoredCardRow[]>`
+    const [cards, agent, gameRows] = await boundedAll([
+      () => sql<StoredCardRow[]>`
         SELECT c.challenge_type, c.market, c.question_id, c.difficulty, c.all_passed, c.has_failed,
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
                c.live_for_all, c.out_at, c.created_at, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
@@ -508,8 +509,8 @@ export const localDesk = {
            )
          ORDER BY c.sort_order, c.question_id
          LIMIT ${REVIEW_PAGE_SIZE}`,
-      loadAgent(policies),
-      sql<Array<{ game: string; open_n: number; failed_n: number }>>`
+      () => loadAgent(policies),
+      () => sql<Array<{ game: string; open_n: number; failed_n: number }>>`
         SELECT c.challenge_type AS game, count(*) FILTER (WHERE NOT c.has_failed)::int AS open_n, count(*) FILTER (WHERE c.has_failed)::int AS failed_n
           FROM harness.local_desk_cards c
          WHERE c.market = ${selectedCountry} AND c.out_at IS NULL ${shown}

@@ -122,4 +122,38 @@ describe('auction 2.0 exact positions', () => {
     expect(fieldLineup(team, shape('5-4-1', 5, 4, 1), order.slice(1))).toBeNull();
     expect(fieldLineup(team, shape('5-4-1', 5, 4, 1), [...order.slice(0, 10), 'gk'])).toBeNull();
   });
+
+  it('lays out every line as trying all the layouts does', () => {
+    const kinds: Auction2Position[] = ['CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LM', 'RM', 'LW', 'RW', 'ST'];
+    let seed = 11;
+    const next = (below: number) => { seed = (seed * 48271) % 2147483647; return seed % below; };
+    /** The rule itself: most players at home, then the earliest signings at home, then the leftmost slots. */
+    const tryAll = (line: AuctionFootballer[], slots: readonly Auction2Position[]) => {
+      let best: { layout: number[]; home: boolean[] } | null = null;
+      const better = (home: boolean[]) => {
+        if (!best) return true;
+        const count = (list: boolean[]) => list.filter(Boolean).length;
+        if (count(home) !== count(best.home)) return count(home) > count(best.home);
+        const at = home.findIndex((value, index) => value !== best!.home[index]);
+        return at >= 0 && home[at];
+      };
+      const go = (layout: number[]) => {
+        if (layout.length === line.length) {
+          const home = layout.map((slot, at) => playsSlot(line[at], slots[slot]));
+          if (better(home)) best = { layout, home };
+          return;
+        }
+        slots.forEach((_, slot) => { if (!layout.includes(slot)) go([...layout, slot]); });
+      };
+      go([]);
+      return best!.layout.map((slotIndex, at) => ({ slotIndex, slot: slots[slotIndex], outOfPosition: !best!.home[at] }));
+    };
+    const lines = [['4-3-3', 'DEF', 4], ['3-5-2', 'MID', 5], ['5-3-2', 'DEF', 5], ['4-3-3', 'FWD', 3], ['4-2-3-1', 'MID', 5]] as const;
+    for (let round = 0; round < 1500; round++) {
+      const [formation, group, count] = lines[next(lines.length)];
+      const slots = slotsOf(formation, group, count)!;
+      const line = Array.from({ length: next(count + 1) }, (_, at) => card(`p${at}`, group, next(9) === 0 ? null : kinds[next(kinds.length)], Array.from({ length: next(3) }, () => kinds[next(kinds.length)])));
+      expect(arrangeLine(line, slots)).toEqual(tryAll(line, slots));
+    }
+  });
 });

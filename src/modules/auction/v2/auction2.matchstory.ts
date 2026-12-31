@@ -255,6 +255,8 @@ export function tellMatch(input: {
         ...goal, how, assistId: assist?.footballer.id ?? null, assistName: assist?.footballer.name ?? null,
         ...(reviewed ? { var: true, reason: reviewReason } : {}), ...(keeperUp ? { keeperUp: true } : {}),
         ...(culprit ? { ownGoal: true } : {}), ...(deflected ? { deflected: true } : {}), ...(style ? { style } : {}),
+        // Nobody's plan: an own goal, a goalkeeper's mistake, a keeper up for a corner.
+        ...(chance?.tactic && !culprit && !keeperUp && style !== 'keeper_error' ? { tactic: chance.tactic } : {}),
       });
       if (chance && !keeperUp) cameFrom.set(goals[goals.length - 1], chance);
       if (culprit) {
@@ -403,6 +405,7 @@ export function tellMatch(input: {
       ...(goal.var ? { var: true, ...(goal.reason ? { reason: goal.reason } : {}) } : {}), ...(goal.keeperUp ? { keeperUp: true } : {}),
       ...(goal.extra ? { extra: goal.extra } : {}), ...(goal.ownGoal ? { ownGoal: true } : {}),
       ...(goal.deflected ? { deflected: true } : {}), ...(goal.style ? { style: goal.style } : {}), ...route(cameFrom.get(goal)),
+      ...(goal.tactic ? { tactic: goal.tactic } : {}),
     });
   }
   events.sort(byMinute);
@@ -438,6 +441,78 @@ export function tellMatch(input: {
   return {
     goals, events, stats: { home: stats[0], away: stats[1] }, players, manOfTheMatchId: best?.footballerId ?? null,
     reviews: ruledOut + goals.filter((goal) => goal.var).length,
+  };
+}
+
+const inFirstHalf = (moment: { minute: number }) => moment.minute <= 45;
+const bySide = (fixture: Pick<Auction2Fixture, 'homeSeatId' | 'awaySeatId'>) => [['home', fixture.homeSeatId], ['away', fixture.awaySeatId]] as const;
+
+/** The match as it stands at the break: the score, and the numbers so far. */
+export function atBreakOf(fixture: Auction2Fixture, played: Auction2SimMatch): NonNullable<Auction2Fixture['atBreak']> {
+  const events = (fixture.events ?? []).filter(inFirstHalf);
+  const chances = played.chances.filter(inFirstHalf);
+  // The first half's own share, and nothing of the whole match's: that would tell of a second half not played yet.
+  const homePossession = Math.round(clamp(played.halfTimePossession, 25, 75));
+  const stats = Object.fromEntries(bySide(fixture).map(([name, seatId]) => {
+    const whole = fixture.stats![name];
+    const told = (type: Auction2MatchEvent['type']) => events.filter((event) => event.seatId === seatId && event.type === type).length;
+    const mine = chances.filter((chance) => chance.seatId === seatId), theirs = chances.filter((chance) => chance.seatId !== seatId);
+    const half = (total: number, least = 0) => Math.min(total, Math.max(least, Math.floor(total / 2)));
+    return [name, {
+      ...whole,
+      possession: name === 'home' ? homePossession : 100 - homePossession,
+      shots: mine.length,
+      shotsOnTarget: mine.filter((chance) => chance.outcome === 'goal' || chance.outcome === 'save').length,
+      saves: theirs.filter((chance) => chance.outcome === 'save').length,
+      bigChances: mine.filter((chance) => chance.expected >= 0.2).length,
+      expectedGoals: round1(mine.reduce((sum, chance) => sum + chance.expected, 0)),
+      corners: half(whole.corners, told('corner')), fouls: half(whole.fouls, told('yellow')), offsides: half(whole.offsides, told('offside')),
+      yellowCards: told('yellow'), redCards: told('red'), passes: half(whole.passes), tackles: half(whole.tackles),
+    } satisfies Auction2MatchStats];
+  })) as { home: Auction2MatchStats; away: Auction2MatchStats };
+  return { home: played.halfTime[0], away: played.halfTime[1], stats };
+}
+
+/**
+ * A match whose second half was played again after the break. What has been shown stands word for word; from `again` (the
+ * whole match told anew, its first half the same chances) come the second half, the result and the marks.
+ */
+export function joinHalves(shown: Auction2Fixture, again: Auction2Fixture): Auction2Fixture {
+  const first = (shown.events ?? []).filter(inFirstHalf);
+  const told = (seatId: string, type: Auction2MatchEvent['type'], playerId?: string | null) => first.some((event) => (
+    event.seatId === seatId && event.type === type && (playerId === undefined || event.playerId === playerId)
+  ));
+  const events = [...first, ...(again.events ?? []).filter((event) => (
+    !inFirstHalf(event)
+    // Nobody is booked twice without going off, and no side has two goals ruled out.
+    && !(event.type === 'yellow' && told(event.seatId, 'yellow', event.playerId))
+    && !(event.type === 'disallowed' && told(event.seatId, 'disallowed'))
+  ))];
+  // A second yellow after the break needs a first one: told anew it may have fallen in the half that is already over.
+  for (const red of events.filter((event) => event.type === 'red' && event.second && !inFirstHalf(event))) {
+    if (events.some((event) => event.type === 'yellow' && event.seatId === red.seatId && event.playerId === red.playerId)) continue;
+    events.push({ minute: Math.max(46, red.minute - 4), seatId: red.seatId, type: 'yellow', playerId: red.playerId, playerName: red.playerName });
+  }
+  events.sort(byMinute);
+  const goals = [...shown.goals.filter(inFirstHalf), ...again.goals.filter((goal) => !inFirstHalf(goal))];
+  const later = events.filter((event) => !inFirstHalf(event));
+  const { atBreak } = shown;
+  const stats = atBreak && again.stats ? Object.fromEntries(bySide(shown).map(([name, seatId]) => {
+    const before = atBreak.stats[name], whole = again.stats![name];
+    const count = (type: Auction2MatchEvent['type']) => later.filter((event) => event.seatId === seatId && event.type === type).length;
+    const rest = (total: number, least = 0) => Math.max(least, Math.ceil(total / 2));
+    return [name, {
+      ...whole,
+      corners: before.corners + rest(whole.corners, count('corner')), fouls: before.fouls + rest(whole.fouls, count('yellow')), offsides: before.offsides + rest(whole.offsides, count('offside')),
+      yellowCards: before.yellowCards + count('yellow'), redCards: before.redCards + count('red'),
+      passes: before.passes + rest(whole.passes), tackles: before.tackles + rest(whole.tackles),
+    } satisfies Auction2MatchStats];
+  })) as { home: Auction2MatchStats; away: Auction2MatchStats } : again.stats;
+  const { seed: _seed, ...rest } = again;
+  return {
+    ...rest, events, goals, stats,
+    ...(shown.odds ? { odds: shown.odds } : {}), ...(shown.inForm ? { inForm: shown.inForm } : {}),
+    ...(shown.tactics ? { tactics: shown.tactics } : {}), ...(again.tactics ? { secondHalfTactics: again.tactics } : {}), ...(atBreak ? { atBreak } : {}),
   };
 }
 

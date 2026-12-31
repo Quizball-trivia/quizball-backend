@@ -35,6 +35,9 @@ import {
   AUCTION2_TOURNAMENT_TIMELINE,
   auction2ChangeWindowMs,
   auction2ChangeWindows,
+  auction2HalfTimeWindowMs,
+  AUCTION2_HALF_TIME_MS,
+  type Auction2Timeline,
   AUCTION2_LEAGUE_SPEEDS,
   AUCTION2_SILENT,
   AUCTION2_BID_CLOCK_MS,
@@ -68,6 +71,7 @@ import { drawLastDeal } from './auction2.last-deal.js';
 import type {
   Auction2CardPool,
   Auction2DealPick,
+  Auction2Fixture,
   Auction2LastDeal,
   Auction2LotPosition,
   Auction2LotResolution,
@@ -875,6 +879,9 @@ export function applyTactic(
   if (!known) throw new AuctionInvalidActionError('Unknown tactic');
   // The change window: the pick is kept aside, unseen by the others, and takes effect when the window closes.
   if (changeWindowOpen(state, context.now().getTime())) {
+    // At half-time it is for the managers whose match it is.
+    const half = nextHalfTime(state);
+    if (half && !tiesOf(state, half).some((tie) => tie.homeSeatId === seatId || tie.awaySeatId === seatId)) throw new AuctionInvalidActionError('Only the managers playing this match can change their tactic');
     return touch({ ...state, seats: state.seats.map((entry) => (entry.seatId === seatId ? { ...entry, nextTactic: tactic } : entry)) }, context);
   }
   if (state.phase !== 'tactics') throw new AuctionInvalidActionError('Tactics are closed');
@@ -906,13 +913,75 @@ export function nextChangeMatchday(state: Auction2MatchState): number | null {
   return closed < auction2ChangeWindows(matchdays, timeline) ? timeline.changeAfterMatchday + closed : null;
 }
 
-/** A team talk is open: the few seconds before a match in which a manager may change his tactic. */
-export function changeWindowOpen(state: Auction2MatchState, nowMs: number): boolean {
+/** The knockout round whose half-time break is the next talk to close (once the league's have), or null when there is none left. */
+export function nextHalfTime(state: Auction2MatchState): 'semi' | 'final' | null {
+  if (state.phase !== 'tournament' || !state.tournament || state.tournamentRevised) return null;
+  const timeline = auction2TimelineOf(state);
+  if (!timeline.halfTimeMs) return null;
+  const closed = (state.tournamentRevisions ?? 0) - auction2ChangeWindows(leagueMatchdaysOf(state), timeline);
+  return closed < 0 ? null : knockoutRounds(state)[closed] ?? null;
+}
+
+const leagueMatchdaysOf = (state: Auction2MatchState): number => new Set(state.tournament?.league.map((fixture) => fixture.matchday) ?? []).size;
+const knockoutRounds = (state: Auction2MatchState): ('semi' | 'final')[] => (state.tournament?.semis?.length ? ['semi', 'final'] : ['final']);
+const tiesOf = (state: Auction2MatchState, round: 'semi' | 'final'): readonly Auction2Fixture[] => (round === 'semi' ? state.tournament?.semis ?? [] : state.tournament ? [state.tournament.final] : []);
+
+/** When the next talk opens and closes, after the replay started: one before a match, or a half-time break. Null when all have closed. */
+export function nextTalkMs(state: Auction2MatchState): { opensMs: number; closesMs: number } | null {
+  const timeline = auction2TimelineOf(state), transferAfter = state.transferWindow?.matchday ?? null;
   const matchday = nextChangeMatchday(state);
-  if (matchday === null || !state.tournamentStartedAt) return false;
+  if (matchday !== null) return auction2ChangeWindowMs(matchday, transferAfter, timeline);
+  const half = nextHalfTime(state);
+  return half && auction2HalfTimeWindowMs(half, leagueMatchdaysOf(state), {
+    transferAfter, semis: Boolean(state.tournament!.semis?.length), semisOnPenalties: Boolean(state.tournament!.semis?.some((tie) => tie.penalties)),
+  }, timeline);
+}
+
+/** A team talk is open: the few seconds before a match, or at half-time, in which a manager may change his tactic. */
+export function changeWindowOpen(state: Auction2MatchState, nowMs: number): boolean {
+  const talk = nextTalkMs(state);
+  if (!talk || !state.tournamentStartedAt) return false;
   const started = Date.parse(state.tournamentStartedAt);
-  const { opensMs, closesMs } = auction2ChangeWindowMs(matchday, state.transferWindow?.matchday ?? null, auction2TimelineOf(state));
-  return nowMs >= started + opensMs && nowMs < started + closesMs;
+  return nowMs >= started + talk.opensMs && nowMs < started + talk.closesMs;
+}
+
+/** The managers' choices take effect, and the bots make theirs. `lost`: who has just lost, or is behind at the break. */
+function afterTalk(state: Auction2MatchState, seed: string, lost: ReadonlySet<string>, opponentOf: (seatId: string) => AuctionPlayer | null, playing: ReadonlySet<string> | null): AuctionPlayer[] {
+  return state.seats.map((seat): AuctionPlayer => {
+    const { nextTactic, ...rest } = seat;
+    if (playing && !playing.has(seat.seatId)) return rest;
+    // A bot reads the tactic its opponent played last (never the one he has just picked, which nobody has seen).
+    if (isComputerRun(seat)) return { ...rest, tactic: botTalkTactic(seed, seat, lost.has(seat.seatId), opponentOf(seat.seatId)) };
+    return nextTactic ? { ...rest, tactic: nextTactic } : rest;
+  });
+}
+
+const seatAt = (state: Auction2MatchState, seatId: string | null): AuctionPlayer | null => state.seats.find((entry) => entry.seatId === seatId) ?? null;
+/** What the league and the knockouts of this match are played with. */
+const playOptions = (state: Auction2MatchState) => ({ format: state.format, chanceEngine: state.chanceEngine, halfTime: Boolean(state.chanceEngine && auction2TimelineOf(state).halfTimeMs) });
+
+/** The half-time break is over: the first half stands, the second is played with the tactics chosen in it. */
+function resumeAfterBreak(state: Auction2MatchState, round: 'semi' | 'final', context: ResolvedAuctionEngineContext): Auction2MatchState {
+  const tournament = state.tournament!;
+  const seed = `${state.matchId}|${context.createId('round')}`;
+  const ties = tiesOf(state, round);
+  const behind = new Set(ties.flatMap((tie) => (!tie.atBreak || tie.atBreak.home === tie.atBreak.away ? [] : [tie.atBreak.home < tie.atBreak.away ? tie.homeSeatId : tie.awaySeatId])));
+  const opponentOf = (seatId: string) => {
+    const tie = ties.find((entry) => entry.homeSeatId === seatId || entry.awaySeatId === seatId);
+    return tie ? seatAt(state, tie.homeSeatId === seatId ? tie.awaySeatId : tie.homeSeatId) : null;
+  };
+  const seats = afterTalk(state, seed, behind, opponentOf, new Set(ties.flatMap((tie) => [tie.homeSeatId, tie.awaySeatId])));
+  const closed = (state.tournamentRevisions ?? 0) + 1;
+  return touch({
+    ...state,
+    seats,
+    tournament: {
+      ...playTournament(seats, seed, tournament.league, state.matchId, { ...playOptions(state), afterBreak: { stage: round, semis: tournament.semis, final: tournament.final } }),
+      ...(tournament.titleChances ? { titleChances: tournament.titleChances } : {}),
+    },
+    tournamentRevisions: closed,
+    tournamentRevised: round === 'final',
+  }, context);
 }
 
 /**
@@ -925,6 +994,8 @@ export function reviseTournament(
   contextInput?: AuctionEngineContext
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
+  const half = nextHalfTime(state);
+  if (half) return resumeAfterBreak(state, half, context);
   const matchday = nextChangeMatchday(state);
   if (matchday === null || !state.tournament) return state;
   const shown = state.tournament.league.filter((fixture) => fixture.matchday <= matchday);
@@ -940,21 +1011,17 @@ export function reviseTournament(
   const nextOpponent = (seatId: string): AuctionPlayer | null => {
     const fixture = ahead.find((entry) => entry.homeSeatId === seatId || entry.awaySeatId === seatId);
     const otherId = fixture ? (fixture.homeSeatId === seatId ? fixture.awaySeatId : fixture.homeSeatId) : null;
-    return state.seats.find((entry) => entry.seatId === otherId) ?? null;
+    return seatAt(state, otherId);
   };
-  const seats = state.seats.map((seat): AuctionPlayer => {
-    const { nextTactic, ...rest } = seat;
-    // A bot reads the tactic its opponent played last (never the one he has just picked, which nobody has seen).
-    if (isComputerRun(seat)) return { ...rest, tactic: botTalkTactic(seed, seat, lost.has(seat.seatId), nextOpponent(seat.seatId)) };
-    return nextTactic ? { ...rest, tactic: nextTactic } : rest;
-  });
+  const seats = afterTalk(state, seed, lost, nextOpponent, null);
   return touch({
     ...state,
     seats,
     // Same calendar as before: only the results of what is still to be played are new.
-    tournament: { ...playTournament(seats, seed, shown, state.matchId, { format: state.format, chanceEngine: state.chanceEngine }), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
+    tournament: { ...playTournament(seats, seed, shown, state.matchId, playOptions(state)), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
     tournamentRevisions: closed,
-    tournamentRevised: closed >= auction2ChangeWindows(new Set(state.tournament.league.map((fixture) => fixture.matchday)).size, auction2TimelineOf(state)),
+    // (With a break in the knockouts there are talks to come after the league's.)
+    tournamentRevised: !auction2TimelineOf(state).halfTimeMs && closed >= auction2ChangeWindows(leagueMatchdaysOf(state), auction2TimelineOf(state)),
   }, context);
 }
 
@@ -1117,6 +1184,7 @@ function startTournament(
   context: ResolvedAuctionEngineContext
 ): Auction2MatchState {
   const seats = fieldLineups(state.seats);
+  const timeline = leagueTimeline(state, AUCTION2_TOURNAMENT_TIMELINE);
   // The January window is set up with the league and only then: a match already past its start never grows one.
   return touch(openTransferWindow({
     ...state,
@@ -1125,13 +1193,16 @@ function startTournament(
     currentLot: null,
     // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
     tournament: {
-      ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format, chanceEngine: state.chanceEngine }),
+      ...playTournament(seats, state.matchId, [], state.matchId, playOptions({ ...state, timeline })),
       titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format, AUCTION2_TITLE_CHANCE_BUDGET_MS, state.chanceEngine),
     },
     tournamentStartedAt: context.nowIso(),
-    timeline: AUCTION2_TOURNAMENT_TIMELINE,
+    timeline,
   }), context);
 }
+
+/** The knockouts of the chance engine have a half-time break: only that engine can play a second half again. */
+const leagueTimeline = (state: Auction2MatchState, base: Auction2Timeline): Auction2Timeline => (state.chanceEngine ? { ...base, halfTimeMs: AUCTION2_HALF_TIME_MS } : base);
 
 /** Fewest players first, then most money, then seat order. */
 function neediest(seats: readonly AuctionPlayer[]): AuctionPlayer {
@@ -1178,7 +1249,8 @@ export function applyLeagueSpeed(state: Auction2MatchState, seatId: string, spee
   if (!(AUCTION2_LEAGUE_SPEEDS as readonly number[]).includes(speed)) throw new AuctionInvalidActionError('Unknown speed');
   const from = auction2TimelineOf(state);
   if ((from.speed ?? 1) === speed) return state;
-  const to = auction2TimelineAtSpeed(speed);
+  const { halfTimeMs } = from;
+  const to: Auction2Timeline = { ...auction2TimelineAtSpeed(speed), ...(halfTimeMs ? { halfTimeMs } : {}) };
   const now = context.now().getTime();
   const { tournament } = state;
   const elapsed = auction2ElapsedAt(now - Date.parse(state.tournamentStartedAt), new Set(tournament.league.map((fixture) => fixture.matchday)).size, {

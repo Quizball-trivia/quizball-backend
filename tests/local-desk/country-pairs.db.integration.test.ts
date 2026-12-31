@@ -542,7 +542,8 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       expect(await refusedThere(sql, await report(1))).toEqual(['zorq second']);
     });
 
-    it('a pair both checkers call wrong takes the country\'s day out by itself: who has begun plays on, who starts gets the world\'s', async () => {
+    it.each([false, true])('a pair both checkers call wrong takes the country\'s day out by itself: who has begun plays on, who starts gets the world\'s (words of players read: %s)', async (words) => {
+      await policy('reports.words.on', words);
       const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
       const { playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
       const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
@@ -577,6 +578,8 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
         ({ body } = await move(ana, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(home.pairs[0]!.pair.accepted[0]!) }));
         expect([body.country, body.state.score]).toEqual(['es', 1]);
       } finally {
+        await sql`DELETE FROM harness.policies WHERE key = 'reports.words.on'`;
+        await sql`DELETE FROM harness.jobs WHERE content_round_id IS NOT NULL`; await sql`DELETE FROM harness.content_rounds WHERE game = 'player_reports'`;
         setSwitch('report-reader', false);
         await sql`UPDATE harness.settings SET paused = true`;
         await sql`UPDATE daily_country_days SET out_at = NULL WHERE day = ${TODAY}`; await sql`DELETE FROM harness.report_items`;
@@ -636,10 +639,11 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
     const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text_)); };
     try {
       await own`UPDATE shared_player_runs SET market = 'es' WHERE id = (SELECT id FROM shared_player_runs LIMIT 1)`;
-      await expect(run('rollbacks/20261231391200_pairs_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);
+      for (const f of ['20261231391500_pairs_a_run_was_begun_with', '20261231391200_pairs_of_a_country']) await expect(run(`rollbacks/${f}_rollback.sql`)).rejects.toThrow(/keep this/);
       await own`DELETE FROM shared_player_runs`;
-      await run('rollbacks/20261231391200_pairs_of_a_country_rollback.sql');
+      for (const f of ['20261231391500_pairs_a_run_was_begun_with', '20261231391400_cup_word_of_a_season', '20261231391200_pairs_of_a_country']) await run(`rollbacks/${f}_rollback.sql`);
       await run('migrations/20261231391200_pairs_of_a_country.sql'); await run('migrations/20261231391300_pairs_of_a_country_validate.sql');
+      await run('migrations/20261231391400_cup_word_of_a_season.sql'); await run('migrations/20261231391500_pairs_a_run_was_begun_with.sql');
       expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_shared_player_runs_market'`)[0]!.v).toBe(true);
     } finally { await own.end(); }
   });

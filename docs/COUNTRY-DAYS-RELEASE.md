@@ -80,9 +80,12 @@ UPDATE public.daily_country_days SET out_at = now() WHERE game = 'grid-daily' AN
 
 A country's day is the world's day of the same date with two of its first three pairs, the easy places, changed for pairs with a club of the
 country. **The other eight are the world's own of that very day**: only the two are stored, with the version of the world's day they were
-made beside. If the world's day is changed before it opens, nobody starts the country's until HQ has put its pairs beside the new one.
+made beside. If the world's day is changed, nobody starts the country's any more: the world's version is looked at in the database at the
+very start, not in a server's memory. Before the day opens HQ then puts the pairs beside the new one. **Who has begun plays the ten pairs they began
+with to the end**, by the same list of footballers: the database writes the old world's day beside the country's in the moment of the change.
 The day opens and closes with the world's, by the same clock: without an account nobody gets a pair or an answer of the open day,
-neither of the two nor of the eight.
+neither of the two nor of the eight. The promise is about the **open day itself**. A pair may come back after its rest (60 or 120 days), as
+in the world's game today, and the answers of its old, closed day are public then as they are now.
 
 **The season cup is the owner's decision, and without it the game cannot be switched on.**
 
@@ -92,18 +95,46 @@ neither of the two nor of the eight.
 | `"counts"` | A run of a country's day counts for the cup like any other |
 | `"apart"` | It does not count for the cup. Coins, streak and the day's table are the same |
 
-The cup is worked out at the end of the season by the word that stands then, for all runs of the season. So say it once and leave it.
+- **It holds for a whole season.** Changed once a country's day of the game has opened, the new word counts from the next season on: the database keeps
+  the old one for the running season in `local-content.game.shared-player.cup.until`. Before that it changes at once.
+- Taken away, the game is off at once: every start of a country's day asks for the word in the database, and unreadable means the world's day.
+- With `"apart"` only the points stay out. The day is a finished daily all the same (Daily Hero, the days shown beside the cup). What is made
+  of cup points (All-Rounder, Team of the Season) follows the points.
 
 1. Migrations `20261231391200` (one column and one rule on `shared_player_runs`, about 22,000 runs; no row is read under the lock) and
-   `20261231391300` (holds the old rows against the rule while players go on). Then the backend, then wait until the old servers are gone.
+   `20261231391300` (holds the old rows against the rule while players go on). `20261231391400` (one trigger on HQ's settings, for the cup word)
+   and `20261231391500` (one trigger on `shared_player_days`, for what a run was begun with): a moment each, no row is read. Then the
+   backend, then wait until the old servers are gone. Then the website: an old one shows the wrong table after a switch-off and
+   shares links without the country.
 2. The owner's word: `local-content.game.shared-player.cup`. Then `local-content.game.shared-player.on` = true.
 3. In its next rounds HQ makes the pairs of the coming days, ten days a round. The Day Judge reads them before they are stored, as it
    reads the world's (its reading is called `shared-player:tr`). The first country day is played the day after it is stored.
 
 - "Easy" means easy for the country's own players: they solve such pairs far more often than others do (Turkey: 67 of 100 against 28).
+  That is measured on 151 answers only, so the maker counts on less. **After two weeks switched on, compare the solve rate of the countries' pairs and of the
+  world's pairs in the same places again** (query below) **and correct `AT_HOME`** in `harness.days.pairs.countries.ts`: it is right when both are solved about equally often.
 - A pair rests 60 days in a country's days and after the world had it. The world's own days leave a country's pairs alone for their usual 120 (easy: 60).
 - A pair of the country that the world's day has in an easy place already counts as one and stays.
-- When a country has too few pairs left a day has one, or none: then it is the world's day.
+- Two pairs are the aim, not a promise. When too few go with the day it has one, and with none it is the world's day. A pair whose best answers are not all in
+  the list of footballers the world's day was made from is not taken.
 - `local-content.places.shared-player`: 1 to 3 pairs instead of two.
 - Way back: the switch off, as above. The rollback file is only for a release that was never switched on.
-- What HQ corrects in the world's days (a refused answer added, a doubt repaired) it does not correct in a country's two pairs: that waits for a person.
+- Finding pairs gives way to the players on the same server: about 11 ms at most at a time.
+
+**A mistake in a country's pairs corrects itself; nobody has to be there.** A day that has not opened is deleted and made anew, and an opened one is taken
+out: whoever starts from then on gets the world's day, and who has begun plays on. It happens when
+- the facts of today rule a shown answer out. Looked at every night with the world's days, under `hurt.auto`. When more days than `hurt.most` are called wrong at once,
+  nothing is changed and HQ's log says that a person has to look at the facts;
+- players reported the pair and both checkers call it wrong, or somebody marks it Bad in HQ. That pair is not given to any country again.
+
+A refused answer that turns out right is still added by a person here.
+
+Solve rate after two weeks (read only; `at` counts from 0):
+
+```sql
+WITH runs AS (
+  SELECT r.market, r.day, x.n::int - 1 AS at, (x.res->>'pid') IS NOT NULL AS right_ FROM public.shared_player_runs r, jsonb_array_elements(r.state->'res') WITH ORDINALITY AS x (res, n)
+   WHERE r.market <> '' AND r.done AND r.ranked AND r.day >= current_date - 14 AND x.n <= 3)
+SELECT runs.market, EXISTS (SELECT 1 FROM jsonb_array_elements(d.content->'pairs') p WHERE (p->>'at')::int = runs.at) AS of_the_country, count(*) AS answers, round(100.0 * avg(right_::int), 1) AS right_of_100
+  FROM runs JOIN public.daily_country_days d ON d.game = 'shared-player' AND d.market = runs.market AND d.day = runs.day GROUP BY 1, 2 ORDER BY 1, 2;
+```

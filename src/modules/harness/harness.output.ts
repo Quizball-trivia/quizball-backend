@@ -5,6 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { steadyCache } from '../hq/hq.cache.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
+import { askedBefore, newQuestions, repeatsAmong } from '../sky-shot/sky-shot.repeats.js';
 import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
@@ -597,7 +598,7 @@ const noteShort = (name: string, keys: readonly string[], unsure: readonly strin
 /** How many days before a Monday show its questions have to be new: writing and reviewing ten takes a day or two. */
 const SHOW_DAYS_BEFORE = 5;
 /** What is wrong with the next Monday show's questions, or null: its pack asks what the daily asked, or it has none and too few new ones are left to make it. */
-export async function readShowQuestions(tx: Db, now: Date, unused: number): Promise<string | null> {
+export async function readShowQuestions(tx: Db, now: Date): Promise<string | null> {
   const over = await tx<Array<{ day: string }>>`
     SELECT config->>'event_date' AS day FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba' AND config ? 'event_date' AND status IN ('completed', 'cancelled', 'voided')`;
   const done = new Set(over.map((r) => r.day));
@@ -609,13 +610,16 @@ export async function readShowQuestions(tx: Db, now: Date, unused: number): Prom
   const left = Date.parse(wlHostRunShowAt(monday)) - now.getTime();
   if (left > SHOW_DAYS_BEFORE * DAY) return null;
   const said = `The show of Monday ${monday.slice(8)}.${monday.slice(5, 7)}.`;
-  const [pack] = await tx<Array<{ ids: string[] }>>`
-    SELECT ARRAY(SELECT jsonb_array_elements_text(jsonb_path_query_array(pack, '$.rounds[*].questions[*].sky.library_id'))) AS ids FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${monday}::date`;
-  if (!pack) return unused >= 10 ? null : `${said} has no questions yet and only ${unused} of 10 new ones are left. Without more it repeats questions of the daily Longshot`;
-  if (!pack.ids.length) return null;
-  const [{ again }] = await tx<Array<{ again: number }>>`
-    SELECT count(DISTINCT p->>'id')::int AS again FROM sky_shot_days, jsonb_array_elements(prompts->'prompts') AS p WHERE p->>'id' = ANY(${pack.ids}::text[])`;
-  return again ? `${said} repeats ${again} of ${pack.ids.length} questions of the daily Longshot. Store new ones before the host starts` : null;
+  const asked = await askedBefore(tx as never);
+  const [pack] = await tx`SELECT 1 FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${monday}::date`;
+  if (!pack) {
+    const free = await newQuestions(tx as never, asked);
+    return free >= 10 ? null : `${said} has no questions yet and only ${free} of 10 new ones are left. Without more it repeats questions of the daily Longshot`;
+  }
+  // By what they ask, as the show and the days are held against each other: a pack loaded by hand may carry no ids.
+  const shown = asked.filter((a) => a.show === monday).map((a) => a.print);
+  const again = (await repeatsAmong(shown, asked.filter((a) => a.show !== monday))).size;
+  return again ? `${said} repeats ${again} of ${shown.length} questions of the daily Longshot or an earlier show. Store new ones before the host starts` : null;
 }
 const CHECK_NAMES: Record<string, string> = { bank: 'Question Checker', zone_match: 'Kick Off daily check' };
 /** The checks of live questions that switched themselves off: off, and the last round is the one that did it. A person's "off" is no alarm. */
@@ -653,7 +657,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
-  const show = library ? await read('show', 'the questions of the Monday show', (tx) => readShowQuestions(tx, now, library.unused)) : null;
+  const show = await read('show', 'the questions of the Monday show', (tx) => readShowQuestions(tx, now));
   const stock = await readSupply(it, today);
   /** What each line rests on: without it the line is not known. */
   const rests: Record<string, readonly unknown[]> = {

@@ -130,7 +130,9 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
                  CASE WHEN daily.day < ${today}::date THEN daily.day END,
                  daily.day DESC NULLS LAST, q.seq`;
       const sources = [];
-      for (const row of rows) if (reviewedEnough(row) && (await loadIndex(playableSteps(row)))) sources.push({ ...row, print: await printFor(`${row.id}:${row.hash}`, row.id, () => row.content) });
+      // One an earlier show asked is out first: it must not stand for another one below.
+      const askedAlready = (row: DefaultPackSource) => { const q = skyShowQuestion(row.content, row.id); return !q || [libraryKey(row.id), promptKey(q.prompt.ka), promptKey(q.prompt.en)].some((key) => asked.has(key)); };
+      for (const row of rows) if (!askedAlready(row) && reviewedEnough(row) && (await loadIndex(playableSteps(row)))) sources.push({ ...row, print: await printFor(`${row.id}:${row.hash}`, row.id, () => row.content) });
       const before = await askedBefore(tx as never);
       const free = sources.filter((s) => s.day === null);
       const old = await repeatsAmong(free.map((s) => s.print), before);

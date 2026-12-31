@@ -116,9 +116,9 @@ export async function askedBefore(sql: Sql): Promise<AskedOnce[]> {
     SELECT p->>'id' AS id, md5(p::text) AS hash, day::text AS day FROM sky_shot_days, jsonb_array_elements(prompts->'prompts') AS p ORDER BY day`;
   const keyOf = (r: { id: string; hash: string }) => `day:${r.id}:${r.hash}`;
   for (const day of new Set(rows.filter((r) => !prints.has(keyOf(r))).map((r) => r.day))) {
-    const [stored] = await sql<Array<{ prompts: Array<{ id: string }> }>>`SELECT prompts->'prompts' AS prompts FROM sky_shot_days WHERE day = ${day}::date`;
-    const hashes = new Map(rows.filter((r) => r.day === day).map((r) => [r.id, r]));
-    for (const p of stored?.prompts ?? []) if (hashes.has(p.id)) await printFor(keyOf(hashes.get(p.id)!), p.id, () => p);
+    // Its hash comes with it: a question changed since the first read is kept as what it is now.
+    const stored = await sql<Array<{ id: string; hash: string; p: unknown }>>`SELECT p->>'id' AS id, md5(p::text) AS hash, p FROM sky_shot_days, jsonb_array_elements(prompts->'prompts') AS p WHERE day = ${day}::date`;
+    for (const r of stored) await printFor(keyOf(r), r.id, () => r.p);
   }
   // One stored or changed between the two reads is not there yet: it is read the next time.
   const asked: AskedOnce[] = rows.flatMap((r) => { const print = prints.get(keyOf(r)); return print ? [{ print, day: r.day, show: null }] : []; });
@@ -144,6 +144,16 @@ export async function askedBefore(sql: Sql): Promise<AskedOnce[]> {
   const used = new Set(rows.map(keyOf));
   if (prints.size > used.size + 200) for (const key of prints.keys()) if (!used.has(key)) prints.delete(key);
   return asked;
+}
+
+/** Ready questions no day holds that ask something new: no day, no show and no other one of them asks it. */
+export async function newQuestions(sql: Sql, asked: readonly AskedOnce[]): Promise<number> {
+  const rows = await sql<Array<{ id: string; hash: string; content: unknown }>>`
+    SELECT q.id, md5(q.content::text) AS hash, q.content FROM sky_shot_questions q
+     WHERE q.status = 'ready' AND NOT EXISTS (SELECT 1 FROM sky_shot_days d, jsonb_array_elements(d.prompts->'prompts') AS p WHERE p->>'id' = q.id) ORDER BY q.seq LIMIT 100`;
+  const candidates = [];
+  for (const r of rows) candidates.push(await printFor(`${r.id}:${r.hash}`, r.id, () => r.content));
+  return candidates.length - (await repeatsAmong(candidates, asked)).size;
 }
 
 /** Of these questions, in their order, those that ask what was asked before or what an earlier one of them asks: with whom each shares it. */

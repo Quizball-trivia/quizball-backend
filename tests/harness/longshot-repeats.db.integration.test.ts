@@ -73,11 +73,11 @@ describe.skipIf(!url)('Longshot without repeats on real Postgres', () => {
 
   it('swaps none in that repeats another day, but takes one that repeats only the question it replaces', async () => {
     await add(0, 14);
-    await store('2027-01-09', 28, [0, 1, 2, 3, 4, 5, 6]);
-    await store('2027-01-10', 29, [7, 8, 9, 10, 11, 12, 13]);
+    await store('2099-01-09', 28, [0, 1, 2, 3, 4, 5, 6]);
+    await store('2099-01-10', 29, [7, 8, 9, 10, 11, 12, 13]);
     for (const [id, like] of [['like-3', 3], ['like-8', 8]] as const) await hq().createQuestion({ id, content: content(90 + like, like), status: 'ready', source: 'owner', note: '' } as never, null);
-    await expect(hq().swap('2027-01-10', 0, 'like-3', 'place-7')).rejects.toThrow('asks the same as place-3, in the day of 2027-01-09');
-    await hq().swap('2027-01-10', 1, 'like-8', 'place-8');
+    await expect(hq().swap('2099-01-10', 0, 'like-3', 'place-7')).rejects.toThrow('asks the same as place-3, in the day of 2099-01-09');
+    await hq().swap('2099-01-10', 1, 'like-8', 'place-8');
     expect((await inDays()).has('like-8')).toBe(true);
   });
 
@@ -98,15 +98,18 @@ describe.skipIf(!url)('Longshot without repeats on real Postgres', () => {
   });
 
   it('warns in HQ days before a show that would repeat the daily', async () => {
-    const said = (unused: number, now = NOW) => db.sql.begin((tx) => readShowQuestions(tx as never, now, unused));
-    expect(await said(2)).toContain('only 2 of 10 new ones are left');
-    expect(await said(10)).toBeNull();
-    expect(await said(2, new Date('2027-01-05T10:00:00Z'))).toBeNull();
-    await add(0, 19);
-    await store('2027-01-01', 20, [0, 1, 2, 3, 4, 5, 6]);
-    await ensureDefaultShowPack('orshabatoba', '2027-01-11', NOW);
-    expect(await said(0)).toBeNull();
-    await store('2027-01-09', 28, [7, 8, 9, 10, 11, 12, 13]);
-    expect(await said(0)).toContain('repeats 7 of 10 questions');
+    const said = (now = NOW) => db.sql.begin((tx) => readShowQuestions(tx as never, now));
+    await add(0, 9);
+    // Nine new ones, and three that only look new.
+    for (const [id, like] of [['like-1', 1], ['like-2', 2], ['like-3', 3]] as const) await hq().createQuestion({ id, content: content(90 + like, like), status: 'ready', source: 'owner', note: '' } as never, null);
+    expect(await said()).toContain('only 9 of 10 new ones are left');
+    expect(await said(new Date('2027-01-05T10:00:00Z'))).toBeNull();
+    await add(9, 10);
+    expect(await said()).toBeNull();
+    // Loaded by hand, without library ids: known by what it asks.
+    await showed('2027-01-11', [30, 31, 32]);
+    expect(await said()).toBeNull();
+    await store('2027-01-09', 28, [30, 40, 41, 42, 43, 44, 45]);
+    expect(await said()).toContain('repeats 1 of 3 questions');
   });
 });

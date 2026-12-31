@@ -1,3 +1,5 @@
+import { NameHolders } from '../../core/name-holders.js';
+import { grownNumbers, PackedTexts } from '../../core/packed-texts.js';
 import { foldArabic } from '../../lib/arabic-fold.js';
 import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
 import { NAME_RULES, nameList, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
@@ -188,36 +190,66 @@ export interface FootballGridNameLookup {
   get(key: string): readonly FootballGridNamesake[] | undefined;
 }
 
-/** Most keys have one holder. Keep arrays only for genuine collisions. */
+/** A list holds about a million of these names: kept in blocks of numbers and letters (see NameHolders), told as records when asked. */
 export class FootballGridNameIndex implements FootballGridNameLookup {
-  private readonly byKey = new Map<string, FootballGridNamesake | FootballGridNamesake[]>();
+  /** By key: the numbers of the entries, in the order they were added. */
+  private readonly byKey = new NameHolders();
+  private entries = 0;
+  private players: string[] = [];
+  /** The number of each footballer, while names are added. */
+  private numbers: Map<string, number> | null = new Map();
+  private playerOf = new Int32Array(16);
+  /** The name as it was given, by number; -1 when that is the key itself. */
+  private rawOf = new Int32Array(16);
+  private readonly raws = new PackedTexts();
 
   get size(): number { return this.byKey.size; }
 
   get(key: string): readonly FootballGridNamesake[] | undefined {
-    const value = this.byKey.get(key);
-    return !value || Array.isArray(value) ? value : [value];
+    return this.byKey.get(key)?.map((entry) => this.entry(entry, key));
+  }
+
+  private entry(entry: number, key: string): FootballGridNamesake {
+    const raw = this.rawOf[entry];
+    return { playerId: this.players[this.playerOf[entry]], raw: raw === -1 ? key : this.raws.at(raw) };
   }
 
   add(playerId: string, raw: string): void {
     const key = footballGridMatchKey(raw);
     if (!key) return;
-    const existing = this.byKey.get(key);
-    if (!existing) {
-      this.byKey.set(key, { playerId, raw });
-    } else if (Array.isArray(existing)) {
-      if (!existing.some(h => h.playerId === playerId && h.raw === raw)) existing.push({ playerId, raw });
-    } else if (existing.playerId !== playerId || existing.raw !== raw) {
-      this.byKey.set(key, [existing, { playerId, raw }]);
+    this.numbers ??= new Map(this.players.map((id, n) => [id, n]));
+    let player = this.numbers.get(playerId);
+    if (player === undefined) this.numbers.set(playerId, (player = this.players.push(playerId) - 1));
+    const id = this.byKey.idOf(key);
+    if (id >= 0) for (const held of this.byKey.at(id)) if (this.playerOf[held] === player && this.isRaw(held, key, raw)) return;
+    const entry = this.entries++;
+    if (entry === this.playerOf.length) {
+      const length = Math.max(16, entry * 2);
+      this.playerOf = grownNumbers(this.playerOf, length);
+      this.rawOf = grownNumbers(this.rawOf, length);
     }
+    this.playerOf[entry] = player;
+    this.rawOf[entry] = raw === key ? -1 : this.raws.push(raw);
+    this.byKey.add(key, entry);
+  }
+
+  private isRaw(entry: number, key: string, raw: string): boolean {
+    return this.rawOf[entry] === -1 ? raw === key : this.raws.is(this.rawOf[entry], raw);
+  }
+
+  /** Nothing more is coming: gives back what is only needed to add names, and the room kept for them. */
+  finish(): this {
+    this.numbers = null;
+    this.playerOf = grownNumbers(this.playerOf, this.entries);
+    this.rawOf = grownNumbers(this.rawOf, this.entries);
+    this.raws.trim();
+    this.byKey.trim();
+    return this;
   }
 
   /** Everybody in it, name by name. */
   *holders(): IterableIterator<FootballGridNamesake> {
-    for (const value of this.byKey.values()) {
-      if (Array.isArray(value)) yield* value;
-      else yield value;
-    }
+    for (const key of this.byKey.keys()) yield* this.get(key)!;
   }
 }
 
@@ -265,6 +297,7 @@ function releaseIndex(aliasesByPlayer: AliasesByPlayer): FootballGridNameLookup 
   for (const [playerId, aliases] of aliasesByPlayer) {
     for (const alias of aliases) index.add(playerId, alias.normalizedAlias);
   }
+  index.finish();
   releaseIndexes.set(aliasesByPlayer, index);
   return index;
 }
@@ -400,6 +433,20 @@ const formsOf = new WeakMap<FootballGridPlayerNameRecord, readonly Entry[]>();
  */
 export class FootballGridSharedSpellings {
   constructor(private readonly aliasesByPlayer: AliasesByPlayer) {}
+
+  /** The spellings of these footballers. Reading them for the first time is work, so other requests run in between. */
+  async of(playerIds: readonly string[]): Promise<FootballGridAliasRecord[]> {
+    const aliases: FootballGridAliasRecord[] = [];
+    let start = performance.now();
+    for (const playerId of playerIds) {
+      for (const alias of this.aliasesByPlayer.get(playerId) ?? NO_ALIASES) aliases.push(alias);
+      if (performance.now() - start > PREPARE_SLICE_MS) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        start = performance.now();
+      }
+    }
+    return aliases;
+  }
 
   /** Before a board's first answer, letting other requests run in between. Both arrays keep their identity: answers are read by them. */
   async prepare(aliases: readonly FootballGridAliasRecord[], players: readonly FootballGridPlayerNameRecord[]): Promise<void> {

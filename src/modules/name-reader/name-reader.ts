@@ -1,3 +1,4 @@
+import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
@@ -165,11 +166,16 @@ const surnamesOf = (words: readonly string[]): string[] => {
 export const nameList = (entries: readonly NameEntry[], { people, anyWords = false, wholeAliases = false }: { people?: boolean; anyWords?: boolean; wholeAliases?: boolean } = {}): NameList =>
   ({ entries, anyWords, wholeAliases, ...(people === undefined ? {} : { people }) });
 
-function buildIndex({ entries, anyWords, wholeAliases }: NameList, people: boolean): NameIndex {
+/** Entries read, or forms sorted, between two pauses of a list that is prepared. */
+const ENTRIES_A_STEP = 25;
+const FORMS_A_STEP = 2_000;
+
+function* indexSteps({ entries, anyWords, wholeAliases }: NameList, people: boolean): Generator<void, NameIndex> {
   const index: NameIndex = {
     people, whole: new Map(), endings: new Map(), aliasEndings: new Map(), order: new Map(), runs: new Map(), first: new Map(), middle: new Map(), trusted: [], slips: [],
   };
-  entries.forEach((entry, i) => {
+  for (const [i, entry] of entries.entries()) {
+    if (i > 0 && i % ENTRIES_A_STEP === 0) yield;
     const names = spellings(entry.names);
     const aliases = spellings(entry.aliases ?? []);
     const lasts = new Set(names.map((name) => wordsOf(name).at(-1)!));
@@ -216,17 +222,28 @@ function buildIndex({ entries, anyWords, wholeAliases }: NameList, people: boole
       }
       if (people && surname(last) && !PARTICLES.has(last) && words[0].length > 1) addForm(endings, `${words[0][0]} ${last}`, i);
     }
-  });
-  index.slips = [[index.whole, index.endings], [index.aliasEndings]].map((tier) => {
+  }
+  let sortedForms = 0;
+  for (const tier of [[index.whole, index.endings], [index.aliasEndings]]) {
     const byLength = new Map<number, Form[]>();
     for (const forms of tier) for (const form of forms.values()) {
+      if (++sortedForms % FORMS_A_STEP === 0) yield;
       const held = byLength.get(form.key.length);
       if (held) held.push(form);
       else byLength.set(form.key.length, [form]);
     }
-    return byLength;
-  });
+    index.slips.push(byLength);
+  }
   return index;
+}
+
+/** A list of people that was `prepareNames`d, or read once: the next text is read without building it first. */
+export const namesReady = (list: NameList): boolean => list.index?.people === true;
+/** Builds the index of a long list of people with pauses for everybody else's work. Reading it meanwhile is fine too: that builds the same. */
+export async function prepareNames(list: NameList): Promise<void> {
+  if (namesReady(list)) return;
+  const index = await loadIndex(indexSteps(list, true));
+  if (!namesReady(list)) list.index = index;
 }
 
 /** A first name and more, not a surname with its particle. */
@@ -769,7 +786,7 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
   const key = compact(typed);
   if (key.length < 2) return { kind: 'unknown' };
   const people = ofPeople(list, names);
-  if (list.index?.people !== people) list.index = buildIndex(list, people);
+  if (list.index?.people !== people) list.index = finishIndex(indexSteps(list, people));
   const index = list.index;
   const bare = compact(withoutArticle(typed));
 

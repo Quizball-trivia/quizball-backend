@@ -159,7 +159,7 @@ export const AUCTION2_TOURNAMENT_TIMELINE: Auction2Timeline = {
   introMs: 26_000,
   marketMs: 12_000,
   // (The first few seconds of a match are the kick-off: both tactics, and who has the edge.)
-  matchdayMs: 44_000,
+  matchdayMs: 42_000,
   tableMs: 7_000,
   changeAfterMatchday: 1,
   changeEvery: true,

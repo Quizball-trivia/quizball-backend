@@ -88,7 +88,8 @@ How a changed question opens again:
 | What was changed | What opens it |
 | --- | --- |
 | Words of a multiple choice question, in any language | Both checkers of the Question Checker call the new text right. It asks edited questions again at night. HQ looks every half hour for the countries' own questions, and every morning for those of everybody |
-| The English, the level, the answers of any other question | Its points handed in again (`harness.home_item_checks`), as before |
+| Only the level or the category | Nothing has to be handed in for a country's own question: it is open again within half an hour. That is meant to be so: HQ corrects levels from what players answer, and no fact changes with it. One of everybody is open again with the morning's look; if it was the level, its level point (`e`) has to be handed in again first, as before |
+| The English or the answers of any other question | Its points handed in again (`harness.home_item_checks`), as before |
 | The clue, a score, a formation, a number, a position, a face, a season, or another language of a career, line-up or list | Point `a` handed in again by a person or by a script that held it against our football database. The old checks do not count for it, and a check has to say which text it was made on (`whole`): handed in late, for a text that is another one by then, it counts for nothing. Until then the question stays closed; the Local page counts it under "not live" |
 
 Nothing is dealt from the desk's own shelf any more. What is imported there joins the bank within half an hour, for its country

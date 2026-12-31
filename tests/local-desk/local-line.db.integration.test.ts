@@ -584,6 +584,24 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect((await sql`SELECT checked_by FROM harness.home_item_checks WHERE question_id = ${id} AND point = 'a'`)[0]!.checked_by).toBe('second reader');
       });
 
+      it('another level or category alone needs no new check: the next look, within half an hour, opens it again', async () => {
+        const id = await proper();
+        const [other] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name) VALUES (${`orvel-${randomUUID()}`}, '{"en": "Orvel"}') RETURNING id`;
+        for (const [what, moved] of [
+          ['the level', () => sql`UPDATE questions SET difficulty = CASE difficulty WHEN 'hard' THEN 'medium' ELSE 'hard' END WHERE id = ${id}`],
+          ['the category', () => sql`UPDATE questions SET category_id = ${other!.id} WHERE id = ${id}`],
+        ] as const) {
+          await moved();
+          expect(await openFor(id), what).toBe(false);
+          await looks();
+          expect(await openFor(id), `${what}, after the look`).toBe(true);
+        }
+        // With a word of it changed too it waits for the checkers.
+        await sql`UPDATE questions SET difficulty = 'easy', prompt = prompt || '{"fr": "autre"}' WHERE id = ${id}`;
+        await looks();
+        expect(await openFor(id)).toBe(false);
+      });
+
       it('one that is ready to be opened never waits behind hundreds that are not', async () => {
         const ids = [await proper('zorp'), await proper('quax')].sort();
         const last = ids[1]!;

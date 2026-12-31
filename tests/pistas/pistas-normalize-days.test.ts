@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { containsWords, isAcceptedGuess, normalizeAnswer, samePlayer } from '../../src/modules/pistas/pistas.normalize.js';
+import { containsWords, isAcceptedGuess, normalizeAnswer, playersKnown, samePlayer } from '../../src/modules/pistas/pistas.normalize.js';
 import {
   addDays, boardDay, CONTENT_START, dayEndsAt, isClosedDay, isPlayableDay, RANKED_START, rankedDay, releaseDay,
 } from '../../src/modules/pistas/pistas.days.js';
@@ -35,6 +35,29 @@ describe('pistas answer normalisation', () => {
     expect(samePlayer({ display: ['Juanca'], accepted: ['Juanca'] }, longName)).toBe(true);
     expect(samePlayer(longName, { display: ['Juanca'], accepted: [] })).toBe(true);
     expect(samePlayer({ display: ['Ana Sánchez'], accepted: ['Sánchez', 'Ana'] }, { display: ['Bea Sánchez'], accepted: ['Sánchez', 'Bea'] })).toBe(false);
+  });
+
+  it('playersKnown: says of many players at once what comparing each pair says, also of those added later', () => {
+    type Player = { display: string[]; accepted: string[] };
+    const read = (values: string[]) => values.map(normalizeAnswer).filter((name) => name.length > 2);
+    const pair = (a: Player, b: Player) => read(a.display).some((name) => read([...b.display, ...b.accepted]).includes(name))
+      || read(b.display).some((name) => read([...a.display, ...a.accepted]).includes(name));
+    const names = ['Ana Vord', 'Vord', 'ANA  vórd', 'Bea Lunt', 'Lunt', 'Jô', 'Beá', 'Kesto', 'Kesto Marn', 'Marn'];
+    let seed = 7;
+    const pick = (upTo: number) => { seed = (seed * 48271) % 2147483647; return Array.from({ length: seed % (upTo + 1) }, (_, i) => names[Math.floor(seed / (i + 3)) % names.length]!); };
+    const player = () => ({ display: pick(2), accepted: pick(3) });
+    const said = { yes: 0, no: 0 };
+    for (let round = 0; round < 500; round += 1) {
+      const others = [player(), player(), player()];
+      const asked = player();
+      const known = playersKnown(others.slice(0, 2));
+      known.add(others[2]!);
+      const expected = others.some((other) => pair(asked, other));
+      expect(samePlayer(asked, others[0]!)).toBe(pair(asked, others[0]!));
+      expect(known.has(asked)).toBe(expected);
+      said[expected ? 'yes' : 'no'] += 1;
+    }
+    expect(Math.min(said.yes, said.no)).toBeGreaterThan(50);
   });
 
   it('matches whole words only', () => {

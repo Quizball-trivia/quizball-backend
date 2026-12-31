@@ -26,7 +26,7 @@ export type EarnPath = z.infer<typeof earnPathSchema>;
 /**
  * Cash products (by chestId) that may carry an item no one can buy for coins: the season's Legendary (owner 12-01),
  * everything in the Toxic Cards (owner 12-30: money only), and what a Star Pack holds (`star_packs`: the one pack its
- * `pack` names).
+ * `pack` names; since 12-31 that pack itself costs coins, its items still never one by one).
  */
 export const BUY_VIA = ['season_set', 'toxic_cards', 'star_packs'] as const;
 export type BuyVia = (typeof BUY_VIA)[number];

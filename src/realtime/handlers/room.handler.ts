@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { allowDuelOperation, type DuelOperation } from '../services/duel-rate-limit.service.js';
+import { roomSignalsService } from '../services/room-signals.service.js';
 import { roomRealtimeService } from '../services/room-realtime.service.js';
 import { ALL_FREE_WORDS, EMOTES } from '../../modules/emotes/emotes.constants.js';
 import { matchEmotesRealtimeService } from '../services/match-emotes-realtime.service.js';
@@ -48,6 +49,8 @@ export function registerRoomHandlers(io: QuizballServer, socket: QuizballSocket)
 
   on('room:ready', readySchema, 'command', (data) => roomRealtimeService.handleReady(io, socket, data));
   on('room:command', commandSchema, 'command', (data, receivedAt) => roomRealtimeService.handleCommand(io, socket, data, receivedAt));
+  // (Not through `on`: signals have their own pace, and must not use up the player's commands.)
+  socket.on('room:signal', (payload: unknown) => roomSignalsService.handle(io, socket, payload));
   on('room:resync', resyncSchema, 'sync', (data) => roomRealtimeService.handleResync(io, socket, data));
   on('room:leave', leaveSchema, 'command', (data) => roomRealtimeService.handleLeave(io, socket, data));
   on('room:report', reportSchema, 'report', (data) => roomRealtimeService.handleReport(socket, data));

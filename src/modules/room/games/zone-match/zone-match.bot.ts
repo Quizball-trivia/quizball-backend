@@ -9,9 +9,10 @@ import { acquireLock, extendLock, releaseLock } from '../../../../realtime/locks
 import { getRedisClient } from '../../../../realtime/redis.js';
 import { isRetired } from '../../../../realtime/serving-servers.js';
 import { optionOrder, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchView } from './zone-match.engine.js';
-import { DRAFT_BANS, draftBans, draftRanked } from './engine/zoneMatch.machine.js';
+import { DRAFT_BANS, draftBans, draftRanked, hasSkipped } from './engine/zoneMatch.machine.js';
 import { itemCrowds } from '../../room.item-crowd.js';
 import { abilityAt, answerTimeMs, averageRight, beatTheClock, EMPTY_MIND, guessNumber, guessOption, knowsChance, labelCrowd, numberTimeMs, tempoOf, topicLeans, type BotMind } from './zone-match.knowledge.js';
+import type { RoomSignal } from '../../../../realtime/services/room-signals.service.js';
 import type { QuizballServer } from '../../../../realtime/socket-server.js';
 
 /**
@@ -124,6 +125,8 @@ interface Driver {
   mind: BotMind | null;
   /** Moments it has already had the chance to send an emote about; null until its first look (what was over before is not remarked on). */
   noticed: Set<string> | null;
+  /** Look at the match now, not at the next planned look. */
+  wake?: () => void;
 }
 const drivers = new Map<string, Driver>();
 /** This server is stopping: it lets its seats go and takes no new ones. */
@@ -190,6 +193,50 @@ function draftMove(view: ZoneMatchView, d: Driver, now: number): ZoneMatchComman
   return { type: 'ban', categoryId: mostlyFirst(draftRanked(draft, 'opponent', open)) ?? anyOf(open) };
 }
 
+/** Which of its open categories it attacks with, made up once a round (its hand has been on that tile: see `fidget`). */
+function categoryChoice(d: Driver, round: number, open: number): number {
+  const key = `cat-${round}-choice`;
+  const at = d.planned.get(key) ?? d.planned.set(key, Math.floor(Math.random() * open)).get(key)!;
+  return Math.min(at, open - 1);
+}
+
+/** Now and then it has seen enough of a reveal; more often when the rival is already waiting to go on. */
+function skipMove(view: ZoneMatchView, d: Driver, now: number): ZoneMatchCommand | null {
+  const m = view.match;
+  if (!view.canSkip || hasSkipped(m, 'player')) return null;
+  // Nobody hurries past his own goal.
+  const scored = m.battleStep === 'outcome' && m.outcome?.kind === 'goal' && m.outcome.scorer === 'player';
+  const plan = (key: string, chance: number, minMs: number, maxMs: number) =>
+    d.planned.get(key) ?? d.planned.set(key, Math.random() < chance ? now + delay(minMs, maxMs) : Infinity).get(key)!;
+  const alone = plan(`skip-${m.seq}`, scored ? 0.05 : 0.3, 900, 1700);
+  const asked = hasSkipped(m, 'opponent') ? plan(`skip-${m.seq}-asked`, scored ? 0.35 : 0.8, 250, 800) : Infinity;
+  return now >= Math.min(alone, asked) ? { type: 'skip', seq: m.seq } : null;
+}
+
+/**
+ * What its hand is doing right now, for the rival's screen: over a category or two before it picks one, on the first
+ * digit of its number. Each moment is played once, against the time already planned for the move itself.
+ */
+function fidget(view: ZoneMatchView, d: Driver, now: number, say: (signal: RoomSignal) => void): void {
+  const m = view.match;
+  if (view.phase !== 'match' || m.stage !== 'play') return;
+  const once = (key: string) => !d.planned.has(key) && Boolean(d.planned.set(key, 0));
+  const later = (atMs: number, signal: RoomSignal) => { setTimeout(() => say(signal), Math.max(0, atMs - now)).unref?.(); };
+  const pickAt = d.planned.get(`cat-${m.round}`);
+  if (m.battleStep === 'category' && m.possession.attacker === 'player' && pickAt !== undefined && pickAt > now && once(`touch-${m.round}`)) {
+    const open = m.categories.player.filter((c) => !m.usedCategories.player.includes(c.id));
+    const choice = open[categoryChoice(d, m.round, open.length)];
+    const span = pickAt - now;
+    // A phone player goes straight for the tile; somebody with a mouse passes over another on the way.
+    if (open.length > 1 && Math.random() < 0.45) later(now + span * delay(0.25, 0.55), { kind: 'touch', key: m.round, categoryId: anyOf(open).id });
+    if (choice) later(pickAt - delay(120, 500), { kind: 'touch', key: m.round, categoryId: choice.id });
+  }
+  const guessAt = m.numeric ? d.planned.get(`num-${m.numeric.key}`) : undefined;
+  if (m.battleStep === 'numeric' && m.numeric && guessAt !== undefined && Number.isFinite(guessAt) && guessAt > now && once(`typing-${m.numeric.key}`)) {
+    later(guessAt - delay(900, 2400), { kind: 'typing', key: m.numeric.key });
+  }
+}
+
 function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: number, play: ZoneBotPlay = zoneBotPlay(), mind: BotMind = EMPTY_MIND): ZoneMatchCommand | null {
   if (view.phase === 'loadout') {
     if (view.loadoutIn.you) return null;
@@ -200,13 +247,15 @@ function decide(view: ZoneMatchView, content: ZoneMatchContent, d: Driver, now: 
   }
   if (view.phase !== 'match') return null;
   const m = view.match;
+  const skip = skipMove(view, d, now);
+  if (skip) return skip;
   if (m.stage === 'draft') return draftMove(view, d, now);
   if (m.stage === 'play' && m.battleStep === 'category' && m.possession.attacker === 'player') {
     const open = m.categories.player.filter((c) => !m.usedCategories.player.includes(c.id));
     if (open.length === 0) return null;
     const key = `cat-${m.round}`;
     const at = d.planned.get(key) ?? d.planned.set(key, now + delay(1200, 4000)).get(key)!;
-    return now >= at ? { type: 'category', round: m.round, categoryId: open[Math.floor(Math.random() * open.length)].id } : null;
+    return now >= at ? { type: 'category', round: m.round, categoryId: open[categoryChoice(d, m.round, open.length)].id } : null;
   }
   if (m.stage === 'play' && m.battleStep === 'cards' && m.choice.player === undefined) {
     const key = `card-${m.duelNo}`;
@@ -351,10 +400,11 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
         return stop();
       }
       // Loaded lazily (like the registry's deal): this module is imported before any database is configured.
-      const [{ roomService }, { roomRealtimeService }, { matchEmotesRealtimeService }] = await Promise.all([
+      const [{ roomService }, { roomRealtimeService }, { matchEmotesRealtimeService }, { roomSignalsService }] = await Promise.all([
         import('../../room.service.js'),
         import('../../../../realtime/services/room-realtime.service.js'),
         import('../../../../realtime/services/match-emotes-realtime.service.js'),
+        import('../../../../realtime/services/room-signals.service.js'),
       ]);
       const snap = await roomService.snapshot(matchId, botUserId);
       const view = (snap?.view ?? null) as ZoneMatchView | null;
@@ -372,6 +422,7 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
         // The snapshot above already holds the content of a live match; reading its half megabyte back on every step flooded the database link.
         const content = (roomService.liveContent(matchId) ?? await roomRepo.getContent(undefined, matchId)) as ZoneMatchContent | null;
         const cmd = content ? decide(view, content, d, Date.now(), d.play ??= await playOf(matchId, botUserId), d.mind ??= await mindOf(content, botUserId)) : null;
+        fidget(view, d, Date.now(), (signal) => roomSignalsService.say(io, matchId, botUserId, signal));
         // The reads above can be slow: the move goes in only while this driver still holds the seat.
         if (cmd && !(await holdLease(matchId, d))) {
           d.lease = null;
@@ -379,6 +430,7 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
         }
         if (cmd) {
           const { result, effects } = await roomService.command(matchId, botUserId, randomUUID(), cmd, performance.now());
+          if (result.ok) roomSignalsService.taken(io, matchId, botUserId, cmd);
           // The human's screens hear of the bot's move the way they hear of anyone's: snapshots and timer effects.
           if (effects) await roomRealtimeService.deliver(io, effects);
           if (!result.ok && result.code !== 'stale' && result.code !== 'rejected') {
@@ -389,11 +441,23 @@ export function startZoneMatchBot(io: QuizballServer, matchId: string, botUserId
     } catch (error) {
       logger.warn({ matchId, error }, 'Zone bot step failed');
     }
-    if (drivers.get(matchId) === d) d.timer = setTimeout(run, nextStepMs(d.planned.values(), Date.now()));
+    if (drivers.get(matchId) === d) d.timer = setTimeout(run, woken ? 0 : nextStepMs(d.planned.values(), Date.now()));
+    woken = false;
   };
+  let woken = false;
   const run = () => { d.running = step().finally(() => { d.running = null; }); };
+  d.wake = () => {
+    if (d.running) { woken = true; return; }
+    if (d.timer) clearTimeout(d.timer);
+    d.timer = setTimeout(run, 0);
+  };
   d.timer = setTimeout(run, TICK_MS);
   logger.info({ matchId, botUserId }, 'Zone bot driver started');
+}
+
+/** The rival asked to move on: the bot sees it at once, like anyone looking at the screen (only when it is driven here). */
+export function wakeZoneMatchBot(matchId: string): void {
+  drivers.get(matchId)?.wake?.();
 }
 
 /** Another server let go of these seats: whoever gets the lease plays on. */
@@ -458,4 +522,4 @@ export async function recoverZoneMatchBots(io: QuizballServer): Promise<number> 
 export const zoneBotDrivers = drivers;
 
 /** Tests only. */
-export const zoneBotInternals = { decide, mindOf, nextStepMs, takeSeatsAgain: () => { released = false; } };
+export const zoneBotInternals = { decide, fidget, mindOf, nextStepMs, takeSeatsAgain: () => { released = false; } };

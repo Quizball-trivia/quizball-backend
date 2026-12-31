@@ -5,7 +5,7 @@ import type { SeatItemAnswer } from '../../room.item-crowd.js';
 import type { RoomLocale } from '../../room.types.js';
 import { CARDS, type CardId } from './engine/zoneMatch.cards.js';
 import {
-  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, NUMERIC_MS, questionMs, reducer, type Action, type Category, type Content, type MatchState, type NumericItem,
+  BOTH_IN_HOLD_MS, CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BANS, DRAFT_LEAD_MS, IDLE, MCQ_MS, questionMs, reducer, skippable, type Action, type Category, type Content, type MatchState, type NumericItem,
 } from './engine/zoneMatch.machine.js';
 import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
@@ -189,6 +189,8 @@ export const zoneMatchCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('home'), duel: z.number().int().min(0).max(200), categoryId: z.string().min(1).max(64) }).strict(),
   z.object({ type: z.literal('answer'), key: z.number().int().min(0), index: z.number().int().min(0).max(3) }).strict(),
   z.object({ type: z.literal('guess'), key: z.number().int().min(0), value: z.number().finite().min(-1e9).max(1e9) }).strict(),
+  /** Seen enough of what is being shown (`seq`: the state it was): it moves on once both players say so. */
+  z.object({ type: z.literal('skip'), seq: z.number().int().min(0) }).strict(),
 ]);
 export type ZoneMatchCommand = z.infer<typeof zoneMatchCommandSchema>;
 
@@ -500,7 +502,7 @@ export function afterOutage(s: ZoneMatchState, nowMs: number): ZoneMatchState {
   const lost = openMcq
     ? nowMs - (openMcq.deadline - (swapped ? MCQ_MS : questionMs(openMcq)))
     : openNumeric
-      ? nowMs - (openNumeric.deadline - NUMERIC_MS)
+      ? nowMs - openNumeric.startedAt
       : openDraft !== null
         ? nowMs + DRAFT_LEAD_MS + DRAFT_BAN_MS - openDraft
         : Math.max(0, nowMs - s.deadline) + OUTAGE_MS;
@@ -642,12 +644,17 @@ export function applyCommand(
       if (arrivedMs > m.numeric.deadline) return { state: s, error: 'rejected' };
       action = { type: 'GUESS', side, value: cmd.value, now: nowMs, at: arrivedMs };
       break;
+    case 'skip':
+      // Too late is no mistake: the match has moved on, which is what was asked for.
+      if (cmd.seq !== m.seq || !skippable(m)) return { state: s };
+      action = { type: 'SKIP', side, seq: cmd.seq, content: engineContent(content), now: nowMs };
+      break;
   }
   // Stored matches can still carry old hands. Only the original loadout mode plays cards.
   if (rules !== 'loadout' && (cmd.type === 'live' || cmd.type === 'reaction' || (cmd.type === 'card' && cmd.card !== null))) return { state: s, error: 'rejected' };
   const stepped = step(s, content, action);
-  // The engine leaves a move it doesn't accept untouched.
-  if (stepped.match === m) return { state: s, error: 'rejected' };
+  // The engine leaves a move it doesn't accept untouched (a second ask to move on is simply already in).
+  if (stepped.match === m) return cmd.type === 'skip' ? { state: s } : { state: s, error: 'rejected' };
   const next = arrivedMs < nowMs ? heldForRival(stepped, nowMs) : stepped;
   return { state: finishIfOver(moved({ ...next, deadline: deadlineOf(next, nowMs) })) };
 }
@@ -723,6 +730,19 @@ export interface ZoneMatchView {
    * `answerCheck`: pages from before the reading time look for that, and would judge taps the server still refuses.
    */
   tapCheck?: AnswerCheck;
+  /** What is on screen may be moved on from (`skip`), once both players ask. Absent when it may not. */
+  canSkip?: true;
+  /** The match is over: each side's best category in it (null: no right answer in any). */
+  best?: { you: ZoneBestCategory | null; them: ZoneBestCategory | null };
+}
+
+export interface ZoneBestCategory { categoryId: string; answered: number; correct: number }
+
+/** Most right answers; level on that, the one with fewer wrong. */
+export function bestCategory(s: ZoneMatchState, seat: number): ZoneBestCategory | null {
+  const rows = categoryTally(s).filter((row) => row.seat === seat && row.correct > 0);
+  rows.sort((a, b) => b.correct - a.correct || a.answered - b.answered);
+  return rows[0] ? { categoryId: rows[0].categoryId, answered: rows[0].answered, correct: rows[0].correct } : null;
 }
 
 const text = (field: Record<string, string>, locale: RoomLocale) => field[locale] ?? field.en ?? Object.values(field)[0] ?? '';
@@ -765,6 +785,8 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     opponentGuessed: seen.opponentGuessed,
     question: match.mcq ? { prompt: match.mcq.question.prompt, options: match.mcq.question.options } : null,
     ...(mcq && m.mcq && s.match.battleStep === 'mcq' && m.mcq.answers.player === null ? { tapCheck: answerCheck(mcq.id, m.mcq.key, mcq.correctIndex) } : {}),
+    ...(s.phase === 'match' && skippable(s.match) ? { canSkip: true as const } : {}),
+    ...(s.phase === 'over' ? { best: { you: bestCategory(s, seat), them: bestCategory(s, other(seat)) } } : {}),
     categories: categoriesOf(content, locale),
     end: s.phase === 'over' ? { winner: winner === null ? null : winner === seat ? 'you' : 'them', reason: s.end?.reason ?? 'score' } : null,
     cancelReason: s.phase !== 'cancelled' ? null : s.end?.reason === 'idle' ? 'idle' : 'players',

@@ -20,7 +20,7 @@ const MINE = offer('s3_star_three', null, true);
 async function ask(platform?: string) {
   const json = vi.fn();
   const req = { user: { id: 'u1' }, headers: platform ? { 'x-quizball-platform': platform } : {}, validated: { query: {} } };
-  await storeController.listStarPacks(req as unknown as Request, { json } as unknown as Response);
+  await storeController.listStarPacks(req as unknown as Request, { json, vary: vi.fn(), set: vi.fn() } as unknown as Response);
   return json.mock.calls[0]![0] as { club: string | null; offers: { slug: string }[] };
 }
 

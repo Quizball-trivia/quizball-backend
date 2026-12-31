@@ -5,6 +5,8 @@ import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { steadyCache } from '../hq/hq.cache.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
+import { askedBefore, newQuestions, repeatsAmong } from '../sky-shot/sky-shot.repeats.js';
+import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
 import { DAYS_AHEAD } from './harness.days.js';
@@ -593,6 +595,32 @@ const noteShort = (name: string, keys: readonly string[], unsure: readonly strin
   return shortly((tx) => sinceWhen(tx, name));
 });
 
+/** How many days before a Monday show its questions have to be new: writing and reviewing ten takes a day or two. */
+const SHOW_DAYS_BEFORE = 5;
+/** What is wrong with the next Monday show's questions, or null: its pack asks what the daily asked, or it has none and too few new ones are left to make it. */
+export async function readShowQuestions(tx: Db, now: Date): Promise<string | null> {
+  const over = await tx<Array<{ day: string }>>`
+    SELECT config->>'event_date' AS day FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba' AND config ? 'event_date' AND status IN ('completed', 'cancelled', 'voided')`;
+  const done = new Set(over.map((r) => r.day));
+  // The show's own calendar, in Georgian time: the first Monday whose show is still to come. One nobody started is over
+  // as well: the server cancels it on the next Monday at 00:00 and makes a new pack.
+  let week = wlHostRunWeek(now.getTime());
+  while (done.has(week.eventDate) || Date.parse(wlHostRunShowAt(week.eventDate)) < now.getTime()) week = wlHostRunWeek(week.entryClosesAtMs);
+  const monday = week.eventDate;
+  const left = Date.parse(wlHostRunShowAt(monday)) - now.getTime();
+  if (left > SHOW_DAYS_BEFORE * DAY) return null;
+  const said = `The show of Monday ${monday.slice(8)}.${monday.slice(5, 7)}.`;
+  const asked = await askedBefore(tx as never);
+  const [pack] = await tx`SELECT 1 FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${monday}::date`;
+  if (!pack) {
+    const free = await newQuestions(tx as never, asked);
+    return free >= 10 ? null : `${said} has no questions yet and only ${free} of 10 new ones are left. Without more it repeats questions of the daily Longshot`;
+  }
+  // By what they ask, as the show and the days are held against each other: a pack loaded by hand may carry no ids.
+  const shown = asked.filter((a) => a.show === monday).map((a) => a.print);
+  const again = (await repeatsAmong(shown, asked.filter((a) => a.show !== monday))).size;
+  return again ? `${said} repeats ${again} of ${shown.length} questions of the daily Longshot or an earlier show. Store new ones before the host starts` : null;
+}
 const CHECK_NAMES: Record<string, string> = { bank: 'Question Checker', zone_match: 'Kick Off daily check' };
 /** The checks of live questions that switched themselves off: off, and the last round is the one that did it. A person's "off" is no alarm. */
 export async function readStoppedChecks(tx: Db): Promise<Array<{ game: string; name: string; at: string; error: string }>> {
@@ -629,6 +657,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
+  const show = await read('show', 'the questions of the Monday show', (tx) => readShowQuestions(tx, now));
   const stock = await readSupply(it, today);
   /** What each line rests on: without it the line is not known. */
   const rests: Record<string, readonly unknown[]> = {
@@ -731,6 +760,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
   const board = { paused: switches?.paused ?? false, outputs, seats, queues, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
+  if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   // A check that switched itself off waits for a person, and nothing else tells it.
   for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });
   // The round of Kick Off copies has stopped itself: said first.

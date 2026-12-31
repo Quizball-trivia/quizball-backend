@@ -219,6 +219,8 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
     /** Puts another ready, unused question in one kick of a day after today. */
     async swap(day: string, kick: number, questionId: string, replaces: string, userId: string | null = null) {
       if (day <= releaseDay(deps.now())) throw new ValidationError('Only a day after today can be changed');
+      // Read before the lock is taken, so that nobody waits for it.
+      await askedBefore(db);
       await db.begin(async (transaction) => {
         const tx = transaction as unknown as Db;
         await lockContent(tx);

@@ -16,7 +16,7 @@ import { inKickOffPool } from '../../room/content-checks.js';
 import { isPeople, type AnswerKind } from '../../sky-shot/sky-shot.rules.js';
 import { loadIndex } from '../../../core/index-build.js';
 import { askedBefore, printFor, repeatsAmong } from '../../sky-shot/sky-shot.repeats.js';
-import { playableSteps, reviewedEnough } from '../../sky-shot/sky-shot.seed.js';
+import { lockContent, playableSteps, reviewedEnough } from '../../sky-shot/sky-shot.seed.js';
 import { lockShowNight } from './index.js';
 import { showPackSchema, type ShowPack } from './show-pack.js';
 
@@ -93,6 +93,8 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
   const [has] = await sql`SELECT 1 FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date`;
   if (has) return remember('stored');
   try {
+    // Read before the locks are taken, so that no day waits for it.
+    await askedBefore(sql as never);
     const outcome = await sql.begin(async (transaction) => {
       const tx = transaction as unknown as Db;
       // Every show pack's draw lock first, as the pack loader and the HQ builder take it: Kick Off publishes only under
@@ -102,6 +104,8 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
       await lockShowNight(tx, slug, eventDate);
       const [stored] = await tx`SELECT 1 FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date`;
       if (stored) return 'stored' as const;
+      // The days are built and changed under this one: a day and this show never take the same question at once.
+      await lockContent(tx as never);
       const asked = new Set<string>();
       const earlier = await tx<Array<{ prompts: unknown; ids: unknown }>>`
         SELECT jsonb_path_query_array(pack, '$.rounds[*].questions[*].prompt.*') AS prompts,

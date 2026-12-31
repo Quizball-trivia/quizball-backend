@@ -29,7 +29,13 @@ describe('the same question under another id', () => {
   });
   it('a short list inside a long one is not the same question, and a handful of answers says too little', () => {
     expect(asksTheSame(q('finalists', 'Lost a final', LANDS.slice(0, 8)), q('semi', 'Reached the last four', LANDS), plain)).toBe(false);
-    expect(asksTheSame(q('a', 'Name a side', LANDS.slice(0, 4)), q('b', 'Name a side', LANDS.slice(0, 4)), plain)).toBe(false);
+    expect(asksTheSame(q('a', 'Who won the Lantern Cup twice', LANDS.slice(0, 4)), q('b', 'Which land has a red flag', LANDS.slice(0, 4)), plain)).toBe(false);
+  });
+  it('the same words are the same question, and another season is another one', () => {
+    expect(asksTheSame(q('a', 'Name a land by the sea!', LANDS.slice(0, 9)), q('b', 'Name a land by the sea', LANDS.slice(11)), plain)).toBe(true);
+    expect(asksTheSame(q('a', 'Who won the Lantern Cup twice', LANDS.slice(0, 3)), q('b', 'Which land won the Lantern Cup twice', LANDS.slice(0, 3)), plain)).toBe(true);
+    expect(asksTheSame(q('a', 'Name a side of the 2010 Moon League', LANDS), q('b', 'Name a side of the 2015 Moon League', [...LANDS.slice(3), 'Umbria', 'Vale', 'Wisp']), plain)).toBe(false);
+    expect(asksTheSame(q('a', 'Vane struck in the 7-1. Whom did he beat?', LANDS), q('b', 'Whom did the scorer of 1954 beat?', LANDS), plain)).toBe(true);
   });
   it('leaves out what a day, a show or an earlier candidate asks, and says which', async () => {
     const asked = [{ print: q('old', 'Name a land', LANDS), day: '2027-01-02', show: null }, { print: q('shown', 'Name a harbour', LANDS.slice(0, 6).map((n) => `${n} Quay`)), day: null, show: '2026-12-14' }];

@@ -55,6 +55,22 @@ describe.skipIf(!url)('Longshot without repeats on real Postgres', () => {
     expect([...(await inDays())].filter((id) => !id.startsWith('place-'))).toEqual([]);
   });
 
+  it('compares with a played question as it was played, not as the library has it now', async () => {
+    await add(0, 7);
+    await store('2027-01-01', 20, [0, 1, 2, 3, 4, 5, 6]);
+    await db.sql`UPDATE sky_shot_questions SET content = ${db.sql.json(content(70) as never)} WHERE id = 'place-3'`;
+    await hq().createQuestion({ id: 'old-3', content: content(93, 3), status: 'ready', source: 'owner', note: '' } as never, null);
+    expect((await buildDays(db.sql as never, { count: 0, ahead: 1, dryRun: false, now: NOW })).repeats).toEqual(['old-3']);
+  });
+
+  it('a day and a show that start together never take the same question', async () => {
+    await add(0, 17);
+    await Promise.all([buildDays(db.sql as never, { count: 0, ahead: 1, dryRun: false, now: NOW }), ensureDefaultShowPack('orshabatoba', '2027-01-11', NOW)]);
+    const [{ ids }] = await db.sql<Array<{ ids: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(jsonb_path_query_array(pack, '$.rounds[*].questions[*].sky.library_id'))) AS ids FROM wl_show_packs`;
+    const days = await inDays();
+    expect([ids.length, days.size, ids.filter((id) => days.has(id))]).toEqual([10, 7, []]);
+  });
+
   it('swaps none in that repeats another day, but takes one that repeats only the question it replaces', async () => {
     await add(0, 14);
     await store('2027-01-09', 28, [0, 1, 2, 3, 4, 5, 6]);

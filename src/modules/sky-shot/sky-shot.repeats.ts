@@ -1,5 +1,6 @@
 import type { Sql } from 'postgres';
-import { inSlices, loadIndex, finishIndex } from '../../core/index-build.js';
+import { setImmediate as yieldToGames } from 'node:timers/promises';
+import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { answerKey } from './sky-shot.match.js';
 
 /**
@@ -10,13 +11,14 @@ import { answerKey } from './sky-shot.match.js';
  * 68/94 percent with wording 0.79, 0.46 and 0.58; the nearest different pair to 65/73 with wording 0.42.
  */
 const SAME_ANSWERS = 0.85;
+const SAME_LIST = 0.95;
 const MANY_ANSWERS = 0.6;
 const SAME_WORDING = 0.5;
-/** Under this many answers a list says too little. */
+/** Under this many answers a list says too little: then it has to be the same list, asked in mostly the same words. */
 const FEWEST_ANSWERS = 5;
 
 /** What is kept of a question to compare it: a number per spelling (the texts would take tens of megabytes), and its words. */
-export interface Print { id: string; spellings: Uint32Array; ends: Uint32Array; words: ReadonlySet<string> }
+export interface Print { id: string; spellings: Uint32Array; ends: Uint32Array; words: ReadonlySet<string>; text: string; numbers: string }
 interface Compared { question?: Record<string, unknown>; answers?: Array<{ name?: Record<string, unknown>; alt?: unknown }> }
 
 const numberOf = (text: string): number => {
@@ -37,8 +39,8 @@ function* printSteps(id: string, content: unknown): Generator<void, Print> {
     if (keys.size === 0) continue;
     spellings.push(...keys); ends.push(spellings.length);
   }
-  const en = c.question?.['en'];
-  return { id, spellings: Uint32Array.from(spellings), ends: Uint32Array.from(ends), words: wordsOf(typeof en === 'string' ? en : '') };
+  const en = typeof c.question?.['en'] === 'string' ? c.question['en'] : '';
+  return { id, spellings: Uint32Array.from(spellings), ends: Uint32Array.from(ends), words: wordsOf(en), text: answerKey(en), numbers: [...new Set(en.match(/\d+/g) ?? [])].sort().join() };
 }
 export const printOf = (id: string, content: unknown): Print => finishIndex(printSteps(id, content));
 
@@ -80,8 +82,11 @@ function sameWording(a: Print, b: Print, weight: (word: string) => number): numb
 
 /** Pure: whether two questions are the same one for a player. */
 export function asksTheSame(a: Print, b: Print, weight: (word: string) => number): boolean {
-  if (Math.min(a.ends.length, b.ends.length) < FEWEST_ANSWERS) return false;
+  if (a.text && a.text === b.text) return true;
   const both = Math.min(...sharedAnswers(a, b));
+  // Two seasons of a league share most clubs: with other numbers in the question only the very same list counts.
+  if (a.numbers && b.numbers && a.numbers !== b.numbers) return both >= SAME_LIST;
+  if (Math.min(a.ends.length, b.ends.length) < FEWEST_ANSWERS) return both === 1 && sameWording(a, b, weight) >= SAME_WORDING;
   return both >= SAME_ANSWERS || (both >= MANY_ANSWERS && sameWording(a, b, weight) >= SAME_WORDING);
 }
 
@@ -102,18 +107,21 @@ let shows = new Map<string, Print[]>();
 interface ShowPackRow { rounds?: Array<{ questions?: Array<{ prompt?: { en?: string }; sky?: { library_id?: string; answers?: Array<{ n?: Record<string, string>; a?: string[] }> } }> }> }
 
 /**
- * Everything the stored days and the shows ask. Only what is new or changed is read whole; the rest is known by its hash.
+ * Everything the stored days and the shows ask, as they asked it: a question changed in the library since is still what
+ * players had. Only what is new or changed is read whole, a day at a time; the rest is known by its hash. The first time
+ * on a server it reads them all: call it once before taking a lock.
  */
 export async function askedBefore(sql: Sql): Promise<AskedOnce[]> {
   const rows = await sql<Array<{ id: string; hash: string; day: string }>>`
-    SELECT q.id, md5(q.content::text) AS hash, d.day FROM (
-      SELECT p->>'id' AS id, min(day)::text AS day FROM sky_shot_days, jsonb_array_elements(prompts->'prompts') AS p GROUP BY 1) d
-      JOIN sky_shot_questions q ON q.id = d.id`;
-  const asked: AskedOnce[] = [];
-  for (const { id, hash, day } of rows) {
-    const print = await printFor(`${id}:${hash}`, id, async () => (await sql<Array<{ content: unknown }>>`SELECT content FROM sky_shot_questions WHERE id = ${id}`)[0]?.content);
-    asked.push({ print, day, show: null });
+    SELECT p->>'id' AS id, md5(p::text) AS hash, day::text AS day FROM sky_shot_days, jsonb_array_elements(prompts->'prompts') AS p ORDER BY day`;
+  const keyOf = (r: { id: string; hash: string }) => `day:${r.id}:${r.hash}`;
+  for (const day of new Set(rows.filter((r) => !prints.has(keyOf(r))).map((r) => r.day))) {
+    const [stored] = await sql<Array<{ prompts: Array<{ id: string }> }>>`SELECT prompts->'prompts' AS prompts FROM sky_shot_days WHERE day = ${day}::date`;
+    const hashes = new Map(rows.filter((r) => r.day === day).map((r) => [r.id, r]));
+    for (const p of stored?.prompts ?? []) if (hashes.has(p.id)) await printFor(keyOf(hashes.get(p.id)!), p.id, () => p);
   }
+  // One stored or changed between the two reads is not there yet: it is read the next time.
+  const asked: AskedOnce[] = rows.flatMap((r) => { const print = prints.get(keyOf(r)); return print ? [{ print, day: r.day, show: null }] : []; });
   const [{ there }] = await sql<Array<{ there: boolean }>>`SELECT to_regclass('public.wl_show_packs') IS NOT NULL AS there`;
   const packs = there ? await sql<Array<{ slug: string; date: string; hash: string }>>`SELECT slug, event_date::text AS date, md5(pack::text) AS hash FROM wl_show_packs` : [];
   const now = new Map<string, Print[]>();
@@ -133,7 +141,7 @@ export async function askedBefore(sql: Sql): Promise<AskedOnce[]> {
     asked.push(...made.map((print) => ({ print, day: null, show: date })));
   }
   shows = now;
-  const used = new Set(rows.map((r) => `${r.id}:${r.hash}`));
+  const used = new Set(rows.map(keyOf));
   if (prints.size > used.size + 200) for (const key of prints.keys()) if (!used.has(key)) prints.delete(key);
   return asked;
 }
@@ -143,10 +151,15 @@ export async function repeatsAmong(candidates: readonly Print[], asked: readonly
   const weight = weightsOf([...asked.map((a) => a.print), ...candidates]);
   const found = new Map<string, AskedOnce>();
   const kept: AskedOnce[] = [];
-  await inSlices(candidates, (print) => {
-    // Its own id: a day never takes one a day holds, but one a show asked it could.
-    const twin = [...asked, ...kept].find((a) => a.print.id === print.id || asksTheSame(print, a.print, weight));
+  let since = performance.now();
+  for (const print of candidates) {
+    let twin: AskedOnce | undefined;
+    for (const a of [...asked, ...kept]) {
+      if (performance.now() - since >= 15) { await yieldToGames(); since = performance.now(); }
+      // Its own id: a day never takes one a day holds, but one a show asked it could.
+      if (a.print.id === print.id || asksTheSame(print, a.print, weight)) { twin = a; break; }
+    }
     if (twin) found.set(print.id, twin); else kept.push({ print, day: null, show: null });
-  });
+  }
   return found;
 }

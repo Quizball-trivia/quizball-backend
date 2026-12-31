@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { steadyCache } from '../hq/hq.cache.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
-import { addDays } from '../daily/daily.calendar.js';
+import { wlHostRunShowAt, wlHostRunUpcoming } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
 import { DAYS_AHEAD } from './harness.days.js';
@@ -598,10 +598,11 @@ const noteShort = (name: string, keys: readonly string[], unsure: readonly strin
 const SHOW_DAYS_BEFORE = 5;
 /** What is wrong with the next Monday show's questions, or null: its pack asks what the daily asked, or it has none and too few new ones are left to make it. */
 export async function readShowQuestions(tx: Db, now: Date, unused: number): Promise<string | null> {
-  const today = releaseDay(now);
-  const toMonday = (8 - new Date(`${today}T00:00:00Z`).getUTCDay()) % 7;
-  if (toMonday > SHOW_DAYS_BEFORE) return null;
-  const monday = addDays(today, toMonday);
+  const over = await tx<Array<{ day: string }>>`
+    SELECT config->>'event_date' AS day FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba' AND config ? 'event_date' AND status IN ('completed', 'cancelled', 'voided')`;
+  // The show's own calendar: Georgian time, and a Monday that is played or cancelled is skipped.
+  const monday = wlHostRunUpcoming(now.getTime(), new Set(over.map((r) => r.day))).eventDate;
+  if (Date.parse(wlHostRunShowAt(monday)) - now.getTime() > SHOW_DAYS_BEFORE * DAY) return null;
   const said = `The show of Monday ${monday.slice(8)}.${monday.slice(5, 7)}.`;
   const [pack] = await tx<Array<{ ids: string[] }>>`
     SELECT ARRAY(SELECT jsonb_array_elements_text(jsonb_path_query_array(pack, '$.rounds[*].questions[*].sky.library_id'))) AS ids FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${monday}::date`;

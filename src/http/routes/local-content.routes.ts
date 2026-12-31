@@ -1,4 +1,4 @@
-import { Router, type RequestHandler } from 'express';
+import { Router, type Request, type RequestHandler } from 'express';
 import { logger } from '../../core/logger.js';
 import { localCountry } from '../../core/local-country.js';
 import { resolveTrustedClientIp } from '../client-ip.js';
@@ -14,10 +14,10 @@ const router = Router();
 /** Whether some country's daily is switched on. Memory only. */
 const anyOwnDays = (): boolean => { const { games, markets } = countryDailySwitches.known(); return games.size > 0 && markets.size > 0; };
 /** The dailies whose whole day is the country's own for whoever starts now: 'grid-daily'. */
-async function ownDays(userId: string | null, home: string | null): Promise<string[]> {
-  if (!home || !anyOwnDays()) return [];
+async function ownDays(req: Request): Promise<string[]> {
+  if (!anyOwnDays()) return [];
   try {
-    return (await gridDailyService.ownBoard(userId, home)) ? [GRID_DAILY_GAME] : [];
+    return (await gridDailyService.ownBoard(req.user?.id ?? null, homeOf(req))) ? [GRID_DAILY_GAME] : [];
   } catch (error) {
     logger.warn({ err: error }, 'Whether a daily is the country’s own could not be read');
     return [];
@@ -42,7 +42,7 @@ const offIsNobody: RequestHandler = (_req, res, next) => {
 router.get('/me', offIsNobody, optionalAuthMiddleware, async (req, res) => {
   const [today, days] = await Promise.all([
     req.user ? localToday(req.user) : guestsOn() ? guestToday(localCountry(resolveTrustedClientIp(req))) : NO_LOCAL_TODAY,
-    ownDays(req.user?.id ?? null, homeOf(req)),
+    ownDays(req),
   ]);
   if (!res.headersSent) res.json(days.length > 0 ? { ...today, country: today.country ?? homeOf(req), days } : today);
 });

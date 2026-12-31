@@ -50,9 +50,10 @@ export const countryDailySwitches = {
     inflight ??= read().finally(() => { inflight = null; });
     return inflight;
   },
-  /** What stands in memory, for a request that waits for nobody; an old one is read anew behind it. */
+  /** Somebody read the settings for something else (local-questions.ts, every minute): they are known here too. */
+  learn(rows: ReadonlyArray<{ key: string; value: unknown }>): void { cached = { switches: switchesOf(rows), until: Date.now() + TTL_MS, readAt: Date.now() }; },
+  /** What stands in memory, for a request that waits for nobody and asks nobody. */
   known(): CountryDailySwitches {
-    if (!cached || cached.until <= Date.now()) void countryDailySwitches.get().catch(() => undefined);
     return cached && Date.now() - cached.readAt < KEEP_MS ? cached.switches : OFF;
   },
   forget(): void { cached = null; },

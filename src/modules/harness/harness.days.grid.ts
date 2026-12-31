@@ -124,10 +124,8 @@ export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }:
           JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
           JOIN football_grid_board_difficulty d ON d.board_id = b.id
          WHERE b.theme = ${theme} AND d.verdict <> 'retire' AND d.score >= ${minScore}
-           AND NOT EXISTS (
-             SELECT 1 FROM grid_daily_boards g
-              WHERE g.board_id = b.id::text OR g.checksum = b.canonical_checksum
-           )
+           AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.board_id = b.id::text)
+           AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum)
            -- A day stored before days kept the board's checksum: the same content under a newer board id is still used.
            AND NOT EXISTS (
              SELECT 1 FROM grid_daily_boards g

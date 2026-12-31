@@ -32,6 +32,7 @@ const { gridDailyRoutes } = await import('../../src/http/routes/grid-daily.route
 const { localContentRoutes } = await import('../../src/http/routes/local-content.routes.js');
 const { countryBoardsToWarm, gridDailyCountries } = await import('../../src/modules/grid-daily/index.js');
 const { gridDailyContent } = await import('../../src/modules/grid-daily/grid-daily.service.js');
+const { createCountryDaily } = await import('../../src/modules/daily/daily.countries.js');
 const { countryDailySwitches } = await import('../../src/modules/daily/daily.countries.settings.js');
 const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
 const { releaseDay } = await import('../../src/modules/grid-daily/grid-daily.days.js');
@@ -174,7 +175,12 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       const again = await start(before);
       expect([again.body.run.id, again.body.country]).toEqual([turkish.run.id, 'tr']);
       expect((await request(app).get('/g/current').set(before).query({ day: TODAY })).body.country).toBe('tr');
-      expect((await move(before, 'kickoff', { runId: turkish.run.id, version: turkish.run.version })).body.country).toBe('tr');
+      const { body } = await move(before, 'kickoff', { runId: turkish.run.id, version: turkish.run.version });
+      expect(body.country).toBe('tr');
+      expect((await move(before, 'finish', { runId: body.run.id, version: body.run.version })).body).toMatchObject({ country: 'tr', state: { done: true, rank: 1 } });
+      // The page asks for the table of its run: that is the country's, not the world's the first player is in.
+      const after = await table(before, { country: 'tr' });
+      expect(after.body).toMatchObject({ country: 'tr', players: 1, me: { rank: 1 } });
     });
 
     it('a member by the profile, wherever they are; one without a country in it the world\'s', async () => {
@@ -263,9 +269,6 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
 
     it('a table is kept for everybody only when the address alone names it', async () => {
       const ask = async (ip: string, country?: string) => { const { body, headers } = await table({ 'x-test-ip': ip }, country ? { country } : {}); return [body.country, headers['cache-control']]; };
-      // Georgia has no board that day: each gets the one of their own place, so nobody else may be given it.
-      expect(await ask(IP.TR, 'ge')).toEqual(['tr', 'private, no-store']);
-      expect(await ask(IP.GB, 'ge')).toEqual(['uk', 'private, no-store']);
       expect(await ask(IP.TR)).toEqual(['tr', 'private, no-store']);
       for (const ip of [IP.TR, IP.GB]) {
         expect(await ask(ip, 'tr')).toEqual(['tr', 'public, max-age=15']);
@@ -273,11 +276,28 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       }
     });
 
+    it('a named country without that day, or whose days cannot be read, is not available: never another day under its address', async () => {
+      const both = async (country: string) => {
+        const answers = [await table({ 'x-test-ip': IP.TR }, { country }), await request(app).get('/g/review').query({ day: day(-1), country })];
+        return answers.map((a) => [a.status, a.headers['cache-control'], a.body.top ?? a.body.board]);
+      };
+      const none = [404, 'private, no-store', undefined];
+      expect(await both('ge')).toEqual([none, none]);
+      await db.sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+      try {
+        // As on a server that has read none of them yet.
+        const cold = createCountryDaily({ game: 'grid-daily', runs: 'grid_daily_runs', label: 'Zorq', index: () => ({}), worldDays: async () => new Map(), compose: () => null, world: {}, service: () => ({}), refreshMs: 1_000 });
+        await expect(cold.named('tr', TODAY)).rejects.toThrow('Day not available');
+      } finally { await db.sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+      forget();
+      expect((await both('tr')).map(([status]) => status)).toEqual([200, 200]);
+    });
+
     it('a table found by the visitor\'s place stays theirs, also when the switch goes off while it is read', async () => {
       const turkish = gridDailyCountries.of('tr');
       const read = turkish.leaderboard;
       const off = vi.spyOn(turkish, 'leaderboard').mockImplementationOnce(async (...args) => { await switches({ on: false }); return read(...args); });
-      const { body, headers } = await table({ 'x-test-ip': IP.TR }, { country: 'ge' });
+      const { body, headers } = await table({ 'x-test-ip': IP.TR });
       expect(off).toHaveBeenCalledTimes(1);
       expect([body.country, headers['cache-control']]).toEqual(['tr', 'private, no-store']);
       off.mockRestore();
@@ -415,6 +435,32 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       // Four are left to play: two of them may become days.
       expect(await buildCountryGridDays('test')).toEqual({ tr: 2 });
       expect((await days()).map((d) => [d.day, d.id])).toEqual([[day(1), boards[8]!.id], [day(3), boards[9]!.id]]);
+      await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
+    });
+
+    it('a board that turns out wrong after it was stored: a coming day gets another one by itself, an opened one is taken out', async () => {
+      const boards = await many(12);
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 5 });
+      const [first, second, third, ...more] = await days();
+      const open = await board({ familiarity: 10 });
+      await storeCountry('tr', TODAY, open, 900);
+      const off = (id: string) => write((tx) => tx`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor) VALUES (${RELEASE}, ${id}, 'disable', 'zorq', 'test')`);
+      await off(first!.id); await off(open.id);
+      // The answers in use now: one board they do not fill, one with a pointless square, and one nobody has checked yet.
+      await write(async (tx) => {
+        const version = randomUUID();
+        await tx`INSERT INTO football_grid_judge_versions (id, label, status, ready_at, activated_at) VALUES (${version}, 'zorq', 'active', now(), now())`;
+        for (const b of boards) if (b.id !== more[0]!.id) await tx`
+          INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status, metrics) VALUES (${version}, ${b.id}, ${b.id === second!.id ? 'rejected' : 'certified'}, ${tx.json(b.id === third!.id ? { dealable: false } : {})})`;
+      });
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 3 });
+      const now = (await days()).filter((d) => d.day !== TODAY);
+      for (const d of [first, second, third]) expect(now.map((x) => x.id)).not.toContain(d!.id);
+      expect(now.map((d) => d.day)).toEqual([1, 2, 3, 4, 5].map(day));
+      // The others stay as they were, also the one nobody has checked.
+      expect(now.slice(-2)).toEqual(more);
+      expect((await db.sql`SELECT day::text AS day FROM daily_country_days WHERE out_at IS NOT NULL`).map((d) => d.day)).toEqual([TODAY]);
+      expect(await buildCountryGridDays('test')).toEqual({});
       await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
     });
 

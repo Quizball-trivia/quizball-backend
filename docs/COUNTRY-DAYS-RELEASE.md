@@ -14,6 +14,8 @@ player's country if there is one, else the world's. The run keeps it to the end,
   has a day where the world has none of that date.
 - **What is not promised:** the world's board is given without a look at who met it online, as it always was. So a player can see a
   board again: one who met both the country's and the world's, or one who opens a link to the world's.
+- A table or a review asked for under a country's name is that country's, also after a switch-off, or "not available" (never kept by
+  the CDN). It is never the world's under a country's address.
 - While everything is off, no country's day is read or waited for, and every answer looks as it did before.
 
 ## Order
@@ -52,6 +54,12 @@ SELECT market, count(*) FILTER (WHERE day > current_date) AS ahead, max(day) AS 
   FROM public.daily_country_days WHERE game = 'grid-daily' GROUP BY 1 ORDER BY 1;
 SELECT market, day, count(*) AS runs, count(*) FILTER (WHERE done) AS finished FROM public.grid_daily_runs WHERE day >= current_date - 7 GROUP BY 1, 2 ORDER BY 2, 1;
 ```
+
+## A mistake in a stored day
+
+Nobody has to do anything. When a board of a country's day is switched off, or the answers in use now no longer fill its squares, HQ
+notices in its next round: a day that has not opened gets another board, and an opened one is taken out, so whoever starts from then on gets
+the world's board and who has begun plays on. HQ's log says so. A board the new answers have not been checked against yet stays.
 
 ## Take one day out
 

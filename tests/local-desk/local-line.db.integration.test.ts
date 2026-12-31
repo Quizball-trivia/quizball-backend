@@ -465,6 +465,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       // Turned down by the second reader of translations: HQ offers "Use it" for such a one.
       const down = await made.write((await made.briefsOf(o.id))[0]!, 'rejected');
       await sql`UPDATE harness.items SET last_issues = '[{"code": "second-reader", "path": "ka", "message": "x"}]' WHERE id = ${down.id}`;
+      await db.unsafe(await file('rollbacks/20261231390300_local_questions_in_four_dailies_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390250_local_cards_follow_the_text_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390200_local_questions_by_the_line_rollback.sql'));
       const { harnessRepo } = await import('../../src/modules/harness/harness.repo.js');
@@ -477,7 +478,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await db.unsafe(await file('rollbacks/20261231390000_questions_of_one_country_rollback.sql'));
       expect((await db`SELECT status, visibility FROM questions`)).toEqual([{ status: 'archived', visibility: 'wl_private' }]);
       expect(live).toBeTruthy();
-      for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
+      for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text', '20261231390300_local_questions_in_four_dailies']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
       expect(await shape()).toBe(before);
     } finally { await db.end(); }
   });

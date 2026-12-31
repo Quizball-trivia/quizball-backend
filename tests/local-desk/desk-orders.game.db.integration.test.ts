@@ -94,9 +94,8 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
       expect(q, lang).toBeDefined();
       if (lang !== 'en') expect([q!.prompt.startsWith(`${lang} `), q!.options.every((o) => o.startsWith(`${lang} `))], lang).toEqual([true, true]);
     }
-    const { localMoneyDrop } = await import('../../src/modules/daily-challenges/local-questions.js');
-    const [one] = await localMoneyDrop(await player('GE'));
-    for (const part of [one!.row.prompt, one!.row.category_name, ...one!.payload.options.map((o) => o.text)]) expect(Object.keys(part as object).sort()).toEqual([...LANGS].sort());
+    const [one] = await switches.drawLocal(await player('GE'), 'moneyDrop', { most: 1 });
+    for (const part of [one!.row.prompt, one!.row.category_name, ...(one!.row.payload as unknown as { options: Array<{ text: object }> }).options.map((o) => o.text)]) expect(Object.keys(part as object).sort()).toEqual([...LANGS].sort());
   });
 
   it('never twice for the same player: not the same day, not later, not from two tabs', async () => {
@@ -184,7 +183,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     switches.forgetLocalSwitch();
     expect(local(await play(await player('GE')))).toHaveLength(0);
     await switches.readLocalSwitch();
-    expect([switches.localQuestionsOn(), switches.localQuestionsOn(Date.now() + 4 * 60_000), switches.localQuestionsOn(Date.now() + 6 * 60_000)]).toEqual([true, true, false]);
+    expect([switches.localQuestionsOn('moneyDrop'), switches.localQuestionsOn('moneyDrop', Date.now() + 4 * 60_000), switches.localQuestionsOn('moneyDrop', Date.now() + 6 * 60_000), switches.localQuestionsOn('careerPath'), switches.localQuestionsOn('trueFalse')]).toEqual([true, true, false, false, false]);
     const every = vi.spyOn(globalThis, 'setInterval');
     switches.startLocalQuestionsTimer(); switches.startLocalQuestionsTimer();
     expect(every).toHaveBeenCalledTimes(1);
@@ -197,7 +196,6 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     const { dailyChallengesRepo } = await import('../../src/modules/daily-challenges/daily-challenges.repo.js');
     const rows = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories('mcq_single', [], { limit: 30, excludeImagePayloads: true });
     const bank = vi.spyOn(dailyChallengesRepo, 'listPublishedQuestionsByTypeAndCategories').mockResolvedValue(rows);
-    const local_ = await import('../../src/modules/daily-challenges/local-questions.js');
     const user = await player('GE');
     const answer = async () => {
       let seed = 7;
@@ -212,9 +210,9 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
       await allOn();
       await set(off, off.includes('places') ? 0 : false);
       expect(await answer(), off).toBe(before);
-      expect(await local_.localMoneyDrop(user), off).toEqual([]);
+      expect(await switches.drawLocal(user, 'moneyDrop', { most: 5 }), off).toEqual([]);
       // The database says no by itself, whatever a server believes.
-      expect(await sql`SELECT * FROM harness.local_desk_draw(${user})`, off).toHaveLength(0);
+      expect(await sql`SELECT * FROM harness.local_draw(${user}, 'moneyDrop', 5)`, off).toHaveLength(0);
     }
     expect(await sql`SELECT 1 FROM harness.local_desk_served`).toHaveLength(0);
     await allOn();
@@ -225,11 +223,11 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
   it('when the desk cannot be read the daily is the world\'s', async () => {
     await made(1);
     await allOn();
-    await sql`ALTER FUNCTION harness.local_desk_draw(uuid) RENAME TO local_desk_draw_gone`;
+    await sql`ALTER FUNCTION harness.local_draw(uuid, text, integer, uuid[], boolean) RENAME TO local_draw_gone`;
     try {
       const s = await play(await player('GE'));
       expect([s.questions.length, local(s).length]).toEqual([s.questionCount, 0]);
-    } finally { await sql`ALTER FUNCTION harness.local_desk_draw_gone(uuid) RENAME TO local_desk_draw`; }
+    } finally { await sql`ALTER FUNCTION harness.local_draw_gone(uuid, text, integer, uuid[], boolean) RENAME TO local_draw`; }
   });
 
   describe('a game that keeps its set for the day', () => {
@@ -297,8 +295,8 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     it('when nobody can say, it gives way; a game without one is asked nothing', async () => {
       await made(1); await allOn();
       const g = await upTo(await player('GE'));
-      await sql`ALTER FUNCTION harness.local_desk_plays(uuid, uuid) RENAME TO local_desk_plays_gone`;
-      try { expect((await g.open()).items[g.at]!.prompt).not.toContain(MARK); } finally { await sql`ALTER FUNCTION harness.local_desk_plays_gone(uuid, uuid) RENAME TO local_desk_plays`; }
+      await sql`ALTER FUNCTION harness.local_plays(uuid, text, uuid) RENAME TO local_plays_gone`;
+      try { expect((await g.open()).items[g.at]!.prompt).not.toContain(MARK); } finally { await sql`ALTER FUNCTION harness.local_plays_gone(uuid, text, uuid) RENAME TO local_plays`; }
 
       const local_ = await import('../../src/modules/daily-challenges/local-questions.js');
       const user = await player('ES');
@@ -308,10 +306,10 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
       const { items } = (await sql<Array<{ items: unknown[] }>>`SELECT items FROM daily_challenge_attempts WHERE id = ${attempt.id}`)[0]!;
       expect(items.some(local_.isDeskItem)).toBe(false);
       // Nothing the database would be asked is even there to be asked.
-      await sql`ALTER FUNCTION harness.local_desk_plays(uuid, uuid) RENAME TO local_desk_plays_gone`;
+      await sql`ALTER FUNCTION harness.local_plays(uuid, text, uuid) RENAME TO local_plays_gone`;
       const { logger } = await import('../../src/core/logger.js');
       const warn = vi.spyOn(logger, 'warn');
-      try { expect(((await attempts.open(me, attempt.id, 0)).attempt as View).items[0]).not.toBeNull(); expect(warn).not.toHaveBeenCalled(); } finally { warn.mockRestore(); await sql`ALTER FUNCTION harness.local_desk_plays_gone(uuid, uuid) RENAME TO local_desk_plays`; }
+      try { expect(((await attempts.open(me, attempt.id, 0)).attempt as View).items[0]).not.toBeNull(); expect(warn).not.toHaveBeenCalled(); } finally { warn.mockRestore(); await sql`ALTER FUNCTION harness.local_plays_gone(uuid, text, uuid) RENAME TO local_plays`; }
     });
   });
 

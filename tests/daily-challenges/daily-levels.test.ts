@@ -59,7 +59,7 @@ describe('levels in the daily challenges', () => {
     // A guest's draw has no such step in it at all.
     expect(await drawn(false)).toBe(await drawn(true));
     expect(readLevels).not.toHaveBeenCalled();
-    expect(localQuestionsOn()).toBe(false);
+    expect(localQuestionsOn('moneyDrop')).toBe(false);
   });
 
   it('gives a member more of what their country is set to more of, out of a wider sample, and keeps the difficulties', async () => {

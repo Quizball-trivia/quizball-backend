@@ -60,7 +60,7 @@ import type {
   QuestionContentRow,
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
-import { localMoneyDrop, localQuestionsOn, withLocal, type LocalQuestion } from './local-questions.js';
+import { drawLocal, localQuestionsOn, withLocal } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
@@ -1499,6 +1499,32 @@ export const dailyChallengesService = {
       ? async () => undefined
       : (id: string, served: Array<{ id: string; answerKeys: string[] }>) => markQuestionsServedForUser(id, served);
 
+    /**
+     * The country's own questions in a chosen set, and what is written into the history of the bank: a question of the local
+     * desk's shelf is not in the bank, and who had it the draw has written down itself. `keep` marks them for an attempt that
+     * opens its items one by one.
+     */
+    const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<{ row: QuestionContentRow; payload: PayloadOfType<TType> }>, how: Parameters<typeof withLocal<{ row: QuestionContentRow; payload: PayloadOfType<TType> }>>[2] & { hardForHard?: boolean } = {}) => {
+      const onShelf = new Set<string>();
+      const played = chosen.slice(0, how.among);
+      const local = !ownSet || !localQuestionsOn(challengeType) ? [] : (await drawLocal(userId, challengeType, {
+        most: played.length, have: chosen.map(({ row }) => row.id), hard: how.hardForHard === true && played.some(({ row }) => row.difficulty === 'hard'),
+      })).flatMap(({ row, onShelf: shelf }) => {
+        const payload = parsePayloadOfType(row, type);
+        if (shelf) onShelf.add(row.id);
+        return payload ? [{ row, payload }] : [];
+      });
+      const { dealt, spares } = local.length ? withLocal(chosen, local, how) : { dealt: chosen, spares: new Map<(typeof chosen)[number], (typeof chosen)[number]>() };
+      return {
+        dealt, spares, any: local.length > 0,
+        history: dealt.filter(({ row }) => !onShelf.has(row.id)),
+        keep: <S extends object>(item: (typeof chosen)[number], shown: (x: (typeof chosen)[number]) => S): S | (S & { desk: true; spare: S }) => {
+          const spare = options.kept ? spares.get(item) : undefined;
+          return spare ? { ...shown(item), desk: true, spare: shown(spare) } : shown(item);
+        },
+      };
+    };
+
     if (challengeType === 'moneyDrop') {
       const settings = moneyDropSettingsSchema.parse(config.settings);
       const personalBestPromise = options.guest ? Promise.resolve(undefined) : loadPersonalBest(userId, challengeType, day);
@@ -1539,11 +1565,9 @@ export const dailyChallengesService = {
         ),
         ({ row }) => row.difficulty
       );
-      const local = ownSet && localQuestionsOn() ? await localMoneyDrop(userId) : [];
-      const { dealt: mixed, spares } = withLocal<(typeof selected)[number]>(selected, local);
-      const dealt = local.length === 0 ? selected : orderByDifficultyAscending(mixed, ({ row }) => row.difficulty);
-      // The history is of the question bank; who had which local question the draw itself has written down.
-      await markQuestionsServed(userId, servedEntriesOf(local.length === 0 ? selected : dealt.filter((item) => !local.includes(item as LocalQuestion))));
+      const country = await withCountry('mcq_single', selected);
+      const dealt = country.any ? orderByDifficultyAscending(country.dealt, ({ row }) => row.difficulty) : selected;
+      await markQuestionsServed(userId, servedEntriesOf(country.history));
       const personalBest = await personalBestPromise;
 
       const shown = ({ row, payload }: (typeof selected)[number]) => ({
@@ -1563,10 +1587,7 @@ export const dailyChallengesService = {
         secondsPerQuestion: settings.secondsPerQuestion,
         startingMoney: settings.startingMoney,
         ...personalBestField(personalBest),
-        questions: dealt.map((item) => {
-          const spare = options.kept ? spares.get(item) : undefined;
-          return spare ? { ...shown(item), desk: true, spare: shown(spare) } : shown(item);
-        }),
+        questions: dealt.map((item) => country.keep(item, shown)),
       };
     }
 
@@ -1664,15 +1685,16 @@ export const dailyChallengesService = {
           difficultyOf: ({ row }) => row.difficulty,
         }
       );
+      const country = await withCountry('missing_xi', selected, { keysOf: ({ payload }) => answerKeysOf(payload.team as Json) });
       const [faceUrls] = await Promise.all([
         dailyChallengesRepo.listPlayerImagesByTransfermarktIds(
           Array.from(new Set(
-            selected.flatMap(({ payload }) => payload.slots.map((slot) => slot.tm_id))
+            [...country.dealt, ...(options.kept ? country.spares.values() : [])].flatMap(({ payload }) => payload.slots.map((slot) => slot.tm_id))
               .filter((id): id is number => typeof id === 'number')
               .map(String)
           ))
         ),
-        markQuestionsServed(userId, servedEntriesOf(selected, ({ payload }) => answerKeysOf(payload.team as Json))),
+        markQuestionsServed(userId, servedEntriesOf(country.history, ({ payload }) => answerKeysOf(payload.team as Json))),
       ]);
       markGameplay('facesLoaded');
 
@@ -1682,7 +1704,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         squadCount: settings.squadCount,
         secondsPerSquad: settings.secondsPerSquad,
-        squads: selected.map(({ row, payload }) => ({
+        squads: country.dealt.map((item) => country.keep(item, ({ row, payload }) => ({
           id: row.id,
           difficulty: row.difficulty,
           team: getLocalizedText(payload.team as Json, 'Team', locale),
@@ -1701,7 +1723,7 @@ export const dailyChallengesService = {
             acceptedAnswers: mergeLocalizedAcceptedAnswers(slot.accepted_answers, slot.name as Json),
             imageUrl: (typeof slot.tm_id === 'number' && faceUrls.get(String(slot.tm_id))) || null,
           })),
-        })),
+        }))),
       };
     }
 
@@ -1722,7 +1744,8 @@ export const dailyChallengesService = {
         settings.roundCount,
         { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
       );
-      await markQuestionsServed(userId, servedEntriesOf(selected));
+      const country = await withCountry('countdown_list', selected, { among: COUNTDOWN_PLAYED_ROUNDS, hardForHard: true });
+      await markQuestionsServed(userId, servedEntriesOf(country.history));
       const personalBest = await personalBestPromise;
 
       return {
@@ -1732,7 +1755,7 @@ export const dailyChallengesService = {
         roundCount: settings.roundCount,
         secondsPerRound: settings.secondsPerRound,
         ...personalBestField(personalBest),
-        rounds: selected.map(({ row, payload }) => ({
+        rounds: country.dealt.map((item) => country.keep(item, ({ row, payload }) => ({
           id: row.id,
           category: getQuestionCategory(row, locale),
           prompt: getLocalizedText(payload.prompt as Json, 'Countdown', locale),
@@ -1741,7 +1764,7 @@ export const dailyChallengesService = {
             display: getLocalizedText(group.display as Json, 'Answer', locale),
             acceptedAnswers: mergeLocalizedAcceptedAnswers(group.accepted_answers, group.display as Json),
           })),
-        })),
+        }))),
       };
     }
 
@@ -1886,7 +1909,8 @@ export const dailyChallengesService = {
           answerKeysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json),
         }
       );
-      await markQuestionsServed(userId, servedEntriesOf(selected));
+      const country = await withCountry('career_path', selected, { keysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json), hardForHard: true });
+      await markQuestionsServed(userId, servedEntriesOf(country.history));
 
       return {
         challengeType,
@@ -1894,7 +1918,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         questionCount: settings.questionCount,
         secondsPerQuestion: settings.secondsPerQuestion,
-        questions: selected.map(({ row, payload }) => {
+        questions: country.dealt.map((item) => country.keep(item, ({ row, payload }) => {
           const clubs = payload.clubs.map((club) => getLocalizedText(club as Json, 'Club', locale));
           const clubMatchNames = payload.clubs.map((club) => getLocalizedText(club as Json, 'Club', 'en'));
           return {
@@ -1907,7 +1931,7 @@ export const dailyChallengesService = {
             displayAnswer: getLocalizedText(payload.display_answer as Json, 'Answer', locale),
             acceptedAnswers: mergeLocalizedAcceptedAnswers(payload.accepted_answers, payload.display_answer as Json),
           };
-        }),
+        })),
       };
     }
 

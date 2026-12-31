@@ -16,13 +16,11 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 (TEST_DB ? describe : describe.skip)('what a country\'s daily may be filled with', () => {
   let sql: typeof import('../../src/db/index.js').sql;
   let desk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
-  let stock: typeof import('../../src/modules/daily-challenges/home-items.repo.js').homeItemsRepo;
   const category = randomUUID();
 
   beforeAll(async () => {
     ({ sql } = await import('../../src/db/index.js'));
     ({ localDesk: desk } = await import('../../src/modules/harness/harness.local-desk.js'));
-    ({ homeItemsRepo: stock } = await import('../../src/modules/daily-challenges/home-items.repo.js'));
     await sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${category}, 'tarnwick-home', '{"en": "Tarnwick"}', true)`;
     await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.on', 'true') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   });
@@ -43,7 +41,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
   };
   const say = (id: string, market: string, action: 'good' | 'change' | 'not_good', who = TATO, reason: 'too_hard' | 'fact_wrong' = 'too_hard') =>
     desk.review(id, { game: 'moneyDrop', market, action, note: action === 'change' ? 'shorter, please' : '', ...(action === 'not_good' ? { reason } : {}) }, who);
-  const dealt = async (market: string) => (await stock.listStock('moneyDrop', market, 'mcq_single')).map((q) => q.id);
+  const dealt = async (market: string) => (await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items WHERE market = ${market} AND harness.local_item_open('moneyDrop', market, question_id)`).map((q) => q.question_id);
 
   it('a ready question that is rejected for one country is not dealt there, and nobody has to have looked at it for it to stay out', async () => {
     const id = await ready('br', 'pt');

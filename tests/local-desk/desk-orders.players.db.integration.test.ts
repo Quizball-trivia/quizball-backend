@@ -154,7 +154,6 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     for (const route of playerRoutes.filter((r) => r.method === 'POST' && /round|question|session|practice|start|pack|board/i.test(r.template))) await deal(route.samplePath, { categoryId: category, category_id: category, locale: 'ka', bet: 10 });
     expect(dealt.length).toBeGreaterThan(20);
     const { homeItemsRepo } = await import('../../src/modules/daily-challenges/home-items.repo.js');
-    expect(await homeItemsRepo.listStock('moneyDrop', 'ge', 'mcq_single')).toEqual([]);
     expect((await homeItemsRepo.listRows(hidden)).map((r) => r.id).sort()).toEqual([...inBank].sort());
   }, 120_000);
 

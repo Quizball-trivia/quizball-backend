@@ -167,17 +167,19 @@ async function save(tx: TransactionSql, row: AttemptRow, bump = true): Promise<v
 }
 
 /**
- * Before an item is seen for the first time: a question of the local desk that was withdrawn meanwhile, or whose country is
- * switched off, gives way to the one of the question bank it had displaced. Sets without such an item ask nothing.
+ * Before an item is seen for the first time: a local question that was withdrawn meanwhile, or whose country is switched off,
+ * gives way to the one it had displaced. One that may still be played is an item like any other from here on: what marks it
+ * and what would have stood in go, so no game's view can send them. Sets without such an item ask nothing.
  */
 async function standIn(tx: TransactionSql, row: AttemptRow, index: number): Promise<void> {
   const item = row.items[index];
   if (!isDeskItem(item)) return;
-  if (row.user_id && await mayStillPlay(tx, row.user_id, item.id)) return;
-  const { spare } = item;
-  row.items = row.items.map((x, k) => (k === index ? spare : x));
+  const { desk: _desk, spare, ...own } = item;
+  const stays = row.user_id !== null && await mayStillPlay(tx, row.user_id, row.challenge_type, item.id);
+  row.items = row.items.map((x, k) => (k === index ? (stays ? own : spare) : x));
   const q = db(tx);
   await q`UPDATE daily_challenge_attempts SET items = ${q.json(row.items as never)} WHERE id = ${row.id}`;
+  if (stays) return;
   const userId = row.user_id;
   // Its history is a nicety: the question itself may be gone from the bank since, and the game goes on.
   if (userId) await tx.savepoint((sp) => dailyChallengesRepo.recordServedQuestions(userId, [{ id: spare.id, answerKeys: [] }], db(sp))).catch((error) => logger.warn({ err: error, attemptId: row.id }, 'A question that stood in was not written into the history'));

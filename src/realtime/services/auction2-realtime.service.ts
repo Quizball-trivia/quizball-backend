@@ -212,11 +212,18 @@ const tacticsEndAtMs = (state: Auction2MatchState): number => (
 
 /** Sockets whose page applies `auction2:patch`: they are spared the whole table (tens of kilobytes, a hundred in the league) after every bid. */
 const PATCH_READERS = 'auction2:patch-readers';
+/**
+ * A server from before the list of whole-table pages does not write its own pages into it, and lives on beside this one
+ * while its games finish: until it is surely gone, every table is sent whole. (To be removed a release later.)
+ */
+const OLDER_SERVERS_GONE_S = (Number(process.env.RAILWAY_DEPLOYMENT_DRAINING_SECONDS) || 0) + 15 * 60;
 
 function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction2StateEvent): void {
   const meta = { matchId: state.matchId, stateVersion: state.version, serverNow: new Date().toISOString(), event };
   // At the start nobody holds a state to change.
   const before = event.type === 'match_started' ? undefined : auction2StateStore.before(state);
+  // Sent whole, a table is packed for every server and for the pages even when no page takes it: up to hundreds of kilobytes a bid.
+  const whole = !before || process.uptime() < OLDER_SERVERS_GONE_S || auction2StateStore.needsWhole(state);
   const tell = (target: string, except: string[], options: { openRatings?: boolean }): void => {
     const to = (skip: string[]) => (skip.length ? io.to(target).except(skip) : io.to(target));
     const next = toPublicAuction2MatchState(state, options);
@@ -226,7 +233,7 @@ function emitState(io: QuizballServer, state: Auction2MatchState, event: Auction
     }
     // To the whole table: a page that does not know the message ignores it, and it is small.
     to(except).emit('auction2:patch', { ...meta, fromVersion: before.version, ops: diffState(toPublicAuction2MatchState(before, options), next) });
-    to([...except, PATCH_READERS]).emit('auction2:state', { ...meta, state: next });
+    if (whole) to([...except, PATCH_READERS]).emit('auction2:state', { ...meta, state: next });
   };
   if (!hasRatingViewer(state)) {
     tell(room(state.matchId), [], {});
@@ -996,7 +1003,10 @@ export async function startAuction2MatchForHumans(
   // (A table that settles its pack first has no deal yet: see afterPackBan.)
   if (!friendly && !packDraftOpen(saved)) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
-    await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
+    const pages = await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
+    const whole = pages.filter((page) => !page.rooms.has(PATCH_READERS)).map((page) => page.id);
+    const noted = () => auction2StateStore.addWholeReaders(saved.matchId, whole);
+    await noted().catch(noted).catch((error) => logger.warn({ err: error, matchId: saved.matchId }, 'Auction 2.0: pages that need the whole table not written down'));
     // After the table's room (a page opened between the two is in both) and before anything is sent to either.
     if (seesOpenRatings(player.userId)) {
       if (input.sourceSocket?.data.user?.id === player.userId) await input.sourceSocket.join(ratingsRoom(saved.matchId));
@@ -1490,6 +1500,13 @@ async function seatSocket(io: QuizballServer, socket: QuizballSocket, userId: st
 
   socket.data.lobbyId = undefined;
   socket.data.matchId = matchId;
+  if (socket.rooms.has(PATCH_READERS)) {
+    void auction2StateStore.removeWholeReader(matchId, socket.id).catch(() => undefined);
+  } else {
+    // Before the table is read below: a change saved after that read then finds this page in the list.
+    const noted = () => auction2StateStore.addWholeReaders(matchId, [socket.id]);
+    await noted().catch(noted);
+  }
   if (seesOpenRatings(userId)) await socket.join(ratingsRoom(matchId));
   await socket.join(room(matchId));
   await bumpPresenceSafe(matchId, userId);

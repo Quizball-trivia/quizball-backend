@@ -44,6 +44,8 @@ export const AUCTION2_UNSAVED_STATE_TTL_SECONDS = 7 * 24 * 60 * 60;
 export const auction2MatchStateKey = (matchId: string) => `auction2:match:${matchId}`;
 export const auction2MatchLockKey = (matchId: string) => `lock:auction2:match:${matchId}`;
 export const auction2UserMatchKey = (userId: string) => `auction2:user:${userId}:match`;
+/** The pages at a table that need all of it after a change, by socket: the phone app and old pages, which do not read `auction2:patch`. */
+export const auction2WholeReadersKey = (matchId: string) => `auction2:match:${matchId}:whole`;
 export const auction2PresenceKey = (matchId: string, userId: string) => `auction2:presence:${matchId}:${userId}`;
 
 export interface Auction2PresenceFence {
@@ -89,6 +91,32 @@ function humanUserIds(state: Auction2MatchState, options: { excludeForfeited?: b
     .filter((seat) => !options.excludeForfeited || (!seat.forfeited && !seat.leftReplay))
     .map((seat) => seat.userId as string);
 }
+
+/** Longer than any table is played: a list that ended early would leave its pages behind. */
+const WHOLE_READERS_TTL_SECONDS = 8 * 60 * 60;
+
+/** Before a page's first read of the table: a save it does not see in that read then finds it here. */
+async function addWholeReaders(matchId: string, socketIds: readonly string[]): Promise<void> {
+  if (socketIds.length === 0) return;
+  const key = auction2WholeReadersKey(matchId);
+  await requireRedis().multi().sAdd(key, [...socketIds]).expire(key, WHOLE_READERS_TTL_SECONDS).exec();
+}
+
+async function removeWholeReader(matchId: string, socketId: string): Promise<void> {
+  await requireRedis().sRem(auction2WholeReadersKey(matchId), socketId);
+}
+
+/** Asked after the save, never before. Unknown counts as yes. */
+async function hasWholeReaders(matchId: string): Promise<boolean> {
+  try {
+    return await requireRedis().exists(auction2WholeReadersKey(matchId)) !== 0;
+  } catch {
+    return true;
+  }
+}
+
+/** States saved while no page at their table needed all of it. */
+const patchesSuffice = new WeakSet<Auction2MatchState>();
 
 /** Raw JSON of the state each save of this process replaced, lazily parsed and memoized on first `before()` read. */
 const replacedRaw = new WeakMap<Auction2MatchState, string>();
@@ -218,6 +246,7 @@ async function save(
   // Listed before the match counts as over: a crash right after must not leave a finished match nobody saves.
   if (saved.phase === 'finished') await requireRedis().zAdd(AUCTION2_UNSAVED_MATCHES_KEY, { score: Date.now() + UNSAVED_FIRST_RETRY_MS, value: saved.matchId });
   await saveAuctionBlob(auction2MatchStateKey(saved.matchId), saved, saved.phase === 'finished' ? AUCTION2_UNSAVED_STATE_TTL_SECONDS : AUCTION2_MATCH_STATE_TTL_SECONDS, options);
+  const wholeReaders = options.heldLock ? hasWholeReaders(saved.matchId) : Promise.resolve(true);
   try {
     if (saved.phase === 'finished') await clearIndexes(saved);
     else await index(saved);
@@ -227,6 +256,7 @@ async function save(
     if (!options.heldLock) throw error;
     logger.warn({ err: error, matchId: saved.matchId }, 'Auction 2.0: match lists not updated');
   }
+  if (!await wholeReaders) patchesSuffice.add(saved);
   return saved;
 }
 
@@ -325,6 +355,10 @@ export const auction2StateStore = {
   mutate,
   /** What a state returned by `mutate` replaced; undefined for any other. */
   before,
+  /** False when every page at the table reads patches: then nobody needs this saved state whole. */
+  needsWhole: (saved: Auction2MatchState): boolean => !patchesSuffice.has(saved),
+  addWholeReaders,
+  removeWholeReader,
   bumpPresence,
   ensurePresence,
   getPresence,

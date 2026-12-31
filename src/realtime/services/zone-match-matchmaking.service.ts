@@ -48,6 +48,8 @@ const LOCK_TTL_MS = 12_000;
 const SEARCH_TTL_SEC = 180;
 const MAX_SEARCH_AGE_MS = SEARCH_TTL_SEC * 1_000;
 const MATCH_SCAN_LIMIT = 50;
+/** A rematch's searches live only while its match is being started. */
+const REMATCH_SEARCH_TTL_SEC = 30;
 const FALLBACK_TIMER_KIND = 'zone_match_matchmaking_fallback' as const;
 
 interface QueuedZoneSearch {
@@ -281,13 +283,16 @@ async function runDeliveries(deliveries: readonly Delivery[]): Promise<void> {
   for (const deliver of deliveries) await deliver().catch((error) => logger.warn({ error }, 'Zone queue match delivery hiccup (resync repairs)'));
 }
 
+/** A rematch names its computer player (never another one in their place) and hears which match it became. */
+interface RematchStart { botUserId: string | null; onMatch: (matchId: string) => void }
+
 /**
  * The queue's match start: both participants reserved under their session locks, the searches re-read (a cancel, a
  * disconnect or another flow may have removed one since the sweep listed it), then a synthetic lobby (every player a
  * ready member) + the ordinary room-from-lobby path. The announcement is returned, to run after the locks: a slow
  * broadcast must not hold the queue.
  */
-async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[], withBot: boolean): Promise<Delivery | null> {
+async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[], withBot: boolean, rematch: RematchStart | null = null): Promise<Delivery | null> {
   const started = await userSessionGuardService.withUserSessionLocks(searches.map((s) => s.userId), async (): Promise<Delivery | null> => {
     let draft = true;
     let items = true;
@@ -325,7 +330,8 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
           );
       lobbyId = lobby.id;
       if (withBot) await lobbiesRepo.addMember(lobby.id, first.userId, true);
-      const roster = withBot && zoneRankedOn() ? await reserveZoneBot(first.userId, lobby.id) : null;
+      const roster = withBot && zoneRankedOn() ? await reserveZoneBot(first.userId, lobby.id, rematch?.botUserId ?? undefined) : null;
+      if (withBot && rematch && !roster) throw new Error('ZONE_REMATCH_RIVAL_GONE');
       botUserId = roster?.userId ?? (withBot ? await createZoneBotUser() : null);
       const players = [
         ...searches.map((s) => ({ userId: s.userId, isGuest: s.isGuest })),
@@ -381,7 +387,8 @@ async function startQueueMatch(io: QuizballServer, searches: QueuedZoneSearch[],
     for (const search of searches) {
       await removeSearch(search).catch((error) => logger.warn({ error, matchId: match.matchId }, 'Zone queue search cleanup hiccup (its TTL covers it)'));
     }
-    logger.info({ matchId: match.matchId, users: searches.map((s) => s.userId), vsBot: withBot, engineVersion: match.engineVersion }, 'Zone queue match started');
+    rematch?.onMatch(match.matchId);
+    logger.info({ matchId: match.matchId, rematch: rematch !== null, users: searches.map((s) => s.userId), vsBot: withBot, engineVersion: match.engineVersion }, 'Zone queue match started');
     return async () => {
       if (botUserId) startZoneMatchBot(io, match.matchId, botUserId);
       // Only to tabs that can draw this match; each screen also checks the search id is its own. Never says whether
@@ -414,7 +421,46 @@ async function runHumanPairSweep(io: QuizballServer): Promise<boolean> {
   return true;
 }
 
+/** A player of a rematch: the tab they asked from is the one the match is started for. */
+export interface RematchPlayer { userId: string; isGuest: boolean; socketId: string }
+
+/**
+ * The same two again, both having asked: an ordinary queue match (rated, announced and cleaned up like any other) whose
+ * searches exist only for the moment it takes to start it, and never stand in the queue. Null when one of them can't
+ * play now (gone, in another match, searching again).
+ */
+async function startRematch(io: QuizballServer, players: RematchPlayer[], botUserId: string | null): Promise<string | null> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen || !queueOpen()) return null;
+  let matchId: string | null = null;
+  let delivery: Delivery | null = null;
+  const searches: QueuedZoneSearch[] = [];
+  await withMatchmakingLock(async () => {
+    for (const player of players) {
+      const ready = await userSessionGuardService.withUserSessionLock(player.userId, async () => {
+        const existing = await redis.hGet(USER_MAP_KEY, player.userId);
+        if (existing && (await readSearch(existing))) return false;
+        const prepared = await userSessionGuardService.prepareForQueueJoin(io, player.userId, 'zone', { explicitJoin: true, preserveWaitingLobbies: false });
+        if (!prepared.ok) return false;
+        const now = Date.now();
+        const search: QueuedZoneSearch = { searchId: randomUUID(), ...player, queuedAt: now, fallbackAt: now, receivedAt: now };
+        await redis.multi().set(searchKey(search.searchId), JSON.stringify(search), { EX: REMATCH_SEARCH_TTL_SEC }).hSet(USER_MAP_KEY, player.userId, search.searchId).exec();
+        searches.push(search);
+        return true;
+      }, { waitMs: 1_200 });
+      if (!ready) return;
+    }
+    delivery = await startQueueMatch(io, searches, botUserId !== null, { botUserId, onMatch: (id) => { matchId = id; } });
+  });
+  if (delivery) await runDeliveries([delivery]);
+  // Nothing started: the players are free again (a search that started the match has already gone).
+  if (!matchId) for (const search of searches) if (await readSearch(search.searchId)) await expireSearch(io, search);
+  return matchId;
+}
+
 export const zoneMatchMatchmakingService = {
+  startRematch,
+
   /** What this server's queue deals: 7 (Season 3 cosmetics) only with the Season 3 items switch on. */
   queueInfo(): { versions: number[] } {
     return { versions: [ZONE_MATCH_PAID_VERSION, ZONE_MATCH_DRAFT_VERSION, ...(isSeason3ItemsEnabled() ? [ZONE_MATCH_ITEMS_VERSION] : [])] };

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { logger } from '../../core/logger.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 import { zoneMatchMatchmakingService } from '../services/zone-match-matchmaking.service.js';
+import { zoneMatchRematchService } from '../services/zone-match-rematch.service.js';
 import { allowDuelOperation, type DuelOperation } from '../services/duel-rate-limit.service.js';
 import { socketIpBucket } from '../socket-auth.js';
 
@@ -16,6 +17,7 @@ const searchStartSchema = z.object({ attemptId: id, resume: z.boolean().optional
  * screen also names its attempt: then only that attempt is cancelled, and fenced so a start still in flight never queues.
  */
 const searchCancelSchema = z.object({ searchId: id, attemptId: id.optional() }).strict();
+const rematchSchema = z.object({ matchId: z.string().uuid(), action: z.enum(['look', 'ask', 'leave']) }).strict();
 const searchSyncSchema = z.object({ searchId: id.nullable().optional(), attemptId: id.optional() }).strict();
 
 function run(socket: QuizballSocket, event: string, operation: () => Promise<void>): void {
@@ -71,6 +73,20 @@ export function registerZoneMatchHandlers(io: QuizballServer, socket: QuizballSo
   socket.on('zone:queue_info', () => {
     runLimited(socket, 'zone:queue_info', 'sync', async () => {
       socket.emit('zone:queue_info', zoneMatchMatchmakingService.queueInfo());
+    });
+  });
+  // Full time: the same two again.
+  socket.on('zone:rematch', (payload) => {
+    const parsed = rematchSchema.safeParse(payload);
+    if (!parsed.success) return;
+    const { matchId, action } = parsed.data;
+    // Asking may start a match, so it spends what a search start spends.
+    runLimited(socket, 'zone:rematch', action === 'ask' ? 'start' : 'sync', async () => {
+      if (action === 'ask' && !(await allowDuelOperation(socketIpBucket(socket), 'start_ip', 'room'))) {
+        socket.emit('error', { code: 'ZONE_RATE_LIMITED', message: 'Too many requests. Please slow down.' });
+        return;
+      }
+      await zoneMatchRematchService.handle(io, socket, matchId, action);
     });
   });
   // A searching screen that reconnected asks where its search stands.

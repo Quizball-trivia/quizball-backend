@@ -2,7 +2,7 @@ import type { TransactionSql } from '../../../../db/index.js';
 import { sql } from '../../../../db/index.js';
 import { logger } from '../../../../core/logger.js';
 import { loadBotTuning } from '../../../bots/tuning/tuning-config.service.js';
-import { drawWish, opponentCandidates, standingOf, type Opponent } from '../../../matchmaking/opponent-pick.js';
+import { drawWish, opponentAgain, opponentCandidates, standingOf, type Opponent } from '../../../matchmaking/opponent-pick.js';
 import { db } from '../../../rank/rank.db.js';
 import { rankRepo } from '../../../rank/rank.repo.js';
 import { syntheticBotsRepo } from '../../../synthetic-bots/synthetic-bots.repo.js';
@@ -18,11 +18,19 @@ const HOLDER = `room:${ZONE_RANK_KEY}:${process.pid}`;
 const BOOKING_MS = 60_000;
 const MATCH_MS = 4 * 60 * 60 * 1000;
 
-/** Books an opponent for this player; null (no season, nobody free, a failed read) seats a per-match one instead. */
-export async function reserveZoneBot(humanId: string, lobbyId: string): Promise<Opponent | null> {
+/**
+ * Books an opponent for this player; null (no season, nobody free, a failed read) seats a per-match one instead.
+ * `again` (a rematch): that opponent and no other.
+ */
+export async function reserveZoneBot(humanId: string, lobbyId: string, again?: string): Promise<Opponent | null> {
   try {
     const season = await rankRepo.openSeason();
     if (!season) return null;
+    if (again) {
+      const rival = await opponentAgain(undefined, { gameKey: ZONE_RANK_KEY, seasonId: season.id, userId: again });
+      const row = rival && (await syntheticBotsRepo.acquireReservation({ botUserId: rival.userId, lobbyId, holder: HOLDER, expiresAt: new Date(Date.now() + BOOKING_MS) }));
+      return row ? rival : null;
+    }
     const [human, tuning] = await Promise.all([standingOf(undefined, humanId, ZONE_RANK_KEY, season.id), loadBotTuning()]);
     const candidates = await opponentCandidates(undefined, { gameKey: ZONE_RANK_KEY, seasonId: season.id, humans: [humanId], wish: drawWish(human.elo, human.placed), tuning });
     for (const bot of candidates) {

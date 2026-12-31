@@ -833,6 +833,16 @@ export interface ZoneMatchQueueInfoPayload {
   versions: number[];
 }
 
+/**
+ * A rematch after `matchId`, from this player's seat: `open` (nobody has asked), `asked` (the rival has), `waiting` (this
+ * player has), `closed` (not any more, whatever the reason), `matched` (both did: `nextMatchId`).
+ */
+export interface ZoneMatchRematchPayload {
+  matchId: string;
+  state: 'open' | 'asked' | 'waiting' | 'closed' | 'matched';
+  nextMatchId?: string;
+}
+
 export interface FootballGridMatchFoundPayload {
   matchId: string;
   state: FootballGridState;
@@ -1799,6 +1809,8 @@ export interface ClientToServerEvents {
   'zone:search_cancel': (data: { searchId: string; attemptId?: string }) => void;
   /** A searching screen that reconnected: where its search stands (answered with one zone:search_state). */
   'zone:search_sync': (data: { searchId?: string | null; attemptId?: string }) => void;
+  /** Full time of a queue match: can the same two play again (`look`), I want to (`ask`), I'm off (`leave`). */
+  'zone:rematch': (data: { matchId: string; action: 'look' | 'ask' | 'leave' }) => void;
   /** Guest "Play now" (public Tic Tac Toe page): immediate bot pairing, no queue, no rewards. */
   'grid:practice_bot_start': (data?: FootballGridSearchStartPayload) => void;
   'grid:search_cancel': (data: { searchId: string }) => void;
@@ -2087,6 +2099,7 @@ export interface ServerToClientEvents {
   'grid:search_state': (data: FootballGridSearchStatePayload) => void;
   'zone:search_state': (data: ZoneMatchSearchStatePayload) => void;
   'zone:queue_info': (data: ZoneMatchQueueInfoPayload) => void;
+  'zone:rematch': (data: ZoneMatchRematchPayload) => void;
   'duel:found': (data: DuelFoundPayload) => void;
   /** Sent on every connect: the player's live duel, or null (a remembered duel has ended). */
   'duel:active': (data: DuelFoundPayload | null) => void;

@@ -139,10 +139,26 @@ export async function opponentCandidates(q: Q | undefined, input: {
   let rows = await pick(400);
   // A hard cap can leave the closest few hundred all spent for the day: then everyone is looked at.
   if (rows.length === 0 && throttled) rows = await pick(100_000);
-  return rows.map((r) => ({
-    userId: r.user_id, country: r.country, elo: Math.round(Number(r.elo)), strength: Math.round(Number(r.strength)),
-    baseSkill: Number(r.base_skill), consistency: Number(r.consistency), seed: Number(BigInt(r.seed) & 0xffff_ffffn),
-  }));
+  return rows.map(opponentOf);
+}
+
+const opponentOf = (r: { user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }): Opponent => ({
+  userId: r.user_id, country: r.country, elo: Math.round(Number(r.elo)), strength: Math.round(Number(r.strength)),
+  baseSkill: Number(r.base_skill), consistency: Number(r.consistency), seed: Number(BigInt(r.seed) & 0xffff_ffffn),
+});
+
+/** One computer player met a moment ago, at their Elo now, if they are free to play again. */
+export async function opponentAgain(q: Q | undefined, input: { gameKey: string; seasonId: number; userId: string }): Promise<Opponent | null> {
+  const [row] = await db(q)<Array<{ user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }>>`
+    SELECT p.user_id, upper(u.country) AS country, COALESCE(g.mmr::float8, ${strengthSql(input.gameKey)}) AS elo, ${strengthSql(input.gameKey)} AS strength,
+      p.base_skill::float8 AS base_skill, p.consistency::float8 AS consistency, p.personality_seed::text AS seed
+    FROM synthetic_player_profiles p
+    JOIN users u ON u.id = p.user_id
+    LEFT JOIN game_ratings g ON g.subject_id = p.user_id AND g.game_key = ${input.gameKey} AND g.season_id = ${input.seasonId}
+    WHERE p.user_id = ${input.userId} AND p.status = 'active' AND NOT p.selection_frozen AND u.is_ai AND u.ai_kind = 'persistent' AND NOT u.is_deleted
+      AND NOT EXISTS (SELECT 1 FROM synthetic_bot_reservations r WHERE r.bot_user_id = p.user_id)
+      AND NOT EXISTS (SELECT 1 FROM room_seats s WHERE s.user_id = p.user_id AND s.active)`;
+  return row ? opponentOf(row) : null;
 }
 
 /** A player's Elo in a game, for matchmaking (no match yet: the season's start); `placed` once placement is behind them. */

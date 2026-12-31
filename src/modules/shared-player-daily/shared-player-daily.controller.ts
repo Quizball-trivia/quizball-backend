@@ -2,7 +2,7 @@ import type { Request, Response } from 'express';
 import { homeOf } from '../daily/daily.home.js';
 import { playerOf, type AnswerRequest, type MoveRequest, type PairReportRequest } from '../wordgame-daily/wordgame-daily.shared.js';
 import { sharedPlayerDailyService } from './shared-player-daily.countries.js';
-import type { DayQuery, ReviewQuery, StartRequest } from './shared-player-daily.schemas.js';
+import type { DayQuery, ReviewQuery, StartRequest } from '../wordgame-daily/wordgame-daily.countries.schemas.js';
 
 export const sharedPlayerDailyController = {
   async start(req: Request, res: Response): Promise<void> {

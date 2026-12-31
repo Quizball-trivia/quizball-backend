@@ -12,7 +12,7 @@ import { codeOf } from '../new-games/new-games.code.js';
 import { drawnCard } from '../room/games/football-treble/football-treble.room.js';
 import { roomService } from '../room/room.service.js';
 import { homePairOf, sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.countries.js';
-import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
+import { tenableCountries, tenableDailyService } from '../tenable-daily/tenable-daily.countries.js';
 import { countryItemId } from '../harness/harness.days.out.js';
 import type { GameReportBody } from './game-reports.schemas.js';
 
@@ -112,6 +112,9 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   // clubs alone: the check of those knows only the places of the world's day.
   const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round) : null;
   if (home) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market: home.market, day }, round!), run.version)), subject: home.clubs, checked: claim !== undefined };
+  // A country's own list is an item of its own too.
+  const market = game === 'tenable' ? await tenableCountries.begun(player, day) : null;
+  if (market) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market, day }, 0), run.version)), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
   return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
 }
 

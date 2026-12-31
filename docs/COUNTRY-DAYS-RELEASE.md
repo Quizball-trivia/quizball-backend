@@ -1,12 +1,12 @@
 # A country's own day in the daily games: release, switches, way back
 
-**Read first: once `local-content.game.grid-daily.on` or `local-content.game.shared-player.on` was ever true, never run a backend from
+**Read first: once the switch `local-content.game.<game>.on` of a game below was ever true, never run a backend from
 before that game's country days again.** Such a server
 moves an unfinished run of a country's day onto the world's board and starts it anew, puts all countries into one table, and deals the
 countries' boards online although their answers are public. The way back is the switch, and a redeploy only of versions that have
 `src/modules/daily/daily.countries.ts`.
 
-Built for: the daily Tic Tac Toe (a whole board) and Played for Both (two of ten pairs, see its own part below). A player opens the same card and the same page. At the start the server gives the day of the
+Built for: the daily Tic Tac Toe (a whole board), Played for Both (two of ten pairs) and Top 10 (a whole list on Wednesdays), each with a part of its own below. A player opens the same card and the same page. At the start the server gives the day of the
 player's country if there is one, else the world's. The run keeps it to the end, whatever is switched off or moved to meanwhile.
 
 - **Member:** the country of the profile. **Without an account:** the country of the address, and only the day that has just closed.
@@ -138,3 +138,23 @@ WITH runs AS (
 SELECT runs.market, EXISTS (SELECT 1 FROM jsonb_array_elements(d.content->'pairs') p WHERE (p->>'at')::int = runs.at) AS of_the_country, count(*) AS answers, round(100.0 * avg(right_::int), 1) AS right_of_100
   FROM runs JOIN public.daily_country_days d ON d.game = 'shared-player' AND d.market = runs.market AND d.day = runs.day GROUP BY 1, 2 ORDER BY 1, 2;
 ```
+
+## Top 10: a list of the country on Wednesdays
+
+On Wednesdays the whole list is about the country's own league or footballers; on the other six days it is the world's. Everything said of the daily
+Tic Tac Toe holds here (one run a day, whole day the country's, guests only the day that is over, begun runs stay).
+
+- **As hard as the world's list of that Wednesday** (easy, medium or hard), because the season cup adds both up. When no list of that level is left the country
+  has the world's day that week.
+- **None for a country with fewer than four weeks of lists**, counting those already on its coming days. The lists are the ones that wait in HQ for the world's days; a country
+  uses them up like the world does, so no day and no room ever has them again. Counted on production on 1 January 2027, unused: England/Scotland 34 and more, Germany 14,
+  Netherlands 10, France 7, Spain 5, Italy 4, **Turkey 3, Portugal 2, Argentina, Brazil and Georgia none**: these five get no day until lists are added.
+- The world's days still draw from the same lists. A country with few of them can lose its days that way; HQ's table of days per country shows it.
+- `local-content.game.tenable.cup`: the owner's word, as for Played for Both: `"counts"` or `"apart"`, for a whole season, and without it the game cannot be switched on.
+- Mistakes correct themselves in the same way: a list that was corrected, taken out or called bad in HQ since, or that players reported and both checkers call wrong.
+- The Day Judge reads each list before it is stored (its reading is called `tenable:tr`).
+
+1. Migrations `20261231391600` (one column and one rule on `tenable_runs`; no row is read under the lock) and `20261231391700` (holds the old rows against the rule).
+   Then the backend, then wait until the old servers are gone, then the website.
+2. The owner's word, then `local-content.game.tenable.on` = true. `days.tenable.store`, `.ahead` and `.judge` as for the world's days.
+3. Way back: the switch off. Never a backend from before this one once it was on. The rollback file is only for a release that was never switched on.

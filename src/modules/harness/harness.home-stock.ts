@@ -14,7 +14,9 @@ const DEFAULTS = { floor: 30, alarm: 10 };
 const PLACES_BEFORE = 1;
 
 /** Games whose whole day can be a country's. */
-const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe', 'shared-player': 'Played for Both' };
+const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe', 'shared-player': 'Played for Both', tenable: 'Top 10, once a week' };
+/** Of these a country has one day a week: a stored day lasts seven. */
+const WEEKLY: ReadonlySet<string> = new Set(['tenable']);
 
 /** red: somebody has to order more. yellow: short, but nothing to order yet. grey: not switched on. */
 export type Light = 'green' | 'yellow' | 'red' | 'grey';
@@ -99,9 +101,10 @@ export async function homeStock(today: string): Promise<{ floor: number; alarm: 
   const wholeGames = new Set(['grid-daily', ...switches.games, ...whole.map((w) => w.game)].filter((g) => Object.hasOwn(DAY_NAMES, g)));
   for (const game of wholeGames) for (const market of countries) if (!seen.has(`${game}|${market}`)) whole.push({ game, market, days: 0, stored: 0 });
   const days = whole.map((w): HomeStockLine => {
-    const n = Math.min(floor, w.days);
+    const lasts = WEEKLY.has(w.game) ? 7 : 1;
+    const n = Math.min(floor, lasts > 1 ? w.stored * lasts : w.days);
     const on = switches.games.has(w.game) && switches.markets.has(w.market);
-    const missingDays = { items: Math.max(0, floor - n), soft: 0 };
+    const missingDays = { items: Math.ceil(Math.max(0, floor - n) / lasts), soft: 0 };
     return {
       game: w.game, name: DAY_NAMES[w.game] ?? w.game, market: w.market, share: 'day', places: 1, on, days: n, daysIfOpenPass: n,
       ready: w.stored, open: 0, failed: 0, light: lightOf({ on, days: n, daysIfOpenPass: n }, floor, alarm),

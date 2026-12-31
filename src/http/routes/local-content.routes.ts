@@ -6,6 +6,8 @@ import { optionalAuthMiddleware } from '../middleware/auth.js';
 import { countryDailySwitches } from '../../modules/daily/daily.countries.settings.js';
 import { homeOf } from '../../modules/daily/daily.home.js';
 import { GRID_DAILY_GAME, gridDailyService } from '../../modules/grid-daily/index.js';
+import { tenableDailyService } from '../../modules/tenable-daily/tenable-daily.countries.js';
+import { TENABLE_GAME } from '../../modules/tenable-daily/tenable-daily.service.js';
 import { sharedPlayerDailyService } from '../../modules/shared-player-daily/shared-player-daily.countries.js';
 import { guestToday } from '../../modules/daily-challenges/guest-days.js';
 import { anyLocalQuestions, guestsOn, localToday, NO_LOCAL_TODAY } from '../../modules/daily-challenges/local-questions.js';
@@ -14,13 +16,14 @@ const router = Router();
 
 /** Whether some country's daily is switched on. Memory only. */
 const anyOwnDays = (): boolean => { const { games, markets } = countryDailySwitches.known(); return games.size > 0 && markets.size > 0; };
-/** The dailies whose whole day is the country's own for whoever starts now: 'grid-daily'. */
+/** The dailies whose whole day is the country's own for whoever starts now: 'grid-daily', 'tenable'. */
 async function ownDays(req: Request): Promise<{ days?: string[]; pairs?: number }> {
   if (!anyOwnDays()) return {};
   try {
     const [who, home] = [req.user?.id ?? null, homeOf(req)];
-    const [board, pairs] = await Promise.all([gridDailyService.ownBoard(who, home), sharedPlayerDailyService.ownPairs(who, home)]);
-    return { ...(board && { days: [GRID_DAILY_GAME] }), ...(pairs > 0 && { pairs }) };
+    const [board, list, pairs] = await Promise.all([gridDailyService.ownBoard(who, home), tenableDailyService.ownList(who, home), sharedPlayerDailyService.ownPairs(who, home)]);
+    const days = [...(board ? [GRID_DAILY_GAME] : []), ...(list ? [TENABLE_GAME] : [])];
+    return { ...(days.length > 0 && { days }), ...(pairs > 0 && { pairs }) };
   } catch (error) {
     logger.warn({ err: error }, 'Whether a daily is the country’s own could not be read');
     return {};

@@ -30,7 +30,7 @@ const RUN_TABLES: Record<string, string> = {
 };
 
 /** The daily cup games that can have a country's own day (daily.countries.ts), by the name of their switches. */
-const COUNTRY_DAYS: Record<string, string> = { played_for_both: 'shared-player' };
+const COUNTRY_DAYS: Record<string, string> = { played_for_both: 'shared-player', tenable: 'tenable' };
 
 export interface SeasonWindow { season: number; from: Date; to: Date }
 

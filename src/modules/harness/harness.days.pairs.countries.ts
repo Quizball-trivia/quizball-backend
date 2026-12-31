@@ -8,7 +8,7 @@ import { homePairsSchema, type HomePairs } from '../shared-player-daily/shared-p
 import { SHARED_PLAYER_GAME } from '../shared-player-daily/shared-player-daily.service.js';
 import { clubPairKey, contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, daysApart, pacer, seeded, type DayMaker, type MadeDay } from './harness.days.facts.js';
-import { takeOutCountryDay } from './harness.days.out.js';
+import { holdCountryDays, type HeldDays } from './harness.days.out.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
 import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsNow, pairsWrongNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
 import { PLACES } from './harness.wishes.days.js';
@@ -284,40 +284,7 @@ export async function buildCountryPairs(by: string, now: Date = new Date(), seed
   return got;
 }
 
-/**
- * Holds the countries' pairs against the facts of today: those of the coming days, and of the two that players can start now (today's, and
- * yesterday's without an account). A day with a mistake is taken out or made anew (takeOutCountryDay). When more than `most` are called
- * wrong at once, it is the facts that are wrong: then nothing changes. Null: nothing is switched on.
- */
-export async function holdCountryPairs(most: number, now: Date = new Date()): Promise<{ days: number; wrong: number; stopped: boolean } | null> {
-  const { games, markets } = await countryDailySwitches.get();
-  if (!games.has(SHARED_PLAYER_GAME) || markets.size === 0) return null;
-  const { rows, wrong } = await sql.begin(async (t) => {
-    const tx = t as unknown as Db;
-    await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true), set_config('idle_in_transaction_session_timeout', '60s', true)`;
-    const stored = await tx<Array<{ market: string; day: string; version: string; content: object }>>`
-      SELECT market, day::text AS day, content_version::text AS version, content FROM daily_country_days
-       WHERE game = ${SHARED_PLAYER_GAME} AND out_at IS NULL AND day >= ${addDays(releaseDay(now), -1)}::date ORDER BY day, market`;
-    const held = stored.length ? await pairsWrongNow(tx, stored.map((r) => ({ day: `${r.market} ${r.day}`, content: r.content })), pairsOf) : { wrong: new Map<string, string[]>() };
-    return { rows: stored, wrong: held.wrong };
-  }) as { rows: Array<{ market: string; day: string; version: string }>; wrong: ReadonlyMap<string, string[]> };
-  const bad = rows.filter((r) => wrong.has(`${r.market} ${r.day}`));
-  if (bad.length > most) {
-    await event(sql, `${SHARED_PLAYER.label}, countries: the facts call ${bad.length} days wrong at once, more than ${most}. None was changed: a person has to look at the facts first`);
-    return { days: rows.length, wrong: bad.length, stopped: true };
-  }
-  if (bad.length > 0) {
-    await sql.begin(async (t) => {
-      const tx = t as unknown as Db;
-      await lock(tx);
-      const s = await settings(tx);
-      if (!s.store) return;
-      for (const { market, day, version } of bad) {
-        // Made again since it was read: the next night looks at the new one.
-        const [same] = await tx`SELECT 1 FROM daily_country_days WHERE game = ${SHARED_PLAYER_GAME} AND market = ${market} AND day = ${day}::date AND content_version = ${version}::bigint FOR UPDATE`;
-        if (same && (await takeOutCountryDay(tx, { game: SHARED_PLAYER_GAME, market, day }, `${wrong.get(`${market} ${day}`)!.join('. ')}.`)) === 'again') restsUntil.delete(market);
-      }
-    });
-  }
-  return { days: rows.length, wrong: bad.length, stopped: false };
-}
+/** The countries' pairs held against the facts of today (holdCountryDays). */
+export const holdCountryPairs = (most: number, now: Date = new Date()): Promise<HeldDays | null> => holdCountryDays(most, now, {
+  game: SHARED_PLAYER_GAME, label: SHARED_PLAYER.label, lock, wrongNow: (tx, rows) => pairsWrongNow(tx, rows, pairsOf), again: (market) => { restsUntil.delete(market); },
+});

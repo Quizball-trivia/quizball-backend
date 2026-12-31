@@ -127,7 +127,7 @@ const OLD = 'NOT EXISTS (SELECT 1 FROM game_reports g WHERE g.source_ref =';
 
 /** The games with an "I was right" button of their own: the runs of their daily, and whether HQ keeps a day as one item. */
 const WORD_GAMES = [
-  { game: 'shared_player', key: 'shared-player', item: "CASE WHEN d.market = '' THEN d.day || ':' || w.round END" }, { game: 'tenable', key: 'tenable', item: "d.day || ':0'" }, { game: 'darts501', key: 'darts501', item: "d.day || ':0'" },
+  { game: 'shared_player', key: 'shared-player', item: "CASE WHEN d.market = '' THEN d.day || ':' || w.round END" }, { game: 'tenable', key: 'tenable', item: "CASE WHEN d.market = '' THEN d.day || ':0' END" }, { game: 'darts501', key: 'darts501', item: "d.day || ':0'" },
   { game: 'name_chain', key: 'name-chain', item: null }, { game: 'grid_daily', key: 'grid-daily', item: null },
 ] as const;
 
@@ -397,13 +397,13 @@ async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<
 const placeOf = (game: string, shelf: string, item: Pick<ShelfItem, 'id' | 'tags'>) =>
   READ_PLACES.find((p) => p.game === game && p.shelf === shelf && (!p.group || (shelf === 'types' ? item.tags.includes(TYPE_NAMES[p.group] ?? '') : item.id.startsWith(`${p.group}:`))));
 
-/** A pair of a country's day, read like one of the friends' pool. Null: nobody can start that day any more. */
+/** A pair or a list of a country's day, read like one of the friends' pool. Null: nobody can start that day any more. */
 async function readCountryItem(game: string, itemId: string, { day, market, part }: { day: string; market: string; part: number }): Promise<ShelfItem | null> {
-  if (game !== 'shared-player') return null;
-  const [r] = await sql<Array<{ pair: unknown; made: Date }>>`
-    SELECT p->'pair' AS pair, d.created_at AS made FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p
-     WHERE d.game = ${game} AND d.market = ${market} AND d.day = ${day}::date AND d.out_at IS NULL AND (p->>'at')::int = ${part}`;
-  const [item] = r ? await poolItems([{ game: 'shared_player', item_id: itemId, difficulty: '', enabled: true, payload: r.pair, tags: [], created_at: r.made, total: 1 }]) : [];
+  if (game !== 'shared-player' && game !== 'tenable') return null;
+  const [r] = await sql<Array<{ payload: unknown; made: Date }>>`
+    SELECT ${game === 'tenable' ? sql`d.content` : sql`(SELECT p->'pair' FROM jsonb_array_elements(d.content->'pairs') AS p WHERE (p->>'at')::int = ${part})`} AS payload, d.created_at AS made
+      FROM daily_country_days d WHERE d.game = ${game} AND d.market = ${market} AND d.day = ${day}::date AND d.out_at IS NULL`;
+  const [item] = r?.payload ? await poolItems([{ game: game.replace('-', '_'), item_id: itemId, difficulty: '', enabled: true, payload: r.payload, tags: [], created_at: r.made, total: 1 }]) : [];
   return item ? { ...item, id: itemId, tags: [`The day of ${market.toUpperCase()}`] } : null;
 }
 

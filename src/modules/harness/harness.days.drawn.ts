@@ -19,6 +19,7 @@ import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { buildCountryPairs } from './harness.days.pairs.countries.js';
 import { TOP_TEN } from './harness.days.top10.js';
+import { buildCountryTop10 } from './harness.days.top10.countries.js';
 import { NEW_MAKERS } from './harness.days.new.js';
 import { byNewGame } from '../games/new-games.js';
 import { listOf, noteLists, playersList } from './harness.lists.js';
@@ -266,6 +267,11 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
   if (game === 'shared-player') {
     const days = await buildMade(game, by, now);
     await buildCountryPairs(by, now).catch((err: unknown) => logger.error({ err }, 'Pairs of the countries could not be made for Played for Both'));
+    return days;
+  }
+  if (game === 'tenable') {
+    const days = await buildMade(game, by, now);
+    await buildCountryTop10(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for Top 10'));
     return days;
   }
   if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);

@@ -7,6 +7,7 @@ import { factsInUse, type DayMaker, type Held } from './harness.days.facts.js';
 import { minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceReleases, raceWrongNow } from './harness.days.race.js';
 import { holdCountryPairs } from './harness.days.pairs.countries.js';
+import { holdCountryTop10 } from './harness.days.top10.countries.js';
 import { ownGame } from './harness.days.own.js';
 import { firstOpenDay, georgiaDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 import { faultWords, isFactGame, saidOf } from './harness.fact-days.js';
@@ -24,8 +25,8 @@ import { listInUse, listOf } from './harness.lists.js';
 // Who Am I? and Darts 501 have no maker here: their days keep everything but what is wrong (harness.days.own.ts). What only the
 // football database knows its machine says every night (harness.fact-days.ts).
 //
-// The pairs of a country in Played for Both are looked at in the same night, under the same switch and after the same looks, but nobody
-// has to ask: such a day is taken out or made anew at once, for the world's day stands behind it (holdCountryPairs).
+// The countries' own days (Played for Both, Top 10) are looked at in the same night, under the same switch and after the same looks, but nobody
+// has to ask: such a day is taken out or made anew at once, for the world's day stands behind it (holdCountryDays).
 //
 // `now` is given by tests only. Without it every step reads the clock itself, also inside the transaction that changes a
 // day: what began before midnight must not change what is tomorrow by then.
@@ -393,19 +394,26 @@ export const hurtDays = {
   },
 };
 
-/** The look at the countries' pairs, in the same record as the games' but none of them: no game waits for it. */
-const COUNTRIES = 'shared-player.countries';
+/** The looks at the countries' days, in the same record as the games' but none of them: no game waits for one. */
+const COUNTRIES: ReadonlyArray<{ key: string; hold: (most: number, now?: Date) => Promise<{ days: number } | null> }> = [
+  { key: 'shared-player.countries', hold: holdCountryPairs }, { key: 'tenable.countries', hold: holdCountryTop10 },
+];
 async function countriesTonight(at: Date, now?: Date): Promise<void> {
   const seen = await looks(sql);
-  if (inNight(seen[COUNTRIES]?.at, at) || failedLately(seen[COUNTRIES]?.failed, at) || lacking(seen, at) || (await tooMany(sql, now))) return;
-  try {
-    const held = await holdCountryPairs(await mostAtOnce(sql), now);
-    if (!held) return;
-    await noteLook(sql, COUNTRIES, { at: at.toISOString(), days: held.days, failed: '' });
-    logger.info(held, 'Pairs of the countries held against the facts of today');
-  } catch (err) {
-    await noteLook(sql, COUNTRIES, { failed: at.toISOString() });
-    throw err;
+  if (lacking(seen, at)) return;
+  const next = COUNTRIES.filter(({ key }) => !inNight(seen[key]?.at, at) && !failedLately(seen[key]?.failed, at));
+  if (next.length === 0 || (await tooMany(sql, now))) return;
+  const most = await mostAtOnce(sql);
+  for (const { key, hold } of next) {
+    try {
+      const held = await hold(most, now);
+      if (!held) continue;
+      await noteLook(sql, key, { at: at.toISOString(), days: held.days, failed: '' });
+      logger.info({ key, ...held }, 'Days of the countries held against the facts of today');
+    } catch (err) {
+      await noteLook(sql, key, { failed: at.toISOString() });
+      logger.warn({ err, key }, 'Days of the countries could not be held against the facts');
+    }
   }
 }
 

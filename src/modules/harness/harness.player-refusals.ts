@@ -42,7 +42,7 @@ async function placeOf(tx: Db, r: Report): Promise<{ games: string[]; board: str
   const day = r.place === 'daily' && /^\d{4}-\d{2}-\d{2}$/.test(r.context) ? DAYS[r.game] : undefined;
   if (!day) return null;
   // Whoever had a country's own board that day has a run that says so.
-  const runs = r.game === 'grid-daily' ? 'grid_daily_runs' : r.game === 'shared-player' ? 'shared_player_runs' : null;
+  const runs = ({ 'grid-daily': 'grid_daily_runs', 'shared-player': 'shared_player_runs', tenable: 'tenable_runs' } as Record<string, string>)[r.game];
   const [own] = runs && (r.user_id || r.guest_id) ? await tx<Array<{ content: unknown }>>`
     SELECT d.content FROM ${tx(runs)} g JOIN daily_country_days d ON d.game = ${r.game} AND d.market = g.market AND d.day = g.day
      WHERE g.day = ${r.context}::date AND ${r.user_id ? tx`g.user_id = ${r.user_id}::uuid` : tx`g.guest_id = ${r.guest_id}::uuid`}` : [];
@@ -51,7 +51,7 @@ async function placeOf(tx: Db, r: Report): Promise<{ games: string[]; board: str
   if (home) return board([day.game], pairOf(home));
   // The world's day may have been changed since: then the old one stands beside the country's.
   const kept = own && at(own.content, 'beside');
-  const [row] = own && r.game === 'grid-daily' ? [own] : kept ? [{ content: kept }] : await tx<Array<{ content: unknown }>>`SELECT ${tx(day.column)} AS content FROM ${tx(day.table)} WHERE day = ${r.context}::date`;
+  const [row] = own && r.game !== 'shared-player' ? [own] : kept ? [{ content: kept }] : await tx<Array<{ content: unknown }>>`SELECT ${tx(day.column)} AS content FROM ${tx(day.table)} WHERE day = ${r.context}::date`;
   return row ? board([day.game], day.boards(row.content, r.round)) : null;
 }
 

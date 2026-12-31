@@ -3,7 +3,7 @@ const TOP = 6;
 /** Function names are code; one that does not look like it (a computed name) is not written down. */
 const CODE_NAME = /^[\w$.<> ]{1,80}$/;
 /** A file of code on this server or a part of Node itself; a module made of text or an address with a query is not written down. */
-const CODE_FILE = /^(?:node:[\w/]+|(?:file:\/\/)?\/[\w@.+/ -]+\.[cm]?[jt]s)$/;
+const CODE_FILE = /^(?:node:[\w/-]+|(?:file:\/\/)?\/[\w@.+/ -]+\.[cm]?[jt]s)$/;
 
 /** One frame, "name|file|line". Null for the engine's own frames and those of the question itself, which have no file. */
 export function place(frame: string): { text: string; own: boolean } | null {

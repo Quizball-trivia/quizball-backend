@@ -17,7 +17,7 @@ const WHERE = `(() => {
   const limit = Error.stackTraceLimit, hook = Error.prepareStackTrace;
   try {
     Error.stackTraceLimit = 60;
-    Error.prepareStackTrace = (_, frames) => frames.map((f) => (f.getFunctionName() || '').split('|').join('@').split('\\n').join('@') + '|' + (f.getFileName() || '') + '|' + f.getLineNumber()).join('\\n');
+    Error.prepareStackTrace = (_, frames) => frames.map((f) => (f.getFunctionName() || '').split('|').join('@').split('\\n').join('@') + '|' + (f.getFileName() || '').split('|').join('@').split('\\n').join('@') + '|' + f.getLineNumber()).join('\\n');
     return String(new Error().stack);
   } catch { return ''; } finally { Error.prepareStackTrace = hook; Error.stackTraceLimit = limit; }
 })()`;

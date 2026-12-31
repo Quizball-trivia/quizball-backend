@@ -114,6 +114,11 @@ const configSchema = z.object({
     .enum(["true", "false", "1", "0", ""])
     .default("true")
     .transform((val) => val !== "false" && val !== "0"),
+  /** Names what fills the memory. Off: each of its three reports holds the server up for one full memory clean-up. */
+  MEMORY_RECORDER_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
   DB_WATCHDOG_ENABLED: z
     .enum(["true", "false", "1", "0", ""])
     .default("true")

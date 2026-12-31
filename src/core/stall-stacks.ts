@@ -4,7 +4,7 @@ const TOP = 6;
 const CODE_NAME = /^[\w$.<> ]{1,80}$/;
 
 /** One frame, "name|file|line". Null for the engine's own frames and those of the question itself, which have no file. */
-function place(frame: string): { text: string; own: boolean } | null {
+export function place(frame: string): { text: string; own: boolean } | null {
   const [name, file, line] = frame.split('|');
   if (!file) return null;
   return {

@@ -394,6 +394,15 @@ export const localDesk = {
    * Decision 4 (<= 10 ms): reads ONLY prepared tables (`harness.local_desk_cards` page of 20
    * + `harness.local_desk_summaries` + policies + orders). Zero heavy computation on the game server.
    */
+  /** How many questions wait for this editor, of all countries: what `read` counts as open. */
+  async waiting(actor: LocalDeskActor): Promise<number> {
+    const ordered = await mayOrder(actor);
+    const [row] = await sql<Array<{ n: number }>>`
+      SELECT count(*)::int AS n FROM harness.local_desk_cards c WHERE c.out_at IS NULL AND NOT c.has_failed ${ordered ? sql`` : sql`AND c.order_id IS NULL`}
+         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.member_id = ${actor.id})`;
+    return row!.n;
+  },
+
   async read(actorInput: LocalDeskActor | null | undefined, query: Partial<LocalDeskReadQuery> = {}) {
     await assertEnabled();
     const actor = assertActor(actorInput);

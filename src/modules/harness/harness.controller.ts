@@ -31,6 +31,8 @@ import { transfers, type TransfersQuery, type TransfersReport } from './harness.
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { countries } from './harness.countries.js';
 import { localDesk, type LocalDeskActor } from './harness.local-desk.js';
+import { editorPages, type EditorAnswerBody, type EditorGoalBody, type EditorPage } from './harness.editor-pages.js';
+import { editorRights, type EditorRights } from './local-editor.js';
 import {
   localDeskEditorsService,
   type LocalDeskEditorAddBody,
@@ -540,10 +542,28 @@ export const harnessController = {
   },
   /** HQ -> Local content (Tato's desk): access probe, fast prepared read, review/undo, orders, and ideas. */
   async localDeskMe(req: Request, res: Response): Promise<void> {
-    res.json({
-      localEditor: true,
-      role: req.user?.role === 'admin' ? 'admin' : 'local_editor',
-    });
+    const admin = req.user?.role === 'admin';
+    // (Goals and answers have pages of their own for admins.)
+    const rights = admin ? { desk: true, goals: false, answers: false } : await editorRights(req.user?.id);
+    res.json({ localEditor: true, role: admin ? 'admin' : 'local_editor', rights, waiting: await editorPages.waiting(rights, localDeskActor(req)!) });
+  },
+  async editorGoals(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.goals(localDeskActor(req)!));
+  },
+  async editorDecideGoal(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideGoal((req.validated.params as IdParam).id, req.validated.body as EditorGoalBody, localDeskActor(req)!));
+  },
+  async editorAnswers(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.answers(localDeskActor(req)!));
+  },
+  async editorDecideDoubt(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideDoubt((req.validated.params as IdParam).id, req.validated.body as EditorAnswerBody, localDeskActor(req)!));
+  },
+  async editorDecideRefused(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideRefused((req.validated.params as IdParam).id, req.validated.body as EditorAnswerBody, localDeskActor(req)!));
+  },
+  editorUndo: (page: EditorPage) => async (req: Request, res: Response): Promise<void> => {
+    res.json(await editorPages.undo(page, (req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)!));
   },
   async localDeskRead(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.read(localDeskActor(req), (req.validated?.query ?? {}) as LocalDeskReadQuery));
@@ -581,6 +601,11 @@ export const harnessController = {
     if (!actorId) throw new AuthorizationError('Authentication required');
     const result = await localDeskEditorsService.add(req.validated.body as LocalDeskEditorAddBody, actorId);
     res.status(result.alreadyActive ? 200 : 201).json(result);
+  },
+  async localDeskEditorsRights(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    res.json(await localDeskEditorsService.setRights((req.validated.params as LocalDeskEditorParam).userId, req.validated.body as EditorRights, actorId));
   },
   async localDeskEditorsDisable(req: Request, res: Response): Promise<void> {
     const actorId = userId(req);

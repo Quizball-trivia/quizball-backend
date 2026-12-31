@@ -469,6 +469,24 @@ export const goalBoards = {
     }) as Promise<{ state: string }>;
   },
 
+  waitingCount: async (): Promise<number> => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.goal_boards WHERE state = 'waiting'`)[0]!.n,
+  /** One board whole, to be put back as it was (putBack). */
+  async asItIs(id: string): Promise<{ row: J; at: string; title: string }> {
+    const [r] = await sql<Array<{ row: J; updated_at: Date; title: string }>>`SELECT to_jsonb(b) AS row, b.updated_at, g.scorer || ', ' || g.match_label AS title FROM harness.goal_boards b JOIN goal_choreographies g ON g.id = b.goal_id WHERE b.id = ${id}`;
+    if (!r) throw new NotFoundError('This goal is not here any more.');
+    return { row: r.row, at: r.updated_at.toISOString(), title: r.title };
+  },
+  /** Takes a person's own word back: the goal waits again, as it did (`was`: asItIs before it). `at`: when their word was written; whatever changed since stops it. */
+  async putBack(id: string, word: string, was: J, at: string, by: string): Promise<void> {
+    if (word === 'yes') await goalBoards.undo(id, at, by);
+    const back = await sql`
+      UPDATE harness.goal_boards b SET state = 'waiting', clip = w.clip, said = w.said, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, decided_by = w.decided_by, decided_at = w.decided_at, job_id = NULL, updated_at = now()
+        FROM jsonb_populate_record(NULL::harness.goal_boards, ${json(sql, was)}) w
+       WHERE b.id = ${id} AND b.decided_by = ${by} AND b.state = ${word === 'yes' ? 'undone' : word === 'no' ? 'refused' : 'draw'} AND b.job_id IS NULL AND (${word === 'yes'} OR date_trunc('milliseconds', b.updated_at) = ${at}::text::timestamptz)
+         AND NOT EXISTS (SELECT 1 FROM harness.goal_boards o WHERE o.goal_id = b.goal_id AND o.id <> b.id AND o.state = ANY(${[...GOAL_STEPS, 'waiting', 'live']}::text[]))`;
+    if (back.count === 0) throw new ConflictError(word === 'again' ? 'It is being drawn again already.' : CHANGED);
+  },
+
   /** Everything the page shows: how the stock stands, and the goals on their way, waiting first. */
   async view(): Promise<GoalsView> {
     const [cards, goals] = await Promise.all([

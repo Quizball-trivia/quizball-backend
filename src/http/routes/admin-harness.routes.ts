@@ -64,6 +64,7 @@ import {
   itemParamSchema,
   localDeskEditorAddBodySchema,
   localDeskEditorParamSchema,
+  localDeskEditorRightsBodySchema,
   policyKeyParamSchema,
   setDirectionBodySchema,
   marksQuerySchema,
@@ -200,6 +201,7 @@ router.post('/show/:id/approve', validate({ params: idParamSchema, body: approve
 // Admin-only management of Local Desk editors (mounted behind requireRole('admin') so editors always get 403).
 router.get('/local-desk-editors', harnessController.localDeskEditorsList);
 router.post('/local-desk-editors', validate({ body: localDeskEditorAddBodySchema }), harnessController.localDeskEditorsAdd);
+router.put('/local-desk-editors/:userId/rights', validate({ params: localDeskEditorParamSchema, body: localDeskEditorRightsBodySchema }), harnessController.localDeskEditorsRights);
 router.delete('/local-desk-editors/:userId', validate({ params: localDeskEditorParamSchema }), harnessController.localDeskEditorsDisable);
 
 export { router as adminHarnessRoutes };

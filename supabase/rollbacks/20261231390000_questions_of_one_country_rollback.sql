@@ -14,4 +14,9 @@ DO $$ BEGIN
   END IF;
 END $$;
 COMMIT;
+-- Reads the whole bank, and players go on meanwhile (SHARE UPDATE EXCLUSIVE). Not done in time: run these four lines again.
+BEGIN;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '60s';
 ALTER TABLE public.questions VALIDATE CONSTRAINT questions_visibility_check;
+COMMIT;

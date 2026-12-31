@@ -133,6 +133,18 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     expect([...new Set(shown)]).toEqual(expect.arrayContaining(['/api/v1/questions', '/api/v1/categories']));
   }, 240_000);
 
+  it('the category they stand in is not there for a player who asks for it by id; an ordinary one is', async () => {
+    const [own] = await sql<Array<{ id: string }>>`SELECT id FROM categories WHERE slug = 'local-football-ge'`;
+    for (const token of ['player', undefined]) {
+      const res = await server.send({ method: 'GET', path: `/api/v1/categories/${own!.id}`, token });
+      expect(res.status).toBe(404);
+      expect(res.text).not.toMatch(/local-football|Local football/);
+      expect((await server.send({ method: 'GET', path: `/api/v1/categories/${category}`, token })).status).toBe(200);
+    }
+    const { categoriesService } = await import('../../src/modules/categories/index.js');
+    expect((await categoriesService.getById(own!.id, { all: true })).id).toBe(own!.id);
+  });
+
   it('Money Drop and the other games that deal from the bank deal none of them', async () => {
     const dealt: string[] = [];
     const deal = async (path: string, body: Record<string, unknown> = {}) => { const r = await server.send({ method: 'POST', path, token: 'player', body }); dealt.push(`${path} ${r.status}`); expect(clean(r.text), path).toBe(true); return r; };

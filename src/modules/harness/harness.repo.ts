@@ -327,7 +327,8 @@ export const harnessRepo = {
   },
 
   /** An order for one country, or for everybody: its briefs land together or not at all. */
-  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string | null; forGame: string; by: string }): Promise<string> {
+  /** `localGame`: for the players of `market` alone, in that solo game. */
+  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string | null; forGame: string; localGame?: string; by: string }): Promise<string> {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [{ id: orderId }] = await tx<[{ id: string }]>`SELECT gen_random_uuid() AS id`;
@@ -629,14 +630,17 @@ export function slugify(name: string): string {
     .slice(0, 60);
 }
 
+/** A brief (harness.briefs) nobody writes questions for at this moment. */
+export const notWritten = sql`NOT EXISTS (SELECT 1 FROM harness.jobs w WHERE w.brief_id = briefs.id AND w.kind = 'make' AND w.status = 'running')`;
 /**
  * Cancels the open briefs matching `where` and their unfinished planning and
  * writing jobs (leases cleared, so late results are refused): no new questions
  * are made for them. Questions already written finish their checks and are
  * published as usual; they are valid questions either way.
+ * `notWriting`: one that somebody writes for right now is left to finish.
  */
-export async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): Promise<number> {
-  const briefs = await tx<Array<{ id: string }>>`UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE ${where} AND status = 'open' RETURNING id`;
+export async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string, { notWriting = false }: { notWriting?: boolean } = {}): Promise<number> {
+  const briefs = await tx<Array<{ id: string }>>`UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE ${where} AND status = 'open' ${notWriting ? sql`AND ${notWritten}` : sql``} RETURNING id`;
   const ids = briefs.map((b) => b.id);
   if (ids.length)
     await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`cancelled by ${by}`}, lease_owner = NULL, lease_token = NULL, lease_until = NULL

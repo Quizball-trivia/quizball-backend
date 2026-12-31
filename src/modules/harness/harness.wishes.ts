@@ -65,6 +65,8 @@ export interface WishOffer {
   markets: ReadonlyArray<{ market: string; left: number | null }> | null;
   /** What it means in this game, or why nothing can be asked. */
   says: string;
+  /** What is asked for one country goes to its players alone, into a place of its own: there is no category to choose. */
+  alone?: true;
 }
 const PEOPLE: WishOffer = { kind: 'people', order: null, unit: ['footballer', 'footballers'], amounts: [5, 10, 20], words: true, markets: null, says: 'Agents look for footballers who fit, write the clues and check them. They go into the next free days, among others.' };
 const WRITTEN: Omit<WishOffer, 'order' | 'says'> = { kind: 'questions', unit: ['question', 'questions'], amounts: [10, 20, 40], words: true, markets: null };
@@ -105,7 +107,8 @@ async function leftNow(): Promise<Map<string, Map<string, number>>> {
 
 /** Pure: what can be asked for in a game. `store`: HQ stores its days now. */
 export function offerFor(game: string, leftOf: ReadonlyMap<string, ReadonlyMap<string, number>>, store: (game: string) => boolean): WishOffer {
-  if (QUESTIONS[game]) return { ...WRITTEN, order: QUESTIONS[game]!, says: 'Agents write them, check every fact and put them into 12 languages. They reach the game the same day or the next.' };
+  if (QUESTIONS[game]) return { ...WRITTEN, order: QUESTIONS[game]!, says: 'Agents write them, check every fact and put them into 12 languages. They reach the game the same day or the next.',
+    ...(game === 'daily-challenges' && { alone: true as const, says: 'Agents write them, check every fact and put them into 12 languages. For all countries they reach the game the same day or the next. For one country only its players get them, in Money Drop, once somebody has said yes to them on the Local page.' }) };
   if (game === 'pistas' && store(game)) return PEOPLE;
   const days = DAYS[game];
   const none = (says: string): WishOffer => ({ kind: null, order: null, unit: ['day', 'days'], amounts: [], words: false, markets: [], says });
@@ -242,6 +245,8 @@ export const contentWishes = {
     if (market === undefined) throw new NotFoundError('Country not found');
     if (offer.words && (body.about ?? '').length < 3) throw new ValidationError('Say in a few words what it should be about.', { field: 'about' });
     if (offer.kind === 'questions') {
+      // A country's questions for the solo games are for its players alone.
+      if (market && body.game === 'daily-challenges') return orderAsked({ ...(await countryOrders.createLocal(market.code, { about: body.about!, count: body.amount, difficulty: body.difficulty }, userId)), market: market.code });
       const order = await countryOrders.create(market?.code ?? null, { about: body.about!, game: offer.order!, count: body.amount, difficulty: body.difficulty, ...(body.categoryId && { categoryId: body.categoryId }) }, userId);
       return orderAsked({ ...order, market: market?.code ?? null });
     }

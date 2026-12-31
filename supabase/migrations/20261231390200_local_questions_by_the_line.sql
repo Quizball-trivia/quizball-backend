@@ -1,8 +1,9 @@
 -- Questions for one country come from the ordinary line. An order of the local desk is a brief like any other, with the solo
 -- game it is for; the same agents plan, write, check and translate it. Only its end is different: the question goes into the
 -- bank as 'local', and with it the row that names its country and game and the card for whoever looks at it.
--- Locks: harness.briefs and harness.local_desk_orders ACCESS EXCLUSIVE for the new column and rule (both small, no player
--- reads them); public.categories ROW EXCLUSIVE for eleven new rows. Functions take none.
+-- Locks: harness.briefs, harness.local_desk_orders, harness.content_marks and harness.local_desk_cards ACCESS EXCLUSIVE for new
+-- columns and rules (all small, no player reads them; the cards are written anew, some two thousand); public.categories ROW
+-- EXCLUSIVE for eleven new rows; public.questions and question_payloads are only read. Functions take none.
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
@@ -12,7 +13,9 @@ ALTER TABLE harness.briefs
   -- An editor's subject and note together, with the country before them.
   DROP CONSTRAINT briefs_topic_check,
   ADD CONSTRAINT briefs_topic_check CHECK (length(topic) <= 800),
-  ADD CONSTRAINT briefs_local_has_a_country CHECK (local_game IS NULL OR (local_game IN ('moneyDrop') AND market IS NOT NULL AND order_id IS NOT NULL));
+  ADD CONSTRAINT briefs_local_has_a_country CHECK (local_game IS NULL OR (local_game IN ('moneyDrop') AND market IS NOT NULL AND order_id IS NOT NULL)),
+  -- What is ordered for the solo games of one country never comes out for everybody.
+  ADD CONSTRAINT briefs_daily_of_a_country CHECK (for_game IS DISTINCT FROM 'daily-challenges' OR market IS NULL OR local_game IS NOT NULL) NOT VALID;
 COMMENT ON COLUMN harness.briefs.local_game IS 'Its questions are for the players of `market` alone, in this solo game (a daily''s own key). Null: for everybody.';
 
 -- 'line': the ordinary line has it, and how far it is follows from its briefs. Nothing of the desk's own queue touches it.
@@ -30,6 +33,53 @@ SELECT 'local-football-' || c.code,
   FROM (VALUES ('ge', 'Georgia'), ('tr', 'Turkey'), ('uk', 'United Kingdom'), ('de', 'Germany'), ('es', 'Spain'), ('it', 'Italy'), ('fr', 'France'), ('br', 'Brazil'), ('pt', 'Portugal'), ('ar', 'Argentina'), ('nl', 'Netherlands')) AS c (code, name)
  WHERE EXISTS (SELECT 1 FROM public.markets m WHERE m.code = c.code)
 ON CONFLICT (slug) DO NOTHING;
+
+-- ── what a person sees ─────────────────────────────────────────────────────
+-- A text in a language, else in English, without the spaces around it.
+CREATE FUNCTION harness.text_in(p_text jsonb, p_lang text) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+  SELECT coalesce(nullif(CASE WHEN jsonb_typeof(p_text -> p_lang) = 'string' THEN btrim(p_text ->> p_lang, b.lank) END, ''), CASE WHEN jsonb_typeof(p_text -> 'en') = 'string' THEN btrim(p_text ->> 'en', b.lank) END, '')
+    FROM (SELECT U&' \0009\000A\000B\000C\000D\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF' AS lank) AS b
+$$;
+CREATE FUNCTION harness.texts_in(p_list jsonb, p_key text, p_lang text) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+  SELECT coalesce(jsonb_agg(x.t ORDER BY x.n) FILTER (WHERE x.t <> ''), '[]')
+    FROM (SELECT harness.text_in(CASE WHEN p_key IS NULL THEN o ELSE o -> p_key END, p_lang) AS t, n FROM jsonb_array_elements(CASE jsonb_typeof(p_list) WHEN 'array' THEN p_list ELSE '[]' END) WITH ORDINALITY AS a (o, n)) AS x
+$$;
+
+-- A question as its card at the local desk shows it, in one language: the question, its options and the right one. The same as
+-- buildPlayerPreview (harness.local-desk.pure.ts), which the older cards were made with.
+CREATE FUNCTION harness.local_card_text(p_prompt jsonb, p_payload jsonb, p_lang text) RETURNS jsonb
+LANGUAGE sql IMMUTABLE SET search_path = '' AS $$
+  SELECT CASE p_payload ->> 'type'
+    WHEN 'mcq_single' THEN jsonb_build_object('heading', CASE p_lang WHEN 'ka' THEN 'ფულის წვეთი' ELSE 'Money Drop' END, 'prompt', harness.text_in(p_prompt, p_lang), 'options', harness.texts_in(p_payload -> 'options', 'text', p_lang),
+      'expected', coalesce((SELECT harness.text_in(o -> 'text', p_lang) FROM jsonb_array_elements(CASE jsonb_typeof(p_payload -> 'options') WHEN 'array' THEN p_payload -> 'options' ELSE '[]' END) WITH ORDINALITY AS a (o, n) WHERE o -> 'is_correct' = 'true'::jsonb ORDER BY n LIMIT 1), ''))
+    WHEN 'career_path' THEN jsonb_build_object('heading', CASE p_lang WHEN 'ka' THEN 'გამოიცანი ფეხბურთელი' ELSE 'Guess the footballer' END, 'steps', harness.texts_in(p_payload -> 'clubs', NULL, p_lang), 'expected', harness.text_in(p_payload -> 'display_answer', p_lang))
+    WHEN 'missing_xi' THEN jsonb_strip_nulls(jsonb_build_object('heading', btrim(harness.text_in(p_payload -> 'team', p_lang) || ' v ' || harness.text_in(p_payload -> 'opponent', p_lang)), 'subheading', nullif(harness.text_in(p_payload -> 'match_label', p_lang), ''),
+      'prompt', CASE p_lang WHEN 'ka' THEN 'გამოიცანი გამოტოვებული ფეხბურთელი' ELSE 'Name the missing starter' END, 'slots', harness.texts_in(p_payload -> 'slots', 'name', p_lang),
+      'expected', (SELECT coalesce(string_agg(t, ', ' ORDER BY n), '') FROM jsonb_array_elements_text(harness.texts_in(p_payload -> 'slots', 'name', p_lang)) WITH ORDINALITY AS a (t, n))))
+    WHEN 'countdown_list' THEN (SELECT jsonb_build_object('heading', coalesce(nullif(harness.text_in(p_payload -> 'prompt', p_lang), ''), harness.text_in(p_prompt, p_lang)), 'subheading', g.n || CASE p_lang WHEN 'ka' THEN ' სწორი პასუხი' ELSE ' accepted answers' END,
+      'listSample', g.names, 'expected', g.n || CASE p_lang WHEN 'ka' THEN ' სწორი პასუხი' ELSE ' accepted entries' END) FROM (SELECT names, jsonb_array_length(names) AS n FROM harness.texts_in(p_payload -> 'answer_groups', 'display', p_lang) AS names) AS g)
+    ELSE jsonb_build_object('heading', harness.text_in(p_prompt, p_lang), 'expected', '') END
+$$;
+CREATE FUNCTION harness.local_seen_hash(p_en jsonb, p_ka jsonb) RETURNS text
+LANGUAGE sql IMMUTABLE SET search_path = '' AS $$ SELECT md5(p_en::text || p_ka::text) $$;
+-- The text of a question as it is now, in the bank or on the desk's own shelf.
+CREATE FUNCTION harness.local_text_now(p_question uuid) RETURNS text
+LANGUAGE sql STABLE SET search_path = '' AS $$
+  SELECT harness.local_seen_hash(harness.local_card_text(t.prompt, t.payload, 'en'), harness.local_card_text(t.prompt, t.payload, 'ka'))
+    FROM (SELECT q.prompt, p.payload FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id WHERE q.id = p_question
+          UNION ALL SELECT d.prompt, jsonb_build_object('type', 'mcq_single', 'options', d.options) FROM harness.local_desk_questions d WHERE d.id = p_question) AS t LIMIT 1
+$$;
+
+-- Which text somebody's word is about. Null: said on a server from before this, and a "good" without it opens nothing.
+ALTER TABLE harness.content_marks ADD COLUMN text_seen text CHECK (text_seen ~ '^[0-9a-f]{32}$');
+-- The cards show the text of now from here on (20261231390250 keeps them so), and carry what it is known by.
+UPDATE harness.local_desk_cards c SET preview_en = harness.local_card_text(q.prompt, p.payload, 'en'), preview_ka = harness.local_card_text(q.prompt, p.payload, 'ka')
+  FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id WHERE q.id = c.question_id;
+UPDATE harness.local_desk_cards c SET preview_en = harness.local_card_text(d.prompt, d.payload, 'en'), preview_ka = harness.local_card_text(d.prompt, d.payload, 'ka')
+  FROM (SELECT id, prompt, jsonb_build_object('type', 'mcq_single', 'options', options) AS payload FROM harness.local_desk_questions) d WHERE d.id = c.question_id;
+ALTER TABLE harness.local_desk_cards ADD COLUMN text_hash text GENERATED ALWAYS AS (harness.local_seen_hash(preview_en, preview_ka)) STORED;
 
 -- ── who may get it ─────────────────────────────────────────────────────────
 -- The gate of a country (policy local_desk.gate.<country>): 'spot_check' only when it says exactly that. Missing, unknown or
@@ -54,7 +104,8 @@ $$;
 
 -- THE one place that says whether players of a country may get a question in a solo game: whoever shows or deals one asks here.
 -- It passed the ordinary checks, is in the bank and not taken out, for everybody or for this country; and then the gate:
--- a person's last word is "good", or, on spot_check, no person's last word is against it and nobody's doubt is open.
+-- a person's last word is "good", or, on spot_check, no person's last word is against it and nobody's doubt is open. A "good"
+-- is for the text that person saw: once the question, an option or the right answer is another one, it is no word any more.
 CREATE FUNCTION harness.local_item_open(p_game text, p_country text, p_question uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = '' AS $$
   WITH there AS (
@@ -64,7 +115,8 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
         OR EXISTS (SELECT 1 FROM harness.local_desk_questions d JOIN harness.local_desk_cards c ON c.question_id = d.id AND c.market = d.country AND c.challenge_type = d.game AND c.out_at IS NULL
                     WHERE d.id = p_question AND d.game = p_game AND d.country = p_country AND d.state = 'ready') AS yes),
   word AS (
-    SELECT (SELECT m.mark FROM harness.content_marks m WHERE m.game = 'local-' || p_game AND m.shelf = 'home:' || p_country AND m.item_id = p_question::text ORDER BY m.marked_at DESC, m.mark LIMIT 1) AS last)
+    SELECT (SELECT m.mark FROM harness.content_marks m WHERE m.game = 'local-' || p_game AND m.shelf = 'home:' || p_country AND m.item_id = p_question::text
+               AND (m.mark <> 'good' OR m.text_seen = harness.local_text_now(p_question)) ORDER BY m.marked_at DESC, m.mark LIMIT 1) AS last)
   SELECT there.yes AND CASE harness.local_gate(p_country)
            WHEN 'spot_check' THEN coalesce(word.last, 'good') = 'good' AND NOT harness.question_in_doubt(p_question)
            ELSE coalesce(word.last, '') = 'good' END
@@ -106,6 +158,12 @@ BEGIN
   IF it.id IS NULL OR it.stage <> 'approved' OR it.version IS DISTINCT FROM p_version THEN RETURN; END IF;
   SELECT * INTO b FROM harness.briefs WHERE id = it.brief_id;
   v_local := b.local_game IS NOT NULL;
+  -- Questions are released as drafts now: one for a country has no place to wait among those. It stays as it is, says why, and
+  -- goes in by itself when they are released again.
+  IF v_local AND p_status = 'draft' THEN
+    UPDATE harness.items SET updated_at = now(), last_issues = '[{"code": "release-is-draft", "path": "release", "message": "classic.release_status is \"draft\". A question for one country waits until it is \"published\"."}]' WHERE id = it.id;
+    RETURN;
+  END IF;
 
   -- The question carries its item's id. A draft with that id was left by a release that was cut off, maybe before the item
   -- was written anew: it gets the words that passed the checks. One that is in the game or was taken out stays as it is.
@@ -132,7 +190,7 @@ BEGIN
     it.id, 'approved', it.version,
     -- Taken out by a person: the item is not in the game either.
     CASE WHEN found = 'archived' THEN 'retired' WHEN p_status = 'published' OR found = 'published' THEN 'live' ELSE 'approved' END,
-    jsonb_build_object('question_id', it.id));
+    jsonb_build_object('question_id', it.id) || CASE WHEN v_local THEN '{"last_issues": []}'::jsonb ELSE '{}' END);
 END;
 $$;
 
@@ -142,14 +200,13 @@ CREATE FUNCTION harness.local_item_filed(it harness.items, b harness.briefs, p_p
 LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
   v_about text := left(coalesce(nullif(btrim(regexp_replace(coalesce(b.topic, ''), '^For players in [^:]+: ', '')), ''), 'Ordered for this country'), 500);
-  v_right jsonb := (SELECT o -> 'text' FROM jsonb_array_elements(p_payload -> 'options') AS o WHERE o -> 'is_correct' = 'true'::jsonb LIMIT 1);
   v_claim jsonb := (SELECT c FROM jsonb_array_elements(CASE jsonb_typeof(it.sources) WHEN 'array' THEN it.sources ELSE '[]' END) AS c WHERE jsonb_typeof(c -> 'sources') = 'array' AND jsonb_array_length(c -> 'sources') > 0 LIMIT 1);
   v_url text := coalesce(v_claim -> 'sources' ->> 0, '');
 BEGIN
   INSERT INTO public.daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES (b.local_game, b.market, it.id, v_about, now())
   ON CONFLICT DO NOTHING;
   INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, order_id, difficulty, all_passed, preview_en, preview_ka, proof, checks)
-  SELECT b.local_game, b.market, it.id, b.order_id, it.difficulty, true, p.by_lang -> 'en', p.by_lang -> 'ka',
+  SELECT b.local_game, b.market, it.id, b.order_id, it.difficulty, true, harness.local_card_text(p_prompt, p_payload, 'en'), harness.local_card_text(p_prompt, p_payload, 'ka'),
          jsonb_build_object('quote', coalesce(v_claim ->> 'claim', ''), 'sourceTitle', coalesce(substring(v_url FROM '^https?://(?:www\.)?([^/]+)'), ''), 'sourceUrl', v_url, 'said', true),
          jsonb_build_array(
            jsonb_build_object('key', 'a', 'state', 'passed', 'detail', 'The Fact Checker looked it up on the web'),
@@ -158,9 +215,6 @@ BEGIN
            jsonb_build_object('key', 'd', 'state', 'passed', 'detail', 'Held against every question players are asked'),
            jsonb_build_object('key', 'e', 'state', 'passed', 'detail', 'is a guess'),
            jsonb_build_object('key', 'f', 'state', 'passed', 'detail', 'Written in 12 languages and checked'))
-    FROM (SELECT jsonb_object_agg(l, jsonb_build_object('heading', CASE l WHEN 'ka' THEN 'ფულის წვეთი' ELSE 'Money Drop' END, 'prompt', p_prompt ->> l,
-                   'options', (SELECT jsonb_agg(o -> 'text' ->> l ORDER BY n) FROM jsonb_array_elements(p_payload -> 'options') WITH ORDINALITY AS x (o, n)), 'expected', v_right ->> l)) AS by_lang
-            FROM unnest(ARRAY['en', 'ka']) AS l) AS p
   ON CONFLICT DO NOTHING;
 END $$;
 
@@ -168,7 +222,7 @@ DO $$
 DECLARE
   f regprocedure;
 BEGIN
-  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace AND p.proname IN ('local_gate', 'question_in_doubt', 'local_item_open', 'local_item_filed') LOOP
+  FOR f IN SELECT p.oid::regprocedure FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace AND p.proname IN ('text_in', 'texts_in', 'local_card_text', 'local_seen_hash', 'local_text_now', 'local_gate', 'question_in_doubt', 'local_item_open', 'local_item_filed') LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', f);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', f);
   END LOOP;

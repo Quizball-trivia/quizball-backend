@@ -1,6 +1,7 @@
 -- Undoes 20261231390200_local_questions_by_the_line.sql. Set local_desk.orders_on to "off" first, and run this before the
 -- rollbacks of the two files before it. What is under way for one country is stopped before the line forgets that it was: it
--- would come out for everybody. Questions that are in the bank stay there, out of every game, and their cards go.
+-- would come out for everybody. The same goes for one that was turned down: "Use it" would bring it back. Questions that are in
+-- the bank for good stay there, out of every game, and their cards go.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
@@ -8,8 +9,10 @@ SET LOCAL statement_timeout = '30s';
 UPDATE harness.jobs j SET status = 'cancelled', finished_at = now(), error = 'local orders were taken back', lease_owner = NULL, lease_token = NULL, lease_until = NULL
  WHERE j.status IN ('queued', 'running') AND (j.brief_id IN (SELECT id FROM harness.briefs WHERE local_game IS NOT NULL)
     OR j.item_id IN (SELECT i.id FROM harness.items i JOIN harness.briefs b ON b.id = i.brief_id WHERE b.local_game IS NOT NULL));
-UPDATE harness.items SET stage = 'rejected', version = version + 1, updated_at = now(), last_issues = '[{"code": "taken-back", "path": "prompt", "message": "local orders were taken back"}]'
- WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired') AND brief_id IN (SELECT id FROM harness.briefs WHERE local_game IS NOT NULL);
+-- 'retired' is the one stage nothing leads out of.
+UPDATE harness.items SET stage = 'retired', version = version + 1, updated_at = now(), last_issues = '[{"code": "taken-back", "path": "prompt", "message": "local orders were taken back"}]'
+ WHERE stage NOT IN ('live', 'resting', 'retired') AND brief_id IN (SELECT id FROM harness.briefs WHERE local_game IS NOT NULL);
+UPDATE public.questions SET status = 'archived' WHERE status = 'draft' AND visibility = 'local';
 UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE local_game IS NOT NULL AND status = 'open';
 UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = coalesce(cancelled_at, now()) WHERE state = 'line';
 DELETE FROM harness.local_desk_cards WHERE question_id IN (SELECT id FROM public.questions WHERE visibility = 'local');
@@ -70,6 +73,9 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
 $$;
 DROP FUNCTION harness.local_item_filed(harness.items, harness.briefs, jsonb, jsonb);
 DROP FUNCTION harness.local_item_open(text, text, uuid);
+ALTER TABLE harness.local_desk_cards DROP COLUMN text_hash;
+ALTER TABLE harness.content_marks DROP COLUMN text_seen;
+DROP FUNCTION harness.local_text_now(uuid), harness.local_seen_hash(jsonb, jsonb), harness.local_card_text(jsonb, jsonb, text), harness.texts_in(jsonb, text, text), harness.text_in(jsonb, text);
 DROP FUNCTION harness.question_in_doubt(uuid);
 DROP FUNCTION harness.local_gate(text);
 
@@ -79,6 +85,7 @@ ALTER TABLE harness.local_desk_orders
 UPDATE harness.briefs SET topic = left(topic, 400) WHERE length(topic) > 400;
 ALTER TABLE harness.briefs
   DROP CONSTRAINT briefs_local_has_a_country,
+  DROP CONSTRAINT briefs_daily_of_a_country,
   DROP COLUMN local_game,
   DROP CONSTRAINT briefs_topic_check,
   ADD CONSTRAINT briefs_topic_check CHECK (length(topic) <= 400);

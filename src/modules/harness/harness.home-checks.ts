@@ -114,7 +114,12 @@ async function settle(db: Db, ids?: readonly string[]): Promise<{ items: number;
     UPDATE daily_home_items h SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END
       FROM jsonb_to_recordset(${db.json(ready)}::jsonb) AS r (game text, market text, id uuid, ready boolean)
      WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r.id AND (h.ready_at IS NOT NULL) <> r.ready`;
-  // A question that was taken away or hidden since is no home item any more. (One of the question line, 'local', passed that line's checks: it has none here.)
+  // One of the question line ('local') has passed that line's checks and has none here: it is ready while it is in the bank. So
+  // it is again after a server from before, or a day out of the bank, took that away.
+  await db`
+    UPDATE daily_home_items h SET ready_at = now()
+      FROM questions q WHERE q.id = h.question_id AND q.visibility = 'local' AND q.status = 'published' AND h.ready_at IS NULL AND h.out_at IS NULL ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``}`;
+  // A question that was taken away or hidden since is no home item any more.
   await db`
     UPDATE daily_home_items h SET ready_at = NULL
      WHERE h.ready_at IS NOT NULL ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``}

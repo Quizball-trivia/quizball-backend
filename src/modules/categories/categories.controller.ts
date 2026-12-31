@@ -53,7 +53,7 @@ export const categoriesController = {
   async getById(req: Request, res: Response): Promise<void> {
     const { id } = req.validated.params as UuidParam;
 
-    const category = await categoriesService.getById(id);
+    const category = await categoriesService.getById(id, await marketViewerOf(req));
 
     res.json(toCategoryResponse(category));
   },

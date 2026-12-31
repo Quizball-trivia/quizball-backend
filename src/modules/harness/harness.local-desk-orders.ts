@@ -16,7 +16,7 @@ import {
   type LocalDeskDeclineIdeaBody,
   type OrderableGame,
 } from './harness.local-desk.pure.js';
-import { cancelBriefs, placeBrief } from './harness.repo.js';
+import { cancelBriefs, notWritten, placeBrief } from './harness.repo.js';
 import { forPlayersIn, inSentence } from './harness.wishes.days.js';
 
 // Local desk: the morning's ideas and the orders. An order, or an idea somebody said yes to, is an ordinary order of the
@@ -60,20 +60,22 @@ interface OrderRow {
   id: string; name: string; game: OrderableGame; market: string; wanted: number; difficulty: string; topic: string; note: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   night_day: string; editor_id: string; editor_name: string; built_count: number; ended_by: 'fault' | 'waited' | null; created_at: Date; finished_at: Date | null; working: boolean; refused: Record<string, number> | null;
   waits: string | null;
+  /** Of `wanted`, how many were taken back before anybody wrote them, and whether some still can be. */
+  back: number; can_cancel: boolean;
 }
 /**
  * How far an order is follows from its briefs and the questions written for them (state 'line'); nothing of it is kept
  * twice. An order from before the ordinary line made them says it itself.
  */
 const ordersWhere = async (db: Db, where: ReturnType<Db>): Promise<OrderRow[]> => {
-  const rows = await db<Array<Omit<OrderRow, 'state'> & { state: OrderRow['state'] | 'line'; briefs: number; off: number; moving: number; live: number; ended: Date | null }>>`
+  const rows = await db<Array<Omit<OrderRow, 'state'> & { state: OrderRow['state'] | 'line'; briefs: number; off: number; moving: number; live: number; ended: Date | null; drafts: boolean }>>`
     SELECT o.id, o.name, o.game, o.market, o.wanted, o.difficulty, o.topic, o.note, o.state, o.night_day::text AS night_day, o.editor_id, o.editor_name, o.built_count, o.ended_by, o.created_at, o.finished_at,
-           l.briefs, l.off, l.moving, l.live, l.ended, w.waits, w.working, r.refused
+           l.briefs, l.off, l.back, l.moving, l.live, l.ended, l.drafts, l.can_cancel, w.waits, w.working, r.refused
       FROM harness.local_desk_orders o
       CROSS JOIN LATERAL (
-        SELECT count(*)::int AS briefs, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS off, (count(*) FILTER (WHERE b.status = 'open') + coalesce(sum(i.moving), 0))::int AS moving, coalesce(sum(i.live), 0)::int AS live, max(greatest(b.updated_at, i.at)) AS ended
-          FROM harness.briefs b CROSS JOIN LATERAL (
-            SELECT count(*) FILTER (WHERE stage IN ('live', 'resting', 'retired')) AS live, count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, max(updated_at) AS at FROM harness.items WHERE brief_id = b.id) i
+        SELECT count(*)::int AS briefs, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS off, coalesce(sum(b.count) FILTER (WHERE b.status = 'cancelled'), 0)::int AS back, coalesce(bool_or(b.status = 'open' AND b.free), false) AS can_cancel, coalesce(bool_or(i.drafts), false) AS drafts, (count(*) FILTER (WHERE b.status = 'open') + coalesce(sum(i.moving), 0))::int AS moving, coalesce(sum(i.live), 0)::int AS live, max(greatest(b.updated_at, i.at)) AS ended
+          FROM (SELECT briefs.*, ${notWritten} AS free FROM harness.briefs) b CROSS JOIN LATERAL (
+            SELECT count(*) FILTER (WHERE stage IN ('live', 'resting', 'retired')) AS live, count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, max(updated_at) AS at, bool_or(stage = 'approved' AND last_issues @> '[{"code": "release-is-draft"}]') AS drafts FROM harness.items WHERE brief_id = b.id) i
          WHERE b.order_id = o.id) l
       CROSS JOIN LATERAL (
         SELECT (array_agg(j.error ORDER BY j.created_at) FILTER (WHERE j.status = 'queued' AND j.error IS NOT NULL))[1] AS waits, coalesce(bool_or(j.status = 'running' AND j.lease_until > now()), false) AS working
@@ -87,23 +89,25 @@ const ordersWhere = async (db: Db, where: ReturnType<Db>): Promise<OrderRow[]> =
             LEFT JOIN LATERAL (SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass' ORDER BY created_at DESC LIMIT 1) v ON true
            WHERE b.order_id = o.id GROUP BY 1) x) r
      WHERE ${where} ORDER BY o.created_at DESC LIMIT 40`;
-  return rows.map(({ briefs, off, moving, live, ended, state, ...o }) => {
-    if (state !== 'line') return { ...o, state };
-    // Taken back on the page of all orders: nothing of it was written.
+  return rows.map(({ briefs, off, moving, live, ended, drafts, state, ...o }) => {
+    if (state !== 'line') return { ...o, state, back: 0, can_cancel: state === 'queued' || state === 'running' };
+    // Taken back, here or on the page of all orders, before anything of it was written.
     const now = off === briefs && moving === 0 && live === 0 ? 'cancelled' : moving > 0 ? 'running' : live > 0 ? 'done' : 'failed';
-    return { ...o, state: now, built_count: Math.min(live, o.wanted), finished_at: now === 'running' ? null : ended };
+    return { ...o, state: now, waits: drafts ? DRAFTS : o.waits, built_count: Math.min(live, o.wanted), finished_at: now === 'running' ? null : ended };
   });
 };
 
+/** Questions are released as drafts now, and a local one waits for that to end (harness.publish_item says so on its item). */
+const DRAFTS = 'released as drafts';
 /** Why nothing is being done for an order now, from what the worker wrote down. Its words stay in HQ's books. */
-const waitsFor = (error: string | null): 'account' | 'login' | null => (error?.startsWith('no proof of a subscription') ? 'login' : error?.startsWith('waiting for an account') ? 'account' : null);
+const waitsFor = (error: string | null): 'account' | 'login' | 'drafts' | null => (error === DRAFTS ? 'drafts' : error?.startsWith('no proof of a subscription') ? 'login' : error?.startsWith('waiting for an account') ? 'account' : null);
 
 const shownOrder = (r: OrderRow, actor: Actor) => ({
   id: r.id, name: r.name, game: r.game, gameName: GAME_META[r.game].name, gameNameKa: GAME_META[r.game].nameKa, market: r.market,
   wanted: r.wanted, difficulty: r.difficulty, topic: r.topic, note: r.note, state: r.state,
   /** What is really going on: work counts only while a run is under way, "done" only with what came. */
-  stage: orderStage(r), ready: r.built_count, refused: r.refused ?? {}, endedBy: r.ended_by, waitsFor: r.state === 'queued' || r.state === 'running' ? waitsFor(r.waits) : null,
-  canCancel: (r.state === 'queued' || r.state === 'running') && (actor.isAdmin || r.editor_id === actor.id),
+  stage: orderStage({ ...r, wanted: r.state === 'cancelled' ? r.wanted : r.wanted - r.back }), ready: r.built_count, takenBack: r.back, refused: r.refused ?? {}, endedBy: r.ended_by, waitsFor: r.state === 'queued' || r.state === 'running' ? waitsFor(r.waits) : null,
+  canCancel: r.can_cancel && (actor.isAdmin || r.editor_id === actor.id),
   nightDay: r.night_day, by: r.editor_name, createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null,
 });
 
@@ -233,15 +237,17 @@ export const deskOrders = {
         if (state !== 'cancelled') throw new ConflictError('This order is finished already.');
         return order.market;
       }
-      // Jobs, then briefs: the same order as the worker's finish path. (Once written, a question ends its checks: it is a good one either way.)
+      // Jobs, then briefs: the same order as the worker's finish path. What is written, or being written now, ends its checks and
+      // comes; the rest of the order is taken back, and the order goes on saying how far it is.
       const jobs = await db<Array<{ begun: Date | null }>>`SELECT j.started_at AS begun FROM harness.jobs j JOIN harness.briefs b ON b.id = j.brief_id WHERE b.order_id = ${orderId}::uuid ORDER BY j.id FOR UPDATE OF j`;
-      if ((await cancelBriefs(db, db`order_id = ${orderId}::uuid`, actor.name)) === 0) throw new ConflictError('Its questions are written already.');
+      if ((await cancelBriefs(db, db`order_id = ${orderId}::uuid`, actor.name, { notWriting: true })) === 0) throw new ConflictError('Its questions are written already, or being written now.');
       // What has begun has cost something: it counts for the night, cancelled or not.
       const begun = jobs.flatMap((j) => (j.begun ? [j.begun.getTime()] : [])).sort((a, b) => a - b)[0];
-      await db`UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = now(), started_at = ${begun ? new Date(begun) : null} WHERE id = ${orderId}::uuid`;
+      await db`UPDATE harness.local_desk_orders SET cancelled_at = now(), started_at = ${begun ? new Date(begun) : null},
+                state = CASE WHEN EXISTS (SELECT 1 FROM harness.briefs b WHERE b.order_id = local_desk_orders.id AND b.status <> 'cancelled') THEN state ELSE 'cancelled' END WHERE id = ${orderId}::uuid`;
       return order.market;
     });
-    return { id: orderId, state: 'cancelled' as const, market };
+    return { id: orderId, state: (await orderOf(orderId, actor)).state, market };
   },
 
   /** A person's click makes the idea an order; a second click, or somebody else's, finds the same order. */

@@ -58,6 +58,8 @@ export const localDeskReviewBodySchema = z
     action: z.enum(['good', 'change', 'not_good']),
     reason: z.enum(REJECT_REASONS).optional(),
     note: z.string().trim().max(450).default(''),
+    /** `textHash` of the card this is about. A page from before does not send it. */
+    seen: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   })
   .superRefine((body, ctx) => {
     if (body.action === 'not_good' && !body.reason) {

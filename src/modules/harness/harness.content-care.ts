@@ -187,15 +187,22 @@ export const scoreOf = (live: Settled): Score => ({
 /** This share of one round is a broken checker without looking at others. */
 const PLAINLY_BROKEN = 0.6;
 /** From so many questions on a share above TOO_MANY is the checker, not a few bad questions that came together (questions of one batch share their faults). */
-const ENOUGH_TO_HOLD = 20;
+const ENOUGH_TO_HOLD = 16;
 /** So many earlier rounds are counted with this one. */
 export const ROUNDS_BEFORE = 2;
-/** Pure: whether a round's answers look like a broken checker rather than bad questions. `before`: the scores of the last rounds, since the check was switched on. */
+/**
+ * Pure: whether a round's answers look like a broken checker rather than bad questions. `before`: the scores of the last
+ * rounds, since the check was switched on; they only weigh in when this round is over TOO_MANY itself (a good round ends it).
+ */
 export function trouble(live: Settled, skipped: number, before: readonly Score[] = []): Trouble | null {
   const size = live.length + skipped;
   if (skipped > 0 && skipped / size > TOO_MANY) return { hold: false, why: `${skipped} of ${size} questions were left unanswered by a checker` };
-  if (live.length < ENOUGH_TO_JUDGE) return null;
   const now = scoreOf(live);
+  if (live.length < ENOUGH_TO_JUDGE) {
+    // Too few to call anybody broken, but a checker that objects to most of them does not decide about new questions either.
+    const [checker, n] = Object.entries(now.against).sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+    return n >= 2 && n / now.of > TOO_MANY ? { hold: false, careful: true, why: `one checker (${checker}) objected to ${n} of only ${now.of} live questions` } : null;
+  }
   const all = [now, ...before];
   const of = all.reduce((n, s) => n + s.of, 0);
   const found: Trouble[] = [];
@@ -872,8 +879,9 @@ async function settle(round: Round): Promise<void> {
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), added: count('added'), turnedDown: count('turnedDown') });
     // Judged by the live questions drawn as they come, not the doubted ones asked again on purpose.
     const ordinary = results.filter((r) => drawn(r.asked));
-    const score = scoreOf(ordinary);
-    const bad = trouble(ordinary, skipped, await scoresBefore(tx, GAME));
+    // A second Claude in Codex's place says nothing about Codex: such a round is judged alone and not kept for later ones.
+    const score = standsIn(answers) ? undefined : scoreOf(ordinary);
+    const bad = trouble(ordinary, skipped, score ? await scoresBefore(tx, GAME) : []);
     // Many objections, too few to say whose fault: nothing goes off, and no new question is decided by it. Those come up again.
     if (bad?.careful) results = results.filter((r) => !r.asked.candidate);
     else if (bad) {
@@ -976,7 +984,7 @@ async function settle(round: Round): Promise<void> {
       // Asked once per version: decided either way, it is off the list (its checks say why).
       if (r.asked.candidate?.pooled) await tx`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${r.asked.id} AND content_hash = ${r.asked.hash}`;
     }
-    const result = { ...tally(), score, ...(bad ? { careful: bad.why } : {}) };
+    const result = { ...tally(), ...(score ? { score } : {}), ...(bad ? { careful: bad.why } : {}) };
     await warnThin(tx, results.filter((r) => r.outcome === 'switchedOff').map((r) => r.asked.id));
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await releaseWritten(tx, round);

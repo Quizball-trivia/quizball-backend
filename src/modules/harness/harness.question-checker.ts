@@ -381,8 +381,8 @@ async function settle(round: Round): Promise<void> {
       return [{ asked, judged: j, outcome: decide(j, { candidate: false }) as Outcome }];
     });
     const ordinary = results.filter((r) => !r.asked.doubted);
-    const score = scoreOf(ordinary);
-    const bad = trouble(ordinary, skipped, await scoresBefore(tx, GAME));
+    const score = standsIn(answers) ? undefined : scoreOf(ordinary);
+    const bad = trouble(ordinary, skipped, score ? await scoresBefore(tx, GAME) : []);
     const careful = bad?.careful ? bad.why : null;
     const count = (o: Outcome) => results.filter((r) => r.outcome === o).length;
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), tests });
@@ -455,7 +455,7 @@ async function settle(round: Round): Promise<void> {
       }
       if (now === 'back') { repaired += 1; await keep(a, j); } else if (now === 'failed') stayOff += 1;
     }
-    const result = { ...tally(), pages, repaired, stayOff, score, ...(careful ? { careful } : {}) };
+    const result = { ...tally(), pages, repaired, stayOff, ...(score ? { score } : {}), ...(careful ? { careful } : {}) };
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await say(tx, result.switchedOff ? 'warn' : 'info', `Question Checker round ${round.number}: ${result.confirmed} right, ${result.switchedOff} taken off, ${result.secondLook} to look at again${pages ? `, ${pages} on a quiz page` : ''}${repaired ? `, ${repaired} repaired and back` : ''}${stayOff ? `, ${stayOff} repairs turned down` : ''}; noticed ${tests.caught} of ${tests.planted} planted`);
   });

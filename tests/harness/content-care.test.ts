@@ -120,7 +120,10 @@ describe('the daily check of questions', () => {
     expect(trouble(live(20, (i) => (i < 7 ? ['wrong', 'ok', 'secondLook'] : ['ok', 'ok', 'confirmed'])), 0)).toMatchObject({ hold: true, why: expect.stringContaining('codex') });
     expect(trouble(live(20, (i) => (i < 11 ? ['ok', 'unsure', 'secondLook'] : ['ok', 'ok', 'confirmed'])), 0)).toMatchObject({ hold: false, why: expect.stringContaining('claude') });
     expect(trouble(live(10, () => ['ok', 'ok', 'confirmed']), 10)).toMatchObject({ hold: false });
-    expect(trouble(live(3, () => ['wrong', 'wrong', 'switchedOff']), 0)).toBeNull();
+    // Too few to call it broken: carefully, so it decides nothing about new questions.
+    expect(trouble(live(3, () => ['wrong', 'wrong', 'switchedOff']), 0)).toMatchObject({ hold: false, careful: true });
+    expect(trouble(live(7, () => ['wrong', 'ok', 'secondLook']), 1)).toMatchObject({ hold: false, careful: true, why: expect.stringContaining('codex') });
+    expect(trouble(live(7, (i) => (i < 1 ? ['wrong', 'wrong', 'switchedOff'] : ['ok', 'ok', 'confirmed'])), 0)).toBeNull();
   });
   it('does not call a checker broken for a few bad questions that came together', () => {
     type V = CheckVerdict;
@@ -134,6 +137,7 @@ describe('the daily check of questions', () => {
     // It goes on over the rounds, or it is nearly everything at once: that is the checker.
     expect(trouble(live(11, 4), 0, [before(5), before(6)])).toMatchObject({ hold: true, why: expect.stringContaining('15 of 41') });
     expect(trouble(live(10, 6), 0, [before(0), before(0)])).toMatchObject({ hold: true });
+    expect(trouble(live(8, 4), 0, [{ ...before(4), of: 8 }])).toMatchObject({ hold: true, why: expect.stringContaining('8 of 16') });
     // Bad rounds before a good one are over.
     expect(trouble(live(11, 1), 0, [before(9), before(9)])).toBeNull();
   });

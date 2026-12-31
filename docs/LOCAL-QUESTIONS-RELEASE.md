@@ -95,7 +95,7 @@ How a changed question opens again:
 Nothing is dealt from the desk's own shelf any more. What is imported there joins the bank within half an hour, for its country
 alone, with what was checked written beside it. An import and that round never run beside each other.
 
-On the Local page a country on `spot_check` has no pile to approve and no number: its live questions, those the editor has not looked at
+On the Local page a country on `spot_check` has no pile to approve: its number is said while it is on screen, and is that of the list below it. It shows its live questions, those the editor has not looked at
 first, with "Fine, next" and "Take out"; what was looked at; and what was taken out, with "Bring it back". Whoever may use the
 page sees and takes out every live question, whatever `local_desk.orders_on` says. The number in an editor's menu counts ideas
 and the questions of the other countries. Release the backend before the CMS.

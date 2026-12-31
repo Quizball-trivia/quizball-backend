@@ -498,6 +498,8 @@ export const localDesk = {
     const gateOf = (code: string) => (policies.get(`local_desk.gate.${code}`) === 'spot_check' ? ('spot_check' as const) : ('wait_for_good' as const));
 
     const knownMarkets = summaries.map((s) => s.market);
+    // What waits for a person's yes. On 'spot_check' nothing does: what is new there is said of the country on screen alone (below),
+    // because the gate is asked question by question.
     const openCountsByCountry = buildReviewCountsMap(
       knownMarkets,
       countRows.map((r) => ({ market: r.market, n: gateOf(r.market) === 'spot_check' ? 0 : r.open_n })),
@@ -516,10 +518,6 @@ export const localDesk = {
     const gate = gateOf(selectedCountry);
     const byChecks = gate === 'spot_check';
     const filter = query.filter ?? 'open';
-    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, countRows.map((r) => ({
-      market: r.market,
-      n: filter === 'failed' ? r.failed_n : (openCountsByCountry[r.market] ?? 0) + (filter === 'all' ? r.failed_n : 0),
-    })));
     // Whoever may open this page sees all that players may get, and may take it out: also what was made for an order they could not give.
     const live = liveOf(await sql<LiveRow[]>`
       SELECT c.challenge_type AS game, c.question_id AS id, c.has_failed AS failed, CASE WHEN c.has_failed THEN false ELSE harness.local_item_open(c.challenge_type, c.market, c.question_id) END AS live, mine.at AS seen_at, no.said AS against
@@ -531,16 +529,27 @@ export const localDesk = {
            WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.mark = 'bad' AND m.settled_at IS NULL) no ON true
        WHERE c.market = ${selectedCountry} AND c.out_at IS NULL ORDER BY c.sort_order, c.question_id`, byChecks, query.game);
     const page = filter === 'seen' || filter === 'out' ? live[filter] : filter === 'open' && byChecks ? live.unseen : null;
-    const openTotal = byChecks ? live.unseen.length : openCountsByCountry[selectedCountry] ?? 0;
-    const reviewTotal = page ? page.length : reviewCountsByCountry[selectedCountry] ?? 0;
+    if (byChecks) openCountsByCountry[selectedCountry] = live.unseen.length;
+    const openTotal = openCountsByCountry[selectedCountry] ?? 0;
+    // One condition for the cards that are shown and for how many there are.
+    const listed = sql`c.market = ${selectedCountry} AND c.out_at IS NULL ${shown}
+           ${filter === 'open' ? sql`AND NOT c.has_failed AND NOT ${refused()}` : filter === 'failed' ? sql`AND c.has_failed` : sql``}
+           ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
+           AND NOT EXISTS (
+             SELECT 1 FROM harness.content_marks m
+              WHERE m.game = 'local-' || c.challenge_type
+                AND m.shelf = 'home:' || c.market
+                AND m.item_id = c.question_id::text
+                AND m.member_id = ${actor.id} AND ${stillSaid()}
+           )`;
+    const reviewTotal = page ? page.length : (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.local_desk_cards c WHERE ${listed}`)[0]!.n;
+    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, countRows.map((r) => ({
+      market: r.market,
+      n: filter === 'failed' ? r.failed_n : (openCountsByCountry[r.market] ?? 0) + (filter === 'all' ? r.failed_n : 0),
+    })));
+    reviewCountsByCountry[selectedCountry] = reviewTotal;
     const pageIds = page?.slice(0, REVIEW_PAGE_SIZE).map((x) => x.id) ?? [];
     const failedTotal = failedCountsByCountry[selectedCountry] ?? 0;
-
-    // Default (`filter = 'open'`) serves ONLY the open/ready items first; failed items appear ONLY behind `?filter=failed` with their reason.
-    const failedClause =
-      page ? sql`` : filter === 'open' ? sql`AND c.has_failed = false AND NOT ${refused()}`
-        : filter === 'failed' ? sql`AND c.has_failed = true`
-          : sql``;
 
     // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
     const [cards, agent, gameRows] = await boundedAll([
@@ -549,17 +558,7 @@ export const localDesk = {
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
                c.live_for_all, c.out_at, c.created_at, c.text_hash, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
-         WHERE c.market = ${selectedCountry}
-           AND c.out_at IS NULL ${page ? sql`` : shown}
-           ${failedClause}
-           ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
-           ${page ? sql`AND c.question_id = ANY(${sql.array(pageIds)}::uuid[])` : sql`AND NOT EXISTS (
-             SELECT 1 FROM harness.content_marks m
-              WHERE m.game = 'local-' || c.challenge_type
-                AND m.shelf = 'home:' || c.market
-                AND m.item_id = c.question_id::text
-                AND m.member_id = ${actor.id} AND ${stillSaid()}
-           )`}
+         WHERE ${page ? sql`c.market = ${selectedCountry} AND c.out_at IS NULL AND c.question_id = ANY(${sql.array(pageIds)}::uuid[])` : listed}
          ORDER BY ${page ? sql`array_position(${sql.array(pageIds)}::uuid[], c.question_id)` : sql`c.sort_order, c.question_id`}
          LIMIT ${REVIEW_PAGE_SIZE}`,
       () => loadAgent(policies),

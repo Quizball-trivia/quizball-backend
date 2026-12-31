@@ -788,8 +788,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await gate('spot_check');
       expect(await desk.waiting(TATO)).toBe(1);
       const now = await page();
-      expect(now).toMatchObject({ gate: 'spot_check', openTotal: 2, reviewTotal: 2, live: { total: 2, seen: 0, held: 0 }, openCountsByCountry: { ge: 0, tr: 1 }, openCountsByGame: { moneyDrop: 2 } });
-      expect(now.countries.filter((c) => ['ge', 'tr'].includes(c.code)).map((c) => [c.code, c.gate, c.reviewCount])).toEqual([['ge', 'spot_check', 0], ['tr', 'wait_for_good', 1]]);
+      expect(now).toMatchObject({ gate: 'spot_check', openTotal: 2, reviewTotal: 2, live: { total: 2, seen: 0, held: 0 }, openCountsByCountry: { ge: 2, tr: 1 }, openCountsByGame: { moneyDrop: 2 }, hasMore: false });
+      expect(now.countries.filter((c) => ['ge', 'tr'].includes(c.code)).map((c) => [c.code, c.gate, c.reviewCount])).toEqual([['ge', 'spot_check', 2], ['tr', 'wait_for_good', 1]]);
       expect(ids(now).sort()).toEqual([a, b].sort());
       expect((await desk.read(TATO)).selectedCountry).toBe('tr');
       // Called fine it stays live and goes to the other list, the one looked at last at its end.
@@ -814,6 +814,23 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect(await page('seen', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 1 }, openTotal: 0 });
       await desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'not_good', reason: 'too_hard', note: '' }, TATO);
       expect(await page('out', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: turkish, against: [{ by: 'Tarn Editor', change: false, since: false }] }] });
+    });
+
+    it('the numbers of the country on screen are those of its list, whatever is looked at', async () => {
+      const ids3 = [await one('ge', 'zorp'), await one('ge', 'quax'), await one('ge', 'tarn')];
+      await one('tr');
+      await gate('spot_check');
+      await say(ids3[0]!, 'good');
+      const said = async (filter: string, country = 'ge') => { const p = await page(filter as never, country); return [p.reviewQueue.length, p.reviewTotal, p.reviewCountsByCountry[country], p.countries.find((c) => c.code === country)!.reviewCount, p.openCountsByCountry[country], p.hasMore]; };
+      expect(await said('open')).toEqual([2, 2, 2, 2, 2, false]);
+      expect(await said('seen')).toEqual([1, 1, 1, 1, 2, false]);
+      expect(await said('out')).toEqual([0, 0, 0, 0, 2, false]);
+      expect(await said('failed')).toEqual([0, 0, 0, 0, 2, false]);
+      // All: those this person has said nothing of.
+      expect(await said('all')).toEqual([2, 2, 2, 2, 2, false]);
+      expect(await said('all', 'tr')).toEqual([1, 1, 1, 1, 1, false]);
+      // Of a country that is not on screen only what waits for a yes is said.
+      expect((await page('open', 'tr')).openCountsByCountry).toMatchObject({ ge: 0, tr: 1 });
     });
 
     it('one that is changed, doubted or taken out by somebody is not shown as live', async () => {

@@ -15,6 +15,7 @@ import { startPlayerEventsWorker, stopPlayerEventsWorker } from './modules/playe
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
 import { startAnswerSeat } from './modules/open-answers/open-answers.seat.js';
+import { startLocalQuestionsTimer, stopLocalQuestionsTimer } from './modules/daily-challenges/local-questions.js';
 import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
@@ -155,6 +156,7 @@ startReportsLoop();
 startCountryPlaysLoop();
 // Questions whose check broke off go through it again.
 startTryAgainLoop();
+startLocalQuestionsTimer();
 startGameBuildLoop();
 startPartnerJanitor();
 startPartnerDailiesSweeper();
@@ -330,6 +332,7 @@ const shutdown = async (signal: string) => {
   stopReportsLoop();
   stopCountryPlaysLoop();
   stopTryAgainLoop();
+  stopLocalQuestionsTimer();
   stopGameBuildLoop();
   const workersStopped = allOf([
     stopAiFriendResponder(),

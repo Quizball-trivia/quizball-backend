@@ -15,7 +15,9 @@ import {
   REFERENCE_PACK_SLUG,
   STRIPE_CHECKOUT_LOCALE,
   WITHDRAWAL_WAIVER_TEXT,
+  buildChestQuote,
   buildChestQuoteInTx,
+  chestLinesOf,
   buildCoinPackQuote,
   buildSeasonPassQuoteInTx,
   chestStoreValueInTx,
@@ -40,8 +42,9 @@ import {
   buildFanKitQuote,
   claimKeyFor,
   isFanKitRow,
+  isStarPackRow,
 } from './real-money.js';
-import { fanKitOfUserInTx, fanKitStockInTx, picksOf, type FanKit, type FanKitStock } from './fan-kit.js';
+import { clubAndCountryInTx, fanKitOfUserInTx, fanKitStockInTx, picksOf, type FanKit, type FanKitStock } from './fan-kit.js';
 import { cardMayPayReduced, priceTierForCountry, type PriceTier } from './price-tier.js';
 import type { CheckoutLocale } from './checkout-locales.js';
 import { storeRepo } from './store.repo.js';
@@ -51,6 +54,7 @@ import { roadItemsLive } from '../season-road/season-road.flags.js';
 import { COIN_MINOR_SCALE, coinPartsToMinor, wholeCoinsToMinor } from './coin-amount.js';
 import { stripe as defaultStripe } from './stripe.js';
 import { announceAuctionPacksChanged, auctionPackCatalogue, auctionPackEntitlementsRepo, auctionPacksOnSale, isFreeAuctionPack, type AuctionPackCatalogue } from '../auction/v2/auction2.pack-access.js';
+import { invalidateByUserId } from '../users/user-cache.js';
 import type { StoreProductRow } from './store.types.js';
 
 /** Stripe's minimum is 30 minutes; a short window keeps a bundle quote (what you own) fresh. */
@@ -227,10 +231,11 @@ function definitelyNotCreated(error: unknown): boolean {
     || type === 'StripeIdempotencyError' || error instanceof ExternalServiceError;
 }
 
-function englishName(row: Pick<StoreProductRow, 'name' | 'slug'>): string {
+function nameIn(locale: string, row: Pick<StoreProductRow, 'name' | 'slug'>): string {
   const name = asJson<Record<string, unknown> | null>(row.name);
-  return typeof name?.en === 'string' ? name.en : row.slug;
+  return typeof name?.[locale] === 'string' ? name[locale] : typeof name?.en === 'string' ? name.en : row.slug;
 }
+const englishName = (row: Pick<StoreProductRow, 'name' | 'slug'>): string => nameIn('en', row);
 
 /** STRIPE_SUCCESS_URL with purchase=success&session={CHECKOUT_SESSION_ID} (the placeholder kept literal for Stripe). */
 export function realMoneySuccessUrl(base: string): string {
@@ -312,6 +317,16 @@ export interface RealMoneyOffer {
    * shirt that has several with '+', in this order. Absent for every other product.
    */
   fanKit?: Omit<FanKit, 'claim' | 'slots'> & { slots: Array<Omit<FanKit['slots'][number], 'options'> & { options: Array<FanKit['slots'][number]['options'][number] & { owned: boolean }> }> };
+}
+
+/** One Star Pack for one buyer. What it holds and looks like is the web's to draw: this is its price and the quote to confirm. */
+export interface StarPackOffer {
+  slug: string;
+  priceCents: number;
+  quoteHash: string;
+  standardPriceCents: number;
+  claimed: boolean;
+  claimRefunded: boolean;
 }
 
 export interface RealMoneyOfferLine {
@@ -604,7 +619,7 @@ export const realMoneyService = {
     // One read: a claim and whether its purchase was refunded never disagree.
     const claims = await realMoneyRepo.claimStates(userId);
     const products = (await storeRepo.listActiveProducts()).filter(
-      (product) => isSeason3CashOffer(product) && (!nativeCatalogue || nativeCatalogue.has(product.slug))
+      (product) => isSeason3CashOffer(product) && !isStarPackRow(product) && (!nativeCatalogue || nativeCatalogue.has(product.slug))
     );
     const reference = products.find((product) => product.slug === REFERENCE_PACK_SLUG);
     const offers = await sql.begin(async (tx) => {
@@ -655,6 +670,44 @@ export const realMoneyService = {
       return list;
     });
     return { tier, offers };
+  },
+
+  /**
+   * The Star Packs on sale for this buyer, and the club and country the page puts first. Apart from `listOffers`: there
+   * are dozens, so their items and the buyer's inventory are read once for all of them.
+   */
+  async listStarPacks(userId: string, pricing: PricingInput = { country: null }): Promise<{ tier: PriceTier; club: string | null; country: string | null; offers: StarPackOffer[] }> {
+    if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+    assertRealMoneyEnabled();
+    const tier = pricingTier(pricing);
+    // One row that does not parse is left out; the others are still for sale.
+    const products = (await storeRepo.listActiveProducts()).filter(isStarPackRow).filter((product) => {
+      try {
+        parseChest(product);
+        return true;
+      } catch (error) {
+        logger.warn({ err: error, slug: product.slug }, 'Skipping a Star Pack whose row does not parse');
+        return false;
+      }
+    });
+    if (products.length === 0) return { tier, club: null, country: null, offers: [] };
+    const claims = await realMoneyRepo.claimStates(userId);
+    return sql.begin(async (tx) => {
+      const rows = await storeRepo.getProductsForQuoteInTx(tx, products.flatMap(chestLinesOf));
+      const bySlug = new Map(rows.map((row) => [row.slug, row]));
+      const owned = await storeRepo.getInventoryQuantitiesInTx(tx, userId, rows.map((row) => row.id));
+      const offers = products.flatMap((product): StarPackOffer[] => {
+        try {
+          const quote = buildChestQuote(product, tier, null, bySlug, owned);
+          const key = claimKeyOf(product)!;
+          return [{ slug: product.slug, priceCents: quote.priceCents, quoteHash: quoteHash(quote), standardPriceCents: tierPriceCents(product, 'standard'), claimed: claims.has(key) || nothingInside(quote), claimRefunded: claims.get(key) === true }];
+        } catch (error) {
+          logger.warn({ err: error, slug: product.slug }, 'Skipping a Star Pack that cannot be quoted');
+          return [];
+        }
+      });
+      return { tier, ...(await clubAndCountryInTx(tx, userId)), offers };
+    });
   },
 
   /** The Auction packs this user holds, and each pack or bundle still worth buying with the quote checkout expects. */
@@ -718,7 +771,7 @@ export const realMoneyService = {
       // Read before the transaction: the pool lookup takes its own connection, never one while the wallet is locked.
       const listed = await storeRepo.getProductBySlug(productSlug, true);
       const sale = listed && isAuctionPackRow(listed) && auctionPacksOnSale() ? await auctionPackSale() : undefined;
-      type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; description: string };
+      type Prepared = { product: StoreProductRow; purchase: RealMoneyPurchaseRow; quote: RealMoneyQuote; hash: string; title: string; description: string };
       let prepared: Prepared | null = null;
       for (let attempt = 0; attempt < 16 && !prepared; attempt += 1) {
         const step = await sql.begin(async (tx): Promise<{ expire: RealMoneyPurchaseRow; otherKit?: boolean } | { prepared: Prepared }> => {
@@ -826,9 +879,12 @@ export const realMoneyService = {
           if (claimKey && !(await realMoneyRepo.reserveChestClaimInTx(tx, user.id, claimKey, purchase.id, claimFrom?.id ?? null))) {
             throw new ConflictError('Checkout changed, try again');
           }
+          // A Star Pack is named in the buyer's language, its items without the pack's name in front of each.
+          const title = isStarPackRow(product) ? nameIn(locale, product) : englishName(product);
+          const itemName = (row: StoreProductRow) => (isStarPackRow(product) ? nameIn(locale, row).replace(`${title}: `, '') : englishName(row));
           const nameSlugs = [...new Set([...quote.items.map((item) => item.slug), ...quote.converted.map((entry) => entry.slug)])];
-          const names = new Map((await storeRepo.getProductsBySlugsInTx(tx, nameSlugs)).map((row) => [row.slug, englishName(row)]));
-          return { prepared: { product, purchase, quote, hash, description: describeQuote(quote, names) } };
+          const names = new Map((await storeRepo.getProductsBySlugsInTx(tx, nameSlugs)).map((row) => [row.slug, itemName(row)]));
+          return { prepared: { product, purchase, quote, hash, title, description: describeQuote(quote, names) } };
         });
         if ('expire' in step) {
           if (!(await expireOlderSession(step.expire))) {
@@ -845,7 +901,7 @@ export const realMoneyService = {
         prepared = step.prepared;
       }
       if (!prepared) throw new ConflictError('Checkout changed, try again');
-      const { product, purchase, quote, hash, description } = prepared;
+      const { product, purchase, quote, hash, title, description } = prepared;
       purchaseForLog = purchase;
 
       const metadata = { purchaseId: purchase.id, userId: user.id, productSlug: product.slug, productType: product.type, quoteHash: hash, tier: quote.tier, waiverLocale: locale };
@@ -859,7 +915,7 @@ export const realMoneyService = {
             currency: quote.currency,
             unit_amount: quote.priceCents,
             // Stripe refuses an empty description.
-            product_data: { name: englishName(product), ...(description ? { description } : {}) },
+            product_data: { name: title, ...(description ? { description } : {}) },
           },
           quantity: 1,
         }],
@@ -1252,6 +1308,7 @@ export const realMoneyService = {
     snapshot: ReversalSnapshot
   ): Promise<'applied' | 'unchanged' | 'ignored' | 'stale' | 'duplicate'> {
     let packsMovedFor = null as string | null;
+    let undressed = null as string | null;
     const redundantPurchases: string[] = [];
     const outcome: 'applied' | 'unchanged' | 'ignored' | 'stale' | 'duplicate' = await sql.begin(async (tx) => {
       const purchase = await realMoneyRepo.getPurchaseForUpdateInTx(tx, purchaseId);
@@ -1359,7 +1416,10 @@ export const realMoneyService = {
             state.items.push({ slug: item.slug, productId: item.productId, quantity: taken });
             inventoryDelta[item.slug] = -taken;
             // The last copy of an avatar part (a bundle's jersey) leaves the figure with it.
-            if (taken >= heldBefore) await unequipIfAvatarPartInTx(tx, userId, item.productId);
+            if (taken >= heldBefore) {
+              await unequipIfAvatarPartInTx(tx, userId, item.productId);
+              undressed = userId;
+            }
           }
           if (taken < item.quantity) state.itemsShortfall[item.slug] = item.quantity - taken;
         }
@@ -1453,6 +1513,8 @@ export const realMoneyService = {
       });
       return 'applied' as const;
     });
+    // The cached account still wears what was just taken off.
+    if (undressed) await invalidateByUserId(undressed).catch((error: unknown) => logger.warn({ err: error, userId: undressed }, 'Cached look not dropped after a reversal'));
     if (packsMovedFor) announceAuctionPacksChanged(packsMovedFor);
     if (redundantPurchases.length > 0) await this.settleRedundantPurchases(purchaseId);
     return outcome;

@@ -1,0 +1,179 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { byHand, line, noIdeasToday, open, order, question, throwaway, ALL_PASSED } from './desk-line.js';
+import { discoverAdminRoutes, startGuardedTestServer, type GuardedTestServer } from './local-desk.test-server.js';
+
+// Players see nothing of a desk question while its country is off: asked of every route that is not the admins', of what
+// deals questions, of the caches, and of every table a player's request can reach.
+
+const TEST_DB = process.env.DESK_PLAYERS_TEST_DATABASE_URL;
+if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
+
+/** Stands in every text and every language of the desk's questions, and nowhere else. */
+const MARK = 'zorpquax';
+/** The same of ordinary questions: a route that shows none of these proves nothing. */
+const KNOWN = 'glimtharn';
+const JOURNEYS = ['/api/v1/questions', '/api/v1/questions/:id', '/api/v1/categories', '/api/v1/daily-challenges', '/api/v1/daily-challenges/recommendations', '/api/v1/lobbies/public', '/api/v1/campaign-quizzes', '/api/v1/guest/zone-match/categories', '/api/v1/zone-match/categories/me', '/api/v1/users/me'];
+const PLAYER = '00000000-0000-4000-8000-00000000b001';
+const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', isAdmin: false };
+
+(TEST_DB ? describe : describe.skip)('players and the questions of a country that is not switched on', () => {
+  let sql: typeof import('../../src/db/index.js').sql;
+  let server: GuardedTestServer;
+  let routes: typeof import('../../src/http/routes/index.js').routes;
+  const spies: Array<{ mockRestore(): void }> = [];
+  /** Of the desk: one in each state, two of them ready. */
+  let hidden: string[] = [];
+  let ordinary = '';
+  const category = randomUUID();
+
+  beforeAll(async () => {
+    const db = await import('../../src/db/index.js');
+    sql = db.sql;
+    ({ routes } = await import('../../src/http/routes/index.js'));
+    const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
+    const auth = await import('../../src/modules/auth/index.js');
+    const users = await import('../../src/modules/users/index.js');
+    spies.push(vi.spyOn(auth, 'getAuthProvider').mockReturnValue({ verifyToken: async (token: string) => ({ provider: 'supabase', subject: token }) } as never));
+    spies.push(vi.spyOn(users.usersService, 'getOrCreateFromIdentity').mockResolvedValue({
+      id: PLAYER, email: 'player@example.invalid', role: 'user', nickname: 'Player', phone_number: null, phone_verified_at: null, country: 'GE', avatar_url: null, avatar_customization: null,
+      favorite_club: null, preferred_language: 'ka', onboarding_complete: true, total_xp: 0, created_at: new Date().toISOString(), partner_slug: null,
+    } as never));
+    server = await startGuardedTestServer(routes, errorHandler);
+    await sql`INSERT INTO users (id, email, nickname, role, country) VALUES (${PLAYER}, 'player@example.invalid', 'Player', 'user', 'GE') ON CONFLICT (id) DO NOTHING`;
+
+    // Ordinary questions, in a category at home in the same country.
+    await sql`INSERT INTO categories (id, slug, name, is_active, market) VALUES (${category}, 'tarnwick-ordinary', ${sql.json({ en: `Tarnwick ${KNOWN}` })}, true, 'ge')`;
+    for (let i = 0; i < 30; i += 1) {
+      const q = question(`${KNOWN} ${i}`);
+      const [{ id }] = await sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${category}, 'mcq_single', ${['easy', 'medium', 'hard'][i % 3]!}, 'published', ${sql.json(q.prompt)}) RETURNING id`;
+      await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json({ type: 'mcq_single', options: q.options.map((o) => ({ id: randomUUID(), ...o })) } as never)})`;
+      ordinary = id;
+    }
+
+    // Orders through the real line, stopped at every step on the way.
+    await open(sql);
+    await noIdeasToday(sql);
+    const { localDesk } = await import('../../src/modules/harness/harness.local-desk.js');
+    const w = line(sql);
+    await localDesk.createOrder(order(2, { topic: MARK }), TATO);
+    await w.all(MARK, 2);
+    for (const steps of [1, 4, 5]) {
+      await localDesk.createOrder(order(1, { topic: MARK, market: ['tr', 'es', 'it'][[1, 4, 5].indexOf(steps)] }), TATO);
+      for (let i = 0; i < steps; i += 1) await w.step(`${MARK} ${steps}`);
+      await sql`UPDATE harness.local_desk_jobs SET status = 'cancelled' WHERE status = 'queued'`;
+    }
+    const rows = await sql<Array<{ id: string; state: string }>>`SELECT id, state FROM harness.local_desk_questions`;
+    expect(rows.map((r) => r.state).sort()).toEqual(['checked', 'ready', 'ready', 'translated', 'written']);
+    // Made by hand, checked and not, and called good: nothing but the country's switch is missing.
+    const { importQuestions, readChecks, readQuestions } = await import('../../scripts/desk-questions-import.lib.js');
+    const hand = [byHand(`${MARK} hand`, 'g1'), byHand(`${MARK} hand two`, 'g2')];
+    await importQuestions(sql as never, readQuestions(hand), readChecks({ [hand[0]!.id]: ALL_PASSED, [hand[1]!.id]: { ...ALL_PASSED, blind: 'not done' } }, readQuestions(hand)), { write: true, target: 'local' });
+    await localDesk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    hidden = [...hand.map((q) => q.id), ...rows.map((r) => r.id)];
+    // Local content is on for the world and for another country: only this one's switch is missing.
+    await sql`INSERT INTO harness.policies (key, value) VALUES ('local-content.on', 'true'), ('local-content.market.fr.on', 'true'), ('local-content.places.money-drop', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+  }, 60_000);
+
+  afterAll(async () => {
+    await server?.close();
+    for (const s of spies) s.mockRestore();
+    await (await import('../../src/db/index.js')).disconnectDb();
+  });
+
+  const clean = (text: string) => !text.includes(MARK) && !hidden.some((id) => text.includes(id));
+
+  it('the two ways to read the bank show ordinary questions and never one of the desk', async () => {
+    const list = await server.send({ method: 'GET', path: '/api/v1/questions?limit=100&type=mcq_single', token: 'player' });
+    expect(list.status).toBe(200);
+    expect(list.text).toContain(KNOWN);
+    expect(clean(list.text)).toBe(true);
+    expect((await server.send({ method: 'GET', path: `/api/v1/questions/${ordinary}`, token: 'player' })).text).toContain(KNOWN);
+    for (const id of hidden) expect((await server.send({ method: 'GET', path: `/api/v1/questions/${id}`, token: 'player' })).status).toBe(404);
+  });
+
+  it('no route but the desk itself shows one, asked twice, by a player, a guest and with the id of a desk question', async () => {
+    const { playerRoutes } = discoverAdminRoutes(routes);
+    const gets = playerRoutes.filter((r) => r.method === 'GET' && r.template.startsWith('/api/v1') && !/\/(stream|events)$/.test(r.template));
+    expect(gets.length).toBeGreaterThan(100);
+    const leaks: string[] = [];
+    const answered = new Set<string>();
+    const shown: string[] = [];
+    for (let time = 0; time < 2; time += 1) {
+      for (const route of gets) {
+        for (const id of [undefined, hidden[0]!, ordinary]) {
+          const path = id ? route.template.replace(/:[A-Za-z0-9_]*id[A-Za-z0-9_]*(\([^)]*\))?/gi, id).replace(/:([A-Za-z0-9_]+)(\([^)]*\))?/g, 'moneyDrop') : route.samplePath;
+          if (id && path === route.template) continue;
+          for (const token of ['player', undefined]) {
+            const res = await server.send({ method: 'GET', path, token });
+            if (res.status === 200) answered.add(route.template);
+            if (res.text.includes(KNOWN)) shown.push(route.template);
+            if (res.text.includes(MARK) || (res.status === 200 && !clean(res.text))) leaks.push(`${route.template} (${res.status})`);
+          }
+        }
+      }
+    }
+    expect(leaks).toEqual([]);
+    // A sweep of refusals would prove nothing: these are the ways a player really goes.
+    for (const way of JOURNEYS) expect(answered, way).toContain(way);
+    expect(answered.size).toBeGreaterThan(60);
+    expect([...new Set(shown)]).toEqual(expect.arrayContaining(['/api/v1/questions', '/api/v1/categories']));
+  }, 240_000);
+
+  it('Money Drop and the other games that deal from the bank deal none of them', async () => {
+    const dealt: string[] = [];
+    const deal = async (path: string, body: Record<string, unknown> = {}) => { const r = await server.send({ method: 'POST', path, token: 'player', body }); dealt.push(`${path} ${r.status}`); expect(clean(r.text), path).toBe(true); return r; };
+    const { playerRoutes } = discoverAdminRoutes(routes);
+    expect((await deal('/api/v1/daily-challenges/moneyDrop/session', { locale: 'ka' })).text).toContain(KNOWN);
+    for (const type of ['trueFalse', 'footballJeopardy', 'countdown', 'clues', 'putInOrder', 'imposter', 'careerPath', 'highLow', 'footballLogic', 'missingXi']) await deal(`/api/v1/daily-challenges/${type}/session`, { locale: 'ka' });
+    for (const route of playerRoutes.filter((r) => r.method === 'POST' && /round|question|session|practice|start|pack|board/i.test(r.template))) await deal(route.samplePath, { categoryId: category, category_id: category, locale: 'ka', bet: 10 });
+    expect(dealt.length).toBeGreaterThan(20);
+    const { homeItemsRepo } = await import('../../src/modules/daily-challenges/home-items.repo.js');
+    expect(await homeItemsRepo.listStock('moneyDrop', 'ge', 'mcq_single')).toEqual([]);
+    expect(await homeItemsRepo.listRows(hidden)).toEqual([]);
+  }, 120_000);
+
+  it('matches and lobbies: the categories, also from their five-minute memory, and the questions drawn for a match', async () => {
+    const { lobbiesService } = await import('../../src/modules/lobbies/lobbies.service.js');
+    const { questionsRepo } = await import('../../src/modules/questions/questions.repo.js');
+    for (let time = 0; time < 2; time += 1) {
+      const shown = JSON.stringify([
+        await lobbiesService.selectRandomCategories(50, 1, 'mcq', [PLAYER]), await lobbiesService.selectRandomRankedCategories(50, [PLAYER]),
+        await lobbiesService.selectRankedCategoriesForDraft({ count: 50, userIds: [PLAYER] }), await lobbiesService.listOfferedCategoryIds(),
+      ]);
+      expect(shown).toContain(category);
+      expect(clean(shown)).toBe(true);
+    }
+    expect((await questionsRepo.getByIds(hidden)).size).toBe(0);
+  });
+
+  it('no table, view or function of the public schema holds or reads one', async () => {
+    const tables = await sql<Array<{ name: string }>>`SELECT c.oid::regclass::text AS name FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'm', 'v')`;
+    expect(tables.length).toBeGreaterThan(150);
+    const holding: string[] = [];
+    for (const { name } of tables) {
+      const [{ n }] = await sql.unsafe(`SELECT count(*)::int AS n FROM ${name} AS t WHERE to_jsonb(t)::text LIKE '%${MARK}%' OR to_jsonb(t)::text ~ '${hidden.join('|')}'`) as unknown as Array<{ n: number }>;
+      if (n > 0) holding.push(name);
+    }
+    expect(holding).toEqual([]);
+    const inBank = await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM public.questions t WHERE to_jsonb(t)::text LIKE ${`%${KNOWN}%`}`;
+    expect(inBank[0]!.n).toBe(30);
+    const readers = await sql`
+      SELECT p.oid::regprocedure::text AS name FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prosrc LIKE '%local_desk%'
+      UNION ALL SELECT viewname::text FROM pg_views WHERE schemaname = 'public' AND definition LIKE '%local_desk%'`;
+    expect(readers).toHaveLength(0);
+    // Straight at the database, as somebody with the public key could try.
+    for (const role of ['anon', 'authenticated']) {
+      expect((await sql`SELECT has_table_privilege(${role}, 'harness.local_desk_questions', 'SELECT') OR has_schema_privilege(${role}, 'harness', 'USAGE') AS can`)[0]!.can).toBe(false);
+    }
+  }, 60_000);
+
+  it('in the code only the desk of HQ knows these tables', async () => {
+    const files = (await readdir('src', { recursive: true })).filter((f) => f.endsWith('.ts'));
+    const knowing: string[] = [];
+    for (const f of files) if (/local_desk_(questions|cards|briefs|jobs|orders)/.test(await readFile(join('src', f), 'utf8'))) knowing.push(f);
+    expect(knowing.sort()).toEqual(['modules/harness/harness.local-desk-orders.ts', 'modules/harness/harness.local-desk.ts']);
+  });
+});

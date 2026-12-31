@@ -68,6 +68,16 @@ export const storeController = {
     res.json(await realMoneyService.listOffers(req.user!.id, { country, standard: query.tier === 'standard' }));
   },
 
+  async listStarPacks(req: Request, res: Response): Promise<void> {
+    if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+    // The phone app sells through its own store, which has none of these.
+    if (nativeCatalogue(req)) return void res.json({ tier: 'standard', club: null, country: null, offers: [] });
+    assertRealMoneyEnabled();
+    const query = req.validated.query as RealMoneyOffersQuery;
+    const country = await pricingCountryForRequest(req, req.user!.id);
+    res.json(await realMoneyService.listStarPacks(req.user!.id, { country, standard: query.tier === 'standard' }));
+  },
+
   async getRealMoneyPurchase(req: Request, res: Response): Promise<void> {
     const params = req.validated.params as RealMoneyPurchaseParams;
     const purchase = await realMoneyService.getPurchaseStatus(req.user!.id, params.sessionId);

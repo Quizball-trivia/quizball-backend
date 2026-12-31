@@ -815,6 +815,21 @@ export const usersRepo = {
     return result.count > 0;
   },
 
+  /**
+   * Of these Star Pack parts, the ones this account does not own. The user row is locked first, as a refund does, so a
+   * look saved in the same transaction can't outlive a refund that lands at the same moment.
+   */
+  async unownedPackPartsInTx(tx: TransactionSql, id: string, worn: Array<{ slot: string; partId: string }>): Promise<Array<{ slot: string; partId: string }>> {
+    await tx.unsafe('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [id]);
+    const owned = await tx.unsafe<Array<{ part: string }>>(
+      `SELECT p.metadata->>'avatarPartId' AS part FROM user_inventory ui JOIN store_products p ON p.id = ui.product_id
+       WHERE ui.user_id = $1 AND p.type = 'avatar' AND p.metadata->>'avatarPartId' = ANY($2::text[])`,
+      [id, worn.map((w) => w.partId)]
+    );
+    const has = new Set(owned.map((row) => row.part));
+    return worn.filter((w) => !has.has(w.partId));
+  },
+
   async update(id: string, data: UpdateUserData, tx?: TransactionSql): Promise<User | null> {
     const db = tx ? (tx as unknown as typeof sql) : sql;
     const phoneNumber = normalizeOptionalText(data.phoneNumber);

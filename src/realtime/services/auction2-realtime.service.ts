@@ -932,6 +932,7 @@ export async function startAuction2MatchForHumans(
       seatCount,
       silentAuction: friendly ? friendly.silentAuction : true,
       lastDeal: config.AUCTION_LAST_DEAL_ENABLED,
+      chanceEngine: config.AUCTION_CHANCE_ENGINE_ENABLED,
       ...(friendly ? { hostUserId: friendly.hostUserId } : {}),
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.

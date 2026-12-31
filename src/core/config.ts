@@ -426,6 +426,14 @@ const configSchema = z.object({
     .default("false")
     .transform((val) => val === "true" || val === "1"),
   /**
+   * Auction 2.0, on trial (owner 2026-12-31): the league and the final are played chance by chance by the new match
+   * engine. Staging only until the owner has checked it there. Matches keep the engine they were made with.
+   */
+  AUCTION_CHANCE_ENGINE_ENABLED: z
+    .enum(["true", "false", "1", "0", ""])
+    .default("false")
+    .transform((val) => val === "true" || val === "1"),
+  /**
    * Auction 2.0, on trial (owner 2026-12-30): the last manager who needs a player in a line chooses between one he sees
    * and a mystery player, instead of being handed whoever comes up. Matches keep the rule they were made with.
    */

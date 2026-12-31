@@ -135,6 +135,8 @@ export interface CreateAuction2MatchInput {
   silentAuction?: boolean;
   /** The last manager of a line chooses between two cards instead of being handed one. */
   lastDeal?: boolean;
+  /** The matches are played by the chance engine. */
+  chanceEngine?: boolean;
   /** A friendly table's host. */
   hostUserId?: string;
   /** A friendly table's tournament format. Absent: the default for the table's size. */
@@ -208,6 +210,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     ...(input.hostUserId ? { hostUserId: input.hostUserId } : {}),
     ...(input.silentAuction ? { silent: planSilent(context) } : {}),
     ...(input.lastDeal ? { lastDeal: true as const } : {}),
+    ...(input.chanceEngine ? { chanceEngine: true as const } : {}),
     phase: 'created',
     formation: AUCTION2_FORMATION.name,
     seats,
@@ -949,7 +952,7 @@ export function reviseTournament(
     ...state,
     seats,
     // Same calendar as before: only the results of what is still to be played are new.
-    tournament: { ...playTournament(seats, seed, shown, state.matchId, { format: state.format }), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
+    tournament: { ...playTournament(seats, seed, shown, state.matchId, { format: state.format, chanceEngine: state.chanceEngine }), ...(state.tournament.titleChances ? { titleChances: state.tournament.titleChances } : {}) },
     tournamentRevisions: closed,
     tournamentRevised: closed >= auction2ChangeWindows(new Set(state.tournament.league.map((fixture) => fixture.matchday)).size, auction2TimelineOf(state)),
   }, context);
@@ -1122,8 +1125,8 @@ function startTournament(
     currentLot: null,
     // The title chances shown over the squads before matchday 1: own seeds, never the tournament's.
     tournament: {
-      ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format }),
-      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format, AUCTION2_TITLE_CHANCE_BUDGET_MS),
+      ...playTournament(seats, state.matchId, [], state.matchId, { format: state.format, chanceEngine: state.chanceEngine }),
+      titleChances: titleChances(seats, `${state.matchId}|${context.createId('round')}`, titleChanceRuns(seats.length, state.format), state.format, AUCTION2_TITLE_CHANCE_BUDGET_MS, state.chanceEngine),
     },
     tournamentStartedAt: context.nowIso(),
     timeline: AUCTION2_TOURNAMENT_TIMELINE,

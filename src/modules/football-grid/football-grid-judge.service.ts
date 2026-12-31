@@ -270,7 +270,7 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
   const boardPlayers = cellPlayers(rows);
   const boardPlayerIds = [...playerNamesById.keys()];
   const boardPlayerNames = [...playerNamesById.values()];
-  const aliases = boardPlayerIds.flatMap((playerId) => data.aliasesByPlayer.get(playerId) ?? []);
+  const aliases = await data.spellings.of(boardPlayerIds);
   await data.spellings.prepare(aliases, boardPlayerNames);
   const checksum = createHash('sha256')
     .update(JSON.stringify([versionId, boardId, [...validPlayerIdsByCell.entries()].sort((a, b) => a[0] - b[0])]))

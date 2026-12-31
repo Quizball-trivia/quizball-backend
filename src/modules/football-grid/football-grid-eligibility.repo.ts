@@ -1,5 +1,6 @@
 import { footballGridRosterRepo } from './football-grid-roster.repo.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { sharedTexts } from '../../core/shared-texts.js';
 import { LITTLE_KNOWN } from './football-grid.answer-resolver.js';
 import type { FootballGridAliasRecord } from './football-grid.types.js';
 
@@ -27,6 +28,9 @@ export interface FootballGridJudgeCellRow {
 }
 
 type Executor = TransactionSql | typeof sql;
+
+/** The languages and reading rules of the spellings: some fifteen words, kept once for good. */
+const listWord = sharedTexts();
 
 /** Footballer ids from `from` up to and including `to`. */
 export interface FootballGridListPart { from: string; to: string }
@@ -179,13 +183,16 @@ export const footballGridEligibilityRepo = {
         FROM football_grid_judge_aliases
        WHERE judge_version_id = ${versionId} AND football_player_id BETWEEN ${part.from}::uuid AND ${part.to}::uuid
     `;
+    // All of them stay in memory: some ten spellings a footballer, a handful of languages and rules, and about half of
+    // the spellings the same as their normalised form.
+    const share = sharedTexts();
     return rows.map((row) => ({
       id: row.id,
-      playerId: row.football_player_id,
-      alias: row.alias,
+      playerId: share(row.football_player_id),
+      alias: row.alias === row.normalized_alias ? row.normalized_alias : row.alias,
       normalizedAlias: row.normalized_alias,
-      locale: row.locale,
-      acceptancePolicy: row.acceptance_policy,
+      locale: listWord(row.locale) as FootballGridAliasRecord['locale'],
+      acceptancePolicy: listWord(row.acceptance_policy) as FootballGridAliasRecord['acceptancePolicy'],
     }));
   },
 

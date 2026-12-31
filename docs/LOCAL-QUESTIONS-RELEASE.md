@@ -207,4 +207,13 @@ In a country whose gate is `wait_for_good` its questions need a Good before thei
 Off again: `local_desk.ideas.campaigns` = `false`. No new ones are suggested or taken; those that run go on. "Stop all of it" on the
 Local page ends one: its questions have no day any more, and what is not written yet is not made.
 
-**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231390900_local_campaigns_rollback.sql` before that of `390800`.
+A campaign's day is the day of the daily games: from 04:00 to 04:00 in Georgia. It can be stopped until its last day is over.
+
+**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231390900_local_campaigns_rollback.sql` before that of `390800`. The file refuses while a
+question waits for a day that is still to come: without its day it would be dealt at once. Either stop those campaigns on the Local
+page (their questions may then come on any day), or wait until the last of these days has begun:
+
+```sql
+SELECT k.id, k.country, k.title ->> 'en' AS title, max(o.play_day) AS last_day FROM harness.local_campaigns k JOIN harness.local_desk_orders o ON o.campaign_id = k.id
+ WHERE k.stopped_at IS NULL GROUP BY k.id HAVING max(o.play_day) > (now() AT TIME ZONE 'UTC')::date;
+```

@@ -166,7 +166,7 @@ BEGIN
 
   -- An idea nobody decided on for two days is about a morning that is over.
   -- A campaign waits as long as it can still be made in time.
-  UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new' AND CASE kind WHEN 'campaign' THEN (plan ->> 'starts')::date <= v_local::date ELSE created_at < now() - interval '48 hours' END;
+  UPDATE harness.local_desk_ideas SET status = 'expired' WHERE status = 'new' AND CASE kind WHEN 'campaign' THEN (plan ->> 'starts')::date <= (now() AT TIME ZONE 'UTC')::date ELSE created_at < now() - interval '48 hours' END;
 
   PERFORM harness.local_ideas_begin();
   IF harness.local_desk_shut() IS NOT NULL THEN RETURN; END IF;
@@ -212,9 +212,12 @@ BEGIN
   UPDATE harness.local_desk_jobs SET status = 'done', finished_at = now(), lease_owner = NULL, lease_token = NULL, lease_until = NULL, error = NULL, dropped = p_result -> 'dropped' WHERE id = p_job;
 
   IF j.kind = 'local_ideas' AND j.country IS NOT NULL THEN
+    -- Switched off while they were made: the other ideas come all the same.
+    IF NOT harness.local_campaigns_on() THEN
+      p_result := jsonb_set(p_result, '{ideas}', (SELECT coalesce(jsonb_agg(i ORDER BY n), '[]') FROM jsonb_array_elements(p_result -> 'ideas') WITH ORDINALITY AS x (i, n) WHERE i ->> 'kind' IS DISTINCT FROM 'campaign'));
+    END IF;
     IF jsonb_array_length(p_result -> 'ideas') NOT BETWEEN 1 AND 3 THEN RAISE EXCEPTION 'a country has 1 to 3 ideas a morning'; END IF;
     IF EXISTS (SELECT 1 FROM jsonb_array_elements(p_result -> 'ideas') AS i WHERE i ->> 'country' IS DISTINCT FROM j.country) THEN RAISE EXCEPTION 'an idea of another country'; END IF;
-    IF p_result -> 'ideas' @> '[{"kind": "campaign"}]' AND NOT harness.local_campaigns_on() THEN RAISE EXCEPTION 'campaigns are switched off'; END IF;
     INSERT INTO harness.local_big_days (country, day, what, url)
     SELECT DISTINCT ON (d ->> 'day') j.country, (d ->> 'day')::date, d ->> 'what', d ->> 'url' FROM jsonb_array_elements(coalesce(p_result -> 'big_days', '[]')) AS d ON CONFLICT (country, day) DO UPDATE SET seen_at = now();
     -- An open campaign waits for its own time.

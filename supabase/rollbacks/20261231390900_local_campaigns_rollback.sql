@@ -3,9 +3,19 @@
 -- FIRST THE SERVERS, THEN THIS FILE: THE BACKEND THAT CAME WITH THE MIGRATION READS harness.local_campaigns EVEN WHILE CAMPAIGNS ARE
 -- SWITCHED OFF. RUN IT ONLY WHEN EVERY NEWER DEPLOYMENT IS "REMOVED" ON RAILWAY. NOTHING HERE CAN CHECK THAT.
 --
+-- IT REFUSES WHILE A QUESTION WAITS FOR A DAY THAT IS STILL TO COME: without the day it would be dealt at once. Stop those campaigns on
+-- the Local page (then their questions may come on any day), or wait until their last day has begun (04:00 in Georgia).
+--
 -- Before it: local_desk.ideas.campaigns to false. The orders of campaigns stay, as orders without a day.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
+LOCK TABLE harness.local_campaigns, harness.local_desk_orders IN SHARE ROW EXCLUSIVE MODE;
+DO $$
+DECLARE
+  v_last date := (SELECT max(o.play_day) FROM harness.local_desk_orders o JOIN harness.local_campaigns k ON k.id = o.campaign_id WHERE k.stopped_at IS NULL AND o.play_day > (now() AT TIME ZONE 'UTC')::date);
+BEGIN
+  IF v_last IS NOT NULL THEN RAISE EXCEPTION 'campaigns have questions for days still to come, the last on %: stop them on the Local page, or wait', v_last; END IF;
+END $$;
 CREATE OR REPLACE FUNCTION harness.local_draw(p_user uuid, p_game text, p_have uuid[] DEFAULT '{}', p_hard boolean DEFAULT false)
 RETURNS TABLE (places integer, id uuid, on_shelf boolean, version text, category_id uuid, category_name jsonb, for_one_country boolean, difficulty text, prompt jsonb, explanation jsonb, payload jsonb)
 LANGUAGE plpgsql SET search_path = '' AS $$

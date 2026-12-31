@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { readFile } from 'node:fs/promises';
+import postgres from 'postgres';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginMorning, GAMES, idea, line, noIdeasToday, open, throwaway, wipe } from './desk-line.js';
 import { ordinaryLine } from './local-line.js';
 
@@ -118,6 +120,62 @@ const campaign = (from = 4, days = 3, over: Record<string, unknown> = {}) => ({
     expect(await sql`SELECT * FROM harness.local_open_now('ge')`).toMatchObject([{ game: 'moneyDrop', places: 1, soft: [free], hard: [], due: [] }]);
   });
 
+  it('the way back refuses while a question waits for a day to come, and changes nothing; stopped or begun, it goes', async () => {
+    const { id } = await made();
+    const back = await readFile(new URL('../../supabase/rollbacks/20261231390900_local_campaigns_rollback.sql', import.meta.url), 'utf8');
+    const again = await readFile(new URL('../../supabase/migrations/20261231390900_local_campaigns.sql', import.meta.url), 'utf8');
+    const db = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+    try {
+      await expect(db.unsafe(back)).rejects.toThrow(new RegExp(`still to come, the last on ${on(6)}`));
+      await db.unsafe('ROLLBACK');
+      expect(await openOn(on(4))).toMatchObject({ due: expect.any(Array) });
+      await desk.stopCampaign(id, TATO);
+      await db.unsafe(back);
+      await db.begin((tx) => tx.unsafe(again));
+      await wipe(sql); await noIdeasToday(sql); await set('local_desk.ideas.campaigns', true);
+      await desk.confirmIdea(await suggest(), {}, TATO);
+      await later(6);
+      await db.unsafe(back);
+      await db.begin((tx) => tx.unsafe(again));
+    } finally { await db.end(); }
+  });
+
+  describe('at the edges of a day', () => {
+    afterEach(() => { vi.useRealTimers(); });
+    const at = (iso: string) => vi.useFakeTimers({ toFake: ['Date'], now: new Date(iso) });
+
+    it('it can be stopped as long as its last day is played, until 04:00 in Georgia', async () => {
+      const { campaign: k } = await desk.confirmIdea(await suggest(), {}, TATO);
+      const canStop = async () => (await desk.read(TATO)).campaigns.find((c) => c.id === k!.id)!.canStop;
+      at(`${on(0)}T12:00:00Z`);
+      const last = on(6);
+      vi.setSystemTime(new Date(`${last}T23:59:00Z`));
+      expect(await canStop()).toBe(true);
+      vi.setSystemTime(new Date(Date.parse(`${last}T23:59:00Z`) + 120_000));
+      expect(await canStop()).toBe(false);
+    });
+
+    it('one yes counts for one night, however late it is pressed', async () => {
+      // Midnight in Georgia passes while its orders are written: every look at the clock is ten seconds later.
+      const id = await suggest();
+      const midnight = Date.parse(`${on(1)}T20:00:00Z`);
+      let now = midnight - 15_000;
+      const real = Date;
+      const spy = vi.spyOn(globalThis, 'Date').mockImplementation(((...args: unknown[]) => (args.length ? new real(...(args as [number])) : new real((now += 10_000)))) as never);
+      Object.assign(globalThis.Date, { now: () => now, parse: real.parse, UTC: real.UTC });
+      try { await desk.confirmIdea(id, {}, TATO); } finally { spy.mockRestore(); }
+      expect(await sql`SELECT DISTINCT night_day FROM harness.local_desk_orders`).toHaveLength(1);
+    });
+  });
+
+  it('every campaign that runs or is to come is shown before those that are over, however many there are', async () => {
+    const add = (n: number, from: number, stopped: boolean) => sql`INSERT INTO harness.local_campaigns (idea_id, country, title, event, starts, ends, editor_id, editor_name, stopped_at)
+      SELECT gen_random_uuid(), 'ge', ${sql.json({ en: 'Week', ka: 'კვირა' })}, ${sql.json({ what: 'x', day: on(0), url: 'https://orvel.example' })}, ${on(from)}::date, ${on(from + 2)}::date, ${TATO.id}, 'x', ${stopped ? sql`now()` : null} FROM generate_series(1, ${n})`;
+    await add(15, -5, false); await add(15, 1, true); await add(12, -1, false); await add(13, 3, false);
+    const shown = (await desk.read(TATO)).campaigns;
+    expect(shown.map((c) => c.canStop)).toEqual([...Array(25).fill(true), ...Array(10).fill(false)]);
+  });
+
   it('stopped as one: what is not written is not made, what is there comes on any day; only by whom it is or an admin', async () => {
     const { id, days, free } = await made();
     await expect(desk.stopCampaign(id, OTHER)).rejects.toThrow(/your own/);
@@ -153,8 +211,9 @@ const campaign = (from = 4, days = 3, over: Record<string, unknown> = {}) => ({
 
     it('switched off, none is taken', async () => {
       await set('local_desk.ideas.campaigns', false);
-      await expect(bring([campaign()])).rejects.toThrow(/switched off/);
-      expect(await bring([idea(1)])).toBe('ok');
+      expect(await bring([campaign(), idea(1)])).toBe('ok');
+      expect(await states()).toEqual(['questions new']);
+      await expect(bring([campaign()])).rejects.toThrow(/1 to 3 ideas/);
     });
 
     it('a big day brings its country every morning until somebody suggested a campaign for it', async () => {

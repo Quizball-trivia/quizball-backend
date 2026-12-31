@@ -49,6 +49,8 @@ describe('Days the team asked for', () => {
     const lists = [list(d0, 'a', []), list(d1, 'b', ['league:tr1']), list(d2, 'c', []), list(d3, 'd', []), list(d4, 'e', ['league:tr1'])];
     // Beside the other one about Turkey, or two days from it.
     expect(swapClash(lists)(d4, d2)).toBeGreaterThan(swapClash(lists)(d4, d3) + 15);
+    // To a day that has no list at all.
+    expect(swapClash(lists.filter((l) => l.day !== d2))(d4, d2)).toBeGreaterThanOrEqual(0);
     const pair = (day: string, a: string, b: string) => ({ day, a, b, stars: [] });
     expect(swapPairs([pair(d0, 'x', 'y'), pair(d1, 'm', 'n'), pair(d2, 'o', 'p'), pair(d3, 'x', 'z')])(d3, d1)).toBe(6);
     expect(swapPairs([pair(d0, 'x', 'y'), pair(d2, 'o', 'p'), pair(d3, 'x', 'z')])(d3, d2)).toBe(0);

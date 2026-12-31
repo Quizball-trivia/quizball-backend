@@ -46,6 +46,16 @@ const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00
 export const georgiaDay = (now: Date): string => new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10);
 /** Pure: the first day that may change. Today and tomorrow never do, by the clock that is furthest ahead. */
 export const firstOpenDay = (now: Date): string => addDays([releaseDay(now), georgiaDay(now)].sort()[1]!, 2);
+/** So long before a day opens nothing of it changes any more: every server reads the days again within half a minute, and this leaves a person time to undo it. */
+const CLEAR_MS = 3 * 3_600_000;
+/**
+ * Pure: the first day a mistake may still be put right in: the next one, until three hours before it opens. No player has it: the
+ * games give out no day before 00:00 in Buenos Aires, not even its version (daily.calendar.ts), and a start holds the day's row and
+ * compares the version (daily.service.ts), so an old copy in a server's memory never becomes a run.
+ */
+export const firstRepairDay = (now: Date): string => addDays(releaseDay(new Date(now.getTime() + CLEAR_MS)), 1);
+/** `near`: a mistake is put right, so the next day may change too. */
+const firstFor = (now: Date, near = false): string => (near ? firstRepairDay : firstOpenDay)(now);
 
 const COLUMNS: Partial<Record<RemadeGame, string>> = { 'football-race': 'race', codenames: 'boards', draft: 'setup' };
 const formOf = (game: RemadeGame) => {
@@ -60,7 +70,7 @@ const formOf = (game: RemadeGame) => {
  * What a caller does in the very transaction that changes a day. `first`: a lock of his own, before all others. `guard`: asked
  * once the day's row is held; a sentence stops it. `done`: his record of the change.
  */
-export interface Hooks { first?: (tx: Db) => Promise<void>; guard?: (tx: Db) => Promise<string | null>; done?: (tx: Db) => Promise<void> }
+export interface Hooks { near?: boolean; first?: (tx: Db) => Promise<void>; guard?: (tx: Db) => Promise<string | null>; done?: (tx: Db) => Promise<void> }
 
 /** Runs under the locks of the game's maker and seed scripts, and of answers being added to a day. */
 const locked = <T>(game: RemadeGame, work: (tx: Db) => Promise<T>, first?: Hooks['first']): Promise<T> => sql.begin(async (t) => {
@@ -109,10 +119,10 @@ const raceItems = (rows: ReadonlyArray<{ content: object }>): JudgedItem[][] => 
   return [{ key: race.racers.join('|'), text: `${race.data.tournament.label.en}: ${race.racers.join(', ')}` }];
 });
 
-export interface PlanOptions { from: string; to: string; seed?: number; again?: boolean; other?: boolean; now?: Date }
+export interface PlanOptions { from: string; to: string; seed?: number; again?: boolean; other?: boolean; now?: Date; near?: boolean }
 /** Reads only. `again`: also days that were made again before. `other`: a Top 10 day gets a list that waits, not one of another day. */
-export async function planDays(game: RemadeGame, { from, to, seed, again = false, other = false, now = new Date() }: PlanOptions): Promise<{ plan: Plan; skipped: Map<string, string> }> {
-  if (from < firstOpenDay(now)) throw new Error(`Only days from ${firstOpenDay(now)} on: today and tomorrow stay as they are`);
+export async function planDays(game: RemadeGame, { from, to, seed, again = false, other = false, now = new Date(), near = false }: PlanOptions): Promise<{ plan: Plan; skipped: Map<string, string> }> {
+  if (from < firstFor(now, near)) throw new Error(`Only days from ${firstFor(now, near)} on: ${near ? 'players have the others, or get them soon' : 'today and tomorrow stay as they are'}`);
   const { own, maker } = formOf(game);
   if (own) throw new Error(`Days of ${own.label} are not made anew, only put right (harness.days.own.ts)`);
   const stored = await storedDays(sql, game, from, to);
@@ -168,7 +178,7 @@ export async function judgeDays(plan: Plan, now: Date = new Date(), mistake = fa
       if (word === 'waits') return `The judge is still reading ${mine.length} days`;
       for (const d of mine) d.state = word === 'failed' ? 'new' : word.good.includes(d.day) ? 'good' : 'back';
     }
-    const next = plan.days.filter((d) => d.state === 'new' && d.day >= firstOpenDay(now)).slice(0, DAYS_PER_ROUND);
+    const next = plan.days.filter((d) => d.state === 'new' && d.day >= firstFor(now, mistake)).slice(0, DAYS_PER_ROUND);
     if (next.length === 0) return 'Every day has been read';
     if (!(await hasRoom(tx, plan.game, mistake))) return `The judge is reading other days of this game, or read enough today: ${next.length} or more days still wait`;
     const passed = await handToJudge(tx, plan.game, releaseDay(now), next.map((d) => d.after), next.map((d) => d.items.after), { kept: new Map(), seen: `${mistake ? MISTAKE : ''}${await seenNow(tx, maker)}` });
@@ -179,11 +189,11 @@ export async function judgeDays(plan: Plan, now: Date = new Date(), mistake = fa
 }
 
 /** Asked again once a transaction holds its locks: a wait can run past midnight. */
-const tooNear = (day: string, now?: Date): boolean => day < firstOpenDay(now ?? new Date());
-const TOO_LATE = 'too late: today and tomorrow stay as they are';
+const tooNear = (day: string, now?: Date, near?: boolean): boolean => day < firstFor(now ?? new Date(), near);
+const tooLate = (near?: boolean): string => (near ? 'too late: players have this day, or get it soon' : 'too late: today and tomorrow stay as they are');
 class TooLate extends Error {}
 /** The last thing before the commit: any row written before may have been waited for past midnight, and then all of it is taken back. */
-const stillFar = (day: string, now?: Date): void => { if (tooNear(day, now)) throw new TooLate(); };
+const stillFar = (day: string, now?: Date, near?: boolean): void => { if (tooNear(day, now, near)) throw new TooLate(); };
 const orTooLate = <T>(late: () => T) => (error: unknown): T => { if (error instanceof TooLate) return late(); throw error; };
 
 const STRAYED = 'what the game plays that day was changed by hand since: look at it by hand';
@@ -243,7 +253,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
     if (d.state !== 'good') { say(d.day, d.state === 'back' ? 'sent back by the judge: plan it again' : 'not read by the judge yet'); continue; }
     await locked(plan.game, async (tx) => {
       const live = await liveVersion(tx, table, d.day);
-      if (tooNear(d.day, now)) return say(d.day, TOO_LATE);
+      if (tooNear(d.day, now, hooks.near)) return say(d.day, tooLate(hooks.near));
       if (live === String(d.after.contentVersion)) return say(d.day, 'in place already');
       if (live !== d.before.version) return say(d.day, 'changed since it was planned: plan it again');
       const items = changedItems(plan.game, d.day, d.before.content, d.after.content);
@@ -265,9 +275,9 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       await maker?.stored?.(tx, d.after);
       await own?.stored(tx, plan.id, d);
       await hooks.done?.(tx);
-      stillFar(d.day, now);
+      stillFar(d.day, now, hooks.near);
       return true;
-    }, hooks.first).then((done) => { if (done === true) say(d.day, 'made again', true); }, orTooLate(() => say(d.day, TOO_LATE)));
+    }, hooks.first).then((done) => { if (done === true) say(d.day, 'made again', true); }, orTooLate(() => say(d.day, tooLate(hooks.near))));
   }
   const done = out.filter((o) => o.done);
   if (done.length) await event(sql, `${label}: ${done.length} stored day${done.length === 1 ? '' : 's'} made again (${done[0]!.day} to ${done.at(-1)!.day}), plan ${plan.id}`);
@@ -347,7 +357,7 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
     for (const o of old) {
       out.push(await locked(game, async (tx): Promise<Outcome> => {
         const live = await liveVersion(tx, table, o.day);
-        if (tooNear(o.day, now)) return { day: o.day, done: false, why: TOO_LATE };
+        if (tooNear(o.day, now, hooks.near)) return { day: o.day, done: false, why: tooLate(hooks.near) };
         if (live !== o.new_version) return { day: o.day, done: false, why: 'changed again since' };
         const [here] = own ? await tx.unsafe<Array<{ content: object }>>(`SELECT ${column} AS content FROM public.${table} WHERE day = $1::date`, [o.day]) : [];
         const items = changedItems(game, o.day, here?.content, o.content);
@@ -364,9 +374,9 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         await tx`UPDATE harness.replaced_days SET undone_at = now() WHERE id = ${o.id}`;
         await own?.undone?.(tx, id, o.day);
         await hooks.done?.(tx);
-        stillFar(o.day, now);
+        stillFar(o.day, now, hooks.near);
         return { day: o.day, done: true, why: 'its old self is back' };
-      }, hooks.first).catch(orTooLate((): Outcome => ({ day: o.day, done: false, why: TOO_LATE }))));
+      }, hooks.first).catch(orTooLate((): Outcome => ({ day: o.day, done: false, why: tooLate(hooks.near) }))));
     }
   }
   const done = out.filter((o) => o.done);

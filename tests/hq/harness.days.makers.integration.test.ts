@@ -15,6 +15,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9
 
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { daysBeingRead, daysWithWeak, judgedDay, judgeSays, nextStep, turnedDown } = await import('../../src/modules/harness/harness.days.judge.js');
+const { bringSpare } = await import('../../src/modules/harness/harness.days.spare.js');
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { DATO_FALSO } = await import('../../src/modules/harness/harness.days.oddone.js');
 const { CONEXIONES } = await import('../../src/modules/harness/harness.days.connections.js');
@@ -32,6 +33,20 @@ const { checkLists, entityList, forgetLists, noteLists, playersList } = await im
 
 const NOW = new Date('2027-03-01T15:00:00Z');
 const switchTo = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+
+/** A stored day goes where there is none, and what the game keeps beside it goes along. */
+const goesWithItsLedger = async (game: 'conexiones' | 'dato-falso', maker: typeof CONEXIONES, ledger: string) => {
+  await switchTo(`days.${game}.judge`, false);
+  expect(await drawnDays.build(game, 'test', NOW)).toEqual(['2027-03-01', '2027-03-02', '2027-03-03']);
+  const lines = async (day: string) => (await db.sql.unsafe<Array<{ l: string }>>(`SELECT (to_jsonb(x) - 'day')::text AS l FROM ${ledger} x WHERE side = 'daily' AND day = $1::date ORDER BY 1`, [day])).map((x) => x.l);
+  for (const t of [maker.table, ledger]) await db.sql.unsafe(`DELETE FROM ${t} WHERE day = '2027-03-02'`);
+  for (const t of [maker.table, ledger]) await db.sql.unsafe(`UPDATE ${t} SET day = '2027-03-12' WHERE day = '2027-03-03'`);
+  const kept = await lines('2027-03-12');
+  expect(kept.length).toBeGreaterThan(0);
+  expect(await db.sql.begin((tx) => bringSpare(tx as never, game, maker, '2027-03-02', '2027-03-01', async () => new Set()))).toBe('2027-03-12');
+  expect([await lines('2027-03-02'), await lines('2027-03-12')]).toEqual([kept, []]);
+  expect((await db.sql.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM ${maker.table} ORDER BY day`)).map((x) => x.day)).toEqual(['2027-03-01', '2027-03-02']);
+};
 
 describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () => {
   const u = universe(40, 900);
@@ -536,6 +551,115 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(await asks()).toEqual(['2027-03-03', '2027-03-07']);
     });
 
+    describe('a good day that waits further away', () => {
+      const GAME = 'shared-player';
+      const NEAR = '2027-03-03';
+      const weak = { verdict: 'weak', reasons: ['boring'] };
+      type Day = { day: string; number: number; v: string; pairs: unknown };
+      const all = async () => new Map((await db.sql<Day[]>`SELECT day::text AS day, number, content_version::text AS v, pairs FROM shared_player_days ORDER BY day`).map((r) => [r.day, r]));
+      const events = async (level: string) => (await db.sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'day_judge' AND level = ${level} ORDER BY id DESC LIMIT 4`).map((e) => e.message).join('\n');
+      /** All days up to the 13th are stored, but for the one near by, which was sent back three times. */
+      const near = async (tries = 3) => {
+        await switchTo('days.shared-player.ahead', 12);
+        await switchTo('days.shared-player.judge', false);
+        while ((await build()).length);
+        await switchTo('days.shared-player.judge', true);
+        await db.sql`DELETE FROM shared_player_days WHERE day = ${NEAR}`;
+        for (let i = 0; i < tries; i++) await db.sql`
+          INSERT INTO harness.day_readings (game, status, made, seen, result, created_at, finished_at) VALUES (${GAME}, 'done', '[]', '',
+            ${db.sql.json({ stored: [], kept: [], again: [{ day: NEAR, key: `old-${i}`, text: '', reasons: ['boring'], doubt: '', why: '' }] } as never)}, now() - interval '3 days', now() - interval '3 days')`;
+        return all();
+      };
+      /** One more reading of it, with this word on its first puzzle. */
+      const read = async (word: object = weak) => { await build(); await answer({ [`${NEAR}:0`]: word }); return build(); };
+      const cameFrom = (before: Map<string, Day>, after: Map<string, Day>) => [...before.values()].find((d) => d.v === after.get(NEAR)?.v)?.day;
+      afterEach(async () => { for (const t of ['shared_player_runs', 'harness.day_wish_days', 'harness.hurt_days', 'harness.answer_finds']) await db.sql.unsafe(`DELETE FROM ${t}`); });
+
+      it('takes the place of one that came back weak four times, whole and under the right number, and a new one is made where it stood', async () => {
+        const before = await near();
+        expect(await read()).toEqual([]);
+        const after = await all();
+        const from = cameFrom(before, after)!;
+        expect(from >= '2027-03-08').toBe(true);
+        expect(after.get(NEAR)).toMatchObject({ number: before.get('2027-03-02')!.number + 1, pairs: before.get(from)!.pairs });
+        expect(after.has(from)).toBe(false);
+        for (const [day, d] of after) if (day !== NEAR) expect(d).toEqual(before.get(day));
+        expect(await reading()).toMatchObject({ status: 'done', result: { stored: [], kept: [], spares: [{ day: NEAR, from }] } });
+        expect([...await daysWithWeak(GAME, 'shared_player_days')]).toEqual([]);
+        expect(await events('info')).toContain(`the good day of ${from} comes in its place`);
+        expect(await events('warn')).not.toContain(NEAR);
+        // The next round makes the day that is missing now, and only that.
+        await build();
+        await answer();
+        expect(await build()).toEqual([from]);
+        expect((await all()).get(from)!.number).toBe(before.get(from)!.number);
+      });
+
+      it('comes also when the puzzle looks untrue, and does not when the day was sent back less often or is good at last', async () => {
+        const before = await near();
+        await read({ doubt: 'He was never there' });
+        expect(cameFrom(before, await all())).toBeDefined();
+        await db.sql`DELETE FROM harness.day_readings`;
+        await db.sql`DELETE FROM shared_player_days WHERE day <> '2027-03-02'`;
+        await near(2);
+        await read();
+        expect((await all()).has(NEAR)).toBe(false);
+        expect((await reading()).result).not.toHaveProperty('spares');
+        await build();
+        await answer();
+        expect(await build()).toEqual([NEAR]);
+      });
+
+      it('is never one that was wished for, marked, answered, played, called wrong or weak itself', async () => {
+        const before = await near();
+        const far = [...before.keys()].filter((d) => d >= '2027-03-08');
+        expect(far).toHaveLength(6);
+        const [wish, mark, find, run, wrong, dull] = far;
+        await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES (${GAME}, ${wish!}, gen_random_uuid())`;
+        await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id) VALUES (${GAME}, 'days', ${`${mark}:2`}, 'good', '{}', '', 'x', '[]', '{}', '', 'Tester', 'm1')`;
+        await db.sql`INSERT INTO harness.answer_finds ${db.sql({ game: GAME, question_id: `${find}:1`, question: 'Pair', answer: 'Zorquib', cause: 'missing', verdict: 'right', state: 'waiting', day: find } as never)}`;
+        await db.sql`INSERT INTO shared_player_runs (user_id, day, content_version, state, closes_at) VALUES (gen_random_uuid(), ${run!}, 1, '{}', '2027-04-01T12:00:00Z')`;
+        await db.sql`INSERT INTO harness.hurt_days (game, day, version, what) VALUES (${GAME}, ${wrong!}, ${before.get(wrong!)!.v}, '{invented}')`;
+        await db.sql`INSERT INTO harness.day_readings (game, status, made, seen, result, created_at, finished_at) VALUES (${GAME}, 'done', ${db.sql.json([{ day: dull, version: before.get(dull!)!.v, items: [] }] as never)}, '',
+          ${db.sql.json({ stored: [dull], again: [], kept: [{ day: dull, key: 'k', text: '', reasons: ['boring'], doubt: '', why: '' }] } as never)}, now() - interval '2 days', now() - interval '2 days')`;
+        // Nothing is left to take its place: one weak puzzle may stay, HQ says so, and no other day has moved.
+        expect(await read()).toEqual([NEAR]);
+        const after = await all();
+        for (const [day, d] of before) expect(after.get(day)).toEqual(d);
+        expect(await events('warn')).toContain('no spare day could take its place');
+        const { readWeakDays } = await import('../../src/modules/harness/harness.output.js');
+        expect((await readWeakDays(db.sql as never, '2027-03-01')).map((w) => [w.game, w.days])).toEqual([[GAME, [NEAR, dull].sort()]]);
+        expect(await readWeakDays(db.sql as never, '2027-04-01')).toEqual([]);
+      });
+
+      it('is said to be missing when the near day may not be stored at all', async () => {
+        const before = await near();
+        for (const day of [...before.keys()].filter((d) => d >= '2027-03-08')) await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES (${GAME}, ${day}, gen_random_uuid())`;
+        expect(await read({ doubt: 'He was never there' })).toEqual([]);
+        expect((await all()).has(NEAR)).toBe(false);
+        expect(await events('warn')).toContain(`${NEAR} was sent back 4 times or more, nothing of it may be stored, and no spare day is left`);
+      });
+
+      it('fills tomorrow and today at once while the judge says nothing, and leaves the day after to him', async () => {
+        const before = await near(0);
+        await db.sql`DELETE FROM shared_player_days WHERE day IN ('2027-03-01', '2027-03-02')`;
+        const added = await build();
+        expect(added).toEqual(['2027-03-01', '2027-03-02']);
+        const after = await all();
+        expect(after.has(NEAR)).toBe(false);
+        expect(after.get('2027-03-01')!.number).toBe(before.get('2027-03-01')!.number);
+        expect(after.get('2027-03-02')!.number).toBe(148);
+        expect(after.size).toBe(before.size - 2);
+        // Then the three days that are missing are made and read as always.
+        await build();
+        const asked = [...new Set((await jobs()).find((j) => j.status === 'queued')!.input.items.map((i) => i.id.slice(0, 10)))];
+        expect(asked).toHaveLength(3);
+        expect(asked[0]).toBe(NEAR);
+        await answer();
+        expect(await build()).toEqual(asked);
+      });
+    });
+
     it('asks the judge at most eight times a day', async () => {
       const add = (n: number, status: string, hours: number) => db.sql`
         INSERT INTO harness.day_readings (game, status, made, created_at, finished_at) SELECT 'shared-player', ${status}, '[]', now() - make_interval(hours => ${hours}), now() - make_interval(hours => ${hours}) FROM generate_series(1, ${n})`;
@@ -627,6 +751,8 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await switchTo('days.dato-falso.ahead', 2);
       await switchTo('days.dato-falso.store', true);
     });
+
+    it('takes the ledger along when a spare day comes nearer', () => goesWithItsLedger('dato-falso', DATO_FALSO, 'dato_falso_ledger'));
 
     it('stores nothing while its switch is off', async () => {
       await switchTo('days.dato-falso.store', false);
@@ -734,6 +860,8 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       await switchTo('days.conexiones.ahead', 2);
       await switchTo('days.conexiones.store', true);
     });
+
+    it('takes the ledger along when a spare day comes nearer', () => goesWithItsLedger('conexiones', CONEXIONES, 'conexiones_ledger'));
 
     it('stores nothing while its switch is off', async () => {
       await switchTo('days.conexiones.store', false);

@@ -261,6 +261,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
     if (from) spares.push({ day: m.day, from });
   }
   const came = new Set(spares.map((x) => x.day));
+  const alone = changed ? [] : wanted.filter((m) => tired(m) && !came.has(m.day) && said.again.some((f) => f.day === m.day));
   const { store, let: kept, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] }
     : { store: good.store.filter((x) => !came.has(x.day)), let: good.let.filter((f) => !came.has(f.day)), again: [...good.again, ...good.let.filter((f) => came.has(f.day))] };
   await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again, ...(changed && { changed }), ...(spares.length && { spares }) }, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
@@ -269,6 +270,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   if (changed && wanted.length) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
   for (const x of spares) await event(tx, 'info', `${maker.label}: ${x.day} was sent back ${PATIENCE} times or more, so the good day of ${x.from} comes in its place. A new one is made for ${x.from}`);
+  for (const m of alone) await event(tx, 'warn', `${maker.label}: ${m.day} was sent back ${PATIENCE} times or more, nothing of it may be stored, and no spare day is left. It is made again`);
   for (const f of kept) await event(tx, 'warn', `${maker.label}: ${f.day} is stored with one weak puzzle, because it was sent back ${PATIENCE - 1} times or more, no spare day could take its place, and it would have been empty. HQ shows it at the day`);
   return { store: store.map((s) => s.row), make: null };
 }

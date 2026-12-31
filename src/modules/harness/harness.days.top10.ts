@@ -251,11 +251,11 @@ function climb(days: readonly string[], lists: readonly NearList[], random: () =
   return new Map([...at].flatMap(([day, l]) => (l === from.get(day) ? [] : [[day, l.day] as const])));
 }
 
-/** Pure: how badly two stored lists would sit if they changed places. */
+/** Pure: how badly two stored lists would sit if they changed places, or one of them where none is. */
 export function swapClash(lists: readonly NearList[]): Unfit {
   const at = new Map(lists.map((l) => [l.day, l]));
   return (from, to) => {
-    const pair = [{ ...at.get(from)!, day: to }, { ...at.get(to)!, day: from }];
+    const pair = [[from, to], [to, from]].flatMap(([day, there]) => { const l = at.get(day!); return l ? [{ ...l, day: there! }] : []; });
     const after = [...lists.filter((l) => l.day !== from && l.day !== to), ...pair];
     return pair.reduce((bad, l) => bad + clashOf(l, after), 0);
   };

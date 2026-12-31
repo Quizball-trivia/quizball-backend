@@ -14,23 +14,27 @@ const step = new AsyncLocalStorage<{ gaveWay: boolean }>();
 /** Said by whoever finds the lock of its work taken. */
 export const gaveWay = (): void => { const s = step.getStore(); if (s) s.gaveWay = true; };
 
+/** `of`: since when a step fails. `ran`: when a step that ended, well or not, had begun, the last time. */
+interface Noted extends Kept { ran?: Record<string, string> }
+
 export class Round {
   private readonly began = new Date();
-  private readonly failed: string[] = [];
-  private readonly done: string[] = [];
-  private readonly left: string[] = [];
+  /** The steps that really ran: when each began, and whether it went well. */
+  private readonly ran = new Map<string, { at: string; ok: boolean }>();
+  private readonly left = new Set<string>();
   /** Every step had its turn: a name nobody runs any more is forgotten. */
   whole = false;
   constructor(private readonly name: string) {}
   /** One step, caught on its own: one that cannot run must not stop the ones after it. `what`: the sentence for its failure. */
   async run(what: string, work: () => Promise<unknown>): Promise<void> {
-    const mine = { gaveWay: false };
+    const mine = { gaveWay: false }, at = new Date().toISOString();
     try {
       await step.run(mine, work);
-      (mine.gaveWay ? this.left : this.done).push(what);
+      if (mine.gaveWay) this.left.add(what);
+      else this.ran.set(what, { at, ok: true });
     } catch (err) {
       logger.warn({ err }, what);
-      this.failed.push(what);
+      this.ran.set(what, { at, ok: false });
     }
   }
   /** That it came to its end. The time a step began to fail stays until one server has finished that step; one that gave way changes nothing. */
@@ -39,16 +43,20 @@ export class Round {
   }
   async note(tx: Db): Promise<void> {
     const [key, at] = [keyOf(this.name), this.began.toISOString()];
-    await tx`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${tx.json({ at: new Date(0).toISOString(), of: {} })}, 'Written by HQ itself: the rounds of its servers') ON CONFLICT (key) DO NOTHING`;
-    const [row] = await tx<Array<{ value: Kept }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR UPDATE`;
+    await tx`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${tx.json({ at, of: {} })}, 'Written by HQ itself: the rounds of its servers') ON CONFLICT (key) DO NOTHING`;
+    // Held until it is written: two rounds that end together do not write over each other.
+    const [row] = await tx<Array<{ value: Noted }>>`SELECT value FROM harness.policies WHERE key = ${key} FOR UPDATE`;
     const old = row!.value;
-    const known = new Set([...this.failed, ...this.left]);
-    const of = Object.fromEntries([
-      ...Object.entries(old.of).filter(([what]) => !this.done.includes(what) && (known.has(what) || !this.whole)),
-      ...this.failed.filter((what) => !(what in old.of)).map((what) => [what, at]),
-    ]);
-    // A round that began before the one that wrote last knows less than what stands there, however late it ends.
-    await tx`UPDATE harness.policies SET value = ${tx.json({ at, of })}, updated_at = now() WHERE key = ${key} AND (value ->> 'at')::timestamptz < ${at}::timestamptz`;
+    const [of, ran] = [{ ...old.of }, { ...old.ran }];
+    for (const [what, { at: then, ok }] of this.ran) {
+      // Another server ran this step later than this one did and ended it earlier: that is how it stands.
+      if (then <= (ran[what] ?? '')) continue;
+      ran[what] = then;
+      if (ok) delete of[what];
+      else of[what] ??= then;
+    }
+    if (this.whole && at >= old.at) for (const what of new Set([...Object.keys(of), ...Object.keys(ran)])) if (!this.ran.has(what) && !this.left.has(what)) { delete of[what]; delete ran[what]; }
+    await tx`UPDATE harness.policies SET value = ${tx.json({ at: old.at > at ? old.at : at, of, ran })}, updated_at = now() WHERE key = ${key}`;
   }
 }
 

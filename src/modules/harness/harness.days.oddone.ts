@@ -8,8 +8,9 @@ import {
 import { careerOver, careers, countriesOf, FINALS, mayChange, mayMove, mentions, portraitUrl, rulesOut, wonThere, type Career, withoutNamesakes } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, LEAGUES } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Held, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, restClash, seeded, standing, text12, type Clue, type DayMaker, type Held, type Kept, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
+import type { Unfit } from './harness.wishes.days.js';
 
 // Odd One Out days, made by HQ. A day is ten footballers, each with five claims of one kind (clubs, countries whose
 // league he played in, or trophies): four true, one false.
@@ -396,8 +397,14 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   return { wrong: found, unseen: unseen.size };
 }
 
+/** The footballers of the stored days, by id and by name, as the maker looks at them. */
+async function unfit(tx: Db): Promise<Unfit> {
+  const rows = await tx<Array<{ day: string; pid: string; name: string }>>`SELECT DISTINCT day::text AS day, player_id AS pid, player_name AS name FROM dato_falso_ledger WHERE side = 'daily' AND day IS NOT NULL`;
+  return restClash(rows.flatMap((r) => [`id:${r.pid}`, `name:${r.name}`].map((key) => ({ day: r.day, key, never: LOOSER.player, rest: STRICT.player }))));
+}
+
 export const DATO_FALSO: DayMaker = {
-  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'dato_falso' }, rows: datoFalsoRows, items: cardItems, wrongNow, stored: writeLedger,
+  label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'dato_falso' }, rows: datoFalsoRows, items: cardItems, wrongNow, unfit, stored: writeLedger,
   moved: async (tx, from, to) => {
     await tx`UPDATE dato_falso_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'daily' AND day IN (${from}::date, ${to}::date)`;
   },

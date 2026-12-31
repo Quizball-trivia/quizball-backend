@@ -78,6 +78,15 @@ describe('when nothing comes out although it is wanted', () => {
   });
 });
 
+describe('new questions while GPT is away, and something else is wrong too', () => {
+  it('says the stopped worker, the used runs and the failures beside it, and the accounts once', () => {
+    const gone = gptWait({ alone: 14, waiting: 3, oldest: ago(7), seats: [{ id: 'moon-1', label: 'Moon', status: 'active', reserved_for_people: false, state: 'auth', read_at: ago(0.2).toISOString() }] } as never, now);
+    const said = (cause: string, key = 'new-questions') => alarmsOf({ paused: false, outputs: [], seats: [], lists: NO_LISTS, queues: [{ agent: key, name: 'New questions', waiting: 3, since: ago(3).toISOString(), why: 'x', plain: 'x', cause, backAt: null, kinds: ['fact_check'] } as never] }, [], now, gone).map((a) => a.key).sort();
+    for (const cause of ['worker', 'limit', 'fails', 'stands', 'turn', 'nobody']) expect(said(cause), cause).toEqual(['gpt-gone', 'queue:new-questions']);
+    for (const cause of ['accounts', 'login']) expect(said(cause), cause).toEqual(['gpt-gone']);
+  });
+});
+
 describe('new questions while GPT is away', () => {
   type Waits = Parameters<typeof gptWait>[0];
   const gpt = (s: Partial<Waits['seats'][number]> = {}) => ({ id: 'moon-1', label: 'Moon', status: 'active', reserved_for_people: false, state: 'ok', read_at: ago(0.2).toISOString(), ...s });
@@ -110,8 +119,8 @@ describe('new questions while GPT is away', () => {
   it('take the place of what the account and the agent would say, and of nothing else', () => {
     const refused = seatView(seat({ state: 'auth', refused_at: ago(9) }), 3, now);
     const other = seatView(seat({ id: 'sun-1', label: 'Sun', provider: 'claude', state: 'auth', refused_at: ago(9) }), 3, now);
-    const queue = (agent: string, kinds: string[]) => ({ agent, name: agent, waiting: 3, since: ago(40).toISOString(), why: '', plain: '', cause: 'stands' as const, backAt: null, kinds });
-    const board = { seats: [refused, other], queues: [queue('new-questions', ['fact_check']), queue('goals', ['goal_draw'])] };
+    const queue = (agent: string, cause: 'accounts' | 'stands', kinds: string[]) => ({ agent, name: agent, waiting: 3, since: ago(40).toISOString(), why: '', plain: '', cause, backAt: null, kinds });
+    const board = { seats: [refused, other], queues: [queue('new-questions', 'accounts', ['fact_check']), queue('goals', 'stands', ['goal_draw'])] };
     const said = say([login], board);
     expect(said.map((a) => a.key.replace(/^(seat:).*/, '$1#'))).toEqual(['gpt-gone', 'seat:#', 'queue:goals']);
     expect(said[1]!.name).toBe('Sun');
@@ -602,7 +611,7 @@ describe('work that waits and does not get done', () => {
     expect(lines(all, machine({ claimed: 100, limit: 100 }))).toMatchObject([{ key: 'all', cause: 'limit', why: expect.stringContaining('all 100 runs of today and go on at 00:00') }]);
     expect(lines(all, machine({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', cause: 'stands', why: expect.stringContaining('No agent has started a job for an hour') }]);
     // It starts nothing because no account takes anything: that is the accounts.
-    expect(lines(all.map((k) => ({ ...k, words: put(claudeUsed), plain: null })), machine({ lastRun: ago(9) })).every((l) => l.cause === 'accounts')).toBe(true);
+    expect(lines(all.map((k) => ({ ...k, words: put(claudeUsed), plain: null })), machine({ lastRun: ago(9) })).map((l) => l.cause)).toEqual(['accounts', 'accounts', 'accounts']);
     // Nothing has waited for long: nobody needs the worker yet.
     expect(lines([kind({ oldest: ago(0.2) })], machine({ seen: ago(3), lastRun: ago(3) }))).toEqual([]);
   });

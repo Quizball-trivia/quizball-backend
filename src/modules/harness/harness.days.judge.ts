@@ -220,7 +220,7 @@ export async function abandon(tx: Db, game: string): Promise<void> {
 export interface NextStep { store: MadeDay[]; make: { days: string[]; avoid: Set<string>; kept: Map<string, StayedDay>; seen: string } | null }
 
 /** Closes the reading that has its answer, or that never got one. Runs under the game's own lock. */
-export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string, spare: (day: string) => Promise<string | null> = async () => null): Promise<NextStep> {
+export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string, spare: (day: string) => Promise<string | null> = async () => null, storeFirst: (rows: readonly MadeDay[]) => Promise<void> = async () => undefined): Promise<NextStep> {
   const open = await openReading(tx, game);
   if (!open) {
     const [lately] = await tx<Array<{ n: number; rests: boolean }>>`
@@ -258,7 +258,11 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   const tired = (m: { day: string }) => isNear(m.day, today) && (tries.get(m.day)?.n ?? 0) + 1 >= PATIENCE && [...said.let, ...said.again].some((f) => f.day === m.day);
   // Players stand before nothing today, then tomorrow: these come first. A day that could keep one weak puzzle is not empty.
   const empty = missing.filter((day) => day <= addDays(today, 1) && !good.store.some((x) => x.day === day)).sort();
-  for (const day of changed ? [] : [...empty, ...wanted.filter((m) => tired(m) && !empty.includes(m.day)).map((m) => m.day).sort()]) {
+  const lacking = changed ? [] : [...empty, ...wanted.filter((m) => tired(m) && !empty.includes(m.day)).map((m) => m.day).sort()];
+  // The good days of this reading stand already when a spare one looks at its new neighbours.
+  const first = new Set(lacking.length ? good.store.filter((x) => !lacking.includes(x.day)).map((x) => x.day) : []);
+  if (first.size) await storeFirst(good.store.filter((x) => first.has(x.day)).map((x) => x.row));
+  for (const day of lacking) {
     const from = await spare(day);
     if (from) spares.push({ day, from });
   }
@@ -274,7 +278,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   for (const x of spares) await event(tx, 'info', `${maker.label}: ${wanted.some((m) => m.day === x.day && tired(m)) ? `${x.day} was sent back ${PATIENCE} times or more` : `nothing was ready for ${x.day}`}, so the good day of ${x.from} comes in its place. A new one is made for ${x.from}`);
   for (const m of alone) await event(tx, 'warn', `${maker.label}: ${m.day} was sent back ${PATIENCE} times or more, nothing of it may be stored, and no spare day is left. It is made again`);
   for (const f of kept) await event(tx, 'warn', `${maker.label}: ${f.day} is stored with one weak puzzle, because it was sent back ${PATIENCE - 1} times or more, no spare day could take its place, and it would have been empty. HQ shows it at the day`);
-  return { store: store.map((s) => s.row), make: null };
+  return { store: store.filter((s) => !first.has(s.day)).map((s) => s.row), make: null };
 }
 
 /** How often each day was sent back in the last weeks, and whether that happened just now. */

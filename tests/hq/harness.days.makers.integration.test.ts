@@ -41,9 +41,17 @@ const goesWithItsLedger = async (game: 'conexiones' | 'dato-falso', maker: typeo
   const lines = async (day: string) => (await db.sql.unsafe<Array<{ l: string }>>(`SELECT (to_jsonb(x) - 'day')::text AS l FROM ${ledger} x WHERE side = 'daily' AND day = $1::date ORDER BY 1`, [day])).map((x) => x.l);
   for (const t of [maker.table, ledger]) await db.sql.unsafe(`DELETE FROM ${t} WHERE day = '2027-03-02'`);
   for (const t of [maker.table, ledger]) await db.sql.unsafe(`UPDATE ${t} SET day = '2027-03-12' WHERE day = '2027-03-03'`);
+  // A footballer of the spare day stands two days beside the empty one: it does not come. Without him it does.
+  const col = game === 'conexiones' ? 'conexiones_ledger' : 'dato_falso_ledger';
+  const [him] = await db.sql.unsafe<Array<{ id: string; name: string }>>(`SELECT player_id AS id, player_name AS name FROM ${col} WHERE side = 'daily' AND day = '2027-03-12' LIMIT 1`);
+  const bring = () => db.sql.begin((tx) => bringSpare(tx as never, game, maker, '2027-03-02', '2027-03-01', async () => new Set()));
+  const [other] = await db.sql.unsafe<Array<{ id: string; name: string }>>(`SELECT player_id AS id, player_name AS name FROM ${col} WHERE side = 'daily' AND day = '2027-03-01' LIMIT 1`);
+  await db.sql.unsafe(`UPDATE ${col} SET player_name = $1 WHERE side = 'daily' AND day = '2027-03-01' AND player_id = $2`, [him!.name, other!.id]);
+  expect(await bring()).toBeNull();
+  await db.sql.unsafe(`UPDATE ${col} SET player_name = $1 WHERE side = 'daily' AND day = '2027-03-01' AND player_id = $2`, [other!.name, other!.id]);
   const kept = await lines('2027-03-12');
   expect(kept.length).toBeGreaterThan(0);
-  expect(await db.sql.begin((tx) => bringSpare(tx as never, game, maker, '2027-03-02', '2027-03-01', async () => new Set()))).toBe('2027-03-12');
+  expect(await bring()).toBe('2027-03-12');
   expect([await lines('2027-03-02'), await lines('2027-03-12')]).toEqual([kept, []]);
   expect((await db.sql.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM ${maker.table} ORDER BY day`)).map((x) => x.day)).toEqual(['2027-03-01', '2027-03-02']);
 };
@@ -593,6 +601,23 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
         await answer();
         expect(await build()).toEqual([from]);
         expect((await all()).get(from)!.number).toBe(before.get(from)!.number);
+      });
+
+      it('is chosen when the good days of the same reading stand already', async () => {
+        await near();
+        await db.sql`DELETE FROM shared_player_days WHERE day = '2027-03-05'`;
+        await build();
+        await answer({ [`${NEAR}:0`]: weak });
+        const unfit = SHARED_PLAYER.unfit!;
+        const stood: boolean[] = [];
+        SHARED_PLAYER.unfit = async (tx, ...rest) => {
+          stood.push((await tx`SELECT 1 FROM shared_player_days WHERE day = '2027-03-05'`).length === 1);
+          return unfit(tx, ...rest);
+        };
+        try { expect(await build()).toEqual(['2027-03-05']); } finally { SHARED_PLAYER.unfit = unfit; }
+        expect(stood.length).toBeGreaterThan(0);
+        expect(stood).not.toContain(false);
+        expect((await reading()).result).toMatchObject({ stored: ['2027-03-05'], spares: [{ day: NEAR }] });
       });
 
       it('comes also when the puzzle looks untrue, and does not when the day was sent back less often or is good at last', async () => {

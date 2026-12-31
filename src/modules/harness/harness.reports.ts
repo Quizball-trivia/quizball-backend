@@ -329,16 +329,17 @@ async function moveOn(): Promise<void> {
   moving = true;
   const round = new Round(ROUNDS.quick);
   try {
-    // No agent works here, so it runs while HQ is paused too: its own switch is copies.mode.
-    await round.run('Kick Off copies not held against the question bank', async () => (await import('./harness.kick-off-copies.js')).kickOffCopies.runDue());
-    const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
-    if (!settings || settings.paused) return;
-    await round.run('Daily questions did not move on', async () => (await import('./harness.daily-types.js')).dailyTypes.moveOn());
-    await round.run('Goals did not move on', async () => (await import('./harness.goal-boards.js')).goalBoards.moveOn());
-    await round.run('Transfers did not move on', async () => (await import('./harness.transfer-scout.js')).transferScout.moveOn());
-    round.whole = true;
-  } catch (err) {
-    logger.warn({ err }, 'Makers did not move on');
+    // What stops all of it, a settings row that cannot be read, is remembered like a step that fails.
+    await round.run('Makers did not move on', async () => {
+      // No agent works here, so it runs while HQ is paused too: its own switch is copies.mode.
+      await round.run('Kick Off copies not held against the question bank', async () => (await import('./harness.kick-off-copies.js')).kickOffCopies.runDue());
+      const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
+      if (!settings || settings.paused) return;
+      await round.run('Daily questions did not move on', async () => (await import('./harness.daily-types.js')).dailyTypes.moveOn());
+      await round.run('Goals did not move on', async () => (await import('./harness.goal-boards.js')).goalBoards.moveOn());
+      await round.run('Transfers did not move on', async () => (await import('./harness.transfer-scout.js')).transferScout.moveOn());
+      round.whole = true;
+    });
   } finally {
     await round.over();
     moving = false;
@@ -350,64 +351,63 @@ async function tick(): Promise<void> {
   running = true;
   const round = new Round(ROUNDS.half);
   try {
-    // No agent works here, so it runs while HQ is paused too: a question somebody called bad still has to leave the game.
-    await round.run('Closest Wins did not take Kick Off’s questions', async () => (await import('./harness.closest-wins.js')).closestWins.runDue());
-    await round.run('Friend duels did not take rounds of past days', async () => (await import('./harness.duel-days.js')).duelDays.runDue());
-    await round.run('Darts 501 rooms did not take boards of past days', async () => (await import('./harness.room-days.js')).roomDays.runDue());
-    await round.run('Football Treble did not take its new list', async () => (await import('./harness.treble-men.js')).trebleMen.runDue());
-    await round.run('Daily Challenges: bad questions not taken out, or new ones not shared', async () => (await import('./harness.daily-types.js')).dailyTypes.tidy());
-    await round.run('Guess the Goal: bad goals not taken out', async () => (await import('./harness.goal-boards.js')).goalBoards.tidy());
-    await round.run('Easy, medium and hard not corrected', async () => (await import('./harness.labels.js')).labels.runDue());
-    await round.run('Old players’ reports still say who wrote them', async () => (await import('./harness.player-reports.js')).playerReports.tidy());
-    // Paused means the agents do nothing.
-    const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
-    if (!settings || settings.paused) return;
-    // Each step is caught on its own: one that cannot run must not stop the ones after it.
-    await round.run('Reports not started', async () => reports.runDue());
-    // The weekly ideas round rides the same clock. Imported here, not at the top: the ideas module reads this one.
-    await round.run('Ideas round not started', async () => (await import('./harness.ideas.js')).ideas.runDue());
-    // The Day Builder: stores the days that are ready and orders the rounds that are missing (it catches per game itself).
-    await round.run('Day Builder round not started', async () => (await import('./harness.days.js')).dayBuilder.runDue());
-    // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
-    await round.run('Drawn days round not started', async () => (await import('./harness.days.drawn.js')).drawnDays.runDue());
-    // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
-    await round.run('Stored days not looked at for old mistakes', async () => (await import('./harness.days.hurt.js')).hurtDays.runDue());
-    // Football Race, Codenames and Football Draft: each stored day is checked weeks before its players get it.
-    await round.run('Stored days not checked', async () => (await import('./harness.days.readers.js')).dayReaders.runDue());
-    // The numbers investor emails may quote, once a day.
-    await round.run('Investor facts not refreshed', async () => (await import('./harness.outreach.js')).outreach.refreshFacts());
-    // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.
-    await round.run('Content check round not started', async () => (await import('./harness.content-care.js')).contentCare.runDue());
-    // The Question Checker: the question bank, a few hundred every night.
-    await round.run('Question Checker round not started', async () => (await import('./harness.question-checker.js')).questionChecker.runDue());
-    // What players report as wrong: put together per item, and given to the checkers.
-    await round.run('Players’ reports not read', async () => (await import('./harness.player-reports.js')).playerReports.runDue());
-    // The Daily questions maker: some of the waiting drafts of the Daily Challenges, checked and published every day.
-    await round.run('Daily questions maker not started', async () => (await import('./harness.daily-types.js')).dailyTypes.runDue());
-    // The Goal maker: a few goals of Guess the Goal a day, drawn from their clips; a person puts them in the game.
-    await round.run('Goal maker not started', async () => (await import('./harness.goal-boards.js')).goalBoards.runDue());
-    // The Transfer Scout: reads the transfer sites a few times a day, and at night looks who has played for his new club.
-    await round.run('Transfer Scout not started', async () => (await import('./harness.transfer-scout.js')).transferScout.runDue());
-    // The Quality Reader: a part of what every game asks, read by an editor.
-    await round.run('Quality Reader not started', async () => (await import('./harness.quality.js')).qualityReader.runDue());
-    // The Doubt Checker: what the Quality Reader found untrue, looked up by two AIs and settled.
-    await round.run('Doubt Checker not started', async () => (await import('./harness.doubts.js')).doubtChecker.runDue());
-    // How often players get what they already had, once a morning.
-    await round.run('Repeats not counted', async () => (await import('./harness.seen-before.js')).seenBefore.runDue());
-    // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
-    await round.run('Kick Off writer not started', async () => (await import('./harness.content-writer.js')).contentWriter.runDue());
-    // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
-    const { feedbackInbox } = await import('./harness.feedback.js');
-    // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.
-    await round.run('Past feedback emails not brought in', async () => feedbackInbox.importDue());
-    await round.run('Feedback read not started', async () => feedbackInbox.runDue());
-    // Second reader 48-hour hard-deadline sweep: sets aside waiting items/rounds past 48 hours even when worker cannot claim.
-    await round.run('Second reader timeout sweep skipped', async () => (await import('./harness.second-reader.js')).secondReaderRepo.sweepTimeouts());
-    // The Answer Tester: answers of its own tried in every game where players type. Last: it can take minutes.
-    await round.run('Answer Tester not started', async () => (await import('./harness.answer-tester.js')).answerTester.runDue());
-    round.whole = true;
-  } catch (err) {
-    logger.warn({ err }, 'Reports tick skipped');
+    await round.run('Reports tick skipped', async () => {
+      // No agent works here, so it runs while HQ is paused too: a question somebody called bad still has to leave the game.
+      await round.run('Closest Wins did not take Kick Off’s questions', async () => (await import('./harness.closest-wins.js')).closestWins.runDue());
+      await round.run('Friend duels did not take rounds of past days', async () => (await import('./harness.duel-days.js')).duelDays.runDue());
+      await round.run('Darts 501 rooms did not take boards of past days', async () => (await import('./harness.room-days.js')).roomDays.runDue());
+      await round.run('Football Treble did not take its new list', async () => (await import('./harness.treble-men.js')).trebleMen.runDue());
+      await round.run('Daily Challenges: bad questions not taken out, or new ones not shared', async () => (await import('./harness.daily-types.js')).dailyTypes.tidy());
+      await round.run('Guess the Goal: bad goals not taken out', async () => (await import('./harness.goal-boards.js')).goalBoards.tidy());
+      await round.run('Easy, medium and hard not corrected', async () => (await import('./harness.labels.js')).labels.runDue());
+      await round.run('Old players’ reports still say who wrote them', async () => (await import('./harness.player-reports.js')).playerReports.tidy());
+      // Paused means the agents do nothing.
+      const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
+      if (!settings || settings.paused) return;
+      // Each step is caught on its own: one that cannot run must not stop the ones after it.
+      await round.run('Reports not started', async () => reports.runDue());
+      // The weekly ideas round rides the same clock. Imported here, not at the top: the ideas module reads this one.
+      await round.run('Ideas round not started', async () => (await import('./harness.ideas.js')).ideas.runDue());
+      // The Day Builder: stores the days that are ready and orders the rounds that are missing (it catches per game itself).
+      await round.run('Day Builder round not started', async () => (await import('./harness.days.js')).dayBuilder.runDue());
+      // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
+      await round.run('Drawn days round not started', async () => (await import('./harness.days.drawn.js')).drawnDays.runDue());
+      // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
+      await round.run('Stored days not looked at for old mistakes', async () => (await import('./harness.days.hurt.js')).hurtDays.runDue());
+      // Football Race, Codenames and Football Draft: each stored day is checked weeks before its players get it.
+      await round.run('Stored days not checked', async () => (await import('./harness.days.readers.js')).dayReaders.runDue());
+      // The numbers investor emails may quote, once a day.
+      await round.run('Investor facts not refreshed', async () => (await import('./harness.outreach.js')).outreach.refreshFacts());
+      // The daily check of Kick Off's questions: compares what the checkers said with our answers, then asks the next ones.
+      await round.run('Content check round not started', async () => (await import('./harness.content-care.js')).contentCare.runDue());
+      // The Question Checker: the question bank, a few hundred every night.
+      await round.run('Question Checker round not started', async () => (await import('./harness.question-checker.js')).questionChecker.runDue());
+      // What players report as wrong: put together per item, and given to the checkers.
+      await round.run('Players’ reports not read', async () => (await import('./harness.player-reports.js')).playerReports.runDue());
+      // The Daily questions maker: some of the waiting drafts of the Daily Challenges, checked and published every day.
+      await round.run('Daily questions maker not started', async () => (await import('./harness.daily-types.js')).dailyTypes.runDue());
+      // The Goal maker: a few goals of Guess the Goal a day, drawn from their clips; a person puts them in the game.
+      await round.run('Goal maker not started', async () => (await import('./harness.goal-boards.js')).goalBoards.runDue());
+      // The Transfer Scout: reads the transfer sites a few times a day, and at night looks who has played for his new club.
+      await round.run('Transfer Scout not started', async () => (await import('./harness.transfer-scout.js')).transferScout.runDue());
+      // The Quality Reader: a part of what every game asks, read by an editor.
+      await round.run('Quality Reader not started', async () => (await import('./harness.quality.js')).qualityReader.runDue());
+      // The Doubt Checker: what the Quality Reader found untrue, looked up by two AIs and settled.
+      await round.run('Doubt Checker not started', async () => (await import('./harness.doubts.js')).doubtChecker.runDue());
+      // How often players get what they already had, once a morning.
+      await round.run('Repeats not counted', async () => (await import('./harness.seen-before.js')).seenBefore.runDue());
+      // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
+      await round.run('Kick Off writer not started', async () => (await import('./harness.content-writer.js')).contentWriter.runDue());
+      // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
+      // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.
+      await round.run('Past feedback emails not brought in', async () => (await import('./harness.feedback.js')).feedbackInbox.importDue());
+      await round.run('Feedback read not started', async () => (await import('./harness.feedback.js')).feedbackInbox.runDue());
+      // Second reader 48-hour hard-deadline sweep: sets aside waiting items/rounds past 48 hours even when worker cannot claim.
+      await round.run('Second reader timeout sweep skipped', async () => (await import('./harness.second-reader.js')).secondReaderRepo.sweepTimeouts());
+      // The Answer Tester: answers of its own tried in every game where players type. Last: it can take minutes.
+      await round.run('Answer Tester not started', async () => (await import('./harness.answer-tester.js')).answerTester.runDue());
+      round.whole = true;
+    });
   } finally {
     await round.over();
     running = false;

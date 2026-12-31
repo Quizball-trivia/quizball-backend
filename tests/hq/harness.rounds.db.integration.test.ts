@@ -38,6 +38,32 @@ describe.skipIf(!url)('the rounds of the servers, on real Postgres', () => {
     await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;
   });
 
+  it('a later round that gave way at a step does not swallow the failure of the earlier one that did it', async () => {
+    const name = 'rounds.test', WHAT = 'Invented rounds not taken';
+    await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;
+    const wait = () => new Promise((ok) => setTimeout(ok, 5));
+    const first = new Round(name);
+    let fail = () => undefined as void;
+    let holds = () => undefined as void;
+    const held = new Promise<void>((ok) => { holds = ok; });
+    const owner = first.run(WHAT, () => alone('invented', () => new Promise((_, no) => { fail = () => no(new Error('invented')); holds(); })));
+    await held; await wait();
+    const second = new Round(name);
+    await second.run(WHAT, () => alone('invented', async () => 1));
+    second.whole = true;
+    await second.over();
+    const between = await roundState(db.sql as never, name);
+    expect(between!.broken.size).toBe(0);
+    fail(); await owner;
+    first.whole = true;
+    await first.over();
+    const state = await roundState(db.sql as never, name);
+    expect([...state!.broken.keys()]).toEqual([WHAT]);
+    // The later round still says when a round last came to its end.
+    expect(state!.at).toEqual(between!.at);
+    await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;
+  });
+
   it('only a server that finished a step ends its failure, not one that found another server at it', async () => {
     const name = 'rounds.test', WHAT = 'Invented rounds not taken';
     await db.sql`DELETE FROM harness.policies WHERE key = 'since.rounds.test'`;

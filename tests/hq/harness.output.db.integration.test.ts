@@ -113,6 +113,9 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     for (const [i, day] of ['2099-03-10', '2099-03-11', '2099-03-20', '2099-03-22'].entries()) await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES (${day}, ${9001 + i}, 1, '{"release":"moon","seed":1}')`;
     const holes = async () => (await one('name-chain')).line.gaps!.holes;
     expect(await holes()).toEqual(['2099-03-12', '2099-03-13', '2099-03-14', '2099-03-15', '2099-03-16']);
+    // Nobody ever set its switch, so it is on: the same.
+    await db.sql`DELETE FROM harness.policies WHERE key = 'days.name-chain.store'`;
+    expect(await holes()).toEqual(['2099-03-12', '2099-03-13', '2099-03-14', '2099-03-15', '2099-03-16']);
     await db.sql`UPDATE harness.policies SET value = jsonb_set(value, '{of,name-chain 2099-03-21}', '"2099-03-09T10:00:00Z"') || '{"at": "2099-03-10T11:00:00Z"}' WHERE key = 'since.holes'`;
     expect(await holes()).toEqual(['2099-03-12', '2099-03-13', '2099-03-14', '2099-03-15', '2099-03-16', '2099-03-21']);
   });

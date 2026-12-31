@@ -515,8 +515,8 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     const rest = `${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'}${s.since ? ` since ${ge(s.since)}` : ''}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`;
     return { key: seatKey(s.id), name: s.name, level: 'red', text: `AI account ${s.name} ${rest}`, plain: `One ${aiName(s.provider)} account ${rest}` };
   });
-  // GPT's own alarm says it of the fact check.
-  const waits = b.paused ? [] : b.queues.filter((q) => !(gone && q.kinds.length > 0 && q.kinds.every((k) => k === 'fact_check')));
+  // GPT's own alarm says it of the fact check that waits for an account. What else is wrong with it is said as always.
+  const waits = b.paused ? [] : b.queues.filter((q) => !(gone && (q.cause === 'accounts' || q.cause === 'login') && q.kinds.length > 0 && q.kinds.every((k) => k === 'fact_check')));
   const queues = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login').map((q): Alarm => {
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
     return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
@@ -809,9 +809,10 @@ async function look(now: Date): Promise<OutputBoard> {
   const down = new Map([...without].map(([slug, mine]): [string, Why] => [slug, seatWords(mine.map((s) => seats.find((v) => v.id === s.id)!))]));
 
   const gaps = new Map(PLAYED.flatMap((g) => { const d = days?.get(g.key); return d && !DEALS_ITSELF.has(g.key) ? [[g.key, gapsOf(d.stored ?? [], today, d.playable, g)] as const] : []; }));
-  const holes = [...gaps].flatMap(([key, g]) => (on(`days.${key}.store`) ? g.holes.map((d) => `${key} ${d}`) : []));
+  const stores = (key: string) => hqMakesDays(key, policy.get(`days.${key}.store`));
+  const holes = [...gaps].flatMap(([key, g]) => (stores(key) ? g.holes.map((d) => `${key} ${d}`) : []));
   const holesSince = days ? (await it.read('holes', 'since when a day is missing', () => noteShort('holes', holes, [], now)))?.value : undefined;
-  for (const [key, g] of gaps) if (on(`days.${key}.store`)) gaps.set(key, { ...g, holes: holesToSay(g.holes, new Map(g.holes.flatMap((d) => { const at = holesSince?.get(`${key} ${d}`); return at ? [[d, at] as const] : []; })), today, now) });
+  for (const [key, g] of gaps) if (stores(key)) gaps.set(key, { ...g, holes: holesToSay(g.holes, new Map(g.holes.flatMap((d) => { const at = holesSince?.get(`${key} ${d}`); return at ? [[d, at] as const] : []; })), today, now) });
   const outputs = found.map((e) => outputOf({ ...e, says: e.says || (blind(e) ? 'Why could not be read just now' : ''), jobsDone: jobs.get(e.key)?.done ?? 0, jobsFailed: jobs.get(e.key)?.failed ?? 0 }, down, now, gaps.get(e.key)));
   const stuck = work && seatRows && !switches?.paused ? stuckLines(work.kinds, work.machine, seatRows, now) : null;
   const noAccount = outputs.some((o) => o.state === 'stopped' && o.noAccount);

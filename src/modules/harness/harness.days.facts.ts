@@ -1,6 +1,6 @@
 import type { sql } from '../../db/index.js';
 import { listInUse, playersList } from './harness.lists.js';
-import type { Leans, Unfit } from './harness.wishes.days.js';
+import { NO_PLACE, type Leans, type Unfit } from './harness.wishes.days.js';
 
 // What HQ knows about footballers when it makes a day by itself: the checked Tic Tac Toe answer set that is in use
 // (who played where, for which country, what they won), how famous they are (the footballer release the word games
@@ -274,4 +274,26 @@ export async function ruledOutLinks(tx: Db, links: ReadonlyArray<{ id: string; r
       JOIN football_grid_ruled_out r ON r.player_id = l.id AND r.expires_at > now()
      WHERE c.bit < length(r.clues) AND get_bit(r.clues, c.bit) = 1`;
   return new Set(rows.map((r) => `${r.id}|${r.ref}`));
+}
+
+/** What a stored day shows, and how long that rests. `never`: nearer than this is against the game's own rule. `rest`: the longer rest a day gets when it can. */
+export interface Resting { day: string; key: string; never: number; rest: number }
+/** Pure: how badly two stored days would sit if they changed places, or one of them where none is, by what the days around them show. */
+export function restClash(shown: readonly Resting[]): Unfit {
+  const by = new Map<string, Resting[]>();
+  const of = new Map<string, Resting[]>();
+  for (const s of shown) {
+    by.set(s.key, [...(by.get(s.key) ?? []), s]);
+    of.set(s.day, [...(of.get(s.day) ?? []), s]);
+  }
+  return (from, to) => {
+    const at = (day: string) => (day === from ? to : day === to ? from : day);
+    let bad = 0;
+    for (const s of [...(of.get(from) ?? []), ...(of.get(to) ?? [])]) for (const near of by.get(s.key)!) {
+      const gap = Math.abs(daysApart(at(near.day), at(s.day)));
+      if (gap === 0) continue;
+      bad += gap < s.never ? NO_PLACE : Math.max(0, s.rest - gap);
+    }
+    return bad;
+  };
 }

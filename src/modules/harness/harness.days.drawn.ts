@@ -217,8 +217,9 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
       return from;
     };
     if (!(await judging(tx))) return { added: [], make: { ...missing, avoid: await turnedDown(tx, game, maker), kept: new Map(), seen: '' } };
-    const next = await nextStep(tx, game, maker, missing.days, today, spare);
-    const added = await store(tx, game, maker.column, next.store, by, now);
+    const early: string[] = [];
+    const next = await nextStep(tx, game, maker, missing.days, today, spare, async (rows) => { early.push(...await store(tx, game, maker.column, rows, by, now)); });
+    const added = [...early, ...await store(tx, game, maker.column, next.store, by, now)].sort();
     // Players are there tomorrow: whatever holds the judge or the maker up, a day that waits further away comes now.
     const brought: string[] = [];
     for (const day of missing.days.filter((d) => d <= addDays(today, 1) && !added.includes(d))) {

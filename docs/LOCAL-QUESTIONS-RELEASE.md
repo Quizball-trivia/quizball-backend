@@ -82,6 +82,10 @@ editor can take any of them out. On `local_desk.gate.<country>` = `"spot_check"`
 - nobody took it out. A wish for another wording closes it until there is another text that passed the checks;
 - no doubt and no report that the fact is wrong is open.
 
+On the Local page such a country has no pile to approve and no number: its live questions, those the editor has not looked at
+first, with "Fine, next" and "Take out". What was called fine stays in a list of its own and can still be taken out. The number
+in an editor's menu counts ideas and the questions of the other countries. Release the backend before the CMS; either order works.
+
 **Before the first country goes to `spot_check`:** the questions of everybody that are about a country (about 900) are closed on
 this gate until HQ's first look in the morning after the release (05:00 to 09:00). Look first that this gives about the number of
 ready ones:

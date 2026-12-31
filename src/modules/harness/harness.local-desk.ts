@@ -1,6 +1,7 @@
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
+import { LOCAL_DAILIES } from '../daily-challenges/local-questions.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
 import { deskOrders, mayOrder } from './harness.local-desk-orders.js';
@@ -185,6 +186,17 @@ interface StoredCardRow {
   order_id?: string | null;
   order_topic?: string | null;
   order_by?: string | null;
+}
+
+interface LiveRow { game: LocalDeskGame; id: string; failed: boolean; live: boolean; /** When this editor said something of the text it has now. */ seen_at: Date | null; refused: boolean }
+/** Pure. The questions of a country whose gate is 'spot_check', as they stand for one editor: the longest not looked at first. The games are counted without the choice of one. */
+export function liveOf(rows: readonly LiveRow[], game?: LocalDeskGame) {
+  const open = rows.filter((r) => r.live);
+  const seen = open.filter((r) => r.seen_at).sort((a, b) => a.seen_at!.getTime() - b.seen_at!.getTime());
+  const unseen = open.filter((r) => !r.seen_at);
+  const count = (list: readonly LiveRow[]) => list.reduce<Partial<Record<LocalDeskGame, number>>>((n, r) => ({ ...n, [r.game]: (n[r.game] ?? 0) + 1 }), {});
+  const chosen = (list: readonly LiveRow[]) => (game ? list.filter((r) => r.game === game) : list);
+  return { unseen: chosen(unseen), seen: chosen(seen), byGame: { unseen: count(unseen), seen: count(seen) }, held: chosen(rows).filter((r) => !r.live && !r.failed && !r.refused).length };
 }
 
 interface StoredSummaryRow {
@@ -401,11 +413,13 @@ export const localDesk = {
    * Decision 4 (<= 10 ms): reads ONLY prepared tables (`harness.local_desk_cards` page of 20
    * + `harness.local_desk_summaries` + policies + orders). Zero heavy computation on the game server.
    */
-  /** How many questions wait for this editor, of all countries: what `read` counts as open. */
+  /** What waits for a yes of this editor: the new ideas, and the questions of the countries whose gate waits for a person. */
   async waiting(actor: LocalDeskActor): Promise<number> {
     const ordered = await mayOrder(actor);
     const [row] = await sql<Array<{ n: number }>>`
-      SELECT count(*)::int AS n FROM harness.local_desk_cards c WHERE c.out_at IS NULL AND NOT c.has_failed ${ordered ? sql`` : sql`AND c.order_id IS NULL`}
+      SELECT ${ordered ? sql`(SELECT count(*) FROM harness.local_desk_ideas WHERE status = 'new')` : sql`0`}::int + count(*)::int AS n
+        FROM harness.local_desk_cards c WHERE c.out_at IS NULL AND NOT c.has_failed ${ordered ? sql`` : sql`AND c.order_id IS NULL`}
+         AND NOT EXISTS (SELECT 1 FROM harness.policies p WHERE p.key = 'local_desk.gate.' || c.market AND p.value = '"spot_check"'::jsonb)
          AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.member_id = ${actor.id} AND ${stillSaid()})`;
     return row!.n;
   },
@@ -413,7 +427,6 @@ export const localDesk = {
   async read(actorInput: LocalDeskActor | null | undefined, query: Partial<LocalDeskReadQuery> = {}) {
     await assertEnabled();
     const actor = assertActor(actorInput);
-    const filter = query.filter ?? 'open';
     const now = Date.now();
     const todayGe = georgiaDay(new Date(now));
 
@@ -423,7 +436,7 @@ export const localDesk = {
     const [policyRows, stored, countRows, todayRow, desk, made] = await boundedAll([
       () => sql<PolicyRow[]>`
         SELECT key, value FROM harness.policies
-         WHERE key LIKE 'local_desk.%' OR key IN ('local-content.floor', 'local-content.alarm')`,
+         WHERE key LIKE 'local_desk.%' OR key LIKE 'local-content.%'`,
       () => sql<StoredSummaryRow[]>`
         SELECT market, game, places, items_total, items_ready, items_open, items_failed,
                items_soft, items_hard, days_consecutive, days_stored, owner_live
@@ -465,28 +478,45 @@ export const localDesk = {
       ? Math.floor(policies.get('local-content.alarm') as number)
       : DEFAULT_ALARM;
 
+    const placesOn = Object.values(LOCAL_DAILIES).some((g) => Number(policies.get(`local-content.places.${g}`) ?? 0) > 0);
+    const isOn = (code: string) => placesOn && policies.get('local-content.on') === true && policies.get(`local-content.market.${code}.on`) === true;
+    // As harness.local_gate reads it. On 'spot_check' the checks alone open a question, so none of them waits for a person.
+    const gateOf = (code: string) => (policies.get(`local_desk.gate.${code}`) === 'spot_check' ? ('spot_check' as const) : ('wait_for_good' as const));
+
     const knownMarkets = summaries.map((s) => s.market);
     const openCountsByCountry = buildReviewCountsMap(
       knownMarkets,
-      countRows.map((r) => ({ market: r.market, n: r.open_n })),
+      countRows.map((r) => ({ market: r.market, n: gateOf(r.market) === 'spot_check' ? 0 : r.open_n })),
     );
     const failedCountsByCountry = buildReviewCountsMap(
       knownMarkets,
       countRows.map((r) => ({ market: r.market, n: r.failed_n })),
     );
-    const activeCountRows = countRows.map((r) => ({
-      market: r.market,
-      n: filter === 'open' ? r.open_n : filter === 'failed' ? r.failed_n : r.open_n + r.failed_n,
-    }));
-    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, activeCountRows);
     const reviewedToday = todayRow[0]?.n ?? 0;
 
     const selectedCountry = query.country
       ?? COUNTRY_ORDER.find((c) => (openCountsByCountry[c] ?? 0) > 0)
+      ?? COUNTRY_ORDER.find((c) => gateOf(c) === 'spot_check')
       ?? Object.keys(openCountsByCountry).sort()[0]
       ?? 'ge';
-    const reviewTotal = reviewCountsByCountry[selectedCountry] ?? 0;
-    const openTotal = openCountsByCountry[selectedCountry] ?? 0;
+    const gate = gateOf(selectedCountry);
+    // 'seen', what this editor called fine and players get, is a list of its own only where nothing waits for a person.
+    const filter = query.filter === 'seen' && gate !== 'spot_check' ? 'open' : query.filter ?? 'open';
+    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, countRows.map((r) => ({
+      market: r.market,
+      n: filter === 'failed' ? r.failed_n : (openCountsByCountry[r.market] ?? 0) + (filter === 'all' ? r.failed_n : 0),
+    })));
+    const live = gate === 'spot_check' ? liveOf(await sql<LiveRow[]>`
+      SELECT c.challenge_type AS game, c.question_id AS id, c.has_failed AS failed, CASE WHEN c.has_failed THEN false ELSE harness.local_item_open(c.challenge_type, c.market, c.question_id) END AS live, mine.at AS seen_at,
+             EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.mark = 'bad' AND m.settled_at IS NULL) AS refused
+        FROM harness.local_desk_cards c LEFT JOIN LATERAL (
+          SELECT m.marked_at AS at FROM harness.content_marks m
+           WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.member_id = ${actor.id} AND ${stillSaid()}) mine ON true
+       WHERE c.market = ${selectedCountry} AND c.out_at IS NULL ${shown} ORDER BY c.sort_order, c.question_id`, query.game) : null;
+    const openTotal = live ? live.unseen.length : openCountsByCountry[selectedCountry] ?? 0;
+    const page = live && (filter === 'open' || filter === 'seen') ? (filter === 'seen' ? live.seen : live.unseen) : null;
+    const reviewTotal = page ? page.length : reviewCountsByCountry[selectedCountry] ?? 0;
+    const pageIds = page?.slice(0, REVIEW_PAGE_SIZE).map((x) => x.id) ?? [];
     const failedTotal = failedCountsByCountry[selectedCountry] ?? 0;
 
     // Default (`filter = 'open'`) serves ONLY the open/ready items first; failed items appear ONLY behind `?filter=failed` with their reason.
@@ -506,14 +536,14 @@ export const localDesk = {
            AND c.out_at IS NULL ${shown}
            ${failedClause}
            ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
-           AND NOT EXISTS (
+           ${page ? sql`AND c.question_id = ANY(${sql.array(pageIds)}::uuid[])` : sql`AND NOT EXISTS (
              SELECT 1 FROM harness.content_marks m
               WHERE m.game = 'local-' || c.challenge_type
                 AND m.shelf = 'home:' || c.market
                 AND m.item_id = c.question_id::text
                 AND m.member_id = ${actor.id} AND ${stillSaid()}
-           )
-         ORDER BY c.sort_order, c.question_id
+           )`}
+         ORDER BY ${page ? sql`array_position(${sql.array(pageIds)}::uuid[], c.question_id)` : sql`c.sort_order, c.question_id`}
          LIMIT ${REVIEW_PAGE_SIZE}`,
       () => loadAgent(policies),
       () => sql<Array<{ game: string; open_n: number; failed_n: number }>>`
@@ -572,7 +602,8 @@ export const localDesk = {
         name: meta.name,
         nameKa: meta.nameKa,
         flag: meta.flag,
-        ownerLive: mine.some((s) => s.owner_live),
+        ownerLive: isOn(code) || mine.some((s) => s.owner_live),
+        gate: gateOf(code),
         shortGames: mine.filter((s) => shortageFromSummary(s, floor).missing > 0).length,
         firstWave: meta.firstWave,
         reviewCount: reviewCountsByCountry[code] ?? 0,
@@ -603,7 +634,10 @@ export const localDesk = {
       ...desk,
       /** Whether a wrong fact in a question everybody gets is reported. */
       reportsLive: policies.get('local_desk.report_live') === true,
-      openCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
+      gate,
+      /** On 'spot_check' alone: what players may get, how much of it this editor has looked at, and how many are held back by a check or a doubt. */
+      ...(live ? { live: { total: live.unseen.length + live.seen.length, seen: live.seen.length, held: live.held } } : {}),
+      openCountsByGame: live ? live.byGame[filter === 'seen' ? 'seen' : 'unseen'] : Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
       failedCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.failed_n])),
       filter,
       pageSize: REVIEW_PAGE_SIZE,
@@ -675,7 +709,9 @@ export const localDesk = {
          FOR UPDATE`;
       // Decision 6A: server refuses a second decision on an already-decided card so it can never count twice. What was said of
       // an older text is no decision on this one.
-      if (prevMark && (prevMark.text_seen ? prevMark.text_seen === card.text_hash : prevMark.mark === 'bad')) {
+      // Where the checks open a question, a "fine" ends nothing: it can be looked at again, and taken out later.
+      const fineBefore = prevMark?.mark === 'good' && (await db<Array<{ gate: string }>>`SELECT harness.local_gate(${body.market}) AS gate`)[0]!.gate === 'spot_check';
+      if (prevMark && !fineBefore && (prevMark.text_seen ? prevMark.text_seen === card.text_hash : prevMark.mark === 'bad')) {
         throw new ConflictError('Already done.');
       }
 

@@ -525,6 +525,75 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
   });
 
+  describe('what the page says of a country whose questions go live after the checks', () => {
+    const page = (filter: 'open' | 'seen' | 'failed' = 'open', country = 'ge') => desk.read(TATO, { country, filter } as never);
+    const ids = (p: Awaited<ReturnType<typeof page>>) => p.reviewQueue.map((c) => c.id);
+    const on = (key: string, value: unknown) => sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    afterAll(async () => { await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.market.%' OR key LIKE 'local-content.places.%' OR key = 'local-content.on'`; });
+
+    it('nothing waits: they are live, can be called fine, looked at again and taken out at any time, and brought back', async () => {
+      const [a, b] = [await one('ge', 'zorp'), await one('ge', 'quax')];
+      const turkish = await one('tr');
+      expect(await desk.waiting(TATO)).toBe(3);
+      expect(await page()).toMatchObject({ gate: 'wait_for_good', openTotal: 2, openCountsByCountry: { ge: 2, tr: 1 } });
+      expect(await page()).not.toHaveProperty('live');
+      await gate('spot_check');
+      expect(await desk.waiting(TATO)).toBe(1);
+      const now = await page();
+      expect(now).toMatchObject({ gate: 'spot_check', openTotal: 2, reviewTotal: 2, live: { total: 2, seen: 0, held: 0 }, openCountsByCountry: { ge: 0, tr: 1 }, openCountsByGame: { moneyDrop: 2 } });
+      expect(now.countries.filter((c) => ['ge', 'tr'].includes(c.code)).map((c) => [c.code, c.gate, c.reviewCount])).toEqual([['ge', 'spot_check', 0], ['tr', 'wait_for_good', 1]]);
+      expect(ids(now).sort()).toEqual([a, b].sort());
+      expect((await desk.read(TATO)).selectedCountry).toBe('tr');
+      // Called fine it stays live and goes to the other list, the one looked at last at its end.
+      await say(a, 'good'); await say(b, 'good');
+      expect(await page()).toMatchObject({ openTotal: 0, reviewQueue: [], live: { total: 2, seen: 2 } });
+      expect(ids(await page('seen'))).toEqual([a, b]);
+      await say(a, 'good');
+      expect(ids(await page('seen'))).toEqual([b, a]);
+      expect([await openFor(a), await openFor(b)]).toEqual([true, true]);
+      const out = await say(b, 'not_good', TATO, 'too_hard');
+      expect([await openFor(b), await openFor(a)]).toEqual([false, true]);
+      expect(await page('seen')).toMatchObject({ live: { total: 1, seen: 1, held: 0 }, reviewTotal: 1 });
+      // Out, it is decided once.
+      await expect(say(b, 'not_good', TATO, 'too_hard')).rejects.toThrow(/Already done/);
+      await desk.undoDecision(out.decisionId, TATO);
+      expect(await openFor(b)).toBe(true);
+      expect(ids(await page('seen'))).toEqual([b, a]);
+      // Elsewhere there is no second list, and a decision is one.
+      expect(await page('seen', 'tr')).toMatchObject({ filter: 'open', reviewTotal: 1 });
+      await desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'good', note: '', seen: await seenOf(sql, turkish, 'tr') }, TATO);
+      await expect(desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'good', note: '', seen: await seenOf(sql, turkish, 'tr') }, TATO)).rejects.toThrow(/Already done/);
+    });
+
+    it('one that is changed, doubted or taken out by somebody is not shown as live', async () => {
+      const [a, b, c, d] = [await one('ge', 'zorp'), await one('ge', 'quax'), await one('ge', 'tarn'), await one('ge', 'orvel')];
+      await gate('spot_check');
+      await sql`UPDATE questions SET prompt = prompt || '{"fr": "autre"}' WHERE id = ${a}`;
+      await sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${b}, now(), now(), 1)`;
+      await say(c, 'not_good', OTHER, 'too_hard');
+      expect(await page()).toMatchObject({ openTotal: 1, live: { total: 1, seen: 0, held: 2 } });
+      expect(ids(await page())).toEqual([d]);
+    });
+
+    it('says whether players of the country get them at all', async () => {
+      const live = async () => (await page()).countries.find((c) => c.code === 'ge')!.ownerLive;
+      expect(await live()).toBe(false);
+      await on('local-content.on', true); await on('local-content.market.ge.on', true);
+      expect(await live()).toBe(false);
+      await on('local-content.places.money-drop', 1);
+      expect(await live()).toBe(true);
+      await on('local-content.on', false);
+      expect(await live()).toBe(false);
+    });
+
+    it('an idea waits for a yes, whatever the gate', async () => {
+      await gate('spot_check');
+      expect(await desk.waiting(TATO)).toBe(0);
+      await sql`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan) VALUES ('new', current_date, 'tr', 'Tarnwick', ${sql.json({ ...idea(1, 'tr'), game: 'moneyDrop' })})`;
+      expect(await desk.waiting(TATO)).toBe(1);
+    });
+  });
+
   describe('taken out, it is out', () => {
     it('for its country at the desk, and back by an undo', async () => {
       const id = await one();

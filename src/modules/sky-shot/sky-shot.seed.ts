@@ -58,7 +58,7 @@ async function playableNow(question: Hashed): Promise<boolean> {
 export async function countUnused(db: Sql): Promise<number> {
   const rows = await db<Array<{ id: string; hash: string }>>`
     SELECT q.id, md5(q.content::text) AS hash FROM sky_shot_questions q WHERE q.status = 'ready'
-      AND NOT EXISTS (SELECT 1 FROM sky_shot_days d WHERE d.prompts->'prompts' @> jsonb_build_array(jsonb_build_object('id', q.id)))`;
+      AND NOT EXISTS (SELECT 1 FROM (SELECT p->>'id' AS id FROM sky_shot_days d CROSS JOIN LATERAL jsonb_array_elements(d.prompts->'prompts') p) used WHERE used.id = q.id)`;
   const unread = rows.filter((row) => !verdicts.has(keyOf(row))).map((row) => row.id);
   const read: Array<Pick<Hashed, 'id' | 'hash'>> = [];
   for (let at = 0; at < unread.length; at += CHECK_AT_ONCE) {

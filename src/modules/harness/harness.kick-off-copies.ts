@@ -361,9 +361,9 @@ export const kickOffCopies = {
   },
 
   /** What HQ and Telegram say once it has switched itself off, until a person switches it on again. */
-  async alarm(): Promise<string | null> {
-    const { stopped } = ((await setting(sql, STATE)) as State | undefined) ?? {};
-    return stopped && (await setting(sql, 'copies.mode')) === 'off'
+  async alarm(db: Db = sql): Promise<string | null> {
+    const { stopped } = ((await setting(db, STATE)) as State | undefined) ?? {};
+    return stopped && (await setting(db, 'copies.mode')) === 'off'
       ? `Kick Off: too many questions are not as in the question bank at once. ${stopped.off + stopped.more} were found together, ${stopped.off} of them went off, and nothing more goes off by itself. A person has to look at the list and switch the round on again. Within 24 hours more go off only when copies.count_from is set too` : null;
   },
 };

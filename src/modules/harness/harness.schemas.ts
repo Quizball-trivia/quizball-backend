@@ -27,6 +27,8 @@ export const EDITABLE_POLICIES = {
   'classic.min_quality_score': z.number().min(0).max(10),
   // Whether an agent of the other maker reads a translation the Locale Checker wrote again itself, before it goes live.
   'classic.second_reader.on': z.boolean(),
+  // Whether the Fact Checker looks again at the pages it cited, without the web, before it searches a second time.
+  'classic.rereads_cited.on': z.boolean(),
   // Whether the question agents write what Kick Off is short of, how many it wants per category and per day, and the
   // bank categories that should get in (harness.classic_health reads these).
   'classic.kick_off.on': z.boolean(),

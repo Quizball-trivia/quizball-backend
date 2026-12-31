@@ -4,7 +4,7 @@ import { candidateItem, checkedOf, inventedGoal, keyOf, localizedOf, officialPag
 
 const {
   minutoGoal, findMinutoDay, clashBlock, PREFERENCE_PAIRS, SEARCH_DEADLINE_MS, daysNeed, capToRoom, possibleDays, parseCandidates, goalLine, sameScorer, officialRecord, nameProblem, namesMinuteValue,
-  MINUTO_PATTERN, MINUTO_PER_DAY,
+  MINUTO_PATTERN, MINUTO_PER_DAY, heldForWord, withoutHeld,
 } = await import('../../src/modules/harness/harness.days.minuto.js');
 const { roundsToOrder, minutoOrder } = await import('../../src/modules/harness/harness.days.js');
 const { parseDayFile, checkGoal } = await import('../../src/modules/minuto/minuto.seed.js');
@@ -660,5 +660,22 @@ describe('day builder: Minuto', () => {
       g('medium', { scorer: S[0], match: 9690 }), g('medium', { scorer: 9691, match: M[0] })];
     const hard192 = [...Array.from({ length: 61 }, (_, k) => g('hard', { scorer: 9630 + k, match: 22000 + k })), ...Array.from({ length: 5 }, () => g('hard'))];
     check([...easy192, ...medium192, ...hard192], false, true);
+  });
+});
+
+describe('finished rounds that wait for a word', () => {
+  const NOTE = 'could not be stored: facts[2].ru is not a word of the language: "x"';
+  it('are no supply, but only two days\u2019 worth of them is ordered again', () => {
+    const perDay = { easy: 4, medium: 4, hard: 2 };
+    expect(withoutHeld({ easy: 9, medium: 5, hard: 1 }, { easy: 3, medium: 0, hard: 1 }, perDay)).toEqual({ easy: 6, medium: 5, hard: 0 });
+    // A check of words that stops everything must not make the agents write for ever.
+    expect(withoutHeld({ easy: 40, medium: 30, hard: 20 }, { easy: 40, medium: 30, hard: 20 }, perDay)).toEqual({ easy: 32, medium: 22, hard: 16 });
+  });
+  it('are told by the game\u2019s own look at them now, not by an old note', () => {
+    expect(heldForWord(NOTE, () => ({ ok: false, why: NOTE }))).toBe(true);
+    expect(heldForWord(NOTE, () => ({ ok: true }))).toBe(false);
+    expect(heldForWord(NOTE, () => ({ ok: false, why: 'the name is missing in a language' }))).toBe(false);
+    expect(heldForWord(NOTE, () => { throw new Error('unreadable'); })).toBe(false);
+    expect(heldForWord(null, () => { throw new Error('not even looked at'); })).toBe(false);
   });
 });

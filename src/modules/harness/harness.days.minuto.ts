@@ -729,6 +729,19 @@ export interface PlanCandidate {
   line: string;
 }
 
+/** Days whose worth of held rounds is ordered again. More of them is a mistake in the check of words, not in the rounds, and asking for more would never end. */
+const REPLACE_DAYS = 2;
+/** Pure: the rounds on their way without those that are finished and held for a word: no day can take them. */
+export const withoutHeld = (open: Record<Difficulty, number>, held: Record<Difficulty, number>, perDay: Record<Difficulty, number>): Record<Difficulty, number> => {
+  const left = (d: Difficulty) => open[d] - Math.min(held[d], REPLACE_DAYS * perDay[d]);
+  return { easy: left('easy'), medium: left('medium'), hard: left('hard') };
+};
+/** Pure: a finished round that is still held for a word. `made`: the game's own look at it, now: the word may be allowed or corrected since the note was written. */
+export function heldForWord(note: string | null, made: () => { ok: true } | { ok: false; why: string }): boolean {
+  if (!note?.includes(BROKEN_NOTE)) return false;
+  try { const now = made(); return !now.ok && now.why.includes(BROKEN_NOTE); } catch { return false; }
+}
+
 const OPEN_STATUSES = ['planned', 'written', 'checked', 'localized', 'ready'];
 
 /** A candidate still to choose from, as the inventory found it. */
@@ -752,15 +765,16 @@ const GOALS_AT_ONCE = 20;
  * fingerprint). The day build, ordering, the easy-ran-out rule and the CMS all decide from it, so no
  * round moving between two reads can be counted twice or not at all.
  */
-export async function minutoInventory(db: Db): Promise<{ open: Record<Difficulty, number>; easyInProgress: number; candidates: InventoryCandidate[]; left: Record<Difficulty, number> }> {
+export async function minutoInventory(db: Db): Promise<{ open: Record<Difficulty, number>; held: Record<Difficulty, number>; easyInProgress: number; candidates: InventoryCandidate[]; left: Record<Difficulty, number> }> {
   const open = { easy: 0, medium: 0, hard: 0 };
+  const held = { easy: 0, medium: 0, hard: 0 };
   const left = { easy: 0, medium: 0, hard: 0 };
   const [table] = await db<Array<{ present: boolean }>>`SELECT to_regclass('harness.minuto_candidates') IS NOT NULL AS present`;
-  if (!table?.present) return { open, easyInProgress: 0, candidates: [], left };
-  const rows = await db<Array<{ key: string | null; tier: Difficulty | null; goal_id: string | null; fingerprint: string | null; goal: unknown; status: string | null; note: string | null; difficulty: Difficulty | null }>>`
-    SELECT c.key, c.tier, c.goal_id, c.fingerprint, c.goal, r.status, r.note, r.difficulty
+  if (!table?.present) return { open, held, easyInProgress: 0, candidates: [], left };
+  const rows = await db<Array<{ key: string | null; tier: Difficulty | null; goal_id: string | null; fingerprint: string | null; goal: unknown; status: string | null; note: string | null; difficulty: Difficulty | null; checked: unknown; localized: unknown }>>`
+    SELECT c.key, c.tier, c.goal_id, c.fingerprint, c.goal, r.status, r.note, r.difficulty, r.checked, r.localized
       FROM harness.minuto_candidates c
-      FULL JOIN (SELECT subject_key, status, note, difficulty FROM harness.day_rounds WHERE game = 'minuto') r ON r.subject_key = c.key
+      FULL JOIN (SELECT subject_key, status, note, difficulty, CASE WHEN status = 'ready' THEN checked END AS checked, CASE WHEN status = 'ready' THEN localized END AS localized FROM harness.day_rounds WHERE game = 'minuto') r ON r.subject_key = c.key
      ORDER BY c.fame DESC NULLS LAST, c.key`;
   const valid = (raw: unknown) => {
     const made = checkGoal(raw);
@@ -771,6 +785,7 @@ export async function minutoInventory(db: Db): Promise<{ open: Record<Difficulty
   for (const r of rows) {
     if (!r.status || !OPEN_STATUSES.includes(r.status) || !r.difficulty) continue;
     open[r.difficulty]++;
+    if (r.status === 'ready' && heldForWord(r.note, () => minutoGoal(r.goal, r.checked, r.localized))) held[r.difficulty]++;
     if (r.difficulty === 'easy' && r.status !== 'ready') easyInProgress++;
     const g = valid(r.goal);
     if (g) busy.add(`m:${matchOf(g)}`).add(`s:${scorerOf(g)}`);
@@ -789,7 +804,7 @@ export async function minutoInventory(db: Db): Promise<{ open: Record<Difficulty
     // A goal released for clashing counts (and is offered) again once nothing it clashes with is on its way.
     if (!(c.released && c.clashesOpen)) left[c.tier]++;
   }
-  return { open, easyInProgress, candidates, left };
+  return { open: withoutHeld(open, held, MINUTO_PER_DAY), held, easyInProgress, candidates, left };
 }
 
 /**

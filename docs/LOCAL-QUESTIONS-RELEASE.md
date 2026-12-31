@@ -100,6 +100,11 @@ first, with "Fine, next" and "Take out"; what was looked at; and what was taken 
 page sees and takes out every live question, whatever `local_desk.orders_on` says. The number in an editor's menu counts ideas
 and the questions of the other countries. Release the backend before the CMS.
 
+Every list is looked through with "Previous" and "Next". The next question is the one after the one on screen, whatever other
+editors put in or take out meanwhile; "3 of 41" is only said. A decision and "Bring it back" are for the text on screen: with
+another text by now the backend refuses, and the page shows the new text and says that it is new. A page opened before this
+release cannot bring back until it is loaded again.
+
 ### Before the first country goes to `spot_check`
 
 The players' switches stay off until step 4.

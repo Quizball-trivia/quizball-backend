@@ -42,7 +42,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
   const gate = (value: unknown, country = 'ge') => sql`INSERT INTO harness.policies (key, value) VALUES (${`local_desk.gate.${country}`}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   /** What the page of an editor shows against a question now. */
   const against = async (id: string, country = 'ge') => sql<Array<{ id: string; at: string }>>`SELECT id, marked_at::text AS at FROM harness.content_marks WHERE game = 'local-moneyDrop' AND shelf = ${`home:${country}`} AND item_id = ${id} AND mark = 'bad' AND settled_at IS NULL`;
-  const back = async (id: string, who = TATO, seen?: Array<{ id: string; at: string }>) => desk.bringBack(id, { game: 'moneyDrop', market: 'ge', seen: seen ?? [...await against(id)] }, who);
+  const back = async (id: string, who = TATO, seen?: Array<{ id: string; at: string }>) => desk.bringBack(id, { game: 'moneyDrop', market: 'ge', text: await seenOf(sql, id), seen: seen ?? [...await against(id)] }, who);
   const one = async (country = 'ge', mark = 'zorp') => (await made.all((await desk.createOrder(order(1, { market: country }), TATO)).id, mark))[0]!;
 
   describe('an order is an ordinary order', () => {
@@ -833,27 +833,120 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect((await page('open', 'tr')).openCountsByCountry).toMatchObject({ ge: 0, tr: 1 });
     });
 
-    it('a list can be looked through to its end, a page at a time, without a word on any of them', async () => {
-      const { id: many } = await desk.createOrder(order(1), TATO);
-      await sql`UPDATE harness.briefs SET count = 45 WHERE order_id = ${many}`;
-      const all = await made.all(many, 'zorp');
-      expect(all).toHaveLength(45);
-      for (const kind of ['wait_for_good', 'spot_check'] as const) {
+    describe('looking through a list', () => {
+      const look = (over: Record<string, unknown> = {}, who = TATO) => desk.read(who, { country: 'ge', filter: 'open', ...over } as never);
+      type Page = Awaited<ReturnType<typeof look>>;
+      const on = (p: Page) => p.reviewQueue[p.index]!;
+      const many = async (n: number, mark = 'zorp') => {
+        const { id } = await desk.createOrder(order(1), TATO);
+        await sql`UPDATE harness.briefs SET count = ${n} WHERE order_id = ${id}`;
+        return made.all(id, mark);
+      };
+      /** From one to the next, as the page does it: within its twenty by itself, over their edge by asking. */
+      const walk = async (over: Record<string, unknown> = {}, between: (seen: string[]) => Promise<unknown> = async () => undefined) => {
+        const seen: string[] = [];
+        for (let p = await look(over), i = p.index; ;) {
+          seen.push(p.reviewQueue[i]!.id);
+          await between(seen);
+          if (i + 1 < p.reviewQueue.length) i += 1;
+          else {
+            const { key, id } = p.reviewQueue[i]!;
+            p = await look({ ...over, at: key, step: 'next' });
+            if (on(p).id === id) return seen;
+            i = p.index;
+          }
+        }
+      };
+
+      it.each(['wait_for_good', 'spot_check'])('to its end, each question once and without a word on any of them, on %s', async (kind) => {
+        const all = await many(45);
         await gate(kind);
-        const at = async (place: number) => desk.read(TATO, { country: 'ge', filter: 'open', at: place } as never);
-        const pages = [await at(0), await at(20), await at(40)];
-        expect(pages.map((p) => [p.from, p.reviewQueue.length, p.reviewTotal, p.hasMore])).toEqual([[0, 20, 45, true], [20, 20, 45, true], [40, 5, 45, false]]);
-        expect(new Set(pages.flatMap((p) => p.reviewQueue.map((c) => c.id)))).toEqual(new Set(all));
-        // Any place on a page gives that page; one past the end, the last.
-        expect((await at(39)).reviewQueue.map((c) => c.id)).toEqual(pages[1]!.reviewQueue.map((c) => c.id));
-        expect(await at(900)).toMatchObject({ from: 40 });
-      }
-      // The place is in the list as it stands: with one gone, the next one stands there.
-      const before = await desk.read(TATO, { country: 'ge', filter: 'open', at: 20 } as never);
-      await say(before.reviewQueue[0]!.id, 'not_good', TATO, 'too_hard');
-      expect((await desk.read(TATO, { country: 'ge', filter: 'open', at: 20 } as never)).reviewQueue[0]!.id).toBe(before.reviewQueue[1]!.id);
-      expect(await page('out')).toMatchObject({ from: 0, reviewTotal: 1 });
-      expect(await desk.read(TATO, { country: 'tr', filter: 'open', at: 20 } as never)).toMatchObject({ from: 0, reviewTotal: 0, reviewQueue: [], hasMore: false });
+        const seen = await walk();
+        expect(seen).toHaveLength(45);
+        expect(new Set(seen)).toEqual(new Set(all));
+        const first = await look();
+        expect([first.from, first.index, first.reviewTotal, first.hasMore, first.missing]).toEqual([0, 0, 45, true, false]);
+        // The 21st, and back over the same edge.
+        const next = await look({ at: first.reviewQueue[19]!.key, step: 'next' });
+        expect([next.from, next.index, on(next).id]).toEqual([20, 0, seen[20]]);
+        expect(on(await look({ at: on(next).key, step: 'previous' })).id).toBe(seen[19]);
+        // The first has none before it, the last none after it.
+        expect(on(await look({ at: first.reviewQueue[0]!.key, step: 'previous' })).id).toBe(seen[0]);
+        const last = await look({ find: seen[44] });
+        expect([last.from, last.index, last.hasMore]).toEqual([40, 4, false]);
+        expect(on(await look({ at: on(last).key, step: 'next' })).id).toBe(seen[44]);
+      });
+
+      it.each(['wait_for_good', 'spot_check'])('while another editor takes some out and others come in, none is left out and none comes twice, on %s', async (kind) => {
+        await many(45);
+        await gate(kind);
+        const before = (await walk());
+        const add = async (id: string, hours: string) => { await sql`UPDATE harness.local_desk_cards SET created_at = created_at + ${hours}::interval WHERE question_id = ${id}`; return id; };
+        let late = '';
+        const seen = await walk({}, async (had) => {
+          // Behind the reader: one is taken out, and one comes in, in front of all.
+          if (had.length === 20) { await say(before[4]!, 'not_good', OTHER, 'too_hard'); await add(await one('ge', 'early'), '-9 hours'); }
+          if (had.length === 30) { late = await add(await one('ge', 'late'), '9 hours'); await say(before[42]!, 'not_good', OTHER, 'too_hard'); }
+        });
+        expect(seen).toEqual([...before.filter((_, i) => i !== 42), late]);
+      });
+
+      it('the one on screen is gone: the next one stands there, and at the end the one before it', async () => {
+        const all = await many(3);
+        await gate('spot_check');
+        const order3 = await walk();
+        const { key } = (await look()).reviewQueue[1]!;
+        await say(order3[1]!, 'not_good', OTHER, 'too_hard');
+        expect(on(await look({ at: key })).id).toBe(order3[2]);
+        expect(on(await look({ at: key, step: 'next' })).id).toBe(order3[2]);
+        expect(on(await look({ at: key, step: 'previous' })).id).toBe(order3[0]);
+        const last = (await look()).reviewQueue[1]!;
+        await say(last.id, 'not_good', OTHER, 'too_hard');
+        expect(on(await look({ at: last.key })).id).toBe(order3[0]);
+        expect(all).toHaveLength(3);
+      });
+
+      it('an undone decision is found by its question, wherever that stands by now, and said to be missing where it is not', async () => {
+        await many(25);
+        await gate('spot_check');
+        const order25 = await walk();
+        const { key } = (await look({ find: order25[22] })).reviewQueue[2]!;
+        const { decisionId } = await say(order25[22]!, 'not_good', TATO, 'too_hard');
+        for (const id of order25.slice(0, 5)) await say(id, 'not_good', OTHER, 'too_hard');
+        await desk.undoDecision(decisionId, TATO);
+        const found = await look({ find: order25[22], at: key });
+        expect([on(found).id, found.from + found.index, found.missing]).toEqual([order25[22], 17, false]);
+        const elsewhere = await look({ filter: 'out', find: order25[22] });
+        expect([elsewhere.missing, elsewhere.reviewTotal, elsewhere.index]).toEqual([true, 5, 0]);
+      });
+
+      it('what was taken out: the last one first, and one that somebody takes out meanwhile comes in front and moves nothing', async () => {
+        await many(23);
+        await gate('spot_check');
+        const ids = await walk();
+        for (const id of ids.slice(0, 22)) await say(id, 'not_good', TATO, 'too_hard');
+        const seen = await walk({ filter: 'out' }, async (had) => { if (had.length === 5) await say(ids[22]!, 'not_good', OTHER, 'too_hard'); });
+        expect(seen).toEqual(ids.slice(0, 22).reverse());
+        expect(on(await look({ filter: 'out' })).id).toBe(ids[22]);
+      });
+    });
+
+    it('nobody decides on a text they did not see, whatever they decide, nor brings one back', async () => {
+      const id = await one();
+      await gate('spot_check');
+      const old = await seenOf(sql, id);
+      const change = (en: string) => sql`UPDATE questions SET prompt = prompt || ${sql.json({ en })} WHERE id = ${id}`;
+      const decide = (action: string, seen: string) => desk.review(id, { game: 'moneyDrop', market: 'ge', action, note: 'shorter, please', seen, ...(action === 'not_good' ? { reason: 'too_hard' } : {}) } as never, TATO);
+      await change('Who scored twice for Tarnwick in the last final?');
+      for (const action of ['good', 'change', 'not_good']) await expect(decide(action, old), action).rejects.toThrow(/changed meanwhile/);
+      const seen = await seenOf(sql, id);
+      await decide('not_good', seen);
+      const stands = [...await against(id)];
+      await change('Who scored three for Tarnwick in the last final?');
+      await expect(desk.bringBack(id, { game: 'moneyDrop', market: 'ge', text: seen, seen: stands }, TATO)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining('changed meanwhile') });
+      await expect(desk.bringBack(id, { game: 'moneyDrop', market: 'ge', seen: stands }, TATO)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining('Reload the page') });
+      expect(await against(id)).toHaveLength(1);
+      expect(await desk.bringBack(id, { game: 'moneyDrop', market: 'ge', text: await seenOf(sql, id), seen: stands }, TATO)).toMatchObject({ left: 0 });
     });
 
     it('one that is changed, doubted or taken out by somebody is not shown as live', async () => {

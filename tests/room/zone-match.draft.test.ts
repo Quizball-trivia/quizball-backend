@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  CATEGORY_COUNT, CATEGORY_REVEAL_MS, DRAFT_BAN_MS, DRAFT_BAN_REVEAL_MS, DRAFT_BANS, DRAFT_DEAL_MS, DRAFT_LEAD_MS, draftAvailable, type DraftState,
+  CATEGORY_COUNT, DRAFT_BAN_MS, DRAFT_BAN_REVEAL_MS, DRAFT_BANS, DRAFT_DEAL_MS, DRAFT_LEAD_MS, LINEUP_MS, draftAvailable, type DraftState,
 } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { HIDDEN_BAN } from '../../src/modules/room/games/zone-match/engine/zoneMatch.view.js';
 import {
@@ -428,8 +428,9 @@ describe('zone match draft: the rules', () => {
     }
     const dealEnd = s.deadline;
     s = step(s, pack);
-    expect(s.match.stage).toBe('categories');
-    expect(s.deadline).toBe(dealEnd + CATEGORY_REVEAL_MS);
+    // The hands were just dealt on screen: straight to the line-up, not the same ten cards again.
+    expect(s.match.stage).toBe('lineup');
+    expect(s.deadline).toBe(dealEnd + LINEUP_MS);
     expect(s.match.categories.player.map((c) => c.id)).toEqual(hands.player);
     expect(s.match.categories.opponent.map((c) => c.id)).toEqual(hands.opponent);
   });
@@ -649,7 +650,7 @@ describe('zone match draft: the rules', () => {
     expect(s.deadline).toBe(t + DRAFT_BAN_REVEAL_MS);
     s = step(s, pack);
     expect(s.deadline).toBe(t + DRAFT_BAN_REVEAL_MS + DRAFT_DEAL_MS);
-    expect(step(s, pack).match.stage).toBe('categories');
+    expect(step(s, pack).match.stage).toBe('lineup');
     expect(DRAFT_BANS).toBe(2);
   });
 });

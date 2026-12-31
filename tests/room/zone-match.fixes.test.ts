@@ -144,7 +144,6 @@ describe('content exhaustion never replays a revealed answer', () => {
     const opened = s.mcq!.startedAt;
     s = withRandom(6, () => reducer(s, { type: 'ANSWER', side: 'player', index: correct, now: opened + 100 }));
     s = withRandom(7, () => reducer(s, { type: 'ANSWER', side: 'opponent', index: correct, now: opened + 200 }));
-    s = withRandom(8, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     expect(s.battleStep).toBe('mcqReveal');
     s = withRandom(9, () => reducer(s, { type: 'ADVANCE', content: noNumerics, now: s.advanceAt! }));
     expect(s.numeric).toBeNull();
@@ -168,7 +167,6 @@ describe('the number question is about the round\'s category', () => {
     const opened = s.mcq!.startedAt;
     s = reducer(s, { type: 'ANSWER', side: 'player', index, now: opened + 100 });
     s = reducer(s, { type: 'ANSWER', side: 'opponent', index, now: opened + 200 });
-    s = reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
     return reducer(s, { type: 'ADVANCE', content: pack, now: s.advanceAt! });
   };
   const numerics = ['cat0', 'cat1', 'cat2'].flatMap((id) => [0, 1, 2, 3].map((n) => stat(id, n)));

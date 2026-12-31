@@ -77,12 +77,14 @@ describe("a seat's own answer result before the reveal", () => {
         expect(theirs(right).state.mcq!.mine).toBeUndefined();
         expect(theirs(right).opponentAnswered).toBe(true);
         expect(JSON.stringify(theirs(right))).toBe(JSON.stringify(theirs(wrong)));
-        // And once they lock too, each sees only its own result.
+        // The moment they lock too there is nothing left to hide: both taps and the right answer show at once.
         const both = answer(right, 'opponent', 2, 1500);
-        expect(seatView(both, 'opponent').state.mcq!.mine).toBe('wrong');
-        expect(seatView(both, 'player').state.mcq!.mine).toBe('correct');
-        expect(seatView(both, 'opponent').state.mcq!.answers.opponent).toBeNull();
-        expect(JSON.stringify(theirs(both))).toBe(JSON.stringify(theirs(answer(wrong, 'opponent', 2, 1500))));
+        for (const seat of ['player', 'opponent'] as const) {
+          const shown = seatView(both, seat).state.mcq!;
+          expect(shown.mine).toBeUndefined();
+          expect(shown.answers).toEqual(seat === 'player' ? { player: RIGHT, opponent: 2 } : { player: 2, opponent: RIGHT });
+          expect(shown.question.correctIndex).toBe(RIGHT);
+        }
       });
     });
   }
@@ -108,7 +110,8 @@ describe("a seat's own answer result before the reveal", () => {
   });
 
   it('at the reveal everything shows and the view-only flag is gone', () => {
-    const locked = answer(answer(question('play'), 'player', RIGHT), 'opponent', 3, 1500);
+    // Only one of them answered: the clock runs out.
+    const locked = answer(question('play'), 'player', RIGHT);
     const revealed = withRandom(6, () => reducer(locked, { type: 'ADVANCE', content: machineContent, now: 12_000 }));
     expect(revealed.battleStep).toBe('mcqReveal');
     for (const seat of ['player', 'opponent'] as const) {

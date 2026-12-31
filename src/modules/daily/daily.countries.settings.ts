@@ -21,6 +21,9 @@ export const cupKey = (game: string): string => `local-content.game.${game}.cup`
 export type CupRule = 'counts' | 'apart';
 /** Pure. Anything else than the two words is no decision. */
 export const cupRuleOf = (value: unknown): CupRule | null => (value === 'counts' || value === 'apart' ? value : null);
+/** Whether the owner has decided it, read now and from nobody's memory. Only for a game with a cup. */
+export const cupDecided = async (game: string): Promise<boolean> =>
+  cupRuleOf((await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${cupKey(game)}`)[0]?.value) !== null;
 /** The words of seasons that were played before the word was changed: by the number of the last season each held for. Written by the database (migration 20261231391400). */
 export const cupUntilKey = (game: string): string => `${cupKey(game)}.until`;
 /** Pure: the word a season was played under. */

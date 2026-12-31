@@ -74,10 +74,16 @@ const NO_DAYS: ReadonlyMap<string, never> = new Map<string, never>();
 export function createCountryDaily<Stored, World, Day, Service>(config: CountryDailyConfig<Stored, World, Day, Service>) {
   if (!/^[a-z][a-z0-9_]*$/.test(config.runs)) throw new Error(`Bad run table: ${config.runs}`);
 
+  /** Until when it is known that no country ever had a day (`everHad`); and that one had. */
+  let never = 0;
+  let had = false;
   /** The countries that are on for this game, as this server knows it. */
   const marketsOn = (): ReadonlySet<string> => {
     const { games, markets } = countryDailySwitches.known();
-    return games.has(config.game) ? markets : NOWHERE;
+    if (!games.has(config.game)) return NOWHERE;
+    // From now on somebody may have a run of one.
+    if (markets.size > 0) never = 0;
+    return markets;
   };
   const on = (): boolean => marketsOn().size > 0;
 
@@ -138,8 +144,6 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
   }
 
   /** Whether a country ever had a day of this game here. Until then nobody can have a run of one, and nothing is looked up. */
-  let never = 0;
-  let had = false;
   async function everHad(): Promise<boolean> {
     if (had || on()) return true;
     if (never > Date.now()) return false;
@@ -297,7 +301,8 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
         // Taken out or changed a moment ago: this server did not know it yet, and the next request will.
         days.refresh();
         if (!(error instanceof NotFoundError)) throw error;
-        return go(WORLD);
+        // The world's day can have been changed in the same moment; its service reads it again when it notices.
+        return go(WORLD).catch(() => go(WORLD));
       }
     },
     async current(player: DailyPlayer, day: string | undefined): Promise<WithCountry<Run> | { run: null }> {

@@ -7,7 +7,7 @@ import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily
 import { homePairsSchema, type HomePairs } from '../shared-player-daily/shared-player-daily.countries.js';
 import { SHARED_PLAYER_GAME } from '../shared-player-daily/shared-player-daily.service.js';
 import { clubPairKey, contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
-import { DAYS_PER_ROUND, daysApart, seeded, type DayMaker, type MadeDay } from './harness.days.facts.js';
+import { DAYS_PER_ROUND, daysApart, pacer, seeded, type DayMaker, type MadeDay } from './harness.days.facts.js';
 import { takeOutCountryDay } from './harness.days.out.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
 import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsNow, pairsWrongNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
@@ -57,32 +57,44 @@ const goesWith = (clubs: readonly string[], stars: readonly string[], others: re
  * the day stays: a pair takes the place of one about as easy. Fewer when not enough go with the day, and none at all rather than one that does not. `kept`: pairs that were
  * read for this day already.
  */
-export function homePlaces(day: string, world: readonly WorldPair[], options: readonly PairOption[], shown: readonly ShownPair[], count: number, seed: number, kept: ReadonlySet<string> = new Set()): HomePlace[] {
+export async function homePlaces(day: string, world: readonly WorldPair[], options: readonly PairOption[], shown: readonly ShownPair[], count: number, seed: number, kept: ReadonlySet<string> = new Set(), turn: () => Promise<void> = pacer()): Promise<HomePlace[]> {
   const random = seeded(seed);
-  const near = (gap: number, of: (s: ShownPair) => boolean) => shown.some((s) => Math.abs(daysApart(s.day, day)) < gap && of(s));
-  const known = new Set(shown.map((s) => clubPairKey(s.a, s.b)));
+  const known = new Set<string>();
+  const resting = new Set<string>();
+  const clubsNear = new Set<string>();
+  for (const s of shown) {
+    const key = clubPairKey(s.a, s.b);
+    known.add(key);
+    const gap = Math.abs(daysApart(s.day, day));
+    if (gap < REST_DAYS) resting.add(key);
+    if (s.home === true && gap < CLUB_REST_DAYS) clubsNear.add(s.a).add(s.b);
+  }
+  await turn();
   const today = new Set(world.map((w) => clubPairKey(w.a, w.b)));
-  const free = options.map((o) => ({ o, ease: easeAtHome(o.ease) })).filter(({ o, ease }) => ease >= EASY_CHANCE && !today.has(o.key) && !near(REST_DAYS, (s) => clubPairKey(s.a, s.b) === o.key)).map(({ o, ease }) => ({
+  const free = options.map((o) => ({ o, ease: easeAtHome(o.ease) })).filter(({ o, ease }) => ease >= EASY_CHANCE && !today.has(o.key) && !resting.has(o.key)).map(({ o, ease }) => ({
     o, ease,
     likes: (kept.has(o.key) ? 10 : 0) - (known.has(o.key) ? 0.3 : 0) + 0.05 * random()
-      - 0.1 * [o.a.key, o.b.key].filter((c) => near(CLUB_REST_DAYS, (s) => s.home === true && (s.a === c || s.b === c))).length,
+      - 0.1 * [o.a.key, o.b.key].filter((c) => clubsNear.has(c)).length,
   })).sort((x, y) => y.likes - x.likes).slice(0, MOST_LOOKED_AT);
   const easy = Array.from({ length: EASY_START }, (_, i) => i).filter((i) => !world[i]!.home);
   const wanted = Math.min(easy.length, count - (EASY_START - easy.length));
   const usual = free.length ? free.reduce((n, f) => n + f.ease, 0) / free.length : 0;
   const score = (f: (typeof free)[number], at: number) => f.likes - Math.abs(f.ease - (world[at]!.ease ?? usual));
   let best: { score: number; places: HomePlace[] } | null = null;
+  const fits = (chosen: readonly HomePlace[], places: readonly number[]) => {
+    const others = [...world.filter((_, i) => !places.includes(i)), ...chosen.map(({ option: o }) => ({ a: o.a.key, b: o.b.key, stars: starsOf(o) }))];
+    return free.filter((f) => !chosen.some((c) => c.option === f.o) && goesWith([f.o.a.key, f.o.b.key], starsOf(f.o), others));
+  };
   const look = (chosen: HomePlace[], sum: number, places: readonly number[]): void => {
     if (chosen.length === places.length) { if (!best || sum > best.score) best = { score: sum, places: chosen }; return; }
     const at = places[chosen.length]!;
-    const others = [...world.filter((_, i) => !places.includes(i)), ...chosen.map(({ option: o }) => ({ a: o.a.key, b: o.b.key, stars: starsOf(o) }))];
-    for (const f of free) {
-      if (chosen.some((c) => c.option === f.o) || !goesWith([f.o.a.key, f.o.b.key], starsOf(f.o), others)) continue;
-      look([...chosen, { at, option: f.o }], sum + score(f, at), places);
-    }
+    for (const f of fits(chosen, places)) look([...chosen, { at, option: f.o }], sum + score(f, at), places);
   };
+  // A game server runs this: after every first pair the others have their turn.
   for (let n = wanted; n > 0 && !best; n -= 1) {
-    for (const places of combinations(easy, n)) look([], 0, places);
+    for (const places of combinations(easy, n)) {
+      for (const f of fits([], places)) { look([{ at: places[0]!, option: f.o }], score(f, places[0]!), places); await turn(); }
+    }
   }
   return best ? (best as { places: HomePlace[] }).places.sort((x, y) => x.at - y.at) : [];
 }
@@ -136,10 +148,10 @@ async function look(tx: Db, market: string, world: readonly WorldDay[], today: s
     if (!row) { missing.push(w.day); continue; }
     // Taken out by a person: that is their word for this day.
     if (row.out) continue;
-    const home = homePairsSchema.safeParse(row.content).data;
-    if (home?.world === w.version) continue;
-    if (home && stillFits(home, w)) {
-      const content: HomePairs = { ...home, world: w.version };
+    const { beside, ...home } = homePairsSchema.safeParse(row.content).data ?? {} as Partial<HomePairs>;
+    if (home.world === w.version && !beside) continue;
+    if (home.world !== undefined && stillFits(home as HomePairs, w)) {
+      const content = { ...home as HomePairs, world: w.version };
       await tx`UPDATE daily_country_days SET content = ${tx.json(content as never)}, content_version = ${versionOf(market, content)} WHERE game = ${SHARED_PLAYER_GAME} AND market = ${market} AND day = ${w.day}::date`;
       continue;
     }
@@ -208,12 +220,21 @@ async function build(market: string, by: string, now: Date, seedOf: () => number
   const place = PLACES[market]!;
   const ofPlace = (key: string) => { const c = club(key); return c !== undefined && isFrom(c, place); };
   const home = options.filter((o) => (isFrom(o.a, place) || isFrom(o.b, place)) && !make.avoid.has(o.key) && !rooms.has(o.key));
+  // The world's day may have been made from an older list of footballers: a pair whose best answers are not all in it cannot be answered there.
+  const inRelease = new Map<string, Set<string>>();
+  for (const older of new Set(make.world.map((w) => w.release))) {
+    inRelease.set(older, new Set((await sql<Array<{ pid: string }>>`
+      SELECT pid FROM wordgame_players WHERE release_id = ${older} AND pid = ANY(${sql.array([...new Set(home.flatMap((o) => o.best))])}::text[])`).map((r) => r.pid)));
+  }
+  const turn = pacer();
   const chosen: Array<{ world: WorldDay; places: HomePlace[] }> = [];
   for (const day of make.days.slice(0, DAYS_PER_ROUND)) {
     const world = make.world.find((w) => w.day === day)!;
+    await turn();
     // What this very day held before does not stand in its own way.
     const others = shown.filter((s) => !(s.home && s.day === day));
-    const places = homePlaces(day, world.pairs.map((w) => ({ ...w, ease: chance(w.a, w.b), home: ofPlace(w.a) || ofPlace(w.b) })), home, others, make.count, seedOf(), make.kept.get(day)?.keys);
+    const known = inRelease.get(world.release)!;
+    const places = await homePlaces(day, world.pairs.map((w) => ({ ...w, ease: chance(w.a, w.b), home: ofPlace(w.a) || ofPlace(w.b) })), home.filter((o) => o.best.every((p) => known.has(p))), others, make.count, seedOf(), make.kept.get(day)?.keys, turn);
     if (places.length === 0) continue;
     chosen.push({ world, places });
     for (const { option: o } of places) shown.push({ day, a: o.a.key, b: o.b.key, stars: o.best.slice(0, 2), home: true });
@@ -245,12 +266,16 @@ async function build(market: string, by: string, now: Date, seedOf: () => number
   return [...plan.added, ...more];
 }
 
+/** Switched off, and nothing was left with the judge: not even that is looked up again. */
+let nothingOpen = false;
 /** Adds the missing days of every country that is on. Returns the days each got. A day that has opened is never changed. */
 export async function buildCountryPairs(by: string, now: Date = new Date(), seedOf: () => number = () => randomInt(0, 2 ** 32)): Promise<Record<string, string[]>> {
   const { games, markets } = await countryDailySwitches.get();
   const on = games.has(SHARED_PLAYER_GAME) ? Object.keys(PLACES).filter((m) => PLACES[m]!.clubs.length > 0 && markets.has(m)) : [];
+  if (on.length === 0 && nothingOpen) return {};
   // What a country still had with the judge when it was switched off must not appear when it is on again.
   const open = await sql<Array<{ game: string }>>`SELECT game FROM harness.day_readings WHERE status = 'reading' AND starts_with(game, ${readingOf('')})`;
+  nothingOpen = on.length === 0 && open.length === 0;
   const got: Record<string, string[]> = {};
   for (const market of new Set([...on, ...open.map((o) => o.game.slice(readingOf('').length))])) {
     const days = await build(market, by, now, seedOf).catch((err: unknown) => { logger.error({ err, market }, 'Pairs of a country could not be made'); return []; });

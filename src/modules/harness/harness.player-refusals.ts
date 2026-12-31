@@ -49,7 +49,9 @@ async function placeOf(tx: Db, r: Report): Promise<{ games: string[]; board: str
   // Played for Both keeps only the country's few pairs there; the others are the world's.
   const home = own && r.game === 'shared-player' ? (at(own.content, 'pairs') as Array<{ at: number; pair: unknown }>).find((p) => p.at === r.round)?.pair : undefined;
   if (home) return board([day.game], pairOf(home));
-  const [row] = own && r.game === 'grid-daily' ? [own] : await tx<Array<{ content: unknown }>>`SELECT ${tx(day.column)} AS content FROM ${tx(day.table)} WHERE day = ${r.context}::date`;
+  // The world's day may have been changed since: then the old one stands beside the country's.
+  const kept = own && at(own.content, 'beside');
+  const [row] = own && r.game === 'grid-daily' ? [own] : kept ? [{ content: kept }] : await tx<Array<{ content: unknown }>>`SELECT ${tx(day.column)} AS content FROM ${tx(day.table)} WHERE day = ${r.context}::date`;
   return row ? board([day.game], day.boards(row.content, r.round)) : null;
 }
 

@@ -1,4 +1,5 @@
 import { logger } from '../../core/logger.js';
+import type { sql } from '../../db/index.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { sharedPlayerGap } from '../footballers/footballers.gaps.js';
@@ -48,10 +49,32 @@ export interface ReviewResponse { day: string; pairs: rules.PublicPairResult[] }
 export const SHARED_PLAYER_GAME = 'shared-player';
 export const SHARED_PLAYER_RUNS = 'shared_player_runs';
 /** The kit's runs repo for the world's days or one country's; equal scores rank by `speed` (faster first). */
-export const createSharedPlayerRepo = (market: string = WORLD) => createDailyRunsRepo<rules.RunState, SharedPlayerRunRow, LeaderboardEntry, SharedPlayerDayRow>(
+const runsRepo = (market: string) => createDailyRunsRepo<rules.RunState, SharedPlayerRunRow, LeaderboardEntry, SharedPlayerDayRow>(
   { runs: SHARED_PLAYER_RUNS, days: market === WORLD ? 'shared_player_days' : COUNTRY_DAYS, payload: market === WORLD ? 'pairs' : 'content', stat: 'speed' },
   { statTiebreak: true, openClockIndex: true, payloadAs: 'pairs', scope: market === WORLD ? WORLD_SCOPE : countryScope(SHARED_PLAYER_GAME, market) },
 );
+type SharedPlayerRepo = ReturnType<typeof runsRepo>;
+/**
+ * A country's day is started only beside the very world's day it was made beside. That one is held first, as whoever changes it does:
+ * the change writes into the country's day (migration 20261231391500), so the other way round the two would wait for each other.
+ */
+export function createSharedPlayerRepo(market: string = WORLD): SharedPlayerRepo {
+  const repo = runsRepo(market);
+  if (market === WORLD) return repo;
+  return {
+    ...repo,
+    async lockDay(tx, day) {
+      await (tx as unknown as typeof sql)`SELECT 1 FROM shared_player_days WHERE day = ${day} FOR SHARE`;
+      return repo.lockDay(tx, day);
+    },
+    async takenOut(tx, day) {
+      const [row] = await (tx as unknown as typeof sql)<Array<{ out: boolean }>>`
+        SELECT d.out_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM shared_player_days w WHERE w.day = d.day AND w.content_version::text = d.content->>'world') AS out
+          FROM daily_country_days d WHERE d.game = ${SHARED_PLAYER_GAME} AND d.market = ${market} AND d.day = ${day}`;
+      return row?.out === true;
+    },
+  };
+}
 export const sharedPlayerDailyRepo = createSharedPlayerRepo();
 
 /** A stored day in serving form; null when the row is malformed (the seed validates fully, this only keeps a bad row out). */

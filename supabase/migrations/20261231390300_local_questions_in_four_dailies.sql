@@ -81,14 +81,20 @@ $$;
 
 -- ── one memory ─────────────────────────────────────────────────────────────
 -- Who had what in a daily is forgotten after sixty days, for an ordinary question. One that a country may be dealt never comes
--- twice, so of those it is kept, whichever draw dealt it.
+-- twice, so of those it is kept, whichever draw dealt it. It writes down how far it has come, so what is kept is looked at once
+-- and not every night, and it goes through a week of history at most: after nights without it, it catches up.
 CREATE FUNCTION harness.forget_old_dailies() RETURNS integer
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 DECLARE
   n integer;
+  v_from timestamptz := coalesce((SELECT (value #>> '{}')::timestamptz FROM harness.policies WHERE key = 'dailies.forgotten_to'), (SELECT min(served_at) FROM public.daily_challenge_served_questions));
+  v_to timestamptz := least(now() - interval '60 days', v_from + interval '7 days');
 BEGIN
-  DELETE FROM public.daily_challenge_served_questions s WHERE s.served_at < now() - interval '60 days' AND NOT EXISTS (SELECT 1 FROM public.daily_home_items h WHERE h.question_id = s.question_id);
+  IF v_from IS NULL OR v_to <= v_from THEN RETURN 0; END IF;
+  DELETE FROM public.daily_challenge_served_questions s WHERE s.served_at >= v_from AND s.served_at < v_to AND NOT EXISTS (SELECT 1 FROM public.daily_home_items h WHERE h.question_id = s.question_id);
   GET DIAGNOSTICS n = ROW_COUNT;
+  INSERT INTO harness.policies (key, value, note) VALUES ('dailies.forgotten_to', to_jsonb(v_to), 'Written by HQ itself: up to when the old history of the dailies is cleaned')
+  ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
   RETURN n;
 END $$;
 DO $$

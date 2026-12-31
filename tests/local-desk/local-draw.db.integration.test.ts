@@ -78,7 +78,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
   beforeEach(async () => {
     await sql`DELETE FROM daily_challenge_attempts`; await sql`DELETE FROM daily_home_items`; await sql`DELETE FROM daily_challenge_served_questions`; await sql`DELETE FROM question_payloads`; await sql`DELETE FROM questions`;
     await wipe(sql); await open(sql);
-    await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.%'`;
+    await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.%' OR key = 'dailies.forgotten_to'`;
     await sql`UPDATE harness.policies SET value = '"wait_for_good"' WHERE key LIKE 'local_desk.gate.%'`;
     switches.forgetLocalSwitch();
   });
@@ -307,7 +307,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     await sql`UPDATE harness.local_desk_served SET day = day - 365`;
     await sql`UPDATE daily_challenge_served_questions SET served_at = now() - interval '365 days'`;
     const local = (await sql`SELECT 1 FROM harness.local_desk_served WHERE user_id = ${user}`).length > 0;
-    if (local) expect((await dailyChallengesRepo.listRecentlyServedQuestions(user, 14)).map((r) => r.question_id)).toEqual([mine!.id]);
+    if (local) expect(await dailyChallengesRepo.listRecentlyServedQuestions(user, 14)).toEqual([{ question_id: mine!.id, answer_keys: [], by_country: true }]);
     const seen = (await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_challenge_served_questions WHERE user_id = ${user}`).length;
     expect((await sql<Array<{ n: number }>>`SELECT harness.forget_old_dailies() AS n`)[0]!.n).toBe(seen - 1);
     expect(await sql`SELECT question_id FROM daily_challenge_served_questions WHERE user_id = ${user}`).toEqual([{ question_id: mine!.id }]);
@@ -317,6 +317,43 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     await sql`INSERT INTO harness.local_desk_served (user_id, question_id, day, game) VALUES (${other}, ${mine!.id}, current_date - 300, 'careerPath')`;
     await set('local-content.on', false);
     for (let i = 0; i < 3; i += 1) expect(await hits(other, 'careerPath', [mine!.id])).toEqual([]);
+  });
+
+  it('Money Drop does not bring back a question of the country\'s draw, also when it is the only hard one', async () => {
+    // As it was found: eight fresh ones, and the one the player had is the only hard question there is.
+    for (let i = 0; i < 8; i += 1) await ask('moneyDrop', `fresh ${i}`, { difficulty: i % 2 ? 'easy' : 'medium' });
+    const had = await ask('moneyDrop', 'had', { difficulty: 'hard' });
+    const [user, other] = [await player('GE'), await player('GE')];
+    await sql`INSERT INTO harness.local_desk_served (user_id, question_id, day, game) VALUES (${user}, ${had}, current_date - 300, 'moneyDrop')`;
+    let ordinary = 0;
+    for (let i = 0; i < 15; i += 1) {
+      const items = await play(user, 'moneyDrop');
+      expect([items.length, items.some((q) => q.id === had)]).toEqual([5, false]);
+      await sql`DELETE FROM daily_challenge_served_questions`;
+      ordinary += (await hits(other, 'moneyDrop', [had])).length;
+      await sql`DELETE FROM daily_challenge_served_questions`;
+    }
+    // Whoever never had it gets it as ever.
+    expect(ordinary).toBe(15);
+    // Nothing else is left: then it comes again, and the set is whole.
+    await sql`DELETE FROM questions WHERE id IN (SELECT id FROM questions WHERE id <> ${had} LIMIT 4)`;
+    expect((await play(user, 'moneyDrop')).filter((q) => q.id === had)).toHaveLength(1);
+  });
+
+  it('the nightly cleaning goes a week at most, writes down how far it has come, and looks at what it keeps only once', async () => {
+    const [plain, kept] = [await ask('careerPath', 'plain'), await ask('careerPath', 'kept')];
+    await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why) VALUES ('careerPath', 'ge', ${kept}, 'x')`;
+    for (const days of [100, 95, 80, 61, 59]) for (const q of [plain, kept]) await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id, served_at) VALUES (${await player('GE')}, ${q}, now() - make_interval(days => ${days}))`;
+    const night = async () => { const [{ n }] = await sql<Array<{ n: number }>>`SELECT harness.forget_old_dailies() AS n`; return n; };
+    const left = async () => (await sql<Array<{ q: string; d: number }>>`SELECT question_id AS q, extract(day FROM now() - served_at)::int AS d FROM daily_challenge_served_questions ORDER BY served_at`).map((r) => `${r.q === kept ? 'kept' : 'plain'} ${r.d}`);
+    expect(await night()).toBe(2);
+    expect(await left()).toEqual(expect.arrayContaining(['kept 100', 'kept 95', 'plain 80', 'plain 61', 'plain 59']));
+    const more: number[] = []; for (let i = 0; i < 6; i += 1) more.push(await night());
+    expect(more.reduce((a, b) => a + b)).toBe(2);
+    expect((await left()).sort()).toEqual(['kept 100', 'kept 59', 'kept 61', 'kept 80', 'kept 95', 'plain 59']);
+    // Past them it never comes back to what it kept.
+    const [{ to }] = await sql<Array<{ to: number }>>`SELECT round(extract(epoch FROM now() - (value #>> '{}')::timestamptz) / 86400)::int AS to FROM harness.policies WHERE key = 'dailies.forgotten_to'`;
+    expect(to).toBe(60);
   });
 
   it('a line-up without its second source, and a Money Drop question with a picture, are not dealt: the game asks its own rule, and takes the next one', async () => {

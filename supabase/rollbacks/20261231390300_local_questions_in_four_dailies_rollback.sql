@@ -12,6 +12,7 @@ BEGIN
 END $$;
 SELECT cron.schedule('prune-daily-challenge-served-questions', '20 2 * * *', $$DELETE FROM daily_challenge_served_questions WHERE served_at < NOW() - INTERVAL '60 days'$$);
 DROP FUNCTION harness.forget_old_dailies();
+DELETE FROM harness.policies WHERE key = 'dailies.forgotten_to';
 -- The shelf stands alone again. (What somebody changed of these in the bank since goes with them.) One that was taken out or
 -- deleted there stays out: its card goes.
 UPDATE harness.local_desk_cards c SET out_at = coalesce(c.out_at, now()) FROM harness.local_desk_questions d

@@ -255,6 +255,8 @@ interface PickOptions<T> {
   recentlyServedIds?: Set<string>;
   recentlyServedAnswerKeys?: Set<string>;
   answerKeysOf?: (item: T) => string[];
+  /** What this player got from the draw for their country: again only when nothing else is left, of whatever difficulty. */
+  hadLocallyIds?: ReadonlySet<string>;
   // Per-difficulty quota (e.g. 4 easy / 3 medium / 3 hard). Soft: when a
   // tier runs dry the remaining slots are filled from whatever is left.
   difficultyQuota?: Record<string, number>;
@@ -268,11 +270,19 @@ interface PickOptions<T> {
 // counts as seen — and (b) avoids serving two questions with the same answer in
 // one session. All soft preferences: when the pool is too small the pick falls
 // back to duplicates/recently-served rather than failing availability.
-function pickChallengeQuestions<T>(
+export function pickChallengeQuestions<T>(
   items: T[],
   count: number,
   options: PickOptions<T>
 ): T[] {
+  const { hadLocallyIds, ...others } = options;
+  if (hadLocallyIds?.size) {
+    // Taken out before a difficulty is looked at: the only hard one of the sample would come back every time.
+    const picked = pickChallengeQuestions(items.filter((item) => !hadLocallyIds.has(options.idOf(item))), count, others);
+    if (picked.length >= count) return picked;
+    const { difficultyQuota: _quota, ...rest } = others;
+    return shuffle([...picked, ...pickChallengeQuestions(items.filter((item) => hadLocallyIds.has(options.idOf(item))), count - picked.length, rest)]);
+  }
   const { weightOf } = options;
   const shuffled = weightOf ? weightedOrder(items, weightOf, Math.random) : shuffle(items);
   // tier 0: fresh question, fresh answer; tier 1: fresh question, recently
@@ -338,6 +348,8 @@ function pickChallengeQuestions<T>(
 interface RecentlyServed {
   ids: Set<string>;
   answerKeys: Set<string>;
+  /** From the draw for the player's country, however long ago. */
+  local: Set<string>;
 }
 
 /**
@@ -360,12 +372,13 @@ const personalBestField = (personalBest: number | null | undefined) =>
 async function loadRecentlyServed(userId: string): Promise<RecentlyServed> {
   try {
     const rows = await dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS);
-    const ids = new Set(rows.map((row) => row.question_id));
+    const ids = new Set(rows.filter((row) => !row.by_country).map((row) => row.question_id));
+    const local = new Set(rows.filter((row) => row.by_country).map((row) => row.question_id));
     const answerKeys = new Set(rows.flatMap((row) => row.answer_keys ?? []));
-    return { ids, answerKeys };
+    return { ids, answerKeys, local };
   } catch (error) {
     logger.warn({ err: error, userId }, 'Failed to load recently served daily challenge questions');
-    return { ids: new Set(), answerKeys: new Set() };
+    return { ids: new Set(), answerKeys: new Set(), local: new Set() };
   }
 }
 
@@ -1488,7 +1501,7 @@ export const dailyChallengesService = {
     const ownSet = !options.guest && !SAME_FOR_ALL.has(challengeType);
     const history = ownSet
       ? loadRecentlyServed(userId)
-      : Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>() });
+      : Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>(), local: new Set<string>() });
     // What HQ set for the player's country. Without any levels nothing below differs from a plain draw.
     const mix = ownSet ? await marketMixService.forMatch('daily_challenges', [userId]) : null;
     const levelOf = mix?.leveled.length ? ({ row }: { row: QuestionContentRow }) => mix.category(row.category_id) : undefined;
@@ -1564,6 +1577,7 @@ export const dailyChallengesService = {
           {
             idOf: ({ row }) => row.id,
             recentlyServedIds: recentlyServed.ids,
+            hadLocallyIds: recentlyServed.local,
             difficultyQuota: moneyDropDifficultyQuota(settings.questionCount),
             difficultyOf: ({ row }) => row.difficulty,
           }
@@ -1685,6 +1699,7 @@ export const dailyChallengesService = {
           idOf: ({ row }) => row.id,
           recentlyServedIds: recentlyServed.ids,
           recentlyServedAnswerKeys: recentlyServed.answerKeys,
+          hadLocallyIds: recentlyServed.local,
           answerKeysOf: ({ payload }) => answerKeysOf(payload.team as Json),
           // Two famous squads and one harder one per day; soft, like Football Logic.
           difficultyQuota: { easy: Math.max(1, settings.squadCount - 1), medium: 1, hard: 0 },
@@ -1748,7 +1763,7 @@ export const dailyChallengesService = {
       const selected = pick(
         ensureEnough(validRows, settings.roundCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.roundCount,
-        { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
+        { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids, hadLocallyIds: recentlyServed.local }
       );
       const country = await withCountry('countdown_list', selected, { among: COUNTDOWN_PLAYED_ROUNDS, hardForHard: true });
       await markQuestionsServed(userId, servedEntriesOf(country.history));
@@ -1911,6 +1926,7 @@ export const dailyChallengesService = {
         {
           idOf: ({ row }) => row.id,
           recentlyServedIds: recentlyServed.ids,
+          hadLocallyIds: recentlyServed.local,
           recentlyServedAnswerKeys: recentlyServed.answerKeys,
           answerKeysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json),
         }

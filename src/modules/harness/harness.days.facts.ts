@@ -288,12 +288,13 @@ export function restClash(shown: readonly Resting[]): Unfit {
   }
   return (from, to) => {
     const at = (day: string) => (day === from ? to : day === to ? from : day);
-    let bad = 0;
+    let [breaks, worse] = [0, 0];
     for (const s of [...(of.get(from) ?? []), ...(of.get(to) ?? [])]) for (const near of by.get(s.key)!) {
       const gap = Math.abs(daysApart(at(near.day), at(s.day)));
       if (gap === 0) continue;
-      bad += gap < s.never ? NO_PLACE : Math.max(0, s.rest - gap);
+      if (gap < s.never) breaks += 1;
+      else worse += Math.max(0, s.rest - gap);
     }
-    return bad;
+    return breaks * NO_PLACE + Math.min(worse, NO_PLACE - 1);
   };
 }

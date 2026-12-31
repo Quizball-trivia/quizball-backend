@@ -14,7 +14,7 @@ import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { partsKeeper, type NotRead } from './harness.output.parts.js';
-import { gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
+import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, standingQueues, type AgentQueue, type GptWait, type QuestionsWait, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
@@ -264,12 +264,17 @@ const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
 /** What the worker writes on a job that no account could take (it goes back to the queue). */
 const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
 const CHECKER = 'fact-checker';
-const readAgents = (tx: Db, now: Date) => tx<Array<SeatAgent & { last: Date | null }>>`
-  SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, r.last
+/** So long the worker's word on an account counts. It asks again every hour at the latest, and a moment more until it gets to it. */
+const WORD_MINUTES = 75;
+const readAgents = (tx: Db, now: Date) => tx<Array<AgentQueue & { last: Date | null }>>`
+  SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, q.said, r.last, d.at AS done,
+         (SELECT count(*)::int FROM harness.jobs WHERE agent_slug = a.slug AND status = 'running') AS running
     FROM harness.agents a
-    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest
+    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest,
+                      (array_agg(error ORDER BY error_at DESC) FILTER (WHERE ${PUT_OFF(tx)} AND error_at > ${now}::timestamptz - make_interval(mins => ${WORD_MINUTES})))[1] AS said
                  FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR ${PUT_OFF(tx)}) GROUP BY 1) q ON q.agent_slug = a.slug
     LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
+    LEFT JOIN LATERAL (SELECT finished_at AS at FROM harness.jobs WHERE agent_slug = a.slug AND finished_at IS NOT NULL AND status = 'done' ORDER BY finished_at DESC LIMIT 1) d ON true
    WHERE a.status <> 'archived'`;
 
 /** The new questions of Kick Off that Claude checked alone since GPT's last check, those that no account could take, and the GPT accounts they are for. */
@@ -325,9 +330,7 @@ export function makerStands(m: Pick<MakerView, 'id' | 'host' | 'isOn' | 'state' 
   return now.getTime() - Date.parse(since) > (good ? room : Math.min(room, NEVER_WELL_MS)) ? new Date(since) : null;
 }
 
-/** The two makers of our accounts, as people call them. */
-const AI: Readonly<Record<string, string>> = { codex: 'GPT', claude: 'Claude' };
-const aiName = (provider: string): string => AI[provider] ?? 'AI';
+const aiName = (provider: string): string => AI_NAME[provider] ?? 'AI';
 /** An account's own id is nobody's business outside HQ, and the key has to stay the same for as long as the alarm lasts. */
 const seatKey = (id: string): string => `seat:${createHash('sha256').update(id).digest('hex').slice(0, 8)}`;
 
@@ -590,6 +593,17 @@ const noteShort = (name: string, keys: readonly string[], unsure: readonly strin
   return shortly((tx) => sinceWhen(tx, name));
 });
 
+const CHECK_NAMES: Record<string, string> = { bank: 'Question Checker', zone_match: 'Kick Off daily check' };
+/** The checks of live questions that switched themselves off: off, and the last round is the one that did it. A person's "off" is no alarm. */
+export async function readStoppedChecks(tx: Db): Promise<Array<{ game: string; name: string; at: string; error: string }>> {
+  const rows = await tx<Array<{ game: string; at: Date; error: string | null }>>`
+    SELECT r.game, r.finished_at AS at, r.error FROM unnest(${Object.keys(CHECK_NAMES)}::text[]) g(game)
+      JOIN harness.policies p ON p.key = 'content_check.' || g.game || '.on' AND p.value = 'false'::jsonb
+      JOIN LATERAL (SELECT * FROM harness.content_rounds c WHERE c.game = g.game ORDER BY c.number DESC LIMIT 1) r ON r.status = 'held' AND p.updated_at <= r.finished_at
+     ORDER BY r.game`;
+  return rows.map((r) => ({ game: r.game, name: CHECK_NAMES[r.game]!, at: r.at.toISOString(), error: (r.error ?? '').slice(0, 200) }));
+}
+
 async function look(now: Date): Promise<OutputBoard> {
   const today = releaseDay(now);
   const it = parts.look(today);
@@ -611,6 +625,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const lastLook = await read('last-look', 'the last look at new questions', readLastLook);
   // Switched off, nobody looks at the stored days, and an old list says nothing.
   const tooManyWrong = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? tooMany(tx, now) : null));
+  const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
@@ -705,9 +720,10 @@ async function look(now: Date): Promise<OutputBoard> {
   const lastRun = latest(...working.map((a) => a.last));
   const due = working.filter((a) => a.queued > 0 && a.oldest);
   const idle = due.some((a) => now.getTime() - a.oldest!.getTime() > IDLE_MS) && (!lastRun || now.getTime() - lastRun.getTime() > IDLE_MS);
+  const standing = idle || !seatRows ? [] : standingQueues(working, seatRows, now, IDLE_MS);
   const queues = idle
     ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
-    : due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }));
+    : [...standing.map(({ why, since, of: _of, ...q }) => ({ ...q, since: since.toISOString(), ...queueWhy(same(why)) })), ...due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS && !standing.some((q) => q.of.includes(a.slug))).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }))];
   if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > IDLE_MS) {
     queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
   }
@@ -715,6 +731,8 @@ async function look(now: Date): Promise<OutputBoard> {
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
   const board = { paused: switches?.paused ?? false, outputs, seats, queues, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
+  // A check that switched itself off waits for a person, and nothing else tells it.
+  for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });
   // The round of Kick Off copies has stopped itself: said first.
   if (stopped) alarms.unshift({ key: 'kick-off-copies', name: 'Kick Off', level: 'red', ...same(stopped) });
   return { at: now.toISOString(), countedAt: stock.oldest?.toISOString() ?? null, ...board, alarms: [...alarms, ...notReadAlarm(board)] };

@@ -151,6 +151,29 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect((await one('pistas')).board.queues).toMatchObject([{ waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
   });
 
+  it('says in plain words that the refused answers are not read while GPT is free, once, and until one is read', async () => {
+    await db.sql`UPDATE harness.accounts SET state = 'ok', blocked_until = NULL, windows = '{}', status = 'active'`;
+    await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug LIKE 'refusal-reader-%'`;
+    await db.sql`DELETE FROM harness.runs`;
+    await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT slug, provider, model, '1', 't', 'succeeded', ${new Date('2099-03-10T11:59:00Z')} FROM harness.agents WHERE slug = 'content-planner'`;
+    const [{ ids }] = await db.sql<[{ ids: string[] }]>`SELECT array_agg(id) AS ids FROM harness.accounts WHERE provider = 'claude'`;
+    const said = `waiting for an account: ${ids.map((id) => `${id}: its share of the week is used (61% of 58%)`).join('; ')}`;
+    const job = (status: string, finished: Date | null, slug = 'refusal-reader-claude', wrote = new Date('2099-03-10T11:10:00Z')) => db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at, not_before, finished_at, error, error_at) VALUES ('refusal_read', ${slug}, ${status}, '{"items":[]}', ${new Date('2099-03-08T06:00:00Z')}, ${new Date('2099-03-10T12:30:00Z')}, ${finished}, ${status === 'queued' ? said : null}, ${wrote})`;
+    await job('queued', null); await job('queued', null); await job('done', new Date('2099-03-10T08:50:00Z'), 'refusal-reader-codex');
+    const { board } = await one('pistas');
+    expect(board.queues).toEqual([{ agent: 'refusal-reader-codex', name: 'Refused answers', waiting: 2, since: '2099-03-08T06:00:00.000Z', why: 'Nothing was read for 3 hours, they wait for a Claude account', plain: 'Nothing was read for 3 hours, they wait for a Claude account' }]);
+    expect(board.alarms.filter((a) => a.key.startsWith('queue:'))).toEqual([expect.objectContaining({ key: 'queue:refusal-reader-codex', level: 'orange', text: 'Refused answers: 2 jobs wait, the oldest since 8 Mar 10:00. Nothing was read for 3 hours, they wait for a Claude account' })]);
+    expect(JSON.stringify(board.queues)).not.toContain(ids[0]);
+    // An hour and more later nobody asked again: the word is too old, and the accounts themselves say that they have room.
+    await db.sql`UPDATE harness.jobs SET error_at = ${new Date('2099-03-10T10:40:00Z')} WHERE status = 'queued'`;
+    await db.sql`UPDATE harness.jobs SET error_at = NULL WHERE id = (SELECT id FROM harness.jobs WHERE status = 'queued' LIMIT 1)`;
+    expect((await one('pistas')).board.queues[0]!.why).toMatch(/^Claude has read nothing for \d+ hours, although its account is free$/);
+    await db.sql`UPDATE harness.jobs SET error_at = ${new Date('2099-03-10T11:10:00Z')} WHERE status = 'queued'`;
+    await job('done', new Date('2099-03-10T11:30:00Z'), 'refusal-reader-codex');
+    // (Two days old, the waiting ones are still said by themselves, as before.)
+    expect((await one('pistas')).board.queues.map((q) => [q.agent, /Nothing was read/.test(q.why)])).toEqual([['refusal-reader-claude', false]]);
+  });
+
   it('says how many finished questions nobody could look at, once they wait for two hours', async () => {
     const item = async (stage: string, failed: string[]) => {
       const [i] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, stage) VALUES ('classic', 1, 'easy', '{}', ${stage}) RETURNING id`;
@@ -328,6 +351,40 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect([await of('kick-off'), await of('guess-the-goal'), await of('daily-challenges')]).toEqual([since.toISOString(), '2099-03-02T00:00:00.000Z', undefined]);
     // The next look keeps the beginning.
     expect((await noteSince(db.sql, 'short.kick-off', ['kick-off'], NOW)).get('kick-off')).toEqual(since);
+  });
+
+  it('notes when the last word about a job was written, also the same word once more', async () => {
+    const [{ slug }] = await db.sql<[{ slug: string }]>`SELECT slug FROM harness.agents LIMIT 1`;
+    const [{ id }] = await db.sql<[{ id: string }]>`INSERT INTO harness.jobs (kind, agent_slug, status, input) VALUES ('refusal_read', ${slug}, 'queued', '{"items":[]}') RETURNING id`;
+    const at = async () => (await db.sql<[{ at: Date | null }]>`SELECT error_at AS at FROM harness.jobs WHERE id = ${id}`)[0].at?.getTime() ?? null;
+    expect(await at()).toBeNull();
+    const word = () => db.sql`UPDATE harness.jobs SET error = 'waiting for an account: moon-1: limit' WHERE id = ${id}`;
+    await word(); const first = await at();
+    await db.sql`UPDATE harness.jobs SET priority = 3 WHERE id = ${id}`;
+    expect(await at()).toBe(first);
+    await db.sql`SELECT pg_sleep(0.02)`; await word();
+    expect(await at()).toBeGreaterThan(first!);
+    await db.sql`UPDATE harness.jobs SET error = NULL WHERE id = ${id}`;
+    expect(await at()).toBeNull();
+  });
+
+  it('the way back brings the newest of the three notes into the old one', async () => {
+    const undo = async () => { await db.sql.unsafe(readFileSync(new URL('../../supabase/rollbacks/20261231370200_since_short_apart_rollback.sql', import.meta.url), 'utf8').replace(/^BEGIN;$|^COMMIT;$/gm, '')); return db.sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'since.short.%' ORDER BY key`; };
+    const day = (n: number) => new Date(`2099-03-0${n}T00:00:00.000Z`);
+    await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.short.%'`;
+    expect(await undo()).toHaveLength(0);
+    // Until the 3rd all three were short. Since then Kick Off is well again, Guess the Goal is short anew, and nobody looked at the third.
+    await noteSince(db.sql, 'short.slow', ['kick-off', 'guess-the-goal', 'daily-challenges'], day(3));
+    await noteSince(db.sql, 'short.kick-off', [], day(5));
+    await noteSince(db.sql, 'short.guess-the-goal', ['guess-the-goal'], day(4)); await noteSince(db.sql, 'short.guess-the-goal', ['guess-the-goal'], day(6));
+    await noteSince(db.sql, 'short.daily-challenges', ['daily-challenges'], day(1));
+    expect(await undo()).toEqual([{ key: 'since.short.slow', value: { at: day(6).toISOString(), of: { 'guess-the-goal': day(4).toISOString(), 'daily-challenges': day(3).toISOString() } } }]);
+    // A server from before goes on from there.
+    expect((await noteSince(db.sql, 'short.slow', ['guess-the-goal'], day(7))).get('guess-the-goal')).toEqual(day(4));
+    // Without an old note.
+    await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.short.%'`;
+    await noteSince(db.sql, 'short.kick-off', ['kick-off'], day(2));
+    expect(await undo()).toEqual([{ key: 'since.short.slow', value: { at: day(2).toISOString(), of: { 'kick-off': day(2).toISOString() } } }]);
   });
 
   it('counts only the goals that nobody but a person can take further', async () => {

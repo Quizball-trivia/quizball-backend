@@ -635,6 +635,33 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     expect(await db.sql`SELECT 1 FROM room_pool WHERE NOT enabled AND item_id LIKE 'live-%'`).toHaveLength(0);
   });
 
+  it('goes on after a few objections that came together, takes nothing off in that round, and says so when it does stop itself', async () => {
+    const { readStoppedChecks } = await import('../../src/modules/harness/harness.output.js');
+    const stopped = () => readStoppedChecks(db.sql as never);
+    await contentCare.runDue();
+    const [{ asked }] = await db.sql<Array<{ asked: Array<{ id: string; candidate?: unknown }> }>>`SELECT asked FROM harness.content_rounds WHERE status = 'checking'`;
+    const live = asked.filter((a) => !a.candidate).map((a) => a.id);
+    const bad = new Set(live.slice(0, Math.floor(live.length * 0.4)));
+    // Both object to four in ten: too many to act on, too few to call a checker broken.
+    await answer((_, q) => (bad.has(q.id) ? { verdict: 'wrong' } : undefined));
+    await contentCare.runDue();
+    const done = await last();
+    expect(done).toMatchObject({ status: 'done', result: { switchedOff: 0, added: 0, turnedDown: 0, careful: expect.stringContaining('live questions'), score: { of: live.length, off: bad.size } } });
+    expect((await contentCare.status()).on).toBe(true);
+    expect(await db.sql`SELECT 1 FROM room_pool WHERE NOT enabled AND item_id LIKE 'live-%'`).toHaveLength(0);
+    expect(await stopped()).toEqual([]);
+    // Off by a person: no alarm.
+    await contentCare.switchOn(false, 'Milo');
+    expect(await stopped()).toEqual([]);
+    await contentCare.switchOn(true, 'Milo');
+    await db.sql`UPDATE harness.policies SET value = '100'::jsonb WHERE key = 'content_check.zone_match.per_day'`;
+    await contentCare.runDue();
+    await answer((checker) => (checker === 'codex' ? { verdict: 'wrong' } : undefined));
+    await contentCare.runDue();
+    expect(await last()).toMatchObject({ status: 'held' });
+    expect(await stopped()).toMatchObject([{ game: 'zone_match', name: 'Kick Off daily check', error: expect.stringContaining('codex') }]);
+  });
+
   it('does not hold itself because one checker repeats its doubts about the questions it asks again on purpose', async () => {
     for (let n = 12; n < 20; n += 1) {
       const payload = { id: `live-${n}`, category, prompt: L(`Which moon club won invented trophy number ${n} of ${'mnopqrst'[n - 12]!.repeat(5)}?`), options: OPTIONS.map(L), correctIndex: n % 4 };

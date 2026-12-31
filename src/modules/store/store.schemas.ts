@@ -117,9 +117,9 @@ export const crateHistoryQuerySchema = z.object({
 
 export const purchaseWithCoinsBodySchema = z.object({
   productSlug: z.string().min(1).max(120),
-  /** Purchase intent, game items only (required there; ignored for the legacy types): the same id never charges twice. */
+  /** Purchase intent, game items and Star Packs (required there; ignored for the legacy types): the same id never charges twice. */
   requestId: z.string().uuid().transform((value) => value.toLowerCase()).optional(),
-  /** Game items and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
+  /** Game items, Star Packs and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
   maxPrice: z.number().int().positive().optional(),
 });
 
@@ -270,6 +270,8 @@ export const starPacksResponseSchema = z.object({
     priceCents: z.number().int().positive(),
     quoteHash: z.string(),
     standardPriceCents: z.number().int().positive(),
+    /** Set: it is sold for this many coins (`purchase-coins`), and the prices in money above are not for sale. */
+    coinPrice: z.number().int().positive().nullable(),
     /** Bought once already, a refunded purchase included: never sold again. */
     claimed: z.boolean(),
     claimRefunded: z.boolean(),

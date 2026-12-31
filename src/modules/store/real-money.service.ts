@@ -43,6 +43,7 @@ import {
   claimKeyFor,
   isFanKitRow,
   isStarPackRow,
+  starPackCoinPrice,
 } from './real-money.js';
 import { clubAndCountryInTx, fanKitOfUserInTx, fanKitStockInTx, picksOf, type FanKit, type FanKitStock } from './fan-kit.js';
 import { cardMayPayReduced, priceTierForCountry, type PriceTier } from './price-tier.js';
@@ -325,6 +326,8 @@ export interface StarPackOffer {
   priceCents: number;
   quoteHash: string;
   standardPriceCents: number;
+  /** Set: sold for coins, not for the prices above. */
+  coinPrice: number | null;
   claimed: boolean;
   claimRefunded: boolean;
 }
@@ -674,17 +677,18 @@ export const realMoneyService = {
 
   /**
    * The Star Packs on sale for this buyer, and the club and country the page puts first. Apart from `listOffers`: there
-   * are dozens, so their items and the buyer's inventory are read once for all of them.
+   * are dozens, so their items and the buyer's inventory are read once for all of them. One with a coin price is bought
+   * with `storeService.purchaseWithCoins`, whether or not anything is sold for money.
    */
   async listStarPacks(userId: string, pricing: PricingInput = { country: null }): Promise<{ tier: PriceTier; club: string | null; country: string | null; offers: StarPackOffer[] }> {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
-    assertRealMoneyEnabled();
+    const forMoney = isRealMoneyEnabled();
     const tier = pricingTier(pricing);
     // One row that does not parse is left out; the others are still for sale.
     const products = (await storeRepo.listActiveProducts()).filter(isStarPackRow).filter((product) => {
       try {
         parseChest(product);
-        return true;
+        return forMoney || starPackCoinPrice(product) !== null;
       } catch (error) {
         logger.warn({ err: error, slug: product.slug }, 'Skipping a Star Pack whose row does not parse');
         return false;
@@ -700,7 +704,7 @@ export const realMoneyService = {
         try {
           const quote = buildChestQuote(product, tier, null, bySlug, owned);
           const key = claimKeyOf(product)!;
-          return [{ slug: product.slug, priceCents: quote.priceCents, quoteHash: quoteHash(quote), standardPriceCents: tierPriceCents(product, 'standard'), claimed: claims.has(key) || nothingInside(quote), claimRefunded: claims.get(key) === true }];
+          return [{ slug: product.slug, priceCents: quote.priceCents, quoteHash: quoteHash(quote), standardPriceCents: tierPriceCents(product, 'standard'), coinPrice: starPackCoinPrice(product), claimed: claims.has(key) || nothingInside(quote), claimRefunded: claims.get(key) === true }];
         } catch (error) {
           logger.warn({ err: error, slug: product.slug }, 'Skipping a Star Pack that cannot be quoted');
           return [];

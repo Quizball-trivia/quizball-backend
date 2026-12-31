@@ -25,7 +25,7 @@ import { roadItemsLive } from '../season-road/season-road.flags.js';
 import {
   buildSeasonPassQuoteInTx, claimKeyOf, parseChest, type RealMoneyGrantResult, chestMetadataSchema,
   isAuctionPackRow, isQuotedRealMoneyRow, isSeason3CoinPackRow, isSeason3RealMoneyRow, isSeasonPassRow, isStarPackRow,
-  season3CoinPackMetadataSchema,
+  buildChestQuoteInTx, nothingInside, season3CoinPackMetadataSchema, starPackCoinPrice,
 } from './real-money.js';
 import { announceAuctionPacksChanged } from '../auction/v2/auction2.pack-access.js';
 import { realMoneyRepo, type RealMoneyPurchaseRow } from './real-money.repo.js';
@@ -345,7 +345,7 @@ function buildCoinPurchaseFailureContext(
 
   return {
     productId: product.id,
-    coinsDelta: product.type === 'coin_pack' ? 0 : isSeasonPassRow(product) ? -config.SEASON_PASS_PRICE_COINS : -product.price_cents,
+    coinsDelta: product.type === 'coin_pack' ? 0 : isSeasonPassRow(product) ? -config.SEASON_PASS_PRICE_COINS : isStarPackRow(product) ? -(starPackCoinPrice(product) ?? 0) : -product.price_cents,
     productSlug: product.slug,
     productType: product.type,
   };
@@ -547,6 +547,56 @@ async function buySeasonPassInTx(tx: TransactionSql, userId: string, product: St
   return { wallet: walletAfter };
 }
 
+/**
+ * A Star Pack for coins (owner 12-31): the whole look for one price, once per account. The wallet row is already locked
+ * by the intent check, so a payment for the same pack still open on Stripe finds everything owned and is refunded
+ * (`nothingLeft`), never the other way round.
+ */
+async function buyStarPackInTx(
+  tx: TransactionSql,
+  userId: string,
+  listed: StoreProductRow,
+  requestId: string,
+  maxPrice?: number
+): Promise<{ wallet: StoreWalletResponse; receipt: StorePurchaseReceipt }> {
+  // Held until commit with its items (the quote locks those), so a change of price or contents cannot land in between.
+  const [product] = await storeRepo.getProductsBySlugsInTx(tx, [listed.slug], { forShare: true });
+  const price = product?.is_active ? starPackCoinPrice(product) : null;
+  if (!product || price === null) {
+    throw new AppError('This item is not available right now', 409, ErrorCode.ITEM_UNAVAILABLE, { slug: listed.slug });
+  }
+  // Leaves out what is owned. The tier only names a price in money, which nobody pays here.
+  const quote = await buildChestQuoteInTx(tx, userId, product, 'standard', null);
+  if (nothingInside(quote)) throw new AppError('You already own this', 409, ErrorCode.ALREADY_OWNED, { slug: product.slug });
+  // Bought for money and refunded: never sold to them again, as the list says (`claimRefunded`).
+  const key = claimKeyOf(product);
+  if (key && (await realMoneyRepo.getChestClaimInTx(tx, userId, key, true))?.status === 'granted') {
+    throw new AppError('This can be bought once', 409, ErrorCode.ALREADY_CLAIMED, { slug: product.slug });
+  }
+  if (maxPrice !== undefined && price > maxPrice) {
+    throw new AppError('The price changed', 409, ErrorCode.PRICE_CHANGED, { slug: product.slug, price, maxPrice });
+  }
+  const wallet = await applyWalletAdjustmentInTx(tx, userId, { coinsDelta: -price });
+  const granted: Record<string, number> = {};
+  // In product-id order, like every other writer of the inventory.
+  for (const item of [...quote.items].sort((a, b) => (a.productId < b.productId ? -1 : 1))) {
+    await storeRepo.upsertInventoryInTx(tx, userId, item.productId, item.quantity);
+    granted[item.slug] = item.quantity;
+  }
+  const purchase = await storeRepo.createCompletedPurchaseInTx(tx, {
+    userId, productId: product.id, amountCents: price, currency: 'coins', requestId, requestSlug: product.slug,
+  });
+  await storeRepo.insertTransactionLogInTx(tx, {
+    eventType: 'fulfillment_succeeded', outcome: 'success', purchaseId: purchase.id, userId, productId: product.id,
+    coinsDelta: -price, inventoryDelta: granted, reason: 'coin_purchase', requestId: getRequestId(),
+    metadata: { productSlug: product.slug, productType: product.type, currency: 'coins', purchaseRequestId: requestId } as unknown as Json,
+  });
+  return {
+    wallet,
+    receipt: { purchaseId: purchase.id, requestId, productSlug: product.slug, productType: product.type, coinsSpent: price, granted, replayed: false },
+  };
+}
+
 export const storeService = {
   async listProducts(nativeCatalogue?: ReadonlySet<string>): Promise<{ items: StoreProductResponse[] }> {
     const rows = await storeRepo.listActiveProducts();
@@ -717,7 +767,7 @@ export const storeService = {
         const product = await storeRepo.getProductBySlugInTx(tx, productSlug, true);
         // Purchase intents are a game-item contract only: an older replica ignores requestId, so honouring it for the
         // legacy types would promise a no-double-charge that a mixed deploy can't keep. Legacy purchases ignore it.
-        if (requestId && (!product || isGameItemProductType(product.type))) {
+        if (requestId && (!product || isGameItemProductType(product.type) || isStarPackRow(product))) {
           // Wallet row first: a concurrent retry of this intent (or any purchase by this user) waits here, then sees
           // the committed receipt. The receipt is replayed before any availability/price/ownership check.
           const locked = await storeRepo.getWalletForUpdateInTx(tx, userId);
@@ -756,6 +806,12 @@ export const storeService = {
 
         if (isSeasonPassRow(product)) {
           return buySeasonPassInTx(tx, userId, product, options.maxPrice);
+        }
+
+        if (isStarPackRow(product) && starPackCoinPrice(product) !== null) {
+          if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
+          if (!requestId) throw new BadRequestError('requestId is required for this item');
+          return buyStarPackInTx(tx, userId, product, requestId, options.maxPrice);
         }
 
         if (product.type === 'coin_pack' || product.type === 'chest') {

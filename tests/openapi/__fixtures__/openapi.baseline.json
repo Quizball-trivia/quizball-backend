@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "http://localhost:8000",
+      "url": "http://localhost:8001",
       "description": "Local development"
     }
   ],
@@ -28207,6 +28207,12 @@
                             "minimum": 0,
                             "exclusiveMinimum": true
                           },
+                          "coinPrice": {
+                            "type": "integer",
+                            "nullable": true,
+                            "minimum": 0,
+                            "exclusiveMinimum": true
+                          },
                           "claimed": {
                             "type": "boolean"
                           },
@@ -28219,6 +28225,7 @@
                           "priceCents",
                           "quoteHash",
                           "standardPriceCents",
+                          "coinPrice",
                           "claimed",
                           "claimRefunded"
                         ]

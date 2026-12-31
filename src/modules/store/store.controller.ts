@@ -72,7 +72,6 @@ export const storeController = {
     if (!isSeason3ItemsEnabled()) throw new NotFoundError('Store product not found');
     // The phone app sells through its own store, which has none of these.
     if (nativeCatalogue(req)) return void res.json({ tier: 'standard', club: null, country: null, offers: [] });
-    assertRealMoneyEnabled();
     const query = req.validated.query as RealMoneyOffersQuery;
     const country = await pricingCountryForRequest(req, req.user!.id);
     res.json(await realMoneyService.listStarPacks(req.user!.id, { country, standard: query.tier === 'standard' }));

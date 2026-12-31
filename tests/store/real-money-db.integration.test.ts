@@ -1791,7 +1791,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
     });
   });
 
-  describe('Star Packs (owner 12-30: 30 whole looks, each once per account, every item its own)', () => {
+  describe('Star Packs for money (12-30 and 12-31: what was bought then is still honoured and refunded)', () => {
     const PACK = 's3_star_samba_magic';
     const packed = async (slug = PACK) => (await db.sql<Array<{ slug: string }>>`
       SELECT line->>'slug' AS slug FROM store_products pack, jsonb_array_elements(pack.metadata->'contents') AS line WHERE pack.slug = ${slug}`).map((row) => row.slug);
@@ -1801,8 +1801,9 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       return found;
     };
     const buy = async (me: Buyer, slug = PACK) => realMoneyService.createCheckout(me, slug, (await mine(me.id, slug)).quoteHash, US);
-    beforeAll(() => db.sql`UPDATE store_products SET is_active = true WHERE metadata->>'starPack' = 'true'`);
-    afterAll(() => db.sql`UPDATE store_products SET is_active = false WHERE metadata->>'starPack' = 'true'`);
+    // As they were sold before they cost coins.
+    beforeAll(() => db.sql`UPDATE store_products SET is_active = true, metadata = metadata - 'coinPrice' WHERE metadata->>'starPack' = 'true'`);
+    afterAll(() => db.sql`UPDATE store_products SET is_active = false, metadata = metadata || '{"coinPrice":25000}'::jsonb WHERE metadata->>'starPack' = 'true'`);
 
     it('lists every pack with its price here, apart from the other offers and the catalogue', async () => {
       const me = await user();
@@ -1810,7 +1811,7 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       expect(tier).toBe('standard');
       expect(offers).toHaveLength(30);
       for (const pack of offers) {
-        expect(pack).toEqual({ slug: pack.slug, priceCents: 499, standardPriceCents: 499, quoteHash: expect.stringMatching(/^[0-9a-f]{64}$/), claimed: false, claimRefunded: false });
+        expect(pack).toEqual({ slug: pack.slug, priceCents: 499, standardPriceCents: 499, quoteHash: expect.stringMatching(/^[0-9a-f]{64}$/), coinPrice: null, claimed: false, claimRefunded: false });
       }
       expect((await mine(me.id, PACK, GE)).priceCents).toBe(299);
       expect((await realMoneyService.listOffers(me.id, US)).offers.some((o) => o.slug.startsWith('s3_star_'))).toBe(false);
@@ -1949,6 +1950,118 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
       } finally {
         await db.sql`UPDATE store_products SET metadata = ${db.sql.json(row!.metadata as never)} WHERE slug = ${PACK}`;
       }
+    });
+  });
+
+  describe('Star Outfits (owner 12-31: the Star Packs, 25,000 coins each, once per account, never for money)', () => {
+    const PACK = 's3_star_samba_magic';
+    const PRICE = 25_000;
+    const packed = async (slug = PACK) => (await db.sql<Array<{ slug: string }>>`
+      SELECT line->>'slug' AS slug FROM store_products pack, jsonb_array_elements(pack.metadata->'contents') AS line WHERE pack.slug = ${slug}`).map((row) => row.slug);
+    const mine = async (userId: string, slug = PACK) => (await realMoneyService.listStarPacks(userId, US)).offers.find((o) => o.slug === slug)!;
+    const buy = (userId: string, options: { requestId?: string; maxPrice?: number } = {}, slug = PACK) =>
+      storeService.purchaseWithCoins(userId, slug, { requestId: randomUUID(), maxPrice: PRICE, ...options });
+    const setPrice = (price: number | null) => (price === null
+      ? db.sql`UPDATE store_products SET metadata = metadata - 'coinPrice' WHERE slug = ${PACK}`
+      : db.sql`UPDATE store_products SET metadata = metadata || ${db.sql.json({ coinPrice: price })} WHERE slug = ${PACK}`);
+    beforeAll(() => db.sql`UPDATE store_products SET is_active = true WHERE metadata->>'starPack' = 'true'`);
+    afterAll(() => db.sql`UPDATE store_products SET is_active = false WHERE metadata->>'starPack' = 'true'`);
+
+    it('lists all 30 at their price in coins, also while nothing is sold for money', async () => {
+      const me = await user();
+      const { offers } = await realMoneyService.listStarPacks(me.id, US);
+      expect(offers).toHaveLength(30);
+      expect(new Set(offers.map((o) => o.coinPrice))).toEqual(new Set([PRICE]));
+      const real = config.REAL_MONEY_ENABLED;
+      (config as { REAL_MONEY_ENABLED: boolean }).REAL_MONEY_ENABLED = false;
+      try {
+        expect((await realMoneyService.listStarPacks(me.id, US)).offers).toHaveLength(30);
+      } finally {
+        (config as { REAL_MONEY_ENABLED: boolean }).REAL_MONEY_ENABLED = real;
+      }
+    });
+
+    it('takes the coins and gives the whole look; the same request again charges nothing', async () => {
+      const { usersService } = await import('../../src/modules/users/users.service.js');
+      const me = await user(30_000);
+      const requestId = randomUUID();
+      const bought = await buy(me.id, { requestId });
+      expect(bought.receipt).toMatchObject({ productSlug: PACK, coinsSpent: PRICE, replayed: false });
+      expect(Object.keys(bought.receipt!.granted).sort()).toEqual((await packed()).sort());
+      expect(await coins(me.id)).toBe(5_000);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      expect((await buy(me.id, { requestId })).receipt).toMatchObject({ coinsSpent: PRICE, replayed: true });
+      expect(await coins(me.id)).toBe(5_000);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: false });
+      expect((await mine(me.id, 's3_star_little_genius')).claimed).toBe(false);
+      await usersService.updateProfile(me.id, { avatarCustomization: { skin: 'skin_male_white', hair: 'hair_star_samba_magic', jersey: 'jersey_star_samba_magic_2', boots: 'boots_star_samba_magic' } } as never);
+    });
+
+    it('two taps at once: one pays, the other finds it owned', async () => {
+      const me = await user(100_000);
+      const results = await Promise.allSettled([buy(me.id), buy(me.id)]);
+      expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      expect((results.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason).toMatchObject({ statusCode: 409, code: 'already_owned' });
+      expect(await coins(me.id)).toBe(75_000);
+    });
+
+    it('nothing is taken when it cannot be bought: too few coins, a higher price, no request id, off sale', async () => {
+      const poor = await user(PRICE - 1);
+      await expect(buy(poor.id)).rejects.toMatchObject({ statusCode: 400 });
+      expect(await coins(poor.id)).toBe(PRICE - 1);
+      const me = await user(100_000);
+      await expect(buy(me.id, { maxPrice: PRICE - 1 })).rejects.toMatchObject({ statusCode: 409, code: 'price_changed' });
+      await expect(buy(me.id, { requestId: undefined })).rejects.toMatchObject({ statusCode: 400 });
+      await db.sql`UPDATE store_products SET is_active = false WHERE slug = ${PACK}`;
+      try {
+        await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 404 });
+      } finally {
+        await db.sql`UPDATE store_products SET is_active = true WHERE slug = ${PACK}`;
+      }
+      expect(await coins(me.id)).toBe(100_000);
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(0);
+    });
+
+    it('no checkout for money opens; one opened before and paid after it was bought for coins is refunded', async () => {
+      const me = await user(PRICE);
+      await setPrice(null);
+      let sessionId: string;
+      try {
+        ({ sessionId } = await realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US));
+      } finally {
+        await setPrice(PRICE);
+      }
+      const old = oldCatalogue.enabled;
+      oldCatalogue.enabled = false;
+      try {
+        await expect(realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US)).rejects.toMatchObject({ statusCode: 404 });
+      } finally {
+        oldCatalogue.enabled = old;
+      }
+      await buy(me.id);
+      await fulfil(stripe.paid(sessionId));
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ nothingLeft: true, items: [] });
+      for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
+      expect(await coins(me.id)).toBe(0);
+    });
+
+    it('bought for money and refunded: not sold again for coins either', async () => {
+      const me = await user(100_000);
+      await setPrice(null);
+      let sessionId: string;
+      try {
+        ({ sessionId } = await realMoneyService.createCheckout(me, PACK, (await mine(me.id)).quoteHash, US));
+      } finally {
+        await setPrice(PRICE);
+      }
+      const session = stripe.paid(sessionId);
+      await fulfil(session);
+      await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 409, code: 'already_owned' });
+      stripe.refund(session.payment_intent as string);
+      await realMoneyService.reconcileReversals({ id: `evt_${randomUUID()}`, type: 'charge.refunded' }, session.payment_intent as string);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: true });
+      await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+      expect(await coins(me.id)).toBe(100_000);
     });
   });
 

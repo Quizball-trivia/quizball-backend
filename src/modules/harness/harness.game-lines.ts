@@ -52,6 +52,8 @@ export interface GameLine {
   /** Of those, how many HQ's own agents made. Null when it cannot be told apart. */
   byAgents: number | null;
   stock: number;
+  /** Of the stock, what players can get, for a game where labels and rules take some out. Null: the same, or not known. */
+  playable: number | null;
   groups: number;
   groupWord: [string, string];
   lastMadeAt: string | null;
@@ -230,10 +232,13 @@ export async function gameLineCounts(): Promise<Map<string, Counted>> {
 const countsCache = ttlCache<'counts', Map<string, Counted>>(10 * 60_000);
 const repeatsCache = ttlCache<'repeats', Map<string, Repeats>>(10 * 60_000);
 const qualityCache = ttlCache<'quality', Map<string, GameQuality>>(10 * 60_000);
+/** Of the boards of Tic Tac Toe that are stored, those that players can get: labels and rules take many out. */
+const boardsCache = ttlCache<'boards', number>(10 * 60_000);
+const readBoards = async (): Promise<number> => (await SHELVES.boards.groups('football-grid')).reduce((n, g) => n + g.live, 0);
 const shelfCache = ttlCache<string, LineShelf>(10 * 60_000);
 const recipeCache = ttlCache<string, GameRecipe>(10 * 60_000);
 
-interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats>; refused: ReadonlyMap<string, RefusedLately>; coverage: ReadonlyMap<string, Coverage> | null }
+interface Read { counted: ReadonlyMap<string, Counted>; waiting: readonly Waiting[]; seats: ReadonlyMap<string, Seat>; notStored: ReadonlySet<string>; quality: ReadonlyMap<string, GameQuality>; repeats: ReadonlyMap<string, Repeats>; refused: ReadonlyMap<string, RefusedLately>; coverage: ReadonlyMap<string, Coverage> | null; boards: number | null }
 const readNotStored = async (): Promise<Set<string>> => new Set((await sql<Array<{ game: string }>>`
   SELECT split_part(key, '.', 2) AS game FROM harness.policies WHERE key LIKE 'days.%.store' AND value = 'false'::jsonb`).map((r) => r.game));
 const readWaiting = (): Promise<Waiting[]> => sql<Waiting[]>`
@@ -297,7 +302,7 @@ function lineOf(game: { key: string; name: string; group: GameGroup; state: Game
   const unit: [string, string] = countKey(game.key).startsWith('days:') ? ['day', 'days'] : game.key === 'orshabatoba' ? ['show', 'shows'] : (words?.item ?? ['item', 'items']);
   return {
     key: game.key, name: game.name, group: game.group, state: game.state, content: game.content, how: more.length ? `${game.how.replace(/\.$/, '')}. ${more.join(' ')}` : game.how, makers, unit, made, byAgents: c?.byAgents ?? null,
-    stock: c?.stock ?? 0, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
+    stock: c?.stock ?? 0, playable: game.key === 'football-grid' ? found.boards : null, groups: c?.groups ?? 0, groupWord: words?.group ?? ['group', 'groups'], lastMadeAt: c?.last ?? null,
     daysLeft: calendar?.daysLeft ?? null, storedThrough: calendar?.storedThrough ?? null, sameAs: asksWithKickOff(game.key) ? shownAs('ranked') : null, quality: found.quality.get(SAME_AS[game.key] ?? game.key) ?? null, qualityRead: READ_PLACES.some((p) => p.game === (SAME_AS[game.key] ?? game.key)), repeats,
     needs: gameNeeds(game.key, { ...madeAlone(game.key, makers), refused: found.refused, runs: makerIsOn, days: found.coverage ? found.coverage.get(game.key) : READ_GAMES.some((g) => g === game.key) ? 'unknown' : undefined }),
     status: game.lasts && game.lasts.days < CARDS_LOW_DAYS ? { tone: 'short', label: game.lasts.days > 0 ? 'Runs out soon' : 'No new day left', says: game.lasts.says } : asksWithKickOff(game.key) && game.state !== 'retired' ? { tone: 'quiet', label: 'No agent of its own', says: 'It asks from the question bank that the agents fill for Kick Off' } : lineStatus({ state: game.state, makers, daysLeft: calendar?.daysLeft ?? null, made: total, lastMadeAt: c?.last ?? null, unit, now, missing: !c && countKey(game.key).startsWith('days:'), repeats, inDuels: (DUEL_GAMES as readonly string[]).includes(game.key) }),
@@ -311,6 +316,7 @@ async function read(now: Date): Promise<GameLines> {
   const map = await contentMap.overview(14, now);
   const found: Read = { counted: await countsCache.get('counts', gameLineCounts), waiting: await readWaiting(), seats: await readSeats(), notStored: await readNotStored(), quality: await qualityCache.get('quality', () => qualityReader.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'What the Quality Reader said is unavailable'); return new Map(); }), repeats: await repeatsCache.get('repeats', () => seenBefore.byGame()).catch((error: unknown) => { logger.warn({ err: error }, 'How often players see repeats is unavailable'); return new Map(); }),
     refused: await refusedLately().catch((error: unknown) => { logger.warn({ err: error }, 'What the check of refused answers said is unavailable'); return new Map(); }),
+    boards: await boardsCache.get('boards', readBoards).catch((error: unknown) => { logger.warn({ err: error }, 'How many boards players can get is unavailable'); return null; }),
     coverage: await coverage(now).catch((error: unknown) => { logger.warn({ err: error }, 'How far the stored days are checked is unavailable'); return null; }) };
   const listed = map.games.filter((g) => ROUTES[g.key]).map((g) => lineOf(g, parts, found, now));
   const left = GAMES.filter((g) => g.state() === 'retired' && ROUTES[g.key] && !map.games.some((m) => m.key === g.key))
@@ -401,6 +407,7 @@ export const gameLines = {
     linesCache.clear();
     oneCache.clear();
     countsCache.clear();
+    boardsCache.clear();
     shelfCache.clear();
     recipeCache.clear();
     qualityCache.clear();

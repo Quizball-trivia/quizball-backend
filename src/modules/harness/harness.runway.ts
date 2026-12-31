@@ -87,6 +87,16 @@ function usageOf(value: unknown): Record<string, { calls: number; dollars: numbe
     .map(([model, v]) => [model.slice(0, 40), { calls: v.calls as number, dollars: typeof v.dollars === 'number' ? v.dollars : 0 }]));
 }
 
+/** The question library Sky Shot's days are built from, and its builder. */
+export async function skyShotLibrary(db: typeof sql, now: Date): Promise<NonNullable<RunwayRow['library']>> {
+  const view = await builderView(db, now);
+  return {
+    unused: view.unused, daysInLibrary: view.daysInLibrary, drafts: view.drafts, href: '/hq/content/sky-shot', liveCheck: view.liveCheck,
+    builder: view.status && { running: view.status.running, doing: view.status.doing, seenAt: view.status.seenAt, usage: usageOf(view.status.detail.usage) },
+    request: view.request && (view.request.state === 'waiting' || view.request.state === 'working') ? { state: view.request.state, questions: view.request.questions, made: view.request.made } : null,
+  };
+}
+
 /**
  * `db`: a transaction to read in (the Day Builder checks the runway again under its lock). `library: false`: only the days,
  * without counting the Sky Shot questions left, for whoever asks once per game and day.
@@ -113,13 +123,6 @@ export async function dailyRunway(now: Date = new Date(), db: typeof sql = sql, 
   }
   const rows = DAILY_GAMES.map((g) => runwayRow(g, covered.get(g.key) ?? null, g.today?.(now) ?? today));
   const sky = rows.find((r) => r.key === 'sky-shot');
-  if (library && sky && present.has('sky_shot_days')) {
-    const view = await builderView(db, now);
-    sky.library = {
-      unused: view.unused, daysInLibrary: view.daysInLibrary, drafts: view.drafts, href: '/hq/content/sky-shot', liveCheck: view.liveCheck,
-      builder: view.status && { running: view.status.running, doing: view.status.doing, seenAt: view.status.seenAt, usage: usageOf(view.status.detail.usage) },
-      request: view.request && (view.request.state === 'waiting' || view.request.state === 'working') ? { state: view.request.state, questions: view.request.questions, made: view.request.made } : null,
-    };
-  }
+  if (library && sky && present.has('sky_shot_days')) sky.library = await skyShotLibrary(db, now);
   return rows.sort((a, b) => a.daysLeft - b.daysLeft || a.label.localeCompare(b.label));
 }

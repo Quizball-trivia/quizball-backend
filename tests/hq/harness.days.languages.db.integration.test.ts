@@ -59,6 +59,41 @@ describe.skipIf(!url)('languages of the daily games, from the database', { timeo
   });
   afterAll(() => db.sql.end());
 
+  it('orders others for the finished rounds that wait for a word, and no longer once the word is right', async () => {
+    const set = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    const before = await db.sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('days.pistas.ahead', 'days.pistas.store', 'days.pistas.max_open_rounds')`;
+    const chip = (kind: string, icon: string) => ({ kind, icon, text: every(`I am ${icon}.`) });
+    // Yesterday was the last day, one more is wanted, and thirteen of every ten rounds a day needs are asked for.
+    const yesterday = new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10);
+    await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds) VALUES (${yesterday}, 1, 1, ${db.sql.json([{ clues: [chip('confed', 'UEFA'), chip('position', 'FW'), chip('decade', '1970')], answer: { display: every('Nobody') } }] as never)})`;
+    await set('days.pistas.ahead', 1); await set('days.pistas.store', true); await set('days.pistas.max_open_rounds', 100);
+    try {
+      const ready = async (n: number, broken: boolean) => {
+        const p = playerOf(n);
+        const localized = structuredClone(p.localized) as { facts: Array<Record<string, string>> };
+        if (broken) localized.facts[2]!.ru = 'Я забил в Лун\u0061рске.';
+        await db.sql`INSERT INTO harness.day_rounds (number, game, status, difficulty, subject, subject_key, checked, localized) VALUES (${900 + n}, 'pistas', 'ready', 'easy', ${`Invented ${n}`}, ${`waits${n}`},
+          ${db.sql.json({ ...p.checked, confed: 'UEFA', position: 'FW', foot: null, born: 1975 } as never)}, ${db.sql.json(localized as never)})`;
+      };
+      await ready(1, false); await ready(2, true); await ready(3, true);
+      const asked = async () => {
+        await db.sql`DELETE FROM harness.jobs WHERE kind = 'round_plan'`;
+        await dayBuilder.build('pistas', 'test');
+        return (await db.sql<Array<{ easy: number }>>`SELECT (input->'want'->>'easy')::int AS easy FROM harness.jobs WHERE kind = 'round_plan' AND input->>'game' = 'pistas'`)[0]?.easy ?? 0;
+      };
+      const short = await asked();
+      const notes = await db.sql<Array<{ n: string }>>`SELECT note AS n FROM harness.day_rounds WHERE game = 'pistas' AND status = 'ready' AND note IS NOT NULL`;
+      expect(notes).toHaveLength(2);
+      expect((await db.sql`SELECT 1 FROM harness.events WHERE type = 'day_build' AND message LIKE '%2 finished footballers wait for a word%'`)).toHaveLength(1);
+      // Corrected, with the old note still on them, they are rounds like the first.
+      await db.sql`UPDATE harness.day_rounds SET localized = jsonb_set(localized, '{facts,2,ru}', '"Я забил в финале."') WHERE game = 'pistas' AND note IS NOT NULL`;
+      expect(short - (await asked())).toBe(2);
+    } finally {
+      await db.sql`DELETE FROM harness.policies WHERE key IN ('days.pistas.ahead', 'days.pistas.store', 'days.pistas.max_open_rounds')`;
+      for (const p of before) await set(p.key, p.value);
+    }
+  });
+
   /** One stored day of each game in nine languages, with the rounds it was built from. */
   async function store() {
     const ids: Array<{ id: string; whole: unknown }> = [];

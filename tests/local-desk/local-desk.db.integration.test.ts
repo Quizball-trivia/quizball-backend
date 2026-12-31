@@ -359,12 +359,14 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       void socketAuthMiddleware(socket, next);
     });
 
-    const serverSideSeen: { role?: string; rooms?: string[] } = {};
+    const serverSideSeen: { role?: string; rooms?: string[]; events: string[] } = { events: [] };
     ioServer.on('connection', (socket) => {
       const u = socket.data.user as { id: string; role: string };
       socket.join(`user:${u.id}`);
       serverSideSeen.role = u.role;
       serverSideSeen.rooms = [...socket.rooms];
+      socket.onAny((eventName: string) => serverSideSeen.events.push(eventName));
+      socket.on('test:done', (answer: () => void) => answer());
     });
 
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
@@ -388,7 +390,9 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       client.emit('admin:overview');
       client.emit('hq:members');
       client.emit('harness:status');
-      await new Promise((r) => setTimeout(r, 80));
+      // One socket keeps the order: once this is answered, the server had all three and whatever it said to them is here.
+      await client.emitWithAck('test:done');
+      expect(serverSideSeen.events).toEqual(['admin:overview', 'hq:members', 'harness:status', 'test:done']);
 
       expect(serverSideSeen.role).toBe('user');
       expect(serverSideSeen.rooms?.every((r) => !/admin|hq|harness/i.test(r))).toBe(true);

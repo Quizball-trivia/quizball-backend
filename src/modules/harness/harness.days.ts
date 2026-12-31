@@ -7,9 +7,11 @@ import { normalizeAnswer, playersKnown } from '../pistas/pistas.normalize.js';
 import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js';
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
 import { brokenNote, brokenTexts } from '../questions/broken-words.js';
-import { ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
+import { ultimoCategory, ultimoDay, ultimoTaken, ULTIMO_PER_DAY, type ListRow } from './harness.days.ultimo.js';
 import {
   capToRoom, daysNeed, goalLine, minutoBlock, minutoBlockState, minutoDay, planMinutoDay, minutoInventory, minuteText, MINUTO_PER_DAY, planCandidates, possibleDays, RELEASED, usableGoals, type Difficulty, type GoalRow,
+  heldForWord,
+  withoutHeld,
 } from './harness.days.minuto.js';
 import { allText, chipKey, chipTexts, sendBack, type ChipTexts, type DayLocale } from './harness.days.languages.js';
 import { forPlayersIn } from './harness.wishes.days.js';
@@ -426,6 +428,16 @@ export function minutoOrder(
 /** Orders for a stored day that has to change a footballer, in any seven days, when hurt.pistas_orders does not say otherwise. Rounds that fail or are dropped count like the others: this is what bounds the AI calls. */
 const REPLACING_A_WEEK = 3;
 
+/** The finished rounds of Who Am I? and Último that no day can take now, because of a word. */
+async function heldRounds(game: Exclude<DayGame, 'minuto'>): Promise<Record<PistasDifficulty, number>> {
+  const held = { easy: 0, medium: 0, hard: 0 };
+  const rows = await sql<Array<Pick<RoundRow, 'number' | 'difficulty' | 'note' | 'checked' | 'localized'>>>`
+    SELECT number, difficulty, note, checked, localized FROM harness.day_rounds WHERE game = ${game} AND status = 'ready' AND note LIKE ${`%${BROKEN_NOTE}%`}`;
+  const chips = rows.length && game === 'pistas' ? await chipTexts(sql) : new Map();
+  for (const r of rows) if (heldForWord(r.note, () => (game === 'pistas' ? storedRound(r.checked!, r.localized!, chips, r.difficulty) : ultimoCategory(r.number, r.difficulty, r.checked as never, r.localized as never)))) held[r.difficulty]++;
+  return held;
+}
+
 /** Orders more rounds when days are missing and too few rounds are on their way. Returns how many were asked for. */
 async function order(game: DayGame, by: string): Promise<number> {
   const ahead = await policyNumber(`days.${game}.ahead`, DAYS_AHEAD);
@@ -437,9 +449,12 @@ async function order(game: DayGame, by: string): Promise<number> {
   // Minuto: only the days its candidates can still make are ordered for, counting medium goals that take easy places
   // once easy runs out (the last easy candidates are still ordered first).
   let left: Record<PistasDifficulty, number> | null = null;
+  // Finished and held for a word, so no day can take them: as if they were not there, others are asked for.
+  const held = game === 'minuto' ? { easy: 0, medium: 0, hard: 0 } : await heldRounds(game);
   if (game === 'minuto') {
     const inv = await minutoInventory(sql);
     left = inv.left;
+    Object.assign(held, inv.held);
     missing = Math.min(missing, possibleDays(inv.open, left, MINUTO_PER_DAY, true));
   }
   if (missing === 0) return 0;
@@ -452,8 +467,11 @@ async function order(game: DayGame, by: string): Promise<number> {
     if (!agent || agent.status !== 'active') return 0;
     const counts = await tx<Array<{ difficulty: PistasDifficulty; n: number }>>`
       SELECT difficulty, count(*)::int AS n FROM harness.day_rounds WHERE game = ${game} AND status IN ('planned', 'written', 'checked', 'localized', 'ready') GROUP BY 1`;
-    const open = { easy: 0, medium: 0, hard: 0 };
-    for (const c of counts) open[c.difficulty] = c.n;
+    const coming = { easy: 0, medium: 0, hard: 0 };
+    for (const c of counts) coming[c.difficulty] = c.n;
+    const open = withoutHeld(coming, held, DAY_GAMES[game].perDay);
+    const kept = held.easy + held.medium + held.hard;
+    if (kept > 0) await onceADay(tx, 'warn', `${DAY_GAMES[game].label}: ${kept} finished ${DAY_GAMES[game].unit}${kept === 1 ? ' waits' : 's wait'} for a word to be allowed or corrected, so no day can take ${kept === 1 ? 'it' : 'them'}`);
     // Minuto: the next day first, then the rest of the runway, all within the room left under the open-round limit as
     // it is now (read again under the order lock and held: a lowered limit applies to this order too).
     if (game === 'minuto') {

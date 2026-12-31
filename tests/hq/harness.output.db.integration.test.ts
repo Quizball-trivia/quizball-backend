@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import '../setup.js';
 
@@ -13,6 +14,8 @@ const root = url ? postgres(url, { max: 1 }) : null!;
 db.sql = root ?? ((() => ({})) as never);
 const { config } = await import('../../src/core/config.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
+const { kickOffCopies } = await import('../../src/modules/harness/harness.kick-off-copies.js');
+const { goalBoards } = await import('../../src/modules/harness/harness.goal-boards.js');
 const { noteSince, sinceWhen } = await import('../../src/modules/harness/harness.since.js');
 const { noteLists } = await import('../../src/modules/harness/harness.lists.js');
 
@@ -202,6 +205,129 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       expect(performance.now() - began).toBeLessThan(15_000);
     } finally { free(); await other.end(); }
     expect((await sinceWhen(db.sql as never, 'short')).size).toBe(0);
+  });
+
+  describe('one part that cannot be read', () => {
+    afterEach(() => { vi.restoreAllMocks(); });
+    /** A quarter of an hour later the page is read anew, and what was read before is still known. */
+    const later = (ms = 15 * 60_000) => { const at = Date.now() + ms; vi.spyOn(Date, 'now').mockReturnValue(at); };
+    const told = async (board: Awaited<ReturnType<typeof output.board>>) => { const mock = vi.spyOn(output, 'board').mockResolvedValue(board); try { return (await output.alarms()).at; } finally { mock.mockRestore(); } };
+    const gone = (name: string) => db.sql.unsafe(`ALTER TABLE harness.${name} RENAME TO ${name}_away`);
+
+    it('leaves out its own line and says so by name; everything else is there, and only the watch is told nothing', async () => {
+      const whole = (await one('kick-off')).board;
+      expect([whole.notRead, whole.unknown, whole.alarms.some((a) => a.key === 'not-read')]).toEqual([[], [], false]);
+      await db.sql`DROP FUNCTION harness.classic_health CASCADE`;
+      const { board, line } = await one('kick-off');
+      expect(line).toBeUndefined();
+      expect(board.outputs.map((o) => o.key)).toEqual(whole.outputs.map((o) => o.key).filter((k) => k !== 'kick-off'));
+      expect(board.notRead).toEqual([{ key: 'kick-off', name: 'what Kick Off is short of', at: null }]);
+      expect(board.unknown).toEqual([{ key: 'kick-off', name: 'Kick Off' }]);
+      expect(board.alarms.find((a) => a.key === 'not-read')).toMatchObject({ level: 'orange', text: 'Not known just now: what Kick Off is short of. So nobody knows how it stands with Kick Off. HQ reads it again in a few minutes' });
+      // A missing alarm would be told as solved.
+      await expect(told(board)).rejects.toThrow('Not everything that stands still could be read');
+    });
+
+    it('shows HQ what it knew before, with its time, and tells the watch nothing: it may have changed since', async () => {
+      await one('pistas');
+      await gone('type_drafts');
+      later();
+      const board = await output.board(NOW);
+      const lines = board.notRead.find((p) => p.key === 'lines')!;
+      expect(Date.parse(lines.at!)).toBeLessThan(Date.now() - 14 * 60_000);
+      expect([board.unknown, board.outputs.some((o) => o.key === 'daily-challenges'), board.alarms.find((a) => a.key === 'not-read')?.text]).toEqual([[], true, expect.stringMatching(/^Could not be read just now, so this is from before: when something new last came \(\d+ \w+ \d\d:\d\d\)\. HQ reads it again in a few minutes$/)]);
+      await expect(told(board)).rejects.toThrow('Not everything that stands still could be read just now');
+      // Hours later that says nothing of now.
+      later(7 * 3_600_000);
+      expect((await output.board(NOW)).unknown.map((g) => g.key)).toContain('daily-challenges');
+    });
+
+    it('does not give a wrong reason when only the reason could not be read', async () => {
+      await set('days.pistas.ahead', 30); await set('days.pistas.store', true);
+      await db.sql`UPDATE harness.policies SET updated_at = ${new Date('2099-03-01T00:00:00Z')} WHERE key IN ('days.pistas.ahead', 'days.pistas.store')`;
+      await db.sql`INSERT INTO pistas_days (day, number, content_version, rounds, created_at) VALUES ('2099-03-10', 9001, 1, '[]', ${new Date('2099-03-01T00:00:00Z')})`;
+      expect((await one('pistas')).line).toMatchObject({ state: 'stopped', why: 'Nothing works on it' });
+      await gone('accounts');
+      expect((await one('pistas')).line).toMatchObject({ state: 'stopped', why: 'Why could not be read just now' });
+    });
+
+    it.each([
+      ['repeated questions', 'repeats', 'ALTER TABLE questions RENAME COLUMN prompt TO prompt_away'],
+      ['the stock of the rooms', 'room-pools', 'ALTER TABLE room_pool RENAME COLUMN difficulty TO difficulty_away'],
+      ['the stock of Missing XI and Pass Chain', 'daily-pools', 'ALTER TABLE daily_challenge_configs RENAME COLUMN settings TO settings_away'],
+      ['that the round of Kick Off copies has stopped itself', 'copies', ''],
+    ])('an alarm about %s is never called solved because it was not read', async (_what, key, breaks) => {
+      // The copies: all was well when it was read, then the round stops itself, and that cannot be read.
+      const spy = key === 'copies' ? vi.spyOn(kickOffCopies, 'alarm') : null;
+      const whole = (await one('pistas')).board;
+      expect(await told(whole)).toBe(whole.at);
+      if (spy) spy.mockRejectedValue(new Error('canceling statement due to statement timeout')); else await db.sql.unsafe(breaks);
+      later(3 * 3_600_000);
+      const older = await output.board(NOW);
+      expect(older.notRead.map((p) => [p.key, p.at !== null])).toContainEqual([key, true]);
+      await expect(told(older)).rejects.toThrow('could be read just now');
+      output.clearCache();
+      const unknown = await output.board(NOW);
+      expect(unknown.notRead.map((p) => [p.key, p.at])).toContainEqual([key, null]);
+      await expect(told(unknown)).rejects.toThrow('could be read just now');
+    });
+
+    it('each shortage has its own time: one that is only known from before does not hold up another', async () => {
+      await set('classic.kick_off.on', true);
+      await one('kick-off');
+      await db.sql.unsafe(`CREATE OR REPLACE FUNCTION harness.classic_health(p_cap integer DEFAULT 100) RETURNS TABLE(category_id uuid, slug text, views_30d bigint, pool bigint, in_pipeline bigint, needed bigint, shortage bigint, pool_easy bigint, pool_medium bigint, pool_hard bigint, pipe_easy bigint, pipe_medium bigint, pipe_hard bigint)
+        LANGUAGE sql STABLE AS 'SELECT NULL::uuid, ''moon'', 0::bigint, 0::bigint, 0::bigint, 5::bigint, 5::bigint, 0::bigint, 0::bigint, 0::bigint, 0::bigint, 0::bigint, 0::bigint'`);
+      vi.spyOn(goalBoards, 'undrawnCount').mockRejectedValue(new Error('too slow'));
+      later(3 * 3_600_000);
+      const board = await output.board(NOW);
+      expect(board.notRead.map((p) => p.key)).toEqual(['goals']);
+      const [kick, goals] = [await sinceWhen(db.sql, 'short.kick-off'), board.notRead[0]!.at!];
+      expect(kick.get('kick-off')?.getTime()).toBe(Date.now());
+      // The page says when the oldest of them was counted.
+      expect([board.countedAt, Date.parse(goals) < Date.now() - 2 * 3_600_000]).toEqual([goals, true]);
+    });
+
+    it('since when it is short is read too: not known, the watch hears nothing', async () => {
+      await db.sql`DELETE FROM sky_shot_questions`;
+      const since = await import('../../src/modules/harness/harness.since.js');
+      await one('pistas');
+      await db.sql.unsafe("CREATE FUNCTION pg_temp.no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'held'; END $$; CREATE TRIGGER no BEFORE INSERT ON harness.policies FOR EACH ROW WHEN (NEW.key LIKE 'since.%') EXECUTE FUNCTION pg_temp.no()");
+      // Written it cannot be, but it can be read: then what was noted counts.
+      expect((await one('pistas')).board.notRead).toEqual([]);
+      expect((await since.sinceWhen(db.sql, 'short')).has('sky-shot-questions')).toBe(true);
+    });
+
+    it('does not forget since when a game is short', async () => {
+      const since = new Date('2099-03-01T00:00:00Z');
+      await noteSince(db.sql, 'short', ['sky-shot-questions', 'duels'], since);
+      await db.sql.unsafe('ALTER TABLE sky_shot_questions RENAME COLUMN content TO content_away');
+      const { board } = await one('pistas');
+      expect(board.unknown.map((g) => g.key)).toEqual(expect.arrayContaining(['sky-shot-questions']));
+      const kept = await sinceWhen(db.sql, 'short');
+      expect([kept.get('sky-shot-questions')?.toISOString(), kept.has('duels')]).toEqual([since.toISOString(), false]);
+    });
+
+    it('says that it knows nothing at all, and not that nothing stands still', async () => {
+      await gone('policies'); await gone('day_rounds'); await gone('type_drafts');
+      await db.sql.unsafe('ALTER TABLE pistas_days RENAME COLUMN day TO day_away');
+      output.clearCache();
+      await expect(output.board(NOW)).rejects.toThrow('What stands still could not be read');
+    });
+  });
+
+  it('what the one old note knew goes on in the three new ones', async () => {
+    await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.short.%'`;
+    const move = () => db.sql.unsafe(readFileSync(new URL('../../supabase/migrations/20261231370200_since_short_apart.sql', import.meta.url), 'utf8'));
+    await move();
+    expect(await db.sql`SELECT 1 FROM harness.policies WHERE key LIKE 'since.short.%'`).toHaveLength(0);
+    const since = new Date('2099-03-01T00:00:00Z');
+    await noteSince(db.sql, 'short.slow', ['kick-off'], since);
+    await noteSince(db.sql, 'short.slow', ['kick-off', 'guess-the-goal'], new Date('2099-03-02T00:00:00Z'));
+    await move(); await move();
+    const of = async (key: string) => (await sinceWhen(db.sql, `short.${key}`)).get(key)?.toISOString();
+    expect([await of('kick-off'), await of('guess-the-goal'), await of('daily-challenges')]).toEqual([since.toISOString(), '2099-03-02T00:00:00.000Z', undefined]);
+    // The next look keeps the beginning.
+    expect((await noteSince(db.sql, 'short.kick-off', ['kick-off'], NOW)).get('kick-off')).toEqual(since);
   });
 
   it('counts only the goals that nobody but a person can take further', async () => {

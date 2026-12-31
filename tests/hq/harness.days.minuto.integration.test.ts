@@ -602,6 +602,11 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     expect(built).toHaveLength(1);
     const [held] = await db.sql<Array<{ status: string; note: string | null }>>`SELECT status, note FROM harness.day_rounds WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
     expect(held).toMatchObject({ status: 'ready', note: expect.stringContaining('not a word of the language') });
+    // No day can take it, so it is no easy goal on its way; allowed or corrected it is one again, whatever its note still says.
+    const now = async () => { const i = await mod.minutoInventory(db.sql as never); return [i.open.easy, i.held.easy]; };
+    expect(await now()).toEqual([0, 1]);
+    await db.sql`UPDATE harness.day_rounds SET localized = jsonb_set(localized, '{home,ru}', ${db.sql.json('Лунарск')}) WHERE game = 'minuto' AND subject_key = ${keyOf(goals[0]!)}`;
+    expect(await now()).toEqual([1, 0]);
   }, 30_000);
 
   it('plans again after dropping a round under the lock, so a stale substitution decision never costs a day', async () => {

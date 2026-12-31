@@ -162,6 +162,9 @@ async function loadAgent(policies: ReadonlyMap<string, unknown>) {
   };
 }
 
+/** Whether a word (m) is about the text its card (c) shows now. A "good" from before that was written down says nothing. (harness.local_item_open reads them so too.) */
+const stillSaid = () => sql`(CASE WHEN m.text_seen IS NULL THEN m.mark <> 'good' ELSE m.text_seen = c.text_hash END)`;
+
 interface StoredCardRow {
   challenge_type: LocalDeskGame;
   market: string;
@@ -178,6 +181,7 @@ interface StoredCardRow {
   live_for_all: boolean;
   out_at: Date | null;
   created_at: Date;
+  text_hash: string;
   order_id?: string | null;
   order_topic?: string | null;
   order_by?: string | null;
@@ -364,6 +368,8 @@ interface StoredMarkPreImage {
   marked_at: string;
   settled_by: string | null;
   settled_at: string | null;
+  /** The text it was said of. Null: from before that was written down. */
+  text_seen?: string | null;
 }
 
 interface StoredHomeItemPreImage {
@@ -400,7 +406,7 @@ export const localDesk = {
     const ordered = await mayOrder(actor);
     const [row] = await sql<Array<{ n: number }>>`
       SELECT count(*)::int AS n FROM harness.local_desk_cards c WHERE c.out_at IS NULL AND NOT c.has_failed ${ordered ? sql`` : sql`AND c.order_id IS NULL`}
-         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.member_id = ${actor.id})`;
+         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.member_id = ${actor.id} AND ${stillSaid()})`;
     return row!.n;
   },
 
@@ -434,7 +440,7 @@ export const localDesk = {
               WHERE m.game = 'local-' || c.challenge_type
                 AND m.shelf = 'home:' || c.market
                 AND m.item_id = c.question_id::text
-                AND m.member_id = ${actor.id}
+                AND m.member_id = ${actor.id} AND ${stillSaid()}
            )
          GROUP BY c.market`,
       () => sql<Array<{ n: number }>>`
@@ -494,7 +500,7 @@ export const localDesk = {
       () => sql<StoredCardRow[]>`
         SELECT c.challenge_type, c.market, c.question_id, c.difficulty, c.all_passed, c.has_failed,
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
-               c.live_for_all, c.out_at, c.created_at, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
+               c.live_for_all, c.out_at, c.created_at, c.text_hash, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
          WHERE c.market = ${selectedCountry}
            AND c.out_at IS NULL ${shown}
@@ -505,7 +511,7 @@ export const localDesk = {
               WHERE m.game = 'local-' || c.challenge_type
                 AND m.shelf = 'home:' || c.market
                 AND m.item_id = c.question_id::text
-                AND m.member_id = ${actor.id}
+                AND m.member_id = ${actor.id} AND ${stillSaid()}
            )
          ORDER BY c.sort_order, c.question_id
          LIMIT ${REVIEW_PAGE_SIZE}`,
@@ -519,7 +525,7 @@ export const localDesk = {
               WHERE m.game = 'local-' || c.challenge_type
                 AND m.shelf = 'home:' || c.market
                 AND m.item_id = c.question_id::text
-                AND m.member_id = ${actor.id}
+                AND m.member_id = ${actor.id} AND ${stillSaid()}
            )
          GROUP BY 1`,
     ]);
@@ -547,6 +553,8 @@ export const localDesk = {
         previewKa: card.preview_ka,
         proof: card.proof,
         checks: card.checks,
+        /** Which text this is: goes back with the press. */
+        textHash: card.text_hash,
       };
     });
 
@@ -638,7 +646,7 @@ export const localDesk = {
       const [card] = await db<StoredCardRow[]>`
         SELECT challenge_type, market, question_id, difficulty, all_passed, has_failed,
                blocked_reason, blocked_reason_ka, preview_en, preview_ka, proof, checks,
-               live_for_all, out_at, created_at
+               live_for_all, out_at, created_at, text_hash
           FROM harness.local_desk_cards
          WHERE market = ${body.market}
            AND challenge_type = ${body.game}
@@ -647,6 +655,9 @@ export const localDesk = {
            ${await mayOrder(actor, db) ? db`` : db`AND order_id IS NULL`}
          FOR UPDATE`;
       if (!card) throw new NotFoundError('Item not found.');
+      // An approval is for a text somebody has seen, and a page from before does not say which it showed.
+      if (body.action === 'good' && !body.seen) throw new ConflictError('Reload the page: it is from before the last update, and an approval has to say which text it is for.');
+      if (body.seen && body.seen !== card.text_hash) throw new ConflictError('This question was changed meanwhile. Look at the new text first.');
 
       if (body.action === 'good' && card.has_failed) {
         throw new ValidationError('This item failed an automatic check and cannot be marked good.');
@@ -658,12 +669,13 @@ export const localDesk = {
 
       const [prevMark] = await db<StoredMarkPreImage[]>`
         SELECT game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id,
-               marked_at::text AS marked_at, settled_by, settled_at::text AS settled_at
+               marked_at::text AS marked_at, settled_by, settled_at::text AS settled_at, text_seen
           FROM harness.content_marks
          WHERE game = ${markGame} AND shelf = ${markShelf} AND item_id = ${itemId} AND member_id = ${actor.id}
          FOR UPDATE`;
-      // Decision 6A: server refuses a second decision on an already-decided card so it can never count twice.
-      if (prevMark) {
+      // Decision 6A: server refuses a second decision on an already-decided card so it can never count twice. What was said of
+      // an older text is no decision on this one.
+      if (prevMark && (prevMark.text_seen ? prevMark.text_seen === card.text_hash : prevMark.mark === 'bad')) {
         throw new ConflictError('Already done.');
       }
 
@@ -671,12 +683,15 @@ export const localDesk = {
       const [{ ts: decisionTs }] = await db<Array<{ ts: string }>>`SELECT date_trunc('milliseconds', now())::text AS ts`;
 
       await db`
-        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id, marked_at, settled_by, settled_at)
+        INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id, marked_at, settled_by, settled_at, text_seen)
         VALUES (
           ${markGame}, ${markShelf}, ${itemId}, ${mapped.mark}, ${mapped.reasons}::text[], ${mapped.note},
           ${titleText}, ${db.json([])}, ${[body.market, card.difficulty]}::text[],
-          ${HOME_GAMES[body.game].name}, ${actor.name}, ${actor.id}, ${decisionTs}::timestamptz, NULL, NULL
-        )`;
+          ${HOME_GAMES[body.game].name}, ${actor.name}, ${actor.id}, ${decisionTs}::timestamptz, NULL, NULL, ${card.text_hash}
+        )
+        ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE
+          SET mark = excluded.mark, reasons = excluded.reasons, note = excluded.note, title = excluded.title, lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by,
+              member = excluded.member, marked_at = excluded.marked_at, settled_by = NULL, settled_at = NULL, text_seen = excluded.text_seen`;
 
       const appliedMarkAt = decisionTs;
       let prevHomeItems: StoredHomeItemPreImage[] = [];
@@ -982,17 +997,17 @@ export const localDesk = {
         await db`
           INSERT INTO harness.content_marks (
             game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id,
-            marked_at, settled_by, settled_at
+            marked_at, settled_by, settled_at, text_seen
           )
           VALUES (
             ${pm.game}, ${pm.shelf}, ${pm.item_id}, ${pm.mark}, ${pm.reasons}::text[], ${pm.note},
             ${pm.title}, ${db.json(pm.lines as never)}, ${pm.tags}::text[], ${pm.made_by}, ${pm.member}, ${pm.member_id},
-            ${pm.marked_at}::timestamptz, ${pm.settled_by}, ${pm.settled_at ? db`${pm.settled_at}::timestamptz` : db`NULL`}
+            ${pm.marked_at}::timestamptz, ${pm.settled_by}, ${pm.settled_at ? db`${pm.settled_at}::timestamptz` : db`NULL`}, ${pm.text_seen ?? null}
           )
           ON CONFLICT (game, shelf, item_id, member_id) DO UPDATE
             SET mark = excluded.mark, reasons = excluded.reasons, note = excluded.note, title = excluded.title,
                 lines = excluded.lines, tags = excluded.tags, made_by = excluded.made_by, member = excluded.member,
-                marked_at = excluded.marked_at, settled_by = excluded.settled_by, settled_at = excluded.settled_at`;
+                marked_at = excluded.marked_at, settled_by = excluded.settled_by, settled_at = excluded.settled_at, text_seen = excluded.text_seen`;
       } else {
         await db`
           DELETE FROM harness.content_marks

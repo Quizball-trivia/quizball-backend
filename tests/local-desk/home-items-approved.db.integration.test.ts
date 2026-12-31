@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { seenOf } from './desk-line.js';
 
 // Approve and Reject on the local desk decide what a country's daily may be filled with, each country for itself.
 
@@ -16,13 +17,11 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 (TEST_DB ? describe : describe.skip)('what a country\'s daily may be filled with', () => {
   let sql: typeof import('../../src/db/index.js').sql;
   let desk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
-  let stock: typeof import('../../src/modules/daily-challenges/home-items.repo.js').homeItemsRepo;
   const category = randomUUID();
 
   beforeAll(async () => {
     ({ sql } = await import('../../src/db/index.js'));
     ({ localDesk: desk } = await import('../../src/modules/harness/harness.local-desk.js'));
-    ({ homeItemsRepo: stock } = await import('../../src/modules/daily-challenges/home-items.repo.js'));
     await sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${category}, 'tarnwick-home', '{"en": "Tarnwick"}', true)`;
     await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.on', 'true') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   });
@@ -36,14 +35,14 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json({ type: 'mcq_single', options: text.options.map((en, i) => ({ id: randomUUID(), text: { en }, is_correct: i === 0 })) })})`;
     for (const market of markets) {
       await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('moneyDrop', ${market}, ${id}, 'About Tarnwick', now())`;
-      await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, preview_en, preview_ka, proof) VALUES ('moneyDrop', ${market}, ${id}, 'easy', true, ${sql.json(text)}, ${sql.json(text)}, '{"quote": "", "sourceTitle": "", "sourceUrl": ""}')`;
+      await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, preview_en, preview_ka, proof) VALUES ('moneyDrop', ${market}, ${id}, 'easy', true, (SELECT harness.local_card_text(q.prompt, p.payload, 'en') FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}), (SELECT harness.local_card_text(q.prompt, p.payload, 'ka') FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}), '{"quote": "", "sourceTitle": "", "sourceUrl": ""}')`;
       await sql`INSERT INTO harness.local_desk_summaries (market, game, items_total, items_ready, items_soft) VALUES (${market}, 'moneyDrop', 1, 1, 1) ON CONFLICT DO NOTHING`;
     }
     return id;
   };
-  const say = (id: string, market: string, action: 'good' | 'change' | 'not_good', who = TATO, reason: 'too_hard' | 'fact_wrong' = 'too_hard') =>
-    desk.review(id, { game: 'moneyDrop', market, action, note: action === 'change' ? 'shorter, please' : '', ...(action === 'not_good' ? { reason } : {}) }, who);
-  const dealt = async (market: string) => (await stock.listStock('moneyDrop', market, 'mcq_single')).map((q) => q.id);
+  const say = async (id: string, market: string, action: 'good' | 'change' | 'not_good', who = TATO, reason: 'too_hard' | 'fact_wrong' = 'too_hard') =>
+    desk.review(id, { game: 'moneyDrop', market, action, seen: await seenOf(sql, id, market), note: action === 'change' ? 'shorter, please' : '', ...(action === 'not_good' ? { reason } : {}) }, who);
+  const dealt = async (market: string) => (await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items WHERE market = ${market} AND harness.local_item_open('moneyDrop', market, question_id)`).map((q) => q.question_id);
 
   it('a ready question that is rejected for one country is not dealt there, and nobody has to have looked at it for it to stay out', async () => {
     const id = await ready('br', 'pt');

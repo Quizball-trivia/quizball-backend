@@ -33,6 +33,7 @@ router.get(
  */
 router.get(
   '/:id',
+  optionalAuthMiddleware,
   validate({ params: uuidParamSchema }),
   categoriesController.getById
 );

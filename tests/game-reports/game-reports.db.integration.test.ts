@@ -609,6 +609,39 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     expect((await items())[0]).toMatchObject({ state: 'person', said: expect.stringContaining('read it') });
   });
 
+  it('looks at one that only a country is dealt as long as nobody has taken it out there, also when the report itself shuts its gate', async () => {
+    const [id, me, attempt] = [await question(), await user(), randomUUID()];
+    try {
+      await db.sql`UPDATE questions SET visibility = 'local', ranked_eligible = false WHERE id = ${id}`;
+      await db.sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('moneyDrop', 'ge', ${id}, 'Of Tarnwick', now())`;
+      await db.sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.gate.ge', '"spot_check"') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      const open = async () => (await db.sql<Array<{ yes: boolean }>>`SELECT harness.local_item_open('moneyDrop', 'ge', ${id}) AS yes`)[0]!.yes;
+      expect(await open()).toBe(true);
+      await db.sql`INSERT INTO daily_challenge_attempts (id, user_id, challenge_type, challenge_day, locale, header, current_index, items, item_states) VALUES (${attempt}, ${me.userId}, 'moneyDrop', current_date, 'en', '{}', 0, ${db.sql.json([{ id }])}, '[null]')`;
+      await file({ game: 'daily-challenges', place: 'solo', context: attempt, round: 0 }, me);
+      expect(await open()).toBe(false);
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject({ item_id: id, state: 'asked' });
+      expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(1);
+      // One that only a show may use is no game's, whatever stands in the list.
+      await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}`;
+      await db.sql`UPDATE harness.report_items SET state = 'waiting', said = '', decided_at = NULL`;
+      await db.sql`UPDATE questions SET visibility = 'wl_private' WHERE id = ${id}`;
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject({ state: 'gone' });
+      await db.sql`UPDATE questions SET visibility = 'local' WHERE id = ${id}`;
+      // Taken out for its country, nothing deals it any more.
+      await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}`;
+      await db.sql`UPDATE harness.report_items SET state = 'waiting', said = '', decided_at = NULL`;
+      await db.sql`UPDATE daily_home_items SET out_at = now() WHERE question_id = ${id}`;
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject({ state: 'gone' });
+    } finally {
+      await db.sql`DELETE FROM daily_home_items WHERE question_id = ${id}`;
+      await db.sql`UPDATE harness.policies SET value = '"wait_for_good"' WHERE key = 'local_desk.gate.ge'`;
+    }
+  });
+
   it('lets nobody rewrite a question while its report is being decided', async () => {
     const id = await question();
     await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at) VALUES ('ranked', 'bank', ${id}, ARRAY['question_wrong'], 1, now(), now())`;

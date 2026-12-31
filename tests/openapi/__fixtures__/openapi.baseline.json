@@ -10087,7 +10087,8 @@
             "type": "string",
             "enum": [
               "public",
-              "wl_private"
+              "wl_private",
+              "local"
             ]
           },
           "prompt": {
@@ -39557,7 +39558,8 @@
               "type": "string",
               "enum": [
                 "public",
-                "wl_private"
+                "wl_private",
+                "local"
               ],
               "description": "Admin-only pool filter; players are always pinned to public."
             },

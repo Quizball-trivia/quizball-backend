@@ -170,7 +170,7 @@ const questionResponseSchema = z
     type: questionTypeEnum,
     difficulty: z.enum(['easy', 'medium', 'hard']),
     status: z.enum(['draft', 'published', 'archived']),
-    visibility: z.enum(['public', 'wl_private']),
+    visibility: z.enum(['public', 'wl_private', 'local']),
     prompt: i18nFieldSchema,
     explanation: i18nFieldSchema.nullable(),
     payload: z.union([questionPayloadOpenApiSchema, z.null()]),
@@ -278,7 +278,7 @@ export function registerQuestionsOpenApi(registry: OpenAPIRegistry): void {
       status: z.enum(['draft', 'published', 'archived']).optional(),
       difficulty: z.enum(['easy', 'medium', 'hard']).optional(),
       type: questionTypeEnum.optional(),
-      visibility: z.enum(['public', 'wl_private']).optional().openapi({
+      visibility: z.enum(['public', 'wl_private', 'local']).optional().openapi({
         description: 'Admin-only pool filter; players are always pinned to public.',
       }),
       search: z.string().max(200).optional().openapi({

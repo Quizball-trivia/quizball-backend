@@ -114,11 +114,22 @@ async function settle(db: Db, ids?: readonly string[]): Promise<{ items: number;
     UPDATE daily_home_items h SET ready_at = CASE WHEN r.ready THEN coalesce(h.ready_at, now()) END
       FROM jsonb_to_recordset(${db.json(ready)}::jsonb) AS r (game text, market text, id uuid, ready boolean)
      WHERE h.challenge_type = r.game AND h.market = r.market AND h.question_id = r.id AND (h.ready_at IS NOT NULL) <> r.ready`;
+  // One of the question line ('local') has passed that line's checks and has none here: it is ready while it is in the bank. So
+  // it is again after a server from before, or a day out of the bank, took that away.
+  await db`
+    UPDATE daily_home_items h SET ready_at = now()
+      FROM questions q WHERE q.id = h.question_id AND q.visibility = 'local' AND q.status = 'published' AND h.ready_at IS NULL AND h.out_at IS NULL ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``}`;
   // A question that was taken away or hidden since is no home item any more.
   await db`
     UPDATE daily_home_items h SET ready_at = NULL
      WHERE h.ready_at IS NOT NULL ${ids ? db`AND h.question_id = ANY(${db.array([...ids])}::uuid[])` : db``}
-       AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.id = h.question_id AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible)`;
+       AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.id = h.question_id AND q.status = 'published' AND (q.visibility = 'local' OR (q.visibility = 'public' AND q.ranked_eligible)))`;
+  // A card that missed a change of its question (its trigger never holds up the change): nobody could approve it.
+  await db`
+    UPDATE harness.local_desk_cards c SET preview_en = t.en, preview_ka = t.ka, updated_at = now()
+      FROM (SELECT q.id, harness.local_card_text(q.prompt, p.payload, 'en') AS en, harness.local_card_text(q.prompt, p.payload, 'ka') AS ka FROM questions q JOIN question_payloads p ON p.question_id = q.id
+             WHERE q.id IN (SELECT question_id FROM harness.local_desk_cards WHERE out_at IS NULL) ${ids ? db`AND q.id = ANY(${db.array([...ids])}::uuid[])` : db``}) t
+     WHERE c.question_id = t.id AND (c.preview_en <> t.en OR c.preview_ka <> t.ka)`;
   return { items: items.length, ready: ready.filter((r) => r.ready).length };
 }
 

@@ -549,8 +549,8 @@ async function buySeasonPassInTx(tx: TransactionSql, userId: string, product: St
 
 /**
  * A Star Pack for coins (owner 12-31): the whole look for one price, once per account. The wallet row is already locked
- * by the intent check, so a payment for the same pack still open on Stripe finds everything owned and is refunded
- * (`nothingLeft`), never the other way round.
+ * by the intent check, and the pack's claim becomes this purchase's: a payment for it still open on Stripe is a duplicate
+ * and is refunded, and what the pack holds later never sells it to them again.
  */
 async function buyStarPackInTx(
   tx: TransactionSql,
@@ -586,6 +586,9 @@ async function buyStarPackInTx(
   const purchase = await storeRepo.createCompletedPurchaseInTx(tx, {
     userId, productId: product.id, amountCents: price, currency: 'coins', requestId, requestSlug: product.slug,
   });
+  if (key && (await realMoneyRepo.recordHonouredChestClaimInTx(tx, userId, key, purchase.id)).purchase_id !== purchase.id) {
+    throw new AppError('This can be bought once', 409, ErrorCode.ALREADY_CLAIMED, { slug: product.slug });
+  }
   await storeRepo.insertTransactionLogInTx(tx, {
     eventType: 'fulfillment_succeeded', outcome: 'success', purchaseId: purchase.id, userId, productId: product.id,
     coinsDelta: -price, inventoryDelta: granted, reason: 'coin_purchase', requestId: getRequestId(),

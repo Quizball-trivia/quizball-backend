@@ -2039,10 +2039,24 @@ describe.skipIf(!url)('Season 3 real-money packs and bundles on real Postgres', 
         oldCatalogue.enabled = old;
       }
       await buy(me.id);
-      await fulfil(stripe.paid(sessionId));
-      expect((await purchase(sessionId)).grant_result).toMatchObject({ nothingLeft: true, items: [] });
+      const late = stripe.paid(sessionId);
+      await fulfil(late);
+      expect((await purchase(sessionId)).grant_result).toMatchObject({ duplicateOf: expect.any(String), items: [] });
+      expect(stripe.refunds.get(late.payment_intent as string)).toHaveLength(1);
       for (const slug of await packed()) expect(await qty(me.id, slug)).toBe(1);
       expect(await coins(me.id)).toBe(0);
+      expect(await mine(me.id)).toMatchObject({ claimed: true, claimRefunded: false });
+    });
+
+    it('bought once is bought for good, also when the pack holds something they do not have', async () => {
+      const me = await user(100_000);
+      await buy(me.id);
+      // As after the pack gets another item.
+      const [other] = await packed();
+      await db.sql`DELETE FROM user_inventory WHERE user_id = ${me.id} AND product_id = (SELECT id FROM store_products WHERE slug = ${other!})`;
+      expect((await mine(me.id)).claimed).toBe(true);
+      await expect(buy(me.id)).rejects.toMatchObject({ statusCode: 409, code: 'already_claimed' });
+      expect(await coins(me.id)).toBe(75_000);
     });
 
     it('bought for money and refunded: not sold again for coins either', async () => {

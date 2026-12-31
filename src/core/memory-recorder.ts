@@ -10,10 +10,10 @@ type Node = HeapProfiler.SamplingHeapProfileNode;
 export interface MemoryRecorderOptions {
   /** When, after the start, to write down what is kept. The last one ends that part. */
   keptAtMs?: number[];
-  /** How long to watch what is kept for a moment and then thrown away by a full clean-up. */
-  passingMs?: number;
+  /** How long to watch what is new: asked for in that time and not gone with a small clean-up. */
+  newMs?: number;
   keptEveryBytes?: number;
-  passingEveryBytes?: number;
+  newEveryBytes?: number;
   onReport?: (report: Record<string, unknown>) => void;
 }
 
@@ -41,12 +41,14 @@ export function describeMemory(head: Node): { totalMiB: number; top: string[] } 
 }
 
 /**
- * Names what fills this server's memory: first what it keeps, from its start on, then what it keeps for a moment only.
- * Function names and lines, never data. Each report costs one full memory clean-up, so there are only a few and the
- * recorder is off unless asked for. Any failure of its own ends it and leaves the server alone.
+ * Names what fills this server's memory. "kept": what was asked for since the recorder began and is still there. "new":
+ * what was asked for in the last minutes and outlived the small clean-ups, whether still there or thrown away by a full
+ * one since; on a busy server that is nearly all thrown away. Function names and lines, never data. Each report holds
+ * the server up for one full memory clean-up and the reading of the samples (tookMs is all of it), so there are only a
+ * few and the recorder is off unless asked for. Any failure of its own ends it and leaves the server alone.
  */
 export function startMemoryRecorder({
-  keptAtMs = [20 * MINUTE, 180 * MINUTE], passingMs = 3 * MINUTE, keptEveryBytes = MIB, passingEveryBytes = MIB / 4, onReport,
+  keptAtMs = [20 * MINUTE, 180 * MINUTE], newMs = 3 * MINUTE, keptEveryBytes = MIB, newEveryBytes = MIB, onReport,
 }: MemoryRecorderOptions = {}): () => void {
   const session = new Session();
   const timers: NodeJS.Timeout[] = [];
@@ -58,12 +60,13 @@ export function startMemoryRecorder({
     try { step(); } catch (error) { logger.warn({ err: error }, 'Memory recorder stopped'); stop(); }
   };
   const at = (ms: number, step: () => void) => { timers.push(setTimeout(guarded(step), ms).unref()); };
-  const report = (kind: 'kept' | 'passing', last: boolean) => {
+  const report = (kind: 'kept' | 'new', last: boolean) => {
     const askedAt = Date.now();
     session.post(last ? 'HeapProfiler.stopSampling' : 'HeapProfiler.getSamplingProfile', (error: Error | null, answer: { profile: HeapProfiler.SamplingHeapProfile }) => {
       guarded(() => {
         if (error) throw error;
-        const found = { kind, uptimeS: Math.round(process.uptime()), tookMs: Date.now() - askedAt, ...describeMemory(answer.profile.head) };
+        const memory = describeMemory(answer.profile.head);
+        const found = { kind, uptimeS: Math.round(process.uptime()), tookMs: Date.now() - askedAt, ...memory };
         logger.info(found, 'What fills the memory');
         onReport?.(found);
       })();
@@ -77,8 +80,8 @@ export function startMemoryRecorder({
     sample({ samplingInterval: keptEveryBytes });
     const lastKept = Math.max(...keptAtMs);
     for (const ms of keptAtMs) at(ms, () => report('kept', ms === lastKept));
-    at(lastKept + 100, () => sample({ samplingInterval: passingEveryBytes, includeObjectsCollectedByMajorGC: true }));
-    at(lastKept + 100 + passingMs, () => { report('passing', true); stop(); });
+    at(lastKept + 100, () => sample({ samplingInterval: newEveryBytes, includeObjectsCollectedByMajorGC: true }));
+    at(lastKept + 100 + newMs, () => { report('new', true); stop(); });
   })();
   return stop;
 }

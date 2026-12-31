@@ -112,7 +112,7 @@ import {
 // Until every gate below is registered: the socket server starts its loops before that.
 let booted = false;
 registerReadinessGate('boot', () => booted);
-// Before the lists are loaded, so that it sees who loads them.
+// Before the lists are loaded, so that it sees who loads them; what the imports above made is not in it.
 if (config.NODE_ENV !== 'local' && config.MEMORY_RECORDER_ENABLED) startMemoryRecorder();
 
 const app = createApp(monitorReplicas(replicaRedis, dbPoolStats));

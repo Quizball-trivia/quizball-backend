@@ -22,27 +22,32 @@ it('counts memory for our own functions, innermost first, and hides a name that 
   ]);
 });
 
-it('names what is kept, then what is only passing', async () => {
+it('names what is kept, then what is new, kept or not', async () => {
   const kept: unknown[] = [];
   const passing: unknown[] = [];
+  const stays: unknown[] = [];
+  function fillStays() { for (let i = 0; i < 200_000; i += 1) stays.push({ i, text: `stays ${i}` }); }
   function fillKept() { for (let i = 0; i < 200_000; i += 1) kept.push({ i, text: `kept ${i}` }); }
   function fillPassing() { for (let i = 0; i < 200_000; i += 1) passing.push({ i, text: `passing ${i}` }); }
   const reports: Array<Record<string, unknown>> = [];
   let ended: () => void = () => undefined;
   const done = new Promise<void>((resolve) => { ended = resolve; });
   const stop = startMemoryRecorder({
-    keptAtMs: [200, 500], passingMs: 600, keptEveryBytes: 16_384, passingEveryBytes: 16_384,
+    keptAtMs: [200, 500], newMs: 600, keptEveryBytes: 16_384, newEveryBytes: 16_384,
     onReport: (report) => { reports.push(report); if (reports.length === 3) ended(); },
   });
   fillKept();
-  setTimeout(() => { fillPassing(); passing.length = 0; }, 800);
+  setTimeout(() => { fillPassing(); fillStays(); passing.length = 0; }, 800);
   const alive = setInterval(() => undefined, 50);
   await done;
   clearInterval(alive);
   stop();
-  expect(reports.map((report) => report.kind)).toEqual(['kept', 'kept', 'passing']);
+  expect(reports.map((report) => report.kind)).toEqual(['kept', 'kept', 'new']);
   expect(String((reports[0].top as string[]).slice(0, 3))).toContain('fillKept');
   expect(String((reports[1].top as string[]).slice(0, 3))).toContain('fillKept');
-  expect(String((reports[2].top as string[]).slice(0, 3))).toContain('fillPassing');
-  expect(kept.length).toBe(200_000);
+  const last = String((reports[2].top as string[]).slice(0, 4));
+  expect(last).toContain('fillPassing');
+  expect(last).toContain('fillStays');
+  expect(last).not.toContain('fillKept');
+  expect([kept.length, stays.length]).toEqual([200_000, 200_000]);
 }, 20_000);

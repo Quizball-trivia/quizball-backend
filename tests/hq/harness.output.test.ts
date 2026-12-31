@@ -442,18 +442,34 @@ describe('a queue that finishes nothing although an account is free', () => {
   const say = (agents: Q[], seats = [gpt, claude]) => standingQueues(agents, seats, now, 2 * 3_600_000).map((q) => [q.name, q.waiting, q.why]);
   const own = "waiting for an account: gpt-1: would run on the writer's own model; cl-1: a claude account";
 
-  it('says it of the refused answers as one, and whose account they wait for', () => {
+  it('says it when all that waits is for one without an account, and the other stands idle beside it', () => {
     expect(say([codex(), second()])).toEqual([['Refused answers', 17, 'Nothing was read for 2 hours, they wait for a Claude account']]);
     // As on 31 December: the first reader has some too that he may not read.
     expect(say([codex({ queued: 7, oldest: ago(19), said: own }), second()])).toEqual([['Refused answers', 24, 'Nothing was read for 2 hours, they wait for a Claude account']]);
-    expect(standingQueues([codex(), second()], [gpt, claude], now, 2 * 3_600_000)[0]).toMatchObject({ agent: 'refusal-reader-codex', since: ago(20) });
+    expect(standingQueues([second(), codex()], [gpt, claude], now, 2 * 3_600_000)[0]).toMatchObject({ agent: 'refusal-reader-codex', of: ['refusal-reader-codex', 'refusal-reader-claude'], since: ago(20) });
   });
 
-  it('says nothing while one of the two gets on, or no account is free: that is the account\u2019s own alarm', () => {
+  it('says nothing of that while the other gets on, or has no account either', () => {
     expect(say([codex({ done: ago(1) }), second()])).toEqual([]);
     expect(say([codex({ running: 1 }), second()])).toEqual([]);
+    expect(say([codex(), second({ done: ago(1) })])).toEqual([]);
     expect(say([codex(), second()], [seat({ id: 'gpt-1', state: 'limit' }), claude])).toEqual([]);
     expect(say([codex(), second()], [seat({ id: 'gpt-1', blocked_until: ago(-3) }), claude])).toEqual([]);
+  });
+
+  it('says it of one reader that stands still, however well the other gets on', () => {
+    const still = codex({ queued: 12, oldest: ago(6), done: ago(8) });
+    const says = ['Refused answers', 12, 'GPT has read nothing for 6 hours, although its account is free'];
+    for (const other of [second({ done: ago(0.2) }), second({ running: 2 }), second({ queued: 0, oldest: null, done: ago(1) }), second()]) expect(say([still, other])).toEqual([says]);
+    expect(standingQueues([still, second({ running: 1 })], [gpt, claude], now, 2 * 3_600_000)[0]).toMatchObject({ agent: 'refusal-reader-codex', of: ['refusal-reader-codex'], since: ago(6) });
+    expect(say([codex({ running: 1 }), second({ said: null })])).toEqual([['Refused answers', 17, 'Claude has read nothing for 6 hours, although its account is free']]);
+    // Without room, not yet two hours, or at work: no.
+    for (const q of [{ oldest: ago(1) }, { done: ago(1) }, { running: 1 }]) expect(say([codex({ queued: 12, oldest: ago(6), done: ago(8), ...q }), second({ done: ago(0.2) })])).toEqual([]);
+    expect(say([still, second({ done: ago(0.2) })], [seat({ id: 'gpt-1', state: 'limit' }), claude])).toEqual([]);
+  });
+
+  it('says both in one line when both stand still', () => {
+    expect(say([codex({ queued: 12, oldest: ago(6), done: ago(8) }), second({ said: null })])).toEqual([['Refused answers', 29, 'GPT has read nothing for 6 hours, although its account is free. Claude has read nothing for 6 hours, although its account is free']]);
   });
 
   it('says it of any agent, but not of work that keeps its turn or has only just come', () => {

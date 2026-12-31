@@ -49,7 +49,7 @@ export const refusalReads = {
                coalesce((SELECT (value #>> '{}')::int FROM harness.policies WHERE key = 'refusals.per_day'), 0) AS "perDay"`;
       // Those that stand with a reader who may not read them (an older server went by "first" and "second" alone).
       for (const [from, to] of [['gpt', 'claude'], ['claude', 'gpt']] as const) await tx`
-        UPDATE harness.jobs j SET agent_slug = ${AGENT[to]}, not_before = now() WHERE j.kind = 'refusal_read' AND j.status = 'queued' AND j.agent_slug = ${AGENT[from]}
+        UPDATE harness.jobs j SET agent_slug = ${AGENT[to]}, not_before = now(), error = NULL WHERE j.kind = 'refusal_read' AND j.status = 'queued' AND j.agent_slug = ${AGENT[from]}
            AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(j.input -> 'avoid') m WHERE m ~ ${MODELS[from]}) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(j.input -> 'avoid') m WHERE m ~ ${MODELS[to]})`;
       const [used] = await tx<Array<{ day: number } & Record<Maker, number>>>`
         SELECT count(*) FILTER (WHERE r.asked_at > now() - interval '24 hours')::int AS day,

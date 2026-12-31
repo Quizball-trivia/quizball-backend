@@ -83,10 +83,10 @@ describe.skipIf(!url)('refused answers for the outside readers on real Postgres'
     const where = async () => Object.fromEntries((await s()<J[]>`SELECT r.id, j.agent_slug, j.status FROM harness.refusal_reads r JOIN harness.jobs j ON j.id = r.job_id`).map((r) => [r.id, r.agent_slug]));
     expect(await where()).toMatchObject({ [ID(500)]: 'refusal-reader-claude', [ID(501)]: 'refusal-reader-codex', [ID(502)]: 'refusal-reader-codex' });
     // As the server before this one gave them out: by "first" and "second" alone.
-    await s()`UPDATE harness.jobs SET agent_slug = CASE agent_slug WHEN 'refusal-reader-codex' THEN 'refusal-reader-claude' ELSE 'refusal-reader-codex' END, not_before = now() + interval '1 hour' WHERE kind = 'refusal_read' AND input -> 'avoid' <> '[]'`;
+    await s()`UPDATE harness.jobs SET agent_slug = CASE agent_slug WHEN 'refusal-reader-codex' THEN 'refusal-reader-claude' ELSE 'refusal-reader-codex' END, not_before = now() + interval '1 hour', error = 'waiting for an account: gpt-1: would run on the writer''s own model' WHERE kind = 'refusal_read' AND input -> 'avoid' <> '[]'`;
     await go({});
     expect(await where()).toMatchObject({ [ID(500)]: 'refusal-reader-claude', [ID(501)]: 'refusal-reader-codex', [ID(502)]: 'refusal-reader-codex' });
-    expect(await s()`SELECT 1 FROM harness.jobs j JOIN harness.refusal_reads r ON r.job_id = j.id WHERE r.id = ANY(${[ID(500), ID(501)]}) AND j.not_before > now()`).toHaveLength(0);
+    expect(await s()`SELECT 1 FROM harness.jobs j JOIN harness.refusal_reads r ON r.job_id = j.id WHERE r.id = ANY(${[ID(500), ID(501)]}) AND (j.not_before > now() OR j.error IS NOT NULL)`).toHaveLength(0);
   });
 
   it('never takes more than the day allows', async () => {

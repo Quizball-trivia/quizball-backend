@@ -264,12 +264,14 @@ const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
 /** What the worker writes on a job that no account could take (it goes back to the queue). */
 const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
 const CHECKER = 'fact-checker';
+/** So long the worker's word on an account counts. It asks again every hour at the latest, and a moment more until it gets to it. */
+const WORD_MINUTES = 75;
 const readAgents = (tx: Db, now: Date) => tx<Array<AgentQueue & { last: Date | null }>>`
   SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, q.said, r.last, d.at AS done,
          (SELECT count(*)::int FROM harness.jobs WHERE agent_slug = a.slug AND status = 'running') AS running
     FROM harness.agents a
     LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest,
-                      (array_agg(error ORDER BY not_before DESC) FILTER (WHERE ${PUT_OFF(tx)}))[1] AS said
+                      (array_agg(error ORDER BY error_at DESC) FILTER (WHERE ${PUT_OFF(tx)} AND error_at > ${now}::timestamptz - make_interval(mins => ${WORD_MINUTES})))[1] AS said
                  FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR ${PUT_OFF(tx)}) GROUP BY 1) q ON q.agent_slug = a.slug
     LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
     LEFT JOIN LATERAL (SELECT finished_at AS at FROM harness.jobs WHERE agent_slug = a.slug AND finished_at IS NOT NULL AND status = 'done' ORDER BY finished_at DESC LIMIT 1) d ON true

@@ -3,7 +3,7 @@ import { BROKEN_NOTE } from '../questions/broken-words.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addDays, dayNumber } from '../pistas/pistas.days.js';
-import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
+import { normalizeAnswer, playersKnown } from '../pistas/pistas.normalize.js';
 import { parseDayFile, seedDaysWithin, toDayRow } from '../pistas/pistas.seed.js';
 import type { Clue, LocalizedText, PistasDifficulty } from '../pistas/pistas.types.js';
 import { brokenNote, brokenTexts } from '../questions/broken-words.js';
@@ -301,10 +301,9 @@ async function assemble(game: DayGame): Promise<string[]> {
       if (!last) return null;
       const next = addDays(last, 1);
       const chips = await chipTexts(tx);
-      const taken = await takenPlayers(tx);
+      const taken = playersKnown(await takenPlayers(tx));
       // Each ready round as the game would store it; one that cannot be stored is dropped here, with the reason.
       const usable = new Map<PistasDifficulty, Array<{ row: RoundRow; round: Extract<ReturnType<typeof storedRound>, { ok: true }> }>>(DIFFICULTIES.map((d) => [d, []]));
-      const chosen: Answer[] = [];
       for (const row of ready) {
         if (!row.checked || !row.localized) {
           await drop(row, 'ready without its clues');
@@ -323,11 +322,11 @@ async function assemble(game: DayGame): Promise<string[]> {
           continue;
         }
         const answer = { display: Object.values(made.round.answer.display) as string[], accepted: made.round.answer.accepted };
-        if ([...taken, ...chosen].some((other) => samePlayer(answer, other))) {
+        if (taken.has(answer)) {
           await drop(row, 'this footballer already has a round');
           continue;
         }
-        chosen.push(answer);
+        taken.add(answer);
         usable.get(row.difficulty)!.push({ row, round: made });
       }
       // The game's own checks decide. A round they refuse is dropped and the next one of its difficulty takes its place.

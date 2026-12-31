@@ -1,20 +1,22 @@
-import { expectSliced } from './sliced.js';
-import os from 'node:os';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { asked } from './asked.js';
 import { hasPassChainBetween } from '../../src/modules/daily-challenges/daily-challenges.service.js';
 import type { PassChainPlayerRow } from '../../src/modules/daily-challenges/daily-challenges.repo.js';
 import { asBefore, findTwin, nearestSliced, ready, type Before } from '../../src/modules/harness/harness.daily-types.rules.js';
 import { pacer } from '../../src/modules/harness/harness.days.facts.js';
 
-// Synthetic-only benchmark proving daily-types repeat/nearest scans yield in <= 10 ms slices on a game server.
+// Long scans on a game server ask the pacer after every few questions or footballers, and the pacer gives others their turn
+// once it has worked for its few milliseconds. Neither is told from how fast this machine is.
+// 64 of them, and a loop may read each twice.
+const MOST_AT_ONCE = 128;
 const SYLLABLES = ['ka', 'lo', 'mir', 'ten', 'vos', 'pel', 'dra', 'qui', 'nor', 'zub', 'fal', 'vex', 'tor', 'bren', 'sol', 'rin'];
 function uniqueWord(seed: number): string {
   const n = seed + 1;
   return SYLLABLES[n & 15]! + SYLLABLES[(n >> 4) & 15]! + SYLLABLES[(n >> 8) & 15]! + SYLLABLES[(n >> 12) & 15]!;
 }
 
-describe('daily-types server pacing (<= 10 ms slices)', () => {
-  it('slices ready(), findTwin(), and nearestSliced() over 2,000 synthetic questions without blocking the event loop', async () => {
+describe('daily-types server pacing', () => {
+  it('slices ready(), findTwin(), and nearestSliced() over 2,000 synthetic questions, a few at a time', async () => {
     const live: Before[] = [];
     for (let i = 0; i < 2000; i += 1) {
       if (i % 3 === 0) {
@@ -44,38 +46,23 @@ describe('daily-types server pacing (<= 10 ms slices)', () => {
       }
     }
 
-    // Wrap pacer(8) to record every synchronous stretch between yields.
-    const rawPace = pacer(8);
-    let sliceStart = performance.now();
-    const stretches: number[] = [];
-    const measuredPace = async () => {
-      const before = performance.now();
-      await rawPace();
-      const after = performance.now();
-      // If rawPace yielded (crossed event loop), record the synchronous work done since sliceStart.
-      if (after - before > 0.05) {
-        stretches.push(before - sliceStart);
-        sliceStart = after;
-      }
-    };
-
-    await ready(live, measuredPace);
+    const work = asked();
+    const all = work.counted(live);
+    await ready(all, work.pace);
     for (let j = 0; j < 20; j += 1) {
       const probe = live[live.length - 1 - j]!;
-      const twin = await findTwin({ ...probe, id: `probe-${j}` }, live, measuredPace);
+      const twin = await findTwin({ ...probe, id: `probe-${j}` }, all, work.pace);
       expect(twin?.id).toBe(probe.id);
       if (probe.kind === 'true_false') {
-        const near = await nearestSliced({ ...probe, id: `probe-n-${j}` }, live, 3, measuredPace);
+        const near = await nearestSliced({ ...probe, id: `probe-n-${j}` }, all, 3, work.pace);
         expect(near.length).toBeGreaterThanOrEqual(1);
       }
     }
-    stretches.push(performance.now() - sliceStart);
-    const maxStretchMs = Math.max(...stretches);
-    console.log(`[daily-types.pacer] slices=${stretches.length} maxMs=${maxStretchMs.toFixed(1)} load=${os.loadavg().map((x) => x.toFixed(2)).join('/')}`);
-    expectSliced(stretches);
+    // 62 asks to make them ready, and 31 for each of the 20 probes.
+    work.expectFew(MOST_AT_ONCE, 600);
   });
 
-  it('slices the Pass Chain three-pass check over 20,000 synthetic players in <= 10 ms slices', async () => {
+  it('slices the Pass Chain three-pass check over 20,000 synthetic players, a few at a time', async () => {
     const players: PassChainPlayerRow[] = [];
     for (let i = 0; i < 20_000; i += 1) {
       const clubs = Array.from({ length: 6 }, (_, k) => ({ key: `club-${(i * 7 + k * 13) % 4000}`, en: `Club ${(i * 7 + k * 13) % 4000}` }));
@@ -121,26 +108,11 @@ describe('daily-types server pacing (<= 10 ms slices)', () => {
       oneMan: (a: string, b: string) => a === b || (dupMap.get(a)?.includes(b) ?? false),
     };
 
-    // Measure REAL event-loop lag across a full worst-case 20,000-player miss scan + a hit at the end.
     const runMeasured = async (expectHit: boolean) => {
-      const slices: number[] = [];
-      let running = true;
-      let lastTick = performance.now();
-      const canary = (async () => {
-        while (running) {
-          await new Promise<void>((r) => setImmediate(r));
-          const now = performance.now();
-          slices.push(now - lastTick);
-          lastTick = now;
-        }
-      })();
-      const hit = await hasPassChainBetween(universe, from, target, pacer(5));
-      running = false;
-      await canary;
+      const work = asked();
+      const hit = await hasPassChainBetween({ ...universe, players: work.counted(players) }, from, target, work.pace);
       expect(hit).toBe(expectHit);
-      const maxMs = Math.max(...slices);
-      console.log(`[pass-chain.20k] hit=${hit} slices=${slices.length} maxMs=${maxMs.toFixed(1)} load=${os.loadavg().map((x) => x.toFixed(2)).join('/')}`);
-      expectSliced(slices);
+      work.expectFew(MOST_AT_ONCE, 300);
     };
 
     await runMeasured(false);
@@ -156,5 +128,18 @@ describe('daily-types server pacing (<= 10 ms slices)', () => {
     players.push(bridge);
     byId.set(bridge.id, bridge);
     await runMeasured(true);
+  });
+});
+
+describe('the pacer', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  it('gives others their turn once its time is over, each time anew, and not before', async () => {
+    let clock = 1_000;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    let turns = 0;
+    const others = () => { turns += 1; };
+    const pace = pacer(8);
+    const after = async (ms: number) => { clock += ms; setImmediate(others); const before = turns; await pace(); const had = turns > before; await new Promise((r) => setImmediate(r)); return had; };
+    expect([await after(7.9), await after(0.1), await after(7.9), await after(50)]).toEqual([false, true, false, true]);
   });
 });

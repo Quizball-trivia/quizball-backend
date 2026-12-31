@@ -16,7 +16,8 @@ import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { partsKeeper, type NotRead } from './harness.output.parts.js';
-import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, standingQueues, type AgentQueue, type GptWait, type QuestionsWait, type SeatRow, type SeatView } from './harness.output.seats.js';
+import { NOT_CONTENT, PUT_OFF, readKinds, stuckLines, type StuckCause } from './harness.output.lines.js';
+import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
@@ -75,13 +76,15 @@ export interface Evidence {
   atWork?: boolean;
   /** Nobody ever said how much is wanted: only when the last one came is known. */
   noAim?: boolean;
+  /** Players have enough for weeks, so nothing coming is no emergency yet. */
+  calm?: boolean;
 }
 
 /** Days a game should have and has not. `today`: players find nothing now. `holes`: later days are there and these are not. */
 export interface Gaps { today: boolean; holes: string[] }
 
 /** `text` for HQ. `plain`: without the names of accounts and the raw words of a program, for a message that leaves HQ. */
-export interface Why { text: string; plain: string }
+export interface Why { text: string; plain: string; /** Of an account: somebody has to log in again, it does not come back by itself. */ login?: boolean }
 const same = (text: string): Why => ({ text, plain: text });
 const ASK_HQ = 'HQ shows why';
 
@@ -101,6 +104,10 @@ export interface OutputView {
   since: string | null;
   why: string;
   plain: string;
+  /** It stands still because its agents have no AI account: said with the accounts, not again for itself. */
+  noAccount: boolean;
+  /** Not red: there is plenty left. */
+  calm: boolean;
   byHq: boolean;
   gaps: Gaps | null;
 }
@@ -137,7 +144,7 @@ export function gapsOf(stored: readonly string[], today: string, playable: boole
 
 /** Pure: what one output is doing. `down`: the agents no AI account can run now, and why. */
 export function outputOf(e: Evidence, down: ReadonlyMap<string, Why>, now: Date, gaps: Gaps | null = null): OutputView {
-  const view = { key: e.key, name: e.name, unit: e.unit, lastAt: e.lastAt?.toISOString() ?? null, have: e.have, want: e.want, waiting: e.waiting, waitingSince: e.waitingSince?.toISOString() ?? null, byHq: e.byHq, gaps };
+  const view = { key: e.key, name: e.name, unit: e.unit, lastAt: e.lastAt?.toISOString() ?? null, have: e.have, want: e.want, waiting: e.waiting, waitingSince: e.waitingSince?.toISOString() ?? null, byHq: e.byHq, gaps, noAccount: false, calm: e.calm ?? false };
   const still = (state: OutputState, since: Date | null = null, why: Why = same('')): OutputView => ({ ...view, state, since: since?.toISOString() ?? null, why: why.text, plain: why.plain });
   // Whatever came in for later days, and whether or not HQ still makes them: a player who opens the game finds nothing.
   if (gaps?.today) return still('missing', null, same('Today has no round'));
@@ -149,7 +156,7 @@ export function outputOf(e: Evidence, down: ReadonlyMap<string, Why>, now: Date,
   if (!e.wantedSince) return still('full');
   // Wanted for an hour is not "nothing for a week", however long ago the last one came.
   const since = latest(e.lastAt, e.wantedSince)!;
-  return long(since) ? still('stopped', since, whyStopped(e, down)) : still('ok');
+  return long(since) ? { ...still('stopped', since, whyStopped(e, down)), noAccount: e.agents.map((a) => down.get(a)).find(Boolean)?.login === false } : still('ok');
 }
 
 // ── what is read ──
@@ -165,11 +172,13 @@ const NAMES: Readonly<Record<string, string>> = { conexiones: 'Connections', 'da
 const DAY_AGENTS: Readonly<Record<string, readonly string[]>> = { pistas: ['day-builder', 'fact-checker', 'localizer', 'locale-checker'], minuto: ['day-builder', 'fact-checker', 'localizer', 'locale-checker'] };
 const MAKER_OF: Readonly<Record<string, string>> = { darts501: 'darts-days', 'sky-shot': 'sky-shot-days' };
 const DARTS_AHEAD = 30;
-/** Sky Shot is short of questions when its stored days and its unused questions together last less than this. */
-const SKY_SUPPLY_DAYS = 21;
-/** Pure: how many unused questions Sky Shot should have beside the days it has stored; null: enough is there. */
-export function skyQuestionsWanted(daysLeft: number, unused: number): number | null {
-  const want = Math.max(0, SKY_SUPPLY_DAYS - daysLeft) * KICKS_PER_DAY;
+/** Its questions come twice a day, 12 hours apart: two rounds without one, and an hour. */
+const SKY_QUIET_HOURS = 25;
+/** With fewer days of Sky Shot than this left, no new questions is an emergency. */
+const SKY_CALM_DAYS = 14;
+/** Pure: how many unused questions Sky Shot lacks for the days it should have stored; null: none. */
+export function skyQuestionsWanted(daysLeft: number, wantDays: number, unused: number): number | null {
+  const want = Math.max(0, wantDays - daysLeft) * KICKS_PER_DAY;
   return unused < want ? want : null;
 }
 
@@ -258,25 +267,12 @@ const readSeats = (tx: Db) => tx<SeatRow[]>`
     FROM harness.accounts a LEFT JOIN LATERAL (SELECT max(r.started_at) AS at FROM harness.runs r WHERE r.account_id = a.id AND r.status = 'succeeded' AND r.started_at > now() - interval '30 days') w ON true
    WHERE a.status = 'active' AND NOT a.reserved_for_people ORDER BY a.id`;
 
-/**
- * Work nobody waits for in a game: a report or an email may lie. A job planned for later counts from its time on, also
- * one that failed and is tried again then; one that an empty account put off has waited since it was made.
- */
-const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
-/** What the worker writes on a job that no account could take (it goes back to the queue). */
-const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
 const CHECKER = 'fact-checker';
-/** So long the worker's word on an account counts. It asks again every hour at the latest, and a moment more until it gets to it. */
-const WORD_MINUTES = 75;
-const readAgents = (tx: Db, now: Date) => tx<Array<AgentQueue & { last: Date | null }>>`
-  SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest, q.said, r.last, d.at AS done,
-         (SELECT count(*)::int FROM harness.jobs WHERE agent_slug = a.slug AND status = 'running') AS running
+const readAgents = (tx: Db, now: Date) => tx<SeatAgent[]>`
+  SELECT a.slug, a.name, a.status, a.provider, a.alt_provider, a.alt_model, a.primary_account, a.fallback_accounts, coalesce(q.n, 0)::int AS queued, q.oldest
     FROM harness.agents a
-    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest,
-                      (array_agg(error ORDER BY error_at DESC) FILTER (WHERE ${PUT_OFF(tx)} AND error_at > ${now}::timestamptz - make_interval(mins => ${WORD_MINUTES})))[1] AS said
+    LEFT JOIN (SELECT agent_slug, count(*) AS n, min(CASE WHEN ${PUT_OFF(tx)} THEN created_at ELSE greatest(created_at, not_before) END) AS oldest
                  FROM harness.jobs WHERE status = 'queued' AND kind !~ ${NOT_CONTENT} AND (not_before <= ${now} OR ${PUT_OFF(tx)}) GROUP BY 1) q ON q.agent_slug = a.slug
-    LEFT JOIN LATERAL (SELECT max(started_at) AS last FROM harness.runs WHERE agent_slug = a.slug) r ON true
-    LEFT JOIN LATERAL (SELECT finished_at AS at FROM harness.jobs WHERE agent_slug = a.slug AND finished_at IS NOT NULL AND status = 'done' ORDER BY finished_at DESC LIMIT 1) d ON true
    WHERE a.status <> 'archived'`;
 
 /** The new questions of Kick Off that Claude checked alone since GPT's last check, those that no account could take, and the GPT accounts they are for. */
@@ -297,7 +293,8 @@ const readLastLook = async (tx: Db): Promise<{ waiting: number; oldest: Date | n
     FROM harness.items i CROSS JOIN LATERAL (SELECT min(created_at) AS at FROM harness.events WHERE item_id = i.id AND type = 'last_look_failed') e
    WHERE i.mode = 'classic' AND i.stage IN ('localized', 'approved') AND i.question_id IS NULL`)[0];
 
-export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string }
+/** Work that waits and does not get done. `agent`: the line it is of. `backAt`: for `accounts`, when the first has room again. */
+export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string; cause: StuckCause; backAt: string | null; kinds: string[] }
 export interface RoomPoolStock {
   game: string;
   name: string;
@@ -312,10 +309,8 @@ export interface RoomPoolStock {
 /** `countedAt`: when the oldest of the slow numbers was counted, null when none is known (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
 export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
 
-/** A job this old waits for something that does not come by itself. */
-const OLD_JOB_MS = DAY;
-/** Work is there and no agent has started any for this long. */
-const IDLE_MS = 2 * HOUR;
+/** Finished, and nobody took the last look for this long. */
+const LAST_LOOK_MS = HOUR;
 /** Its line in the list above says it already, or it has no players: Squad Spin is off the Play page. */
 const MAKER_LEFT_OUT = /^squad-spin|-staging$/;
 
@@ -336,7 +331,7 @@ const aiName = (provider: string): string => AI_NAME[provider] ?? 'AI';
 /** An account's own id is nobody's business outside HQ, and the key has to stay the same for as long as the alarm lasts. */
 const seatKey = (id: string): string => `seat:${createHash('sha256').update(id).digest('hex').slice(0, 8)}`;
 
-const HEAVY_MAKERS: ReadonlySet<string> = new Set(['football-copy', 'facts-gate', 'career-store', 'world-careers']);
+const HEAVY_MAKERS: ReadonlySet<string> = new Set(['football-copy', 'facts-gate', 'career-store', 'world-careers', 'judge-test']);
 const HUNG_DEFAULT_MS = 2 * HOUR;
 const HUNG_HEAVY_MS = 4 * HOUR;
 
@@ -470,6 +465,26 @@ export function roomPoolAlarms(pools: readonly RoomPoolStock[]): Alarm[] {
   return out;
 }
 
+/** Two times this near are one to a person. */
+const NEAR_MS = 90 * 60_000;
+/**
+ * Pure: work waits only because the AI accounts are used up, or have used the share it may have: one alarm for all of it, under
+ * one key for as long as anything waits, with when the first goes on. Red once a game gets nothing new because of it.
+ */
+export function accountsAlarm(lines: readonly QueueView[], stopped: readonly OutputView[]): Alarm[] {
+  if (!lines.length && !stopped.length) return [];
+  const backs = lines.flatMap((l) => (l.backAt ? [l.backAt] : [])).sort();
+  const first = backs[0];
+  const later = (at: string | null) => (at && first && Date.parse(at) - Date.parse(first) > NEAR_MS ? `, again about ${ge(at)}` : !at && first ? ', nobody knows when it goes on' : '');
+  const say = (whose: (o: OutputView) => string) => [
+    'AI accounts are used up, or have used their share of the week.',
+    ...(lines.length ? [`${lines.length === 1 ? 'This waits' : `${lines.length} kinds of work wait`}: ${lines.map((l) => `${l.name} (${many(l.waiting, ['job', 'jobs'])} since ${ge(l.since)}${later(l.backAt)})`).join(', ')}.`] : []),
+    ...stopped.map((o) => `${o.name} has got nothing new since ${ge(o.since!)}. ${whose(o)}.`),
+    ...(lines.length ? [first ? `${backs.length > 1 ? 'The first goes' : 'It goes'} on by itself about ${ge(first)}. To have it sooner: another account in HQ.` : 'Nobody knows when they are back. HQ → AI accounts shows each.'] : []),
+  ].join(' ');
+  return [{ key: 'accounts', name: 'AI accounts', level: stopped.length ? 'red' : 'orange', text: say((o) => o.why), plain: say((o) => o.plain) }];
+}
+
 /** Pure: what a person must hear of. Each has one key for as long as it lasts, so it is said once. */
 export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'notRead' | 'unknown'>, makers: readonly MakerView[], now: Date, gpt: GptWait | null = null): Alarm[] {
   const outputs = b.outputs.flatMap((o): Alarm[] => {
@@ -479,7 +494,8 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     if (gaps.length) return gaps;
     // A person can do his part also while HQ is paused. What HQ makes itself cannot come then, and the pause is said.
     if (o.state === 'person') return [alarm('person', 'orange', (why) => `${o.name}: ${why} since ${ge(o.since!)}`)];
-    return o.state === 'stopped' && !(b.paused && o.byHq) ? [alarm('output', 'red', (why) => `${o.name}: nothing new since ${ge(o.since!)}.${stock} ${why}`)] : [];
+    if (o.noAccount) return [];
+    return o.state === 'stopped' && !(b.paused && o.byHq) ? [alarm('output', o.calm ? 'orange' : 'red', (why) => `${o.name}: nothing new since ${ge(o.since!)}.${stock} ${why}`)] : [];
   });
   const gone = b.paused ? null : gpt;
   // Said once, with what it means: not again as an account and as an agent.
@@ -495,10 +511,13 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     const rest = `${s.state === 'refused' ? 'is refused: somebody must log in again' : 'is empty'}${s.since ? ` since ${ge(s.since)}` : ''}.${s.backAt ? ` Back ${ge(s.backAt)}.` : ''}${s.waiting ? ` ${many(s.waiting, ['job waits', 'jobs wait'])}.` : ''}`;
     return { key: seatKey(s.id), name: s.name, level: 'red', text: `AI account ${s.name} ${rest}`, plain: `One ${aiName(s.provider)} account ${rest}` };
   });
-  const queues = b.paused ? [] : b.queues.filter((q) => !(gone && q.agent === CHECKER)).map((q): Alarm => {
+  // GPT's own alarm says it of the fact check.
+  const waits = b.paused ? [] : b.queues.filter((q) => !(gone && q.kinds.length > 0 && q.kinds.every((k) => k === 'fact_check')));
+  const queues = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login').map((q): Alarm => {
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
-    return { key: `queue:${q.agent}`, name: q.name, level: 'orange', text: say(q.why), plain: say(q.plain) };
+    return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
   });
+  const accounts = accountsAlarm(waits.filter((q) => q.cause === 'accounts'), b.paused ? [] : b.outputs.filter((o) => o.state === 'stopped' && o.noAccount));
   const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', ...same(`${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it`) }));
   const { unfinished: open, lacks } = b.lists;
   if (lacks) lists.push({ key: 'list:lacks', name: 'List of footballers', level: 'red', ...same(lacks.list ? `No list of footballers has all its Russian, Greek and Arabic names. New days stay on ${lacks.list} (${lacks.games.join(', ')})` : `No list of footballers has all its Russian, Greek and Arabic names, so no new days come (${lacks.games.join(', ')})`) });
@@ -560,7 +579,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
   // Said once, for as long as it lasts: the key stays while the number moves.
   const wrongDays: Alarm[] = w ? [{ key: 'hurt-days', name: 'Stored days', level: 'red', ...same(`${w.days} stored days are called wrong at once, more than ${w.most} (${w.games.map((g) => `${g.label} ${g.days}`).join(', ')}). Then the facts are wrong and not the days, so HQ changes none of them by itself. A person has to look: HQ → Content, old mistakes in stored days`) }] : [];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...wrongDays, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...pause, ...wrongDays, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...accounts, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
 /** Kick Off's shortage takes the database a while to count, and the lists read every room: not more often. */
@@ -647,7 +666,8 @@ async function look(now: Date): Promise<OutputBoard> {
   // Without any of these there is no answer at all, and an empty one would say that nothing stands still.
   if (!switches && !runway && !days && !lines) throw new ExternalServiceError('What stands still could not be read');
   const seatRows = await read('seats', 'the AI accounts', readSeats);
-  const agents = await read('agents', 'the work that waits', (tx) => readAgents(tx, now));
+  const agents = await read('agents', 'the agents', (tx) => readAgents(tx, now));
+  const work = await read('work', 'the work that waits', (tx) => readKinds(tx, now));
   const questionsWait = await read('questions-wait', 'the questions that wait for GPT', (tx) => readQuestionsWait(tx, now));
   const men = await read('treble', 'the footballers of Football Treble', (tx) => trebleMen.standing(tx));
   const lastLook = await read('last-look', 'the last look at new questions', readLastLook);
@@ -679,7 +699,7 @@ async function look(now: Date): Promise<OutputBoard> {
     const row = runway!.find((r) => r.key === g.key)!;
     const d = days!.get(g.key);
     const want = wantedDays(g.key, row, policy.get(`days.${g.key}.ahead`), today);
-    // Too few questions for one more day of Sky Shot is said of its questions, below, and only once that is near.
+    // Too few questions for one more day of Sky Shot is said of its questions, below.
     const waits = g.key === 'sky-shot' && Boolean(library) && library!.unused < KICKS_PER_DAY;
     return {
       ...base, key: g.key, name: NAMES[g.key] ?? g.label, unit: ['day', 'days'], quietHours: 36, lastAt: d?.last ?? null, have: row.daysLeft, want, wantedSince: waits ? null : shortSince(row.daysLeft, want, today, latest(setAt.get(`days.${g.key}.ahead`) ?? null, setAt.get(`days.${g.key}.store`) ?? null)),
@@ -689,7 +709,7 @@ async function look(now: Date): Promise<OutputBoard> {
   });
   const [kick, types, goals, person, refused, ttt, duels, sky] = ['kick-off', 'types', 'goals', 'goals-person', 'refused', 'ttt', 'duels', 'sky'].map((k) => line.get(k));
   const skyDays = runway?.find((r) => r.key === 'sky-shot');
-  const skyWant = skyQuestionsWanted(skyDays?.daysLeft ?? 0, library?.unused ?? 0);
+  const skyWant = skyDays ? skyQuestionsWanted(skyDays.daysLeft, wantedDays('sky-shot', skyDays, policy.get('days.sky-shot.ahead'), today), library?.unused ?? 0) : null;
   const wants: Record<string, boolean> = {
     'kick-off': (on('classic.kick_off.on') || on('content_write.zone_match.on')) && ((stock.kickOff?.value ?? 0) > 0 || (kick?.waiting ?? 0) > 0),
     'daily-challenges': on('types.on') && ((stock.types?.value ?? 0) > 0 || (types?.waiting ?? 0) > 0),
@@ -717,7 +737,7 @@ async function look(now: Date): Promise<OutputBoard> {
     of('kick-off', kick, { name: 'Kick Off', unit: ['question', 'questions'], quietHours: 36, on: on('classic.kick_off.on') || on('content_write.zone_match.on'), byHq: true, agents: ['content-planner', 'question-maker', 'quality-judge', 'fact-checker', 'localizer', 'locale-checker'] }),
     of('daily-challenges', types, { name: 'Daily Challenges', unit: ['question', 'questions'], quietHours: 48, on: on('types.on'), byHq: true, agents: ['quality-reader', 'answer-checker-claude', 'fact-checker', 'localizer', 'locale-checker'] }),
     of('guess-the-goal', goals, { name: 'Guess the Goal', unit: ['goal', 'goals'], quietHours: 72, on: on('goals.on'), byHq: true, agents: ['goal-analyst', 'goal-checker', 'fact-checker'], forPerson: person?.waiting && person.oldest ? { n: person.waiting, since: person.oldest } : null }),
-    of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: 48, have: library?.unused ?? 0, want: skyWant, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
+    of('sky-shot-questions', sky, { name: 'Sky Shot questions', unit: ['question', 'questions'], quietHours: SKY_QUIET_HOURS, calm: (skyDays?.daysLeft ?? 0) >= SKY_CALM_DAYS, have: library?.unused ?? 0, want: skyWant, maker: 'sky-shot-live', says: words('sky-shot-live'), atWork: library?.builder?.running ?? false, waiting: library?.drafts ?? 0 }),
     of('football-grid', ttt, { name: 'Tic Tac Toe answers', unit: ['answer', 'answers'], quietHours: 96, maker: 'ttt-morning-live', says: words('ttt-morning-live') }),
     of('refused-answers', refused, { name: 'Answers players typed', unit: ['answer', 'answers'], quietHours: 48, on: on('refusals.on'), byHq: true, agents: ['refusal-reader-codex', 'refusal-reader-claude'], maker: 'refused-answers', says: words('refused-answers') }),
     { ...base, key: 'football-treble', name: 'Football Treble', unit: ['list of footballers', 'lists of footballers'], maker: 'treble-men', on: isRoomGameEnabled('football_treble'), agents: ['quality-reader'],
@@ -745,16 +765,11 @@ async function look(now: Date): Promise<OutputBoard> {
 
   const gaps = new Map(PLAYED.flatMap((g) => { const d = days?.get(g.key); return d && (hqMakesDays(g.key, policy.get(`days.${g.key}.store`)) || !DEALS_ITSELF.has(g.key)) ? [[g.key, gapsOf(d.stored ?? [], today, d.playable, g)] as const] : []; }));
   const outputs = found.map((e) => outputOf({ ...e, says: e.says || (blind(e) ? 'Why could not be read just now' : ''), jobsDone: jobs.get(e.key)?.done ?? 0, jobsFailed: jobs.get(e.key)?.failed ?? 0 }, down, now, gaps.get(e.key)));
-  const working = (agents ?? []).filter((a) => a.status === 'active');
-  const lastRun = latest(...working.map((a) => a.last));
-  const due = working.filter((a) => a.queued > 0 && a.oldest);
-  const idle = due.some((a) => now.getTime() - a.oldest!.getTime() > IDLE_MS) && (!lastRun || now.getTime() - lastRun.getTime() > IDLE_MS);
-  const standing = idle || !seatRows ? [] : standingQueues(working, seatRows, now, IDLE_MS);
-  const queues = idle
-    ? [{ agent: 'all', name: 'All agents', waiting: due.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...due.map((a) => a.oldest!.getTime()))).toISOString(), ...queueWhy(same('No agent has started a job for two hours')) }]
-    : [...standing.map(({ why, since, of: _of, ...q }) => ({ ...q, since: since.toISOString(), ...queueWhy(same(why)) })), ...due.filter((a) => now.getTime() - a.oldest!.getTime() > OLD_JOB_MS && !standing.some((q) => q.of.includes(a.slug))).map((a) => ({ agent: a.slug, name: a.name, waiting: a.queued, since: a.oldest!.toISOString(), ...queueWhy(down.get(a.slug) ?? same('')) }))];
-  if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > IDLE_MS) {
-    queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
+  const queues = work && seatRows && !switches?.paused
+    ? stuckLines(work.kinds, work.machine, seatRows, now).map(({ key, name, waiting, since, cause, backAt, kinds: of, why }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)) }))
+    : [];
+  if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > LAST_LOOK_MS) {
+    queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), cause: 'stands', backAt: null, kinds: [], ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
   }
   const names = new Map([...PLAYED.map((g) => [g.key, NAMES[g.key] ?? g.label] as const), ...pools.map((e) => [e.key, e.name] as const)]);
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
@@ -772,10 +787,11 @@ const queueWhy = (why: Why): Pick<QueueView, 'why' | 'plain'> => ({ why: why.tex
 
 /** Pure: why an agent cannot run, by its accounts. */
 export function seatWords(seats: readonly SeatView[]): Why {
-  if (!seats.length) return same('It has no AI account');
+  if (!seats.length) return { ...same('It has no AI account'), login: true };
   const back = seats.map((s) => s.backAt).filter((t): t is string => t !== null).sort()[0];
-  const rest = `${seats.every((s) => s.state === 'refused') ? (seats.length > 1 ? 'are refused' : 'is refused') : seats.length > 1 ? 'are empty' : 'is empty'}${back ? ` until ${ge(back)}` : ''}`;
-  return { text: `AI account ${seats.map((s) => s.name).join(', ')} ${rest}`, plain: `Its ${[...new Set(seats.map((s) => aiName(s.provider)))].join(' and ')} ${seats.length > 1 ? 'accounts' : 'account'} ${rest}` };
+  const login = seats.every((s) => s.state === 'refused');
+  const rest = `${login ? (seats.length > 1 ? 'are refused' : 'is refused') : seats.length > 1 ? 'are empty' : 'is empty'}${back ? ` until ${ge(back)}` : ''}`;
+  return { text: `AI account ${seats.map((s) => s.name).join(', ')} ${rest}`, plain: `Its ${[...new Set(seats.map((s) => aiName(s.provider)))].join(' and ')} ${seats.length > 1 ? 'accounts' : 'account'} ${rest}`, login };
 }
 
 /** Pure: what could not be read just now, in one line: what nobody knows and the games that hang on it, and what is from before, with its time. */

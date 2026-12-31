@@ -1,0 +1,169 @@
+import type { sql } from '../../db/index.js';
+import { AI_NAME, type SeatRow } from './harness.output.seats.js';
+
+// Work of the agents that waits, as the output alarm sees it: per kind of job, not per agent. Somebody has to hear within the
+// hour that nothing of a kind gets done, and why: an AI account that is used up is one reason for all of them and is said once,
+// a queue behind more urgent work is none, and everything else has to be looked at.
+
+type Db = typeof sql;
+const HOUR = 3_600_000;
+const WEEK = 7 * 24 * HOUR;
+/** Work is there and none of its kind was done for this long: said. */
+const QUIET_MS = HOUR;
+/** All agents are at work and more urgent work goes first: an ordinary evening. Said only when it lasts. */
+const TURN_MS = 4 * HOUR;
+/** One job waits so long while others of its kind get done. */
+const OLD_MS = 24 * HOUR;
+/** The worker writes down every ten minutes that it is there. */
+const GONE_MS = HOUR / 2;
+/** So long the worker's word on an account counts. It asks again every hour at the latest, and a moment more until it gets to it. */
+export const WORD_MINUTES = 75;
+/** Work nobody waits for in a game: a report or an email may lie. */
+export const NOT_CONTENT = '^(report|outreach|idea|feedback|game_|ask|wish)';
+/** What the worker writes on a job that no account could take (it goes back to the queue). */
+export const PUT_OFF = (tx: Db) => tx`coalesce(error ILIKE 'waiting for an account%', false)`;
+
+/** The kinds of jobs that are one thing to a person. A kind that is not here is said by its own name. */
+const LINES: ReadonlyArray<{ key: string; name: string; kinds: readonly string[] }> = [
+  { key: 'new-questions', name: 'New questions', kinds: ['plan', 'make', 'quality_judge', 'fact_check', 'localize', 'locale_check'] },
+  { key: 'quality-reader', name: 'Quality Reader', kinds: ['quality_read'] },
+  { key: 'day-judge', name: 'Day Judge', kinds: ['day_judge'] },
+  { key: 'refused-answers', name: 'Refused answers', kinds: ['refusal_read'] },
+  { key: 'daily-types', name: 'Daily Challenges', kinds: ['types_judge', 'types_answer', 'types_facts', 'types_write', 'types_read'] },
+  { key: 'transfers', name: 'Transfer news', kinds: ['transfer_news', 'transfer_played'] },
+  { key: 'day-builder', name: 'Day Builder', kinds: ['round_plan', 'round_write', 'round_check', 'round_localize', 'round_locale_check'] },
+  { key: 'goals', name: 'Guess the Goal', kinds: ['goal_draw', 'goal_check', 'goal_facts', 'goal_read', 'goal_look'] },
+  { key: 'live-checks', name: 'Checks of live questions', kinds: ['content_check', 'content_repair', 'doubt_check'] },
+  { key: 'answer-tester', name: 'Answer Tester', kinds: ['answer_hunt'] },
+  { key: 'monday-show', name: 'Monday show', kinds: ['show_check'] },
+];
+const lineOf = (kind: string) => LINES.find((l) => l.kinds.includes(kind)) ?? { key: kind, name: `${kind[0]!.toUpperCase()}${kind.slice(1).replaceAll('_', ' ')}` };
+
+/** One kind of job. `words`: what the worker wrote lately on those no account could take. `plain`: the oldest of the others. */
+export interface KindRow { kind: string; waiting: number; oldest: Date; words: string[] | null; plain: Date | null; done: Date | null; running: number; failed: number }
+/** `atWork`: how many agents were at work in the last hour, on average, of `places`. `seen`: when the worker last said that it is there. */
+export interface Machine { places: number; limit: number; claimed: number; atWork: number; lastRun: Date | null; seen: Date | null }
+
+export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; machine: Machine }> {
+  // A job planned for later counts from its time on, one that an account put off since it was made. One whose question has moved on since is given to nobody.
+  const kinds = await tx<KindRow[]>`
+    WITH due AS (
+      SELECT j.kind, j.error, j.error_at, CASE WHEN ${PUT_OFF(tx)} THEN j.created_at ELSE greatest(j.created_at, j.not_before) END AS at,
+             ${PUT_OFF(tx)} AND j.error_at > ${now}::timestamptz - make_interval(mins => ${WORD_MINUTES}) AS said
+        FROM harness.jobs j JOIN harness.agents a ON a.slug = j.agent_slug AND a.status = 'active'
+       WHERE j.status = 'queued' AND j.kind !~ ${NOT_CONTENT} AND (j.not_before <= ${now} OR ${PUT_OFF(tx)})
+         AND (j.item_id IS NULL OR EXISTS (SELECT 1 FROM harness.items i WHERE i.id = j.item_id AND i.version = j.item_version))),
+    past AS (
+      SELECT kind, max(finished_at) FILTER (WHERE status = 'done') AS done, (count(*) FILTER (WHERE status = 'running'))::int AS running,
+             (count(*) FILTER (WHERE status = 'failed' AND finished_at > ${now}::timestamptz - interval '1 hour'))::int AS failed
+        FROM harness.jobs WHERE status = 'running' OR finished_at > ${now}::timestamptz - interval '30 days' GROUP BY 1)
+    SELECT d.kind, count(*)::int AS waiting, min(d.at) AS oldest, (array_agg(d.error ORDER BY d.error_at DESC) FILTER (WHERE d.said))[1:20] AS words, min(d.at) FILTER (WHERE d.said IS NOT TRUE) AS plain,
+           p.done, coalesce(p.running, 0) AS running, coalesce(p.failed, 0) AS failed
+      FROM due d LEFT JOIN past p ON p.kind = d.kind GROUP BY d.kind, p.done, p.running, p.failed ORDER BY d.kind`;
+  const [machine] = await tx<Machine[]>`
+    SELECT s.max_concurrent_runs AS places, s.daily_run_limit AS limit, coalesce((SELECT n FROM harness.daily_claims WHERE day = (${now}::timestamptz AT TIME ZONE 'Asia/Tbilisi')::date), 0)::int AS claimed,
+           (SELECT coalesce(sum(extract(epoch FROM least(coalesce(r.ended_at, r.started_at + interval '15 minutes'), ${now}) - greatest(r.started_at, ${now}::timestamptz - interval '1 hour'))) / 3600, 0)::float8
+              FROM harness.runs r WHERE r.started_at > ${now}::timestamptz - interval '2 hours' AND r.started_at <= ${now} AND coalesce(r.ended_at, r.started_at + interval '15 minutes') > ${now}::timestamptz - interval '1 hour') AS "atWork",
+           (SELECT max(started_at) FROM harness.runs) AS "lastRun", (SELECT max(seen_at) FROM harness.worker_skills) AS seen
+      FROM harness.settings s WHERE s.id`;
+  return { kinds, machine: machine! };
+}
+
+/**
+ * accounts: the AI accounts are used up, or have used the share this work may have. login: one has to log in again (the account's own
+ * alarm says it). turn: more urgent work goes first. nobody: none of its accounts may ever take it. fails: it is tried, and fails.
+ * stands: nothing explains it. worker, limit: nothing at all is done.
+ */
+export type StuckCause = 'accounts' | 'login' | 'turn' | 'nobody' | 'fails' | 'stands' | 'worker' | 'limit';
+export interface StuckLine { key: string; name: string; kinds: string[]; waiting: number; since: Date; cause: StuckCause; /** When an account can take it again, as near as can be told. */ backAt: Date | null; why: string }
+
+/** The account has room, only not for this. */
+const NOT_FOR_THIS = /would run on the writer's own model|of the writer's own make|: an? (codex|claude) account$/;
+const IS_BUSY = /: busy \(|is only busy/;
+
+/** Pure: when an account has room again for work the worker put off with these words. A share of the week grows by a hundredth in a hundredth of a week. */
+export function roomAt(part: string, seat: SeatRow | undefined, now: Date): Date | null {
+  const at = (iso: string | undefined | null) => { const ms = iso ? Date.parse(iso) : NaN; return Number.isFinite(ms) && ms > now.getTime() ? new Date(ms) : null; };
+  const blocked = /blocked until (\S+)/.exec(part);
+  if (blocked) return at(blocked[1]);
+  const window = /: (\w+) (?:limit reached|window at)/.exec(part);
+  if (window) return at(seat?.windows?.[window[1]!]?.resets_at);
+  const reset = at(seat?.windows?.seven_day?.resets_at);
+  const share = /share of the week is used \((\d+)% of (\d+)%\)/.exec(part);
+  if (!share || !seat || !reset) return reset;
+  const [used, may] = [Number(share[1]), Number(share[2])];
+  // Near the end of what the account may use at all the share grows no more: Claude's opens for the last day, GPT's with the new week.
+  const opens = seat.provider === 'claude' ? Math.max(now.getTime(), reset.getTime() - 24 * HOUR) : reset.getTime();
+  const grown = may >= seat.soft_pct - (seat.provider === 'claude' ? 10 : 15) ? opens : now.getTime() + ((Math.max(0, used - may) + 0.5) * WEEK) / 100;
+  return new Date(Math.min(grown, opens));
+}
+
+/** Pure: what the worker's words say of one job: why no account took it, whose accounts they are, and when the first has room again. */
+function readWord(word: string, seats: ReadonlyMap<string, SeatRow>, now: Date): { cause: 'accounts' | 'login' | 'turn' | 'nobody'; back: Date | null; makers: string[] } {
+  const parts = word.replace(/^waiting for an account(?: \(busy\))?:?\s*/i, '').split('; ').filter(Boolean);
+  if (parts.some((p) => IS_BUSY.test(p)) || /^waiting for an account \(busy\)/i.test(word)) return { cause: 'turn', back: null, makers: [] };
+  const seatOf = (part: string) => seats.get(part.split(': ')[0]!);
+  const full = parts.filter((p) => !NOT_FOR_THIS.test(p) && /share of the week|limit reached|window at|blocked until|reserved for Tato/.test(p));
+  const makers = [...new Set(full.flatMap((p) => { const s = seatOf(p); return s ? [AI_NAME[s.provider] ?? 'AI'] : []; }))].sort();
+  if (full.length && full.every((p) => seatOf(p)?.state === 'auth')) return { cause: 'login', back: null, makers };
+  // Without a reason for each account it is still an account it waits for.
+  if (full.length || !parts.length) {
+    const backs = full.filter((p) => seatOf(p)?.state !== 'auth').flatMap((p) => roomAt(p, seatOf(p), now) ?? []);
+    return { cause: 'accounts', back: backs.length ? new Date(Math.min(...backs.map((b) => b.getTime()))) : null, makers };
+  }
+  return { cause: 'nobody', back: null, makers };
+}
+
+const forHours = (ms: number): string => { const h = Math.floor(ms / HOUR); return h === 1 ? 'for an hour' : `for ${h} hours`; };
+const jobs = (n: number): string => `${n} ${n === 1 ? 'job' : 'jobs'}`;
+
+/** Pure: the work that waits and does not get done, one line for each thing a person knows by name. Nothing while HQ is paused: the caller says that. */
+export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: readonly SeatRow[], now: Date): StuckLine[] {
+  const since = (at: Date | null) => (at ? now.getTime() - at.getTime() : Infinity);
+  if (!kinds.length) return [];
+  const all = (cause: 'worker' | 'limit' | 'stands', why: string): StuckLine[] => [{
+    key: 'all', name: 'All agents', kinds: kinds.map((k) => k.kind), waiting: kinds.reduce((n, k) => n + k.waiting, 0), since: new Date(Math.min(...kinds.map((k) => k.oldest.getTime()))), cause, backAt: null, why,
+  }];
+  const waited = Math.max(...kinds.map((k) => since(k.oldest)));
+  if (m.claimed >= m.limit && waited > GONE_MS) return all('limit', `The agents have used all ${m.limit.toLocaleString('en-US')} runs of today and go on at 00:00. How many they may use is set in HQ`);
+  if (m.seen && since(m.seen) > GONE_MS && since(m.lastRun) > GONE_MS && waited > GONE_MS) return all('worker', `The worker has not been heard of ${since(m.seen) < HOUR ? 'for half an hour' : forHours(since(m.seen))}. Start it again on the HQ server`);
+
+  const seats = new Map(seatRows.map((s) => [s.id, s]));
+  const busy = m.atWork >= m.places / 2;
+  const found = kinds.flatMap((k): Array<{ k: KindRow; cause: StuckCause; back: Date | null; why: string }> => {
+    const quiet = k.running > 0 ? 0 : Math.min(since(k.oldest), since(k.done));
+    const old = since(k.oldest) > OLD_MS;
+    if (quiet <= QUIET_MS && !old) return [];
+    const words = (k.words ?? []).map((w) => readWord(w, seats, now));
+    const said = (cause: string) => words.filter((w) => w.cause === cause);
+    const names = [...new Set(words.flatMap((w) => w.makers))].sort().join(' and ') || 'an AI';
+    const nothing = quiet > QUIET_MS ? `Nothing was done ${forHours(quiet)}` : 'Others of its kind get done, the oldest does not';
+    const of = (cause: StuckCause, why: string, back: Date | null = null) => [{ k, cause, back, why }];
+    // Those no account was asked for yet, and all hands are full: they wait behind the others, whatever an account says of the rest.
+    const inLine = busy && k.plain !== null && since(k.plain) > QUIET_MS;
+    if (said('accounts').length && !inLine) {
+      const backs = said('accounts').flatMap((w) => (w.back ? [w.back.getTime()] : []));
+      return of('accounts', `${nothing}, it waits for ${names}`, backs.length ? new Date(Math.min(...backs)) : null);
+    }
+    if (said('login').length && !inLine) return of('login', `${nothing}, its ${names} account has to log in again`);
+    if (inLine || said('turn').length) return quiet > TURN_MS || old ? of('turn', `${nothing}: more urgent work goes first. If it stays so, let more agents work at once or give them another account`) : [];
+    if (words.length && !k.plain) return of('nobody', `${nothing}: none of its accounts may take it, or they are missing on the worker. Give its agent another account in HQ`);
+    if (k.failed > 0) return of('fails', `${nothing}: ${jobs(k.failed)} failed in the last hour. HQ → Agents shows the error`);
+    return of('stands', `${nothing}, although nothing keeps it. If it stays so, start the worker again on the HQ server`);
+  });
+
+  // The worker is there, and nobody started or was put off for an hour: one stop, not one for each kind.
+  if (since(m.lastRun) > QUIET_MS && !kinds.some((k) => k.words?.length) && found.some((f) => f.cause === 'stands')) return all('stands', 'No agent has started a job for an hour. Start the worker again on the HQ server');
+
+  const lines = new Map<string, StuckLine>();
+  for (const { k, cause, back, why } of found) {
+    const line = lineOf(k.kind);
+    // An account is said for all lines together, so it never hides what else is wrong with one.
+    const at = `${line.key}|${cause === 'accounts' ? 'accounts' : ''}`;
+    const had = lines.get(at);
+    if (!had) { lines.set(at, { key: line.key, name: line.name, kinds: [k.kind], waiting: k.waiting, since: k.oldest, cause, backAt: back, why }); continue; }
+    const first = k.oldest < had.since;
+    lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(first && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
+  }
+  return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime());
+}

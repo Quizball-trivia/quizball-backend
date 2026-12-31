@@ -129,52 +129,99 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`INSERT INTO sky_shot_questions (id, status, source, content, created_at) VALUES ('moon-a', 'ready', 'owner', '{"kind":"people","question":{"en":"Name a moon"},"answers":[]}', ${new Date('2099-02-01T00:00:00Z')})`;
     const at = async (iso: string) => { output.clearCache(); return (await output.board(new Date(iso))).outputs.find((o) => o.key === 'sky-shot-questions')!; };
     expect(await at('2099-03-10T12:00:00Z')).toMatchObject({ state: 'ok', lastAt: '2099-02-01T00:00:00.000Z' });
-    expect((await at('2099-03-12T11:00:00Z')).state).toBe('ok');
-    expect(await at('2099-03-12T13:00:00Z')).toMatchObject({ state: 'stopped', since: '2099-03-10T12:00:00.000Z' });
-    await noteSince(db.sql as never, 'short', [], new Date('2099-03-12T13:01:00Z'));
-    expect((await at('2099-03-12T13:02:00Z')).state).toBe('ok');
+    expect((await at('2099-03-11T12:30:00Z')).state).toBe('ok');
+    expect(await at('2099-03-11T13:30:00Z')).toMatchObject({ state: 'stopped', since: '2099-03-10T12:00:00.000Z' });
+    await noteSince(db.sql as never, 'short', [], new Date('2099-03-11T13:31:00Z'));
+    expect((await at('2099-03-11T13:32:00Z')).state).toBe('ok');
   });
+
+  const claude = async () => (await db.sql<Array<{ id: string }>>`SELECT id FROM harness.accounts WHERE provider = 'claude' AND status = 'active' AND NOT reserved_for_people ORDER BY id`).map((r) => r.id);
+  /** The worker is there, and an agent has just run. */
+  const atWork = async (last = '2099-03-10T11:50:00Z', seen = '2099-03-10T11:55:00Z') => {
+    await db.sql`DELETE FROM harness.runs`;
+    await db.sql`UPDATE harness.agents SET status = 'active'`;
+    await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker, status, started_at, ended_at) SELECT slug, provider, model, '1', 't', 'succeeded', ${new Date(last)}, ${new Date(new Date(last).getTime() + 60_000)} FROM harness.agents WHERE slug = 'content-planner'`;
+    await db.sql`DELETE FROM harness.worker_skills`;
+    await db.sql`INSERT INTO harness.worker_skills (skill, seen_at) VALUES ('moon', ${new Date(seen)})`;
+  };
+  const job = async (kind: string, slug: string, made: string, over: { from?: string; error?: string; wrote?: string; status?: string; done?: string } = {}) => {
+    const [item] = ITEM_JOBS.includes(kind) ? await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, version) SELECT mode, version, 'easy', '{}', 1 FROM harness.contracts LIMIT 1 RETURNING id` : [];
+    await db.sql`
+    INSERT INTO harness.jobs (kind, agent_slug, status, item_id, item_version, input, created_at, not_before, error, error_at, finished_at)
+    VALUES (${kind}, ${slug}, ${over.status ?? 'queued'}, ${item?.id ?? null}, ${item ? 1 : null}, '{"items":[],"round":1}', ${new Date(made)}, ${new Date(over.from ?? made)}, ${over.error ?? null}, ${over.wrote ? new Date(over.wrote) : null}, ${over.done ? new Date(over.done) : null})`;
+  };
+  const ITEM_JOBS = ['quality_judge', 'fact_check', 'localize', 'locale_check'];
 
   it('counts a planned job from its time on, and one that was put off since it was made', async () => {
-    const [agent] = await db.sql<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE status <> 'archived' LIMIT 1`;
-    await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug = ${agent!.slug}`;
-    await db.sql`DELETE FROM harness.runs`;
-    const job = (made: string, from: string, error: string | null) => db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at, not_before, error) VALUES ('refusal_read', ${agent!.slug}, 'queued', '{"items":[]}', ${new Date(made)}, ${new Date(from)}, ${error})`;
-    await job('2099-03-01T00:00:00Z', '2099-03-11T00:00:00Z', null);
-    expect((await one('pistas')).board.queues).toEqual([]);
-    await job('2099-03-01T00:00:00Z', '2099-03-10T11:00:00Z', null);
-    expect((await one('pistas')).board.queues).toEqual([]);
-    await job('2099-03-10T06:00:00Z', '2099-03-10T12:10:00Z', 'waiting for an account: moon-1: limit');
-    expect((await one('pistas')).board.queues).toMatchObject([{ agent: 'all', waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
+    await atWork();
+    const queues = async () => (await one('pistas')).board.queues;
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-01T00:00:00Z', { from: '2099-03-11T00:00:00Z' });
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-01T00:00:00Z', { from: '2099-03-10T11:20:00Z' });
     // One that failed for another reason waits for its next try, not for an account.
-    await job('2099-03-01T00:00:00Z', '2099-03-10T12:10:00Z', 'the page did not open');
-    expect((await one('pistas')).board.queues).toMatchObject([{ waiting: 2, since: '2099-03-10T06:00:00.000Z' }]);
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-01T00:00:00Z', { from: '2099-03-10T12:10:00Z', error: 'the page did not open' });
+    expect(await queues()).toEqual([]);
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-10T06:00:00Z', { from: '2099-03-10T12:10:00Z', error: 'waiting for an account: moon-1: blocked until 2099-03-10T13:00:00Z', wrote: '2099-03-10T11:10:00Z' });
+    expect(await queues()).toMatchObject([{ agent: 'refused-answers', waiting: 2, since: '2099-03-10T06:00:00.000Z', cause: 'accounts', backAt: '2099-03-10T13:00:00.000Z', kinds: ['refusal_read'] }]);
+    // Written more than an hour and a quarter ago, the word says nothing of now.
+    await db.sql`UPDATE harness.jobs SET error_at = ${new Date('2099-03-10T10:40:00Z')} WHERE error_at IS NOT NULL`;
+    expect(await queues()).toMatchObject([{ agent: 'refused-answers', cause: 'stands' }]);
+    await job('refusal_read', 'refusal-reader-claude', '2099-03-10T09:00:00Z', { status: 'done', done: '2099-03-10T11:10:00Z' });
+    expect(await queues()).toEqual([]);
   });
 
-  it('says in plain words that the refused answers are not read while GPT is free, once, and until one is read', async () => {
-    await db.sql`UPDATE harness.accounts SET state = 'ok', blocked_until = NULL, windows = '{}', status = 'active'`;
-    await db.sql`UPDATE harness.agents SET status = 'active' WHERE slug LIKE 'refusal-reader-%'`;
-    await db.sql`DELETE FROM harness.runs`;
-    await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker, status, started_at) SELECT slug, provider, model, '1', 't', 'succeeded', ${new Date('2099-03-10T11:59:00Z')} FROM harness.agents WHERE slug = 'content-planner'`;
-    const [{ ids }] = await db.sql<[{ ids: string[] }]>`SELECT array_agg(id) AS ids FROM harness.accounts WHERE provider = 'claude'`;
-    const said = `waiting for an account: ${ids.map((id) => `${id}: its share of the week is used (61% of 58%)`).join('; ')}`;
-    const job = (status: string, finished: Date | null, slug = 'refusal-reader-claude', wrote = new Date('2099-03-10T11:10:00Z')) => db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at, not_before, finished_at, error, error_at) VALUES ('refusal_read', ${slug}, ${status}, '{"items":[]}', ${new Date('2099-03-08T06:00:00Z')}, ${new Date('2099-03-10T12:30:00Z')}, ${finished}, ${status === 'queued' ? said : null}, ${wrote})`;
-    await job('queued', null); await job('queued', null); await job('done', new Date('2099-03-10T08:50:00Z'), 'refusal-reader-codex');
+  it('leaves out work that nobody would be given: of an agent that is switched off, and of a question that has moved on', async () => {
+    await atWork();
+    await db.sql`UPDATE harness.agents SET status = 'paused' WHERE slug = 'refusal-reader-codex'`;
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-10T06:00:00Z');
+    await job('fact_check', 'fact-checker', '2099-03-10T06:00:00Z');
+    await db.sql`UPDATE harness.items SET version = 3 WHERE id IN (SELECT item_id FROM harness.jobs)`;
+    expect((await one('pistas')).board.queues).toEqual([]);
+    await db.sql`UPDATE harness.jobs SET item_version = 3 WHERE kind = 'fact_check'`;
+    expect((await one('pistas')).board.queues).toMatchObject([{ agent: 'new-questions', kinds: ['fact_check'] }]);
+  });
+
+  it('on a day all accounts are at their share says one thing for all the work that waits, in HQ and to the watch', async () => {
+    await atWork();
+    const ids = await claude();
+    const reset = '2099-03-13T00:00:00Z';
+    await db.sql`UPDATE harness.accounts SET state = 'ok', blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.61, resets_at: reset, seen_at: '2099-03-10T11:50:00Z' } })}`;
+    const error = `waiting for an account: ${ids.map((id) => `${id}: its share of the week is used (61% of 58%)`).join('; ')}`;
+    for (const [kind, slug] of [['refusal_read', 'refusal-reader-claude'], ['quality_judge', 'quality-judge'], ['localize', 'localizer'], ['transfer_news', 'transfer-scout']] as const) await job(kind, slug, '2099-03-10T08:00:00Z', { from: '2099-03-10T12:30:00Z', error, wrote: '2099-03-10T11:40:00Z' });
     const { board } = await one('pistas');
-    expect(board.queues).toEqual([{ agent: 'refusal-reader-codex', name: 'Refused answers', waiting: 2, since: '2099-03-08T06:00:00.000Z', why: 'Nothing was read for 3 hours, they wait for a Claude account', plain: 'Nothing was read for 3 hours, they wait for a Claude account' }]);
-    expect(board.alarms.filter((a) => a.key.startsWith('queue:'))).toEqual([expect.objectContaining({ key: 'queue:refusal-reader-codex', level: 'orange', text: 'Refused answers: 2 jobs wait, the oldest since 8 Mar 10:00. Nothing was read for 3 hours, they wait for a Claude account' })]);
-    expect(JSON.stringify(board.queues)).not.toContain(ids[0]);
-    // An hour and more later nobody asked again: the word is too old, and the accounts themselves say that they have room.
-    await db.sql`UPDATE harness.jobs SET error_at = ${new Date('2099-03-10T10:40:00Z')} WHERE status = 'queued'`;
-    await db.sql`UPDATE harness.jobs SET error_at = NULL WHERE id = (SELECT id FROM harness.jobs WHERE status = 'queued' LIMIT 1)`;
-    expect((await one('pistas')).board.queues[0]!.why).toMatch(/^Claude has read nothing for \d+ hours, although its account is free$/);
-    await db.sql`UPDATE harness.jobs SET error_at = ${new Date('2099-03-10T11:10:00Z')} WHERE status = 'queued'`;
-    await job('done', new Date('2099-03-10T11:30:00Z'), 'refusal-reader-codex');
-    // (Two days old, the waiting ones are still said by themselves, as before.)
-    expect((await one('pistas')).board.queues.map((q) => [q.agent, /Nothing was read/.test(q.why)])).toEqual([['refusal-reader-claude', false]]);
+    expect(board.queues.map((q) => q.cause)).toEqual(['accounts', 'accounts', 'accounts']);
+    const about = board.alarms.filter((a) => /^(accounts|seat:|queue:)/.test(a.key));
+    expect(about.map((a) => [a.key, a.level])).toEqual([['accounts', 'orange']]);
+    expect(about[0]!.text).toMatch(/^AI accounts are used up, or have used their share of the week\. 3 kinds of work wait: .*New questions \(2 jobs since 10 Mar 12:00\).* The first goes on by itself about 10 Mar 21:52\./);
+    const mock = vi.spyOn(output, 'board').mockResolvedValue({ ...board, notRead: [] });
+    try {
+      const told = (await output.alarms()).alarms.filter((a) => a.key === 'accounts');
+      expect(told).toHaveLength(1);
+      expect(ids.some((id) => told[0]!.text.includes(id))).toBe(false);
+    } finally { mock.mockRestore(); }
   });
 
-  it('says how many finished questions nobody could look at, once they wait for two hours', async () => {
+  it('while all agents are at work the lines behind them wait in silence for four hours', async () => {
+    await atWork();
+    await db.sql`UPDATE harness.settings SET max_concurrent_runs = 4`;
+    await db.sql`INSERT INTO harness.runs (agent_slug, provider, model, prompt_version, worker, status, started_at, ended_at) SELECT 'content-planner', 'claude', 'x', '1', 't', 'succeeded', t, t + interval '10 minutes' FROM generate_series(${new Date('2099-03-10T11:00:00Z')}::timestamptz, ${new Date('2099-03-10T11:50:00Z')}::timestamptz, interval '10 minutes') t, generate_series(1, 3)`;
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-10T09:00:00Z');
+    expect((await one('pistas')).board.queues).toEqual([]);
+    await db.sql`UPDATE harness.jobs SET created_at = ${new Date('2099-03-10T07:30:00Z')}, not_before = ${new Date('2099-03-10T07:30:00Z')}`;
+    expect((await one('pistas')).board.queues).toMatchObject([{ agent: 'refused-answers', cause: 'turn' }]);
+  });
+
+  it('says in one line that the worker is gone, or that the runs of the day are used', async () => {
+    await atWork('2099-03-10T10:30:00Z', '2099-03-10T10:40:00Z');
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-10T11:00:00Z'); await job('localize', 'localizer', '2099-03-10T11:10:00Z');
+    const said = async () => (await one('pistas')).board.alarms.filter((a) => a.key.startsWith('queue:'));
+    expect(await said()).toMatchObject([{ key: 'queue:all', level: 'red', text: expect.stringContaining('The worker has not been heard of for an hour') }]);
+    await atWork();
+    await db.sql`UPDATE harness.settings SET daily_run_limit = 7`;
+    await db.sql`INSERT INTO harness.daily_claims (day, n) VALUES ('2099-03-10', 7) ON CONFLICT (day) DO UPDATE SET n = 7`;
+    expect(await said()).toMatchObject([{ key: 'queue:all', level: 'orange', text: expect.stringContaining('all 7 runs of today') }]);
+  });
+
+  it('says how many finished questions nobody could look at, once they wait for an hour', async () => {
     const item = async (stage: string, failed: string[]) => {
       const [i] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, stage) VALUES ('classic', 1, 'easy', '{}', ${stage}) RETURNING id`;
       for (const at of failed) await db.sql`INSERT INTO harness.events (type, level, message, item_id, created_at) VALUES ('last_look_failed', 'warn', 'limit', ${i!.id}, ${new Date(at)})`;
@@ -185,7 +232,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     const [draft] = await db.sql<Array<{ id: string }>>`INSERT INTO questions (type, difficulty, status, prompt, category_id) SELECT 'mcq_single', 'easy', 'draft', '{"en":"Which bell?"}', id FROM categories LIMIT 1 RETURNING id`;
     await item('approved', ['2099-03-09T00:00:00Z']);
     await db.sql`UPDATE harness.items SET question_id = ${draft!.id} WHERE stage = 'approved' AND id IN (SELECT item_id FROM harness.events WHERE type = 'last_look_failed' AND created_at = '2099-03-09T00:00:00Z')`;
-    await item('localized', ['2099-03-10T10:30:00Z', '2099-03-10T10:40:00Z']);
+    await item('localized', ['2099-03-10T11:10:00Z', '2099-03-10T11:20:00Z']);
     expect((await one('pistas')).board.queues).toEqual([]);
     await item('localized', ['2099-03-10T09:00:00Z', '2099-03-10T11:00:00Z']);
     const { board } = await one('pistas');
@@ -418,7 +465,8 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at) VALUES ('refusal_read', ${agent!.slug}, 'queued', '{"items":[]}', ${new Date('2099-03-09T10:00:00Z')})`;
     const { board } = await one('pistas');
     expect(board.seats.find((s) => s.id === agent!.account)).toMatchObject({ state: 'empty', since: '2099-03-09T12:00:00.000Z', backAt: '2099-03-12T22:02:00.000Z', waiting: 1 });
-    expect(board.alarms.find((a) => a.key.startsWith('seat:') && a.text.includes('Back 13 Mar 02:02'))?.text).toContain('Back 13 Mar 02:02. 1 job waits.');
+    // One that fills again by itself is said with the work that waits for it.
+    expect(board.alarms.some((a) => a.key.startsWith('seat:'))).toBe(false);
   });
 
   it('new questions Claude checked alone while GPT had no login are one alarm, gone when it is back', async () => {

@@ -95,6 +95,7 @@ export class NameHolders {
 
   /** The holders of the text with this number. */
   *at(id: number): IterableIterator<number> {
+    if (id < 0) return;
     yield this.first[id];
     for (let link = this.chain[id]; link !== -1; link = this.next[link]) yield this.holders[link];
   }
@@ -112,6 +113,9 @@ export class NameHolders {
   }
 
   has(key: string): boolean { return this.idOf(key) >= 0; }
+
+  /** How many texts there are. */
+  get size(): number { return this.texts.size; }
 
   /** Every text, in the order they were added. */
   *keys(): IterableIterator<string> {

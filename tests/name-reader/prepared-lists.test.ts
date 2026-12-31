@@ -31,12 +31,12 @@ describe('names read ahead', () => {
   it('let others work meanwhile, and take no harm from a question asked too early', async () => {
     const list = nameList(entries, { people: true });
     let turns = 0;
-    const beat = setInterval(() => { turns += 1; }, 0);
+    const beat = () => { turns += 1; if (list.index === undefined || turns < 2) setImmediate(beat); };
+    setImmediate(beat);
     const work = prepareNames(list);
     const early = readName(list, 'Zorben Varnik', NAMES);
     const built = list.index;
     await work;
-    clearInterval(beat);
     expect(turns).toBeGreaterThan(1);
     expect(list.index).toBe(built);
     expect(readName(list, 'Zorben Varnik', NAMES)).toEqual(early);

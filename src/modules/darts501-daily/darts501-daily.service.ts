@@ -240,8 +240,15 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
     const run = await deps.repo.getRun(player, dayId);
     const day = closed ?? (run?.state.done ? (await deps.content()).get(dayId) : null);
     if (!run || !day || run.content_version !== day.contentVersion || run.state.k === 0) return null;
-    await readNames(day);
-    const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, new Set(), D501.start, text, null);
+    const judge = (unread?: () => never) => readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true, unread }, new Set(), D501.start, text, null);
+    let read: ReturnType<typeof judge>;
+    try {
+      read = judge(() => { throw new LoadFirst(() => readNames(day)); });
+    } catch (error) {
+      if (!(error instanceof LoadFirst)) throw error;
+      await error.load();
+      read = judge();
+    }
     if (!read.free && read.value !== null) return null;
     return { runId: run.id, refusal: { release: day.category.release, subject: day.category.id, resolvedPid: read.eid } };
   }

@@ -32,7 +32,7 @@ import { squadSpinRepo } from '../squad-spin/squad-spin.repo.js';
 import { resolveSquadSpinAnswer } from '../squad-spin/squad-spin.resolver.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
-import { judge as judgeTenable } from '../tenable/tenable.identify.js';
+import { judge as judgeTenable, prepareBoard } from '../tenable/tenable.identify.js';
 import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
 import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
@@ -154,6 +154,7 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
   async question(category) {
     const [directory, coverage] = await Promise.all([tenableDirectories.get('player', category.release), darts501Coverage.get(category.coverage)]);
     const board = { directory, coverage, entries: entriesOf(category) };
+    await prepareBoard(directory, board.entries, () => [...board.entries.keys()]);
     const nameOf = (eid: string | null) => (eid ? directory.entity(eid)?.name ?? null : null);
     const best = [...category.entries].sort((a, b) => (directory.entity(b.eid)?.fame ?? 0) - (directory.entity(a.eid)?.fame ?? 0));
     return {

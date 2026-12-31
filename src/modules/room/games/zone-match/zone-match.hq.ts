@@ -245,7 +245,8 @@ export const kickOffHq = {
     if (!row) throw new NotFoundError('No such Kick Off question');
     if (changed) zoneCategoryCatalog.forget();
     // `revision`: what it is now, so that whoever switched it can turn exactly that back.
-    return { id, enabled, revision: now! };
+    // `changed` false: somebody had switched it already, so there is nothing of this person's to turn back.
+    return { id, enabled, revision: now!, changed: changed === true };
   },
 };
 

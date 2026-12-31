@@ -111,24 +111,40 @@ const shownAs = (c: Copy & { unit?: Text }): string => {
   return JSON.stringify([cut(c.prompt?.en), c.options?.length ? c.options.map((o, i) => [cut(o.en), i === c.correctIndex ? 'right' : 'wrong']) : [[cut(`${c.value ?? ''} ${c.unit?.en ?? ''}`), 'right']]]);
 };
 
-/** The copies a person called good as they read now: kept here or against the checkers by their hash, or marked Good in HQ with the same English on the screen. */
-async function calledGood(db: Db, rows: readonly Row[]): Promise<Set<string>> {
-  if (rows.length === 0) return new Set();
+/** What keeps a copy in the game, and whose word it is. kept: here · person: against the checkers or by hand · good: a Good mark in HQ. */
+export interface Protection { how: 'kept' | 'person' | 'good'; by: string }
+/** A change this shortly before a mark may have been written after it: the log has the time a change began. */
+const MARK_MINUTES = 10;
+/**
+ * The copies a person called good as they read now, in every language. What was kept has the hash of its version. A Good mark
+ * has none: with no entry in the log of the copy since, it is as it was; marked with another English, it is another one. In
+ * between nobody knows what else was changed: `ask`, then it does not go out by itself, and the daily check reads it.
+ */
+async function calledGood(db: Db, rows: readonly Row[]): Promise<{ safe: Map<string, Protection>; ask: Set<string> }> {
+  const safe = new Map<string, Protection>();
+  const ask = new Set<string>();
+  if (rows.length === 0) return { safe, ask };
   const ids = rows.map((r) => r.item_id);
   const by = new Map(rows.map((r) => [r.item_id, r.copy]));
-  const marks = await db<Array<{ item_id: string; title: string; lines: Array<{ text: string; mark: string | null }> }>>`SELECT item_id, title, lines FROM harness.content_marks WHERE shelf = 'kickoff' AND mark = 'good' AND item_id = ANY(${ids}::text[])`;
-  const kept = await db<Array<{ item_id: string; hash: string }>>`
-    SELECT item_id, content_hash AS hash FROM content_checks WHERE game = ${GAME} AND checker = 'person' AND verdict = 'ok' AND item_id = ANY(${ids}::text[])
-    UNION ALL SELECT item_id, kept_hash FROM harness.kick_off_copies WHERE kept_hash IS NOT NULL AND item_id = ANY(${ids}::text[])`;
-  return new Set([
-    ...marks.filter((m) => JSON.stringify([m.title.trim(), m.lines.map((l) => [l.text.trim(), l.mark])]) === shownAs(by.get(m.item_id)!)).map((m) => m.item_id),
-    ...kept.filter((k) => contentHash(by.get(k.item_id)!) === k.hash).map((k) => k.item_id),
-  ]);
+  const marks = await db<Array<{ item_id: string; member: string; title: string; lines: Array<{ text: string; mark: string | null }>; quiet: boolean }>>`
+    SELECT m.item_id, m.member, m.title, m.lines,
+           NOT EXISTS (SELECT 1 FROM content_changes c WHERE c.game = ${GAME} AND c.item_id = m.item_id AND c.at > m.marked_at - make_interval(mins => ${MARK_MINUTES})) AS quiet
+      FROM harness.content_marks m WHERE m.shelf = 'kickoff' AND m.mark = 'good' AND m.item_id = ANY(${ids}::text[]) ORDER BY m.marked_at`;
+  for (const m of marks) {
+    if (JSON.stringify([m.title.trim(), m.lines.map((l) => [l.text.trim(), l.mark])]) !== shownAs(by.get(m.item_id)!)) continue;
+    if (m.quiet) safe.set(m.item_id, { how: 'good', by: m.member }); else ask.add(m.item_id);
+  }
+  const kept = await db<Array<{ item_id: string; hash: string; how: 'person' | 'kept'; by: string | null }>>`
+    SELECT item_id, content_hash AS hash, 'person' AS how, substring(note FROM '^(?:Kept|Put back) by (.*?)(?: against the checkers)?$') AS by FROM content_checks WHERE game = ${GAME} AND checker = 'person' AND verdict = 'ok' AND item_id = ANY(${ids}::text[])
+    UNION ALL SELECT item_id, kept_hash, 'kept', kept_by FROM harness.kick_off_copies WHERE kept_hash IS NOT NULL AND item_id = ANY(${ids}::text[]) ORDER BY how DESC`;
+  // What was kept here comes last: that is the word somebody can take back.
+  for (const k of kept) if (contentHash(by.get(k.item_id)!) === k.hash) safe.set(k.item_id, { how: k.how, by: k.by ?? 'A person' });
+  for (const id of safe.keys()) ask.delete(id);
+  return { safe, ask };
 }
 
-/** Switches these off, read again under the lock of every Kick Off publisher; what somebody writes just then waits for the next round. Returns how many went, and how many there was no room for. */
+/** Switches these off, read again under the lock of every Kick Off publisher (the caller holds it); what somebody writes just then waits for the next round. Returns how many went, and how many there was no room for. */
 async function switchOff(tx: Db, ids: readonly string[]): Promise<{ off: string[]; more: number }> {
-  await takePublishLock(tx);
   const questions = (await tx<Array<{ id: string }>>`SELECT DISTINCT question_id::text AS id FROM harness.kick_off_copies WHERE question_id IS NOT NULL AND item_id = ANY(${ids as string[]}::text[])`).map((r) => r.id);
   // Never waited for: a script may hold one of them and want the lock we have.
   const held = new Set((await tx<Array<{ id: string }>>`SELECT id::text AS id FROM questions WHERE id = ANY(${questions}::uuid[]) ORDER BY id FOR SHARE SKIP LOCKED`).map((r) => r.id));
@@ -137,7 +153,7 @@ async function switchOff(tx: Db, ids: readonly string[]): Promise<{ off: string[
     .filter((r) => (r.status === null || held.has(r.question_id!)) && (!r.answers || answers.has(r.question_id!))).map(row);
   await holdMarks(tx);
   const good = await calledGood(tx, all);
-  const go = all.flatMap((r) => { const d = differs(r.here ? r.bank : null, r.copy); return d && TAKES_OFF.includes(d.found) && !good.has(r.item_id) ? [{ id: r.item_id, says: d.says }] : []; });
+  const go = all.flatMap((r) => { const d = differs(r.here ? r.bank : null, r.copy); return d && TAKES_OFF.includes(d.found) && !good.safe.has(r.item_id) && !good.ask.has(r.item_id) ? [{ id: r.item_id, says: d.says }] : []; });
   const most = Number(await setting(tx, 'copies.most') ?? MOST);
   const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM content_changes WHERE game = ${GAME} AND actor = ${COPIES_ACTOR} AND action = 'switched_off' AND at > now() - interval '24 hours'
     AND at > coalesce((SELECT least((value #>> '{}')::timestamptz, updated_at) FROM harness.policies WHERE key = 'copies.count_from' AND value #>> '{}' <> ''), '-infinity')`;
@@ -173,7 +189,7 @@ async function changedSince(tx: Db, from: string, after: string, found: boolean)
     await tx<Array<{ id: string }>>`WITH a AS MATERIALIZED (SELECT question_id FROM question_payloads WHERE updated_at >= ${from}::text::timestamptz)
       SELECT c.item_id AS id FROM a JOIN harness.kick_off_copies c ON c.question_id = a.question_id WHERE c.item_id COLLATE "C" > ${after} ORDER BY c.item_id COLLATE "C" LIMIT ${PAGE}`,
     await tx<Array<{ id: string }>>`SELECT item_id AS id FROM content_changes WHERE game = ${GAME} AND at >= ${from}::text::timestamptz AND action IN ('added', 'switched_on', 'rewritten') AND item_id COLLATE "C" > ${after} GROUP BY item_id ORDER BY item_id COLLATE "C" LIMIT ${PAGE}`,
-    found ? await tx<Array<{ id: string }>>`SELECT item_id AS id FROM harness.kick_off_copies WHERE found IN ('gone', 'off', 'answer') AND off_at IS NULL AND NOT kept AND item_id COLLATE "C" > ${after} ORDER BY item_id COLLATE "C" LIMIT ${PAGE}` : [],
+    found ? await tx<Array<{ id: string }>>`SELECT item_id AS id FROM harness.kick_off_copies WHERE found IN ('gone', 'off', 'answer') AND off_at IS NULL AND NOT kept AND NOT ask AND item_id COLLATE "C" > ${after} ORDER BY item_id COLLATE "C" LIMIT ${PAGE}` : [],
   ];
   const all = [...new Set(lists.flatMap((l) => l.map((r) => r.id)))].sort((a, b) => (a < b ? -1 : 1));
   return { ids: all.slice(0, PAGE), last: all.length <= PAGE && lists.every((l) => l.length < PAGE) };
@@ -202,6 +218,8 @@ async function page(now: Date, turn: string, swept: boolean): Promise<{ looked: 
     const night = here.toISOString().slice(0, 10);
     const due = !state.walk || (state.walk.done && state.walk.night !== night && here.getUTCHours() >= NIGHT.from && here.getUTCHours() < NIGHT.to);
     if (due) state.walk = { night, after: '', done: false };
+    // One order for everybody: this lock first, then the rows of the comparison. (Whoever keeps a copy holds it and wants its row.)
+    await takePublishLock(tx);
     if (due) await link(tx, null);
 
     // What changed comes first; then the walk goes on. (Before the first walk everything is new, and the walk brings it.)
@@ -229,11 +247,11 @@ async function page(now: Date, turn: string, swept: boolean): Promise<{ looked: 
     const out = said.filter(({ d }) => d && TAKES_OFF.includes(d.found)).map(({ r }) => r);
     const good = await calledGood(tx, out);
     if (rows.length) await tx`
-      UPDATE harness.kick_off_copies c SET found = x.found, says = x.says, languages = x.languages, kept = x.kept, content_hash = x.hash, seen_at = now(), off_at = NULL,
+      UPDATE harness.kick_off_copies c SET found = x.found, says = x.says, languages = x.languages, kept = x.kept, ask = x.ask, content_hash = x.hash, seen_at = now(), off_at = NULL,
              found_at = CASE WHEN x.found IS NULL THEN NULL WHEN (c.found, c.says, c.content_hash) IS NOT DISTINCT FROM (x.found, x.says, x.hash) THEN c.found_at ELSE now() END
-        FROM jsonb_to_recordset(${tx.json(said.map(({ r, d }) => ({ item_id: r.item_id, found: d?.found ?? null, says: d?.says ?? null, languages: d?.languages ?? [], kept: good.has(r.item_id), hash: contentHash(r.copy) })) as never)}::jsonb)
-          AS x(item_id text, found text, says text, languages text[], kept boolean, hash text) WHERE c.item_id = x.item_id`;
-    const go = mode === 'on' ? out.filter((r) => !good.has(r.item_id)).map((r) => r.item_id) : [];
+        FROM jsonb_to_recordset(${tx.json(said.map(({ r, d }) => ({ item_id: r.item_id, found: d?.found ?? null, says: d?.says ?? null, languages: d?.languages ?? [], kept: good.safe.has(r.item_id), ask: good.ask.has(r.item_id), hash: contentHash(r.copy) })) as never)}::jsonb)
+          AS x(item_id text, found text, says text, languages text[], kept boolean, ask boolean, hash text) WHERE c.item_id = x.item_id`;
+    const go = mode === 'on' ? out.filter((r) => !good.safe.has(r.item_id) && !good.ask.has(r.item_id)).map((r) => r.item_id) : [];
     const { off, more } = go.length ? await switchOff(tx, go) : { off: [], more: 0 };
     if (more > 0) {
       state.stopped = { at: clock, off: off.length, more };
@@ -281,11 +299,11 @@ export const kickOffCopies = {
     const live = db`harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled`;
     const [state, counts, [{ off24 }], [{ looked, all }], rows] = [
       ((await setting(db, STATE)) as State | undefined) ?? {},
-      await db<Array<{ found: string; kept: boolean; n: number }>>`SELECT CASE WHEN c.question_id IS NULL AND NOT c.of_bank THEN 'alone' WHEN c.seen_at IS NULL THEN 'not looked at yet' ELSE coalesce(c.found, 'same') END AS found, c.kept, count(*)::int AS n FROM ${live} GROUP BY 1, 2 ORDER BY 1, 2`,
+      await db<Array<{ found: string; kept: boolean; ask: boolean; n: number }>>`SELECT CASE WHEN c.question_id IS NULL AND NOT c.of_bank THEN 'alone' WHEN c.seen_at IS NULL THEN 'not looked at yet' ELSE coalesce(c.found, 'same') END AS found, c.kept, c.ask, count(*)::int AS n FROM ${live} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`,
       await db<[{ off24: number }]>`SELECT count(*)::int AS off24 FROM content_changes WHERE game = ${GAME} AND actor = ${COPIES_ACTOR} AND action = 'switched_off' AND at > now() - interval '24 hours'`,
       await db<[{ looked: number; all: number }]>`SELECT (count(*) FILTER (WHERE c.item_id <= coalesce((SELECT value->'walk'->>'after' FROM harness.policies WHERE key = ${STATE}), '')))::int AS looked, count(*)::int AS all FROM ${live} WHERE c.question_id IS NOT NULL OR c.of_bank`,
-      found ? await db<Array<{ item_id: string; question_id: string | null; found: Found | null; says: string | null; languages: string[]; kept: boolean; found_at: Date | null; status: string | null; prompt: Text | null; options: Bank['options']; payload: Copy }>>`
-        SELECT c.item_id, c.question_id::text AS question_id, c.found, c.says, c.languages, c.kept, c.found_at, q.status, q.prompt, CASE WHEN jsonb_typeof(qp.payload->'options') = 'array' THEN qp.payload->'options' END AS options, p.payload
+      found ? await db<Array<{ item_id: string; question_id: string | null; found: Found | null; says: string | null; languages: string[]; kept: boolean; ask: boolean; found_at: Date | null; status: string | null; prompt: Text | null; options: Bank['options']; payload: Copy }>>`
+        SELECT c.item_id, c.question_id::text AS question_id, c.found, c.says, c.languages, c.kept, c.ask, c.found_at, q.status, q.prompt, CASE WHEN jsonb_typeof(qp.payload->'options') = 'array' THEN qp.payload->'options' END AS options, p.payload
           FROM ${live} LEFT JOIN questions q ON q.id = c.question_id LEFT JOIN question_payloads qp ON qp.question_id = q.id
          WHERE ${found === 'alone' ? db`c.question_id IS NULL AND NOT c.of_bank` : db`c.found = ${found}`} AND c.item_id > ${after} ORDER BY c.item_id LIMIT ${limit}` : [],
     ] as const;
@@ -294,9 +312,9 @@ export const kickOffCopies = {
       counting,
       says: !counting ? `All ${all} copies looked at` : state.walk ? `Still counting: ${looked} of ${all} copies looked at` : 'Nothing counted yet',
       mode: (await setting(db, 'copies.mode')) ?? 'off', most: Number(await setting(db, 'copies.most') ?? MOST), markedAt: state.mark ?? null, walk: state.walk ?? null, stopped: state.stopped ?? null, off24,
-      counts: counts.map((c) => ({ found: c.found, kept: c.kept, n: c.n })),
+      counts: counts.map((c) => ({ found: c.found, kept: c.kept, ask: c.ask, n: c.n })),
       copies: rows.map((r) => ({
-        id: r.item_id, questionId: r.question_id, found: r.found, says: r.says, languages: r.languages, kept: r.kept, foundAt: r.found_at?.toISOString() ?? null, question: r.payload.prompt?.en ?? '',
+        id: r.item_id, questionId: r.question_id, found: r.found, says: r.says, languages: r.languages, kept: r.kept, ask: r.ask, foundAt: r.found_at?.toISOString() ?? null, question: r.payload.prompt?.en ?? '',
         texts: r.status !== null && r.prompt ? textsApart({ status: r.status, prompt: r.prompt, options: r.options }, r.payload) : [],
       })),
       next: rows.length === limit ? rows.at(-1)!.item_id : null,
@@ -312,17 +330,19 @@ export const kickOffCopies = {
        WHERE p.game = ${GAME} AND p.item_id = ${id}`;
     if (!r) throw new NotFoundError('This copy is no longer there');
     const [{ mine }] = await sql<[{ mine: string | null }]>`SELECT (SELECT kept_hash FROM harness.kick_off_copies WHERE item_id = ${id}) AS mine`;
+    const { safe } = await calledGood(sql, [row(r)]);
     const { prompt, options, correctIndex, value, unit } = r.payload as Copy & { unit?: Text };
     const hash = contentHash(r.payload);
     return {
-      id, enabled: r.enabled, hash, revision: r.rev, /** Kept here, in this very version. */ kept: mine === hash,
+      id, enabled: r.enabled, hash, revision: r.rev, /** Kept here, in this very version: that can be taken back. */ kept: mine === hash,
+      /** What keeps it in the game now, and whose word that is: here, or anywhere else in HQ. */ protection: safe.get(id) ?? null,
       bank: r.status === null ? null : { status: r.status, prompt: r.prompt ?? {}, options: (r.options ?? []).map((o) => ({ text: o.text ?? {}, right: Boolean(o.is_correct) })) },
       copy: { prompt: prompt ?? {}, options: (options ?? []).map((text, i) => ({ text, right: i === correctIndex })), value: value ?? null, unit: unit ?? {} },
     };
   },
 
   /** A person keeps the copy as it was on the screen, or takes that back. It holds for that version alone: rewritten, it is judged anew. */
-  async keep(id: string, { hash, keep }: KeepCopyBody, by: string): Promise<{ id: string; kept: boolean }> {
+  async keep(id: string, { hash, keep }: KeepCopyBody, by: string): Promise<{ id: string; kept: boolean; protection: Protection | null }> {
     return await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT set_config('lock_timeout', '5s', true)`;
@@ -335,9 +355,9 @@ export const kickOffCopies = {
       const [c] = await tx`UPDATE harness.kick_off_copies SET kept_hash = ${keep ? hash : null}, kept_by = ${keep ? by.slice(0, 120) : null}, kept_at = ${keep ? tx`now()` : null} WHERE item_id = ${id} RETURNING item_id`;
       if (!c) throw new NotFoundError('This copy was not compared yet');
       const good = await calledGood(tx, [row({ item_id: id, question_id: null, status: null, prompt: null, options: null, payload: p.payload })]);
-      await tx`UPDATE harness.kick_off_copies SET kept = ${good.has(id)} WHERE item_id = ${id}`;
-      return { id, kept: keep };
-    }) as { id: string; kept: boolean };
+      await tx`UPDATE harness.kick_off_copies SET kept = ${good.safe.has(id)}, ask = ${good.ask.has(id)} AND coalesce(found = ANY(${TAKES_OFF as string[]}::text[]), false) WHERE item_id = ${id}`;
+      return { id, kept: keep, protection: good.safe.get(id) ?? null };
+    }) as { id: string; kept: boolean; protection: Protection | null };
   },
 
   /** What HQ and Telegram say once it has switched itself off, until a person switches it on again. */

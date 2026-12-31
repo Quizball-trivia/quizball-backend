@@ -15,6 +15,8 @@ CREATE TABLE harness.kick_off_copies (
   languages    text[] NOT NULL DEFAULT '{}',
   -- a person called this copy good as it reads: it stays, whatever was found
   kept         boolean NOT NULL DEFAULT false,
+  -- it has a Good mark, and nobody knows whether that was about this very version: it does not go out, the daily check reads it
+  ask          boolean NOT NULL DEFAULT false,
   -- of the copy as it was compared (content-checks.ts, contentHash)
   content_hash text,
   found_at     timestamptz,

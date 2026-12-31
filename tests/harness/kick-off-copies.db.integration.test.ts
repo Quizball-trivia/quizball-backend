@@ -185,6 +185,7 @@ describe.skipIf(!url)('the round of Kick Off copies, on real Postgres', { timeou
     const lines = OPTIONS.map((text, i) => ({ text, mark: i === 1 ? 'right' : 'wrong' }));
     const mark = (q: { item: string; en: string }) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, lines, member, member_id) VALUES ('zone-match', 'kickoff', ${q.item}, 'good', ${q.en}, ${db.sql.json(lines)}, 'Ada', 'ada')`;
     await round();
+    await db.sql`UPDATE content_changes SET at = at - interval '1 hour'`;
     await mark(good); await status(good.id, 'archived'); await status(late.id, 'archived');
     let go!: () => void; const free = new Promise<void>((r) => { go = r; }); let has!: () => void; const held = new Promise<void>((r) => { has = r; });
     const publisher = db.sql.begin(async (tx) => { await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`; has(); await free; });
@@ -197,6 +198,70 @@ describe.skipIf(!url)('the round of Kick Off copies, on real Postgres', { timeou
     // What is marked is what was read: with another right answer it is another copy.
     await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{correctIndex}', '0') WHERE item_id = ${good.item}`;
     expect((await round()).off).toEqual([good.item]);
+  });
+
+  it('takes a Good mark for the whole copy as it was then: with another English it goes out, and where nobody knows it is read first', async () => {
+    const qs = [await make(), await make(), await make(), await make(), await make()];
+    const [same, translated, switched, atOnce, rewritten] = qs as [typeof qs[0], typeof qs[0], typeof qs[0], typeof qs[0], typeof qs[0]];
+    await round();
+    await db.sql`UPDATE content_changes SET at = at - interval '1 hour'`;
+    const lines = OPTIONS.map((text, i) => ({ text, mark: i === 1 ? 'right' : 'wrong' }));
+    for (const q of qs) await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, lines, member, member_id) VALUES ('zone-match', 'kickoff', ${q.item}, 'good', ${q.en}, ${db.sql.json(lines)}, 'Ada', 'ada')`;
+    // Another Georgian answer: in English it is as it was marked.
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{options,1,ka}', '"სხვა"') WHERE item_id = ${translated.item}`;
+    await db.sql`UPDATE room_pool SET payload = jsonb_set(payload, '{options,2,en}', '"Another Town"') WHERE item_id = ${rewritten.item}`;
+    // Switched off and on: what else was written with that, the log does not say.
+    for (const on of [false, true]) await db.sql`UPDATE room_pool SET enabled = ${on} WHERE item_id = ${switched.item}`;
+    // Changed five minutes before it was marked: which of the two came first is not sure.
+    await db.sql`INSERT INTO content_changes (game, item_id, action, at) VALUES ('zone_match', ${atOnce.item}, 'rewritten', now() - interval '5 minutes')`;
+    for (const q of qs) await status(q.id, 'archived');
+    expect((await round()).off).toEqual([rewritten.item]);
+    expect(await on(same.item, translated.item, switched.item, atOnce.item)).toEqual([true, true, true, true]);
+    const list = (await kickOffCopies.status(copiesQuerySchema.parse({ found: 'off' }))).copies;
+    expect(new Map(list.map((c) => [c.id, [c.kept, c.ask]]))).toEqual(new Map([[same.item, [true, false]], [translated.item, [false, true]], [switched.item, [false, true]], [atOnce.item, [false, true]]]));
+    expect((await kickOffCopies.pair(same.item)).protection).toEqual({ how: 'good', by: 'Ada' });
+    expect((await kickOffCopies.pair(translated.item)).protection).toBeNull();
+    expect((await round()).off).toEqual([]);
+  });
+
+  it('says what really protects a copy, also after the own word is taken back', async () => {
+    const [q, put] = [await make(), await make()];
+    await round();
+    await db.sql`UPDATE content_changes SET at = at - interval '1 hour'`;
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, lines, member, member_id) VALUES ('zone-match', 'kickoff', ${q.item}, 'good', ${q.en}, ${db.sql.json(OPTIONS.map((text, i) => ({ text, mark: i === 1 ? 'right' : 'wrong' })))}, 'Bo', 'bo')`;
+    const { hash } = await kickOffCopies.pair(q.item);
+    expect(await kickOffCopies.keep(q.item, { hash, keep: true }, 'Ada')).toEqual({ id: q.item, kept: true, protection: { how: 'kept', by: 'Ada' } });
+    expect(await kickOffCopies.keep(q.item, { hash, keep: false }, 'Ada')).toEqual({ id: q.item, kept: false, protection: { how: 'good', by: 'Bo' } });
+    expect(await kickOffCopies.pair(q.item)).toMatchObject({ kept: false, protection: { how: 'good', by: 'Bo' } });
+    const seen = await kickOffCopies.pair(put.item);
+    const out = await kickOffHq.setEnabled(put.item, false, 'Cy', seen.hash, seen.revision);
+    await kickOffHq.setEnabled(put.item, true, 'Cy', seen.hash, out.revision);
+    expect((await kickOffCopies.pair(put.item)).protection).toEqual({ how: 'person', by: 'Cy' });
+  });
+
+  it('a round and somebody who keeps a copy never wait for each other', async () => {
+    const q = await make();
+    await round();
+    await status(q.id, 'archived');
+    const { hash } = await kickOffCopies.pair(q.item);
+    let go!: () => void; const free = new Promise<void>((r) => { go = r; }); let has!: () => void; const held = new Promise<void>((r) => { has = r; });
+    const publisher = db.sql.begin(async (tx) => { await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`; has(); await free; });
+    await held;
+    // Both stand behind a publisher, the person first.
+    const keeping = kickOffCopies.keep(q.item, { hash, keep: true }, 'Ada');
+    await new Promise((r) => setTimeout(r, 150));
+    const under = round();
+    await new Promise((r) => setTimeout(r, 300)); go(); await publisher;
+    expect((await keeping).kept).toBe(true);
+    expect((await under).off).toEqual([]);
+    expect(await on(q.item)).toEqual([true]);
+    // And without anybody to line them up: one of the two comes first, and the other goes by that.
+    for (let i = 0; i < 12; i += 1) {
+      const x = await make(); await round(); await status(x.id, 'archived');
+      const seen = await kickOffCopies.pair(x.item);
+      const [kept, did] = await Promise.all([kickOffCopies.keep(x.item, { hash: seen.hash, keep: true }, 'Ada').then(() => 'kept', (e: Error) => e.message), round()]);
+      if (did.off.includes(x.item)) expect(kept).toBe('This copy is out of Kick Off already. Load it again.'); else expect(kept).toBe('kept');
+    }
   });
 
   it('keeps the very version that was on the screen, and judges a rewritten one anew', async () => {
@@ -237,6 +302,12 @@ describe.skipIf(!url)('the round of Kick Off copies, on real Postgres', { timeou
     await back(q.item, a);
     await expect(back(rewritten.item, b)).rejects.toThrow('changed since you opened it');
     await expect(back(touched.item, c)).rejects.toThrow('Someone changed this question');
+    // Two people open the same one: the second takes nothing out, and is told so.
+    const both = await kickOffCopies.pair(q.item);
+    expect(await kickOffHq.setEnabled(q.item, false, 'Ada', both.hash, both.revision)).toMatchObject({ changed: true });
+    expect(await kickOffHq.setEnabled(q.item, false, 'Bo', both.hash, both.revision)).toMatchObject({ changed: false, enabled: false });
+    const now = await kickOffCopies.pair(q.item);
+    await kickOffHq.setEnabled(q.item, true, 'Ada', now.hash, now.revision);
     expect(await on(q.item, rewritten.item, touched.item)).toEqual([true, false, false]);
   });
 
@@ -301,7 +372,7 @@ describe.skipIf(!url)('the round of Kick Off copies, on real Postgres', { timeou
     // Said as long as the walk goes on, and what was not looked at is not called the same.
     const told = await kickOffCopies.status(copiesQuerySchema.parse({}));
     expect([told.counting, told.says]).toEqual([true, 'Still counting: 200 of 450 copies looked at']);
-    expect(told.counts).toEqual([{ found: 'not looked at yet', kept: false, n: 250 }, { found: 'same', kept: false, n: 200 }]);
+    expect(told.counts).toEqual([{ found: 'not looked at yet', kept: false, ask: false, n: 250 }, { found: 'same', kept: false, ask: false, n: 200 }]);
     // Three servers come by, one page each at a time: all of it is one server's.
     await markNow(); await db.sql`UPDATE harness.policies SET value = value - 'turn' WHERE key = 'copies.state'`;
     const looked = (await Promise.all([1, 2, 3].map(() => kickOffCopies.runDue(undefined, 2)))).map((d) => d.looked);

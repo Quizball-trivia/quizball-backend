@@ -139,7 +139,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
     await answer(() => undefined);
     const hashes = new Map((await db.sql<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND enabled`).map((r) => [r.item_id, contentHash(r.payload)]));
     const list = ['live-7', 'live-8', 'live-9', 'live-10', 'live-11'];
-    for (const [i, id] of list.entries()) await db.sql`INSERT INTO harness.kick_off_copies (item_id, question_id, of_bank, found, says, languages, content_hash, found_at) VALUES (${id}, gen_random_uuid(), true, ${i === 4 ? 'wording' : 'texts'}, 'x', ${i === 4 ? [] : i === 2 ? ['en'] : ['ka']}::text[], ${hashes.get(id)!}, clock_timestamp())`;
+    for (const [i, id] of list.entries()) await db.sql`INSERT INTO harness.kick_off_copies (item_id, question_id, of_bank, ask, found, says, languages, content_hash, found_at) VALUES (${id}, gen_random_uuid(), true, ${i === 1}, ${i === 4 ? 'wording' : i === 1 ? 'answer' : 'texts'}, 'x', ${i === 4 ? [] : i === 2 ? ['en'] : ['ka']}::text[], ${hashes.get(id)!}, clock_timestamp())`;
     type AskedRow = { id: string; listed?: boolean };
     const asked = async () => (await db.sql<Array<{ asked: AskedRow[] }>>`SELECT asked FROM harness.content_rounds ORDER BY number DESC LIMIT 1`)[0]!.asked.filter((a) => a.listed).map((a) => a.id);
     try {
@@ -148,7 +148,7 @@ describe.skipIf(!url)('the daily check of questions on real Postgres', () => {
       await contentCare.runDue();
       expect(await asked()).toEqual([]);
       await answer(() => undefined);
-      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() + CASE item_id WHEN 'live-10' THEN 1 WHEN 'live-11' THEN 2 WHEN 'live-9' THEN 3 ELSE 0 END * interval '1 millisecond'`;
+      await db.sql`UPDATE harness.kick_off_copies SET found_at = clock_timestamp() + CASE item_id WHEN 'live-10' THEN 1 WHEN 'live-11' THEN 2 WHEN 'live-9' THEN 3 WHEN 'live-8' THEN 4 ELSE 0 END * interval '1 millisecond'`;
       await policy('copies.mode', 'on');
       await contentCare.runDue();
       // The one whose right answer reads differently first, then the English one, though they were found last, and no more than four that day.

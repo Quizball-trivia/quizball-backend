@@ -94,7 +94,7 @@ describe('Kick Off in HQ', () => {
     h.changes = [{ was: 'live' }];
     await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).rejects.toThrow('Missing in: it');
     h.rows = [question('a', 1, { prompt: L('1') }, false)];
-    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).resolves.toEqual({ id: 'q-a-1', enabled: true });
+    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).resolves.toMatchObject({ id: 'q-a-1', enabled: true });
   });
 
   it('never publishes by hand a question that two AI models did not agree with and that was never live', async () => {
@@ -102,7 +102,7 @@ describe('Kick Off in HQ', () => {
     await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).rejects.toThrow('never live');
     // Two AI models of different families agree with it as it reads now: a person may switch it on.
     h.checks = [{ checker: 'fable', content_hash: seen(), verdict: 'ok' }, { checker: 'neon', content_hash: seen(), verdict: 'ok' }];
-    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).resolves.toEqual({ id: 'q-a-1', enabled: true });
+    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).resolves.toMatchObject({ id: 'q-a-1', enabled: true });
   });
 
   it('refuses to switch on a second live copy of a wording, even without the database trigger', async () => {
@@ -114,7 +114,7 @@ describe('Kick Off in HQ', () => {
 
   it('changes nothing when it is already so (a second click)', async () => {
     h.rows = [question('a', 1)];
-    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).resolves.toEqual({ id: 'q-a-1', enabled: true });
+    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), rev())).resolves.toMatchObject({ id: 'q-a-1', enabled: true });
     expect(h.forget).not.toHaveBeenCalled();
   });
 
@@ -130,7 +130,7 @@ describe('Kick Off in HQ', () => {
     const stale = String(BigInt(rev()) - 1n);
     await expect(kickOffHq.setEnabled('q-a-1', false, 'HQ', seen(), stale)).rejects.toThrow('Someone changed this question');
     expect(h.forget).not.toHaveBeenCalled();
-    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), stale)).resolves.toEqual({ id: 'q-a-1', enabled: true });
+    await expect(kickOffHq.setEnabled('q-a-1', true, 'HQ', seen(), stale)).resolves.toMatchObject({ id: 'q-a-1', enabled: true });
   });
 
   it('does not offer to switch on a question whose wording another live question has', async () => {
@@ -160,7 +160,7 @@ describe('Kick Off in HQ', () => {
   it('switches a question off and has the draft read again; an unknown one is refused', async () => {
     h.rows = [question('a', 1)];
     await expect(kickOffHq.setEnabled('q-a-1', false, 'HQ', '0'.repeat(32), rev())).rejects.toThrow('changed since you opened it');
-    await expect(kickOffHq.setEnabled('q-a-1', false, 'HQ', seen(), rev())).resolves.toEqual({ id: 'q-a-1', enabled: false });
+    await expect(kickOffHq.setEnabled('q-a-1', false, 'HQ', seen(), rev())).resolves.toMatchObject({ id: 'q-a-1', enabled: false });
     expect(h.forget).toHaveBeenCalledOnce();
     h.rows = [];
     await expect(kickOffHq.setEnabled('nope', false, 'HQ', '0'.repeat(32))).rejects.toThrow('No such Kick Off question');

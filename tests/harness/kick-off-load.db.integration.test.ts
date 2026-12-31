@@ -16,6 +16,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.COPIES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 2, onnotice: () => undefined });
+const { COPIES_ACTOR } = await import('../../src/modules/harness/harness.kick-off-copies.js');
 const { contentHash, kickOffPoolId } = await import('../../src/modules/room/content-checks.js');
 const { ZONE_DRAFT_MIN } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 const { ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } = await import('../../src/modules/room/games/zone-match/zone-match.categories.js');
@@ -75,7 +76,10 @@ describe.skipIf(!url)('a load of the Kick Off pool from a file that is older tha
     }
     await db.sql`INSERT INTO content_pending (game, item_id, content_hash) VALUES ('zone_match', ${ids[2]!}, 'invented'), ('zone_match', ${ids[0]!}, 'invented')`;
     await db.sql`INSERT INTO wl_show_packs (slug, event_date, pack) VALUES ('orshabatoba', '2031-01-06', ${db.sql.json({ rounds: [{ source_question_id: bankIds[0]! }] })})`;
+    // One the round of copies switched off (harness.kick-off-copies.ts): no file brings it back, nor puts it up for the daily check.
+    await db.sql.begin(async (tx) => { await tx`SELECT set_config('quizball.content_actor', ${COPIES_ACTOR}, true)`; await tx`UPDATE room_pool SET enabled = false WHERE item_id = 'inv-1-0'`; });
     const said = await load(items);
+    expect((await row('inv-1-0')).enabled).toBe(false);
     expect(said).toMatch(/3 question\(s\) of the file are older than a correction/);
     expect(said).toMatch(/Off because a show or a weekend holds them: 1\./);
     expect(await Promise.all(ids.map(row))).toEqual([{ enabled: false, es: 'corregido 0' }, { enabled: true, es: 'corregido 1' }, { enabled: false, es: 'corregido 2' }]);

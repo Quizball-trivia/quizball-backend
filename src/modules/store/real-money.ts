@@ -96,6 +96,8 @@ export const chestMetadataSchema = z.object({
   skipOwned: z.literal(true).optional(),
   /** One of the Star Packs (owner 12-30): a whole look, every item of it that pack's alone; listed by `listStarPacks`, not with the other offers. */
   starPack: z.literal(true).optional(),
+  /** Star Packs only (owner 12-31, "Star Outfits"): what the whole look costs in coins. With it, the pack is never sold for money. */
+  coinPrice: z.number().int().positive().optional(),
   /** A lower price until this moment, then `price_cents` / `reducedPriceCents`. */
   launch: z.object({ priceCents: reducedPriceSchema, reducedPriceCents: reducedPriceSchema, until: z.string().datetime() }).optional(),
 });
@@ -134,9 +136,16 @@ export function isSeason3RealMoneyRow(product: Pick<StoreProductRow, 'type' | 'm
   return product.type === 'chest' || isSeason3CoinPackRow(product);
 }
 
-// Season Pass rows are still chests for past receipts, refunds and catch-up, but cannot start a cash sale.
+/** What a Star Pack costs in coins, or null: not one, or one still sold for money. */
+export function starPackCoinPrice(product: Pick<StoreProductRow, 'type' | 'metadata'>): number | null {
+  if (product.type !== 'chest') return null;
+  const parsed = chestMetadataSchema.safeParse(product.metadata);
+  return parsed.success && parsed.data.starPack === true ? parsed.data.coinPrice ?? null : null;
+}
+
+// Season Pass rows, and Star Packs sold for coins, are still chests for past receipts and refunds, but cannot start a cash sale.
 export function isSeason3CashOffer(product: Pick<StoreProductRow, 'type' | 'metadata'>): boolean {
-  return isSeason3RealMoneyRow(product) && !isSeasonPassRow(product);
+  return isSeason3RealMoneyRow(product) && !isSeasonPassRow(product) && starPackCoinPrice(product) === null;
 }
 
 /** An Auction pack sold for money: one pack (`packSlug`) or several at once (`packSlugs`). */
@@ -315,6 +324,7 @@ export function parseChest(product: StoreProductRow): ChestMetadata {
   if ((data.fanKit === true) !== (data.limit === 'club') || (data.fanKit && (data.pass || data.choice))) throw invalid(product, 'fan kit metadata');
   if (data.skipOwned && (data.pass || data.choice || data.fanKit || data.coins !== 0)) throw invalid(product, 'pack metadata');
   if (data.starPack && (!data.skipOwned || data.limit !== 'account' || data.launch)) throw invalid(product, 'star pack metadata');
+  if (data.coinPrice !== undefined && !data.starPack) throw invalid(product, 'coin price');
   return data;
 }
 

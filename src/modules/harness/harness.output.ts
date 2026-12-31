@@ -602,7 +602,8 @@ export async function readShowQuestions(tx: Db, now: Date, unused: number): Prom
     SELECT config->>'event_date' AS day FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba' AND config ? 'event_date' AND status IN ('completed', 'cancelled', 'voided')`;
   // The show's own calendar: Georgian time, and a Monday that is played or cancelled is skipped.
   const monday = wlHostRunUpcoming(now.getTime(), new Set(over.map((r) => r.day))).eventDate;
-  if (Date.parse(wlHostRunShowAt(monday)) - now.getTime() > SHOW_DAYS_BEFORE * DAY) return null;
+  const left = Date.parse(wlHostRunShowAt(monday)) - now.getTime();
+  if (left < 0 || left > SHOW_DAYS_BEFORE * DAY) return null;
   const said = `The show of Monday ${monday.slice(8)}.${monday.slice(5, 7)}.`;
   const [pack] = await tx<Array<{ ids: string[] }>>`
     SELECT ARRAY(SELECT jsonb_array_elements_text(jsonb_path_query_array(pack, '$.rounds[*].questions[*].sky.library_id'))) AS ids FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${monday}::date`;

@@ -11,7 +11,7 @@ import { answerKey } from './sky-shot.match.js';
  * 68/94 percent with wording 0.79, 0.46 and 0.58; the nearest different pair to 65/73 with wording 0.42.
  */
 const SAME_ANSWERS = 0.85;
-const SAME_LIST = 0.95;
+const SAME_LIST = 0.97;
 const MANY_ANSWERS = 0.6;
 const SAME_WORDING = 0.5;
 /** Under this many answers a list says too little: then it has to be the same list, asked in mostly the same words. */

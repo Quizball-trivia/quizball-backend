@@ -33,6 +33,7 @@ it('NameHolders says what a plain map of lists says, however many names it grows
   expect(holders.get('added after the trim')).toEqual([7, 8]);
   for (const [name, list] of plain) expect([...holders.at(holders.idOf(name))]).toEqual(list);
   expect(holders.idOf('nobody at all')).toBe(-1);
+  expect([...holders.at(holders.idOf('nobody at all'))]).toEqual([]);
   holders.add('', 1);
   expect(holders.get('')).toBeUndefined();
 });

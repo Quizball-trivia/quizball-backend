@@ -34,7 +34,7 @@ async function load(): Promise<void> {
     if (page.length < PAGE) break;
     after = page[page.length - 1].id;
   }
-  index = next;
+  index = next.finish();
   loadedAt = Date.now();
   logger.info({ names: next.size, ms: loadedAt - started }, 'Football Grid namesake index loaded');
 }

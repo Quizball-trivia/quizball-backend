@@ -6,6 +6,7 @@ import {
   type FootballGridNameLookup,
 } from './football-grid.answer-resolver.js';
 import { footballGridEligibilityRepo, FOOTBALL_GRID_LIST_PARTS } from './football-grid-eligibility.repo.js';
+import { FootballGridPlayerSpellings, FootballGridSpellingsMap } from './football-grid-spellings.js';
 import type { FootballGridAliasRecord } from './football-grid.types.js';
 
 /**
@@ -14,11 +15,9 @@ import type { FootballGridAliasRecord } from './football-grid.types.js';
  * footballer whose spellings are the same, and reads that list's indexes past the few who changed. A full copy per list
  * is what filled the servers' memory on 26 December 2026.
  */
-type Aliases = readonly FootballGridAliasRecord[];
-
 /** Two whole indexes and the list they were made of. Lists that differ little from it read them too. */
 export interface FootballGridSharedIndexes {
-  readonly aliasesByPlayer: ReadonlyMap<string, Aliases>;
+  readonly aliasesByPlayer: FootballGridSpellingsMap;
   readonly aliases: FootballGridNameIndex;
   readonly namesakes: FootballGridNameIndex;
   /** How many names each footballer has among the namesakes (a name no answer can be read as does not count). */
@@ -26,7 +25,7 @@ export interface FootballGridSharedIndexes {
 }
 
 export interface FootballGridAnswerListNames {
-  aliasesByPlayer: ReadonlyMap<string, Aliases>;
+  aliasesByPlayer: FootballGridSpellingsMap;
   namesakes: FootballGridNameLookup;
   shared: FootballGridSharedIndexes;
   /** Footballers whose spellings or names are not those of `shared`. */
@@ -58,8 +57,6 @@ const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 /** A footballer's spellings in one order whatever list they are of: their ids differ from list to list. */
 const inOrder = (a: FootballGridAliasRecord, b: FootballGridAliasRecord): number =>
   compare(a.normalizedAlias, b.normalizedAlias) || compare(a.locale, b.locale) || compare(a.acceptancePolicy, b.acceptancePolicy);
-const sameSpellings = (a: Aliases, b: Aliases): boolean => a.length === b.length && a.every((alias, i) =>
-  alias.normalizedAlias === b[i].normalizedAlias && alias.alias === b[i].alias && alias.locale === b[i].locale && alias.acceptancePolicy === b[i].acceptancePolicy);
 
 function groupByPlayer<T extends { playerId: string }>(rows: readonly T[]): Map<string, T[]> {
   const byPlayer = new Map<string, T[]>();
@@ -73,6 +70,7 @@ function groupByPlayer<T extends { playerId: string }>(rows: readonly T[]): Map<
 
 /** `own` over the shared index, or a whole index of its own when too many footballers changed (or nothing is shared). */
 async function indexOver(shared: FootballGridNameIndex | null, changed: ReadonlySet<string>, own: FootballGridNameIndex, whole: boolean, slices: Slices): Promise<{ lookup: FootballGridNameLookup; index: FootballGridNameIndex | null }> {
+  own.finish();
   if (!shared) return { lookup: own, index: own };
   if (!whole) return { lookup: changed.size === 0 ? shared : new FootballGridNameIndexOver(shared, changed, own), index: null };
   const index = new FootballGridNameIndex();
@@ -82,18 +80,15 @@ async function indexOver(shared: FootballGridNameIndex | null, changed: Readonly
       await slices.pause();
     }
   }
-  return { lookup: index, index };
+  return { lookup: index.finish(), index };
 }
 
 /** Of the lists in memory, the one a new list's first footballers are most like (the first of equals). */
-function closest(bases: readonly FootballGridSharedIndexes[], first: ReadonlyMap<string, Aliases>): FootballGridSharedIndexes | null {
+function closest(bases: readonly FootballGridSharedIndexes[], first: readonly FootballGridPlayerSpellings[]): FootballGridSharedIndexes | null {
   let best: { base: FootballGridSharedIndexes; same: number } | null = null;
   for (const base of bases) {
     let same = 0;
-    for (const [playerId, spellings] of first) {
-      const known = base.aliasesByPlayer.get(playerId);
-      if (known && sameSpellings(known, spellings)) same += 1;
-    }
+    for (const player of first) if (base.aliasesByPlayer.packed(player.playerId)?.spelledLike(player)) same += 1;
     if (!best || same > best.same) best = { base, same };
   }
   return best?.base ?? null;
@@ -103,24 +98,29 @@ function closest(bases: readonly FootballGridSharedIndexes[], first: ReadonlyMap
 export async function loadFootballGridAnswerListNames(versionId: string, bases: readonly FootballGridSharedIndexes[]): Promise<FootballGridAnswerListNames> {
   const slices = new Slices();
   let base: FootballGridSharedIndexes | null = null;
-  const aliasesByPlayer = new Map<string, Aliases>();
+  const aliasesByPlayer = new FootballGridSpellingsMap();
   const newSpellings = new Set<string>();
   const ownAliases = new FootballGridNameIndex();
   for (const part of FOOTBALL_GRID_LIST_PARTS) {
     const rows = await footballGridEligibilityRepo.getAliasesPart(versionId, part);
     slices.resume();
-    const players = groupByPlayer(rows);
-    for (const spellings of players.values()) spellings.sort(inOrder);
+    const rowsOf = groupByPlayer(rows);
+    const players: FootballGridPlayerSpellings[] = [];
+    for (const [playerId, spellings] of rowsOf) {
+      players.push(new FootballGridPlayerSpellings(playerId, spellings.sort(inOrder)));
+      await slices.pause();
+    }
     // The ids of the first range that holds anybody are as good as random: enough to tell the lists apart.
-    if (!base && players.size > 0) base = closest(bases, players);
-    for (const [playerId, spellings] of players) {
-      const known = base?.aliasesByPlayer.get(playerId);
-      if (known && sameSpellings(known, spellings)) {
-        aliasesByPlayer.set(known[0].playerId, known);
+    if (!base && players.length > 0) base = closest(bases, players);
+    for (const player of players) {
+      const { playerId } = player;
+      const known = base?.aliasesByPlayer.packed(playerId);
+      if (known?.spelledLike(player)) {
+        aliasesByPlayer.add(known);
       } else {
-        aliasesByPlayer.set(playerId, spellings);
+        aliasesByPlayer.add(player);
         newSpellings.add(playerId);
-        for (const alias of spellings) ownAliases.add(playerId, alias.normalizedAlias);
+        for (const alias of rowsOf.get(playerId)!) ownAliases.add(playerId, alias.normalizedAlias);
       }
       await slices.pause();
     }
@@ -134,11 +134,9 @@ export async function loadFootballGridAnswerListNames(versionId: string, bases: 
     const rows = await footballGridEligibilityRepo.getNamesakesPart(versionId, part);
     slices.resume();
     for (const [id, names] of groupByPlayer(rows)) {
-      // His id and most of his names are in memory with his spellings already.
-      const spellings = aliasesByPlayer.get(id);
-      const playerId = spellings?.[0]?.playerId ?? id;
-      const readable = names.filter(({ normalized }) => footballGridMatchKey(normalized))
-        .map(({ normalized }) => ({ normalized: spellings?.find((spelling) => spelling.normalizedAlias === normalized)?.normalizedAlias ?? normalized }));
+      // His id is in memory with his spellings already.
+      const playerId = aliasesByPlayer.packed(id)?.playerId ?? id;
+      const readable = names.filter(({ normalized }) => footballGridMatchKey(normalized));
       const same = base !== null && base.namesakeCounts.get(playerId) === readable.length && readable.every(({ normalized }) =>
         base.namesakes.get(footballGridMatchKey(normalized))?.some((holder) => holder.playerId === playerId && holder.raw === normalized));
       if (!same) {

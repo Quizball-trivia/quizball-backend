@@ -115,7 +115,7 @@ describe('auction 2.0 chance engine', () => {
 
   it('leaves the first half as it was when a half-time talk changes the second', () => {
     const input = { home: side('h', 85), away: side('a', 85), seed: 'talk' };
-    const before = playEngineMatch(input), after = playEngineMatch({ ...input, halfTime: { home: 'aggressive', seed: 'secret' } });
+    const before = playEngineMatch(input), after = playEngineMatch({ ...input, halfTime: { home: { ...input.home, tactic: 'aggressive' }, seed: 'secret' } });
     const first = (match: Auction2SimMatch) => match.chances.filter((chance) => chance.minute <= 45);
     expect(first(after)).toEqual(first(before));
     expect(after.halfTime).toEqual(before.halfTime);

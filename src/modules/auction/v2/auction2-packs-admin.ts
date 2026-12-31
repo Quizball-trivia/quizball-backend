@@ -30,6 +30,7 @@ import {
   type Auction2Pack,
   type Auction2PackCardRow,
 } from './auction2.packs.js';
+import { isAuction2PlayerType, typeFitsPosition, type Auction2PlayerType } from './auction2.player-types.js';
 import { AUCTION2_LINE_POSITIONS, AUCTION2_POSITIONS, type Auction2Position } from './auction2.positions.js';
 import { AUCTION2_SEAT_COUNT } from './auction2.constants.js';
 import { assertOneFace, assertOneFaceAt } from './auction2.faces.js';
@@ -45,6 +46,7 @@ import { AUCTION2_RATING_MAX, AUCTION2_RATING_MIN } from './auction2.ratings.js'
 
 const lineEnum = z.enum(['GK', 'DEF', 'MID', 'FWD']);
 const positionEnum = z.enum(AUCTION2_POSITIONS);
+const playerTypeEnum = z.custom<Auction2PlayerType>(isAuction2PlayerType, { message: 'Unknown player type' });
 const titleSchema = z.record(z.string().trim().min(2).max(5), z.string().trim().min(1).max(80))
   .refine((title) => typeof title.en === 'string', { message: 'An English title is required' });
 const ratingSchema = z.number().int().min(AUCTION2_RATING_MIN).max(AUCTION2_RATING_MAX);
@@ -104,6 +106,8 @@ export const simulateAuction2PackSchema = z.object({
 export const updateAuction2PackPlayerSchema = z.object({
   position: positionEnum.nullable(),
   alt_positions: z.array(positionEnum).max(6),
+  /** What kind of player he is; null: all-round. */
+  player_type: playerTypeEnum.nullable(),
   prime_rating: ratingSchema.nullable(),
   today_rating: ratingSchema.nullable(),
   photo: z.object({
@@ -153,7 +157,7 @@ export async function frameAuction2CardPhoto(source: Buffer): Promise<Buffer> {
 
 interface PlayerRow {
   id: string; name: string; nationality: string | null; current_club: string | null; date_of_birth: Date | string | null;
-  own_line: string | null; position: string | null; alt_positions: string[] | null;
+  own_line: string | null; position: string | null; alt_positions: string[] | null; player_type: string | null;
   prime: number | null; today: number | null;
   photo_url: string | null; photo_source_url: string | null; photo_author: string | null; photo_licence: string | null; photo_licence_url: string | null;
   packs?: string[] | null; total?: string;
@@ -162,7 +166,7 @@ interface CardRow extends PlayerRow { line_override: string | null; today_card: 
 
 const playerColumns = sql`
   fp.id, fp.name, fp.nationality, fp.current_club, fp.date_of_birth, fp.position_group AS own_line,
-  fp.auction_position AS position, fp.auction_alt_positions AS alt_positions,
+  fp.auction_position AS position, fp.auction_alt_positions AS alt_positions, fp.auction_player_type AS player_type,
   fp.auction_prime_rating AS prime, fp.auction_rating AS today,
   ph.image_url AS photo_url, ph.source_url AS photo_source_url, ph.author AS photo_author,
   ph.licence AS photo_licence, ph.licence_url AS photo_licence_url
@@ -186,6 +190,7 @@ function asPackRow(row: PlayerRow, line: string | null, todayCard: boolean): Auc
     todayCard,
     position: isPosition(row.position) ? row.position : null,
     altPositions: (row.alt_positions ?? []).filter(isPosition),
+    playerType: isAuction2PlayerType(row.player_type) ? row.player_type : null,
   };
 }
 
@@ -199,6 +204,7 @@ function playerJson(row: PlayerRow) {
     position_group: isLine(row.own_line) ? row.own_line : null,
     position: isPosition(row.position) ? row.position : null,
     alt_positions: (row.alt_positions ?? []).filter(isPosition),
+    player_type: isAuction2PlayerType(row.player_type) ? row.player_type : null,
     prime_rating: row.prime,
     today_rating: row.today,
     photo: row.photo_url === null ? null : {
@@ -741,6 +747,15 @@ export const auction2PacksAdminController = {
         changes.auction_alt_positions = alternates;
         next.position = position;
         next.alt_positions = alternates;
+      }
+      if (body.player_type !== undefined || body.position !== undefined) {
+        const position = isPosition(next.position) ? next.position : null;
+        const had = isAuction2PlayerType(current.player_type) ? current.player_type : null;
+        if (body.player_type && !typeFitsPosition(body.player_type, position)) throw new BadRequestError('That type does not fit his position');
+        // A type goes with the position it was given for: moved elsewhere, he is all-round until somebody says otherwise.
+        const playerType = body.player_type !== undefined ? body.player_type : had && typeFitsPosition(had, position) ? had : null;
+        changes.auction_player_type = playerType;
+        next.player_type = playerType;
       }
       if (body.prime_rating !== undefined) {
         changes.auction_prime_rating = body.prime_rating;

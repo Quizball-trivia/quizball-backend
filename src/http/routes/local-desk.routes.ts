@@ -7,6 +7,7 @@ import {
   editorGoalBodySchema,
   harnessController,
   idParamSchema,
+  localDeskBringBackBodySchema,
   localDeskConfirmIdeaBodySchema,
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,
@@ -48,6 +49,7 @@ router.use('/answers', answers);
 router.use(requireLocalDeskAccess);
 router.get('/', validate({ query: localDeskReadQuerySchema }), harnessController.localDeskRead);
 router.post('/review/:itemId', validate({ params: localDeskReviewParamSchema, body: localDeskReviewBodySchema }), harnessController.localDeskReview);
+router.post('/bring-back/:itemId', validate({ params: localDeskReviewParamSchema, body: localDeskBringBackBodySchema }), harnessController.localDeskBringBack);
 router.delete('/decisions/:decisionId', validate({ params: localDeskDecisionParamSchema }), harnessController.localDeskUndoDecision);
 router.post('/orders', validate({ body: localDeskCreateOrderBodySchema }), harnessController.localDeskCreateOrder);
 router.get('/presses/:requestKey', validate({ params: localDeskPressParamSchema }), harnessController.localDeskPress);

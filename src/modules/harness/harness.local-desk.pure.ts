@@ -27,7 +27,7 @@ export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
 export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
-  filter: z.enum(['open', 'failed', 'all']).default('open'),
+  filter: z.enum(['open', 'seen', 'out', 'failed', 'all']).default('open'),
 });
 export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
 
@@ -50,6 +50,13 @@ export const localDeskIdeaParamSchema = z.object({
   ideaId: z.string().uuid(),
 });
 export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
+
+/** Takes back what was said against a question: just what the person saw (`against` of the card), as it was then. */
+export const localDeskBringBackBodySchema = z.object({
+  game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  seen: z.array(z.object({ id: z.string().uuid(), at: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$/) })).min(1).max(50),
+});
+export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
 
 export const localDeskReviewBodySchema = z
   .object({

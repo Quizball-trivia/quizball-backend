@@ -40,6 +40,9 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
   const openFor = async (id: string, country = 'ge', game = 'moneyDrop') => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_item_open(${game}, ${country}, ${id}::uuid) AS yes`)[0]!.yes;
   const say = async (id: string, action: 'good' | 'not_good', who = TATO, reason?: 'fact_wrong' | 'too_hard') => desk.review(id, { game: 'moneyDrop', market: 'ge', action, note: '', seen: await seenOf(sql, id), ...(reason ? { reason } : {}) } as never, who);
   const gate = (value: unknown, country = 'ge') => sql`INSERT INTO harness.policies (key, value) VALUES (${`local_desk.gate.${country}`}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+  /** What the page of an editor shows against a question now. */
+  const against = async (id: string, country = 'ge') => sql<Array<{ id: string; at: string }>>`SELECT id, marked_at::text AS at FROM harness.content_marks WHERE game = 'local-moneyDrop' AND shelf = ${`home:${country}`} AND item_id = ${id} AND mark = 'bad' AND settled_at IS NULL`;
+  const back = async (id: string, who = TATO, seen?: Array<{ id: string; at: string }>) => desk.bringBack(id, { game: 'moneyDrop', market: 'ge', seen: seen ?? [...await against(id)] }, who);
   const one = async (country = 'ge', mark = 'zorp') => (await made.all((await desk.createOrder(order(1, { market: country }), TATO)).id, mark))[0]!;
 
   describe('an order is an ordinary order', () => {
@@ -308,11 +311,17 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await sql`UPDATE harness.content_marks SET text_seen = NULL`;
       expect([await openFor(id), await desk.waiting(TATO)]).toEqual([false, 1]);
       await gate('spot_check');
-      expect(await openFor(id)).toBe(true);
+      expect(await openFor(id)).toBe(false);
+      await gate('wait_for_good');
       await say(id, 'not_good', OTHER, 'too_hard');
       await changes[2]![1](id);
       expect(await openFor(id)).toBe(false);
-      expect(await desk.waiting(OTHER)).toBe(1);
+      // It waits for nobody's yes: it is out, for everybody, until somebody brings it back.
+      expect([await desk.waiting(OTHER), await desk.waiting(TATO)]).toEqual([0, 0]);
+      await expect(say(id, 'good', OTHER)).rejects.toThrow(/Orvel Editor said no/);
+      await expect(say(id, 'good')).rejects.toThrow(/Orvel Editor said no/);
+      await back(id);
+      expect([await openFor(id), await desk.waiting(OTHER)]).toEqual([false, 1]);
       await say(id, 'good', OTHER);
       expect(await openFor(id)).toBe(true);
     });
@@ -394,20 +403,405 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect(await openFor(id)).toBe(false);
     });
 
-    it('the desk\'s own shelf asks the same gate', async () => {
+    describe('spot_check: the regular checks open it, and only for the text they were made on', () => {
+      const FR: Record<string, string> = { fr: 'autre' };
+      /** The line's question in the letters of its languages, as the line writes it. */
+      const proper = async (mark = 'zorp') => {
+        const id = await one('ge', mark);
+        const own = { ka: 'ტარნი', ru: 'Тарн', el: 'Ταρν', ar: 'تارن' };
+        await sql`UPDATE questions SET prompt = prompt || ${sql.json(own)} WHERE id = ${id}`;
+        await sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options}', (SELECT jsonb_agg(jsonb_set(o, '{text}', (o -> 'text') || ${sql.json(own)}) ORDER BY n) FROM jsonb_array_elements(payload -> 'options') WITH ORDINALITY AS x (o, n))) WHERE question_id = ${id}`;
+        await sql`UPDATE daily_home_items SET checked = harness.local_parts(question_id) WHERE question_id = ${id}`;
+        return id;
+      };
+      const change = (id: string, more = FR) => sql`UPDATE questions SET prompt = prompt || ${sql.json(more)} WHERE id = ${id}`;
+      const looks = async () => (await import('../../src/modules/harness/harness.home-checks.js')).homeChecks.runDue(new Date('2099-04-10T12:00:00Z'));
+      /** What the Question Checker writes down when both call this text right. */
+      const called = async (id: string, checkers: Array<[string, string]> = [['codex', 'gpt-x'], ['claude', 'claude-x']], verdict = 'ok') => {
+        const { contentHash } = await import('../../src/modules/room/content-checks.js');
+        const { closedQuestion } = await import('../../src/modules/harness/harness.question-repairs.js');
+        const [q] = await sql<Array<Parameters<typeof closedQuestion>[0]>>`SELECT q.category_id, q.prompt, p.payload -> 'options' AS options FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+        for (const [checker, model] of checkers) await sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('bank', ${id}, ${checker}, ${model}, ${contentHash({ ...closedQuestion(q!)! })}, ${verdict}, 'web')
+          ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = EXCLUDED.verdict, model = EXCLUDED.model, checked_at = now()`;
+      };
+      beforeEach(async () => { await sql`DELETE FROM content_checks WHERE game = 'bank'`; await gate('spot_check'); });
+
+      it('one nobody has read yet is open, and closed the moment any word of it is another one, until both checkers call the new text right', async () => {
+        expect(await openFor(await one('ge', 'orvel'))).toBe(true);
+        const id = await proper();
+        expect(await openFor(id)).toBe(true);
+        await called(id);
+        await change(id);
+        expect(await openFor(id)).toBe(false);
+        // What was said of the old text opens nothing, nor does one checker alone, nor two of one opinion.
+        await looks();
+        expect(await openFor(id)).toBe(false);
+        await called(id, [['codex', 'gpt-x']]);
+        await looks();
+        expect(await openFor(id)).toBe(false);
+        await called(id); await called(id, [['claude', 'claude-x']], 'translation');
+        await looks();
+        expect(await openFor(id)).toBe(false);
+        await called(id);
+        expect(await openFor(id)).toBe(false);
+        await looks();
+        expect(await openFor(id)).toBe(true);
+        // Another option, and a text with a language missing, which no checker makes good.
+        await sql`UPDATE question_payloads SET payload = jsonb_set(payload, '{options,3,text,en}', '"Somebody Else"') WHERE question_id = ${id}`;
+        expect(await openFor(id)).toBe(false);
+        await change(id, { el: '' });
+        await called(id); await looks();
+        expect(await openFor(id)).toBe(false);
+      });
+
+      it('the old text put back is the checked one', async () => {
+        const id = await one();
+        const [{ prompt }] = await sql<Array<{ prompt: never }>>`SELECT prompt FROM questions WHERE id = ${id}`;
+        await change(id);
+        await sql`UPDATE questions SET prompt = ${sql.json(prompt)} WHERE id = ${id}`;
+        expect(await openFor(id)).toBe(true);
+      });
+
+      it('a "no" or a wish for a change closes it at once, for everybody and whatever becomes of the text, until somebody brings it back on purpose', async () => {
+        for (const act of [() => say(mine, 'not_good', TATO, 'too_hard'), () => desk.review(mine, { game: 'moneyDrop', market: 'ge', action: 'change', note: 'shorter, please' }, TATO)]) {
+          await clear(); await sql`DELETE FROM content_checks WHERE game = 'bank'`; await gate('spot_check');
+          var mine = await proper(); // eslint-disable-line no-var
+          const seen = await seenOf(sql, mine);
+          await act();
+          expect(await openFor(mine)).toBe(false);
+          // The page of another editor, opened before: their "fine" is no answer to it, nor one an old server writes down.
+          await expect(desk.review(mine, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen }, OTHER)).rejects.toThrow(/Tarn Editor said no/);
+          await sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, member, member_id, text_seen, marked_at) VALUES ('local-moneyDrop', 'home:ge', ${mine}, 'good', 'x', 'x', harness.local_text_now(${mine}), now() + interval '1 minute')`;
+          expect(await openFor(mine)).toBe(false);
+          await change(mine, { en: 'Who scored both for Tarnwick?' }); await called(mine); await looks();
+          expect((await sql`SELECT checked ->> 'v' = harness.local_parts(question_id) ->> 'v' AS yes FROM daily_home_items WHERE question_id = ${mine}`)[0]!.yes).toBe(true);
+          expect(await openFor(mine)).toBe(false);
+          const out = await desk.read(OTHER, { country: 'ge', filter: 'out' });
+          expect(out).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: mine, against: [{ by: 'Tarn Editor', since: true }] }] });
+          const saw = out.reviewQueue[0]!.against!;
+          expect(await back(mine, OTHER, saw)).toMatchObject({ left: 0, desk: { reviewTotal: 0, live: { total: 1, out: 0 } } });
+          expect(await openFor(mine)).toBe(true);
+          await expect(back(mine, OTHER, saw)).rejects.toThrow(/Already done/);
+          expect((await sql`SELECT settled_by FROM harness.content_marks WHERE item_id = ${mine} AND mark = 'bad'`)[0]!.settled_by).toBe('Orvel Editor');
+          // And out again, by the one who had taken it out before.
+          await say(mine, 'not_good', TATO, 'too_hard');
+          expect(await openFor(mine)).toBe(false);
+        }
+      });
+
+      it('bringing back takes back what was on the page: what somebody else said since, or the same person anew, still stands', async () => {
+        const id = await one();
+        await say(id, 'not_good', TATO, 'too_hard');
+        const saw = (await desk.read(OTHER, { country: 'ge', filter: 'out' })).reviewQueue[0]!.against!;
+        expect(saw).toHaveLength(1);
+        const seen = await seenOf(sql, id);
+        const third = { id: '00000000-0000-4000-8000-00000000d003', name: 'Dunn Editor', isAdmin: false };
+        await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'too_hard', note: '', seen }, third);
+        expect(await back(id, OTHER, saw)).toMatchObject({ left: 1, desk: { reviewQueue: [{ id, against: [{ by: 'Dunn Editor' }] }] } });
+        expect(await openFor(id)).toBe(false);
+        // Taken back and said anew: the page of before knows the old one.
+        const old = await against(id);
+        await back(id, OTHER, [...old]);
+        await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'too_hard', note: '', seen }, third);
+        await expect(back(id, OTHER, [...old])).rejects.toThrow(/Already done/);
+        expect(await openFor(id)).toBe(false);
+        expect(await back(id, OTHER)).toMatchObject({ left: 0 });
+        expect(await openFor(id)).toBe(true);
+      });
+
+      it('whoever may open the page takes out what players may get, also when orders are closed to them', async () => {
+        const id = await one();
+        await sql`UPDATE harness.policies SET value = '"off"' WHERE key = 'local_desk.orders_on'`;
+        const other = await sql`SELECT order_id FROM harness.local_desk_cards WHERE question_id = ${id}`;
+        expect(other[0]!.order_id).not.toBeNull();
+        expect(await desk.read(OTHER, { country: 'ge' })).toMatchObject({ canOrder: false, live: { total: 1 }, reviewQueue: [{ id }] });
+        await say(id, 'not_good', OTHER, 'too_hard');
+        expect(await openFor(id)).toBe(false);
+        await back(id, OTHER);
+        expect(await openFor(id)).toBe(true);
+        // The same where a person has to say yes first: live once somebody has, and then taken out by anybody.
+        await gate('wait_for_good');
+        expect(await desk.read(OTHER, { country: 'ge' })).toMatchObject({ live: { total: 0 }, reviewQueue: [] });
+        await expect(say(id, 'good', OTHER)).rejects.toThrow(/not found/i);
+        await sql`UPDATE harness.policies SET value = '"editors"' WHERE key = 'local_desk.orders_on'`;
+        await say(id, 'good');
+        await sql`UPDATE harness.policies SET value = '"off"' WHERE key = 'local_desk.orders_on'`;
+        expect(await desk.read(OTHER, { country: 'ge', filter: 'seen' })).toMatchObject({ live: { total: 1 }, reviewQueue: [{ id }] });
+        await say(id, 'not_good', OTHER, 'too_hard');
+        expect(await openFor(id)).toBe(false);
+      });
+
+      it('a clue is checked like the rest: another one closes it, also when both checkers like the question; without one it is as before', async () => {
+        const id = await proper();
+        const clue = (value: unknown) => sql`UPDATE questions SET explanation = ${value === null ? null : sql.json(value as never)} WHERE id = ${id}`;
+        await clue({ en: 'He was born in Orvel' });
+        expect(await openFor(id)).toBe(false);
+        await called(id); await looks();
+        expect(await openFor(id)).toBe(false);
+        await clue(null); await looks();
+        expect(await openFor(id)).toBe(true);
+        // Read by somebody, with the clue.
+        await clue({ en: 'He was born in Dunmere' });
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const { seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+        const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+        const check = { game: 'moneyDrop', questionId: id, point: 'a' as const, passed: true, by: 'reader', url: 'https://orvel.example/1', seen: seen('a', q as never)!, whole: String(q!.whole) };
+        // One that was made on the question before the clue counts for nothing.
+        expect(await homeChecks.save([{ ...check, whole: '0'.repeat(32) }])).toMatchObject({ saved: 0, old: 1 });
+        await looks();
+        expect(await openFor(id)).toBe(false);
+        // Nor one that does not say which text it was, nor one that is handed in once more after the clue was changed again.
+        await expect(homeChecks.save([{ ...check, whole: undefined as never }])).rejects.toThrow(/which text/);
+        await clue({ en: 'He was born in Tarnwick' });
+        expect(await homeChecks.save([check])).toMatchObject({ saved: 0, old: 1 });
+        await looks();
+        expect(await openFor(id)).toBe(false);
+        await clue({ en: 'He was born in Dunmere' });
+        expect(await homeChecks.save([check])).toMatchObject({ saved: 1 });
+        await looks();
+        expect(await openFor(id)).toBe(true);
+      });
+
+      it('one that is ready to be opened never waits behind hundreds that are not', async () => {
+        const ids = [await proper('zorp'), await proper('quax')].sort();
+        const last = ids[1]!;
+        await change(last); await called(last);
+        // Before it by its id, changed too, and nobody has called their new text right.
+        const [c] = await sql<Array<{ id: string }>>`SELECT category_id AS id FROM questions WHERE id = ${last}`;
+        await sql`INSERT INTO questions (id, category_id, type, difficulty, status, visibility, ranked_eligible, prompt) SELECT ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, ${c!.id}, 'mcq_single', 'easy', 'published', 'local', false, '{"en": "x"}' FROM generate_series(1, 450) n`;
+        await sql`INSERT INTO question_payloads (question_id, payload) SELECT id, '{"type": "mcq_single", "options": []}' FROM questions WHERE prompt = '{"en": "x"}'`;
+        await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) SELECT 'moneyDrop', 'ge', id, 'x', now() FROM questions WHERE prompt = '{"en": "x"}'`;
+        await sql`UPDATE questions SET difficulty = 'medium' WHERE prompt = '{"en": "x"}'`;
+        await sql`UPDATE daily_home_items SET checked = '{"v": "x"}' WHERE question_id IN (SELECT id FROM questions WHERE prompt = '{"en": "x"}')`;
+        await looks();
+        expect(await openFor(last)).toBe(true);
+      });
+
+      it('a round that takes too long leaves nothing behind, not even the day it was done on', async () => {
+        const id = await proper();
+        await change(id); await called(id);
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const real = Date.now;
+        let late = 0;
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => { late += 50_000; return real() + late; });
+        try { await expect(homeChecks.runDue(new Date('2099-06-10T02:00:00Z'))).rejects.toThrow(/too long/); } finally { clock.mockRestore(); }
+        expect(await openFor(id)).toBe(false);
+        expect(await sql`SELECT 1 FROM harness.policies WHERE key = 'home-checks.settled_on' AND value = '"2099-06-10"'`).toHaveLength(0);
+        await homeChecks.runDue(new Date('2099-06-10T02:00:00Z'));
+        expect(await openFor(id)).toBe(true);
+      });
+
+      it('one server does it at a time: another one leaves it, and does it when that one is through', async () => {
+        const id = await proper();
+        await change(id); await called(id);
+        const db = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+        try {
+          await db`BEGIN`; await db`SELECT pg_advisory_xact_lock(hashtext('home-checks.round'))`;
+          expect(await (await import('../../src/modules/harness/harness.home-checks.js')).homeChecks.runDue(new Date('2099-05-10T02:00:00Z'))).toBeNull();
+          expect(await openFor(id)).toBe(false);
+          await db`COMMIT`;
+        } finally { await db.end(); }
+        expect(await (await import('../../src/modules/harness/harness.home-checks.js')).homeChecks.runDue(new Date('2099-05-10T02:00:00Z'))).not.toBeNull();
+        expect(await openFor(id)).toBe(true);
+      });
+
+      it('a question of everybody is open for the text its seven points passed, from the first look on', async () => {
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const { seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+        const [c] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name) VALUES (${`orvel-${randomUUID()}`}, '{"en": "Orvel"}') RETURNING id`;
+        const q = written('open');
+        const letters = JSON.parse(JSON.stringify(q).replace(/"(ka|ru|el|ar)":"[^"]*"/g, (_m, l: string) => `"${l}":"${({ ka: 'ტარნი', ru: 'Тарн', el: 'Ταρν', ar: 'تارن' } as Record<string, string>)[l]}"`)) as typeof q;
+        const [{ id }] = await sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${c!.id}, 'mcq_single', 'easy', 'published', ${sql.json(letters.prompt)}) RETURNING id`;
+        await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json(letters.payload as never)})`;
+        await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why) VALUES ('moneyDrop', 'ge', ${id}, 'x')`;
+        const now = async () => (await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`)[0] as never;
+        const pass = async () => homeChecks.save(await Promise.all((['a', 'b', 'c', 'd', 'e'] as const).map(async (point) => ({ game: 'moneyDrop', questionId: id, point, passed: true, by: 'reader', url: point === 'a' ? 'https://orvel.example/1' : null, seen: seen(point, await now())!, whole: (await now() as { whole: string }).whole, ...(point === 'c' ? { market: 'ge' } : {}) }))));
+        expect(await openFor(id)).toBe(false);
+        await pass();
+        expect(await openFor(id)).toBe(true);
+        // Only its Greek is another word now: right letters are no proof that it says the same.
+        await sql`UPDATE questions SET prompt = prompt || '{"el": "Ορβελ"}' WHERE id = ${id}`;
+        await homeChecks.settle();
+        expect(await openFor(id)).toBe(false);
+        await called(id); await homeChecks.settle();
+        expect(await openFor(id)).toBe(true);
+        // Released before this was written down: the morning's look says it.
+        await sql`UPDATE daily_home_items SET checked = NULL`;
+        expect(await openFor(id)).toBe(false);
+        await homeChecks.settle();
+        expect(await openFor(id)).toBe(true);
+        await sql`UPDATE questions SET prompt = prompt || '{"en": "Who scored both for Tarnwick?"}' WHERE id = ${id}`;
+        expect(await openFor(id)).toBe(false);
+        await homeChecks.settle();
+        expect(await openFor(id)).toBe(false);
+        await pass();
+        expect(await openFor(id)).toBe(true);
+      });
+
+      it('wait_for_good asks as before: a person\'s good is for what the card shows', async () => {
+        const id = await one();
+        await gate('wait_for_good');
+        await say(id, 'good');
+        await change(id);
+        expect(await openFor(id)).toBe(true);
+      });
+    });
+
+    it('nothing is dealt from the desk\'s own shelf, whatever was said of it', async () => {
       const id = randomUUID();
       const q = written('hand');
       await sql`INSERT INTO harness.local_desk_questions (id, country, game, difficulty, state, prompt, options, why_local, writer_maker, writer_model, proof, passage, by_hand) VALUES (${id}, 'ge', 'moneyDrop', 'easy', 'ready', ${sql.json(q.prompt)}, ${sql.json(q.payload.options as never)}, 'x', 'person', 'person',
         ${sql.json({ url: 'https://orvel.example/final', title: 'x', quote: 'Teo Varga scored both goals for Tarnwick.' })}, 'Teo Varga scored both goals for Tarnwick.', ${sql.json({ checks: { source: { state: 'passed' }, blind: { state: 'passed' }, language: { state: 'passed' } } })})`;
       await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, by_hand, difficulty, all_passed, preview_en, preview_ka, proof)
         SELECT 'moneyDrop', 'ge', ${id}, true, 'easy', true, harness.local_card_text(${sql.json(q.prompt)}, ${sql.json(q.payload as never)}, 'en'), harness.local_card_text(${sql.json(q.prompt)}, ${sql.json(q.payload as never)}, 'ka'), '{}'`;
-      const approved = async () => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_desk_approved(${id}) AS yes`)[0]!.yes;
-      expect(await approved()).toBe(false);
-      await gate('spot_check');
-      expect(await approved()).toBe(true);
-      await gate('wait_for_good');
       await say(id, 'good');
-      expect(await approved()).toBe(true);
+      for (const g of ['wait_for_good', 'spot_check']) { await gate(g); expect([await openFor(id), (await sql`SELECT harness.local_desk_approved(${id}) AS yes`)[0]!.yes], g).toEqual([false, false]); }
+      // The next round of HQ puts it into the bank, with what was checked: there it is open.
+      const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+      await homeChecks.runDue(new Date('2099-04-10T12:00:00Z'));
+      expect(await openFor(id)).toBe(true);
+      expect(await inBank(id)).toMatchObject({ visibility: 'local', status: 'published' });
+    });
+
+    describe('all that a player reads or is scored by is checked, in each of the four games', () => {
+      const text = (en: string) => ({ ...Object.fromEntries(['es', 'tr', 'pt', 'de', 'fr', 'it', 'id'].map((l) => [l, `${l} ${en}`])), en, ka: 'ტარნი', ru: 'Тарн', el: 'Ταρν', ar: 'تارن' });
+      const slot = (i: number) => ({ id: `s${i}`, position: 'CM', number: i + 1, x: 10 + i, y: 20, name: text(`Moss ${'abcdefghijk'[i]}`), accepted_answers: [`moss ${'abcdefghijk'[i]}`], tm_id: 900 + i });
+      const GAMES = {
+        moneyDrop: { type: 'mcq_single', payload: { type: 'mcq_single', options: ['Moss', 'Varga', 'Bruck', 'Selik'].map((n, i) => ({ id: String(i), text: text(n), is_correct: i === 1 })) } },
+        careerPath: { type: 'career_path', payload: { type: 'career_path', clubs: [text('Tarnwick'), text('Orvel')], display_answer: text('Moss'), accepted_answers: ['moss'] } },
+        missingXi: { type: 'missing_xi', payload: { type: 'missing_xi', team: text('Tarnwick'), opponent: text('Orvel'), match_label: text('Final'), formation: '4-3-3', score: '2-1', season: 2001, layout_version: 2, score_checked: 'x', verified: { source: 'uefa', matchId: '1', checkedAt: '2026-01-01' }, slots: Array.from({ length: 11 }, (_, i) => slot(i)) } },
+        countdown: { type: 'countdown_list', payload: { type: 'countdown_list', prompt: text('Clubs of Tarn'), answer_groups: ['a', 'b'].map((n) => ({ id: n, display: text(`Orvel ${n}`), accepted_answers: [`orvel ${n}`] })) } },
+      } as const;
+      type Name = keyof typeof GAMES;
+      const make = async (game: Name) => {
+        const [c] = await sql<Array<{ id: string }>>`INSERT INTO categories (slug, name) VALUES (${`orvel-${randomUUID()}`}, '{"en": "Orvel"}') RETURNING id`;
+        const [q] = await sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, explanation) VALUES (${c!.id}, ${GAMES[game].type}, 'easy', 'published', ${sql.json(text('Which one?'))}, ${sql.json(text('A clue'))}) RETURNING id`;
+        await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${q!.id}, ${sql.json(GAMES[game].payload as never)})`;
+        await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why) VALUES (${game}, 'ge', ${q!.id}, 'x')`;
+        return q!.id;
+      };
+      /** Every point handed in by a reader, on the question as it is now. */
+      const pass = async (game: Name, id: string, points: readonly string[] = ['a', 'b', 'c', 'd', 'e', 'g']) => {
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const { HOME_GAMES, seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+        const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+        await homeChecks.save((HOME_GAMES[game].points as readonly string[]).filter((p) => points.includes(p)).map((point) => ({ game, questionId: id, point: point as never, passed: true, by: 'script: football database', url: point === 'a' ? 'https://orvel.example/1' : null, seen: seen(point as never, q as never)!, whole: String(q!.whole), ...(point === 'c' ? { market: 'ge' } : {}) })));
+      };
+      const at = (path: string, value: unknown) => (id: string) => sql`UPDATE question_payloads SET payload = jsonb_set(payload, ${`{${path}}`}::text[], ${sql.json(value as never)}) WHERE question_id = ${id}`;
+      const q = (set: ReturnType<typeof sql>) => (id: string) => sql`UPDATE questions SET ${set} WHERE id = ${id}`;
+      const everywhere = (): Array<[string, (id: string) => Promise<unknown>]> => [['the clue', q(sql`explanation = '{"en": "Another clue"}'`)], ['the level', q(sql`difficulty = 'medium'`)], ['the question in Spanish', q(sql`prompt = prompt || '{"es": "Otra"}'`)]];
+      const fields: Record<Name, () => Array<[string, (id: string) => Promise<unknown>]>> = {
+        moneyDrop: () => [['an option in English', at('options,2,text,en', 'Dunn')], ['an option in Turkish', at('options,2,text,tr', 'Dunn')], ['a picture', at('image', { url: 'x' })],
+          ['the right answer', (id) => sql`UPDATE question_payloads SET payload = jsonb_set(jsonb_set(payload, '{options,1,is_correct}', 'false'), '{options,2,is_correct}', 'true') WHERE question_id = ${id}`]],
+        careerPath: () => [['a club', at('clubs,1,en', 'Dunmere')], ['a club in Turkish', at('clubs,1,tr', 'Dunmere')], ['the answer', at('display_answer,en', 'Dunn')], ['what counts as right', at('accepted_answers', ['moss', 'somebody else'])]],
+        missingXi: () => [['the score', at('score', '3-1')], ['the formation', at('formation', '4-4-2')], ['the season', at('season', 2002)], ['the match', at('match_label,en', 'Semi-final')], ['the opponent in German', at('opponent,de', 'Dunmere')], ['a shirt number', at('slots,3,number', 99)], ['a position', at('slots,3,position', 'GK')],
+          ['a place on the pitch', at('slots,3,x', 77)], ['a face', at('slots,3,tm_id', 1)], ['a name', at('slots,3,name,en', 'Dunn')], ['what counts as right', at('slots,3,accepted_answers', ['moss d', 'somebody else'])], ['which way it is drawn', at('verified,source', 'wikipedia')]],
+        countdown: () => [['what is asked', at('prompt,en', 'Clubs of Dunmere')], ['an answer', at('answer_groups,1,display,en', 'Dunmere')], ['an answer in French', at('answer_groups,1,display,fr', 'Dunmere')], ['what counts as right', at('answer_groups,1,accepted_answers', ['orvel b', 'somebody else'])]],
+      };
+      beforeEach(() => gate('spot_check'));
+
+      it.each(Object.keys(GAMES) as Name[])('%s: a change of any one of them closes it at once', async (game) => {
+        const id = await make(game);
+        await pass(game, id);
+        expect(await openFor(id, 'ge', game)).toBe(true);
+        for (const [what, change] of [...everywhere(), ...fields[game]()]) {
+          await change(id);
+          expect(await openFor(id, 'ge', game), what).toBe(false);
+          await sql`UPDATE daily_home_items SET checked = harness.local_parts(question_id) WHERE question_id = ${id}`;
+          expect(await openFor(id, 'ge', game), what).toBe(true);
+        }
+        // What the scripts note for themselves is nobody's business.
+        await sql`UPDATE question_payloads SET payload = payload || '{"score_checked": "y"}' WHERE question_id = ${id}`;
+        if (game === 'missingXi') await at('verified,checkedAt', '2027-01-01')(id);
+        expect(await openFor(id, 'ge', game)).toBe(true);
+      });
+
+      it.each([['the score', at('score', '3-1')], ['the formation', at('formation', '4-4-2')], ['a shirt number', at('slots,3,number', 99)], ['a position', at('slots,3,position', 'GK')], ['a place on the pitch', at('slots,3,x', 77)], ['a face', at('slots,3,tm_id', 1)], ['a clue', (id: string) => sql`UPDATE questions SET explanation = '{"en": "Another clue"}' WHERE id = ${id}`],
+        ['the Turkish of the match', at('match_label,tr', 'Yarı final')]] as Array<[string, (id: string) => Promise<unknown>]>)('a line-up with %s changed: the old checks do not bring it back in the morning, one made on what it is now does', async (_what, change) => {
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const id = await make('missingXi');
+        await pass('missingXi', id);
+        await change(id);
+        await homeChecks.settle();
+        expect((await sql`SELECT ready_at, checked FROM daily_home_items WHERE question_id = ${id}`)[0]).toEqual({ ready_at: null, checked: null });
+        // The level says nothing of it.
+        await pass('missingXi', id, ['e']);
+        expect(await openFor(id, 'ge', 'missingXi')).toBe(false);
+        await pass('missingXi', id, ['a']);
+        expect(await openFor(id, 'ge', 'missingXi')).toBe(true);
+      });
+    });
+  });
+
+  describe('what the page says of a country whose questions go live after the checks', () => {
+    const page = (filter: 'open' | 'seen' | 'out' | 'failed' = 'open', country = 'ge') => desk.read(TATO, { country, filter } as never);
+    const ids = (p: Awaited<ReturnType<typeof page>>) => p.reviewQueue.map((c) => c.id);
+    const on = (key: string, value: unknown) => sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    afterAll(async () => { await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.market.%' OR key LIKE 'local-content.places.%' OR key = 'local-content.on'`; });
+
+    it('nothing waits: they are live, can be called fine, looked at again and taken out at any time, and brought back', async () => {
+      const [a, b] = [await one('ge', 'zorp'), await one('ge', 'quax')];
+      const turkish = await one('tr');
+      expect(await desk.waiting(TATO)).toBe(3);
+      expect(await page()).toMatchObject({ gate: 'wait_for_good', openTotal: 2, openCountsByCountry: { ge: 2, tr: 1 } });
+      expect(await page()).toMatchObject({ live: { total: 0, seen: 0, out: 0, held: 0 } });
+      await gate('spot_check');
+      expect(await desk.waiting(TATO)).toBe(1);
+      const now = await page();
+      expect(now).toMatchObject({ gate: 'spot_check', openTotal: 2, reviewTotal: 2, live: { total: 2, seen: 0, held: 0 }, openCountsByCountry: { ge: 0, tr: 1 }, openCountsByGame: { moneyDrop: 2 } });
+      expect(now.countries.filter((c) => ['ge', 'tr'].includes(c.code)).map((c) => [c.code, c.gate, c.reviewCount])).toEqual([['ge', 'spot_check', 0], ['tr', 'wait_for_good', 1]]);
+      expect(ids(now).sort()).toEqual([a, b].sort());
+      expect((await desk.read(TATO)).selectedCountry).toBe('tr');
+      // Called fine it stays live and goes to the other list, the one looked at last at its end.
+      await say(a, 'good'); await say(b, 'good');
+      expect(await page()).toMatchObject({ openTotal: 0, reviewQueue: [], live: { total: 2, seen: 2 } });
+      expect(ids(await page('seen'))).toEqual([a, b]);
+      await say(a, 'good');
+      expect(ids(await page('seen'))).toEqual([b, a]);
+      expect([await openFor(a), await openFor(b)]).toEqual([true, true]);
+      const out = await say(b, 'not_good', TATO, 'too_hard');
+      expect([await openFor(b), await openFor(a)]).toEqual([false, true]);
+      expect(await page('seen')).toMatchObject({ live: { total: 1, seen: 1, held: 0, out: 1 }, reviewTotal: 1 });
+      // Out, it is decided once.
+      await expect(say(b, 'not_good', TATO, 'too_hard')).rejects.toThrow(/Already done/);
+      await desk.undoDecision(out.decisionId, TATO);
+      expect(await openFor(b)).toBe(true);
+      expect(ids(await page('seen'))).toEqual([b, a]);
+      // Elsewhere what is live is what somebody approved, and an approval is one.
+      expect(await page('seen', 'tr')).toMatchObject({ reviewTotal: 0, live: { total: 0 } });
+      await desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'good', note: '', seen: await seenOf(sql, turkish, 'tr') }, TATO);
+      await expect(desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'good', note: '', seen: await seenOf(sql, turkish, 'tr') }, TATO)).rejects.toThrow(/Already done/);
+      expect(await page('seen', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 1 }, openTotal: 0 });
+      await desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'not_good', reason: 'too_hard', note: '' }, TATO);
+      expect(await page('out', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: turkish, against: [{ by: 'Tarn Editor', change: false, since: false }] }] });
+    });
+
+    it('one that is changed, doubted or taken out by somebody is not shown as live', async () => {
+      const [a, b, c, d] = [await one('ge', 'zorp'), await one('ge', 'quax'), await one('ge', 'tarn'), await one('ge', 'orvel')];
+      await gate('spot_check');
+      await sql`UPDATE questions SET prompt = prompt || '{"fr": "autre"}' WHERE id = ${a}`;
+      await sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${b}, now(), now(), 1)`;
+      await say(c, 'not_good', OTHER, 'too_hard');
+      expect(await page()).toMatchObject({ openTotal: 1, live: { total: 1, seen: 0, held: 2, out: 1 } });
+      expect(ids(await page())).toEqual([d]);
+    });
+
+    it('says whether players of the country get them at all', async () => {
+      const live = async () => (await page()).countries.find((c) => c.code === 'ge')!.ownerLive;
+      expect(await live()).toBe(false);
+      await on('local-content.on', true); await on('local-content.market.ge.on', true);
+      expect(await live()).toBe(false);
+      await on('local-content.places.money-drop', 1);
+      expect(await live()).toBe(true);
+      await on('local-content.on', false);
+      expect(await live()).toBe(false);
+    });
+
+    it('an idea waits for a yes, whatever the gate', async () => {
+      await gate('spot_check');
+      expect(await desk.waiting(TATO)).toBe(0);
+      await sql`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan) VALUES ('new', current_date, 'tr', 'Tarnwick', ${sql.json({ ...idea(1, 'tr'), game: 'moneyDrop' })})`;
+      expect(await desk.waiting(TATO)).toBe(1);
     });
   });
 
@@ -498,6 +892,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       // Turned down by the second reader of translations: HQ offers "Use it" for such a one.
       const down = await made.write((await made.briefsOf(o.id))[0]!, 'rejected');
       await sql`UPDATE harness.items SET last_issues = '[{"code": "second-reader", "path": "ka", "message": "x"}]' WHERE id = ${down.id}`;
+      await db.unsafe(await file('rollbacks/20261231390500_local_today_rollback.sql'));
+      await db.unsafe(await file('rollbacks/20261231390400_open_by_the_checks_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390300_local_questions_in_four_dailies_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390250_local_cards_follow_the_text_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390200_local_questions_by_the_line_rollback.sql'));
@@ -514,7 +910,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect((await db`SELECT prompt ->> 'en' AS en FROM questions WHERE id = ${shelf[1]!}`)[0]!.en).toBe('Corrected by a person?');
       expect((await db`SELECT question_id, out_at IS NULL AS stands FROM harness.local_desk_cards WHERE question_id = ANY(${shelf}::uuid[]) ORDER BY out_at NULLS FIRST`)).toEqual([{ question_id: shelf[0], stands: true }, { question_id: shelf[1], stands: false }]);
       expect(live).toBeTruthy();
-      for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text', '20261231390300_local_questions_in_four_dailies']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
+      for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text', '20261231390300_local_questions_in_four_dailies', '20261231390400_open_by_the_checks', '20261231390500_local_today']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
       expect(await shape()).toBe(before);
     } finally { await db.end(); }
   });

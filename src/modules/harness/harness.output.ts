@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { steadyCache } from '../hq/hq.cache.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
-import { wlHostRunShowAt, wlHostRunUpcoming } from '../weekend-league/wl-week.js';
+import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
 import { DAYS_AHEAD } from './harness.days.js';
@@ -600,10 +600,14 @@ const SHOW_DAYS_BEFORE = 5;
 export async function readShowQuestions(tx: Db, now: Date, unused: number): Promise<string | null> {
   const over = await tx<Array<{ day: string }>>`
     SELECT config->>'event_date' AS day FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba' AND config ? 'event_date' AND status IN ('completed', 'cancelled', 'voided')`;
-  // The show's own calendar: Georgian time, and a Monday that is played or cancelled is skipped.
-  const monday = wlHostRunUpcoming(now.getTime(), new Set(over.map((r) => r.day))).eventDate;
+  const done = new Set(over.map((r) => r.day));
+  // The show's own calendar, in Georgian time: the first Monday whose show is still to come. One nobody started is over
+  // as well: the server cancels it on the next Monday at 00:00 and makes a new pack.
+  let week = wlHostRunWeek(now.getTime());
+  while (done.has(week.eventDate) || Date.parse(wlHostRunShowAt(week.eventDate)) < now.getTime()) week = wlHostRunWeek(week.entryClosesAtMs);
+  const monday = week.eventDate;
   const left = Date.parse(wlHostRunShowAt(monday)) - now.getTime();
-  if (left < 0 || left > SHOW_DAYS_BEFORE * DAY) return null;
+  if (left > SHOW_DAYS_BEFORE * DAY) return null;
   const said = `The show of Monday ${monday.slice(8)}.${monday.slice(5, 7)}.`;
   const [pack] = await tx<Array<{ ids: string[] }>>`
     SELECT ARRAY(SELECT jsonb_array_elements_text(jsonb_path_query_array(pack, '$.rounds[*].questions[*].sky.library_id'))) AS ids FROM wl_show_packs WHERE slug = 'orshabatoba' AND event_date = ${monday}::date`;

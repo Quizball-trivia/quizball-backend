@@ -451,6 +451,9 @@ const bySide = (fixture: Pick<Auction2Fixture, 'homeSeatId' | 'awaySeatId'>) => 
 export function atBreakOf(fixture: Auction2Fixture, played: Auction2SimMatch): NonNullable<Auction2Fixture['atBreak']> {
   const events = (fixture.events ?? []).filter(inFirstHalf);
   const chances = played.chances.filter(inFirstHalf);
+  // The day's luck told with the whole match, on top of the first half's own share.
+  const luck = fixture.stats!.home.possession - played.stats.home.possession;
+  const homePossession = Math.round(clamp(played.halfTimePossession + clamp(luck, -4, 4), 25, 75));
   const stats = Object.fromEntries(bySide(fixture).map(([name, seatId]) => {
     const whole = fixture.stats![name];
     const told = (type: Auction2MatchEvent['type']) => events.filter((event) => event.seatId === seatId && event.type === type).length;
@@ -458,6 +461,7 @@ export function atBreakOf(fixture: Auction2Fixture, played: Auction2SimMatch): N
     const half = (total: number, least = 0) => Math.min(total, Math.max(least, Math.floor(total / 2)));
     return [name, {
       ...whole,
+      possession: name === 'home' ? homePossession : 100 - homePossession,
       shots: mine.length,
       shotsOnTarget: mine.filter((chance) => chance.outcome === 'goal' || chance.outcome === 'save').length,
       saves: theirs.filter((chance) => chance.outcome === 'save').length,

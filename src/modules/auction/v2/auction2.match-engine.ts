@@ -444,6 +444,8 @@ export interface Auction2SimMatch {
   homeGoals: number;
   awayGoals: number;
   halfTime: [number, number];
+  /** The home side's share of the ball in the first half (%): it must not depend on a second half nobody has seen. */
+  halfTimePossession: number;
   /** Every chance of the match in order, the goals among them. */
   chances: Auction2Chance[];
   reds: Auction2EngineRed[];
@@ -567,6 +569,7 @@ export function playEngineMatch(input: Auction2MatchInput): Auction2SimMatch {
   for (let minute = 1; minute <= 45; minute++) playMinute(minute, 0, first);
   for (let extra = 1; extra <= addedTime[0]; extra++) playMinute(45, extra, first);
   halfTime = [goals[0], goals[1]];
+  const halfTimePossession = Math.round((ball / minutes) * 100);
   if (input.halfTime) {
     [input.halfTime.home, input.halfTime.away].forEach((back, index) => {
       // Whoever was sent off before the break stays off.
@@ -592,7 +595,7 @@ export function playEngineMatch(input: Auction2MatchInput): Auction2SimMatch {
     };
   };
   return {
-    homeGoals: goals[0], awayGoals: goals[1], halfTime, chances, addedTime, stats: { home: statsOf(0), away: statsOf(1) },
+    homeGoals: goals[0], awayGoals: goals[1], halfTime, halfTimePossession, chances, addedTime, stats: { home: statsOf(0), away: statsOf(1) },
     reds: reds.flatMap((red) => { if (!red) return []; const { index: _, ...card } = red; return [card]; }).sort((a, b) => a.minute - b.minute),
   };
 }

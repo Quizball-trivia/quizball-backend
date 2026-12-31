@@ -156,6 +156,19 @@ export async function changePlaces(tx: Db, game: string, table: string, a: strin
   await moved?.(a, b);
 }
 
+/** One stored day nobody has played goes where there is none, with all that is kept under its name. Runs under the same locks. */
+export async function moveDay(tx: Db, game: string, table: string, from: string, to: string, number: number, moved?: Moving['moved']): Promise<void> {
+  await tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, to, number]);
+  await moveNotes(tx, game, from, to);
+  await moved?.(from, to);
+}
+
+/** What people did with these stored days: given to a wish, marked, or answers were tried there. `finds`: the game's name where its answers are kept. */
+export const heldBy = (tx: Db, game: string, days: readonly string[], finds: string = game) => tx<Array<{ day: string; why: string; item: string | null }>>`
+  SELECT day::text AS day, 'given to a wish' AS why, NULL AS item FROM harness.day_wish_days WHERE game = ${game} AND day = ANY(${tx.array([...days])}::date[])
+  UNION ALL SELECT left(item_id, 10), 'marked by the team', item_id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ANY(${tx.array([...days])}::text[])
+  UNION ALL SELECT left(question_id, 10), 'answers were added to it', question_id FROM harness.answer_finds WHERE game = ${finds} AND state IN ('waiting', 'added') AND left(question_id, 10) = ANY(${tx.array([...days])}::text[])`;
+
 export interface Moving {
   /** Read again for each move: how the days stand now. */
   unfit?: () => Promise<Unfit>;

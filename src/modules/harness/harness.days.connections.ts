@@ -404,4 +404,7 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
 export const CONEXIONES: DayMaker = {
   label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems, wrongNow,
   stored: (tx, row) => writeConexionesLedger(tx as never, 'daily', [{ board: (row.content as DayBoard).board, day: row.day }]),
+  moved: async (tx, from, to) => {
+    await tx`UPDATE conexiones_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'daily' AND day IN (${from}::date, ${to}::date)`;
+  },
 };

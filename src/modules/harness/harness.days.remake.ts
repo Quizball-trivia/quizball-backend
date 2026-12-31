@@ -12,7 +12,7 @@ import { answerOn, handToJudge, hasRoom, itemId, MISTAKE, openReadingId, roomsNo
 import { ownGame, type OwnKey } from './harness.days.own.js';
 import { raceRows } from './harness.days.race.js';
 import { betterOrder, listsAround } from './harness.days.top10.js';
-import { changePlaces } from './harness.wishes.days.js';
+import { changePlaces, heldBy } from './harness.wishes.days.js';
 
 // Stored days nobody has played yet, made again by today's makers (scripts/remake-days.ts). HQ itself never touches a stored
 // day; this is for the weeks of days that were stored before a maker got better.
@@ -83,11 +83,8 @@ async function storedDays(tx: Db, game: RemadeGame, from: string, to: string): P
 
 /** Days that stay out: given to a wish, or somebody tried answers or marked something there. `items`: only these puzzles of them change. */
 export async function heldDays(tx: Db, game: RemadeGame, days: readonly string[], items?: readonly string[]): Promise<Map<string, string>> {
-  const all = tx.array([...days]);
-  const rows = await tx<Array<{ day: string; why: string; item: string | null }>>`
-    SELECT day::text AS day, 'given to a wish' AS why, NULL AS item FROM harness.day_wish_days WHERE game = ${game} AND day = ANY(${all}::date[])
-    UNION ALL SELECT left(item_id, 10), 'marked by the team', item_id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ANY(${all}::text[]) AND ${game !== 'tenable'}
-    UNION ALL SELECT left(question_id, 10), 'answers were added to it', question_id FROM harness.answer_finds WHERE game = ${ownGame(game)?.finds ?? game} AND state IN ('waiting', 'added') AND left(question_id, 10) = ANY(${all}::text[]) AND ${game !== 'tenable'}`;
+  // A Top 10 list keeps its marks and answers wherever it goes: only a wish holds its day.
+  const rows = (await heldBy(tx, game, days, ownGame(game)?.finds)).filter((r) => game !== 'tenable' || r.item === null);
   return new Map(rows.filter((r) => !items || !r.item?.includes(':') || items.includes(r.item)).map((r) => [r.day, r.why]));
 }
 /** Pure: the puzzles two versions of a day do not share, by the name each has in HQ; undefined: they are not compared one by one. */

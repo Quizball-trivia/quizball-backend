@@ -398,4 +398,7 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
 
 export const DATO_FALSO: DayMaker = {
   label: 'Odd One Out', table: 'dato_falso_days', column: 'cards', ahead: 30, calendar: datoFalsoCalendar, lock: DATO_FALSO_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'dato_falso' }, rows: datoFalsoRows, items: cardItems, wrongNow, stored: writeLedger,
+  moved: async (tx, from, to) => {
+    await tx`UPDATE dato_falso_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'daily' AND day IN (${from}::date, ${to}::date)`;
+  },
 };

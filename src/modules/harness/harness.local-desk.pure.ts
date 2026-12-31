@@ -18,8 +18,15 @@ export type OrderableGame = keyof typeof DESK_MAKERS;
 /** Where the questions of one country stand in the bank: a category of its own, switched off and for that country alone. */
 export const LOCAL_CATEGORY = 'local-football-';
 
+/** How many questions may be ordered a night, while local_desk.per_night and local_desk.per_country_night say nothing else. */
 export const MAX_ITEMS_PER_NIGHT = 20;
 export const MAX_ITEMS_PER_GAME_COUNTRY_NIGHT = 5;
+export interface NightLimits { total: number; perCountry: number }
+/** Pure: the limits HQ set. What is no whole number from 0 to 200 counts as not set. */
+export function nightLimits(policies: ReadonlyMap<string, unknown>): NightLimits {
+  const of = (key: string, otherwise: number) => { const v = policies.get(key); return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 200 ? v : otherwise; };
+  return { total: of('local_desk.per_night', MAX_ITEMS_PER_NIGHT), perCountry: of('local_desk.per_country_night', MAX_ITEMS_PER_GAME_COUNTRY_NIGHT) };
+}
 
 export const REJECT_REASONS = ['fact_wrong', 'too_hard', 'too_obvious', 'weak_options', 'bad_wording', 'not_local'] as const;
 export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
@@ -102,12 +109,15 @@ export const localDeskConfirmIdeaBodySchema = z.object({ count: count.optional()
 export type LocalDeskConfirmIdeaBody = z.infer<typeof localDeskConfirmIdeaBodySchema>;
 export const localDeskPressParamSchema = z.object({ requestKey: z.string().uuid() });
 export type LocalDeskPressParam = z.infer<typeof localDeskPressParamSchema>;
-export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_history', 'wrong_timing', 'not_local', 'wrong_level']).optional() });
+export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_history', 'wrong_timing', 'not_local', 'wrong_level', 'one_club', 'wrong_date']).optional() });
 export type LocalDeskDeclineIdeaBody = z.infer<typeof localDeskDeclineIdeaBodySchema>;
 
 /** An idea of the morning's agent. The two examples show the direction: nobody has checked them. */
 export const deskIdeaPlanSchema = z.object({
+  /** Ideas from before had one kind. */
+  kind: z.enum(['questions']).default('questions'),
   country: z.string().regex(/^[a-z]{2,8}$/), game: z.literal('moneyDrop'), count, difficulty: level, topic: line(250),
+  clubs: z.array(line(80)).max(4).default([]),
   title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });
 export type DeskIdeaPlan = z.infer<typeof deskIdeaPlanSchema>;
@@ -459,24 +469,25 @@ export function mapReviewToMark(body: LocalDeskReviewBody): {
   };
 }
 
-/** Pure: validates nightly order caps (max 5 per game+country, max 20 total per night). */
+/** Pure: validates nightly order caps. */
 export function checkNightlyOrderCap(params: {
   wanted: number;
   usedTotalTonight: number;
   usedForGameCountryTonight: number;
+  limits?: NightLimits;
 }): string | null {
-  const { wanted, usedTotalTonight, usedForGameCountryTonight } = params;
-  if (usedForGameCountryTonight + wanted > MAX_ITEMS_PER_GAME_COUNTRY_NIGHT) {
-    const left = Math.max(0, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT - usedForGameCountryTonight);
+  const { wanted, usedTotalTonight, usedForGameCountryTonight, limits = nightLimits(new Map()) } = params;
+  if (usedForGameCountryTonight + wanted > limits.perCountry) {
+    const left = Math.max(0, limits.perCountry - usedForGameCountryTonight);
     return left === 0
-      ? `Limit reached for this game and country tonight (max ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT}).`
-      : `At most ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT} items per game and country a night (${left} left tonight).`;
+      ? `Limit reached for this game and country tonight (max ${limits.perCountry}).`
+      : `At most ${limits.perCountry} items per game and country a night (${left} left tonight).`;
   }
-  if (usedTotalTonight + wanted > MAX_ITEMS_PER_NIGHT) {
-    const left = Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight);
+  if (usedTotalTonight + wanted > limits.total) {
+    const left = Math.max(0, limits.total - usedTotalTonight);
     return left === 0
-      ? `Nightly limit reached across all games (max ${MAX_ITEMS_PER_NIGHT}).`
-      : `At most ${MAX_ITEMS_PER_NIGHT} items a night across all games (${left} left tonight).`;
+      ? `Nightly limit reached across all games (max ${limits.total}).`
+      : `At most ${limits.total} items a night across all games (${left} left tonight).`;
   }
   return null;
 }

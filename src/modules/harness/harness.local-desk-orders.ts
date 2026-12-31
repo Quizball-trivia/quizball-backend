@@ -6,14 +6,14 @@ import {
   DESK_MAKERS,
   GAME_META,
   LOCAL_CATEGORY,
-  MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
-  MAX_ITEMS_PER_NIGHT,
   checkNightlyOrderCap,
   deskIdeaPlanSchema,
+  nightLimits,
   orderStage,
   type LocalDeskConfirmIdeaBody,
   type LocalDeskCreateOrderBody,
   type LocalDeskDeclineIdeaBody,
+  type NightLimits,
   type OrderableGame,
 } from './harness.local-desk.pure.js';
 import { cancelBriefs, notWritten, placeBrief } from './harness.repo.js';
@@ -29,7 +29,7 @@ const WRITE_MS = 10_000;
 const ORDER_LOCK = 'local-desk-orders';
 /** The worker says every few minutes what it can make. */
 const MAKER_SEEN = '30 minutes';
-const IDEAS_ON_PAGE = 5;
+const IDEAS_ON_PAGE = 8;
 
 /** Georgian calendar day: the nightly limit counts by it. */
 const georgiaDay = (now = new Date()) => new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10);
@@ -49,6 +49,9 @@ async function makersRunning(db: Db = sql): Promise<OrderableGame[]> {
     SELECT skill FROM harness.worker_skills WHERE skill = ANY(${db.array(Object.values(DESK_MAKERS))}::text[]) AND seen_at > now() - ${MAKER_SEEN}::interval`;
   return (Object.keys(DESK_MAKERS) as OrderableGame[]).filter((g) => rows.some((r) => r.skill === DESK_MAKERS[g]));
 }
+
+const limitsNow = async (db: Db = sql): Promise<NightLimits> =>
+  nightLimits(new Map((await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('local_desk.per_night', 'local_desk.per_country_night')`).map((r) => [r.key, r.value])));
 
 interface UsedRow { game: string; market: string; total: number }
 /** What the night has used: every order that is not cancelled, and a cancelled one whose work had begun. */
@@ -114,9 +117,9 @@ const shownOrder = (r: OrderRow, actor: Actor) => ({
 
 /** The night's limit. The caller holds the order lock. */
 async function assertRoom(db: Db, market: string, count: number): Promise<void> {
-  const used = await usedOn(db, georgiaDay());
+  const [used, limits] = [await usedOn(db, georgiaDay()), await limitsNow(db)];
   const over = checkNightlyOrderCap({
-    wanted: count, usedTotalTonight: used.reduce((n, r) => n + r.total, 0), usedForGameCountryTonight: used.find((r) => r.game === 'moneyDrop' && r.market === market)?.total ?? 0,
+    wanted: count, usedTotalTonight: used.reduce((n, r) => n + r.total, 0), usedForGameCountryTonight: used.find((r) => r.game === 'moneyDrop' && r.market === market)?.total ?? 0, limits,
   });
   if (over) throw new ValidationError(over);
 }
@@ -176,13 +179,16 @@ export const deskOrders = {
     const day = georgiaDay();
     // Shut for this person: not a word of the orders of others either.
     if (!(await mayOrder(actor))) {
-      return { canOrder: false, makers: [], ideas: [], orders: [], nightlyCap: { nightDay: day, maxTotal: MAX_ITEMS_PER_NIGHT, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT, usedByGameCountry: {} } };
+      return { canOrder: false, makers: [], ideas: [], orders: [], nightlyCap: { nightDay: day, maxTotal: 0, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: 0, usedByGameCountry: {} } };
     }
     // One after the other: the page reads something else beside it (HQ_DB_CONCURRENCY).
-    const [makers, orders, used, ideas] = await boundedAll([
+    const [makers, orders, used, ideas, limits] = await boundedAll([
       () => makersRunning(), () => ordersWhere(sql, sql`o.created_at > now() - interval '14 days'`), () => usedOn(sql, day),
       () => sql<Array<{ id: string; country: string; day: string; plan: unknown }>>`
-        SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new' ORDER BY created_at DESC, id LIMIT ${IDEAS_ON_PAGE}`,
+        -- The best of every country, then their second ones: never a page of one country.
+        SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new'
+         ORDER BY place, (country IN (SELECT jsonb_array_elements_text(value) FROM harness.policies WHERE key = 'local_desk.ideas.every_day' AND jsonb_typeof(value) = 'array')) DESC, created_at DESC, id LIMIT ${IDEAS_ON_PAGE}`,
+      () => limitsNow(),
     ], 1);
     const total = used.reduce((n, r) => n + r.total, 0);
     return {
@@ -191,8 +197,8 @@ export const deskOrders = {
       ideas: ideas.flatMap((i) => { const plan = deskIdeaPlanSchema.safeParse(i.plan); return plan.success ? [{ id: i.id, day: i.day, ...plan.data }] : []; }),
       orders: orders.map((r) => shownOrder(r, actor)),
       nightlyCap: {
-        nightDay: day, maxTotal: MAX_ITEMS_PER_NIGHT, usedTotal: total, remainingTotal: Math.max(0, MAX_ITEMS_PER_NIGHT - total),
-        maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT, usedByGameCountry: Object.fromEntries(used.map((r) => [`${r.game}:${r.market}`, r.total])),
+        nightDay: day, maxTotal: limits.total, usedTotal: total, remainingTotal: Math.max(0, limits.total - total),
+        maxPerGameCountry: limits.perCountry, usedByGameCountry: Object.fromEntries(used.map((r) => [`${r.game}:${r.market}`, r.total])),
       },
     };
   },

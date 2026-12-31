@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildPlayerPreview,
   checkNightlyOrderCap,
+  nightLimits,
   contentMarkShelf,
   localDeskReviewBodySchema,
   mapReviewToMark,
@@ -60,5 +61,10 @@ describe('harness.local-desk.pure + Decisions 5, 6, L5, Step 3', () => {
     expect(checkNightlyOrderCap({ wanted: 5, usedTotalTonight: 15, usedForGameCountryTonight: 0 })).toBeNull();
     expect(checkNightlyOrderCap({ wanted: 1, usedTotalTonight: 5, usedForGameCountryTonight: 5 })).toMatch(/max 5/i);
     expect(checkNightlyOrderCap({ wanted: 3, usedTotalTonight: 19, usedForGameCountryTonight: 0 })).toMatch(/20/);
+    // As HQ set them; what cannot be a limit is none.
+    const limits = nightLimits(new Map<string, unknown>([['local_desk.per_night', 40], ['local_desk.per_country_night', '9']]));
+    expect(limits).toEqual({ total: 40, perCountry: 5 });
+    expect(checkNightlyOrderCap({ wanted: 3, usedTotalTonight: 19, usedForGameCountryTonight: 0, limits })).toBeNull();
+    expect(checkNightlyOrderCap({ wanted: 3, usedTotalTonight: 39, usedForGameCountryTonight: 0, limits })).toMatch(/40.*1 left/);
   });
 });

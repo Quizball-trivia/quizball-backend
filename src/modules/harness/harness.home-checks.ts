@@ -27,8 +27,8 @@ export interface NewCheck {
   passed: boolean; by: string; guess?: boolean; note?: string | null; url?: string | null;
   /** seenOf the text it was made on. */
   seen: string;
-  /** Parts.v of the question it was made on. Without it the check counts for the question as it is when it is handed in. */
-  whole?: string;
+  /** Parts.v of the question it was made on (HomeItemShown.whole): it counts for that very question, and for nothing once that is another one. */
+  whole: string;
 }
 export interface NewItem { game: string; market: string; questionId: string; why: string }
 export interface Saved { saved: number; /** Made on another text than today's. */ old: number; unknown: number }
@@ -60,24 +60,27 @@ function weigh(c: NewCheck): string | null {
   if (c.passed && c.point === 'a' && !c.url && !c.note?.trim()) return 'point a needs its page or its record';
   if (c.guess && c.point !== 'e') return 'only a level can be a guess';
   if (c.by === BY_CODE) return 'code hands in nothing from outside';
+  if (!/^[0-9a-f]{32}$/.test(c.whole ?? '')) return 'a check has to say which text it is about (whole)';
   return null;
 }
 
-async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<void> {
-  if (rows.length === 0) return;
-  await db`
+/** Each for the question it was made on, asked in the very statement that writes it down. Returns how many still were. */
+async function write(db: Db, rows: ReadonlyArray<NewCheck>): Promise<number> {
+  if (rows.length === 0) return 0;
+  return (await db`
     INSERT INTO harness.home_item_checks (challenge_type, question_id, point, market, passed, checked_by, guess, note, url, seen, covers)
-    SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen, CASE WHEN r.checked_by <> ${BY_CODE} THEN harness.local_parts(r.question_id) END
+    SELECT r.game, r.question_id, r.point, r.market, r.passed, r.checked_by, r.guess, r.note, r.url, r.seen, CASE WHEN r.checked_by <> ${BY_CODE} THEN x.parts END
       FROM jsonb_to_recordset(${db.json(rows.map((c) => ({
     game: c.game, question_id: c.questionId, point: c.point, market: c.market ?? '', passed: c.passed, checked_by: c.by, guess: c.guess ?? false,
-    note: c.note?.trim().slice(0, 600) || null, url: c.url ?? null, seen: c.seen,
-  })))}::jsonb) AS r (game text, question_id uuid, point text, market text, passed boolean, checked_by text, guess boolean, note text, url text, seen text)
+    note: c.note?.trim().slice(0, 600) || null, url: c.url ?? null, seen: c.seen, whole: c.whole,
+  })))}::jsonb) AS r (game text, question_id uuid, point text, market text, passed boolean, checked_by text, guess boolean, note text, url text, seen text, whole text)
+      CROSS JOIN LATERAL (SELECT harness.local_parts(r.question_id) AS parts) x WHERE x.parts ->> 'v' = r.whole
     ON CONFLICT (question_id, challenge_type, point, market) DO UPDATE
-      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, covers = EXCLUDED.covers, checked_at = now()`;
+      SET passed = EXCLUDED.passed, checked_by = EXCLUDED.checked_by, guess = EXCLUDED.guess, note = EXCLUDED.note, url = EXCLUDED.url, seen = EXCLUDED.seen, covers = EXCLUDED.covers, checked_at = now()`).count;
 }
 
 /** Points f and g of these questions. What a person decided on the same text stays. */
-async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: HomeQuestion }>, had: ReadonlyMap<string, Check[]>): Promise<void> {
+async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: Read }>, had: ReadonlyMap<string, Check[]>): Promise<void> {
   const rows: NewCheck[] = [];
   const undone: Array<{ game: string; questionId: string }> = [];
   for (const { game, question } of items) {
@@ -88,8 +91,8 @@ async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: H
       const kept = had.get(`${game}|${question.id}`)?.find((c) => c.point === point && c.seen === seen);
       if (kept && (BY_PERSON.test(kept.checked_by) || kept.checked_by === BY_CODE)) continue;
       const found = trouble(question);
-      if (found.length > 0) rows.push({ game, questionId: question.id, point, passed: false, by: BY_CODE, note: found.slice(0, 8).join('; '), seen });
-      else if (point === 'g' && NEEDS_SEARCH.has(game)) { if (!kept) undone.push({ game, questionId: question.id }); } else rows.push({ game, questionId: question.id, point, passed: true, by: BY_CODE, seen });
+      if (found.length > 0) rows.push({ game, questionId: question.id, point, passed: false, by: BY_CODE, note: found.slice(0, 8).join('; '), seen, whole: question.parts.v });
+      else if (point === 'g' && NEEDS_SEARCH.has(game)) { if (!kept) undone.push({ game, questionId: question.id }); } else rows.push({ game, questionId: question.id, point, passed: true, by: BY_CODE, seen, whole: question.parts.v });
     }
   }
   await write(db, rows);
@@ -221,26 +224,32 @@ async function save(db: Db, checks: readonly NewCheck[]): Promise<Saved> {
   const ids = [...new Set(checks.map((c) => c.questionId))];
   const questions = await questionsOf(db, ids, true);
   const known = checks.filter((c) => questions.has(c.questionId));
-  const now = known.filter((c) => seenOf(c.point, questions.get(c.questionId)!) === c.seen && (!c.whole || c.whole === questions.get(c.questionId)!.parts.v));
+  const now = known.filter((c) => seenOf(c.point, questions.get(c.questionId)!) === c.seen && c.whole === questions.get(c.questionId)!.parts.v);
   const refused = now.find((c) => c.point === 'g' && c.passed && typedTrouble(questions.get(c.questionId)!).length > 0);
   if (refused) throw new ValidationError(`Point g of ${refused.questionId} cannot pass: an answer of its own is refused when typed`);
   // The same point handed in twice: the later one counts.
-  await write(db, [...new Map(now.map((c) => [`${c.game}|${c.questionId}|${c.point}|${c.market ?? ''}`, c])).values()]);
+  const last = [...new Map(now.map((c) => [`${c.game}|${c.questionId}|${c.point}|${c.market ?? ''}`, c])).values()];
+  // One that was changed between the reading above and the writing is an old one too.
+  const lost = last.length - (await write(db, last));
   await settle(db, ids);
-  return { saved: now.length, old: known.length - now.length, unknown: checks.length - known.length };
+  return { saved: now.length - lost, old: known.length - now.length + lost, unknown: checks.length - known.length };
 }
 
 /** Georgia time: after the content jobs of the night, before people play. */
 const HOURS = { from: 5, to: 9 };
-/** One round takes about a second. One that takes this long is stopped, and nothing of it stays. */
+/** A look takes about a second. One that takes this long, both its rounds together, is stopped, and nothing of the round it is in stays. */
 const ROUND_MS = 60_000;
 const SETTLED_ON = 'home-checks.settled_on';
 /** One server at a time, the others leave it to that one. `late` ends a round that takes too long. */
-const round = <T>(work: (db: Db, late: () => undefined) => Promise<T>): Promise<T | null> => withStatementTimeout(async (tx) => {
+const round = <T>(end: number, work: (db: Db, late: () => undefined) => Promise<T>): Promise<T | null> => withStatementTimeout(async (tx) => {
   const db = tx as unknown as Db;
-  const end = Date.now() + ROUND_MS;
   const [lock] = await db<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('home-checks.round')) AS got`;
-  return lock!.got ? work(db, () => { if (Date.now() > end) throw new Error('The look at the countries’ questions took too long'); return undefined; }) : null;
+  const late = () => { if (Date.now() > end) throw new Error('The look at the countries’ questions took too long'); return undefined; };
+  if (!lock!.got) return null;
+  const done = await work(db, late);
+  // The last writes count too: later than that nothing of it is kept.
+  late();
+  return done;
 }, READ_MS);
 
 export const homeChecks = {
@@ -281,11 +290,12 @@ export const homeChecks = {
 
   /** Every half hour what was changed and checked again, and what came onto the desk's shelf; once a night all of it, on one server. Null: not now. */
   async runDue(now = new Date()): Promise<{ items: number; ready: number } | null> {
-    await round(async (db, late) => { await db`SELECT harness.local_shelf_joins()`; await checkedAgain(db, late); });
+    const end = Date.now() + ROUND_MS;
+    await round(end, async (db, late) => { await db`SELECT harness.local_shelf_joins()`; await checkedAgain(db, late); });
     const local = new Date(now.getTime() + 4 * 3_600_000);
     if (local.getUTCHours() < HOURS.from || local.getUTCHours() >= HOURS.to) return null;
     const day = local.toISOString().slice(0, 10);
-    return round(async (db, late) => {
+    return round(end, async (db, late) => {
       if ((await db`SELECT 1 FROM harness.policies WHERE key = ${SETTLED_ON} AND value = ${db.json(day)}`).length) return null;
       const settled = await settle(db, undefined, late);
       await db`INSERT INTO harness.policies (key, value, note) VALUES (${SETTLED_ON}, ${db.json(day)}, 'Written by HQ itself: the last morning all questions of the countries were looked at') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;

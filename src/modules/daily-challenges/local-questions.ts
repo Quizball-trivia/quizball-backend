@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deleteJsonCacheKeys, getOrLoadJson } from '../../core/json-cache.js';
+import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
@@ -68,7 +68,7 @@ const HERE_MS = 60_000;
 const HERE_MOST = 5_000;
 const here = new Map<string, { value: LocalToday; until: number }>();
 /** Says nothing of whose it is: the shared cache writes a key it could not read into the log. */
-const todayKey = (userId: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${now.toISOString().slice(0, 10)}`).digest('hex').slice(0, 32)}`;
+const todayKey = (userId: string, country: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${country}|${now.toISOString().slice(0, 10)}`).digest('hex').slice(0, 32)}`;
 
 type Open = Partial<Record<LocalDaily, { places: number; soft: string[]; hard: string[] }>>;
 const openHere = new Map<string, { value: Promise<Open>; until: number }>();
@@ -76,10 +76,10 @@ const openHere = new Map<string, { value: Promise<Open>; until: number }>();
 function openIn(country: string): Promise<Open> {
   const known = openHere.get(country);
   if (known && known.until > Date.now()) return known.value;
-  const value = getOrLoadJson(`local-content:open:v1:${country}`, OPEN_SECONDS, () => withStatementTimeout(async (t) => {
+  const value = getOrLoadJsonOnce(`local-content:open:v1:${country}`, OPEN_SECONDS, () => withStatementTimeout(async (t) => {
     const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[] }>>`SELECT * FROM harness.local_open_now(${country})`;
     return Object.fromEntries(rows.map(({ game, ...r }) => [game, r])) as Open;
-  }, OPEN_MS));
+  }, OPEN_MS), OPEN_MS);
   value.catch(() => undefined);
   openHere.set(country, { value, until: Date.now() + HERE_MS });
   return value;
@@ -92,7 +92,7 @@ function openIn(country: string): Promise<Open> {
 export async function localToday(user: { id: string; country: string | null } | undefined, now = new Date()): Promise<LocalToday> {
   const country = deskCountry(user?.country);
   if (!user || !country || !localCountryOn(country)) return NO_LOCAL_TODAY;
-  const key = todayKey(user.id, now);
+  const key = todayKey(user.id, country, now);
   let mine = here.get(key);
   if (!mine || mine.until <= Date.now()) {
     let value = NO_LOCAL_TODAY;
@@ -137,7 +137,11 @@ export async function drawLocal<T>(userId: string, game: string, { have = [], ha
       return set;
     }, DRAW_MS);
     // The home page tells what is in the set now, not what might have been.
-    if (drawn !== null) { here.delete(todayKey(userId)); void deleteJsonCacheKeys([todayKey(userId)]); }
+    if (drawn !== null) {
+      const keys = Object.values(DESK_COUNTRIES).map((country) => todayKey(userId, country));
+      for (const key of keys) here.delete(key);
+      void deleteJsonCacheKeys(keys);
+    }
     return drawn;
   } catch (error) {
     logger.warn({ err: error, game }, 'Local questions could not be drawn; the daily goes on without');

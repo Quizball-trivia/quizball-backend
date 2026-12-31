@@ -79,7 +79,8 @@ take any of them out. On `local_desk.gate.<country>` = `"spot_check"` a question
   words in every language, the answers, the clue, the level, the category, and in a line-up the score, the formation, every
   man's place, number, position and face. Any change closes it at once;
 - nobody's "no" and nobody's wish for a change stands. It stands whatever the text says by now and whoever calls it fine: only
-  "Bring it back" on the Local page (or the one who said it, by "Undo") takes it away. This holds on `wait_for_good` too;
+  "Bring it back" on the Local page (or the one who said it, by "Undo") takes it away, and only what stood on that page: a "no"
+  that was said since still stands. This holds on `wait_for_good` too;
 - no doubt and no report that the fact is wrong is open.
 
 How a changed question opens again:
@@ -88,10 +89,10 @@ How a changed question opens again:
 | --- | --- |
 | Words of a multiple choice question, in any language | Both checkers of the Question Checker call the new text right. It asks edited questions again at night. HQ looks every half hour for the countries' own questions, and every morning for those of everybody |
 | The English, the level, the answers of any other question | Its points handed in again (`harness.home_item_checks`), as before |
-| The clue, a score, a formation, a number, a position, a face, a season, or another language of a career, line-up or list | Point `a` handed in again by a person or by a script that held it against our football database. The old checks do not count for it. Until then it stays closed; the Local page counts it under "not live" |
+| The clue, a score, a formation, a number, a position, a face, a season, or another language of a career, line-up or list | Point `a` handed in again by a person or by a script that held it against our football database. The old checks do not count for it, and a check has to say which text it was made on (`whole`): handed in late, for a text that is another one by then, it counts for nothing. Until then the question stays closed; the Local page counts it under "not live" |
 
 Nothing is dealt from the desk's own shelf any more. What is imported there joins the bank within half an hour, for its country
-alone, with what was checked written beside it.
+alone, with what was checked written beside it. An import and that round never run beside each other.
 
 On the Local page a country on `spot_check` has no pile to approve and no number: its live questions, those the editor has not looked at
 first, with "Fine, next" and "Take out"; what was looked at; and what was taken out, with "Bring it back". Whoever may use the
@@ -137,6 +138,12 @@ Measured on 31 December on a busy laptop with 1,000 questions in one country: th
 the half-hour round 3 ms with nothing changed and 2.4 s with all 1,000 changed; what stands open in a country at most 1.4 s, once
 a minute, and then 1 to 2 ms a player, also when nearly all are closed; a draw when nearly all are closed 0.23 s. A round
 that takes over 60 seconds is stopped and leaves nothing behind, and only one server does it at a time.
+
+## If a database already has another version of `20261231390400` or `20261231390500`
+
+Both were changed before their first release, up to the evening of 31 December. No server ever had them, only databases of tests:
+make those anew. `SELECT version FROM supabase_migrations.schema_migrations WHERE version IN ('20261231390400', '20261231390500')` has to
+come back empty before this release; if it does not, stop and undo them with the rollback files they came with.
 
 ## Rollback
 

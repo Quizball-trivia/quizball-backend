@@ -40,6 +40,9 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
   const openFor = async (id: string, country = 'ge', game = 'moneyDrop') => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_item_open(${game}, ${country}, ${id}::uuid) AS yes`)[0]!.yes;
   const say = async (id: string, action: 'good' | 'not_good', who = TATO, reason?: 'fact_wrong' | 'too_hard') => desk.review(id, { game: 'moneyDrop', market: 'ge', action, note: '', seen: await seenOf(sql, id), ...(reason ? { reason } : {}) } as never, who);
   const gate = (value: unknown, country = 'ge') => sql`INSERT INTO harness.policies (key, value) VALUES (${`local_desk.gate.${country}`}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+  /** What the page of an editor shows against a question now. */
+  const against = async (id: string, country = 'ge') => sql<Array<{ id: string; at: string }>>`SELECT id, marked_at::text AS at FROM harness.content_marks WHERE game = 'local-moneyDrop' AND shelf = ${`home:${country}`} AND item_id = ${id} AND mark = 'bad' AND settled_at IS NULL`;
+  const back = async (id: string, who = TATO, seen?: Array<{ id: string; at: string }>) => desk.bringBack(id, { game: 'moneyDrop', market: 'ge', seen: seen ?? [...await against(id)] }, who);
   const one = async (country = 'ge', mark = 'zorp') => (await made.all((await desk.createOrder(order(1, { market: country }), TATO)).id, mark))[0]!;
 
   describe('an order is an ordinary order', () => {
@@ -317,7 +320,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect([await desk.waiting(OTHER), await desk.waiting(TATO)]).toEqual([0, 0]);
       await expect(say(id, 'good', OTHER)).rejects.toThrow(/Orvel Editor said no/);
       await expect(say(id, 'good')).rejects.toThrow(/Orvel Editor said no/);
-      await desk.bringBack(id, { game: 'moneyDrop', market: 'ge' }, TATO);
+      await back(id);
       expect([await openFor(id), await desk.waiting(OTHER)]).toEqual([false, 1]);
       await say(id, 'good', OTHER);
       expect(await openFor(id)).toBe(true);
@@ -474,15 +477,36 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
           expect((await sql`SELECT checked ->> 'v' = harness.local_parts(question_id) ->> 'v' AS yes FROM daily_home_items WHERE question_id = ${mine}`)[0]!.yes).toBe(true);
           expect(await openFor(mine)).toBe(false);
           const out = await desk.read(OTHER, { country: 'ge', filter: 'out' });
-          expect(out).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: mine, no: { by: 'Tarn Editor', since: true } }] });
-          expect(await desk.bringBack(mine, { game: 'moneyDrop', market: 'ge' }, OTHER)).toMatchObject({ desk: { reviewTotal: 0, live: { total: 1, out: 0 } } });
+          expect(out).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: mine, against: [{ by: 'Tarn Editor', since: true }] }] });
+          const saw = out.reviewQueue[0]!.against!;
+          expect(await back(mine, OTHER, saw)).toMatchObject({ left: 0, desk: { reviewTotal: 0, live: { total: 1, out: 0 } } });
           expect(await openFor(mine)).toBe(true);
-          await expect(desk.bringBack(mine, { game: 'moneyDrop', market: 'ge' }, OTHER)).rejects.toThrow(/Already done/);
+          await expect(back(mine, OTHER, saw)).rejects.toThrow(/Already done/);
           expect((await sql`SELECT settled_by FROM harness.content_marks WHERE item_id = ${mine} AND mark = 'bad'`)[0]!.settled_by).toBe('Orvel Editor');
           // And out again, by the one who had taken it out before.
           await say(mine, 'not_good', TATO, 'too_hard');
           expect(await openFor(mine)).toBe(false);
         }
+      });
+
+      it('bringing back takes back what was on the page: what somebody else said since, or the same person anew, still stands', async () => {
+        const id = await one();
+        await say(id, 'not_good', TATO, 'too_hard');
+        const saw = (await desk.read(OTHER, { country: 'ge', filter: 'out' })).reviewQueue[0]!.against!;
+        expect(saw).toHaveLength(1);
+        const seen = await seenOf(sql, id);
+        const third = { id: '00000000-0000-4000-8000-00000000d003', name: 'Dunn Editor', isAdmin: false };
+        await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'too_hard', note: '', seen }, third);
+        expect(await back(id, OTHER, saw)).toMatchObject({ left: 1, desk: { reviewQueue: [{ id, against: [{ by: 'Dunn Editor' }] }] } });
+        expect(await openFor(id)).toBe(false);
+        // Taken back and said anew: the page of before knows the old one.
+        const old = await against(id);
+        await back(id, OTHER, [...old]);
+        await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'not_good', reason: 'too_hard', note: '', seen }, third);
+        await expect(back(id, OTHER, [...old])).rejects.toThrow(/Already done/);
+        expect(await openFor(id)).toBe(false);
+        expect(await back(id, OTHER)).toMatchObject({ left: 0 });
+        expect(await openFor(id)).toBe(true);
       });
 
       it('whoever may open the page takes out what players may get, also when orders are closed to them', async () => {
@@ -493,7 +517,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect(await desk.read(OTHER, { country: 'ge' })).toMatchObject({ canOrder: false, live: { total: 1 }, reviewQueue: [{ id }] });
         await say(id, 'not_good', OTHER, 'too_hard');
         expect(await openFor(id)).toBe(false);
-        await desk.bringBack(id, { game: 'moneyDrop', market: 'ge' }, OTHER);
+        await back(id, OTHER);
         expect(await openFor(id)).toBe(true);
         // The same where a person has to say yes first: live once somebody has, and then taken out by anybody.
         await gate('wait_for_good');
@@ -520,12 +544,19 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await clue({ en: 'He was born in Dunmere' });
         const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
         const { seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
-        const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
-        const check = { game: 'moneyDrop', questionId: id, point: 'a' as const, passed: true, by: 'reader', url: 'https://orvel.example/1', seen: seen('a', q as never)! };
+        const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+        const check = { game: 'moneyDrop', questionId: id, point: 'a' as const, passed: true, by: 'reader', url: 'https://orvel.example/1', seen: seen('a', q as never)!, whole: String(q!.whole) };
         // One that was made on the question before the clue counts for nothing.
         expect(await homeChecks.save([{ ...check, whole: '0'.repeat(32) }])).toMatchObject({ saved: 0, old: 1 });
         await looks();
         expect(await openFor(id)).toBe(false);
+        // Nor one that does not say which text it was, nor one that is handed in once more after the clue was changed again.
+        await expect(homeChecks.save([{ ...check, whole: undefined as never }])).rejects.toThrow(/which text/);
+        await clue({ en: 'He was born in Tarnwick' });
+        expect(await homeChecks.save([check])).toMatchObject({ saved: 0, old: 1 });
+        await looks();
+        expect(await openFor(id)).toBe(false);
+        await clue({ en: 'He was born in Dunmere' });
         expect(await homeChecks.save([check])).toMatchObject({ saved: 1 });
         await looks();
         expect(await openFor(id)).toBe(true);
@@ -544,6 +575,20 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await sql`UPDATE daily_home_items SET checked = '{"v": "x"}' WHERE question_id IN (SELECT id FROM questions WHERE prompt = '{"en": "x"}')`;
         await looks();
         expect(await openFor(last)).toBe(true);
+      });
+
+      it('a round that takes too long leaves nothing behind, not even the day it was done on', async () => {
+        const id = await proper();
+        await change(id); await called(id);
+        const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+        const real = Date.now;
+        let late = 0;
+        const clock = vi.spyOn(Date, 'now').mockImplementation(() => { late += 50_000; return real() + late; });
+        try { await expect(homeChecks.runDue(new Date('2099-06-10T02:00:00Z'))).rejects.toThrow(/too long/); } finally { clock.mockRestore(); }
+        expect(await openFor(id)).toBe(false);
+        expect(await sql`SELECT 1 FROM harness.policies WHERE key = 'home-checks.settled_on' AND value = '"2099-06-10"'`).toHaveLength(0);
+        await homeChecks.runDue(new Date('2099-06-10T02:00:00Z'));
+        expect(await openFor(id)).toBe(true);
       });
 
       it('one server does it at a time: another one leaves it, and does it when that one is through', async () => {
@@ -569,8 +614,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         const [{ id }] = await sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${c!.id}, 'mcq_single', 'easy', 'published', ${sql.json(letters.prompt)}) RETURNING id`;
         await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json(letters.payload as never)})`;
         await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why) VALUES ('moneyDrop', 'ge', ${id}, 'x')`;
-        const now = async () => (await sql`SELECT q.id, q.difficulty, q.prompt, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`)[0] as never;
-        const pass = async () => homeChecks.save(await Promise.all((['a', 'b', 'c', 'd', 'e'] as const).map(async (point) => ({ game: 'moneyDrop', questionId: id, point, passed: true, by: 'reader', url: point === 'a' ? 'https://orvel.example/1' : null, seen: seen(point, await now())!, ...(point === 'c' ? { market: 'ge' } : {}) }))));
+        const now = async () => (await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`)[0] as never;
+        const pass = async () => homeChecks.save(await Promise.all((['a', 'b', 'c', 'd', 'e'] as const).map(async (point) => ({ game: 'moneyDrop', questionId: id, point, passed: true, by: 'reader', url: point === 'a' ? 'https://orvel.example/1' : null, seen: seen(point, await now())!, whole: (await now() as { whole: string }).whole, ...(point === 'c' ? { market: 'ge' } : {}) }))));
         expect(await openFor(id)).toBe(false);
         await pass();
         expect(await openFor(id)).toBe(true);
@@ -639,8 +684,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const pass = async (game: Name, id: string, points: readonly string[] = ['a', 'b', 'c', 'd', 'e', 'g']) => {
         const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
         const { HOME_GAMES, seenOf: seen } = await import('../../src/modules/harness/harness.home-checks.rules.js');
-        const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
-        await homeChecks.save((HOME_GAMES[game].points as readonly string[]).filter((p) => points.includes(p)).map((point) => ({ game, questionId: id, point: point as never, passed: true, by: 'script: football database', url: point === 'a' ? 'https://orvel.example/1' : null, seen: seen(point as never, q as never)!, ...(point === 'c' ? { market: 'ge' } : {}) })));
+        const [q] = await sql`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+        await homeChecks.save((HOME_GAMES[game].points as readonly string[]).filter((p) => points.includes(p)).map((point) => ({ game, questionId: id, point: point as never, passed: true, by: 'script: football database', url: point === 'a' ? 'https://orvel.example/1' : null, seen: seen(point as never, q as never)!, whole: String(q!.whole), ...(point === 'c' ? { market: 'ge' } : {}) })));
       };
       const at = (path: string, value: unknown) => (id: string) => sql`UPDATE question_payloads SET payload = jsonb_set(payload, ${`{${path}}`}::text[], ${sql.json(value as never)}) WHERE question_id = ${id}`;
       const q = (set: ReturnType<typeof sql>) => (id: string) => sql`UPDATE questions SET ${set} WHERE id = ${id}`;
@@ -728,7 +773,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await expect(desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'good', note: '', seen: await seenOf(sql, turkish, 'tr') }, TATO)).rejects.toThrow(/Already done/);
       expect(await page('seen', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 1 }, openTotal: 0 });
       await desk.review(turkish, { game: 'moneyDrop', market: 'tr', action: 'not_good', reason: 'too_hard', note: '' }, TATO);
-      expect(await page('out', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: turkish, no: { by: 'Tarn Editor', change: false, since: false } }] });
+      expect(await page('out', 'tr')).toMatchObject({ reviewTotal: 1, live: { total: 0, out: 1 }, reviewQueue: [{ id: turkish, against: [{ by: 'Tarn Editor', change: false, since: false }] }] });
     });
 
     it('one that is changed, doubted or taken out by somebody is not shown as live', async () => {

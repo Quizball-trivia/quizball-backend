@@ -15,7 +15,41 @@ vi.mock('../../src/core/logger.js', () => ({
   logger: { warn: vi.fn() },
 }));
 
-import { deleteJsonCacheKeys, getOrLoadJson } from '../../src/core/json-cache.js';
+import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../src/core/json-cache.js';
+
+describe('getOrLoadJsonOnce', () => {
+  const kept = new Map<string, string>();
+  beforeEach(() => {
+    vi.clearAllMocks(); kept.clear(); redis.isOpen = true;
+    redis.get.mockImplementation(async (key: string) => kept.get(key) ?? null);
+    redis.set.mockImplementation(async (key: string, value: string, how?: { NX?: boolean }) => { if (how?.NX && kept.has(key)) return null; kept.set(key, value); return 'OK'; });
+    redis.del.mockImplementation(async (key: string) => { kept.delete(key); return 1; });
+  });
+
+  it('while one replica works it out the others wait for what it finds', async () => {
+    kept.set('dear:turn', '1');
+    const loader = vi.fn();
+    const waits = getOrLoadJsonOnce('dear', 60, loader, 1_000, 5);
+    await new Promise((resolve) => { setTimeout(resolve, 20); });
+    kept.set('dear', '{"n":7}');
+    await expect(waits).resolves.toEqual({ n: 7 });
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('works it out in its turn and gives the turn back, also when that fails; the next one takes over', async () => {
+    await expect(getOrLoadJsonOnce('dear', 60, async () => { throw new Error('gone'); }, 1_000, 5)).rejects.toThrow('gone');
+    expect([...kept.keys()]).toEqual([]);
+    await expect(getOrLoadJsonOnce('dear', 60, async () => 7, 1_000, 5)).resolves.toBe(7);
+    expect([...kept.entries()]).toEqual([['dear', '7']]);
+  });
+
+  it('does not wait for ever, and without the shared cache works it out itself', async () => {
+    kept.set('dear:turn', '1');
+    await expect(getOrLoadJsonOnce('dear', 60, vi.fn(), 20, 5)).rejects.toThrow('in time');
+    redis.isOpen = false;
+    await expect(getOrLoadJsonOnce('dear', 60, async () => 7, 20, 5)).resolves.toBe(7);
+  });
+});
 
 describe('getOrLoadJson', () => {
   beforeEach(() => {

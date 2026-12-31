@@ -8,7 +8,7 @@ const cache = vi.hoisted(() => ({ kept: new Map<string, unknown>(), seconds: [] 
 
 vi.mock('../../src/http/middleware/auth.js', () => ({ optionalAuthMiddleware: (req: { user?: unknown }, _res: unknown, next: () => void) => { auth.asked += 1; req.user = auth.user; next(); } }));
 vi.mock('../../src/db/index.js', () => ({ sql: Object.assign(async () => db.policies, { json: (x: unknown) => x }), withStatementTimeout: (run: (tx: unknown) => unknown) => run((q: TemplateStringsArray) => (q.join('').includes('local_open_now') ? db.open() : db.today())) }));
-vi.mock('../../src/core/json-cache.js', () => ({ deleteJsonCacheKeys: async () => undefined, getOrLoadJson: async (key: string, seconds: number, load: () => Promise<unknown>) => { cache.seconds.push(seconds); if (!cache.kept.has(key)) cache.kept.set(key, await load()); return cache.kept.get(key); } }));
+vi.mock('../../src/core/json-cache.js', () => { const keep = async (key: string, seconds: number, load: () => Promise<unknown>) => { cache.seconds.push(seconds); if (!cache.kept.has(key)) cache.kept.set(key, await load()); return cache.kept.get(key); }; return { deleteJsonCacheKeys: async () => undefined, getOrLoadJson: keep, getOrLoadJsonOnce: keep }; });
 
 const { localContentRoutes } = await import('../../src/http/routes/local-content.routes.js');
 const { forgetLocalSwitch, readLocalSwitch } = await import('../../src/modules/daily-challenges/local-questions.js');

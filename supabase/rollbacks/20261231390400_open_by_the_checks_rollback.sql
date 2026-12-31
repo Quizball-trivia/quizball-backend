@@ -67,6 +67,25 @@ BEGIN
   SELECT v_places, n.id, n.on_shelf, harness.local_version(n.prompt, n.payload), n.category_id, n.category_name, n.for_one_country, n.difficulty, n.prompt, n.explanation, n.payload
     FROM never_had n WHERE harness.local_item_open(p_game, v_country, n.id) LIMIT v_places + 10;
 END $$;
+CREATE OR REPLACE FUNCTION harness.local_shelf_joins() RETURNS integer
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  v_ids uuid[];
+BEGIN
+  WITH new AS (
+    INSERT INTO public.questions (id, category_id, type, difficulty, status, prompt, visibility, ranked_eligible)
+    SELECT d.id, k.id, 'mcq_single', d.difficulty, 'published', d.prompt, 'local', false
+      FROM harness.local_desk_questions d JOIN public.categories k ON k.slug = 'local-football-' || d.country AND k.market_only
+     WHERE d.state = 'ready' AND d.bank_question_id IS NULL AND harness.local_desk_whole(d.prompt, d.options)
+       AND EXISTS (SELECT 1 FROM harness.local_desk_cards c WHERE c.challenge_type = d.game AND c.market = d.country AND c.question_id = d.id AND c.out_at IS NULL)
+    ON CONFLICT (id) DO NOTHING RETURNING id)
+  SELECT coalesce(array_agg(id), '{}') INTO v_ids FROM new;
+  INSERT INTO public.question_payloads (question_id, payload) SELECT d.id, jsonb_build_object('type', 'mcq_single', 'options', d.options) FROM harness.local_desk_questions d WHERE d.id = ANY (v_ids);
+  INSERT INTO public.daily_home_items (challenge_type, market, question_id, why, ready_at) SELECT d.game, d.country, d.id, d.why_local, now() FROM harness.local_desk_questions d WHERE d.id = ANY (v_ids)
+  ON CONFLICT DO NOTHING;
+  UPDATE harness.local_desk_questions SET bank_question_id = id WHERE id = ANY (v_ids);
+  RETURN cardinality(v_ids);
+END $$;
 DROP FUNCTION harness.local_item_open_at(text, text, uuid, text);
 DROP TRIGGER home_item_as_checked ON public.daily_home_items;
 DROP FUNCTION harness.home_item_as_checked();

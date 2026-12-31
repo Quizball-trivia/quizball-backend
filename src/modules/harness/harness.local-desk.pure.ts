@@ -51,8 +51,11 @@ export const localDeskIdeaParamSchema = z.object({
 });
 export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
 
-/** Takes back what somebody said against a question. */
-export const localDeskBringBackBodySchema = z.object({ game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/) });
+/** Takes back what was said against a question: just what the person saw (`against` of the card), as it was then. */
+export const localDeskBringBackBodySchema = z.object({
+  game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  seen: z.array(z.object({ id: z.string().uuid(), at: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$/) })).min(1).max(50),
+});
 export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
 
 export const localDeskReviewBodySchema = z

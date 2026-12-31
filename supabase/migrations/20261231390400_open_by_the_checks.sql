@@ -89,6 +89,29 @@ LANGUAGE sql STABLE SET search_path = '' AS $$ SELECT harness.local_item_open_at
 CREATE OR REPLACE FUNCTION harness.local_desk_approved(p_question uuid) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = '' AS $$ SELECT false $$;
 
+-- As in 20261231390300, and never beside an import (scripts/desk-questions-import.ts), which may just be saying that one of these
+-- failed a check: then it waits for the next round.
+CREATE OR REPLACE FUNCTION harness.local_shelf_joins() RETURNS integer
+LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE
+  v_ids uuid[];
+BEGIN
+  IF NOT pg_try_advisory_xact_lock(hashtext('local-desk-load')) THEN RETURN 0; END IF;
+  WITH new AS (
+    INSERT INTO public.questions (id, category_id, type, difficulty, status, prompt, visibility, ranked_eligible)
+    SELECT d.id, k.id, 'mcq_single', d.difficulty, 'published', d.prompt, 'local', false
+      FROM harness.local_desk_questions d JOIN public.categories k ON k.slug = 'local-football-' || d.country AND k.market_only
+     WHERE d.state = 'ready' AND d.bank_question_id IS NULL AND harness.local_desk_whole(d.prompt, d.options)
+       AND EXISTS (SELECT 1 FROM harness.local_desk_cards c WHERE c.challenge_type = d.game AND c.market = d.country AND c.question_id = d.id AND c.out_at IS NULL)
+    ON CONFLICT (id) DO NOTHING RETURNING id)
+  SELECT coalesce(array_agg(id), '{}') INTO v_ids FROM new;
+  INSERT INTO public.question_payloads (question_id, payload) SELECT d.id, jsonb_build_object('type', 'mcq_single', 'options', d.options) FROM harness.local_desk_questions d WHERE d.id = ANY (v_ids);
+  INSERT INTO public.daily_home_items (challenge_type, market, question_id, why, ready_at) SELECT d.game, d.country, d.id, d.why_local, now() FROM harness.local_desk_questions d WHERE d.id = ANY (v_ids)
+  ON CONFLICT DO NOTHING;
+  UPDATE harness.local_desk_questions SET bank_question_id = id WHERE id = ANY (v_ids);
+  RETURN cardinality(v_ids);
+END $$;
+
 -- As in 20261231390300, without the shelf, and by all of the question.
 CREATE OR REPLACE FUNCTION harness.local_plays(p_user uuid, p_game text, p_question uuid, p_version text) RETURNS boolean
 LANGUAGE sql STABLE SET search_path = '' AS $$

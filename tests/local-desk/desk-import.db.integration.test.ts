@@ -360,6 +360,22 @@ describe('what the checks of the pull request found', () => {
     }
   });
 
+  it('an import and the round that puts the shelf into the bank never run beside each other: a check that failed meanwhile keeps its question out', async () => {
+    const hand = [byHand('zorp race', 'g01')];
+    await load(hand);
+    // The import that says it failed is on its way, and not finished.
+    const other = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+    try {
+      await other`BEGIN`; await other`SELECT pg_advisory_xact_lock(hashtext('local-desk-load'))`;
+      expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
+      await expect(load(hand, { g01: { ...ALL_PASSED, source: { state: 'failed', note: 'x' } } })).rejects.toThrow(/try again/);
+      await other`COMMIT`;
+      await load(hand, { g01: { ...ALL_PASSED, source: { state: 'failed', note: 'x' } } });
+      expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
+      expect(await sql`SELECT 1 FROM questions WHERE id = ${hand[0]!.id} AND status = 'published'`).toHaveLength(0);
+    } finally { await other.end(); }
+  });
+
   it('one import is taken back whole, until somebody has decided, a player has had one, or a later import changed it', async () => {
     const empty = await everything();
     const hand = three();

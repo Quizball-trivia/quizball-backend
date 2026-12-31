@@ -51,6 +51,37 @@ export async function getOrLoadJson<T>(
   }
 }
 
+/**
+ * As above for what is dear to work out: of all replicas one works it out, the others wait for it, at most `waitMs`. With the
+ * shared cache away each replica does it for itself. When the one that works gives up, the next one takes over.
+ */
+export async function getOrLoadJsonOnce<T>(key: string, ttlSeconds: number, loader: () => Promise<T>, waitMs: number, pause = 150): Promise<T> {
+  const until = Date.now() + waitMs;
+  const turn = `${key}:turn`;
+  for (;;) {
+    const redis = getRedisClient();
+    if (!redis?.isOpen) return getOrLoadJson(key, ttlSeconds, loader);
+    let mine: boolean;
+    try {
+      const raw = await redis.get(key);
+      if (raw !== null) return JSON.parse(raw) as T;
+      mine = (await redis.set(turn, '1', { NX: true, PX: waitMs })) === 'OK';
+    } catch (err) {
+      logger.warn({ err, key }, 'Shared JSON cache turn failed');
+      return getOrLoadJson(key, ttlSeconds, loader);
+    }
+    if (mine) {
+      try {
+        return await getOrLoadJson(key, ttlSeconds, loader);
+      } finally {
+        await redis.del(turn).catch(() => undefined);
+      }
+    }
+    if (Date.now() >= until) throw new Error('Nobody worked it out in time');
+    await new Promise((resolve) => { setTimeout(resolve, pause); });
+  }
+}
+
 /** Read-only lookup: a miss returns null and never writes anything. */
 export async function readJsonCache<T>(key: string): Promise<T | null> {
   const redis = getRedisClient();

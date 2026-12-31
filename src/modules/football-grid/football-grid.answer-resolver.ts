@@ -428,6 +428,20 @@ const formsOf = new WeakMap<FootballGridPlayerNameRecord, readonly Entry[]>();
 export class FootballGridSharedSpellings {
   constructor(private readonly aliasesByPlayer: AliasesByPlayer) {}
 
+  /** The spellings of these footballers. Reading them for the first time is work, so other requests run in between. */
+  async of(playerIds: readonly string[]): Promise<FootballGridAliasRecord[]> {
+    const aliases: FootballGridAliasRecord[] = [];
+    let start = performance.now();
+    for (const playerId of playerIds) {
+      for (const alias of this.aliasesByPlayer.get(playerId) ?? NO_ALIASES) aliases.push(alias);
+      if (performance.now() - start > PREPARE_SLICE_MS) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        start = performance.now();
+      }
+    }
+    return aliases;
+  }
+
   /** Before a board's first answer, letting other requests run in between. Both arrays keep their identity: answers are read by them. */
   async prepare(aliases: readonly FootballGridAliasRecord[], players: readonly FootballGridPlayerNameRecord[]): Promise<void> {
     let start = performance.now();

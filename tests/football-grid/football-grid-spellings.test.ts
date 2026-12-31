@@ -17,6 +17,17 @@ it('tells a footballer\'s spellings as they were given, and the same objects eve
   expect([map.get('p2'), map.has('p1'), map.has('p2'), map.size, [...map.keys()]]).toEqual([undefined, true, false, 1, ['p1']]);
 });
 
+it('tells a spelling with any character in it as it was, and no other', () => {
+  const texts = ['pim\u0001vord', 'pim\u0002vord', '"', '\\', '[1,"x"]', '', '\n', '𝔸\ud800', '0'];
+  const rows = texts.flatMap((text, i) => [row(`a${i}`, text, text), row(`b${i}`, text, 'vord'), row(`c${i}`, 'Vord', text)]);
+  expect(new FootballGridPlayerSpellings('p1', rows).records).toEqual(rows);
+  for (const one of rows) expect(new FootballGridPlayerSpellings('p1', [one]).records).toEqual([one]);
+  for (const a of rows) for (const b of rows) {
+    const same = a.alias === b.alias && a.normalizedAlias === b.normalizedAlias;
+    expect(new FootballGridPlayerSpellings('p1', [a]).spelledLike(new FootballGridPlayerSpellings('p1', [b]))).toBe(same);
+  }
+});
+
 it('takes two lists\' spellings for the same whatever their ids, also after they were read', () => {
   const one = new FootballGridPlayerSpellings('p1', [row('a1', 'Vord', 'vord')]);
   const other = new FootballGridPlayerSpellings('p1', [row('b7', 'Vord', 'vord')]);

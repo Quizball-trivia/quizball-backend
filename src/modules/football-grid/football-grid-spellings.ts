@@ -4,6 +4,27 @@ type Aliases = readonly FootballGridAliasRecord[];
 
 const FIELD = '\u0001';
 const RECORD = '\u0002';
+type Fields = [normalizedAlias: string, alias: string, locale: string, acceptancePolicy: string];
+
+/**
+ * Everything of the spellings but the ids, which differ from list to list. A spelling with one of the two separators in
+ * it (nothing forbids that) has its footballer written as JSON after a RECORD, which no other text begins with.
+ */
+function pack(rows: Aliases): string {
+  const fields = rows.map((row): Fields => [row.normalizedAlias, row.alias, row.locale, row.acceptancePolicy]);
+  if (rows.some((row) => /[\u0001\u0002]/.test(row.normalizedAlias + row.alias))) return RECORD + JSON.stringify(fields);
+  // An alias that is the normalised spelling is left out; an empty one would look the same, so it is a RECORD's work too.
+  if (rows.some((row) => row.alias === '' && row.normalizedAlias !== '')) return RECORD + JSON.stringify(fields);
+  return fields.map(([normalized, alias, ...rest]) => [normalized, alias === normalized ? '' : alias, ...rest].join(FIELD)).join(RECORD);
+}
+
+function unpack(text: string): Fields[] {
+  if (text.startsWith(RECORD)) return JSON.parse(text.slice(1)) as Fields[];
+  return text.split(RECORD).map((record) => {
+    const [normalized, alias, locale, policy] = record.split(FIELD) as Fields;
+    return [normalized, alias || normalized, locale, policy];
+  });
+}
 
 /**
  * One footballer's spellings, packed into two texts until somebody asks for them. A list holds some 85,000 footballers
@@ -13,30 +34,28 @@ const RECORD = '\u0002';
  */
 export class FootballGridPlayerSpellings {
   readonly playerId: string;
-  /** Everything but the ids, which differ from list to list. */
-  private readonly spelled: string;
+  private spelled: string | null;
   private ids: string | null;
   private unpacked: Aliases | null = null;
 
-  /** `rows` in the order they are to be read in. */
+  /** `rows` in the order they are to be read in; at least one. */
   constructor(playerId: string, rows: Aliases) {
     this.playerId = playerId;
-    this.spelled = rows.map((row) => [row.normalizedAlias, row.alias === row.normalizedAlias ? '' : row.alias, row.locale, row.acceptancePolicy].join(FIELD)).join(RECORD);
+    this.spelled = pack(rows);
     this.ids = rows.map((row) => row.id).join(FIELD);
   }
 
   get records(): Aliases {
     if (this.unpacked) return this.unpacked;
     const ids = this.ids!.split(FIELD);
-    this.ids = null;
-    this.unpacked = this.spelled.split(RECORD).map((record, i) => {
-      const [normalizedAlias, alias, locale, acceptancePolicy] = record.split(FIELD) as [string, string, FootballGridAliasRecord['locale'], FootballGridAliasRecord['acceptancePolicy']];
-      return { id: ids[i], playerId: this.playerId, alias: alias || normalizedAlias, normalizedAlias, locale, acceptancePolicy };
-    });
+    this.unpacked = unpack(this.spelled!).map(([normalizedAlias, alias, locale, acceptancePolicy], i) =>
+      ({ id: ids[i], playerId: this.playerId, alias, normalizedAlias, locale, acceptancePolicy }) as FootballGridAliasRecord);
+    this.spelled = this.ids = null;
     return this.unpacked;
   }
 
-  spelledLike(other: FootballGridPlayerSpellings): boolean { return this.spelled === other.spelled; }
+  spelledLike(other: FootballGridPlayerSpellings): boolean { return this.text() === other.text(); }
+  private text(): string { return this.spelled ?? pack(this.unpacked!); }
 }
 
 /** The footballers of a list with their spellings, each unpacked when he is first asked for. */

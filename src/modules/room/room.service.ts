@@ -38,8 +38,8 @@ export const ROOM_MAX_SEATS = 8;
 const ROOM_OUTAGE_MS = 5_000;
 /** The timer lets an answer that is already here go first: it looks again after this... */
 const ANSWER_FIRST_MS = 150;
-/** ...until the deadline is this long past. */
-const ANSWER_FIRST_MAX_MS = 2_000;
+/** ...until the deadline is this long past (less than Kick Off shows a result for: it is counted from the deadline). */
+const ANSWER_FIRST_MAX_MS = 1_500;
 
 export interface RoomEffects {
   matchId: string;
@@ -967,10 +967,10 @@ export const roomService = {
       if (!l || (l.row.status !== 'ready' && l.row.status !== 'active') || !l.row.phase_deadline_at) return null;
       if (token !== null && token !== l.row.phase_token) return null;
       if (l.row.phase_deadline_at.getTime() > l.row.now.getTime()) {
-        return effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: l.row.phase_deadline_at });
+        // Nothing changed, so nobody is told: only the timer is set again.
+        return { ...effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: l.row.phase_deadline_at }), userIds: [] };
       }
       if (l.row.status === 'ready') return closeGate(tx, l, true, afterCommit);
-      // Nothing changed, so nobody is told: only the timer is set again.
       if (await answerGoesFirst(l)) return { ...effectsOf(l.row, l.seats, l.row.status, { token: l.row.phase_token, dueAt: new Date(l.row.now.getTime() + ANSWER_FIRST_MS) }), userIds: [] };
       const advanced = await advance(tx, l);
       return persist(tx, l, advanced.state, false, afterCommit);

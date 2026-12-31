@@ -266,12 +266,12 @@ async function resolveContext(userId: string): Promise<ResolveContext> {
       queueSearchIdsPromise,
     ]);
     const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId, roomSearchHint] = queueSearchIds;
-    const roomSearchId = await liveRoomSearchId(userId, roomSearchHint ?? null);
+    const [roomSearchId, liveZoneId] = await Promise.all([liveRoomSearchId(userId, roomSearchHint ?? null), liveZoneSearchId(userId, zoneSearchId ?? null)]);
     const queueEntries = [
       rankedSearchId ? { kind: 'ranked' as const, id: rankedSearchId } : null,
       auctionSearchId ? { kind: 'auction' as const, id: auctionSearchId } : null,
       gridSearchId ? { kind: 'grid' as const, id: gridSearchId } : null,
-      zoneSearchId ? { kind: 'zone' as const, id: zoneSearchId } : null,
+      liveZoneId ? { kind: 'zone' as const, id: liveZoneId } : null,
       roomSearchId ? { kind: 'room' as const, id: roomSearchId } : null,
     ].filter((entry): entry is NonNullable<typeof entry> => entry !== null);
     const queueEntry = queueEntries[0] ?? null;
@@ -324,7 +324,10 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
     // One read for every active duel room across the batch (none for the usual batch).
     const liveDuels = await resolveLiveDuelsByLobbyId([...openLobbiesByUserId.values()].flat());
 
-    const roomSearchIds = await Promise.all(uniqueUserIds.map((userId, index) => liveRoomSearchId(userId, queueSearchIds[index][4] ?? null)));
+    const [roomSearchIds, zoneSearchIds] = await Promise.all([
+      Promise.all(uniqueUserIds.map((userId, index) => liveRoomSearchId(userId, queueSearchIds[index][4] ?? null))),
+      Promise.all(uniqueUserIds.map((userId, index) => liveZoneSearchId(userId, queueSearchIds[index][3] ?? null))),
+    ]);
 
     return new Map(uniqueUserIds.map((userId, index) => {
       const rawActiveMatch = activeMatchesByUserId.get(userId) ?? null;
@@ -332,7 +335,8 @@ async function resolveContexts(userIds: string[]): Promise<Map<string, ResolveCo
         ? null
         : rawActiveMatch;
       const openLobbies = openLobbiesByUserId.get(userId) ?? [];
-      const [rankedSearchId, auctionSearchId, gridSearchId, zoneSearchId] = queueSearchIds[index];
+      const [rankedSearchId, auctionSearchId, gridSearchId] = queueSearchIds[index];
+      const zoneSearchId = zoneSearchIds[index];
       const roomSearchId = roomSearchIds[index];
       const queueEntries = [
         rankedSearchId ? { kind: 'ranked' as const, id: rankedSearchId } : null,
@@ -990,6 +994,23 @@ async function liveRoomSearchId(userId: string, hinted: string | null): Promise<
     return null;
   } catch {
     return hinted;
+  }
+}
+
+/**
+ * The Kickoff queue's map entry, checked against its search: written together, but only the search has a lifetime, so an
+ * entry on its own (a server that crashed while starting a match) must not read as "in a queue" for ever. Only runs for
+ * a user who has an entry. A failed check keeps it.
+ */
+async function liveZoneSearchId(userId: string, mapped: string | null): Promise<string | null> {
+  if (!mapped) return null;
+  try {
+    const redis = getRedisClient();
+    if (!redis?.isOpen || (await redis.exists(`${ZONE_SEARCH_KEY_PREFIX}${mapped}`)) !== 0) return mapped;
+    await redis.eval(`if redis.call('HGET', KEYS[1], ARGV[1]) == ARGV[2] then return redis.call('HDEL', KEYS[1], ARGV[1]) end return 0`, { keys: [ZONE_USER_MAP_KEY], arguments: [userId, mapped] });
+    return null;
+  } catch {
+    return mapped;
   }
 }
 

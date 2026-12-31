@@ -223,7 +223,8 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.rounds.%'`;
     const said = async () => (await one('pistas')).board.alarms.filter((a) => a.key.startsWith('round')).map((a) => [a.key, a.level]);
     expect(await said()).toEqual([]);
-    const { noteSince, ROUNDS } = await import('../../src/modules/harness/harness.since.js');
+    const { noteSince } = await import('../../src/modules/harness/harness.since.js');
+    const { ROUNDS } = await import('../../src/modules/harness/harness.rounds.js');
     await noteSince(db.sql as never, ROUNDS.half, ['Quality Reader not started'], new Date('2099-03-10T10:20:00Z'));
     await noteSince(db.sql as never, ROUNDS.half, ['Quality Reader not started'], new Date('2099-03-10T11:50:00Z'));
     expect(await said()).toEqual([['round-steps', 'orange']]);
@@ -231,6 +232,10 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(await said()).toEqual([]);
     await db.sql`UPDATE harness.policies SET value = jsonb_set(value, '{at}', '"2099-03-10T10:20:00Z"') WHERE key = 'since.rounds.half'`;
     expect(await said()).toEqual([['rounds', 'red']]);
+    // While HQ is paused nothing is started, and only the pause is said.
+    await db.sql`UPDATE harness.settings SET paused = true`;
+    expect(await said()).toEqual([]);
+    await db.sql`UPDATE harness.settings SET paused = false`;
     await db.sql`DELETE FROM harness.policies WHERE key LIKE 'since.rounds.%'`;
   });
 

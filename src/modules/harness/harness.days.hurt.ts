@@ -10,6 +10,7 @@ import { ownGame } from './harness.days.own.js';
 import { firstOpenDay, firstRepairDay, georgiaDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 import { faultWords, isFactGame, saidOf } from './harness.fact-days.js';
 import { listInUse, listOf } from './harness.lists.js';
+import { gaveWay } from './harness.rounds.js';
 
 // Old mistakes in stored days. A day is true when it is made, but it waits for weeks, and meanwhile a fact, a name or a list
 // is corrected. Every night the stored days still to come are held against the facts of today (each maker's `wrongNow`).
@@ -170,7 +171,7 @@ export async function look(game: string, now?: Date): Promise<{ days: number; wr
     const tx = t as unknown as Db;
     await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true), set_config('idle_in_transaction_session_timeout', '60s', true)`;
     const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('hurt.look')) AS got`;
-    if (!lock?.got) return null;
+    if (!lock?.got) { gaveWay(); return null; }
     const rows = await tx.unsafe<Array<{ day: string; version: string; content: object; apart: Record<string, object> | null }>>(`
       SELECT day::text AS day, content_version::text AS version, ${maker.column} AS content, ${maker.apart ? `jsonb_build_object('${maker.apart}', ${maker.apart})` : 'NULL::jsonb'} AS apart
         FROM public.${maker.table} WHERE day >= $1::date ORDER BY day LIMIT ${MOST_DAYS}`, [await firstDay(tx, now)]);

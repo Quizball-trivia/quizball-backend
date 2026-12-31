@@ -3,7 +3,7 @@ import { addDays } from '../buscaminas/buscaminas.days.js';
 import { codeOf } from '../new-games/new-games.code.js';
 import type { DayMaker, MadeDay } from './harness.days.facts.js';
 import { daysWithWeak } from './harness.days.judge.js';
-import { heldBy, moveDay, NO_PLACE } from './harness.wishes.days.js';
+import { canBeUndone, heldBy, moveDay, NO_PLACE } from './harness.wishes.days.js';
 
 // A day that is near and has nothing good to show gets one that waits further away: the last stored day comes forward, whole,
 // and HQ makes a new one for the place it leaves. Only what nobody has played, asked for, marked, doubted or put right is taken.
@@ -41,8 +41,7 @@ export async function bringSpare(tx: Db, game: string, maker: DayMaker, day: str
     const out = new Set([
       ...(await heldBy(tx, game, days)).map((h) => h.day), ...(await daysWithWeak(game, maker.table, days, tx)), ...(await playedDays(from)),
       ...(await tx<Array<{ day: string }>>`SELECT day::text AS day FROM harness.hurt_days WHERE game = ${game} AND day = ANY(${tx.array(days)}::date[]) AND state IN ('found', 'asked', 'person')`).map((r) => r.day),
-      // Its undo is written down under its day (harness.days.remake.ts).
-      ...(await tx<Array<{ day: string }>>`SELECT day::text AS day FROM harness.replaced_days WHERE game = ${game} AND day = ANY(${tx.array(days)}::date[]) AND undone_at IS NULL`).map((r) => r.day),
+      ...(await canBeUndone(tx, game, days)),
     ]);
     for (const spare of spareOrder(days.filter((d) => !out.has(d)), (d) => unfit?.(d, day) ?? 0)) {
       const row = rows.find((r) => r.day === spare)!;

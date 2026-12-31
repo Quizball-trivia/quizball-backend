@@ -24,10 +24,14 @@ const checker = { slug: 'fact-checker', name: 'Fact Checker', status: 'active', 
 describe('the rounds that start the work', () => {
   const round = (at: number, broken: Array<[string, number]> = []) => ({ at: ago(at), broken: new Map(broken.map(([what, h]) => [what, ago(h)])) });
   it('are said when they do not end any more, and when one step fails for an hour', () => {
-    expect(roundAlarms([null, null], now)).toEqual([]);
-    expect(roundAlarms([round(1.4), round(0.1, [['Goals did not move on', 0.9]])], now)).toEqual([]);
-    expect(roundAlarms([round(1.6), round(0.1)], now)).toMatchObject([{ key: 'rounds', level: 'red', text: expect.stringContaining('no new work since 10 Mar 14:24') }]);
-    expect(roundAlarms([round(0.2, [['Quality Reader not started', 5], ['Repeats not counted', 0.2]]), round(0.1)], now)).toMatchObject([{ key: 'round-steps', level: 'orange', text: expect.stringMatching(/since 10 Mar 11:00: Quality Reader not started\. /) }]);
+    const up = ago(30);
+    expect(roundAlarms([null, null], up, now)).toEqual([]);
+    expect(roundAlarms([round(1.4), round(0.1, [['Goals did not move on', 0.9]])], up, now)).toEqual([]);
+    // Nobody was there to make a round before this server began: a release, or a night without servers, is no red.
+    expect(roundAlarms([round(50), round(50)], ago(1.4), now)).toEqual([]);
+    expect(roundAlarms([round(50), round(50)], ago(1.6), now)).toMatchObject([{ key: 'rounds' }]);
+    expect(roundAlarms([round(1.6), round(0.1)], up, now)).toMatchObject([{ key: 'rounds', level: 'red', text: expect.stringContaining('no new work since 10 Mar 14:24') }]);
+    expect(roundAlarms([round(0.2, [['Quality Reader not started', 5], ['Repeats not counted', 0.2]]), round(0.1)], up, now)).toMatchObject([{ key: 'round-steps', level: 'orange', text: expect.stringMatching(/since 10 Mar 11:00: Quality Reader not started\. /) }]);
   });
 });
 

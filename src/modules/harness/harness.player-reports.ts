@@ -19,6 +19,7 @@ import { READ_PLACES } from './harness.quality-rules.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
+import { gaveWay } from './harness.rounds.js';
 
 // The Report Reader: what players say is wrong (public.game_reports, the flag in every game) is read every night.
 // "My answer was right" waits for the refused-answer check, which fetches it. The rest is put together per item:
@@ -721,7 +722,7 @@ export const playerReports = {
         const tx = t as unknown as Db;
         await tx`SET LOCAL statement_timeout = '30s'`;
         const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${REPORT_READER})) AS got`;
-        if (!lock!.got) return;
+        if (!lock!.got) { gaveWay(); return; }
         const withReaders = await wordsOn(tx);
         const days = withReaders ? CHECKER_DAYS_WITH_READERS : CHECKER_DAYS;
         const [row] = await tx<Array<{ yes: boolean }>>`SELECT NOT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${REPORT_READER} AND last_ok_at >= ${since}) AS yes`;

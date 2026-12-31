@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { seenOf } from './desk-line.js';
 
 // Approve and Reject on the local desk decide what a country's daily may be filled with, each country for itself.
 
@@ -39,8 +40,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     }
     return id;
   };
-  const say = (id: string, market: string, action: 'good' | 'change' | 'not_good', who = TATO, reason: 'too_hard' | 'fact_wrong' = 'too_hard') =>
-    desk.review(id, { game: 'moneyDrop', market, action, note: action === 'change' ? 'shorter, please' : '', ...(action === 'not_good' ? { reason } : {}) }, who);
+  const say = async (id: string, market: string, action: 'good' | 'change' | 'not_good', who = TATO, reason: 'too_hard' | 'fact_wrong' = 'too_hard') =>
+    desk.review(id, { game: 'moneyDrop', market, action, seen: await seenOf(sql, id, market), note: action === 'change' ? 'shorter, please' : '', ...(action === 'not_good' ? { reason } : {}) }, who);
   const dealt = async (market: string) => (await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items WHERE market = ${market} AND harness.local_item_open('moneyDrop', market, question_id)`).map((q) => q.question_id);
 
   it('a ready question that is rejected for one country is not dealt there, and nobody has to have looked at it for it to stay out', async () => {

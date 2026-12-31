@@ -388,6 +388,8 @@ export const dailyChallengesRepo = {
       FROM daily_challenge_served_questions
       WHERE user_id = ${userId}
         AND served_at >= NOW() - make_interval(days => ${windowDays})
+      -- What the draw for the player's country gave them counts for good, as it does there.
+      UNION ALL SELECT question_id, '{}'::text[] FROM harness.local_desk_served WHERE user_id = ${userId}
     `;
   },
 

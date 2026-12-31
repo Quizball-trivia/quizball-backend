@@ -1,7 +1,6 @@
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
-import { homeItemsRepo } from './home-items.repo.js';
 
 // A member's own share of a daily: questions about the player's country, or made for it alone, that passed the checks and the
 // gate of the country. The database decides whether there are any and for whom (harness.local_draw, which asks
@@ -50,48 +49,54 @@ export function startLocalQuestionsTimer(): void {
 }
 export function stopLocalQuestionsTimer(): void { if (timer) clearInterval(timer); timer = null; }
 
-/** A question for this player, as one of the bank. `onShelf`: it stands on the local desk's own shelf, so the bank does not know its id. */
-export interface LocalRow { row: QuestionContentRow; onShelf: boolean }
+/** A question for this player, as one of the bank. `onShelf`: it stands on the local desk's own shelf, so the bank does not know its id. `version`: which text of it this is. */
+export interface LocalRow { row: QuestionContentRow; onShelf: boolean; version: string }
 
 /**
- * `most`: how many of the set are played. `have`: what is in the set already. `hard`: the set has a hard one, so a hard local
- * one makes the day no harder; without it one comes every third day at most. Empty when there is nothing (left) for this player, or it
- * cannot be read: the daily goes on without.
+ * `have`: what is in the set already. `hard`: the set has a hard one, so a hard local one makes the day no harder; without it one
+ * comes every third day at most. `choose` gets what this player may have, more than the `places` there are, and says which ids it
+ * took. Null when there is nothing (left) for this player, or it cannot be read: the daily goes on without.
  */
-export async function drawLocal(userId: string, game: string, { most, have = [], hard = false }: { most: number; have?: string[]; hard?: boolean }): Promise<LocalRow[]> {
-  if (!localQuestionsOn(game)) return [];
+export async function drawLocal<T>(userId: string, game: string, { have = [], hard = false }: { have?: string[]; hard?: boolean }, choose: (found: LocalRow[], places: number) => { took: string[]; set: T }): Promise<T | null> {
+  if (!localQuestionsOn(game)) return null;
   try {
-    const drawn = await withStatementTimeout((tx) => (tx as unknown as typeof sql)<Array<{ id: string; on_shelf: boolean; difficulty: string; prompt: Record<string, string> | null; options: unknown[] | null }>>`
-      SELECT id, on_shelf, difficulty, prompt, options FROM harness.local_draw(${userId}::uuid, ${game}, ${most}::int, ${sql.array(have)}::uuid[], ${hard})`, DRAW_MS);
-    const inBank = drawn.filter((d) => !d.on_shelf).map((d) => d.id);
-    const rows = new Map((inBank.length ? await homeItemsRepo.listRows(inBank) : []).map((r) => [r.id, r]));
-    return drawn.flatMap(({ id, on_shelf: onShelf, difficulty, prompt, options }): LocalRow[] => {
-      if (onShelf) return [{ onShelf, row: { id, category_id: '', difficulty, prompt, explanation: null, payload: { type: 'mcq_single', options }, category_name: CATEGORY } as unknown as QuestionContentRow }];
-      const row = rows.get(id);
-      return row ? [{ onShelf, row: row.for_one_country ? { ...row, category_name: CATEGORY } : row }] : [];
-    });
+    // One transaction, and the question comes whole out of the statement that asked whether it is open.
+    return await withStatementTimeout(async (t) => {
+      const tx = t as unknown as typeof sql;
+      const found = await tx<Array<QuestionContentRow & { places: number; on_shelf: boolean; version: string; for_one_country: boolean }>>`
+        SELECT * FROM harness.local_draw(${userId}::uuid, ${game}, ${sql.array(have)}::uuid[], ${hard})`;
+      if (!found.length) return null;
+      const { took, set } = choose(found.map(({ places: _places, on_shelf: onShelf, version, for_one_country: own, ...row }) => ({ onShelf, version, row: { ...row, category_id: row.category_id ?? '', category_name: own ? CATEGORY : row.category_name } as QuestionContentRow })), found[0]!.places);
+      if (!took.length) return null;
+      await tx`SELECT harness.local_took(${userId}::uuid, ${game}, ${sql.array(took)}::uuid[])`;
+      return set;
+    }, DRAW_MS);
   } catch (error) {
     logger.warn({ err: error, userId, game }, 'Local questions could not be drawn; the daily goes on without');
-    return [];
+    return null;
   }
 }
 
 /**
- * Pure. The set with the local questions in it: each takes the place of one that asks the same (`keysOf`), else of one of its
- * level, else of the last one. `among`: only so many of the first places are played. `spares`: which one it was.
+ * Pure. The set with local questions in it, at most `places`: each takes the place of one that asks the same (`keysOf`), else of
+ * one of its level, else of the last one. `among`: only so many of the first places are played. `spares`: which one it was. No
+ * answer is there twice, neither in the set nor when a spare stands in for one of them.
  */
-export function withLocal<T extends { row: { difficulty: string } }>(set: readonly T[], local: readonly T[], { keysOf = () => [], among = set.length }: { keysOf?: (item: T) => readonly string[]; among?: number } = {}): { dealt: T[]; spares: Map<T, T> } {
+export function withLocal<T extends { row: { difficulty: string } }>(set: readonly T[], found: readonly T[], { places, keysOf = () => [], among = set.length }: { places: number; keysOf?: (item: T) => readonly string[]; among?: number }): { dealt: T[]; spares: Map<T, T> } {
   const dealt = [...set];
   const spares = new Map<T, T>();
-  for (const item of local) {
+  for (const item of found) {
+    if (spares.size >= places) break;
     const keys = new Set(keysOf(item));
-    // Asked already by another of the country's own: one of them is enough.
-    if (dealt.some((x) => local.includes(x) && keysOf(x).some((k) => keys.has(k)))) continue;
-    const free = dealt.map((x, i) => ({ x, i })).filter(({ x }) => !local.includes(x));
-    const twin = free.find(({ x }) => keysOf(x).some((k) => keys.has(k)));
+    const asksSame = (x: T) => keysOf(x).some((k) => keys.has(k));
+    // With one of the country's own, or with what would stand in for it.
+    if ([...spares].flat().some(asksSame)) continue;
+    const free = dealt.map((x, i) => ({ x, i })).filter(({ x }) => !spares.has(x));
+    const twins = free.filter(({ x }) => asksSame(x));
+    if (twins.length > 1 || twins.some(({ i }) => i >= among)) continue;
     const played = free.filter(({ i }) => i < among);
-    const place = twin ?? played.find(({ x }) => x.row.difficulty === item.row.difficulty) ?? played[played.length - 1];
-    if (!place) continue;
+    const place = twins[0] ?? played.find(({ x }) => x.row.difficulty === item.row.difficulty) ?? played[played.length - 1];
+    if (!place) break;
     spares.set(item, place.x);
     dealt[place.i] = item;
   }
@@ -99,14 +104,14 @@ export function withLocal<T extends { row: { difficulty: string } }>(set: readon
 }
 
 /** What a game that keeps its set for the day keeps beside a local question. Gone before a browser sees the question (attempt.service's standIn). */
-export interface DeskItem { id: string; desk: true; spare: { id: string } }
+export interface DeskItem { id: string; desk: true; version?: string; spare: { id: string } }
 export const isDeskItem = (item: unknown): item is DeskItem => (item as { desk?: unknown } | null)?.desk === true;
 
-/** Whether a kept local question may still be opened. What cannot be read is a no. */
-export async function mayStillPlay(tx: TransactionSql, userId: string, game: string, questionId: string): Promise<boolean> {
+/** Whether a kept local question may still be opened: as it was prepared, for this player. What cannot be read is a no. */
+export async function mayStillPlay(tx: TransactionSql, userId: string, game: string, { id: questionId, version }: DeskItem): Promise<boolean> {
   try {
     return await tx.savepoint(async (sp) => {
-      const [row] = await (sp as unknown as typeof sql)<Array<{ yes: boolean }>>`SELECT harness.local_plays(${userId}::uuid, ${game}, ${questionId}::uuid) AS yes`;
+      const [row] = await (sp as unknown as typeof sql)<Array<{ yes: boolean }>>`SELECT harness.local_plays(${userId}::uuid, ${game}, ${questionId}::uuid, ${version ?? null}) AS yes`;
       return row?.yes === true;
     }) as boolean;
   } catch (error) {

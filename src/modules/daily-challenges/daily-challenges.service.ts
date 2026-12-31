@@ -60,7 +60,7 @@ import type {
   QuestionContentRow,
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
-import { drawLocal, localQuestionsOn, withLocal } from './local-questions.js';
+import { drawLocal, localQuestionsOn, withLocal, type LocalRow } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
@@ -1098,6 +1098,8 @@ function toListItem(
   };
 }
 
+type DailyItem<TType extends QuestionPayloadType> = { row: QuestionContentRow; payload: PayloadOfType<TType> };
+
 async function listTypedQuestionRows<TType extends QuestionPayloadType>(
   categoryIds: string[],
   questionType: TType,
@@ -1501,26 +1503,32 @@ export const dailyChallengesService = {
 
     /**
      * The country's own questions in a chosen set, and what is written into the history of the bank: a question of the local
-     * desk's shelf is not in the bank, and who had it the draw has written down itself. `keep` marks them for an attempt that
-     * opens its items one by one.
+     * desk's shelf is not in the bank, and who had it the draw has written down itself. `playable`: the game's own rule for what it
+     * can deal. `keep` marks them for an attempt that opens its items one by one, with the version it was made of.
      */
-    const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<{ row: QuestionContentRow; payload: PayloadOfType<TType> }>, how: Parameters<typeof withLocal<{ row: QuestionContentRow; payload: PayloadOfType<TType> }>>[2] & { hardForHard?: boolean } = {}) => {
-      const onShelf = new Set<string>();
-      const played = chosen.slice(0, how.among);
-      const local = !ownSet || !localQuestionsOn(challengeType) ? [] : (await drawLocal(userId, challengeType, {
-        most: played.length, have: chosen.map(({ row }) => row.id), hard: how.hardForHard === true && played.some(({ row }) => row.difficulty === 'hard'),
-      })).flatMap(({ row, onShelf: shelf }) => {
-        const payload = parsePayloadOfType(row, type);
-        if (shelf) onShelf.add(row.id);
-        return payload ? [{ row, payload }] : [];
-      });
-      const { dealt, spares } = local.length ? withLocal(chosen, local, how) : { dealt: chosen, spares: new Map<(typeof chosen)[number], (typeof chosen)[number]>() };
+    const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<DailyItem<TType>>, { hardForHard = false, among = chosen.length, playable = () => true, keysOf }: { hardForHard?: boolean; among?: number; playable?: (item: DailyItem<TType>) => boolean; keysOf?: (item: DailyItem<TType>) => string[] } = {}) => {
+      type Item = DailyItem<TType>;
+      const from = new Map<Item, LocalRow>();
+      const local = ownSet && localQuestionsOn(challengeType) ? await drawLocal(userId, challengeType, {
+        have: chosen.map(({ row }) => row.id), hard: hardForHard && chosen.slice(0, among).some(({ row }) => row.difficulty === 'hard'),
+      }, (found, places) => {
+        const can = found.flatMap((f): Item[] => {
+          const payload = parsePayloadOfType(f.row, type);
+          const item = payload && { row: f.row, payload };
+          if (!item || !playable(item)) return [];
+          from.set(item, f);
+          return [item];
+        });
+        const set = withLocal(chosen, can, { places: Math.min(places, among), among, ...(keysOf && { keysOf }) });
+        return { set, took: [...set.spares.keys()].map(({ row }) => row.id) };
+      }) : null;
+      const { dealt, spares } = local ?? { dealt: chosen, spares: new Map<Item, Item>() };
       return {
-        dealt, spares, any: local.length > 0,
-        history: dealt.filter(({ row }) => !onShelf.has(row.id)),
-        keep: <S extends object>(item: (typeof chosen)[number], shown: (x: (typeof chosen)[number]) => S): S | (S & { desk: true; spare: S }) => {
+        dealt, spares, any: local !== null,
+        history: dealt.filter((item) => !from.get(item)?.onShelf),
+        keep: <S extends object>(item: Item, shown: (x: Item) => S): S | (S & { desk: true; version: string; spare: S }) => {
           const spare = options.kept ? spares.get(item) : undefined;
-          return spare ? { ...shown(item), desk: true, spare: shown(spare) } : shown(item);
+          return spare ? { ...shown(item), desk: true, version: from.get(item)!.version, spare: shown(spare) } : shown(item);
         },
       };
     };
@@ -1545,11 +1553,8 @@ export const dailyChallengesService = {
         { limit: settings.questionCount * 8, excludeImagePayloads: true }
       );
       const recentlyServed = await history;
-      const validQuestions = validRows.filter(
-        ({ row, payload }) =>
-          getOptionalQuestionPrompt(row, locale) !== null &&
-          (payload as { image?: unknown }).image == null
-      );
+      const playable = ({ row, payload }: DailyItem<'mcq_single'>) => getOptionalQuestionPrompt(row, locale) !== null && (payload as { image?: unknown }).image == null;
+      const validQuestions = validRows.filter(playable);
       // A deliberate difficulty curve: a mix of tiers, played easy → hard, so the
       // run opens with a warm-up and the bank is tested hardest at the end.
       const selected = orderByDifficultyAscending(
@@ -1565,7 +1570,7 @@ export const dailyChallengesService = {
         ),
         ({ row }) => row.difficulty
       );
-      const country = await withCountry('mcq_single', selected);
+      const country = await withCountry('mcq_single', selected, { playable, keysOf: ({ payload }) => answerKeysOf(payload.options.find((o) => o.is_correct)?.text as Json) });
       const dealt = country.any ? orderByDifficultyAscending(country.dealt, ({ row }) => row.difficulty) : selected;
       await markQuestionsServed(userId, servedEntriesOf(country.history));
       const personalBest = await personalBestPromise;
@@ -1667,9 +1672,10 @@ export const dailyChallengesService = {
     if (challengeType === 'missingXi') {
       const settings = missingXiSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
+      // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
+      const playable = ({ payload }: DailyItem<'missing_xi'>) => Boolean(payload.verified);
       const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
-        // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
-        .filter(({ payload }) => Boolean(payload.verified));
+        .filter(playable);
       markGameplay('poolLoaded');
       const recentlyServed = await history;
       const selected = pick(
@@ -1685,7 +1691,7 @@ export const dailyChallengesService = {
           difficultyOf: ({ row }) => row.difficulty,
         }
       );
-      const country = await withCountry('missing_xi', selected, { keysOf: ({ payload }) => answerKeysOf(payload.team as Json) });
+      const country = await withCountry('missing_xi', selected, { playable, keysOf: ({ payload }) => answerKeysOf(payload.team as Json) });
       const [faceUrls] = await Promise.all([
         dailyChallengesRepo.listPlayerImagesByTransfermarktIds(
           Array.from(new Set(

@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { byHand, line, noIdeasToday, oldOrder, open, order, question, throwaway, ALL_PASSED } from './desk-line.js';
+import { byHand, line, noIdeasToday, oldOrder, open, order, question, throwaway, ALL_PASSED, seenOf } from './desk-line.js';
 import { ordinaryLine } from './local-line.js';
 import { discoverAdminRoutes, startGuardedTestServer, type GuardedTestServer } from './local-desk.test-server.js';
 
@@ -74,13 +74,13 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     const { importQuestions, readChecks, readQuestions } = await import('../../scripts/desk-questions-import.lib.js');
     const hand = [byHand(`${MARK} hand`, 'g1'), byHand(`${MARK} hand two`, 'g2')];
     await importQuestions(sql as never, readQuestions(hand), readChecks({ [hand[0]!.id]: ALL_PASSED, [hand[1]!.id]: { ...ALL_PASSED, blind: 'not done' } }, readQuestions(hand)), { write: true, target: 'local' });
-    await localDesk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    await localDesk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, hand[0]!.id) }, TATO);
     // The ordinary line's, called good: for this country, whose switch is missing, and for one that is on.
     await sql`INSERT INTO harness.contracts (mode, version, body, active, created_by) VALUES ('classic', 1, '{}', true, 'test') ON CONFLICT DO NOTHING`.catch(() => undefined);
     for (const market of ['ge', 'fr']) {
       const made = await localDesk.createOrder(order(3, { topic: MARK, market, difficulty: 'mixed' }), TATO);
       const ids = await ordinaryLine(sql).all(made.id, `${MARK} ${market}`);
-      for (const id of ids) await localDesk.review(id, { game: 'moneyDrop', market, action: 'good', note: '' }, TATO);
+      for (const id of ids) await localDesk.review(id, { game: 'moneyDrop', market, action: 'good', note: '', seen: await seenOf(sql, id, market) }, TATO);
       inBank.push(...ids);
     }
     // What stands ready on the desk's own shelf is in the bank too, for its country alone.
@@ -157,8 +157,7 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     for (const type of ['trueFalse', 'footballJeopardy', 'countdown', 'clues', 'putInOrder', 'imposter', 'careerPath', 'highLow', 'footballLogic', 'missingXi']) await deal(`/api/v1/daily-challenges/${type}/session`, { locale: 'ka' });
     for (const route of playerRoutes.filter((r) => r.method === 'POST' && /round|question|session|practice|start|pack|board/i.test(r.template))) await deal(route.samplePath, { categoryId: category, category_id: category, locale: 'ka', bet: 10 });
     expect(dealt.length).toBeGreaterThan(20);
-    const { homeItemsRepo } = await import('../../src/modules/daily-challenges/home-items.repo.js');
-    expect((await homeItemsRepo.listRows(hidden)).map((r) => r.id).sort()).toEqual([...inBank].sort());
+    expect((await sql<Array<{ id: string }>>`SELECT id FROM questions WHERE id = ANY(${hidden}::uuid[]) AND status = 'published'`).map((r) => r.id).sort()).toEqual([...inBank].sort());
   }, 120_000);
 
   it('matches and lobbies: the categories, also from their five-minute memory, and the questions drawn for a match', async () => {

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { GAMES, idea, line, noIdeasToday, oldOrder, open, order, passage, proof, question, texts, throwaway, wipe, type Job } from './desk-line.js';
+import { GAMES, idea, line, noIdeasToday, oldOrder, open, order, passage, proof, question, texts, throwaway, wipe, type Job, seenOf } from './desk-line.js';
 
 const TEST_DB = process.env.DESK_ORDERS_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
@@ -57,7 +57,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect(await need()).toBe(0);
       await desk.undoDecision(wrong.decisionId, TATO);
       expect(await need()).toBe(1);
-      expect((await desk.review(card.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO)).desk!.reviewQueue).toHaveLength(0);
+      expect((await desk.review(card.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, card.id) }, TATO)).desk!.reviewQueue).toHaveLength(0);
       expect((await orderRow(made.id)).state).toBe('done');
     });
 
@@ -115,7 +115,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const refused = async () => { for (const status of ['published', 'draft', 'archived']) await expect(put(id, status)).rejects.toThrow(/stays out of the question bank/); };
       await refused();
       await on('local-content.on', true); await on('local-content.market.ge.on', true); await on('local-content.places.money-drop', 5);
-      await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+      await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, id) }, TATO);
       await refused();
       // Nor by giving a row of the bank its id, and an ordinary question goes in as ever.
       const ordinary = randomUUID();
@@ -584,7 +584,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect(JSON.stringify(page)).not.toMatch(/zorp|Tarnwick/);
         for (const press of [() => desk.createOrder(order(1), who), () => desk.confirmIdea(id, {}, who), () => desk.declineIdea(id, {}, who), () => desk.cancelOrder(made.id, who)]) await expect(press()).rejects.toThrow(/not open yet/);
         const card = (await questions(made.id))[0]!;
-        await expect(desk.review(card.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, who)).rejects.toThrow(/not found/i);
+        await expect(desk.review(card.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, card.id) }, who)).rejects.toThrow(/not found/i);
       };
       await open(sql, 'admins');
       await shut(TATO);

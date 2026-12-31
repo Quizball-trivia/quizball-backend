@@ -655,6 +655,8 @@ export const localDesk = {
            ${await mayOrder(actor, db) ? db`` : db`AND order_id IS NULL`}
          FOR UPDATE`;
       if (!card) throw new NotFoundError('Item not found.');
+      // An approval is for a text somebody has seen, and a page from before does not say which it showed.
+      if (body.action === 'good' && !body.seen) throw new ConflictError('Reload the page: it is from before the last update, and an approval has to say which text it is for.');
       if (body.seen && body.seen !== card.text_hash) throw new ConflictError('This question was changed meanwhile. Look at the new text first.');
 
       if (body.action === 'good' && card.has_failed) {

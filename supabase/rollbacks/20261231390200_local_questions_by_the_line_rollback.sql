@@ -75,6 +75,7 @@ DROP FUNCTION harness.local_item_filed(harness.items, harness.briefs, jsonb, jso
 DROP FUNCTION harness.local_item_open(text, text, uuid);
 ALTER TABLE harness.local_desk_cards DROP COLUMN text_hash;
 ALTER TABLE harness.content_marks DROP COLUMN text_seen;
+ALTER TABLE harness.local_desk_questions DROP COLUMN bank_question_id;
 DROP FUNCTION harness.local_text_now(uuid), harness.local_seen_hash(jsonb, jsonb), harness.local_card_text(jsonb, jsonb, text), harness.texts_in(jsonb, text, text), harness.text_in(jsonb, text);
 DROP FUNCTION harness.question_in_doubt(uuid);
 DROP FUNCTION harness.local_gate(text);

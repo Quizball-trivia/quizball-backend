@@ -3,7 +3,20 @@
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
--- The shelf stands alone again. (What somebody changed of these in the bank since goes with them.)
+DO $$
+DECLARE
+  v_job bigint;
+BEGIN
+  SELECT jobid INTO v_job FROM cron.job WHERE jobname = 'prune-daily-challenge-served-questions';
+  IF v_job IS NOT NULL THEN PERFORM cron.unschedule(v_job); END IF;
+END $$;
+SELECT cron.schedule('prune-daily-challenge-served-questions', '20 2 * * *', $$DELETE FROM daily_challenge_served_questions WHERE served_at < NOW() - INTERVAL '60 days'$$);
+DROP FUNCTION harness.forget_old_dailies();
+-- The shelf stands alone again. (What somebody changed of these in the bank since goes with them.) One that was taken out or
+-- deleted there stays out: its card goes.
+UPDATE harness.local_desk_cards c SET out_at = coalesce(c.out_at, now()) FROM harness.local_desk_questions d
+ WHERE d.id = c.question_id AND d.bank_question_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.questions q WHERE q.id = d.id AND q.status = 'published');
+UPDATE harness.local_desk_questions SET bank_question_id = NULL WHERE bank_question_id IS NOT NULL;
 DELETE FROM public.daily_home_items WHERE question_id IN (SELECT q.id FROM public.questions q JOIN harness.local_desk_questions d ON d.id = q.id WHERE q.visibility = 'local');
 DELETE FROM public.questions q USING harness.local_desk_questions d WHERE d.id = q.id AND q.visibility = 'local';
 CREATE OR REPLACE FUNCTION harness.local_desk_question_stays_out() RETURNS trigger
@@ -15,7 +28,7 @@ BEGIN
   RETURN NEW;
 END $$;
 DROP FUNCTION harness.local_shelf_joins();
-DROP FUNCTION harness.local_draw(uuid, text, integer, uuid[], boolean), harness.local_plays(uuid, text, uuid), harness.local_places(text);
+DROP FUNCTION harness.local_draw(uuid, text, uuid[], boolean), harness.local_took(uuid, text, uuid[]), harness.local_plays(uuid, text, uuid, text), harness.local_version(jsonb, jsonb), harness.local_places(text);
 DELETE FROM harness.local_desk_served s WHERE NOT EXISTS (SELECT 1 FROM harness.local_desk_questions q WHERE q.id = s.question_id);
 ALTER TABLE harness.local_desk_served
   DROP COLUMN game,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { LANGS, line, noIdeasToday, oldOrder, open, order, question, throwaway, wipe } from './desk-line.js';
+import { LANGS, line, noIdeasToday, oldOrder, open, order, question, throwaway, wipe, seenOf } from './desk-line.js';
 
 // The one draw of the solo games: the country's own questions in Money Drop, Career Path, Missing XI and Countdown, and the
 // world's set wherever they may not or cannot come.
@@ -95,7 +95,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       expect(items.filter((q) => q.id === id)).toHaveLength(1);
       expect(items.some((q) => q.id === abroad)).toBe(false);
       expect(new Set(items.map((q) => q.id)).size).toBe(items.length);
-      expect(JSON.stringify(items)).not.toMatch(/"desk"|"spare"/);
+      expect(JSON.stringify(items)).not.toMatch(/"desk"|"spare"|"version":"/);
       // Turkey has one, and is not switched on.
       for (const country of ['TR', 'AT', 'DE', 'GB', null]) expect(await hits(await player(country), game, [id, abroad]), String(country)).toEqual([]);
       expect(JSON.stringify(await daily.getGuestChallengeSession(game, 'ka'))).not.toContain(MARK);
@@ -154,7 +154,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       for (const [key, off] of [['local-content.on', false], ['local-content.market.ge.on', false], [`local-content.places.${GAMES[game].places}`, 0]] as const) {
         await allOn(); await set(key, off);
         expect(await got(), key).toBe(0);
-        expect(await sql`SELECT * FROM harness.local_draw(${await player('GE')}, ${game}, 5)`, key).toHaveLength(0);
+        expect(await sql`SELECT * FROM harness.local_draw(${await player('GE')}, ${game})`, key).toHaveLength(0);
       }
       await allOn();
       expect(await got()).toBe(1);
@@ -172,7 +172,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     });
 
     type View = { id: string; version: number; items: Array<Record<string, unknown> | null> };
-    type Kept = { id: string; desk?: boolean; spare?: { id: string } };
+    type Kept = { id: string; desk?: boolean; version?: string; spare?: { id: string } };
     const kept = async (id: string) => (await sql<Array<{ items: Kept[] }>>`SELECT items FROM daily_challenge_attempts WHERE id = ${id}`)[0]!.items;
     /** Started, and all before the country's own played. */
     const upTo = async (user: string) => {
@@ -194,13 +194,13 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       expect(g.at).toBeGreaterThanOrEqual(0);
       expect(JSON.stringify(g.started)).not.toMatch(/"desk"|"spare"|zorpquax/);
       const before = (await kept(g.id))[g.at]!;
-      expect([before.id, before.desk, Boolean(before.spare)]).toEqual([id, true, true]);
+      expect(before).toMatchObject({ id, desk: true, version: (await sql`SELECT harness.local_version(q.prompt, p.payload) AS v FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`)[0]!.v, spare: expect.anything() });
       const view = await g.open();
-      expect(JSON.stringify(view)).not.toMatch(/"desk"|"spare"/);
+      expect(JSON.stringify(view)).not.toMatch(/"desk"|"spare"|"version":"/);
       expect(view.items[g.at]).not.toBeNull();
       // From here on it is a question like any other, for a server from before this too.
       const after = (await kept(g.id))[g.at]!;
-      expect([after.id, 'desk' in after, 'spare' in after]).toEqual([id, false, false]);
+      expect([after.id, 'desk' in after, 'spare' in after, 'version' in after]).toEqual([id, false, false, false]);
       // Open, it stays.
       await sql`UPDATE daily_home_items SET out_at = now()`;
       await g.open();
@@ -212,8 +212,11 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       ['its country is switched off', () => set('local-content.market.ge.on', false)],
       ['a person says no', async () => { for (const h of await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items`) await word(h.question_id, game, 'bad'); }],
       ['its text is another one', () => sql`UPDATE question_payloads SET payload = replace(payload::text, 'Orvel', 'Dunmere')::jsonb || jsonb_build_object('options', replace(coalesce(payload->'options', '[]')::text, 'Mato', 'Bruno')::jsonb) WHERE question_id IN (SELECT question_id FROM daily_home_items)`],
+      ['it was corrected, and the correction is approved', async () => { await sql`UPDATE question_payloads SET payload = replace(payload::text, 'Orvel', 'Dunmere')::jsonb || jsonb_build_object('options', replace(coalesce(payload->'options', '[]')::text, 'Mato', 'Bruno')::jsonb) WHERE question_id IN (SELECT question_id FROM daily_home_items)`; for (const h of await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_home_items`) await word(h.question_id, game, 'good'); }],
+      ['only its French is another one, which no card shows', () => sql`UPDATE questions SET prompt = prompt || '{"fr": "autre"}' WHERE id IN (SELECT question_id FROM daily_home_items)`],
+      ['it is deleted in the bank', () => sql`DELETE FROM questions WHERE id IN (SELECT question_id FROM daily_home_items)`],
       ['the player has moved', () => sql`UPDATE users SET country = 'TR'`],
-      ['nobody can say, as on a server beside an older database', () => sql`ALTER FUNCTION harness.local_plays(uuid, text, uuid) RENAME TO local_plays_gone`],
+      ['nobody can say, as on a server beside an older database', () => sql`ALTER FUNCTION harness.local_plays(uuid, text, uuid, text) RENAME TO local_plays_gone`],
     ] as Array<[string, () => Promise<unknown>]>)('prepared but not opened, and %s: the world\'s question it had displaced comes', async (_what, change) => {
       const id = await home(game);
       await allOn();
@@ -228,7 +231,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
         expect(spare).not.toBe(id);
         expect(await sql`SELECT 1 FROM daily_challenge_served_questions WHERE user_id = ${user} AND question_id = ${spare}`).toHaveLength(1);
       } finally {
-        if ((await sql`SELECT 1 FROM pg_proc WHERE proname = 'local_plays_gone'`).length) await sql`ALTER FUNCTION harness.local_plays_gone(uuid, text, uuid) RENAME TO local_plays`;
+        if ((await sql`SELECT 1 FROM pg_proc WHERE proname = 'local_plays_gone'`).length) await sql`ALTER FUNCTION harness.local_plays_gone(uuid, text, uuid, text) RENAME TO local_plays`;
       }
     });
 
@@ -249,7 +252,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     const [{ id }] = await sql<Array<{ id: string }>>`SELECT id FROM harness.local_desk_questions WHERE state = 'ready'`;
     await world('moneyDrop'); await allOn();
     // Said before it joined, and still said of it.
-    await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, id) }, TATO);
     expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([id]);
     expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(1);
     expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
@@ -268,7 +271,12 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     await sql`UPDATE questions SET prompt = prompt || '{"en": "Another one?"}' WHERE id = ${id}`;
     expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([]);
     await expect(sql`UPDATE questions SET visibility = 'public', status = 'published' WHERE id = ${id}`).rejects.toThrow(/stays out of the question bank/);
+    // Deleted in the bank, it is gone: the shelf neither deals it nor puts it in again.
     await sql`DELETE FROM questions WHERE id = ${id}`;
+    await word(id, 'moneyDrop', 'good');
+    expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
+    expect(await hits(await player('GE'), 'moneyDrop', [id])).toEqual([]);
+    expect(await sql`SELECT 1 FROM harness.local_desk_draw(${await player('GE')})`).toHaveLength(0);
     await expect(sql`INSERT INTO questions (id, category_id, type, difficulty, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', '{"en": "x"}')`).rejects.toThrow(/stays out of the question bank/);
   });
 
@@ -285,12 +293,42 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     for (const game of ['careerPath', 'countdown'] as const) expect(await hard(game), game).toBe(1);
   });
 
-  it('a line-up without its second source, and a Money Drop question with a picture, are not dealt', async () => {
+  it('one memory: what this draw gave is not dealt by the ordinary one either, and what a country may be dealt is remembered longer than sixty days', async () => {
+    const { dailyChallengesRepo } = await import('../../src/modules/daily-challenges/daily-challenges.repo.js');
+    await world('careerPath');
+    // One of everybody's that is about the country, dealt by the draw of the country a year ago.
+    const [mine] = await sql<Array<{ id: string }>>`SELECT id FROM questions LIMIT 1`;
+    await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('careerPath', 'ge', ${mine!.id}, 'x', now())`;
+    await word(mine!.id, 'careerPath', 'good');
+    await allOn(3);
+    const user = await player('GE');
+    // (By chance the ordinary draw deals it first: then it is remembered there.)
+    await play(user, 'careerPath');
+    await sql`UPDATE harness.local_desk_served SET day = day - 365`;
+    await sql`UPDATE daily_challenge_served_questions SET served_at = now() - interval '365 days'`;
+    const local = (await sql`SELECT 1 FROM harness.local_desk_served WHERE user_id = ${user}`).length > 0;
+    if (local) expect((await dailyChallengesRepo.listRecentlyServedQuestions(user, 14)).map((r) => r.question_id)).toEqual([mine!.id]);
+    const seen = (await sql<Array<{ question_id: string }>>`SELECT question_id FROM daily_challenge_served_questions WHERE user_id = ${user}`).length;
+    expect((await sql<Array<{ n: number }>>`SELECT harness.forget_old_dailies() AS n`)[0]!.n).toBe(seen - 1);
+    expect(await sql`SELECT question_id FROM daily_challenge_served_questions WHERE user_id = ${user}`).toEqual([{ question_id: mine!.id }]);
+    for (let i = 0; i < 3; i += 1) { expect(await sql`SELECT 1 FROM harness.local_draw(${user}, 'careerPath')`).toHaveLength(0); }
+    // Dealt by the country's draw, the ordinary one passes it over while it has others.
+    const other = await player('GE');
+    await sql`INSERT INTO harness.local_desk_served (user_id, question_id, day, game) VALUES (${other}, ${mine!.id}, current_date - 300, 'careerPath')`;
+    await set('local-content.on', false);
+    for (let i = 0; i < 3; i += 1) expect(await hits(other, 'careerPath', [mine!.id])).toEqual([]);
+  });
+
+  it('a line-up without its second source, and a Money Drop question with a picture, are not dealt: the game asks its own rule, and takes the next one', async () => {
+    const empty = await home('missingXi', { over: { verified: null } });
     const bare = await home('missingXi', { over: { verified: null } });
     await sql`UPDATE question_payloads SET payload = payload - 'verified' WHERE question_id = ${bare}`;
     const picture = await home('moneyDrop', { over: { image: { url: 'https://orvel.example/a.png', width: 1, height: 1 } } });
     await world('missingXi'); await world('moneyDrop'); await allOn();
-    expect([await hits(await player('GE'), 'missingXi', [bare]), await hits(await player('GE'), 'moneyDrop', [picture])]).toEqual([[], []]);
+    expect([await hits(await player('GE'), 'missingXi', [bare, empty]), await hits(await player('GE'), 'moneyDrop', [picture])]).toEqual([[], []]);
+    expect(await sql`SELECT 1 FROM harness.local_desk_served`).toHaveLength(0);
+    const good = [await home('missingXi'), await home('moneyDrop')];
+    expect([await hits(await player('GE'), 'missingXi', good), await hits(await player('GE'), 'moneyDrop', good)]).toEqual([[good[0]], [good[1]]]);
   });
 
   it('the same answer is not asked twice in one set: the country\'s own takes the place of the other', async () => {

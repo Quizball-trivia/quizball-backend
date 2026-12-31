@@ -110,3 +110,6 @@ export async function oldOrder(sql: typeof Sql, o: { market: string; count: numb
   return row!;
 }
 export const order = (count: number, over: Record<string, unknown> = {}) => ({ game: 'moneyDrop' as const, market: 'ge', count, difficulty: 'easy' as const, topic: 'Tarnwick', requestKey: randomUUID(), ...over });
+/** What the page sends back with a decision: which text its card shows. */
+export const seenOf = async (sql: typeof Sql, id: string, market = 'ge'): Promise<string> =>
+  (await sql<Array<{ text_hash: string }>>`SELECT text_hash FROM harness.local_desk_cards WHERE question_id = ${id}::uuid AND market = ${market}`)[0]?.text_hash ?? '0'.repeat(32);

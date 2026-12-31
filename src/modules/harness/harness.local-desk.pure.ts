@@ -58,7 +58,7 @@ export const localDeskReviewBodySchema = z
     action: z.enum(['good', 'change', 'not_good']),
     reason: z.enum(REJECT_REASONS).optional(),
     note: z.string().trim().max(450).default(''),
-    /** `textHash` of the card this is about. A page from before does not send it. */
+    /** `textHash` of the card this is about. A page from before does not send it, and can approve nothing. */
     seen: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   })
   .superRefine((body, ctx) => {

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { idea, line, noIdeasToday, open, order, throwaway, wipe } from './desk-line.js';
+import { idea, line, noIdeasToday, open, order, throwaway, wipe, seenOf } from './desk-line.js';
 import { ordinaryLine, written } from './local-line.js';
 
 // Orders of the local desk through the ordinary question line: what an order becomes, how its questions stand in the bank, who
@@ -38,7 +38,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 
   const inBank = async (id: string) => (await sql`SELECT q.status, q.visibility, q.ranked_eligible, c.slug, c.is_active, c.market_only FROM questions q JOIN categories c ON c.id = q.category_id WHERE q.id = ${id}`)[0];
   const openFor = async (id: string, country = 'ge', game = 'moneyDrop') => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_item_open(${game}, ${country}, ${id}::uuid) AS yes`)[0]!.yes;
-  const say = (id: string, action: 'good' | 'not_good', who = TATO, reason?: 'fact_wrong' | 'too_hard') => desk.review(id, { game: 'moneyDrop', market: 'ge', action, note: '', ...(reason ? { reason } : {}) } as never, who);
+  const say = async (id: string, action: 'good' | 'not_good', who = TATO, reason?: 'fact_wrong' | 'too_hard') => desk.review(id, { game: 'moneyDrop', market: 'ge', action, note: '', seen: await seenOf(sql, id), ...(reason ? { reason } : {}) } as never, who);
   const gate = (value: unknown, country = 'ge') => sql`INSERT INTO harness.policies (key, value) VALUES (${`local_desk.gate.${country}`}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
   const one = async (country = 'ge', mark = 'zorp') => (await made.all((await desk.createOrder(order(1, { market: country }), TATO)).id, mark))[0]!;
 
@@ -237,8 +237,11 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     await sql`UPDATE daily_home_items SET ready_at = NULL`;
     await homeChecks.settle([randomUUID()]);
     expect(await ready()).toBe(false);
-    await homeChecks.settle();
+    // In the morning, by itself, once a day.
+    expect(await homeChecks.runDue(new Date('2099-03-10T00:59:00Z'))).toBeNull();
+    expect(await homeChecks.runDue(new Date('2099-03-10T01:01:00Z'))).not.toBeNull();
     expect(await ready()).toBe(true);
+    expect(await homeChecks.runDue(new Date('2099-03-10T02:00:00Z'))).toBeNull();
     await sql`UPDATE daily_home_items SET ready_at = NULL, out_at = now()`;
     await homeChecks.settle();
     expect(await ready()).toBe(false);
@@ -285,6 +288,10 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const { textHash } = (await card())!;
       await changes[0]![1](id);
       await expect(desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: textHash }, TATO)).rejects.toThrow(/changed meanwhile/);
+      // Nor one that does not say which text it showed. A no and a wish may come from it.
+      await expect(desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO)).rejects.toMatchObject({ statusCode: 409, message: expect.stringContaining('Reload the page') });
+      const { decisionId } = await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'change', note: 'shorter, please' }, TATO);
+      await desk.undoDecision(decisionId, TATO);
       const now = (await card())!.textHash;
       await desk.review(id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: now }, TATO);
       expect(await openFor(id)).toBe(true);

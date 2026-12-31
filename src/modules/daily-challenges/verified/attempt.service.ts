@@ -167,15 +167,15 @@ async function save(tx: TransactionSql, row: AttemptRow, bump = true): Promise<v
 }
 
 /**
- * Before an item is seen for the first time: a local question that was withdrawn meanwhile, or whose country is switched off,
+ * Before an item is seen for the first time: a local question that was withdrawn or changed meanwhile, or whose country is switched off,
  * gives way to the one it had displaced. One that may still be played is an item like any other from here on: what marks it
  * and what would have stood in go, so no game's view can send them. Sets without such an item ask nothing.
  */
 async function standIn(tx: TransactionSql, row: AttemptRow, index: number): Promise<void> {
   const item = row.items[index];
   if (!isDeskItem(item)) return;
-  const { desk: _desk, spare, ...own } = item;
-  const stays = row.user_id !== null && await mayStillPlay(tx, row.user_id, row.challenge_type, item.id);
+  const { desk: _desk, version: _version, spare, ...own } = item;
+  const stays = row.user_id !== null && await mayStillPlay(tx, row.user_id, row.challenge_type, item);
   row.items = row.items.map((x, k) => (k === index ? (stays ? own : spare) : x));
   const q = db(tx);
   await q`UPDATE daily_challenge_attempts SET items = ${q.json(row.items as never)} WHERE id = ${row.id}`;

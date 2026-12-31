@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { seenOf } from './desk-line.js';
 import type { AddressInfo } from 'node:net';
 import { Server as SocketIoServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
@@ -523,7 +524,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     // Now test Decision 7: mark Good, then simulate a newer edit to content_marks -> Undo MUST refuse!
     const goodRev = await localDesk.review(
       Q_GE_TR_ID,
-      { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+      { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) },
       actor1,
     );
     await sql`
@@ -587,12 +588,12 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     // 6A: Decide Good once, then try deciding the SAME card again -> 409 "Already done." (never double-counted!)
     const first = await localDesk.review(
       Q_GE_TR_ID,
-      { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+      { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) },
       actor1,
     );
     expect(first.reviewedToday).toBe(1);
     await expect(
-      localDesk.review(Q_GE_TR_ID, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, actor1),
+      localDesk.review(Q_GE_TR_ID, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) }, actor1),
     ).rejects.toThrow(/Already done/i);
     const checkCount = await localDesk.read(actor1, { country: 'ge' });
     expect(checkCount.reviewedToday).toBe(1);
@@ -689,7 +690,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     try {
       const res = await localDesk.review(
         Q_GE_TR_ID,
-        { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+        { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) },
         actor1,
       );
       expect(res.decisionId).toBeTruthy();

@@ -1,7 +1,7 @@
 -- Questions for one country come from the ordinary line. An order of the local desk is a brief like any other, with the solo
 -- game it is for; the same agents plan, write, check and translate it. Only its end is different: the question goes into the
 -- bank as 'local', and with it the row that names its country and game and the card for whoever looks at it.
--- Locks: harness.briefs, harness.local_desk_orders, harness.content_marks and harness.local_desk_cards ACCESS EXCLUSIVE for new
+-- Locks: harness.briefs, harness.local_desk_orders, harness.content_marks, harness.local_desk_questions and harness.local_desk_cards ACCESS EXCLUSIVE for new
 -- columns and rules (all small, no player reads them; the cards are written anew, some two thousand); public.categories ROW
 -- EXCLUSIVE for eleven new rows; public.questions and question_payloads are only read. Functions take none.
 SET LOCAL lock_timeout = '3s';
@@ -72,6 +72,10 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
           UNION ALL SELECT 2, d.prompt, jsonb_build_object('type', 'mcq_single', 'options', d.options) FROM harness.local_desk_questions d WHERE d.id = p_question) AS t ORDER BY t.n LIMIT 1
 $$;
 
+-- The question of the bank one of the shelf became (20261231390300): from then on only the bank counts. No key, so that it
+-- stays closed when that question is deleted.
+ALTER TABLE harness.local_desk_questions ADD COLUMN bank_question_id uuid;
+
 -- Which text somebody's word is about. Null: said on a server from before this, and a "good" without it opens nothing.
 ALTER TABLE harness.content_marks ADD COLUMN text_seen text CHECK (text_seen ~ '^[0-9a-f]{32}$');
 -- The cards show the text of now from here on (20261231390250 keeps them so), and carry what it is known by.
@@ -112,9 +116,9 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
     SELECT EXISTS (SELECT 1 FROM public.daily_home_items h JOIN public.questions q ON q.id = h.question_id
                     WHERE h.challenge_type = p_game AND h.market = p_country AND h.question_id = p_question AND h.ready_at IS NOT NULL AND h.out_at IS NULL
                       AND q.status = 'published' AND (q.visibility = 'local' OR (q.visibility = 'public' AND q.ranked_eligible)))
-        -- On the desk's own shelf, and only there: of one that is in the bank too, the bank says whether it is still in.
+        -- On the desk's own shelf, and only there. One that went into the bank is closed here for good, also when it is deleted there.
         OR EXISTS (SELECT 1 FROM harness.local_desk_questions d JOIN harness.local_desk_cards c ON c.question_id = d.id AND c.market = d.country AND c.challenge_type = d.game AND c.out_at IS NULL
-                    WHERE d.id = p_question AND d.game = p_game AND d.country = p_country AND d.state = 'ready' AND NOT EXISTS (SELECT 1 FROM public.questions q WHERE q.id = d.id)) AS yes),
+                    WHERE d.id = p_question AND d.game = p_game AND d.country = p_country AND d.state = 'ready' AND d.bank_question_id IS NULL) AS yes),
   word AS (
     SELECT (SELECT m.mark FROM harness.content_marks m WHERE m.game = 'local-' || p_game AND m.shelf = 'home:' || p_country AND m.item_id = p_question::text
                AND (m.mark <> 'good' OR m.text_seen = harness.local_text_now(p_question)) ORDER BY m.marked_at DESC, m.mark LIMIT 1) AS last)

@@ -15,7 +15,8 @@ UPDATE harness.items SET stage = 'retired', version = version + 1, updated_at = 
 UPDATE public.questions SET status = 'archived' WHERE status = 'draft' AND visibility = 'local';
 UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE local_game IS NOT NULL AND status = 'open';
 UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = coalesce(cancelled_at, now()) WHERE state = 'line';
-DELETE FROM harness.local_desk_cards WHERE question_id IN (SELECT id FROM public.questions WHERE visibility = 'local');
+-- (The cards of the desk's own shelf stay: it stands alone again, 20261231390300.)
+DELETE FROM harness.local_desk_cards WHERE question_id IN (SELECT id FROM public.questions WHERE visibility = 'local') AND question_id NOT IN (SELECT id FROM harness.local_desk_questions);
 DELETE FROM public.daily_home_items WHERE question_id IN (SELECT id FROM public.questions WHERE visibility = 'local');
 
 CREATE OR REPLACE FUNCTION harness.publish_item(

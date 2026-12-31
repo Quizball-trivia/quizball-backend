@@ -110,6 +110,16 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await sql`UPDATE harness.items SET stage = 'approved' WHERE id = ${items[1]!.id}`;
       await made.publish(items[1]!, 'zorp c');
       expect(await show(o.id)).toMatchObject({ ready: 3, stage: 'done', takenBack: 2 });
+      // What was written of a part that is taken back afterwards was written: only the rest counts as taken back, and one that was thrown away leaves the order short.
+      await sql`UPDATE harness.briefs SET status = 'cancelled' WHERE id = ${easy!.id}`;
+      expect(await show(o.id)).toMatchObject({ ready: 3, stage: 'done', takenBack: 2 });
+      await sql`UPDATE harness.items SET stage = 'rejected' WHERE id = ${items[1]!.id}`;
+      expect(await show(o.id)).toMatchObject({ ready: 2, stage: 'short', takenBack: 2, wanted: 5 });
+      // Taken back whole, it keeps its numbers.
+      const whole = await desk.createOrder(order(2, { market: 'es' }), TATO);
+      await desk.cancelOrder(whole.id, TATO);
+      expect((await sql`SELECT state FROM harness.local_desk_orders WHERE id = ${whole.id}`)[0]!.state).toBe('cancelled');
+      expect(await show(whole.id)).toMatchObject({ stage: 'cancelled', state: 'cancelled', wanted: 2, ready: 0, takenBack: 2, canCancel: false });
       // Somebody writes it right now: it is left to finish.
       const p = await desk.createOrder(order(1, { market: 'tr' }), TATO);
       const [b] = await made.briefsOf(p.id);
@@ -473,6 +483,16 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     try {
       const before = await shape();
       const live = await one();
+      // Two of the desk's own shelf that joined the bank; one of them was corrected there.
+      const shelf = [randomUUID(), randomUUID()];
+      for (const [i, id] of shelf.entries()) {
+        const q = written(`shelf ${i}`);
+        await sql`INSERT INTO harness.local_desk_questions (id, country, game, difficulty, state, prompt, options, why_local, writer_maker, writer_model, proof, passage, by_hand) VALUES (${id}, 'ge', 'moneyDrop', 'easy', 'ready', ${sql.json(q.prompt)}, ${sql.json(q.payload.options as never)}, 'x', 'person', 'person',
+          ${sql.json({ url: 'https://orvel.example/final', title: 'x', quote: 'Teo Varga scored both goals for Tarnwick.' })}, 'Teo Varga scored both goals for Tarnwick.', ${sql.json({ checks: { source: { state: 'passed' }, blind: { state: 'passed' }, language: { state: 'passed' } } })})`;
+        await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, by_hand, difficulty, all_passed, preview_en, preview_ka, proof) VALUES ('moneyDrop', 'ge', ${id}, true, 'easy', true, '{}', '{}', '{}')`;
+      }
+      expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(2);
+      await sql`UPDATE questions SET prompt = prompt || '{"en": "Corrected by a person?"}' WHERE id = ${shelf[1]!}`;
       const o = await desk.createOrder(order(1, { market: 'tr' }), TATO);
       const half = await made.write((await made.briefsOf(o.id))[0]!);
       // Turned down by the second reader of translations: HQ offers "Use it" for such a one.
@@ -489,7 +509,10 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         expect(await made.publish({ id: item.id, version: is!.version }, 'zorp')).toBeUndefined();
       }
       await db.unsafe(await file('rollbacks/20261231390000_questions_of_one_country_rollback.sql'));
-      expect((await db`SELECT status, visibility FROM questions`)).toEqual([{ status: 'archived', visibility: 'wl_private' }]);
+      expect((await db`SELECT DISTINCT status, visibility, count(*)::int AS n FROM questions GROUP BY 1, 2`)).toEqual([{ status: 'archived', visibility: 'wl_private', n: 3 }]);
+      // No word is lost, and the corrected one is not dealt from the shelf with its old words.
+      expect((await db`SELECT prompt ->> 'en' AS en FROM questions WHERE id = ${shelf[1]!}`)[0]!.en).toBe('Corrected by a person?');
+      expect((await db`SELECT question_id, out_at IS NULL AS stands FROM harness.local_desk_cards WHERE question_id = ANY(${shelf}::uuid[]) ORDER BY out_at NULLS FIRST`)).toEqual([{ question_id: shelf[0], stands: true }, { question_id: shelf[1], stands: false }]);
       expect(live).toBeTruthy();
       for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text', '20261231390300_local_questions_in_four_dailies']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
       expect(await shape()).toBe(before);

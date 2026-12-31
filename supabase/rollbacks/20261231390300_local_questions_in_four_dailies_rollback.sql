@@ -13,13 +13,15 @@ END $$;
 SELECT cron.schedule('prune-daily-challenge-served-questions', '20 2 * * *', $$DELETE FROM daily_challenge_served_questions WHERE served_at < NOW() - INTERVAL '60 days'$$);
 DROP FUNCTION harness.forget_old_dailies();
 DELETE FROM harness.policies WHERE key = 'dailies.forgotten_to';
--- The shelf stands alone again. (What somebody changed of these in the bank since goes with them.) One that was taken out or
--- deleted there stays out: its card goes.
+-- The shelf stands alone again, with the words it always had. One that was taken out, deleted or corrected in the bank since is
+-- not dealt from there again: its card goes.
 UPDATE harness.local_desk_cards c SET out_at = coalesce(c.out_at, now()) FROM harness.local_desk_questions d
- WHERE d.id = c.question_id AND d.bank_question_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM public.questions q WHERE q.id = d.id AND q.status = 'published');
+ WHERE d.id = c.question_id AND d.bank_question_id IS NOT NULL AND NOT EXISTS (
+   SELECT 1 FROM public.questions q JOIN public.question_payloads p ON p.question_id = q.id WHERE q.id = d.id AND q.status = 'published' AND q.prompt = d.prompt AND p.payload -> 'options' = d.options);
 UPDATE harness.local_desk_questions SET bank_question_id = NULL WHERE bank_question_id IS NOT NULL;
 DELETE FROM public.daily_home_items WHERE question_id IN (SELECT q.id FROM public.questions q JOIN harness.local_desk_questions d ON d.id = q.id WHERE q.visibility = 'local');
-DELETE FROM public.questions q USING harness.local_desk_questions d WHERE d.id = q.id AND q.visibility = 'local';
+-- In the bank they are archived, every word somebody corrected there with them. (Put in again, the shelf's own are dealt.)
+UPDATE public.questions q SET status = 'archived' FROM harness.local_desk_questions d WHERE d.id = q.id AND q.visibility = 'local' AND q.status <> 'archived';
 CREATE OR REPLACE FUNCTION harness.local_desk_question_stays_out() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN

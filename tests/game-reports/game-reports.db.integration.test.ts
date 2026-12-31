@@ -623,6 +623,13 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
       await playerReports.runDue(NIGHT);
       expect((await items())[0]).toMatchObject({ item_id: id, state: 'asked' });
       expect(await db.sql`SELECT 1 FROM harness.question_watch WHERE question_id = ${id}`).toHaveLength(1);
+      // One that only a show may use is no game's, whatever stands in the list.
+      await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}`;
+      await db.sql`UPDATE harness.report_items SET state = 'waiting', said = '', decided_at = NULL`;
+      await db.sql`UPDATE questions SET visibility = 'wl_private' WHERE id = ${id}`;
+      await playerReports.runDue(NIGHT);
+      expect((await items())[0]).toMatchObject({ state: 'gone' });
+      await db.sql`UPDATE questions SET visibility = 'local' WHERE id = ${id}`;
       // Taken out for its country, nothing deals it any more.
       await db.sql`DELETE FROM harness.question_watch WHERE question_id = ${id}`;
       await db.sql`UPDATE harness.report_items SET state = 'waiting', said = '', decided_at = NULL`;

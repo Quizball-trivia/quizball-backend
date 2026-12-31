@@ -3,7 +3,9 @@
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
-UPDATE public.questions SET visibility = 'wl_private', status = 'archived' WHERE visibility = 'local';
+-- In two steps: a change of its status is refused for one of the desk's shelf (they are archived already, 20261231390300).
+UPDATE public.questions SET status = 'archived' WHERE visibility = 'local' AND status <> 'archived';
+UPDATE public.questions SET visibility = 'wl_private' WHERE visibility = 'local';
 ALTER TABLE public.questions
   DROP CONSTRAINT questions_local_never_ranked,
   DROP CONSTRAINT questions_visibility_check,

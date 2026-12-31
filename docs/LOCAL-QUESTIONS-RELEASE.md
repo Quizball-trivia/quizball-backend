@@ -77,4 +77,5 @@ new server has prepared.
 3. The rollback files, the newest first: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that
-are in the bank are archived. The regular line goes on as before.
+are in the bank are archived with every word somebody corrected, those of the desk's shelf too; nothing is deleted. The shelf
+stands alone again with its own words, and one that was corrected, taken out or deleted in the bank is not dealt from it. The regular line goes on as before.

@@ -245,7 +245,12 @@ export async function undoImport(sql: postgres.Sql, raw: unknown, how: { write: 
   /** Every question it touches, also one of which only the checks changed: what was decided was decided on those checks. */
   const all = [...ids, ...undo.rechecked.map((r) => r.id)];
   return transaction(sql, how.write, async (tx) => {
-    // The card before its question, as in a review: one under way ends first, and a later one finds no card.
+    // First the question in the bank, then its card: the order of a change in the bank, whose trigger writes the card. What is read
+    // below is what is deleted. A review under way ends first, and a later one finds no card.
+    if (how.write) {
+      await tx`SELECT 1 FROM public.questions WHERE id = ANY(${tx.array(all)}::uuid[]) ORDER BY id FOR UPDATE`;
+      await tx`SELECT 1 FROM public.question_payloads WHERE question_id = ANY(${tx.array(all)}::uuid[]) ORDER BY question_id FOR UPDATE`;
+    }
     if (how.write) await tx`SELECT 1 FROM harness.local_desk_cards WHERE question_id = ANY(${tx.array(all)}::uuid[]) AND by_hand ORDER BY question_id FOR UPDATE`;
     const there = new Map((await shelfOf(tx, all)).map((r) => [r.id, r]));
     const used = await tx<Array<{ id: string; why: string }>>`

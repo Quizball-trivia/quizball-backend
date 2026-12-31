@@ -420,6 +420,17 @@ describe('what the checks of the pull request found', () => {
     // Its checks are as before. Whether it is asked again is for a person: until then the import counts as touched.
     await expect(undoImport(raw, first, { write: true, target: 'local' })).rejects.toThrow(/g02: it was changed or taken out in the question bank/);
     await sql`UPDATE questions SET status = 'published' WHERE id = ${hand[1]!.id}`;
+    // Somebody corrects one while it is taken back: it waits for them, sees it, and takes nothing.
+    let let_go!: () => void; const held = new Promise<void>((ok) => { let_go = ok; });
+    let began!: () => void; const holds = new Promise<void>((ok) => { began = ok; });
+    const edit = sql.begin(async (tx) => { await tx`UPDATE questions SET prompt = prompt || '{"en": "Corrected meanwhile?"}' WHERE id = ${hand[0]!.id}`; began(); await held; });
+    await holds;
+    const undoing = undoImport(raw, first, { write: true, target: 'local' }).then(() => 'taken', (e: Error) => e.message);
+    await new Promise((ok) => { setTimeout(ok, 300); });
+    let_go(); await edit;
+    expect(await undoing).toMatch(/g01: it was changed or taken out in the question bank/);
+    expect(await bank()).toHaveLength(3);
+    await sql`UPDATE questions q SET prompt = d.prompt FROM harness.local_desk_questions d WHERE d.id = q.id`;
     expect(await undoImport(raw, first, { write: true, target: 'local' })).toEqual({ removed: 3, rechecked: 0 });
     expect(await bank()).toHaveLength(0);
     expect(await sql`SELECT 1 FROM daily_home_items WHERE question_id = ANY(${hand.map((q) => q.id)}::uuid[])`).toHaveLength(0);

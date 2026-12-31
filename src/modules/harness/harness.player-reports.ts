@@ -317,7 +317,7 @@ interface BankQuestion { status: string; live: boolean; title: string; picture: 
  */
 async function bankQuestion(tx: Db, id: string | undefined, r: ItemRow): Promise<BankQuestion | null> {
   const [q] = id ? await tx<Array<Omit<BankQuestion, 'kept' | 'agreed' | 'copied'> & Parameters<typeof closedQuestion>[0]>>`
-    SELECT q.category_id, q.prompt, qp.payload->'options' AS options, q.status, q.status = 'published' AND (q.visibility = 'public' OR EXISTS (SELECT 1 FROM daily_home_items h WHERE h.question_id = q.id AND h.out_at IS NULL)) AS live, left(coalesce(q.prompt->>'en', ''), 600) AS title, qp.payload ? 'image' AS picture,
+    SELECT q.category_id, q.prompt, qp.payload->'options' AS options, q.status, q.status = 'published' AND (q.visibility = 'public' OR q.visibility = 'local' AND EXISTS (SELECT 1 FROM daily_home_items h WHERE h.question_id = q.id AND h.out_at IS NULL)) AS live, left(coalesce(q.prompt->>'en', ''), 600) AS title, qp.payload ? 'image' AS picture,
            coalesce(w.doubts, 0)::int AS doubts, w.asked_at AS "askedAt", w.off_at AS "offAt", w.off_reason AS "offReason",
            (SELECT string_agg(c.note, ' · ') FROM content_checks c WHERE c.game = 'bank' AND c.item_id = q.id::text AND c.verdict NOT IN ('ok', 'unsure')) AS objections
       FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id WHERE q.id = ${id}::uuid FOR SHARE OF q, qp` : [];

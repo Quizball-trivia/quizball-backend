@@ -73,9 +73,9 @@ const ordersWhere = async (db: Db, where: ReturnType<Db>): Promise<OrderRow[]> =
            l.briefs, l.off, l.back, l.moving, l.live, l.ended, l.drafts, l.can_cancel, w.waits, w.working, r.refused
       FROM harness.local_desk_orders o
       CROSS JOIN LATERAL (
-        SELECT count(*)::int AS briefs, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS off, coalesce(sum(b.count) FILTER (WHERE b.status = 'cancelled'), 0)::int AS back, coalesce(bool_or(b.status = 'open' AND b.free), false) AS can_cancel, coalesce(bool_or(i.drafts), false) AS drafts, (count(*) FILTER (WHERE b.status = 'open') + coalesce(sum(i.moving), 0))::int AS moving, coalesce(sum(i.live), 0)::int AS live, max(greatest(b.updated_at, i.at)) AS ended
+        SELECT count(*)::int AS briefs, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS off, coalesce(sum(greatest(b.count - i.written, 0)) FILTER (WHERE b.status = 'cancelled'), 0)::int AS back, coalesce(bool_or(b.status = 'open' AND b.free), false) AS can_cancel, coalesce(bool_or(i.drafts), false) AS drafts, (count(*) FILTER (WHERE b.status = 'open') + coalesce(sum(i.moving), 0))::int AS moving, coalesce(sum(i.live), 0)::int AS live, max(greatest(b.updated_at, i.at)) AS ended
           FROM (SELECT briefs.*, ${notWritten} AS free FROM harness.briefs) b CROSS JOIN LATERAL (
-            SELECT count(*) FILTER (WHERE stage IN ('live', 'resting', 'retired')) AS live, count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, max(updated_at) AS at, bool_or(stage = 'approved' AND last_issues @> '[{"code": "release-is-draft"}]') AS drafts FROM harness.items WHERE brief_id = b.id) i
+            SELECT count(*) AS written, count(*) FILTER (WHERE stage IN ('live', 'resting', 'retired')) AS live, count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, max(updated_at) AS at, bool_or(stage = 'approved' AND last_issues @> '[{"code": "release-is-draft"}]') AS drafts FROM harness.items WHERE brief_id = b.id) i
          WHERE b.order_id = o.id) l
       CROSS JOIN LATERAL (
         SELECT (array_agg(j.error ORDER BY j.created_at) FILTER (WHERE j.status = 'queued' AND j.error IS NOT NULL))[1] AS waits, coalesce(bool_or(j.status = 'running' AND j.lease_until > now()), false) AS working
@@ -90,7 +90,8 @@ const ordersWhere = async (db: Db, where: ReturnType<Db>): Promise<OrderRow[]> =
            WHERE b.order_id = o.id GROUP BY 1) x) r
      WHERE ${where} ORDER BY o.created_at DESC LIMIT 40`;
   return rows.map(({ briefs, off, moving, live, ended, drafts, state, ...o }) => {
-    if (state !== 'line') return { ...o, state, back: 0, can_cancel: state === 'queued' || state === 'running' };
+    // One that was taken back whole says 'cancelled' in its row, for the night's count, and is told from its briefs all the same.
+    if (state !== 'line' && briefs === 0) return { ...o, state: state as OrderRow['state'], back: 0, can_cancel: state === 'queued' || state === 'running' };
     // Taken back, here or on the page of all orders, before anything of it was written.
     const now = off === briefs && moving === 0 && live === 0 ? 'cancelled' : moving > 0 ? 'running' : live > 0 ? 'done' : 'failed';
     return { ...o, state: now, waits: drafts ? DRAFTS : o.waits, built_count: Math.min(live, o.wanted), finished_at: now === 'running' ? null : ended };

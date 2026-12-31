@@ -9,7 +9,7 @@ import tls from 'node:tls';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ImportUndo } from '../../scripts/desk-questions-import.lib.js';
-import { ALL_PASSED, LANGS, byHand, line, noIdeasToday, open, order, question, throwaway, wipe } from './desk-line.js';
+import { ALL_PASSED, LANGS, byHand, line, noIdeasToday, oldOrder, open, order, question, throwaway, wipe } from './desk-line.js';
 
 // Questions made by hand: from their file onto the shelf and Tato's page, whatever the switch of the orders says, and to a
 // player only the way every desk question goes.
@@ -411,7 +411,7 @@ describe('what the checks of the pull request found', () => {
     const w = line(sql);
     const hand = byHand('zorp', 'g01');
     await load([hand]);
-    const made = await desk.createOrder(order(2), TATO);
+    const made = await oldOrder(sql, order(2), TATO);
     const write = (await w.claim())!;
     await w.run(write);
     await w.done(write, { questions: [question('zorp'), question('quax')] });

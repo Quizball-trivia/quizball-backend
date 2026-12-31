@@ -6,6 +6,7 @@ import { steadyCache } from '../hq/hq.cache.js';
 import { ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN, zoneCategoryCatalog, type ZoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { countryOrders, type OrderGame } from './harness.country-orders.js';
+import { LOCAL_CATEGORY } from './harness.local-desk.pure.js';
 import { countryOf, countryOfName } from './harness.days.places.js';
 import { fromTopic, isAboutPlace } from './harness.days.top10.js';
 import { partyQuizCategories, STEERED, type SteeredCategory } from './harness.market-mix.js';
@@ -123,7 +124,7 @@ const readRows = (today: string) => rowsCache.get(() => withStatementTimeout(asy
     categories: [...await tx<CategoryRow[]>`
       SELECT c.id::text AS id, c.market, trim(coalesce(c.name ->> 'en', c.slug)) AS name, c.is_active AS active, c.image_url IS NOT NULL AS picture, c.name ?& ${[...ROOM_LOCALES]}::text[] AS names,
              (SELECT count(*)::int FROM public.questions q WHERE q.category_id = c.id AND q.status = 'published' AND q.type = 'mcq_single') AS bank
-        FROM public.categories c WHERE c.market IS NOT NULL`],
+        FROM public.categories c WHERE c.market IS NOT NULL AND c.slug NOT LIKE ${`${LOCAL_CATEGORY}%`}`],
     boards: (await ticTacToeBoards(Object.values(PLACES).flatMap((p) => p.boards ?? []), tx)).map((b) => ({ theme: b.theme, n: b.different })),
     packs: [...await tx<LocalRows['packs']>`
       SELECT coalesce(p.title ->> 'en', p.slug) AS name, p.audience_countries AS countries, p.audience_languages <> '{}' AS languages, (SELECT count(*)::int FROM public.auction_pack_cards c WHERE c.pack_id = p.id) AS footballers

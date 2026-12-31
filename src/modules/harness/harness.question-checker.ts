@@ -149,7 +149,7 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
       SELECT q.id, w.doubts, w.asked_at, ${changed} AS updated_at, q.created_at, t.id IS NOT NULL AS tried,
              CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN CASE WHEN w.asked_at = ${REPORTED} AND t.id IS NULL THEN -1 ELSE 0 END WHEN q.id = ANY(${again}::uuid[]) THEN 0.5 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id LEFT JOIN tried t ON t.id = q.id::text
-       WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'
+       WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility IN ('public', 'local')
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
     ), chosen AS (SELECT * FROM ranked WHERE place <= CASE turn WHEN -1 THEN ${REPORTED_PER_ROUND} WHEN 0 THEN ${DOUBTED_PER_ROUND} ELSE place END ORDER BY turn, place LIMIT ${limit})
@@ -306,7 +306,7 @@ async function ofCopy(copy: string): Promise<string> {
 /** What a person sees of a question before taking it out, and after. */
 async function byHand(db: Db, id: string, copy: string | null = null): Promise<ByHand> {
   const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; copy: { prompt?: Text; options?: Text[]; correctIndex?: number } | null; copy_on: boolean | null; daily: boolean; pages: string[] }>>`
-    SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
+    SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility IN ('public', 'local') AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
            q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
            q.xmin::text || '/' || coalesce(qp.xmin::text, '') || coalesce((SELECT string_agg('/' || c.xmin::text, '' ORDER BY c.item_id) FROM room_pool c
               WHERE c.game = 'zone_match' AND c.item_id IN (${kickOffPoolId(db`${id}::uuid`)}, ${kickOffStatPoolId(db`${id}::uuid`)})), '') AS version,
@@ -358,7 +358,7 @@ async function settle(round: Round): Promise<void> {
     const live = round.asked.filter((a) => !a.test && !a.repair);
     const rows = await tx<Row[]>`
       SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, q.updated_at, 0 AS doubts
-        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${live.map((a) => a.id)}::uuid[]) AND q.status = 'published' AND q.visibility = 'public'
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${live.map((a) => a.id)}::uuid[]) AND q.status = 'published' AND q.visibility IN ('public', 'local')
        ORDER BY q.id FOR NO KEY UPDATE OF q FOR SHARE OF qp`;
     const now = new Map(rows.map((r) => [r.id, r]));
     const kept = new Set((await tx<Array<{ key: string }>>`SELECT item_id || content_hash AS key FROM content_checks WHERE game = ${GAME} AND checker = 'person' AND verdict = 'ok' AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key));
@@ -687,7 +687,7 @@ export const questionChecker = {
           FROM (SELECT 1) one LEFT JOIN harness.policies p ON p.key = ${`content_check.${GAME}.on`}
           LEFT JOIN LATERAL (SELECT status, error, finished_at FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' ORDER BY number DESC LIMIT 1) l ON true`,
       sql<Array<{ total: number; asked: number }>>`SELECT count(*)::int AS total, count(w.question_id)::int AS asked FROM questions q LEFT JOIN harness.question_watch w ON w.question_id = q.id
-        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'`,
+        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility IN ('public', 'local')`,
       sql<Array<{ off: number; person: number; doubts: number; repaired: number }>>`
         SELECT (SELECT count(*)::int FROM ${gone}) AS off, (SELECT count(*)::int FROM ${gone} AND s.repair IN ('failed', 'person')) AS person,
                (SELECT count(*)::int FROM ${waiting}) AS doubts, (SELECT count(*)::int FROM harness.question_repairs WHERE state = 'back') AS repaired`,

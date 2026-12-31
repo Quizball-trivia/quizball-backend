@@ -462,6 +462,10 @@ export type PassChainPayload = z.infer<typeof passChainPayloadBaseSchema>;
 export type StatSniperPayload = z.infer<typeof statSniperPayloadBaseSchema>;
 export type QuestionPayload = z.infer<typeof questionPayloadSchema>;
 
+/** `local`: only the players of one country get it (daily_home_items). Only the question line writes one, never a form. */
+export const visibilityEnum = z.enum(['public', 'wl_private', 'local']);
+export type QuestionVisibility = z.infer<typeof visibilityEnum>;
+
 /**
  * Question response schema.
  */
@@ -471,7 +475,7 @@ export const questionResponseSchema = z.object({
   type: questionTypeEnum,
   difficulty: difficultyEnum,
   status: statusEnum,
-  visibility: z.enum(['public', 'wl_private']),
+  visibility: visibilityEnum,
   prompt: i18nFieldSchema,
   explanation: i18nFieldSchema.nullable(),
   payload: z.union([questionPayloadSchema, z.null()]),
@@ -495,7 +499,7 @@ export const listQuestionsQuerySchema = z.object({
   mcq_image: z.enum(['with', 'without']).optional(),
   // Admin-only (non-admins are pinned to 'public' in the controller): lets
   // the CMS editor isolate the protected WL pool for review.
-  visibility: z.enum(['public', 'wl_private']).optional(),
+  visibility: visibilityEnum.optional(),
   // The CMS debounces every keystroke. Trigram indexes need at least three
   // characters, so treat shorter transient values as "no search" rather than
   // issuing an expensive full-table substring scan.
@@ -655,7 +659,7 @@ export function toQuestionResponse(question: QuestionWithPayload): QuestionRespo
   const typeResult = questionTypeEnum.safeParse(question.type);
   const difficultyResult = difficultyEnum.safeParse(question.difficulty);
   const statusResult = statusEnum.safeParse(question.status);
-  const visibilityResult = z.enum(['public', 'wl_private']).safeParse(question.visibility);
+  const visibilityResult = visibilityEnum.safeParse(question.visibility);
 
   if (!typeResult.success) {
     logger.error(

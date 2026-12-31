@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { GAMES, idea, line, noIdeasToday, open, order, passage, proof, question, texts, throwaway, wipe, type Job } from './desk-line.js';
+import { GAMES, idea, line, noIdeasToday, oldOrder, open, order, passage, proof, question, texts, throwaway, wipe, type Job } from './desk-line.js';
 
 const TEST_DB = process.env.DESK_ORDERS_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
@@ -28,7 +28,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
   const questions = (id: string) => sql`SELECT * FROM harness.local_desk_questions WHERE order_id = ${id} ORDER BY created_at, id`;
 
   describe('from an idea to a checked card', () => {
-    it('ideas come once a morning, one click makes one order, and its questions come back to the desk', async () => {
+    it('ideas come once a morning, and one click makes one order', async () => {
       await sql`DELETE FROM harness.local_desk_jobs`;
       const early = (await sql<Array<{ h: number }>>`SELECT extract(hour FROM now() AT TIME ZONE 'Asia/Tbilisi')::int AS h`)[0]!.h < 7;
       if (early) await sql`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date)`;
@@ -42,20 +42,13 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const first = morning.ideas.find((i) => i.topic.endsWith('1'))!;
       const made = await desk.confirmIdea(first.id, { count: 2, note: 'only finals' }, TATO);
       expect(made.order).toMatchObject({ wanted: 2, market: first.country, stage: 'waiting', ready: 0 });
-      // The note is for the writer: it stays apart from the subject, which the web is searched for.
-      expect(await orderRow(made.order.id)).toMatchObject({ topic: 'Tarnwick cup finals 1', note: 'only finals' });
-      expect((await sql`SELECT topic, note FROM harness.local_desk_briefs`)[0]).toEqual({ topic: 'Tarnwick cup finals 1', note: 'only finals' });
-
-      expect(await w.all('zorp', 2)).toEqual(['local_write', ...['check', 'prove', 'compare', 'translate', 'read'].flatMap((k) => [`local_${k}`, `local_${k}`])]);
-      const after = await desk.read(TATO, { country: first.country });
-      expect(after.orders[0]).toMatchObject({ stage: 'done', ready: 2, wanted: 2 });
-      expect(after.reviewQueue).toHaveLength(2);
-      expect(after.reviewQueue[0]).toMatchObject({ game: 'moneyDrop', order: { by: 'Tarn Editor' }, previewKa: { expected: 'ka zorp 2' }, proof: { sourceUrl: 'https://orvel.example/final' } });
-      expect(after.reviewQueue[0]!.checks.map((c) => c.state)).toEqual(Array(6).fill('passed'));
+      expect(await orderRow(made.order.id)).toMatchObject({ topic: 'Tarnwick cup finals 1', note: 'only finals', state: 'line' });
+      // What makes its questions is the ordinary line (local-line.db.integration.test.ts); this queue has nothing more to do.
+      expect(await w.claim()).toBeUndefined();
     });
 
     it('good, "this fact is wrong" and undo work on such a card, and the stock counts it', async () => {
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       await w.all('zorp');
       const card = (await desk.read(TATO, { country: 'ge' })).reviewQueue[0]!;
       const need = async () => (await desk.read(TATO, { country: 'ge' })).needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')?.have ?? 0;
@@ -69,7 +62,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('what falls through is written again, at most three rounds, and the order says how many came', async () => {
-      const made = await desk.createOrder(order(2), TATO);
+      const made = await oldOrder(sql, order(2), TATO);
       const refuse = { pass: false, why: 'fact', note: 'another option is right' };
       for (let round = 1; round <= 3; round += 1) {
         const write = (await w.claim())!;
@@ -84,13 +77,14 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         if (round === 1) for (let i = 0; i < 4; i += 1) await w.step('r1');
       }
       expect(await w.claim()).toBeUndefined();
-      expect((await desk.read(TATO)).orders[0]).toMatchObject({ id: made.id, stage: 'short', ready: 1, wanted: 2, refused: { fact: 3 } });
+      expect((await desk.read(TATO)).orders[0]).toMatchObject({ id: made.id, stage: 'short', ready: 1, wanted: 2 });
+      expect((await sql`SELECT count(*)::int AS n FROM harness.local_desk_questions WHERE refused_why = 'fact'`)[0]!.n).toBe(3);
       // The second and third round asked only for the one that was missing.
       expect((await sql`SELECT wanted FROM harness.local_desk_briefs WHERE order_id = ${made.id} ORDER BY round`).map((b) => b.wanted)).toEqual([2, 1, 1]);
     });
 
     it('an order from which nothing came is not called done', async () => {
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       for (let i = 0; i < 3; i += 1) { const job = (await w.claim())!; await w.run(job); await w.done(job, { questions: [] }); }
       expect((await desk.read(TATO)).orders[0]).toMatchObject({ id: made.id, state: 'failed', stage: 'nothing', ready: 0 });
     });
@@ -98,7 +92,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 
   describe('1: the country is kept by the database, and nothing gets into the question bank', () => {
     it('no brief, question or job can have another country than its order', async () => {
-      const made = await desk.createOrder(order(1, { market: 'tr' }), TATO);
+      const made = await oldOrder(sql, order(1, { market: 'tr' }), TATO);
       await w.all('zorp');
       const [q] = await questions(made.id);
       expect(q).toMatchObject({ country: 'tr', state: 'ready' });
@@ -111,7 +105,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('no question of the desk gets into the question bank, whatever is switched on, approved or written', async () => {
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       const cat = randomUUID();
       await sql`INSERT INTO categories (id, slug, name) VALUES (${cat}, ${`tarnwick-${cat}`}, '{"en": "Tarnwick"}')`;
       const put = (id: string, status = 'published') => sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}, ${cat}, 'mcq_single', 'easy', ${status}, '{"en": "x"}')`;
@@ -135,7 +129,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 
   describe('4: who wrote, who checked, and what stands behind a card', () => {
     const upTo = async (kind: string): Promise<Job> => {
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       for (;;) { const job = (await w.claim())!; if (job.kind === kind) return job; await w.run(job); await w.done(job, w.good(job, 'zorp')); }
     };
 
@@ -145,7 +139,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await expect(w.run(await upTo('local_read'), 'claude')).rejects.toThrow(/another maker/);
 
       await wipe(sql); await noIdeasToday(sql);
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       const write = (await w.claim())!;
       await w.run(write, 'codex');
       await w.done(write, w.good(write, 'zorp'));
@@ -263,9 +257,9 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('the same question is kept once, whatever order it comes from', async () => {
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       await w.all('zorp');
-      const again = await desk.createOrder(order(1, { market: 'tr' }), TATO);
+      const again = await oldOrder(sql, order(1, { market: 'tr' }), TATO);
       const write = (await w.claim())!;
       await w.run(write);
       await w.done(write, w.good(write, 'zorp'));
@@ -275,7 +269,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 
   describe('5: one worker a job, one order a click, cancel means stop, and the night is counted right', () => {
     it('ten workers at once get ten different jobs or none', async () => {
-      await desk.createOrder(order(5), TATO);
+      await oldOrder(sql, order(5), TATO);
       const write = (await w.claim())!;
       await w.run(write);
       await w.done(write, w.good(write, 'zorp', 5));
@@ -289,7 +283,9 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const all = await Promise.all([TATO, OTHER, TATO, OTHER, TATO].map((who) => desk.confirmIdea(id, {}, who)));
       expect(new Set(all.map((a) => a.order.id)).size).toBe(1);
       expect(await sql`SELECT 1 FROM harness.local_desk_orders`).toHaveLength(1);
-      expect(await sql`SELECT 1 FROM harness.local_desk_jobs WHERE kind = 'local_write'`).toHaveLength(1);
+      expect(await sql`SELECT 1 FROM harness.briefs WHERE local_game IS NOT NULL`).toHaveLength(1);
+      // Nothing of it goes to the desk's own line.
+      expect(await sql`SELECT 1 FROM harness.local_desk_jobs WHERE kind <> 'local_ideas'`).toHaveLength(0);
       await expect(desk.declineIdea(id, {}, TATO)).rejects.toThrow(/no longer open/);
     });
 
@@ -351,7 +347,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect(await sql`SELECT 1 FROM harness.local_desk_orders`).toHaveLength(2);
       // Given up at the very moment it is placed: one of the two, and both say the same.
       for (let i = 0; i < 6; i += 1) {
-        await sql`DELETE FROM harness.local_desk_jobs WHERE order_id IS NOT NULL`; await sql`DELETE FROM harness.local_desk_briefs`; await sql`DELETE FROM harness.local_desk_orders`;
+        await wipe(sql); await noIdeasToday(sql);
         const both = order(1);
         const [placed, asked] = await Promise.all([desk.createOrder(both, TATO).then(() => true, () => false), desk.giveUpPress(both.requestKey, TATO)]);
         expect(asked.order !== null).toBe(placed);
@@ -365,7 +361,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     it('a cancelled order takes no late answer, at any step', async () => {
       for (const kind of ['local_write', 'local_check', 'local_prove', 'local_compare', 'local_translate', 'local_read']) {
         await wipe(sql); await noIdeasToday(sql);
-        const made = await desk.createOrder(order(1), TATO);
+        const made = await oldOrder(sql, order(1), TATO);
         let job = (await w.claim())!;
         while (job.kind !== kind) { await w.run(job); await w.done(job, w.good(job, 'zorp')); job = (await w.claim())!; }
         await w.run(job);
@@ -382,7 +378,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     it('cancel and the last answer at the same moment leave one of the two, never both', async () => {
       for (let i = 0; i < 8; i += 1) {
         await wipe(sql); await noIdeasToday(sql);
-        const made = await desk.createOrder(order(1), TATO);
+        const made = await oldOrder(sql, order(1), TATO);
         let job = (await w.claim())!;
         while (job.kind !== 'local_read') { await w.run(job); await w.done(job, w.good(job, 'zorp')); job = (await w.claim())!; }
         await w.run(job);
@@ -404,7 +400,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await expect(desk.createOrder(order(1), TATO)).rejects.toThrow(/max 5/);
       await desk.cancelOrder(first.id, TATO);
       const second = await desk.createOrder(order(5), TATO);
-      await w.run((await w.claim())!);
+      await sql`UPDATE harness.jobs SET status = 'running', started_at = now(), lease_owner = 'w', lease_token = gen_random_uuid(), lease_until = now() + interval '9 minutes' WHERE brief_id = (SELECT id FROM harness.briefs WHERE order_id = ${second.id})`;
       await desk.cancelOrder(second.id, TATO);
       await expect(desk.createOrder(order(1), TATO)).rejects.toThrow(/max 5/);
       expect((await desk.read(TATO)).nightlyCap).toMatchObject({ usedTotal: 5, usedByGameCountry: { 'moneyDrop:ge': 5 } });
@@ -418,12 +414,10 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('a worker that stopped gives its job back, and an old lease counts no more', async () => {
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       const lost = (await w.claim())!;
       await w.run(lost);
-      expect((await desk.read(TATO)).orders[0]!.stage).toBe('making');
       await sql`UPDATE harness.local_desk_jobs SET lease_until = now() - interval '1 minute' WHERE id = ${lost.id}`;
-      expect((await desk.read(TATO)).orders[0]!.stage).toBe('waiting');
       const again = (await w.claim())!;
       expect([again.id === lost.id, again.attempts]).toEqual([true, 2]);
       expect(await w.done(lost, w.good(lost, 'zorp'))).toBe('stale');
@@ -432,7 +426,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('taken back while a worker is dead: its jobs end also with orders off, and nothing new is handed out', async () => {
-      const [first, last] = [await desk.createOrder(order(1), TATO), await desk.createOrder(order(1), TATO)];
+      const [first, last] = [await oldOrder(sql, order(1), TATO), await oldOrder(sql, order(1), TATO)];
       const [one, two] = [(await w.claim())!, (await w.claim())!];
       await w.run(one);
       await sql`UPDATE harness.local_desk_jobs SET attempts = max_attempts WHERE id = ${two.id}`;
@@ -458,11 +452,10 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 
     it('only waiting costs nothing; a call that was made is counted and never given back, and three of them are the end', async () => {
       await sql`DELETE FROM harness.daily_claims`;
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       for (let i = 0; i < 5; i += 1) await back((await w.claim())!);
       expect((await sql`SELECT attempts, status FROM harness.local_desk_jobs WHERE order_id = ${made.id}`)[0]).toEqual({ attempts: 0, status: 'queued' });
       expect(await spent()).toBe(0);
-      expect((await desk.read(TATO)).orders[0]).toMatchObject({ stage: 'waiting', waitsFor: 'account' });
       // The provider was asked and said "limit": the same words, but not the same thing.
       for (let i = 0; i < 3; i += 1) { const job = (await w.claim())!; await w.run(job); await back(job); }
       expect(await spent()).toBe(3);
@@ -471,7 +464,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('waiting between two calls loses no try when the first went well, and does when it did not', async () => {
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       await sql`UPDATE harness.local_desk_jobs SET attempts = 2 WHERE kind = 'local_write'`;
       const last = (await w.claim())!;
       expect(last.attempts).toBe(3);
@@ -493,10 +486,10 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       for (let i = 0, job = proofless; i < 3; i += 1) { await w.run(job); await back(job, 'the page answered 404', 'page'); if (i < 2) job = (await w.claim())!; }
       expect((await questions(proofless.order_id!))[0]).toMatchObject({ refused_why: 'page' });
     });
-    const upToCheck = async () => { await desk.createOrder(order(1), TATO); const write = (await w.claim())!; await w.run(write); await w.done(write, w.good(write, 'zorp')); return (await w.claim())!; };
+    const upToCheck = async () => { await oldOrder(sql, order(1), TATO); const write = (await w.claim())!; await w.run(write); await w.done(write, w.good(write, 'zorp')); return (await w.claim())!; };
 
     it('nobody waits longer than two days, and ideas of another day are not made', async () => {
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       await sql`UPDATE harness.local_desk_orders SET created_at = now() - interval '49 hours' WHERE id = ${made.id}`;
       await sql`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day) VALUES ('local_ideas', 'local-helper', 'moneyDrop', current_date - 2)`;
       expect(await w.claim()).toBeUndefined();
@@ -505,7 +498,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('every run asks again for the switch, the pause, the day\'s budget and the places of the moment, and two at once cannot share the last', async () => {
-      await desk.createOrder(order(1), TATO); await desk.createOrder(order(1, { market: 'tr' }), TATO);
+      await oldOrder(sql, order(1), TATO); await oldOrder(sql, order(1, { market: 'tr' }), TATO);
       await sql`UPDATE harness.runs SET status = 'succeeded' WHERE status = 'running'`;
       await sql`UPDATE harness.accounts SET max_parallel = 9`;
       const jobs = [(await w.claim())!, (await w.claim())!];
@@ -530,7 +523,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('each run begins the lease anew, and after its end nothing starts, counts or goes back', async () => {
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       const job = (await w.claim())!;
       const left = async () => Number((await sql`SELECT extract(epoch FROM lease_until - now()) AS s FROM harness.local_desk_jobs WHERE id = ${job.id}`)[0]!.s);
       await sql`UPDATE harness.local_desk_jobs SET lease_until = now() + interval '20 seconds' WHERE id = ${job.id}`;
@@ -549,7 +542,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await sql`UPDATE harness.accounts SET max_parallel = 2 WHERE id = 'claude-premium-4'`;
       await sql`UPDATE harness.runs SET status = 'succeeded' WHERE status = 'running'`;
       const [{ id: ordinary }] = await sql<Array<{ id: string }>>`INSERT INTO harness.runs (agent_slug, account_id, provider, model, prompt_version, worker) VALUES ('question-maker', 'claude-premium-4', 'claude', 'x', 'x', 'x') RETURNING id`;
-      await desk.createOrder(order(1), TATO); await desk.createOrder(order(1, { market: 'tr' }), TATO);
+      await oldOrder(sql, order(1), TATO); await oldOrder(sql, order(1, { market: 'tr' }), TATO);
       const jobs = [(await w.claim())!, (await w.claim())!];
       const start = (job: Job) => sql`SELECT harness.start_local_desk_run(${job.id}, ${job.lease_token}, 'local-helper', 'claude-premium-4', 'claude', 'x', 'x', 'x') AS id`;
       const all = await Promise.allSettled(jobs.map(start));
@@ -561,7 +554,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('nothing is handed out while orders are shut or the harness is paused', async () => {
-      await desk.createOrder(order(1), TATO);
+      await oldOrder(sql, order(1), TATO);
       for (const shut of ['off', true, false, 'everybody']) {
         await sql`UPDATE harness.policies SET value = ${sql.json(shut)} WHERE key = 'local_desk.orders_on'`;
         expect(await w.claim()).toBeUndefined();
@@ -581,7 +574,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     const cards = async (who: typeof TATO) => (await desk.read(who, { country: 'ge' })).reviewQueue.length;
 
     it('off, admins, editors: for reading and for every press', async () => {
-      const made = await desk.createOrder(order(1), ADMIN);
+      const made = await oldOrder(sql, order(1), ADMIN);
       await w.all('zorp');
       const newIdea = async () => (await sql<Array<{ id: string }>>`INSERT INTO harness.local_desk_ideas (status, day, country, prompt, plan) VALUES ('new', current_date, 'ge', 'Tarnwick', ${sql.json({ ...idea(1), game: 'moneyDrop' })}) RETURNING id`)[0]!.id;
       const id = await newIdea();
@@ -622,7 +615,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json({ type: 'mcq_single', options: [{ id: 'a', text: { en: 'no' }, is_correct: false }, { id: 'b', text: { en: `right ${i}` }, is_correct: true }] })})`;
         await sql`INSERT INTO room_pool (game, difficulty, fingerprint, item_id, payload, tags, enabled) VALUES ('zone_match', 'easy', ${`kick-${i}`}, ${`kick-${i}`}, ${sql.json({ prompt: { en: `kick ${i}` }, options: [{ en: 'no' }, { en: `right ${i}` }], correctIndex: 1 })}, ARRAY['mcq'], ${i !== 6})`;
       }
-      await desk.createOrder(order(3), TATO);
+      await oldOrder(sql, order(3), TATO);
       const write = (await w.claim())!; await w.run(write); await w.done(write, w.good(write, 'zorp', 3));
       const read = async (part: string, size: number) => {
         const got: Array<{ id: string; prompt: string; answer: string }> = [];
@@ -654,7 +647,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('the claims of older workers, and a new one that knows other games, find nothing', async () => {
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       expect(await sql`SELECT * FROM harness.claim_job('old', 600)`).toHaveLength(0);
       expect(await sql`SELECT * FROM harness.claim_job('old', 600, ARRAY['pistas', 'ultimo', 'minuto', 'moneyDrop'])`).toHaveLength(0);
       expect(await w.claim(['countdown'])).toBeUndefined();
@@ -670,18 +663,18 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       await expect(sql`INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, state, night_day, brief_id, editor_id, editor_name) VALUES ('x', 'moneyDrop', 'ge', 1, 'easy', '', 'queued', current_date, NULL, ${TATO.id}, 'x')`).rejects.toThrow(/from_a_press/);
       const oldCancel = (id: string) => sql`UPDATE harness.local_desk_orders SET state = 'cancelled', cancelled_at = now() WHERE id = ${id}`;
 
-      const queued = await desk.createOrder(order(1), TATO);
+      const queued = await oldOrder(sql, order(1), TATO);
       await oldCancel(queued.id);
       expect(await w.claim()).toBeUndefined();
       expect((await sql`SELECT status FROM harness.local_desk_jobs WHERE order_id = ${queued.id}`)[0]!.status).toBe('cancelled');
 
-      const claimed = await desk.createOrder(order(1), TATO);
+      const claimed = await oldOrder(sql, order(1), TATO);
       const job = (await w.claim())!;
       await oldCancel(claimed.id);
       expect(await w.run(job)).toBeNull();
       expect((await orderRow(claimed.id)).state).toBe('cancelled');
 
-      const running = await desk.createOrder(order(1), TATO);
+      const running = await oldOrder(sql, order(1), TATO);
       const write = (await w.claim())!;
       await w.run(write);
       await oldCancel(running.id);
@@ -692,7 +685,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('the game step taken back and put in again gives nobody a question twice', async () => {
-      const made = await desk.createOrder(order(1), TATO);
+      const made = await oldOrder(sql, order(1), TATO);
       await w.all('zorp');
       const [q] = await questions(made.id);
       await sql`INSERT INTO harness.local_desk_served (user_id, question_id, day) VALUES (${TATO.id}, ${q!.id}, current_date)`;
@@ -709,7 +702,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     it('no question becomes ready, and no card is made, without exactly one right option', async () => {
       for (const [mark, right] of [['none', []], ['two', [0, 1]]] as const) {
         await wipe(sql); await noIdeasToday(sql);
-        const made = await desk.createOrder(order(1), TATO);
+        const made = await oldOrder(sql, order(1), TATO);
         const write = (await w.claim())!;
         await w.run(write);
         const q = question(mark);
@@ -731,7 +724,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const put = () => db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290200_desk_question_one_right.sql')); });
       const back = async () => { await db.unsafe(await file('rollbacks/20261231290200_desk_question_one_right_rollback.sql')); };
       try {
-        const made = await desk.createOrder(order(2), TATO);
+        const made = await oldOrder(sql, order(2), TATO);
         await w.all('zorp', 2);
         const [old, other] = await questions(made.id);
         expect(await valid()).toBe(true);
@@ -756,7 +749,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
     });
 
     it('the migrations go back and forth, with work in them and with orders from before', async () => {
-      const trial = await desk.createOrder(order(1), TATO);
+      const trial = await oldOrder(sql, order(1), TATO);
       await w.all('zorp');
       // Said of the trial's question, and of one of the bank.
       const [asked] = await questions(trial.id);
@@ -785,6 +778,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         + JSON.stringify(await db`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'local_%' ORDER BY 1`);
       try {
         const now = await shape();
+        // The ordinary line stands on all of these: it goes first, and comes back last.
+        await db.unsafe(await file('rollbacks/20261231390200_local_questions_by_the_line_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231290200_desk_question_one_right_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231290100_desk_questions_by_hand_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231290000_desk_questions_in_money_drop_rollback.sql'));
@@ -814,6 +809,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290000_desk_questions_in_money_drop.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290100_desk_questions_by_hand.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231290200_desk_question_one_right.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390200_local_questions_by_the_line.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }

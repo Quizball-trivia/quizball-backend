@@ -10,7 +10,7 @@ export interface StagingSyncQuestionRow {
   type: string;
   difficulty: string;
   status: string;
-  visibility: 'public' | 'wl_private';
+  visibility: 'public' | 'wl_private' | 'local';
   ranked_eligible: boolean;
   prompt: Json;
   explanation: Json | null;

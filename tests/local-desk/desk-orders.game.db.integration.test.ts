@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { discoverAdminRoutes, startGuardedTestServer } from './local-desk.test-server.js';
-import { LANGS, line, noIdeasToday, open, order, question, throwaway, wipe } from './desk-line.js';
+import { LANGS, line, noIdeasToday, oldOrder, open, order, question, throwaway, wipe } from './desk-line.js';
 
 // The step into the game: a question made at the desk in a player's Money Drop, and all the ways it must not get there.
 
@@ -35,7 +35,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
   const made = async (n: number, good = true, market = 'ge', difficulty = 'easy') => {
     const before = (await sql<Array<{ id: string }>>`SELECT id FROM harness.local_desk_questions`).map((q) => q.id);
     const mark = `${MARK} ${randomUUID().slice(0, 8)}`;
-    await desk.createOrder(order(n, { market, difficulty }), TATO);
+    await oldOrder(sql, order(n, { market, difficulty }), TATO);
     const write = (await w.claim())!;
     await w.run(write);
     await w.done(write, { questions: Array.from({ length: n }, (_, i) => question(`${mark}${i}`, { difficulty })) });

@@ -635,7 +635,7 @@ export function slugify(name: string): string {
  * are made for them. Questions already written finish their checks and are
  * published as usual; they are valid questions either way.
  */
-async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): Promise<number> {
+export async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): Promise<number> {
   const briefs = await tx<Array<{ id: string }>>`UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE ${where} AND status = 'open' RETURNING id`;
   const ids = briefs.map((b) => b.id);
   if (ids.length)
@@ -645,13 +645,13 @@ async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): 
 }
 
 /** One brief a person asked for, with its planning job. */
-async function placeBrief(tx: Db, r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null; forGame?: string; orderId?: string }): Promise<string> {
+export async function placeBrief(tx: Db, r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null; forGame?: string; orderId?: string; /** Only the players of `market` get its questions, in this solo game. */ localGame?: string }): Promise<string> {
   const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
   if (!contract) throw new Error('no active classic contract');
   const [brief] = await tx<Array<{ id: string }>>`
-    INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by, market, for_game, order_id)
+    INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by, market, for_game, order_id, local_game)
     VALUES ('classic', ${contract.version}, ${r.categoryId}, ${r.difficulty}, ${r.count}, ${`ordered by ${r.by}: ${r.topic}`}, 'request', ${r.topic}, ${r.deadline}, ${r.by},
-            ${r.market ?? null}, ${r.forGame ?? null}, ${r.orderId ?? null})
+            ${r.market ?? null}, ${r.forGame ?? null}, ${r.orderId ?? null}, ${r.localGame ?? null})
     RETURNING id`;
   const [agent] = await tx<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = 'content-planner'`;
   await tx`INSERT INTO harness.jobs (kind, agent_slug, brief_id, priority) VALUES ('plan', ${agent?.slug ?? 'content-planner'}, ${brief.id}, ${r.deadline ? 0 : 1})`;

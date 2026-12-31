@@ -79,8 +79,8 @@ export interface ListQuestionsFilter {
   categoryId?: string;
   status?: string;
   rankedEligible?: boolean;
-  /** 'public' hides Weekend League competition content from player reads. */
-  visibility?: 'public' | 'wl_private';
+  /** 'public' hides Weekend League competition content and the questions of one country from player reads. */
+  visibility?: 'public' | 'wl_private' | 'local';
   difficulty?: string;
   type?: string;
   mcqImage?: 'with' | 'without';

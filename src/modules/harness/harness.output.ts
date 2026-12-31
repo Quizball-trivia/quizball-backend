@@ -196,9 +196,12 @@ const ROUND_JOBS = ['round_plan', 'round_write', 'round_check', 'round_localize'
 /** The lines that have no calendar. `begun`: the first work since the last one came out, so a week without need is not a stop. */
 const readLines = (tx: Db) => tx<LineRow[]>`
   WITH kick AS (SELECT max(created_at) AS last FROM room_pool WHERE game = 'zone_match'),
-  open_items AS (SELECT count(*)::int AS n, min(created_at) AS oldest FROM harness.items WHERE mode = 'classic' AND stage IN ('draft', 'validated', 'verified', 'localized', 'approved')),
-  open_briefs AS (SELECT count(*)::int AS n, min(created_at) AS oldest FROM harness.briefs WHERE mode = 'classic' AND status = 'open'),
-  no_items AS (SELECT count(*)::int AS n, min(i.created_at) AS oldest FROM harness.items i, kick WHERE i.mode = 'classic' AND i.stage = 'rejected' AND i.updated_at > coalesce(kick.last, '-infinity')),
+  open_items AS (SELECT count(*)::int AS n, min(created_at) AS oldest FROM harness.items i WHERE mode = 'classic' AND stage IN ('draft', 'validated', 'verified', 'localized', 'approved')
+    -- What is made for one country never comes to Kick Off.
+    AND NOT EXISTS (SELECT 1 FROM harness.briefs b WHERE b.id = i.brief_id AND b.local_game IS NOT NULL)),
+  open_briefs AS (SELECT count(*)::int AS n, min(created_at) AS oldest FROM harness.briefs WHERE mode = 'classic' AND status = 'open' AND local_game IS NULL),
+  no_items AS (SELECT count(*)::int AS n, min(i.created_at) AS oldest FROM harness.items i, kick WHERE i.mode = 'classic' AND i.stage = 'rejected' AND i.updated_at > coalesce(kick.last, '-infinity')
+    AND NOT EXISTS (SELECT 1 FROM harness.briefs b WHERE b.id = i.brief_id AND b.local_game IS NOT NULL)),
   types AS (SELECT max(published_at) AS last,
       count(*) FILTER (WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready'))::int AS waiting, min(created_at) FILTER (WHERE state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready')) AS oldest FROM harness.type_drafts),
   no_types AS (SELECT count(*)::int AS n, min(d.created_at) AS oldest FROM harness.type_drafts d, types WHERE d.state = 'refused' AND d.updated_at > coalesce(types.last, '-infinity')),

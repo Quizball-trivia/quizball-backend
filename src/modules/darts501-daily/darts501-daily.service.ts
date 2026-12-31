@@ -10,7 +10,7 @@ import { createDailyService, LoadFirst, type BoardsResponse, type LeaderboardRes
 import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { eachOnce } from '../footballers/footballers.universe.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
-import { boardReady, prepareBoard } from '../tenable/tenable.identify.js';
+import { prepareBoard } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { oneAtATime } from '../tenable-daily/tenable-daily.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -240,19 +240,14 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
     const run = await deps.repo.getRun(player, dayId);
     const day = closed ?? (run?.state.done ? (await deps.content()).get(dayId) : null);
     if (!run || !day || run.content_version !== day.contentVersion || run.state.k === 0) return null;
+    await readNames(day);
     const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, new Set(), D501.start, text, null);
     if (!read.free && read.value !== null) return null;
     return { runId: run.id, refusal: { release: day.category.release, subject: day.category.id, resolvedPid: read.eid } };
   }
 
   return {
-    async start(dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> {
-      const response = await core.start(dayId, player, clientContentVersion, { locale });
-      // Nobody waits for it: ready by the time the first name is typed.
-      const day = (await deps.content()).get(dayId);
-      if (day) void readNames(day).catch((error: unknown) => logger.warn({ err: error, day: dayId }, 'Darts 501: names of a day not read ahead'));
-      return response;
-    },
+    start: (dayId: string, player: DailyPlayer, clientContentVersion?: number, locale?: string): Promise<RunResponse> => core.start(dayId, player, clientContentVersion, { locale }),
 
     /** One answer. A finished run is never judged again (a retry gets the current state through the version check). */
     async say(player: DailyPlayer, runId: string, version: number, text: string, pick: string | null): Promise<RunResponse> {
@@ -260,8 +255,7 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
       const seen: { gap: GapSeen | null; locale: string | null } = { gap: null, locale: null };
       const response = await core.mutate(player, runId, version, (s, day) => {
         // Read outside the transaction, which holds the run's lock and a connection.
-        if (!pick && !s.done && !boardReady(day.directory, entriesOf(day.category))) throw new LoadFirst(() => readNames(day));
-        const next = rules.say(s, day, text, pick);
+        const next = rules.say(s, day, text, pick, () => { throw new LoadFirst(() => readNames(day)); });
         seen.gap = safeGap(() => (next.k > s.k && next.last ? dartsGap(next.last.v, next.last.t, next.last.e, day.category, day.directory) : null));
         seen.locale = next.lc;
         return { state: next };

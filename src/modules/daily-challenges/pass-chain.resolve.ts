@@ -32,7 +32,7 @@ function keys(row: PassChainNamed): string[] {
   return found;
 }
 
-/** Folds every row's names ahead, with pauses: the first answer after each load of the pool did it for thousands at once. */
+/** Folds every row's names ahead, with pauses: the first answer after a load of the pool did it for thousands at once. */
 export const preparePassChainNames = (rows: readonly PassChainNamed[]): Promise<void> => inSlices(rows, (row) => { keys(row); });
 
 export function levenshtein(a: string, b: string): number {

@@ -21,7 +21,7 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
 
   it('notes a footballer who is known but shares nothing, with who he is and the end of the chain', async () => {
     expect((await judge('Gus Holt')).status).toBe('noLink');
-    expect(record).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(1));
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ game: 'pass_chain', verdict: 'miss', boardKey: 'p1#a', text: 'Gus Holt', resolvedId: 'd' }));
     await judge('Gus Holt');
     expect(record).toHaveBeenCalledTimes(1);
@@ -30,7 +30,7 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
   it('notes a right answer on the puzzle itself, also when the same name was refused at another end', async () => {
     expect((await judge('Eli Farr', 'd')).status).toBe('noLink');
     expect((await judge('Eli Farr')).status).toBe('linked');
-    expect(record.mock.calls.map(([o]) => [o.verdict, o.boardKey])).toEqual([['miss', 'p1#d'], ['accepted', 'p1']]);
+    await vi.waitFor(() => expect(record.mock.calls.map(([o]) => [o.verdict, o.boardKey])).toEqual([['miss', 'p1#d'], ['accepted', 'p1']]));
   });
 
   it('notes nothing for the chain’s own end, the target tried too early or somebody already in the chain', async () => {
@@ -43,7 +43,7 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
   it('does the same on the route that asks for the puzzle by its id', async () => {
     const answer = await dailyChallengesService.linkPassChain('u1', { puzzleId: 'p2', fromPlayerId: 'a', text: 'Gus Holt' });
     expect(answer.status).toBe('noLink');
-    expect(record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'miss', boardKey: 'p2#a', resolvedId: 'd' }));
+    await vi.waitFor(() => expect(record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'miss', boardKey: 'p2#a', resolvedId: 'd' })));
   });
 });
 
@@ -67,8 +67,9 @@ describe('a footballer the pool holds twice', () => {
     rows.players = [];
     vi.setSystemTime(now += 10 * 60_000 + 1_000);
     expect((await judge('Eli Farr')).status).toBe('linked');
+    // The next one is read behind the answers.
     await dailyChallengesService.warmPassChainUniverse();
-    await expect(judge('Eli Farr')).rejects.toThrow('Puzzle not found');
+    await vi.waitFor(() => expect(judge('Eli Farr')).rejects.toThrow('Puzzle not found'));
   });
 
   it('is read under both ids by a name only the release gives one of them, whichever release a server holds', async () => {
@@ -142,5 +143,25 @@ describe('a footballer the pool holds twice', () => {
     } finally {
       installFootballerNames(null);
     }
+  });
+});
+
+describe('the pool, read again every ten minutes', () => {
+  const { players } = rows;
+  let now = Date.now() + 24 * 60 * 60_000;
+  beforeEach(() => { map.records = []; vi.useFakeTimers({ now: (now += 60 * 60_000), toFake: ['Date'] }); });
+  afterEach(() => { vi.useRealTimers(); rows.players = players; });
+
+  it('is read behind the answers while the held one is still good, and waited for when it is too old', async () => {
+    await dailyChallengesService.warmPassChainUniverse();
+    rows.players = [...players, man('n', 9, 'Nemo Vult', ['x', 'y'])];
+    vi.setSystemTime(now += 11 * 60_000);
+    await dailyChallengesService.warmPassChainUniverse();
+    expect((await judge('Nemo Vult')).status).toBe('unknown');
+    await vi.waitFor(async () => expect((await judge('Nemo Vult')).status).toBe('linked'));
+    rows.players = players;
+    vi.setSystemTime(now += 21 * 60_000);
+    await dailyChallengesService.warmPassChainUniverse();
+    expect((await judge('Nemo Vult')).status).toBe('unknown');
   });
 });

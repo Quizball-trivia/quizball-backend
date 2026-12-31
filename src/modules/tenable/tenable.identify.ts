@@ -856,7 +856,17 @@ function nameEntry(directory: Directory, eid: string): NameEntry {
 
 /** A board can hold hundreds of names: a shorter text is near too many of them. */
 const BOARD_READ_MIN_LETTERS = 5;
-const boardLists = new WeakMap<object, { directory: Directory; eids: readonly string[]; list: NameList }>();
+interface HeldBoard { eids: readonly string[]; list: NameList }
+/** By directory too: while a new one is taking over, runs are still judged with the old one. */
+const boardLists = new WeakMap<object, WeakMap<Directory, HeldBoard>>();
+const heldBoard = (directory: Directory, board: object): HeldBoard | undefined => boardLists.get(board)?.get(directory);
+function holdBoard(directory: Directory, board: object, eids: readonly string[], list: NameList): HeldBoard {
+  const held = { eids, list };
+  const lists = boardLists.get(board);
+  if (lists) lists.set(directory, held);
+  else boardLists.set(board, new WeakMap([[directory, held]]));
+  return held;
+}
 
 /** The text is, as typed, the whole name or the surname of this entity, in the script it is typed in. */
 function isOwnName(directory: Directory, eid: string, text: string): boolean {
@@ -870,41 +880,51 @@ function isOwnName(directory: Directory, eid: string, text: string): boolean {
 
 /** `readOnBoard` has the board's names at hand. */
 export function boardReady(directory: Directory, board: object): boolean {
-  const held = boardLists.get(board);
-  return held?.directory === directory && namesReady(held.list);
+  const held = heldBoard(directory, board);
+  return held !== undefined && namesReady(held.list);
 }
 
+const boardsBeingRead = new WeakMap<object, WeakMap<Directory, Promise<void>>>();
 /**
- * Reads the names of a long board ahead, with pauses: the first text `readOnBoard` is asked about a category of
- * thousands held every player of the server up for a second.
+ * Reads the names of a long board ahead, with pauses, once for everybody who asks: the first text `readOnBoard` was
+ * asked about a category of thousands held every player of the server up for a second.
  */
-export async function prepareBoard(directory: Directory, board: object, eids: () => readonly string[]): Promise<void> {
-  let held = boardLists.get(board);
-  if (held?.directory !== directory) {
-    const all = eachOnce(eids(), directory.entity);
-    const entries: NameEntry[] = [];
-    await inSlices(all, (eid) => { entries.push(nameEntry(directory, eid)); });
-    // Somebody may have read it meanwhile.
-    held = boardLists.get(board);
-    if (held?.directory !== directory) boardLists.set(board, (held = { directory, eids: all, list: nameList(entries, { people: true }) }));
+export function prepareBoard(directory: Directory, board: object, eids: () => readonly string[]): Promise<void> {
+  if (boardReady(directory, board)) return Promise.resolve();
+  const reading = boardsBeingRead.get(board) ?? new WeakMap<Directory, Promise<void>>();
+  boardsBeingRead.set(board, reading);
+  let work = reading.get(directory);
+  if (!work) {
+    work = readBoardNames(directory, board, eids).finally(() => { reading.delete(directory); });
+    reading.set(directory, work);
   }
-  await prepareNames(held.list);
+  return work;
+}
+
+async function readBoardNames(directory: Directory, board: object, eids: () => readonly string[]): Promise<void> {
+  const all = eachOnce(eids(), directory.entity);
+  const entries: NameEntry[] = [];
+  await inSlices(all, (eid) => { entries.push(nameEntry(directory, eid)); });
+  // Somebody may have read it meanwhile.
+  await prepareNames((heldBoard(directory, board) ?? holdBoard(directory, board, all, nameList(entries, { people: true }))).list);
 }
 
 /**
  * The one footballer of a board the reader every game shares (name-reader.ts) takes a text for, null when that is not
  * sure: it is another known footballer's name, or two are as near. `board` keeps its identity: the list is cached on it.
+ * `unread`: called instead of reading the board's names here when that is still to do (`prepareBoard`).
  */
-export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string): string | null {
+export function readOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, unread?: () => never): string | null {
   const names = currentFootballerNames();
   if (!names || TEAM_KINDS.has(directory.kind) || text.replace(/\P{L}/gu, '').length < BOARD_READ_MIN_LETTERS) return null;
   // As typed it is somebody's own name or surname, however little known he is (one on the board was already found by the
   // directory), or it sounds like the name of a known one.
   if (directory.namesakes(text).some((eid) => (directory.entity(eid)?.fame ?? 0) >= MISSPELT_MIN_FAME || isOwnName(directory, eid, text))) return null;
-  let held = boardLists.get(board);
-  if (held?.directory !== directory) {
+  if (unread && !boardReady(directory, board)) unread();
+  let held = heldBoard(directory, board);
+  if (!held) {
     const all = eachOnce(eids(), directory.entity);
-    boardLists.set(board, (held = { directory, eids: all, list: nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }) }));
+    held = holdBoard(directory, board, all, nameList(all.map((eid) => nameEntry(directory, eid)), { people: true }));
   }
   const read = readName(held.list, text, names);
   if (read.kind !== 'one') return null;
@@ -1002,14 +1022,14 @@ export async function loadTeamNames(directory: Directory): Promise<TeamNames> {
 
 /** The one open slot of a list of clubs or national teams that a word of its name is enough for. */
 function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], found: ReadonlySet<number>, text: string): number | null {
-  let held = boardLists.get(slots);
-  if (held?.directory !== directory) {
+  let held = heldBoard(directory, slots);
+  if (!held) {
     const all = slots.map((slot) => (typeof slot === 'string' ? slot : slot.eid));
     const entries = slots.map((slot): NameEntry => {
       const teams = (typeof slot === 'string' ? [slot] : [slot.eid, ...(slot.also ?? [])]).map((eid) => ({ ...nameEntry(directory, eid), known: directory.entity(eid)?.known ?? '' }));
       return { names: teams.flatMap((team) => [...team.names, team.known]), aliases: teams.flatMap((team) => team.aliases ?? []), teams: teams.map((team) => team.pid!) };
     });
-    boardLists.set(slots, (held = { directory, eids: all, list: nameList(entries, { people: false }) }));
+    held = holdBoard(directory, slots, all, nameList(entries, { people: false }));
   }
   const teams = teamNamesOf(directory);
   // (A country is no word of a club's name either.)

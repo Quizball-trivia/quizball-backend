@@ -15,14 +15,24 @@ export function revisionOf(content: object, project: (c: never) => unknown = (c)
   return rev;
 }
 
-/** Works the revision of a long list out ahead, with pauses for everybody else's work: `revisionOf` then has it at hand. */
-export async function prepareRevision(list: readonly object[]): Promise<void> {
-  if (revisions.has(list)) return;
+const beingRead = new WeakMap<object, Promise<string>>();
+/** `revisionOf` a long list, worked out once for everybody who asks and with pauses for everybody else's work. */
+export function revisionOfLong(list: readonly object[]): Promise<string> {
+  const known = revisions.get(list);
+  if (known) return Promise.resolve(known);
+  let work = beingRead.get(list);
+  if (!work) beingRead.set(list, (work = readRevision(list)));
+  return work;
+}
+
+async function readRevision(list: readonly object[]): Promise<string> {
   const hash = createHash('sha1').update('[');
   let first = true;
   await inSlices(list, (item) => {
     hash.update(`${first ? '' : ','}${JSON.stringify(item, setsSorted)}`);
     first = false;
   });
-  revisions.set(list, hash.update(']').digest('hex').slice(0, 12));
+  const rev = hash.update(']').digest('hex').slice(0, 12);
+  revisions.set(list, rev);
+  return rev;
 }

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { prepareRevision, revisionOf } from '../../src/modules/content-gaps/content-gaps.context.js';
+import { revisionOf, revisionOfLong } from '../../src/modules/content-gaps/content-gaps.context.js';
 import { installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { nameList, namesReady, prepareNames, readName, type NameEntry } from '../../src/modules/name-reader/name-reader.js';
-import { boardReady, buildDirectory, prepareBoard, readOnBoard, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { boardReady, buildDirectory, prepareBoard, readOnBoard, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
 import { NAMES } from '../footballers/names-fixture.js';
 
 beforeEach(() => installFootballerNames(NAMES));
@@ -41,15 +42,21 @@ describe('names read ahead', () => {
     expect(readName(list, 'Zorben Varnik', NAMES)).toEqual(early);
   });
 
-  it('of a board are kept for its own directory', async () => {
+  it('of a board are read once for everybody, and kept for its own directory', async () => {
     const rows: TenableEntity[] = [['p1', 'Zorben Tulvern'], ['p2', 'Kelmo Galtero']].map(([eid, name]) => ({ eid, name, known: name.split(' ')[1], fame: 50, aliases: [], qualifier: null }));
     const [one, other] = [buildDirectory('player', 'r1', rows), buildDirectory('player', 'r2', rows)];
     const [ahead, asked] = [{}, {}];
     const eids = () => rows.map((row) => row.eid);
     expect(boardReady(one, ahead)).toBe(false);
-    await prepareBoard(one, ahead, eids);
+    const work = prepareBoard(one, ahead, eids);
+    expect(prepareBoard(one, ahead, eids)).toBe(work);
+    // A new directory taking over meanwhile does not undo it.
+    await Promise.all([work, prepareBoard(other, ahead, eids)]);
     expect(boardReady(one, ahead)).toBe(true);
-    expect(boardReady(other, ahead)).toBe(false);
+    expect(boardReady(other, ahead)).toBe(true);
+    const unread = (): never => { throw new Error('unread'); };
+    expect(() => readOnBoard(one, asked, eids, 'Zorben Tulvernn', unread)).toThrow('unread');
+    expect(readOnBoard(one, ahead, eids, 'Zorben Tulvernn', unread)).toBe('p1');
     expect(readOnBoard(one, ahead, eids, 'Zorben Tulvernn')).toBe('p1');
     expect(readOnBoard(one, asked, eids, 'Zorben Tulvernn')).toBe('p1');
   });
@@ -58,7 +65,29 @@ describe('names read ahead', () => {
 it('a revision worked out ahead is the one worked out at once', async () => {
   const list = () => Array.from({ length: 900 }, (_, i) => ({ id: `p${i}`, names: new Set(['b', 'a', `ტ${i}`]), at: new Date(i), none: undefined, clubs: [{ key: `c${i % 7}` }], image: null }));
   for (const [ahead, asked] of [[list(), list()], [[], []]]) {
-    await prepareRevision(ahead);
+    const [first, second] = [revisionOfLong(ahead), revisionOfLong(ahead)];
+    expect(second).toBe(first);
+    expect(await first).toBe(revisionOf(asked));
     expect(revisionOf(ahead)).toBe(revisionOf(asked));
   }
+});
+
+describe('a Darts answer', () => {
+  it('asks for the names of its category only when nothing else settles it, picked or typed', async () => {
+    const { category, coverage, directory } = await import('../darts501/fixture.js');
+    const rules = await import('../../src/modules/darts501-daily/darts501-daily.rules.js');
+    const { entriesOf } = await import('../../src/modules/darts501/darts501.rules.js');
+    const day = { category: category('ahead'), directory, coverage };
+    installTeamNames('club', teamNamesOf(buildDirectory('club', 'g', [{ eid: 'c', name: 'Oddmere', known: 'Oddmere', fame: 5, aliases: [], qualifier: null }]))[0]!);
+    const unread = (): never => { throw new Error('unread'); };
+    const say = (text: string, pick: string | null = null) => rules.say(rules.newState(), day, text, pick, unread).last;
+    expect(say('Aro Bandel')).toMatchObject({ v: 'score', x: 180 });
+    expect(say('Aro Bandel', 'p0')).toMatchObject({ v: 'score' });
+    expect(() => say('Zzorgo Qwelt')).toThrow('unread');
+    expect(() => say('Zzorgo Qwelt', 'no-such-id')).toThrow('unread');
+    const entries = entriesOf(day.category);
+    await prepareBoard(directory, entries, () => [...entries.keys()]);
+    expect(say('Zzorgo Qwelt')).toEqual(rules.say(rules.newState(), { ...day, category: category('ahead') }, 'Zzorgo Qwelt', null).last);
+    installTeamNames('club', null);
+  });
 });

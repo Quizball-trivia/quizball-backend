@@ -669,7 +669,7 @@ export const localDesk = {
       gate,
       /** `total`: what players may get. On 'spot_check' also how much of it this editor has looked at, and how many a check or a doubt holds back. `out`: taken out, or waiting for a change somebody wished for. */
       live: { total: live.unseen.length + live.seen.length, seen: live.seen.length, out: live.out.length, held: live.held },
-      openCountsByGame: page ? live.byGame[filter as 'open' | 'seen' | 'out'] : Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
+      openCountsByGame: known ? live.byGame[filter as 'open' | 'seen' | 'out'] : Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
       failedCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.failed_n])),
       filter,
       pageSize: REVIEW_PAGE_SIZE,

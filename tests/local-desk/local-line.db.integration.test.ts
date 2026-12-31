@@ -783,7 +783,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const [a, b] = [await one('ge', 'zorp'), await one('ge', 'quax')];
       const turkish = await one('tr');
       expect(await desk.waiting(TATO)).toBe(3);
-      expect(await page()).toMatchObject({ gate: 'wait_for_good', openTotal: 2, openCountsByCountry: { ge: 2, tr: 1 } });
+      expect(await page()).toMatchObject({ gate: 'wait_for_good', openTotal: 2, openCountsByCountry: { ge: 2, tr: 1 }, openCountsByGame: { moneyDrop: 2 } });
       expect(await page()).toMatchObject({ live: { total: 0, seen: 0, out: 0, held: 0 } });
       await gate('spot_check');
       expect(await desk.waiting(TATO)).toBe(1);
@@ -829,6 +829,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       // All: those this person has said nothing of.
       expect(await said('all')).toEqual([2, 2, 2, 2, 2, false]);
       expect(await said('all', 'tr')).toEqual([1, 1, 1, 1, 1, false]);
+      // By game in every list, whatever the gate.
+      for (const [filter, country, n] of [['open', 'ge', 2], ['seen', 'ge', 1], ['failed', 'ge', 2], ['open', 'tr', 1], ['failed', 'tr', 1], ['all', 'tr', 1]] as const) expect((await page(filter as never, country)).openCountsByGame, `${filter} ${country}`).toEqual({ moneyDrop: n });
       // Of a country that is not on screen only what waits for a yes is said.
       expect((await page('open', 'tr')).openCountsByCountry).toMatchObject({ ge: 0, tr: 1 });
     });

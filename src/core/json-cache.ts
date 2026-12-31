@@ -112,12 +112,6 @@ async function loadHere<T>(key: string, loader: () => Promise<T>): Promise<T> {
   try { return await load; } finally { if (pendingLoads.get(key) === load) pendingLoads.delete(key); }
 }
 
-/** Leaves a value for the other replicas; without the shared cache nothing happens. */
-export async function writeJsonCache(key: string, ttlSeconds: number, value: unknown): Promise<void> {
-  const redis = getRedisClient();
-  if (redis?.isReady) await redis.set(key, JSON.stringify(value), { EX: ttlSeconds });
-}
-
 /** Read-only lookup: a miss returns null and never writes anything. */
 export async function readJsonCache<T>(key: string): Promise<T | null> {
   const redis = getRedisClient();

@@ -30,8 +30,8 @@ const { guestRoutes } = await import('../../src/http/routes/guest.routes.js');
 const { localContentRoutes } = await import('../../src/http/routes/local-content.routes.js');
 const { dailyChallengeAttempts } = await import('../../src/modules/daily-challenges/verified/attempt.service.js');
 const { forgetLocalSwitch, readLocalSwitch } = await import('../../src/modules/daily-challenges/local-questions.js');
-const { everyServerKnows, utcDay } = await import('../../src/modules/daily-challenges/guest-days.js');
-const { guestDaysRound } = await import('../../src/modules/daily-challenges/guest-days.maker.js');
+const { utcDay } = await import('../../src/modules/daily-challenges/guest-days.js');
+const { makeGuestDays } = await import('../../src/modules/daily-challenges/guest-days.maker.js');
 const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
 const { setRewardsEnabledForTests } = await import('../../src/modules/rewards/rewards.service.js');
 
@@ -48,8 +48,8 @@ const underWay = vi.spyOn(dailyChallengeAttempts, 'underWay');
 const on = async (over: Record<string, unknown> = {}) => {
   db.policies = Object.entries({ 'local-content.on': true, 'local-content.guests': true, 'local-content.market.tr.on': true, 'local-content.places.money-drop': 2, 'local-content.places.career-path': 1, 'local-content.places.countdown': 1, ...over }).map(([key, value]) => ({ key, value }));
   const day = utcDay(new Date());
-  db.sets = [['moneyDrop', 'tr', 2], ['careerPath', 'tr', 0]].map(([game, country, open]) => ({ day, game, country, questions: ['x'], own: ['x'], instead: ['y'], spares: [], in_time: true, open }));
-  await readLocalSwitch(); everyServerKnows(day);
+  db.sets = [['moneyDrop', 'tr', 2], ['careerPath', 'tr', 0]].map(([game, country, open]) => ({ day, game, country, questions: ['x'], own: ['x'], instead: ['y'], spares: [], open }));
+  await readLocalSwitch();
   db.asked = 0; from.asked = 0;
 };
 
@@ -61,7 +61,7 @@ describe('the solo games of a country, without an account', () => {
   afterAll(async () => { Object.assign(config, { GUEST_HTTP_ENABLED: was.http, SEASON3_VERIFIED_DAILIES_ENABLED: was.verified }); setRewardsEnabledForTests(null); await closeServer(app); });
   beforeEach(() => {
     Object.assign(config, { GUEST_HTTP_ENABLED: true, SEASON3_VERIFIED_DAILIES_ENABLED: true }); setRewardsEnabledForTests(true);
-    forgetLocalSwitch(); everyServerKnows(null); db.sets = []; from.country = 'TR'; from.asked = 0; db.asked = 0;
+    forgetLocalSwitch(); db.sets = []; from.country = 'TR'; from.asked = 0; db.asked = 0;
     starts.mockReset().mockResolvedValue({ attempt: { id: 'a' } }); underWay.mockReset().mockResolvedValue(false);
   });
 
@@ -123,7 +123,7 @@ describe('the solo games of a country, without an account', () => {
 
   it('the timer asks nothing while guests are off', async () => {
     await on({ 'local-content.guests': false });
-    await guestDaysRound();
+    await makeGuestDays();
     expect(db.asked).toBe(0);
   });
 

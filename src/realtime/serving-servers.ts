@@ -9,7 +9,7 @@ const STALE_MS = 20_000;
 const FORGET_MS = 3_600_000;
 
 // Per process: a replica id may be used again by the next one.
-export const serverId = `${process.env.RAILWAY_REPLICA_ID ?? 'local'}:${randomUUID().slice(0, 8)}`;
+const serverId = `${process.env.RAILWAY_REPLICA_ID ?? 'local'}:${randomUUID().slice(0, 8)}`;
 let timer: NodeJS.Timeout | null = null;
 let retired = false;
 
@@ -48,14 +48,6 @@ export async function retireServer(): Promise<void> {
   timer = null;
   const redis = getRedisClient();
   if (redis?.isReady) await redis.hDel(servingKey(), serverId);
-}
-
-/** The servers that take players right now, whatever their version; null when that cannot be read. */
-export async function servingServers(): Promise<string[] | null> {
-  const redis = getRedisClient();
-  if (!redis?.isReady) return null;
-  const now = Date.now();
-  return Object.entries(await redis.hGetAll(servingKey())).filter(([, at]) => now - Number(at) < STALE_MS).map(([id]) => id);
 }
 
 /** Whether another server takes players right now; null when that cannot be read. */

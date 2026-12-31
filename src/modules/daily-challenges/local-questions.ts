@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
-import { forgetGuestDays, keepGuestDays, reservedNow } from './guest-reserve.js';
+import { forgetGuestDays, keepGuestDays, reservedNow, reserveVersion, type GuestDays } from './guest-reserve.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
 
 // A member's own share of a daily: questions about the player's country, or made for it alone, that passed the checks and the
@@ -49,7 +49,7 @@ export async function readLocalSwitch(): Promise<void> {
     // With the guests' sets in one statement: whoever knows the one knows the other. While there are none it is a look into an empty table.
     const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now()`;
     const value = new Map(rows.map((r) => [r.key, r.value]));
-    keepGuestDays(value.get(GUEST_DAYS));
+    keepGuestDays(value.get(GUEST_DAYS) as GuestDays | null);
     const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));
     known = { countries, guests: value.get('local-content.guests') === true, games: new Set(value.get('local-content.on') === true && countries.size > 0 ? (Object.keys(LOCAL_DAILIES) as LocalDaily[]).filter((g) => { const n = value.get(`local-content.places.${LOCAL_DAILIES[g]}`); return typeof n === 'number' && n > 0; }) : []), at: Date.now() };
   } catch (error) {
@@ -77,8 +77,8 @@ const CACHE_MS = 300;
 const HERE_MS = 60_000;
 const HERE_MOST = 5_000;
 const here = new Map<string, { value: Promise<LocalToday>; until: number }>();
-/** Says nothing of whose it is: the shared cache writes a key it could not read into the log. */
-const todayKey = (userId: string, country: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${country}|${now.toISOString().slice(0, 10)}`).digest('hex').slice(0, 32)}`;
+/** Another one when the guests' sets are, so a number is never older than they are. Says nothing of whose it is: the shared cache writes a key it could not read into the log. */
+const todayKey = (userId: string, country: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${country}|${now.toISOString().slice(0, 10)}${reserveVersion()}`).digest('hex').slice(0, 32)}`;
 
 type Open = Partial<Record<LocalDaily, { places: number; soft: string[]; hard: string[] }>>;
 const openHere = new Map<string, { value: Promise<Open>; until: number }>();

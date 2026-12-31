@@ -6,10 +6,6 @@ import { LANGS, open, throwaway, wipe } from './desk-line.js';
 
 // The solo games of a country for players without an account: one set for all of them, which no member is dealt.
 
-const fleet = vi.hoisted(() => ({ servers: ['me'] as string[] | null, copy: null as unknown }));
-vi.mock('../../src/core/json-cache.js', async (orig) => ({ ...(await orig<object>()), readJsonCache: async (key: string) => (key.startsWith('local-content:held') ? fleet.copy : null) }));
-vi.mock('../../src/realtime/serving-servers.js', async (orig) => ({ ...(await orig<object>()), serverId: 'me', servingServers: async () => fleet.servers }));
-
 const TEST_DB = process.env.GUEST_DAYS_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
 
@@ -63,12 +59,11 @@ const DAY = 86_400_000;
     return id;
   };
   const guest = async () => (await sql<Array<{ id: string }>>`INSERT INTO guest_sessions (token_hash) VALUES (${randomUUID()}) RETURNING id`)[0]!.id;
-  /** What the two timers do, but for making new sets. */
-  const read = async () => { await switches.readLocalSwitch(); if (switches.guestsOn()) await maker.agreeOnGuestDays(); else days.everyServerKnows(null); };
+  const read = () => switches.readLocalSwitch();
   const set = async (key: string, value: unknown) => { await sql`INSERT INTO harness.policies (key, value) VALUES (${key}, ${sql.json(value as never)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`; await read(); };
   const allOn = async (places = 1, games: readonly Game[] = ALL) => { for (const g of games) await set(`local-content.places.${GAMES[g].places}`, places); await set('local-content.market.ge.on', true); await set('local-content.guests', true); await set('local-content.on', true); };
-  /** As if it had been written down yesterday, for today. */
-  const madeYesterday = async () => { maker.forgetTried(); await maker.makeGuestDays(new Date(Date.now() - DAY)); await sql`UPDATE harness.guest_days SET made_at = now() - interval '1 day'`; await read(); };
+  /** As if it had been written down two days ago, for today. */
+  const madeInTime = async () => { maker.forgetTried(); await maker.makeGuestDays(new Date(Date.now() - 2 * DAY)); await read(); };
   const row = async (game: Game, country: string, add = 0) => (await sql<Array<{ questions: string[] }>>`SELECT questions FROM harness.guest_days WHERE game = ${game} AND country = ${country} AND day = ${days.utcDay(new Date(), add)}`)[0]?.questions;
   type Kept = { id: string; desk?: boolean; country?: string; spare?: { id: string } };
   type View = { id: string; version: number; state: string; items: Array<Record<string, unknown> | null>; result: unknown; itemCount: number };
@@ -96,8 +91,7 @@ const DAY = 86_400_000;
     await wipe(sql); await open(sql);
     await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.%'`;
     await sql`UPDATE harness.policies SET value = '"wait_for_good"' WHERE key LIKE 'local_desk.gate.%'`;
-    await sql`DELETE FROM harness.guest_day_servers`;
-    switches.forgetLocalSwitch(); days.everyServerKnows(null); maker.forgetTried(); daily.forgetGuestCountrySets(); fleet.servers = ['me']; fleet.copy = null;
+    switches.forgetLocalSwitch(); maker.forgetTried(); daily.forgetGuestCountrySets();
   });
   afterAll(async () => { rewards.setRewardsEnabledForTests(null); await (await import('../../src/db/index.js')).disconnectDb(); });
   const world = async (game: Game, n = 40) => { for (let i = 0; i < n; i += 1) await ask(game, `plain${i}`, 'public', i % 2 ? 'medium' : 'easy'); };
@@ -107,7 +101,7 @@ const DAY = 86_400_000;
 
     it('one set for all guests of the country, with its own question in it; nobody learns which one that is', async () => {
       const own = await home(game);
-      await allOn(1, [game]); await madeYesterday();
+      await allOn(1, [game]); await madeInTime();
       expect(days.guestToday('GE')).toEqual({ country: 'ge', games: { ...NOTHING.games, [game]: 1 } });
       const [a, b] = [await start(game, await guest()), await start(game, await guest())];
       expect(a.itemCount).toBe(GAMES[game].count);
@@ -120,21 +114,21 @@ const DAY = 86_400_000;
       for (const locale of ['en', 'tr', 'ar']) { daily.forgetGuestCountrySets(); expect(await idsOf(await start(game, await guest(), 'GE', locale)), locale).toEqual(written); }
     });
 
-    it('no member is dealt a question of it: not that day, not the day before, not three days after, neither from the bank nor as one of their country', async () => {
+    it('no member is dealt a question of it: not that day, not two days before, not three days after, neither from the bank nor as one of their country', async () => {
       const own = [await home(game), await home(game)];
-      await allOn(1, [game]); await madeYesterday();
+      await allOn(1, [game]); await madeInTime();
       const today = [...reserve.reservedNow(game)];
       expect(today.length).toBeGreaterThan(GAMES[game].count);
       const dealt = async () => { const ids = new Set<string>(); for (let i = 0; i < 25; i += 1) for (const q of ((await daily.getChallengeSession(await player(), game, 'ka')) as unknown as Record<string, Array<{ id: string }>>)[GAMES[game].list]!) ids.add(q.id); return ids; };
       const free = own.find((id) => !today.includes(id))!;
-      for (const shift of ['0 days', '-3 days', '1 day']) {
+      for (const shift of ['0 days', '-3 days', '2 days']) {
         await sql`UPDATE harness.guest_days SET day = day + ${shift}::interval`; await read();
         const got = await dealt();
         expect(today.filter((id) => got.has(id)), shift).toEqual([]);
         expect(got.has(free), shift).toBe(true);
         await sql`UPDATE harness.guest_days SET day = day - ${shift}::interval`;
       }
-      // A server that has just started and has not read its switches yet asks with the player's history, and deals nothing local.
+      // A server that has not read them lately asks with the player's history; and without its switches it deals nothing local.
       switches.forgetLocalSwitch();
       const fresh = await dealt();
       expect(today.filter((id) => fresh.has(id))).toEqual([]);
@@ -148,7 +142,7 @@ const DAY = 86_400_000;
     it('is played to its end without coins, a rank, a streak or a record of a member', async () => {
       await home(game);
       rewards.setRewardsEnabledForTests(true);
-      await allOn(1, [game]); await madeYesterday();
+      await allOn(1, [game]); await madeInTime();
       const me = await guest();
       let view = await start(game, me);
       const id = view.id;
@@ -175,7 +169,7 @@ const DAY = 86_400_000;
       ['of a day after guests were switched off', false, () => set('local-content.guests', false)],
     ] as Array<[string, boolean, (id: string) => Promise<unknown>]>)('begun, and then its question is %s: another one comes %s', async (_what, gives, change) => {
       const own = await home(game);
-      await allOn(1, [game]); await madeYesterday();
+      await allOn(1, [game]); await madeInTime();
       const me = await guest();
       const { id } = await start(game, me);
       const items = await kept(id);
@@ -203,7 +197,7 @@ const DAY = 86_400_000;
     await closed('nothing is on');
     await allOn(1, ['moneyDrop']);
     await closed('no set yet');
-    await madeYesterday();
+    await madeInTime();
     expect(days.guestCountryFor('moneyDrop', 'GE')).toBe('ge');
     for (const code of ['TR', 'AT', '', null]) { await closed(String(code), code); expect(days.guestToday(code)).toEqual(NOTHING); }
     for (const [key, off, on] of [['local-content.guests', false, true], ['local-content.guests', 'yes', true], ['local-content.on', false, true], ['local-content.market.ge.on', false, true], ['local-content.places.money-drop', 0, 1]] as const) {
@@ -220,27 +214,6 @@ const DAY = 86_400_000;
     expect(days.guestCountryFor('moneyDrop', 'GE', new Date(Date.now() + 6 * 60_000))).toBeUndefined();
   });
 
-  it('is open only while every server that takes players says that it knows the sets', async () => {
-    await home('countdown'); await world('countdown');
-    await allOn(1, ['countdown']); await madeYesterday();
-    const isOpen = async () => { days.everyServerKnows(null); await maker.agreeOnGuestDays(); return days.guestCountryFor('countdown', 'GE') !== undefined; };
-    const says = (server: string, knows: number, ago = '0 minutes') => sql`INSERT INTO harness.guest_day_servers (server, knows, seen_at) VALUES (${server}, ${days.utcDay(new Date(), knows)}, now() - ${ago}::interval) ON CONFLICT (server) DO UPDATE SET knows = EXCLUDED.knows, seen_at = EXCLUDED.seen_at`;
-    expect(await isOpen()).toBe(true);
-    // One of a version from before this says nothing.
-    fleet.servers = ['me', 'other'];
-    expect(await isOpen()).toBe(false);
-    await says('other', -1); expect(await isOpen()).toBe(false);
-    await says('other', 0); expect(await isOpen()).toBe(true);
-    await says('other', 1, '4 minutes'); expect(await isOpen()).toBe(false);
-    await says('other', 1); expect(await isOpen()).toBe(true);
-    for (const nobody of [[], null]) { fleet.servers = nobody; expect(await isOpen()).toBe(false); }
-    fleet.servers = ['me'];
-    // What was agreed on holds for three minutes, not for longer.
-    await isOpen();
-    expect(days.guestCountryFor('countdown', 'GE', new Date(Date.now() + 2 * 60_000))).toBe('ge');
-    expect(days.guestCountryFor('countdown', 'GE', new Date(Date.now() + 4 * 60_000))).toBeUndefined();
-  });
-
   it('what guests have never comes back to a member, however little is left to choose from', async () => {
     for (let i = 0; i < 60; i += 1) await ask('moneyDrop', `plain${i}`, 'public', i % 2 ? 'medium' : 'easy');
     const all = (await sql<Array<{ id: string }>>`SELECT id FROM questions ORDER BY id`).map((q) => q.id);
@@ -248,11 +221,15 @@ const DAY = 86_400_000;
     await sql`INSERT INTO harness.guest_days (day, game, country, questions, spares) VALUES (${days.utcDay(new Date())}, 'moneyDrop', '', ${sql.array(held.slice(0, 5))}::uuid[], ${sql.array(held.slice(5))}::uuid[])`;
     const deals = async () => { for (let i = 0; i < 12; i += 1) { const ids = ((await daily.getChallengeSession(await player(), 'moneyDrop', 'ka')) as unknown as { questions: Array<{ id: string }> }).questions.map((q) => q.id); expect(ids).toHaveLength(5); expect(ids.filter((id) => held.includes(id))).toEqual([]); } };
     await read(); await deals();
-    // Before the first reading, and when that fails too: the last list any server read.
+    // Before the first reading, and when the last one is more than ten minutes ago.
     switches.forgetLocalSwitch(); await deals();
-    fleet.copy = { moneyDrop: held };
+    await read(); reserve.keepGuestDays(null);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
+    try { await deals(); } finally { clock.mockRestore(); }
+    // When that cannot be read either, the member plays all the same.
+    switches.forgetLocalSwitch();
     await sql`ALTER FUNCTION harness.guest_held(text) RENAME TO guest_held_gone`;
-    try { await deals(); } finally { await sql`ALTER FUNCTION harness.guest_held_gone(text) RENAME TO guest_held`; }
+    try { expect(((await daily.getChallengeSession(await player(), 'moneyDrop', 'ka')) as unknown as { questions: unknown[] }).questions).toHaveLength(5); } finally { await sql`ALTER FUNCTION harness.guest_held_gone(text) RENAME TO guest_held`; }
     // One who has had all others gets one of those again, and none of these.
     const user = await player();
     await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, x FROM unnest(${sql.array(all.slice(54))}::uuid[]) x`;
@@ -263,15 +240,18 @@ const DAY = 86_400_000;
 
   it('no set is made that would leave the members too little', async () => {
     await home('moneyDrop'); await world('moneyDrop', 29);
+    // With a picture, the game does not deal it.
+    await sql`UPDATE question_payloads SET payload = payload || '{"image": {"url": "x"}}' WHERE question_id = ${await ask('moneyDrop', 'a picture')}`;
     await allOn(1, ['moneyDrop']);
-    expect(await maker.makeGuestDays()).toBe(false);
-    await ask('moneyDrop', 'one more'); maker.forgetTried();
-    expect(await maker.makeGuestDays()).toBe(true);
+    const made = async () => { maker.forgetTried(); await maker.makeGuestDays(); return (await sql`SELECT 1 FROM harness.guest_days`).length > 0; };
+    expect(await made()).toBe(false);
+    await ask('moneyDrop', 'one more');
+    expect(await made()).toBe(true);
   });
 
   it('one of the world\'s that is taken out: the same spare comes for everybody, in every language', async () => {
     await home('careerPath'); await world('careerPath');
-    await allOn(1, ['careerPath']); await madeYesterday();
+    await allOn(1, ['careerPath']); await madeInTime();
     const [set] = await sql<Array<{ questions: string[]; own: string[]; instead: string[]; spares: string[] }>>`SELECT questions, own, instead, spares FROM harness.guest_days WHERE country = 'ge'`;
     const [gone, other] = set!.questions.filter((id) => !set!.own.includes(id));
     await sql`UPDATE questions SET status = 'archived' WHERE id = ANY(${sql.array([gone!, set!.spares[0]!])}::uuid[])`;
@@ -282,46 +262,33 @@ const DAY = 86_400_000;
     await expect(start('careerPath', await guest())).rejects.toMatchObject({ statusCode: 404 });
   });
 
-  it('a set that loses its own question before its day is made again; in its last hour, and on its day, it is not', async () => {
-    const own = [await home('countdown'), await home('countdown')];
-    await world('countdown');
-    await allOn(1, ['countdown']);
-    const noon = new Date(`${days.utcDay(new Date())}T12:00:00Z`); const late = new Date(`${days.utcDay(new Date())}T23:00:00Z`);
-    await maker.makeGuestDays(noon); await read();
-    const first = (await row('countdown', 'ge', 1))!;
-    const [mine, other] = own.includes(first[0]!) ? [first[0]!, own.find((x) => x !== first[0])!] : [first.find((x) => own.includes(x))!, own.find((x) => !first.includes(x))!];
-    await word(mine, 'countdown', 'bad'); await read(); maker.forgetTried();
-    expect(await maker.makeGuestDays(late)).toBe(false);
-    expect(await row('countdown', 'ge', 1)).toEqual(first);
-    // Two servers at once: one of them does it.
-    await Promise.all([maker.makeGuestDays(noon), maker.makeGuestDays(noon)]);
-    maker.forgetTried(); await Promise.all([maker.makeGuestDays(noon), maker.makeGuestDays(noon)]);
-    const second = (await row('countdown', 'ge', 1))!;
-    expect([second.includes(other), second.includes(mine)]).toEqual([true, false]);
-    await read(); maker.forgetTried();
-    expect(await maker.makeGuestDays(noon)).toBe(false);
-    // The other one gone as well: nothing better is to be had, and it stays as it is.
-    await word(other, 'countdown', 'bad'); await read(); maker.forgetTried();
-    expect(await maker.makeGuestDays(noon)).toBe(false);
-  });
-
   it('the home page promises a member none of what is kept for guests', async () => {
     const own = await home('missingXi'); await world('missingXi');
     await allOn(1, ['missingXi']);
     const told = async () => { const id = await player(); return (await switches.localToday({ id, country: 'GE' })).games.missingXi; };
     expect(await told()).toBe(1);
-    await madeYesterday();
+    await madeInTime();
     expect(await row('missingXi', 'ge')).toContain(own);
     expect(await told()).toBe(0);
     await home('missingXi'); switches.forgetLocalSwitch(); await read();
     expect(await told()).toBe(1);
+    // A number that was kept before the set was there is not said any more.
+    const id = await player();
+    const mine = async () => (await switches.localToday({ id, country: 'GE' })).games.missingXi;
+    await sql`UPDATE harness.guest_days SET day = day - 9`; switches.forgetLocalSwitch(); await read();
+    await sql`DELETE FROM daily_home_items WHERE question_id <> ${own}`;
+    expect(await mine()).toBe(1);
+    await sql`UPDATE harness.guest_days SET day = day + 9`; await read();
+    expect(await mine()).toBe(0);
   });
 
   it('switched off, the reservation goes on for three days, and then nothing is left of it', async () => {
     await home('countdown'); await world('countdown');
-    await allOn(1, ['countdown']); await madeYesterday();
+    await allOn(1, ['countdown']); await madeInTime();
     await set('local-content.guests', false);
-    expect(await maker.makeGuestDays()).toBe(false);
+    const sets = async () => (await sql`SELECT count(*)::int AS n FROM harness.guest_days`)[0]!.n;
+    const n = await sets(); maker.forgetTried(); await maker.makeGuestDays();
+    expect(await sets()).toBe(n);
     expect(reserve.reservedNow('countdown').size).toBeGreaterThan(2);
     await sql`UPDATE harness.guest_days SET day = day - 3`; await read();
     expect(reserve.reservedNow('countdown').size).toBeGreaterThan(2);
@@ -330,18 +297,19 @@ const DAY = 86_400_000;
     expect((await sql`SELECT harness.guest_days_now() AS n`)[0]!.n).toBeNull();
   });
 
-  it('switched on today, it begins tomorrow: a set of today could hold what members have already', async () => {
+  it('switched on today, it begins the day after tomorrow: a set of today could hold what members have already', async () => {
     await home('countdown'); await world('countdown');
     await allOn(1, ['countdown']);
-    await maker.guestDaysRound();
-    expect([await row('countdown', ''), await row('countdown', 'ge'), await row('countdown', 'ge', 1)]).toEqual([undefined, undefined, [expect.any(String), expect.any(String)]]);
+    await maker.makeGuestDays(); await read();
+    expect([await row('countdown', 'ge'), await row('countdown', 'ge', 1), await row('countdown', 'ge', 2)]).toEqual([undefined, undefined, [expect.any(String), expect.any(String)]]);
     expect(days.guestCountryFor('countdown', 'GE')).toBeUndefined();
     // Held from the members at once.
     expect(reserve.reservedNow('countdown').size).toBeGreaterThan(2);
-    // One written down in the last hour of the day before is too late as well.
-    await sql`UPDATE harness.guest_days SET day = day - 1, made_at = (day - 1)::timestamp AT TIME ZONE 'UTC' - interval '59 minutes'`; await read();
-    expect(days.guestCountryFor('countdown', 'GE')).toBeUndefined();
-    await sql`UPDATE harness.guest_days SET made_at = made_at - interval '2 minutes'`; await read();
+    // Written once: whatever becomes of its questions, it is never another one.
+    const written = await sql`SELECT * FROM harness.guest_days ORDER BY country`;
+    await sql`UPDATE daily_home_items SET out_at = now()`; await read(); maker.forgetTried(); await maker.makeGuestDays();
+    expect(await sql`SELECT * FROM harness.guest_days ORDER BY country`).toEqual(written);
+    await sql`UPDATE daily_home_items SET out_at = NULL`; await sql`UPDATE harness.guest_days SET day = day - 2`; await read();
     expect(days.guestCountryFor('countdown', 'GE')).toBe('ge');
   });
 
@@ -353,11 +321,11 @@ const DAY = 86_400_000;
     expect((await sql`SELECT country FROM harness.guest_days ORDER BY 1`).map((r) => r.country)).toEqual(['', 'ge', 'tr']);
     const [had, worlds]: [string[], string[]] = [[], []];
     for (let day = 0; day < 4; day += 1) {
-      const [w] = await sql<Array<{ questions: string[]; spares: string[] }>>`SELECT questions, spares FROM harness.guest_days WHERE country = '' AND day = ${days.utcDay(new Date(), 1)}`;
-      had.push(...(await row('careerPath', 'ge', 1))!.filter((id) => own.includes(id))); worlds.push(...w!.questions, ...w!.spares);
+      const [w] = await sql<Array<{ questions: string[]; spares: string[] }>>`SELECT questions, spares FROM harness.guest_days WHERE country = '' AND day = ${days.utcDay(new Date(), 2)}`;
+      had.push(...(await row('careerPath', 'ge', 2))!.filter((id) => own.includes(id))); worlds.push(...w!.questions, ...w!.spares);
       // In two steps: no two days may meet on the way.
       await sql`UPDATE harness.guest_days SET day = day - 1000`; await sql`UPDATE harness.guest_days SET day = day + 999`; await read(); maker.forgetTried();
-      await maker.guestDaysRound();
+      await maker.makeGuestDays();
     }
     expect(new Set(had.slice(0, 3))).toEqual(new Set(own));
     expect(had[3]).toBe(had[0]);
@@ -370,7 +338,7 @@ const DAY = 86_400_000;
     const got: boolean[] = [];
     for (let add = 0; add < 6; add += 1) {
       maker.forgetTried(); await maker.makeGuestDays(new Date(Date.now() + add * DAY));
-      got.push((await sql`SELECT 1 FROM harness.guest_days WHERE country = 'ge' AND day = ${days.utcDay(new Date(), add + 1)}`).length === 1);
+      got.push((await sql`SELECT 1 FROM harness.guest_days WHERE country = 'ge' AND day = ${days.utcDay(new Date(), add + 2)}`).length === 1);
     }
     expect(got.filter(Boolean)).toHaveLength(2);
     expect(got.lastIndexOf(true) - got.indexOf(true)).toBe(3);
@@ -380,7 +348,7 @@ const DAY = 86_400_000;
     const { logger } = await import('../../src/core/logger.js');
     const warned = vi.spyOn(logger, 'warn');
     await home('missingXi'); await world('missingXi');
-    await allOn(1, ['missingXi']); await madeYesterday();
+    await allOn(1, ['missingXi']); await madeInTime();
     const making = vi.spyOn(daily, 'guestSession');
     const guests = await Promise.all(Array.from({ length: 20 }, () => guest()));
     const views = await Promise.all(guests.map((g) => start('missingXi', g)));
@@ -398,19 +366,14 @@ const DAY = 86_400_000;
     expect(got.size).toBe(12);
   });
 
-  it('the rollback waits until the last set a guest may have seen is three days old, and then leaves nothing', async () => {
+  it('the rollback refuses while guests are switched on, and then leaves nothing', async () => {
     const back = await readFile(new URL('../../supabase/rollbacks/20261231390700_guests_of_a_country_rollback.sql', import.meta.url), 'utf8');
     const db = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
     const undo = async () => { try { await db.unsafe(back); } catch (error) { await db.unsafe('ROLLBACK'); throw error; } };
     try {
-      await home('countdown'); await world('countdown');
-      await allOn(1, ['countdown']); await madeYesterday();
+      await set('local-content.guests', true);
       await expect(undo()).rejects.toThrow(/switched on/);
       await set('local-content.guests', false);
-      await expect(undo()).rejects.toThrow(/Not before/);
-      await sql`UPDATE harness.guest_days SET day = day - 3, made_at = made_at - interval '3 days'`;
-      await expect(undo()).rejects.toThrow(/Not before/);
-      await sql`UPDATE harness.guest_days SET day = day - 1`;
       await undo();
       expect((await sql`SELECT to_regclass('harness.guest_days') AS t, (SELECT count(*)::int FROM pg_proc WHERE proname LIKE 'guest_%' AND pronamespace = 'harness'::regnamespace) AS n`)[0]).toEqual({ t: null, n: 0 });
     } finally {

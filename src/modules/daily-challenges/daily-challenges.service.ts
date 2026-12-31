@@ -61,7 +61,7 @@ import type {
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
 import { countryQuestions } from './guest-days.js';
-import { guestSet, inGuestSets, knowsReserve, reservedCopy, reservedNow } from './guest-reserve.js';
+import { guestSet, inGuestSets, knowsReserve, reservedNow } from './guest-reserve.js';
 import { drawLocal, isDeskItem, isLocalDaily, localQuestionsOn, withLocal, type LocalDaily, type LocalRow } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
@@ -379,7 +379,7 @@ async function loadPersonalBest(userId: string, challengeType: DailyChallengeTyp
 const personalBestField = (personalBest: number | null | undefined) =>
   personalBest === undefined ? {} : { personalBest };
 
-/** `reservedOf`: a game of which this server does not know yet what the guests' sets hold: that comes with it. */
+/** `reservedOf`: a game of which this server has not read lately what the guests' sets hold: that comes with it. */
 async function loadRecentlyServed(userId: string, reservedOf?: string): Promise<RecentlyServed> {
   try {
     const rows = await (reservedOf ? dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS, reservedOf) : dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS));
@@ -389,7 +389,7 @@ async function loadRecentlyServed(userId: string, reservedOf?: string): Promise<
     return { ids, answerKeys, local, ...(reservedOf && { reserved: new Set(rows.filter((row) => row.reserved).map((row) => row.question_id)) }) };
   } catch (error) {
     logger.warn({ err: error, userId }, 'Failed to load recently served daily challenge questions');
-    return { ids: new Set(), answerKeys: new Set(), local: new Set(), ...(reservedOf && { reserved: await reservedCopy(reservedOf) }) };
+    return { ids: new Set(), answerKeys: new Set(), local: new Set() };
   }
 }
 
@@ -1517,12 +1517,12 @@ export const dailyChallengesService = {
     // Seeded sets never consult player history. For the remaining games the
     // history read can overlap loading settings and the first questions.
     const ownSet = !options.guest && !SAME_FOR_ALL.has(challengeType);
-    // What is in the guests' sets of the countries goes to no member. It is known by heart; a server that has just started gets it with the history.
+    // What is in the guests' sets of the countries goes to no member. It is known by heart; a server that has not read it lately gets it with the history.
     const unread = ownSet && isLocalDaily(challengeType) && !knowsReserve();
     const history = ownSet
       ? loadRecentlyServed(userId, unread ? challengeType : undefined)
       : Promise.resolve<RecentlyServed>({ ids: new Set<string>(), answerKeys: new Set<string>(), local: new Set<string>() });
-    const reserved = async (): Promise<ReadonlySet<string>> => (unread ? (await history).reserved! : options.without ?? (ownSet ? reservedNow(challengeType) : NO_IDS));
+    const reserved = async (): Promise<ReadonlySet<string>> => (unread ? (await history).reserved ?? NO_IDS : options.without ?? (ownSet ? reservedNow(challengeType) : NO_IDS));
     // What HQ set for the player's country. Without any levels nothing below differs from a plain draw.
     const mix = ownSet ? await marketMixService.forMatch('daily_challenges', [userId]) : null;
     const levelOf = mix?.leveled.length ? ({ row }: { row: QuestionContentRow }) => mix.category(row.category_id) : undefined;
@@ -2339,9 +2339,12 @@ export const dailyChallengesService = {
     const spares = await choose(questions);
     const config = await dailyChallengesRepo.getConfig(challengeType);
     const { categoryIds = [] } = (config?.settings ?? {}) as { categoryIds?: string[] };
-    const limit = questions.length * LEFT_FOR_MEMBERS;
-    const left = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(getQuestionTypeForChallenge(challengeType)!, categoryIds, { limit, notIds: [...reservedNow(challengeType), ...questions, ...spares] });
-    if (left.length >= limit) return { questions, spares };
+    const type = getQuestionTypeForChallenge(challengeType)! as QuestionPayloadType;
+    const wanted = questions.length * LEFT_FOR_MEMBERS;
+    // Only what the game deals: no picture in Money Drop, no line-up without its second source.
+    const left = typedRows(await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, categoryIds, { limit: wanted * 10, excludeImagePayloads: challengeType === 'moneyDrop', notIds: [...reservedNow(challengeType), ...questions, ...spares] }), type)
+      .filter(({ payload }) => payload.type !== 'missing_xi' || Boolean(payload.verified));
+    if (left.length >= wanted) return { questions, spares };
     logger.warn({ challengeType }, 'No guests\' set: too few questions would be left for the members');
     return null;
   },

@@ -5,6 +5,7 @@ import { registerFootballGridHandlers } from './handlers/football-grid.handler.j
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
 import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.service.js';
 import { LATE_ANSWER_MS } from '../modules/room/games/zone-match/engine/zoneMatch.machine.js';
+import { onZoneCategoriesChanged, zoneCategoryCatalog } from '../modules/room/games/zone-match/zone-match.categories.js';
 import { releaseZoneMatchBots, takeOverZoneMatchBots } from '../modules/room/games/zone-match/zone-match.bot.js';
 import { partyCompletionDbTaskLimiter } from './party-completion-work.js';
 import { isRetired } from './serving-servers.js';
@@ -827,6 +828,8 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     });
   });
 
+  onZoneCategoriesChanged(() => { io.serverSideEmit('zone:categories_changed'); });
+  io.on('zone:categories_changed', () => { zoneCategoryCatalog.forget(); });
   io.on('zone:bots_released', (seats) => {
     if (!isRetired()) takeOverZoneMatchBots(io, seats);
   });

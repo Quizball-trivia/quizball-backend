@@ -1,4 +1,5 @@
 import { config } from '../../core/config.js';
+import { ConflictError } from '../../core/errors.js';
 import { sql } from '../../db/index.js';
 import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_MCQ_QUESTIONS } from '../../db/sql-fragments.js';
 import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js';
@@ -460,6 +461,7 @@ export const harnessRepo = {
         RETURNING id`;
       const topic = `${e.title} (on ${e.happensOn})${e.notes ? `: ${e.notes}` : ''}`.slice(0, 300);
       for (const categoryId of e.categoryIds) {
+        await refuseEndedTopic(tx, categoryId);
         for (const [difficulty, count] of splitCount(e.perCategory, e.difficulty)) {
           const [brief] = await tx<Array<{ id: string }>>`
             INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by, event_id)
@@ -648,8 +650,18 @@ export async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: st
   return ids.length;
 }
 
+/**
+ * Refuses an order for a Kick Off topic that was stopped or came up short. Its row is held until the order is in, also while it still runs:
+ * a stop waits, and then takes the order back with the rest. Compared as text: a category of the pool may have another kind of id.
+ */
+export async function refuseEndedTopic(tx: Db, categoryId: string): Promise<void> {
+  const [topic] = await tx<Array<{ state: string }>>`SELECT state FROM harness.local_topics WHERE category_id::text = lower(${categoryId}) FOR SHARE`;
+  if (topic?.state === 'stopped' || topic?.state === 'short') throw new ConflictError('This Kick Off topic for one country was stopped. Nothing more is written for it.');
+}
+
 /** One brief a person asked for, with its planning job. */
 export async function placeBrief(tx: Db, r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null; forGame?: string; orderId?: string; /** Only the players of `market` get its questions, in this solo game. */ localGame?: string }): Promise<string> {
+  await refuseEndedTopic(tx, r.categoryId);
   const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
   if (!contract) throw new Error('no active classic contract');
   const [brief] = await tx<Array<{ id: string }>>`

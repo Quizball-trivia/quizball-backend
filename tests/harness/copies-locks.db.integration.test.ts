@@ -88,6 +88,12 @@ describe.skipIf(!url)('one order of locks for every change of the bank, on real 
     return 'done';
   }).catch(code);
 
+  it('changes one thing of a question and leaves the rest, its text too', async () => {
+    const q = await make('Which moon club won cup 1?');
+    const was = await questionsRepo.getById(q.id);
+    expect(await questionsRepo.update(q.id, { difficulty: 'hard' })).toMatchObject({ difficulty: 'hard', prompt: was!.prompt, status: was!.status, category_id: was!.category_id });
+  });
+
   it('waits behind a checker instead of meeting it, whoever changes a question', async () => {
     const q = await make('Which moon club won cup 1?');
     for (const change of [

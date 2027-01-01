@@ -10,6 +10,8 @@ import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
+import { countryTopicHolds } from '../categories/country-topic.js';
+import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { partsKeeper } from './harness.output.parts.js';
 import { dailyRunway } from './harness.runway.js';
@@ -491,12 +493,13 @@ export const harnessService = {
     if (!(await harnessRepo.categoryExists(categoryId))) throw new NotFoundError('Category not found');
     let scope: { market: MarketOrAll; marketOnly: boolean } | undefined;
     if (body.market !== undefined || body.marketOnly !== undefined) {
-      const set = await harnessRepo.setCategoryMarket(categoryId, { market: body.market, only: body.marketOnly });
+      const set = await countryTopicHolds(() => harnessRepo.setCategoryMarket(categoryId, { market: body.market, only: body.marketOnly }));
       if (!set) throw new ValidationError('Pick a market first: a category for all markets cannot be market-only', { field: 'marketOnly' });
       const market = (set.market ?? 'all') as MarketOrAll;
       const marketOnly = set.market_only;
       // The match pools cache each category's market fields.
       invalidateCategoryCache();
+      zoneCategoryCatalog.changed();
       // The activity line is a courtesy: the change is saved, so a failed note must not fail the request or stop the rest of it.
       await harnessRepo
         .note('steering', `${who(me)} set a category's market: ${market === 'all' ? 'all markets' : `${MARKET_NAMES[market]}${marketOnly ? ' only' : ' (home market)'}`}`)

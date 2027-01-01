@@ -2369,7 +2369,7 @@ export const dailyChallengesService = {
     const wanted = size * LEFT_FOR_MEMBERS;
     // Only what the game deals: no picture in Money Drop, no line-up without its second source.
     const left = typedRows(await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, categoryIds, { limit: wanted * 10, excludeImagePayloads: challengeType === 'moneyDrop', notIds: [...held, ...ids] }), type)
-      .filter(({ payload }) => payload.type !== 'missing_xi' || Boolean(payload.verified));
+      .filter(dealable('en'));
     if (left.length >= wanted) return true;
     logger.warn({ challengeType }, 'No guests\' set: too few questions would be left for the members');
     return false;

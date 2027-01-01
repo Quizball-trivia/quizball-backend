@@ -86,14 +86,15 @@ const here = new Map<string, { value: Promise<LocalToday>; until: number }>();
 /** Another one when the guests' sets are, so a number is never older than they are. Says nothing of whose it is: the shared cache writes a key it could not read into the log. */
 const todayKey = (userId: string, country: string, now = new Date()): string => `local-content:me:v1:${createHash('sha256').update(`${userId}|${country}|${now.toISOString().slice(0, 10)}${reserveVersion()}`).digest('hex').slice(0, 32)}`;
 
-type Open = Partial<Record<LocalDaily, { places: number; soft: string[]; hard: string[] }>>;
+/** `due`: those of them that a campaign has for today. */
+type Open = Partial<Record<LocalDaily, { places: number; soft: string[]; hard: string[]; due?: string[] }>>;
 const openHere = new Map<string, { value: Promise<Open>; until: number }>();
 /** What stands open for a country now, game by game. The same for all its players, so it is worked out once a minute for all servers together, and by each at most once a minute, also when that fails. */
 export function openIn(country: string): Promise<Open> {
   const known = openHere.get(country);
   if (known && known.until > Date.now()) return known.value;
   const value = getOrLoadJsonOnce(`local-content:open:v1:${country}`, OPEN_SECONDS, () => withStatementTimeout(async (t) => {
-    const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[] }>>`SELECT game, places, soft, hard FROM harness.local_open_now(${country})`;
+    const rows = await (t as unknown as typeof sql)<Array<{ game: LocalDaily; places: number; soft: string[]; hard: string[]; due: string[] }>>`SELECT game, places, soft, hard, due FROM harness.local_open_now(${country})`;
     return Object.fromEntries(rows.map(({ game, ...r }) => [game, r])) as Open;
   }, OPEN_MS), { waitMs: OPEN_MS, answerMs: CACHE_MS });
   value.catch(() => undefined);

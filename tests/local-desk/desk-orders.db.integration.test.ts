@@ -772,11 +772,13 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       const shape = async () => JSON.stringify(await db`
         SELECT table_name, column_name, is_nullable FROM information_schema.columns WHERE table_schema = 'harness' AND table_name LIKE 'local_desk%' ORDER BY 1, 2`)
         + JSON.stringify(await db`SELECT conrelid::regclass::text AS t, conname, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid::regclass::text LIKE 'harness.local_desk%' ORDER BY 1, 2`)
-        + JSON.stringify(await db`SELECT p.oid::regprocedure::text AS f FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace AND p.proname LIKE '%local_%' ORDER BY 1`)
+        + JSON.stringify(await db`SELECT p.oid::regprocedure::text AS f, CASE WHEN p.proname <> 'local_desk_approved' THEN md5(p.prosrc) END AS body FROM pg_proc p WHERE p.pronamespace = 'harness'::regnamespace AND p.proname LIKE '%local_%' ORDER BY 1`)
         + JSON.stringify(await db`SELECT tgname FROM pg_trigger WHERE tgname LIKE 'local_%' ORDER BY 1`);
       try {
         const now = await shape();
         // The ordinary line, and the draw of the dailies, stand on all of these: they go first, and come back last.
+        await db.unsafe(await file('rollbacks/20261231391200_local_topics_rollback.sql'));
+        await db.unsafe(await file('rollbacks/20261231390900_local_campaigns_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390800_local_ideas_by_country_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390500_local_today_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390400_open_by_the_checks_rollback.sql'));
@@ -818,6 +820,8 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390400_open_by_the_checks.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390500_local_today.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390800_local_ideas_by_country.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390900_local_campaigns.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231391200_local_topics.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }

@@ -1,3 +1,4 @@
+import { countryTopicHolds } from '../categories/country-topic.js';
 import type { QuestionWithPayload, Json } from '../../db/types.js';
 import {
   questionsRepo,
@@ -255,10 +256,10 @@ export const questionsService = {
 
     // Use atomic update when payload is provided
     if (normalizedPayload !== undefined) {
-      updatedQuestion = await questionsRepo.updateWithPayload(id, data, normalizedPayload, existing);
+      updatedQuestion = await countryTopicHolds(() => questionsRepo.updateWithPayload(id, data, normalizedPayload, existing));
     } else {
       // No payload update - just update question fields
-      const question = await questionsRepo.update(id, data, existing);
+      const question = await countryTopicHolds(() => questionsRepo.update(id, data, existing));
       if (!question) {
         throw new NotFoundError('Question not found');
       }

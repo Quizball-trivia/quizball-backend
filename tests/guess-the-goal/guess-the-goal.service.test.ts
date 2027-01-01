@@ -266,6 +266,18 @@ describe('startSession', () => {
     expect(state.goal.main_moves).toBe(4);
   });
 
+  it('says how the ball is struck when the goal knows it, and nothing when it does not', async () => {
+    getOpenSessionForUpdateMock.mockResolvedValue(null);
+    insertSessionMock.mockImplementation((_tx: unknown, data: { goalSnapshot: unknown }) => Promise.resolve(makeSession({ goal_snapshot: data.goalSnapshot })));
+    const struck = async (strike?: string) => {
+      const goal = makeGoal();
+      pickNextGoalMock.mockResolvedValue({ ...goal, steps: goal.steps.map((s: { kind: string }) => (s.kind === 'shot' && strike ? { ...s, strike } : s)) });
+      return (await guessTheGoalService.startSession(USER, null)).goal.steps.filter((s) => 'strike' in s);
+    };
+    expect(await struck()).toEqual([]);
+    expect(await struck('bicycle')).toMatchObject([{ kind: 'shot', strike: 'bicycle' }]);
+  });
+
   it('clamps max points to the floor for a previously seen goal', async () => {
     getOpenSessionForUpdateMock.mockResolvedValue(null);
     pickNextGoalMock.mockResolvedValue(makeGoal());

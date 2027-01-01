@@ -67,7 +67,9 @@ router.get('/play-popularity', playPopularityLimiter, async (_req, res) => {
 // The Quiz Match categories players may choose before the search (names and art only); members use it too.
 router.get('/zone-match/categories', zoneCategoriesLimiter, async (_req, res) => {
   res.setHeader('Cache-Control', 'public, max-age=300');
-  res.json(await zoneCategoryCatalog.get());
+  // Kept for every visitor alike, so without what only one country sees.
+  const { own: _own, ownFilling: _filling, ...forAll } = await zoneCategoryCatalog.get();
+  res.json(forAll);
 });
 router.use(requireGuestHttpEnabled);
 router.post('/session', mintLimiter, validate({ body: createGuestSessionSchema }), guestController.createSession);

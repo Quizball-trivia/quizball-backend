@@ -404,6 +404,8 @@ async function tick(): Promise<void> {
       await round.run('Repeats not counted', async () => (await import('./harness.seen-before.js')).seenBefore.runDue());
       // The Kick Off writer: daily requests when it is on, and the next request for the writer agent.
       await round.run('Kick Off writer not started', async () => (await import('./harness.content-writer.js')).contentWriter.runDue());
+      // Kick Off topics of one country: opens what is full, hands in number questions, suggests the next.
+      await round.run('Country topics not looked at', async () => (await import('./harness.local-topics.js')).localTopics.runDue());
       // So does the Feedback Reader: it reads when something new came in. Its failure is not the reports' failure.
       // Past form emails first (once, and again while a run is unfinished), so the recap that follows has them.
       await round.run('Past feedback emails not brought in', async () => (await import('./harness.feedback.js')).feedbackInbox.importDue());

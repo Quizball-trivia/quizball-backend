@@ -80,8 +80,9 @@ export async function makeGuestDays(now = new Date()): Promise<void> {
         const open = (await openIn(country))[game];
         if (!open) return null;
         const had = await before(day, game, country);
+        // What a campaign has for today stays with the members: a set holds its questions from now on, and it would take them away on their day.
         // A hard one every third day, as for the members (harness.local_draw).
-        const may = [...open.soft, ...(Math.round((Date.parse(day) - Date.parse('2026-01-01')) / 86_400_000) % 3 === 0 ? open.hard : [])].filter((id) => !world.questions.includes(id) && !world.spares.includes(id));
+        const may = [...open.soft, ...(Math.round((Date.parse(day) - Date.parse('2026-01-01')) / 86_400_000) % 3 === 0 ? open.hard : [])].filter((id) => !world.questions.includes(id) && !world.spares.includes(id) && !open.due?.includes(id));
         const order = may.map((id) => ({ id, last: had.get(id) ?? '', by: Math.random() })).sort((a, b) => a.last.localeCompare(b.last) || a.by - b.by).map((x) => x.id);
         const made = await dailyChallengesService.guestCountrySet(game, country, world, order.slice(0, open.places + MORE), open.places);
         return made && { ...made, spares: world.spares };

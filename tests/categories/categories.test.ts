@@ -23,6 +23,7 @@ vi.mock('../../src/modules/categories/categories.repo.js', () => ({
     hasQuestions: vi.fn(),
     exists: vi.fn(),
     getChildren: vi.fn(),
+    countryTopic: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -168,6 +169,29 @@ describe('Categories API', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.slug).toBe('updated-slug');
+    });
+
+    it('says it when the database keeps the category of a Kick Off topic', async () => {
+      (categoriesRepo.getById as Mock).mockResolvedValue(mockCategory);
+      (categoriesRepo.update as Mock).mockRejectedValueOnce(Object.assign(new Error('Who sees it cannot be changed'), { constraint_name: 'country_topic' }));
+
+      const response = await request(app)
+        .put(`/api/v1/categories/${mockCategory.id}`)
+        .send({ is_active: !mockCategory.is_active });
+
+      expect(response.status).toBe(409);
+      expect(response.body.message).toBe('Who sees it cannot be changed');
+    });
+
+    it.each(['begun', 'listed'])('does not delete the questions of a Kick Off topic on the way to a refusal (%s)', async (state) => {
+      (categoriesRepo.getById as Mock).mockResolvedValue(mockCategory);
+      (categoriesRepo.countryTopic as Mock).mockResolvedValueOnce(state);
+      (questionsRepo.deleteByCategoryId as Mock).mockClear();
+
+      const response = await request(app).delete(`/api/v1/categories/${mockCategory.id}?cascade=true`);
+
+      expect(response.status).toBe(409);
+      expect(questionsRepo.deleteByCategoryId).not.toHaveBeenCalled();
     });
 
     it('should return 400 when setting self as parent', async () => {

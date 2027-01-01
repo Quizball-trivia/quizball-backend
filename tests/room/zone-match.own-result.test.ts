@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  applyCommand, engineContent, startMatch, tick, viewOf, zoneMatchPackSchema,
+  applyCommand, engineContent, startMatch, tick, toldOf, viewOf, zoneMatchPackSchema,
   type ZoneMatchContent, type ZoneMatchState,
 } from '../../src/modules/room/games/zone-match/zone-match.engine.js';
 import { IDLE, reducer, type MatchState } from '../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js';
@@ -70,13 +70,18 @@ describe("a seat's own answer result before the reveal", () => {
         expect(seatView(right, 'player').state.mcq!.question.correctIndex).toBe(HIDDEN_ANSWER);
       });
 
-      it("the other seat's view is the same whether the answer was right or wrong", () => {
+      it('the other seat hears right or wrong and the time at once, and nothing about which option', () => {
         const right = answer(question(stage), 'player', RIGHT);
         const wrong = answer(question(stage), 'player', 3);
         const theirs = (s: MatchState) => seatView(s, 'opponent');
         expect(theirs(right).state.mcq!.mine).toBeUndefined();
         expect(theirs(right).opponentAnswered).toBe(true);
-        expect(JSON.stringify(theirs(right))).toBe(JSON.stringify(theirs(wrong)));
+        expect(theirs(question(stage)).opponentResult).toBeNull();
+        expect(theirs(right).opponentResult).toEqual({ right: true, ms: 1000 });
+        expect(theirs(wrong).opponentResult).toEqual({ right: false, ms: 1000 });
+        // Two different wrong options look the same, and apart from the result so does a right one.
+        expect(JSON.stringify(theirs(answer(question(stage), 'player', 2)))).toBe(JSON.stringify(theirs(wrong)));
+        expect(JSON.stringify(theirs(right).state)).toBe(JSON.stringify(theirs(wrong).state));
         // The moment they lock too there is nothing left to hide: both taps and the right answer show at once.
         const both = answer(right, 'opponent', 2, 1500);
         for (const seat of ['player', 'opponent'] as const) {
@@ -106,7 +111,8 @@ describe("a seat's own answer result before the reveal", () => {
     const retriedWrong = answer(missed, 'player', 3, 2000);
     expect(seatView(retriedWrong, 'player').state.mcq!.mine).toBe('wrong');
     expect(seatView(retriedWrong, 'player').state.mcq!.question.correctIndex).toBe(HIDDEN_ANSWER);
-    expect(JSON.stringify(seatView(retried, 'opponent'))).toBe(JSON.stringify(seatView(retriedWrong, 'opponent')));
+    expect(JSON.stringify(seatView(retried, 'opponent').state)).toBe(JSON.stringify(seatView(retriedWrong, 'opponent').state));
+    expect(seatView(missed, 'opponent').opponentResult).toBeNull();
   });
 
   it('at the reveal everything shows and the view-only flag is gone', () => {
@@ -154,6 +160,27 @@ describe("a seat's own answer result before the reveal", () => {
     const other = (x: ZoneMatchState) => viewOf(x, content, 0, 'en');
     expect(other(afterRight).match.mcq!.mine).toBeUndefined();
     expect(other(afterRight).opponentAnswered).toBe(true);
-    expect(JSON.stringify(other(afterRight))).toBe(JSON.stringify(other(afterWrong)));
+    expect(other(afterRight).opponentResult).toEqual({ right: true, ms: 500 });
+    expect(other(afterWrong).opponentResult).toEqual({ right: false, ms: 500 });
+    expect(JSON.stringify({ ...other(afterRight), opponentResult: null })).toBe(JSON.stringify({ ...other(afterWrong), opponentResult: null }));
+    // What the live signal says is the same thing, and only about the question that was answered.
+    expect(toldOf(afterRight, 1, { type: 'answer', key, index: right })).toEqual({ right: true, ms: 500 });
+    expect(toldOf(afterRight, 1, { type: 'answer', key: key + 1, index: right })).toBeNull();
+    expect(toldOf(afterRight, 0, { type: 'skip', seq: 1 })).toBeNull();
+    // Nobody right: one more question, hidden from both seats as the first was, and both questions count as faced.
+    const wrong = { type: 'answer' as const, key, index: (right + 1) % 4 };
+    let again = applyCommand(afterWrong, content, 0, wrong, at + 100).state;
+    expect(again.match.battleStep).toBe('mcqReveal');
+    again = tick(again, content, again.deadline);
+    expect(again.match.mcq).toMatchObject({ extra: true });
+    for (const seat of [0, 1]) {
+      const v = viewOf(again, content, seat, 'en');
+      expect(v.match.mcq).toMatchObject({ extra: true, question: { correctIndex: HIDDEN_ANSWER }, answers: { player: null, opponent: null } });
+      expect(v.opponentResult).toBeNull();
+      expect(v.tapCheck?.key).toBe(again.match.mcq!.key);
+    }
+    // An answer sent for the first question does not count for this one.
+    expect(applyCommand(again, content, 0, wrong, again.match.mcq!.startedAt + 100).error).toBe('stale');
+    expect(again.faced).toBe((afterWrong.faced ?? 0) + 1);
   });
 });

@@ -27,7 +27,7 @@ export interface WeekGame {
   /** The world's published days in between, with their level. */
   world(tx: Db, from: string, to: string): Promise<WorldBeside[]>;
   /** Pure: whether a stored day still has the level of the world's. */
-  fits(content: object, world: WorldBeside): boolean;
+  fits(row: { content: object; contentVersion: number }, world: WorldBeside): boolean;
   /** Days for these dates, nearest first; fewer when nothing good is left. Long work: no transaction is open. `ahead`: how many of its days are stored already. */
   rows(market: string, days: readonly WorldBeside[], more: { today: string; avoid: ReadonlySet<string>; kept: NonNullable<NextStep['make']>['kept']; ahead: number }): Promise<MadeDay[]>;
   /** The days that may not be stored any more, read under the lock. */
@@ -66,14 +66,14 @@ export function createWeekFiller(g: WeekGame) {
   /** The dates that need a day, and how many are there. One whose world's day has another level by now is dropped and made anew. */
   async function look(tx: Db, market: string, today: string, ahead: number): Promise<{ missing: WorldBeside[]; ahead: number }> {
     const world = (await g.world(tx, addDays(today, 1), addDays(today, ahead))).filter((w) => isWeekday(w.day, g.weekday));
-    const stored = await tx<Array<{ day: string; content: object; out: boolean }>>`
-      SELECT day::text AS day, content, out_at IS NOT NULL AS out FROM daily_country_days WHERE game = ${g.game} AND market = ${market} AND day > ${today}::date FOR UPDATE`;
+    const stored = await tx<Array<{ day: string; content: object; contentVersion: number; out: boolean }>>`
+      SELECT day::text AS day, content, content_version::float8 AS "contentVersion", out_at IS NOT NULL AS out FROM daily_country_days WHERE game = ${g.game} AND market = ${market} AND day > ${today}::date FOR UPDATE`;
     const missing: WorldBeside[] = [];
     let there = 0;
     for (const w of world) {
       const row = stored.find((s) => s.day === w.day);
       if (row?.out) continue;
-      if (row && g.fits(row.content, w)) { there += 1; continue; }
+      if (row && g.fits(row, w)) { there += 1; continue; }
       if (row) await dropCountryDay(tx, { game: g.game, market, day: w.day });
       missing.push(w);
     }
@@ -84,7 +84,7 @@ export function createWeekFiller(g: WeekGame) {
     const added: string[] = [];
     for (const r of rows) {
       const beside = world.find((w) => w.day === r.day);
-      if (!beside || !g.fits(r.content, beside)) continue;
+      if (!beside || !g.fits(r, beside)) continue;
       const [ok] = await tx`
         INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES (${g.game}, ${market}, ${r.day}::date, ${r.number}, ${r.contentVersion}, ${tx.json(r.content as never)})
         ON CONFLICT DO NOTHING RETURNING 1`;

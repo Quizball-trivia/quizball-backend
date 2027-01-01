@@ -32,7 +32,7 @@ const placesSchema = z.number().int().min(0).max(5);
 const localContentTodayResponseSchema = z.object({
   country: z.string().nullable(),
   games: z.object({ moneyDrop: placesSchema, careerPath: placesSchema, missingXi: placesSchema, countdown: placesSchema }),
-  /** The dailies whose whole day is the country's own for whoever starts now ('grid-daily', 'tenable'). Missing: none. */
+  /** The dailies whose whole day is the country's own for whoever starts now ('grid-daily', 'tenable', 'football-race'). Missing: none. */
   days: z.array(z.string()).optional(),
   /** How many pairs of today's Played for Both are the country's own for whoever starts now. Missing: none. */
   pairs: z.number().int().min(1).max(3).optional(),

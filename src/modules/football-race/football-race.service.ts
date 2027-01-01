@@ -15,7 +15,7 @@ export type LeaderboardResponse = DailyLeaderboardResponse<LeaderboardEntry>;
 
 type Repo = Pick<FootballRaceRepo,
   'withTx' | 'lockDay' | 'dayVersion' | 'insertRun' | 'lockOwnRun' | 'runDay' | 'lockRun' | 'getRun' | 'saveState' | 'unrankClosedRun' | 'rebaseRun'
-  | 'isClosed' | 'rankOf' | 'leaderboard' | 'clock'>;
+  | 'takenOut' | 'isClosed' | 'rankOf' | 'leaderboard' | 'clock'>;
 
 export interface FootballRaceDeps {
   repo: Repo;
@@ -28,6 +28,7 @@ export interface FootballRaceDeps {
  * Football Horserace's daily race on the daily-game kit: the kit owns runs, ranking, corrections and guests; this game
  * owns its races. A stat's values leave the server only in the result of the pick that played it.
  */
+export type FootballRaceService = ReturnType<typeof createFootballRaceService>;
 export function createFootballRaceService(deps: FootballRaceDeps) {
   const core = createDailyService<RunState, FootballRaceRunRow, LeaderboardEntry, IndexedDay, PublicRunState>(
     {
@@ -74,7 +75,8 @@ export const footballRaceContent = createContentStore(
   { refreshMs: CONTENT_REFRESH_MS, now: () => Date.now(), log: logger },
 );
 
-export const footballRaceService = createFootballRaceService({
+/** The world's days. Players go through `footballRaceService` (football-race.countries.ts), which knows whose day they have. */
+export const worldFootballRaceService = createFootballRaceService({
   repo: footballRaceRepo,
   content: () => footballRaceContent.get(),
   contentStale: () => footballRaceContent.invalidate(),

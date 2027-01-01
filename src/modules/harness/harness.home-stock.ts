@@ -14,9 +14,9 @@ const DEFAULTS = { floor: 30, alarm: 10 };
 const PLACES_BEFORE = 1;
 
 /** Games whose whole day can be a country's. */
-const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe', 'shared-player': 'Played for Both', tenable: 'Top 10, once a week' };
+const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe', 'shared-player': 'Played for Both', tenable: 'Top 10, once a week', 'football-race': 'Horserace, once a week' };
 /** Of these a country has one day a week: a stored day lasts seven. */
-const WEEKLY: ReadonlySet<string> = new Set(['tenable']);
+const WEEKLY: ReadonlySet<string> = new Set(['tenable', 'football-race']);
 
 /** red: somebody has to order more. yellow: short, but nothing to order yet. grey: not switched on. */
 export type Light = 'green' | 'yellow' | 'red' | 'grey';

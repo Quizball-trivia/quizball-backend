@@ -20,7 +20,7 @@ export const seeds = { next: (): number => randomInt(0, 2 ** 32) };
 const filler = createWeekFiller({
   game: TENABLE_GAME, maker: TOP_TEN, weekday: WEDNESDAY, judged: true, markets,
   world: (tx, from, to) => tx<Array<{ day: string; level: string }>>`SELECT day::text AS day, list->>'tier' AS level FROM tenable_days WHERE day BETWEEN ${from}::date AND ${to}::date ORDER BY day`,
-  fits: (content, world) => (content as TenableList).tier === world.level,
+  fits: (row, world) => (row.content as TenableList).tier === world.level,
   async rows(market, days, { today, avoid, kept, ahead }) {
     const place = PLACES[market]!;
     if (ahead + (await freeAbout(sql, place, avoid)) < LEAST_WEEKS) return [];

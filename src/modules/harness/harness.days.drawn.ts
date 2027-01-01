@@ -18,6 +18,7 @@ import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
 import { buildCountryPairs } from './harness.days.pairs.countries.js';
+import { buildCountryRaces } from './harness.days.race.countries.js';
 import { TOP_TEN } from './harness.days.top10.js';
 import { buildCountryTop10 } from './harness.days.top10.countries.js';
 import { NEW_MAKERS } from './harness.days.new.js';
@@ -275,6 +276,13 @@ async function build(game: DrawnGame, by: string, now: Date = new Date()): Promi
     return days;
   }
   if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);
+  const days = await buildDrawn(game, by, now);
+  if (game === 'football-race') await buildCountryRaces(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for Horserace'));
+  return days;
+}
+
+/** A game whose days are drawn at random out of what is stored already. */
+async function buildDrawn(game: DrawnGame, by: string, now: Date): Promise<string[]> {
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     const missing = await missingNow(tx, game, now);

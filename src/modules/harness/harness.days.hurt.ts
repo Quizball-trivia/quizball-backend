@@ -7,6 +7,7 @@ import { factsInUse, type DayMaker, type Held } from './harness.days.facts.js';
 import { minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceReleases, raceWrongNow } from './harness.days.race.js';
 import { holdCountryPairs } from './harness.days.pairs.countries.js';
+import { holdCountryRaces } from './harness.days.race.countries.js';
 import { holdCountryTop10 } from './harness.days.top10.countries.js';
 import { ownGame } from './harness.days.own.js';
 import { firstOpenDay, georgiaDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
@@ -25,7 +26,7 @@ import { listInUse, listOf } from './harness.lists.js';
 // Who Am I? and Darts 501 have no maker here: their days keep everything but what is wrong (harness.days.own.ts). What only the
 // football database knows its machine says every night (harness.fact-days.ts).
 //
-// The countries' own days (Played for Both, Top 10) are looked at in the same night, under the same switch and after the same looks, but nobody
+// The countries' own days (Played for Both, Top 10, Horserace) are looked at in the same night, under the same switch and after the same looks, but nobody
 // has to ask: such a day is taken out or made anew at once, for the world's day stands behind it (holdCountryDays).
 //
 // `now` is given by tests only. Without it every step reads the clock itself, also inside the transaction that changes a
@@ -396,7 +397,7 @@ export const hurtDays = {
 
 /** The looks at the countries' days, in the same record as the games' but none of them: no game waits for one. */
 const COUNTRIES: ReadonlyArray<{ key: string; hold: (most: number, now?: Date) => Promise<{ days: number } | null> }> = [
-  { key: 'shared-player.countries', hold: holdCountryPairs }, { key: 'tenable.countries', hold: holdCountryTop10 },
+  { key: 'shared-player.countries', hold: holdCountryPairs }, { key: 'tenable.countries', hold: holdCountryTop10 }, { key: 'football-race.countries', hold: holdCountryRaces },
 ];
 async function countriesTonight(at: Date, now?: Date): Promise<void> {
   const seen = await looks(sql);

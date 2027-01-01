@@ -167,5 +167,20 @@ describe("a seat's own answer result before the reveal", () => {
     expect(toldOf(afterRight, 1, { type: 'answer', key, index: right })).toEqual({ right: true, ms: 500 });
     expect(toldOf(afterRight, 1, { type: 'answer', key: key + 1, index: right })).toBeNull();
     expect(toldOf(afterRight, 0, { type: 'skip', seq: 1 })).toBeNull();
+    // Nobody right: one more question, hidden from both seats as the first was, and both questions count as faced.
+    const wrong = { type: 'answer' as const, key, index: (right + 1) % 4 };
+    let again = applyCommand(afterWrong, content, 0, wrong, at + 100).state;
+    expect(again.match.battleStep).toBe('mcqReveal');
+    again = tick(again, content, again.deadline);
+    expect(again.match.mcq).toMatchObject({ extra: true });
+    for (const seat of [0, 1]) {
+      const v = viewOf(again, content, seat, 'en');
+      expect(v.match.mcq).toMatchObject({ extra: true, question: { correctIndex: HIDDEN_ANSWER }, answers: { player: null, opponent: null } });
+      expect(v.opponentResult).toBeNull();
+      expect(v.tapCheck?.key).toBe(again.match.mcq!.key);
+    }
+    // An answer sent for the first question does not count for this one.
+    expect(applyCommand(again, content, 0, wrong, again.match.mcq!.startedAt + 100).error).toBe('stale');
+    expect(again.faced).toBe((afterWrong.faced ?? 0) + 1);
   });
 });

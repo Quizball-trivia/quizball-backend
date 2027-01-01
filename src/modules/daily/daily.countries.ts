@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { NotFoundError } from '../../core/errors.js';
+import { AppError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { countryDailySwitches } from './daily.countries.settings.js';
@@ -282,10 +282,10 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
   return {
     named,
     async start(player: DailyPlayer, { day, contentVersion, country, locale }: { day: string; contentVersion?: number; country?: string; locale?: string }, home: () => string | null): Promise<WithCountry<Run>> {
+      // The list of days a client has seen is the world's, so that is the version it can name. Any other one is of what it has on screen.
+      const ownVersion = async () => (contentVersion !== undefined && (await game.world.boards()).days[day] !== contentVersion ? contentVersion : undefined);
       const go = async (market: string) => {
-        // The list of days a client has seen is the world's, so that is the version it can name.
-        const seen = market !== WORLD && contentVersion !== undefined && (await game.world.boards()).days[day] === contentVersion ? undefined : contentVersion;
-        const run = await game.start(days.of(market), day, player, seen, locale);
+        const run = await game.start(days.of(market), day, player, market === WORLD ? contentVersion : await ownVersion(), locale);
         if (market !== WORLD || days.on()) days.remember(run.run.id, market);
         return named(run, market);
       };
@@ -300,7 +300,11 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
         if (begun !== null || market === WORLD) throw error;
         // Taken out or changed a moment ago: this server did not know it yet, and the next request will.
         days.refresh();
-        if (!(error instanceof NotFoundError)) throw error;
+        const madeAnew = error instanceof AppError && error.message === 'content_changed' && (await ownVersion()) === undefined;
+        if (!madeAnew && !(error instanceof NotFoundError)) throw error;
+        // Made anew: the player has not seen the old one, so they get the new one of the same country.
+        const fresh = madeAnew && (await days.decide({ player, day, home, asked: country })).market === market ? await go(market).catch(() => null) : null;
+        if (fresh) return fresh;
         // The world's day can have been changed in the same moment; its service reads it again when it notices.
         return go(WORLD).catch(() => go(WORLD));
       }

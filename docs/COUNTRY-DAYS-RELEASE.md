@@ -14,7 +14,10 @@ player's country if there is one, else the world's. The run keeps it to the end,
 - **What is not promised:** the world's board is given without a look at who met it online, as it always was. So a player can see a
   board again: one who met both the country's and the world's, or one who opens a link to the world's.
 - A table or a review asked for under a country's name is that country's, also after a switch-off, or "not available" (never kept by
-  the CDN). It is never the world's under a country's address.
+  the CDN). It is never the world's under a country's address. When a read of the days fails, a server goes on with the copy it has, which was right
+  when it was read, and the CDN may keep an answer made from it.
+- After a switch-off a shared link gives somebody new the world's day; who has begun the country's goes on with it.
+- A server remembers for up to five minutes that no country ever had a day. That hides nothing: days are made only for later dates, and it forgets this when it sees the switch.
 - While everything is off, no country's day is read or waited for, and every answer looks as it did before.
 
 ## Order
@@ -62,7 +65,7 @@ the world's board and who has begun plays on. HQ's log says so. A board the new 
 
 ## Take one day out
 
-An opened day is never changed. Taken out, nobody new gets it from that moment on, on any server, and who has begun plays on. It is a production write: the owner's yes first.
+An opened day is never changed, nor one that somebody has a run of, whatever the clock says: the database refuses it. Taken out, nobody new gets it from that moment on, on any server, and who has begun plays on. It is a production write: the owner's yes first.
 
 ```sql
 UPDATE public.daily_country_days SET out_at = now() WHERE game = 'grid-daily' AND market = 'tr' AND day = '2027-01-10' AND out_at IS NULL;

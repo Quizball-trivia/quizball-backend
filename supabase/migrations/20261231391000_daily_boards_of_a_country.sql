@@ -19,14 +19,17 @@ CREATE OR REPLACE VIEW public.grid_daily_boards WITH (security_invoker = true) A
 REVOKE ALL ON public.grid_daily_boards FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON public.grid_daily_boards TO service_role;
 
--- As in 20261231180000; but a day that is only reserved was never shown to anybody, so it can still be dropped after its date.
+-- As in 20261231180000, and three things more. A day that is only reserved was never shown to anybody, so it can still be dropped after its
+-- date. The clock is read when the row is held, not when the transaction began: one begun before midnight must not take a day that is
+-- played by now for one that is still to come. And a day somebody has a run of stays whatever the clock says.
 CREATE OR REPLACE FUNCTION public.daily_country_day_stays() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
-  today date := (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
+  begun boolean := OLD.day <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;
 BEGIN
-  IF OLD.day <= today AND NOT (TG_OP = 'DELETE' AND OLD.content ? 'reserved') AND (TG_OP = 'DELETE'
-      OR (NEW.game, NEW.market, NEW.day, NEW.number, NEW.content_version, NEW.content) IS DISTINCT FROM (OLD.game, OLD.market, OLD.day, OLD.number, OLD.content_version, OLD.content)) THEN
-    RAISE EXCEPTION 'The day % of % for % has opened and stays as it is; take it out instead', OLD.day, OLD.game, OLD.market;
-  END IF;
+  IF TG_OP = 'DELETE' AND OLD.content ? 'reserved' THEN RETURN OLD; END IF;
+  IF TG_OP = 'UPDATE' AND (NEW.game, NEW.market, NEW.day, NEW.number, NEW.content_version, NEW.content) IS NOT DISTINCT FROM (OLD.game, OLD.market, OLD.day, OLD.number, OLD.content_version, OLD.content) THEN RETURN NEW; END IF;
+  -- The runs of 'grid-daily' stand in public.grid_daily_runs, and so in every game with countries' days.
+  IF NOT begun THEN EXECUTE format('SELECT EXISTS (SELECT 1 FROM public.%I WHERE market = $1 AND day = $2)', replace(OLD.game, '-', '_') || '_runs') INTO begun USING OLD.market, OLD.day; END IF;
+  IF begun THEN RAISE EXCEPTION 'The day % of % for % has opened and stays as it is; take it out instead', OLD.day, OLD.game, OLD.market; END IF;
   RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
 END $$;

@@ -8,17 +8,27 @@ import { sql } from '../../db/index.js';
 type Db = typeof sql;
 export interface CountryDayKey { game: string; market: string; day: string }
 
+/**
+ * Whether a day may no longer be changed or deleted: it has opened, or somebody has a run of it. Asked only while its row is held, and in a statement
+ * of its own: a start holds the row until its run is written, and the clock of a transaction stands still from its first statement on.
+ */
+export async function hasOpened(tx: Db, { game, market, day }: CountryDayKey): Promise<boolean> {
+  const [row] = await tx<Array<{ opened: boolean }>>`
+    SELECT ${day}::date <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+           OR EXISTS (SELECT 1 FROM ${tx(`${game.replaceAll('-', '_')}_runs`)} WHERE market = ${market} AND day = ${day}::date) AS opened`;
+  return row!.opened;
+}
+
 /** In the transaction that found it out. Null: it is not there, or was taken out before. */
 export async function takeOutCountryDay(tx: Db, { game, market, day }: CountryDayKey, why: string): Promise<'out' | 'again' | null> {
-  const [row] = await tx<Array<{ opened: boolean }>>`
-    SELECT day <= (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AS opened FROM daily_country_days
-     WHERE game = ${game} AND market = ${market} AND day = ${day}::date AND out_at IS NULL FOR UPDATE`;
-  if (!row) return null;
-  if (row.opened) await tx`UPDATE daily_country_days SET out_at = now() WHERE game = ${game} AND market = ${market} AND day = ${day}::date`;
+  const [held] = await tx`SELECT 1 FROM daily_country_days WHERE game = ${game} AND market = ${market} AND day = ${day}::date AND out_at IS NULL FOR UPDATE`;
+  if (!held) return null;
+  const opened = await hasOpened(tx, { game, market, day });
+  if (opened) await tx`UPDATE daily_country_days SET out_at = now() WHERE game = ${game} AND market = ${market} AND day = ${day}::date`;
   else await tx`DELETE FROM daily_country_days WHERE game = ${game} AND market = ${market} AND day = ${day}::date`;
-  const what = row.opened ? 'was taken out: who starts it now gets the world\'s day' : 'is made anew before it opens';
+  const what = opened ? 'was taken out: who starts it now gets the world\'s day' : 'is made anew before it opens';
   await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'warn', ${`${game}, ${market.toUpperCase()}: the country's day of ${day} ${what}. ${why}`.slice(0, 1000)})`;
-  return row.opened ? 'out' : 'again';
+  return opened ? 'out' : 'again';
 }
 
 /** How a report names a part of a country's day: HQ's own days are `day:part`. */

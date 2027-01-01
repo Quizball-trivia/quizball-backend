@@ -702,6 +702,14 @@ export const wlLiveEngineInternals = {
     }));
   },
 
+  /** The clip a show question's reveal opens with, if it has one. */
+  async clipOf(questionId: string): Promise<unknown> {
+    const [row] = await sql<Array<{ clip: unknown }>>`
+      SELECT evaluation->'clip' AS clip FROM wl_questions WHERE question_id = ${questionId}
+    `;
+    return row?.clip ?? null;
+  },
+
   async kindOf(questionId: string): Promise<WlRoundKind> {
     const [row] = await sql<Array<{ kind: WlRoundKind }>>`
       SELECT kind FROM wl_questions WHERE question_id = ${questionId}
@@ -824,14 +832,21 @@ export function matchesAccepted(guess: unknown, evaluation: Record<string, unkno
   // localized display answers are always valid guesses too (same rule as the
   // possession clue handler and daily challenges).
   const accepted = mergeLocalizedAcceptedAnswers(listed, evaluation['display_answer'] as Json);
-  const normalized = normalizeGuess(guess);
-  const targets = accepted.map(normalizeGuess);
-  if (targets.includes(normalized)) return true;
+  const normalized = normalizeGuess(plainNumbers(guess));
+  // Another number is never the answer: "1966" is no near miss for "1986", nor "12" the same as "1.2".
+  const said = digitsOf(guess);
+  const near = accepted.filter((a) => said === '' || digitsOf(a) === '' || digitsOf(a) === said);
+  if (near.some((a) => normalizeGuess(plainNumbers(a)) === normalized)) return true;
   // Then as every other game reads a name (name-reader.ts); a slip is never another known footballer's name.
   const names = currentFootballerNames();
-  if (namesFootballer(guess, accepted, names)) return true;
-  return targets.some((target) => withinTypoDistance(normalized, target)) && !namesSomeoneElseThan(names, guess, () => accepted);
+  if (namesFootballer(guess, near, names)) return true;
+  return near.some((a) => withinTypoDistance(normalized, normalizeGuess(plainNumbers(a)))) && !namesSomeoneElseThan(names, guess, () => accepted);
 }
+
+/** "7,400" and "7 400" as 7400, full-width digits as plain ones. */
+const plainNumbers = (text: string) => text.normalize('NFKC').replace(/(?<=\d)[,.\s](?=\d{3}(?!\d))/g, '');
+/** The numbers in a text, in order. */
+const digitsOf = (text: string) => (plainNumbers(text).match(/\d+/g) ?? []).join(' ');
 
 /** Typos must not cost the answer (playtest ask): small edit-distance budget,
  *  scaled to length so short forms ("son", "cr7", "kdb") stay exact-only. */
@@ -1193,7 +1208,9 @@ export async function wlAcceptAnswer(input: {
   }
   // One-tap kinds: the right option comes back with the accepted answer (as in Ranked), so the client can light it up
   // at once. Only after this player's answer is locked in; nothing about it reaches a player who has not answered.
+  // A question with a clip keeps it until the clip has played.
   const correctId = (content.kind === 'mcq' || content.kind === 'true_false') && content.evaluation
+    && !(content.evaluation as Record<string, unknown>)['clip']
     && typeof (content.evaluation as Record<string, unknown>)['correct_id'] === 'string'
     ? { correct_id: (content.evaluation as Record<string, unknown>)['correct_id'] as string }
     : {};

@@ -4,7 +4,8 @@
  * question is answered with ONE tap, so the live engine scores it as a
  * multiple-choice (or true/false) question: answer === correct option id.
  * The `show` block only tells the client how to present it (zoom-out,
- * crest/kit evolution, odd one out, fake fact).
+ * crest/kit evolution, odd one out, fake fact). A `typed` question has one
+ * right answer, written by the player, and is scored like a career path.
  *
  * Packs live in the wl_show_packs table (see ./index.ts), never in this
  * public repo; this schema validates them on load and in the loader script.
@@ -13,9 +14,10 @@
 import { createHash } from 'node:crypto';
 import { ANSWER_KINDS } from '../../sky-shot/sky-shot.rules.js';
 import { z, type ZodIssue } from 'zod';
+import { WL_CLIP_MAX_S } from '../wl-rules.js';
 import type { SlotInsert } from '../wl-seeder.js';
 
-export const SHOW_KINDS = ['true_false', 'mcq', 'zoom_out', 'evolution', 'odd_one_out', 'fake_fact', 'put_in_order', 'career_path', 'who_am_i', 'sky_shot'] as const;
+export const SHOW_KINDS = ['true_false', 'mcq', 'zoom_out', 'evolution', 'odd_one_out', 'fake_fact', 'put_in_order', 'career_path', 'who_am_i', 'sky_shot', 'typed'] as const;
 /** Weekend League kinds a show can play: the question is a Weekend League question copied as the engine plays it
  *  (payload + evaluation), not a hand-written one-tap question. */
 export const SHOW_WL_KINDS = new Set<string>(['put_in_order', 'career_path', 'who_am_i']);
@@ -41,8 +43,24 @@ const option = z.object({
   image: image.optional(),
 });
 
+/** A few seconds of an old episode, played at the reveal before the right answer lights up. */
+const clip = z.object({
+  /** A YouTube video id. */
+  youtube: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional(),
+  /** Or a video file. */
+  url: z.string().trim().regex(/^https:\/\/[^\s/.]+(\.[^\s/.]+)+\/\S+$/).optional(),
+  /** Seconds into the video. */
+  start: z.number().min(0),
+  end: z.number().min(0),
+}).refine((c) => (c.youtube == null) !== (c.url == null), 'clip needs exactly one of youtube / url')
+  .refine((c) => c.end > c.start && c.end - c.start <= WL_CLIP_MAX_S, `a clip runs for up to ${WL_CLIP_MAX_S} seconds`);
+
 const question = z.object({
   prompt: text,
+  /** Secret until the reveal: it gives the answer away. */
+  clip: clip.optional(),
+  /** typed: every accepted spelling, and the answer as the reveal writes it. */
+  answer: z.object({ accepted: z.array(z.string().trim().min(1).max(120)).min(1).max(60), display: text }).optional(),
   /** Omitted for true_false (the answer ids are 'true' / 'false'). */
   options: z.array(option).min(2).max(6).optional(),
   /** The correct option id ('true' / 'false' for true_false; the FAKE statement for fake_fact). */
@@ -101,6 +119,11 @@ export const showPackSchema = z.object({
     const at = (msg: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, message: `round ${ri + 1} q${qi + 1}: ${msg}`, path: ['rounds', ri, 'questions', qi] });
     if (r.kind === 'sky_shot') {
       if (!q.sky) at('sky_shot needs sky.answers');
+      if (q.clip) at('sky_shot has many right answers and takes no clip');
+      return;
+    }
+    if (r.kind === 'typed') {
+      if (!q.answer) at('typed needs answer.accepted and answer.display');
       return;
     }
     if (SHOW_WL_KINDS.has(r.kind)) {
@@ -175,6 +198,9 @@ export function showPackSlots(pack: ShowPack): SlotInsert[] {
     r.questions.forEach((q, questionIndex) => {
       const show: Record<string, unknown> = { kind: r.kind };
       if (r.title) show['round_title'] = i18n(r.title);
+      // Players are told only THAT a clip comes (the verdict waits for it); which one rides with the answer key.
+      if (q.clip) show['clip'] = true;
+      const clipKey = q.clip ? { clip: q.clip } : {};
       if (r.kind === 'sky_shot' && q.sky) {
         slots.push({
           gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,
@@ -193,8 +219,18 @@ export function showPackSlots(pack: ShowPack): SlotInsert[] {
           gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,
           kind: r.kind as SlotInsert['kind'],
           payload: { ...q.wl.payload, show },
-          evaluation: q.wl.evaluation,
+          evaluation: { ...q.wl.evaluation, ...clipKey },
           sourceQuestionId: q.wl.source_question_id ?? null,
+        });
+        return;
+      }
+      if (r.kind === 'typed' && q.answer) {
+        slots.push({
+          gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,
+          kind: 'career_path',
+          payload: { prompt: i18n(q.prompt), image: img(q.image), show },
+          evaluation: { accepted_answers: q.answer.accepted, display_answer: i18n(q.answer.display), ...clipKey },
+          sourceQuestionId: null,
         });
         return;
       }
@@ -209,7 +245,7 @@ export function showPackSlots(pack: ShowPack): SlotInsert[] {
         gameIndex: 0, roundIndex, questionIndex, reserveOrdinal: 0,
         kind: r.kind === 'true_false' ? 'true_false' : 'mcq',
         payload,
-        evaluation: { correct_id: q.correct },
+        evaluation: { correct_id: q.correct, ...clipKey },
         sourceQuestionId: null,
       });
     });

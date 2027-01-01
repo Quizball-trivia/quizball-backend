@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { redactedIssues, showPackHash, showPackLayout, showPackSchema, showPackSlots } from '../../src/modules/weekend-league/show-packs/show-pack.js';
-import { wlNextSlot, wlSlotSequence } from '../../src/modules/weekend-league/wl-live-engine.js';
+import { matchesAccepted, wlNextSlot, wlSlotSequence } from '../../src/modules/weekend-league/wl-live-engine.js';
+import { WL_CLIP_ANSWER_HOLD_MS, WL_CLIP_LOAD_MS, wlClipRevealHoldMs } from '../../src/modules/weekend-league/wl-rules.js';
 import { wlShowLayoutOf } from '../../src/modules/weekend-league/wl-config.js';
 
 const opts = (...ids: string[]) => ids.map((id) => ({ id, text: { ka: `ვარიანტი ${id}` } }));
@@ -107,5 +108,62 @@ describe('show pack native kinds', () => {
       const pack = { ...base, rounds: [{ kind, questions: [{ prompt: { ka: 'ა' }, wl: { payload: {}, evaluation: {} } }] }] };
       expect(showPackSchema.safeParse(pack).success).toBe(false);
     }
+  });
+
+  it('keeps a clip with the answer key, never in what players get before the reveal', () => {
+    const clip = { youtube: 'Vu-N7uoVY6U', start: 120, end: 138 };
+    const withClip = structuredClone(pack) as any;
+    withClip.rounds[0].questions[0].clip = clip;
+    const [first, second] = showPackSlots(showPackSchema.parse(withClip));
+    expect(first!.evaluation).toEqual({ correct_id: 'false', clip });
+    expect(JSON.stringify(first!.payload)).not.toContain(clip.youtube);
+    expect(first!.payload['show']).toMatchObject({ clip: true });
+    expect(second!.evaluation).toEqual({ correct_id: 'true' });
+    expect((second!.payload['show'] as any).clip).toBeUndefined();
+  });
+
+  it('refuses a clip that is too long, runs backwards, has two sources, or sits on a rare-answer question', () => {
+    const ok = (clip: unknown) => {
+      const p = structuredClone(pack) as any;
+      p.rounds[0].questions[0].clip = clip;
+      return showPackSchema.safeParse(p).success;
+    };
+    expect(ok({ youtube: 'Vu-N7uoVY6U', start: 0, end: 40 })).toBe(true);
+    expect(ok({ url: 'https://example.com/a.mp4', start: 0, end: 12.5 })).toBe(true);
+    expect(ok({ youtube: 'Vu-N7uoVY6U', start: 0, end: 41 })).toBe(false);
+    expect(ok({ url: 'https://example.com/a.mp4', start: 0, end: 5 })).toBe(true);
+    for (const url of ['https:///', 'https:///a.mp4', 'https://a.mp4', 'http://example.com/a.mp4']) expect(ok({ url, start: 0, end: 5 }), url).toBe(false);
+    expect(ok({ youtube: 'Vu-N7uoVY6U', start: 9, end: 3 })).toBe(false);
+    expect(ok({ youtube: 'Vu-N7uoVY6U', url: 'https://example.com/a.mp4', start: 0, end: 5 })).toBe(false);
+    expect(ok({ start: 0, end: 5 })).toBe(false);
+    const sky = { ...pack, rounds: [{ kind: 'sky_shot', questions: [{
+      prompt: { ka: 'კითხვა' }, clip: { youtube: 'Vu-N7uoVY6U', start: 0, end: 5 },
+      sky: { answers: ['ა', 'ბ', 'გ'].map((ka) => ({ n: { ka }, t: 0 })) },
+    }] }] };
+    expect(showPackSchema.safeParse(sky).success).toBe(false);
+  });
+
+  it('plays a typed question as a typed name, scored against its accepted spellings', () => {
+    const typed = { ...pack, rounds: [{ kind: 'typed', questions: [
+      { prompt: { ka: 'რამდენი კლუბი?' }, answer: { accepted: ['12', 'თორმეტი', '12 კლუბს'], display: { ka: '12 კლუბი', en: '12 clubs' } } },
+    ] }] };
+    const [slot] = showPackSlots(showPackSchema.parse(typed));
+    expect(slot!.kind).toBe('career_path');
+    expect(slot!.payload).toMatchObject({ prompt: { ka: 'რამდენი კლუბი?' }, show: { kind: 'typed' } });
+    for (const right of ['12', 'თორმეტი', ' 12 კლუბს ', '12 კლუბი']) expect(matchesAccepted(right, slot!.evaluation)).toBe(true);
+    for (const slip of ['12 კლუბო', '12 clubz']) expect(matchesAccepted(slip, slot!.evaluation)).toBe(true);
+    for (const wrong of ['13', '120', 'ორი', '', '13 კლუბს', '13 კლუბი', '120 clubs', '1 კლუბი', 'კლუბი', 'clubs']) expect(matchesAccepted(wrong, slot!.evaluation)).toBe(false);
+    const only = (answer: string) => ({ accepted_answers: [answer], display_answer: { ka: answer, en: answer } });
+    for (const [answer, guess, ok] of [['1.2', '1.2', true], ['1.2', '12', false], ['4-3', '4:3', true], ['4-3', '43', false], ['7400', '7,400', true], ['7400', '7 400', true], ['7400', '740', false], ['12', '１2', true], ['7 400 km', '7 400 kn', true]] as const) {
+      expect(matchesAccepted(guess, only(answer)), `${guess} for ${answer}`).toBe(ok);
+    }
+    const missing = structuredClone(typed) as any;
+    delete missing.rounds[0].questions[0].answer;
+    expect(showPackSchema.safeParse(missing).success).toBe(false);
+  });
+
+  it('holds the next question until the clip has played and the answer was read', () => {
+    expect(wlClipRevealHoldMs({ start: 10, end: 28 })).toBe(18_000 + WL_CLIP_LOAD_MS + WL_CLIP_ANSWER_HOLD_MS);
+    for (const none of [null, undefined, {}, { start: 5, end: 5 }, { start: 9, end: 1 }]) expect(wlClipRevealHoldMs(none)).toBe(0);
   });
 });

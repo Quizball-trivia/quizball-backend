@@ -275,6 +275,31 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       } finally { await change(boards.tr, Number(old!.version)); forget(); }
     });
 
+    it('begun on another server on the day made anew, while this one still knows the old one: a reload, a start and a move all find the run', async () => {
+      const ana = await member('TR');
+      let { body } = await start(ana);
+      const run = body.run.id as string;
+      const [old] = await db.sql<Array<{ version: string }>>`SELECT content_version::text AS version FROM daily_country_days WHERE market = 'tr' AND day = ${TODAY}`;
+      /** As the other server left it: the day and the run in a version this one has not read. */
+      const elsewhere = (version: number) => write(async (tx) => {
+        await tx`UPDATE daily_country_days SET content_version = ${version}, updated_at = clock_timestamp() WHERE market = 'tr' AND day = ${TODAY}`;
+        await tx`UPDATE grid_daily_runs SET content_version = ${version} WHERE id = ${run}`;
+      });
+      try {
+        await elsewhere(911);
+        expect((await request(app).get('/g/current').set(ana).query({ day: TODAY })).body).toMatchObject({ country: 'tr', run: { id: run } });
+        await elsewhere(912);
+        const again = await start(ana);
+        expect([again.status, again.body.country, again.body.run?.id]).toEqual([200, 'tr', run]);
+        await elsewhere(913);
+        const kick = await move(ana, 'kickoff', { runId: run, version: again.body.run.version });
+        expect([kick.status, kick.body.country]).toEqual([200, 'tr']);
+        // A page that names a version of its own is told, as ever.
+        await elsewhere(914);
+        expect((await start(ana, { contentVersion: 913 })).status).toBe(409);
+      } finally { await elsewhere(Number(old!.version)); forget(); }
+    });
+
     describe('midnight in the middle of a take-out', () => {
       // A clock of its own for this database: it says what this test wants, also inside a transaction that began before.
       const night = postgres(process.env.DATABASE_URL!, { max: 4, onnotice: () => undefined, connection: { search_path: 'zorq, pg_catalog, public' } as never });
@@ -527,6 +552,32 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect(now.slice(0, 2).map((d) => [d.day, d.reserved])).toEqual([[day(1), false], [day(2), false]]);
       await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
     });
+
+    it('a board somebody switches off between the check and the publishing is not published', async () => {
+      const [off, slow, ...boards] = await many(14);
+      await storeCountry('tr', day(1), off!, 900, { reserved: 'zorq-dead' }); await storeCountry('tr', day(2), slow!, 901, { reserved: 'zorq-dead' });
+      const disable = (b: Board) => write((tx) => tx`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor) VALUES (${RELEASE}, ${b.id}, 'disable', 'zorq', 'test')`);
+      await disable(off!);
+      const own = postgres(process.env.DATABASE_URL!, { max: 4, onnotice: () => undefined });
+      const [older, holds] = [await own.reserve(), await own.reserve()];
+      try {
+        // The filler waits for every transaction older than its take-over. This one gives the time to hold the day it will want to drop.
+        await older`BEGIN`; await older`SELECT 1 FROM grid_daily_days LIMIT 1`;
+        const filling = buildCountryGridDays('test');
+        await vi.waitFor(async () => expect((await own`SELECT content->>'reserved' AS by FROM daily_country_days WHERE day = ${day(1)}`)[0]!.by).not.toBe('zorq-dead'), { timeout: 5_000 });
+        await holds`BEGIN`; await holds`SELECT 1 FROM daily_country_days WHERE day = ${day(1)} FOR UPDATE`;
+        await older`COMMIT`;
+        await vi.waitFor(async () => expect((await own`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 8_000 });
+        // It has looked at the second day, and stands at the first.
+        await disable(slow!);
+        await holds`COMMIT`;
+        await filling;
+        const ids = (await days()).map((d) => d.id);
+        for (const b of [off, slow]) expect(ids).not.toContain(b!.id);
+        expect((await days()).every((d) => !d.reserved)).toBe(true);
+        expect(ids.some((id) => boards.some((b) => b.id === id))).toBe(true);
+      } finally { older.release(); holds.release(); await own.end(); await write((tx) => tx`DELETE FROM football_grid_content_quarantines`); }
+    }, 30_000);
 
     it('a board that turns out wrong after it was stored: a coming day gets another one by itself, an opened one is taken out', async () => {
       const boards = await many(12);

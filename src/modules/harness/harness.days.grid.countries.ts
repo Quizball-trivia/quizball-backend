@@ -82,6 +82,8 @@ async function reserve(token: string, now: Date): Promise<number> {
 
 /** Of a day `d`: it has begun by now, whenever this transaction did. */
 const OPENED = (tx: Db) => tx`d.day <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date`;
+/** Of a day `d`: nobody has switched its board off, and the answers in use fill it. */
+const PLAYABLE = (tx: Db) => tx`EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id::text = d.content->>'boardId' AND ${NOT_OFF(tx)} AND ${DEALABLE(tx)})`;
 
 /** Publishes the reserved days no live match stands on and drops the others. */
 async function settle(token: string, now: Date): Promise<{ published: Array<{ market: string; day: string }>; dropped: number; waiting: boolean }> {
@@ -105,12 +107,15 @@ async function settle(token: string, now: Date): Promise<{ published: Array<{ ma
     const dropped = await tx`
       DELETE FROM daily_country_days d WHERE d.game = ${GRID_DAILY_GAME} AND d.content->>'reserved' = ${token}
          AND (d.market <> ALL(${tx.array(on)}::text[]) OR ${OPENED(tx)}
-           OR NOT EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id::text = d.content->>'boardId' AND ${NOT_OFF(tx)} AND ${DEALABLE(tx)})
+           OR NOT ${PLAYABLE(tx)}
            OR NOT EXISTS (SELECT 1 FROM grid_daily_days w WHERE w.day = d.day AND NOT jsonb_exists(w.board, 'reserved')) OR EXISTS (
            SELECT 1 FROM football_grid_matches m JOIN football_grid_boards mb ON mb.id = m.board_id WHERE m.phase <> 'terminal' AND mb.canonical_checksum = d.content->>'checksum'))`;
+    // Asked again by the very statement that publishes: whoever switches a board off takes no lock of this, and can do it between the two.
     const published = await tx<Array<{ market: string; day: string }>>`
-      UPDATE daily_country_days SET content = content - 'reserved' WHERE game = ${GRID_DAILY_GAME} AND content->>'reserved' = ${token} RETURNING market, day::text AS day`;
-    return { published: [...published], dropped: dropped.count, waiting: false };
+      UPDATE daily_country_days d SET content = content - 'reserved' WHERE d.game = ${GRID_DAILY_GAME} AND d.content->>'reserved' = ${token} AND ${PLAYABLE(tx)}
+      RETURNING market, day::text AS day`;
+    const late = await tx`DELETE FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND content->>'reserved' = ${token}`;
+    return { published: [...published], dropped: dropped.count + late.count, waiting: false };
   }) as Promise<{ published: Array<{ market: string; day: string }>; dropped: number; waiting: boolean }>;
 }
 

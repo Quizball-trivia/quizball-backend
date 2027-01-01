@@ -274,8 +274,7 @@ page (their questions may then come on any day), or wait until the last of these
 ```sql
 SELECT k.id, k.country, k.title ->> 'en' AS title, max(o.play_day) AS last_day FROM harness.local_campaigns k JOIN harness.local_desk_orders o ON o.campaign_id = k.id
  WHERE k.stopped_at IS NULL GROUP BY k.id HAVING max(o.play_day) > (now() AT TIME ZONE 'UTC')::date;
-
-**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231390900_local_campaigns_rollback.sql` before that of `390800`.
+```
 
 ## Kick Off categories of one country
 

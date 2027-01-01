@@ -23,10 +23,10 @@ export type TopicsFile = z.infer<typeof topicsFileSchema>;
 
 /** Adds what is not there, and puts a topic nobody said yes to as the file has it. Numbers are told apart as Kick Off compares questions. */
 export async function loadTopics(tx: Sql, file: TopicsFile, only?: string): Promise<Array<{ slug: string; topic: 'new' | 'as the file has it' | 'shown to somebody or begun, left as it is'; added: number; there: number }>> {
-  if (only && !file.topics.some((t) => t.slug === only)) throw new Error(`${only} is not in the file`);
+  if (only !== undefined && !file.topics.some((t) => t.slug === only)) throw new Error(`${only} is not in the file`);
   await locks(tx);
   const out = [];
-  for (const t of file.topics.filter((x) => !only || x.slug === only)) {
+  for (const t of file.topics.filter((x) => only === undefined || x.slug === only)) {
     const [had] = await tx<Array<{ id: string; free: boolean }>>`
       SELECT id, state = 'ready' AND NOT EXISTS (SELECT 1 FROM harness.local_desk_ideas i WHERE i.kind = 'topic' AND i.status = 'new' AND i.plan ->> 'topicId' = t.id::text) AS free
         FROM harness.local_topics t WHERE slug = ${t.slug} FOR UPDATE`;

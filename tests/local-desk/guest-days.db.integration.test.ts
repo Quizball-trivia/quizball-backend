@@ -291,6 +291,7 @@ const PICTURE = { image: { url: 'https://example.invalid/tarnwick.png', width: 6
     await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, x FROM unnest(${sql.array(all.slice(54))}::uuid[]) x`;
     await read();
     const again = ((await daily.getChallengeSession(user, 'moneyDrop', 'ka')) as unknown as { questions: Array<{ id: string }> }).questions.map((q) => q.id);
+    expect(again).toHaveLength(GAMES.moneyDrop.count);
     expect(again.every((id) => all.slice(54).includes(id))).toBe(true);
   });
 

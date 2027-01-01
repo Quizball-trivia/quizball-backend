@@ -168,6 +168,8 @@ BEGIN
   IF it.id IS NULL OR it.stage <> 'approved' OR it.version IS DISTINCT FROM p_version THEN RETURN; END IF;
   SELECT * INTO b FROM harness.briefs WHERE id = it.brief_id;
   v_local := b.local_game IS NOT NULL;
+  -- Held to the end, as the new question holds it anyway: a yes that makes this category a topic comes before the look below, or after the question.
+  PERFORM 1 FROM public.categories c WHERE c.id = it.category_id FOR KEY SHARE;
   v_topic := NOT v_local AND harness.is_local_topic(it.category_id);
   -- Questions are released as drafts now: one for a country has no place to wait among those. It stays as it is, says why, and
   -- goes in by itself when they are released again.

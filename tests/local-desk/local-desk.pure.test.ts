@@ -116,6 +116,10 @@ describe('the day of a campaign', () => {
     title: { en: 'Derby week', ka: 'კვირა' }, why: { en: 'It is near.', ka: 'ახლოსაა.' }, examples: [{ en: 'a', ka: 'ა' }, { en: 'b', ka: 'ბ' }],
   });
   const takes = (event: Record<string, unknown>) => deskIdeaPlanSchema.safeParse(plan(event)).success;
+  it('has its play days inside its own days', () => {
+    expect(deskIdeaPlanSchema.safeParse({ ...plan({}), ends: '2027-01-15' }).success).toBe(false);
+    expect(deskIdeaPlanSchema.safeParse({ ...plan({}), starts: '2027-01-16' }).success).toBe(false);
+  });
   it('a match needs two pages of two websites, what is remembered one', () => {
     expect(takes({})).toBe(true);
     expect(takes({ past: true, also: undefined })).toBe(true);

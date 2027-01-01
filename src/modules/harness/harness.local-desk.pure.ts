@@ -177,7 +177,7 @@ const campaignPlanSchema = z.object({
   event: eventSchema,
   days: z.array(z.object({ day, game: z.enum(Object.keys(DESK_MAKERS) as [OrderableGame, ...OrderableGame[]]), count: z.number().int().min(1).max(3), difficulty: z.enum(['easy', 'medium', 'mixed']), topic: line(250) })).min(2).max(6),
   clubs: z.array(line(80)).max(4).default([]), title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
-});
+}).refine((p) => p.days.every((d) => d.day >= p.starts && d.day <= p.ends), 'a day outside the campaign');
 /** A Kick Off topic for one country, from the prepared list (harness.local_topics). `back`: one that was switched off before, with its old questions. */
 const topicPlanSchema = z.object({
   kind: z.literal('topic'), country: z.string().regex(/^[a-z]{2,8}$/), topicId: z.string().uuid(), back: z.boolean(), title: inBoth(120), why: inBoth(600), imageUrl: z.string().url().max(500),

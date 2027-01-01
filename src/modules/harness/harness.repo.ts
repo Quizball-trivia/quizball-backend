@@ -655,7 +655,7 @@ export async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: st
  * a stop waits, and then takes the order back with the rest. Compared as text: a category of the pool may have another kind of id.
  */
 export async function refuseEndedTopic(tx: Db, categoryId: string): Promise<void> {
-  const [topic] = await tx<Array<{ state: string }>>`SELECT state FROM harness.local_topics WHERE category_id::text = ${categoryId} FOR SHARE`;
+  const [topic] = await tx<Array<{ state: string }>>`SELECT state FROM harness.local_topics WHERE category_id::text = lower(${categoryId}) FOR SHARE`;
   if (topic?.state === 'stopped' || topic?.state === 'short') throw new ConflictError('This Kick Off topic for one country was stopped. Nothing more is written for it.');
 }
 

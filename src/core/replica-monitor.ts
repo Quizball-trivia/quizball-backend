@@ -111,7 +111,8 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
   const http = createHistogram();
   const loop = monitorEventLoopDelay({ resolution: 20 });
   loop.enable();
-  let majorCollections = 0, gcMs = 0;
+  let majorCollections = 0, pressureCollections = 0, gcMs = 0;
+  let external = { min: Infinity, max: 0 };
   let heapAfterMajorGcMiB: number | null = null;
   let gc = 0,
     startup = 0,
@@ -124,11 +125,18 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
       gcMs += entry.duration;
       if ((entry as { detail?: { kind: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) {
         majorCollections++;
+        // V8 asks for these itself once 64 MB of native memory (buffers, typed arrays) came on top since the last one,
+        // however much room the heap has.
+        if (((entry as { detail?: { flags?: number } }).detail?.flags ?? 0) & constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY) pressureCollections++;
         heapAfterMajorGcMiB = Math.round(getHeapStatistics().used_heap_size / 1048576);
       }
     }
   });
   observer.observe({ entryTypes: ['gc'] });
+  setInterval(() => {
+    const now = getHeapStatistics().external_memory;
+    external = { min: Math.min(external.min, now), max: Math.max(external.max, now) };
+  }, 1_000).unref();
   let previous = readCpu();
   let scheduler = readScheduler();
   let cgroupPrev = readCgroupCpuStat();
@@ -185,14 +193,18 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
       logger.info({
         replica: id.slice(0, 8), windowMs: Math.round(now - lastSample),
         httpP99Ms: sample.http, requests: sample.n, loopMaxMs: max, steal,
-        thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
+        thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections, pressureCollections,
         heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
         heapAfterMajorGcMiB,
+        externalMinMiB: Number.isFinite(external.min) ? Math.round(external.min / 1048576) : null,
+        externalMaxMiB: Math.round(external.max / 1048576),
+        arrayBuffersMiB: Math.round(process.memoryUsage().arrayBuffers / 1048576),
         heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
         queue: sample.queue, timeouts: sample.timeouts,
       }, 'Replica latency sample');
       lastSample = now;
-      gcMs = majorCollections = 0;
+      gcMs = majorCollections = pressureCollections = 0;
+      external = { min: Infinity, max: 0 };
       heapAfterMajorGcMiB = null;
       lastTimeouts = p.timeouts;
       loop.reset();

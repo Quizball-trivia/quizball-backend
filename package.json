@@ -5,7 +5,7 @@
   "main": "dist/bootstrap.js",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "scripts": {
     "dev": "tsx watch src/bootstrap.ts",

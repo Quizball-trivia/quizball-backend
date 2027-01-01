@@ -11,6 +11,8 @@ import { DRAWN_GAMES, isDrawnGame, makerOf } from './harness.days.drawn.js';
 import { tooMany, type TooMany } from './harness.days.hurt.js';
 import { daysWithWeak } from './harness.days.judge.js';
 import { DAYS_AHEAD } from './harness.days.js';
+import { ideasMissing } from './harness.local-desk-orders.js';
+import { ideasMissingSays } from './harness.local-desk.pure.js';
 import { kickOffCopies } from './harness.kick-off-copies.js';
 import { dailyTypes } from './harness.daily-types.js';
 import { goalBoards } from './harness.goal-boards.js';
@@ -725,6 +727,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
+  const ideas = await read('local-ideas', 'the ideas for the local questions', (tx) => ideasMissing(tx));
   const show = await read('show', 'the questions of the Monday show', (tx) => readShowQuestions(tx, now));
   const stock = await readSupply(it, today);
   /** What each line rests on: without it the line is not known. */
@@ -834,6 +837,8 @@ async function look(now: Date): Promise<OutputBoard> {
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
   const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
+  const noIdeas = ideasMissingSays(ideas ?? []);
+  if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });

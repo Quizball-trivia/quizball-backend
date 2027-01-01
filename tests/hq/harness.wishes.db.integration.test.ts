@@ -180,6 +180,61 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect(new Set(rows.map((r) => r.id)).size).toBe(7);
   });
 
+  it('does not publish a reservation a dead run left behind when its board, or the whole release, was switched off since', async () => {
+    const [release, other] = [randomUUID(), randomUUID()];
+    for (const [i, id] of [release, other].entries()) await db.sql`INSERT INTO football_grid_content_releases (id, version, status, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at) VALUES (${id}, ${9_200 + i}, 'published', '1', '1', ${`${i}`.repeat(64)}, 'test', now(), now())`;
+    await db.sql`DELETE FROM football_grid_boards`;
+    const board = async (i: number, of = release) => {
+      const checksum = `zorq-dead-${String(i).padStart(30, '0')}`;
+      const [b] = await db.sql<[{ id: string }]>`INSERT INTO football_grid_boards (release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
+        VALUES (${of}, 1, ${Array.from({ length: 3 }, () => randomUUID())}::uuid[], ${Array.from({ length: 3 }, () => randomUUID())}::uuid[], 'easy', ${90 - i}, ${checksum}, 'test', now(), 'european') RETURNING id`;
+      await db.sql`INSERT INTO football_grid_board_difficulty (board_id, answers, correct, predicted_rate, score, weakest_cell_index, weakest_cell_rate, basis, suggested, verdict, cells) VALUES (${b.id}, 10, 8, 0.8, 0.8, 0, 0.5, 'predicted', 'easy', 'keep', '[]')`;
+      return { id: b.id, checksum };
+    };
+    const [off, gone, back, ...good] = [await board(1), await board(2, other), await board(3), await board(4), await board(5), await board(6)];
+    await set('days.grid-daily.ahead', 3);
+    for (const [n, b] of [off, gone, back].entries()) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(n + 1)}, ${20 + n}, ${n + 1}, ${db.sql.json({ boardId: b!.id, checksum: b!.checksum, reserved: 'zorq-dead' })})`;
+    const say = (of: string, id: string | null, action: string, at: number) => db.sql`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor, created_at) VALUES (${of}, ${id}, ${action}, 'zorq', 'test', now() + ${`${at} seconds`}::interval)`;
+    await say(release, off!.id, 'disable', 0); await say(other, null, 'disable', 0);
+    // This one was switched off and on again: it is as good as ever.
+    await say(release, back!.id, 'disable', 0); await say(release, back!.id, 'enable', 1);
+    try {
+      await drawnDays.build('grid-daily', 'test');
+      const now = await db.sql<Array<{ day: string; id: string; reserved: boolean }>>`SELECT day::text AS day, board->>'boardId' AS id, jsonb_exists(board, 'reserved') AS reserved FROM grid_daily_days ORDER BY day`;
+      expect(now.map((d) => [d.day, d.reserved])).toEqual([0, 1, 2, 3].map((n) => [day(n), false]));
+      expect(now.map((d) => d.id)).not.toContain(off!.id);
+      expect(now.map((d) => d.id)).not.toContain(gone!.id);
+      expect(now.find((d) => d.day === day(3))!.id).toBe(back!.id);
+      expect(now.filter((d) => good.some((b) => b.id === d.id))).toHaveLength(3);
+
+      // And one that is switched off between the check and the publishing: the run stands at a day it will drop while that happens.
+      await db.sql`DELETE FROM grid_daily_days`;
+      const late = good[0]!;
+      for (const [n, b] of [off, late].entries()) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(n + 1)}, ${20 + n}, ${n + 1}, ${db.sql.json({ boardId: b!.id, checksum: b!.checksum, reserved: 'zorq-dead' })})`;
+      const { default: connect } = await import('postgres');
+      const own = connect(url!, { max: 3, onnotice: () => undefined });
+      const [older, holds] = [await own.reserve(), await own.reserve()];
+      try {
+        // The run waits for every transaction older than its take-over: time to hold the day it will want to drop.
+        await older`BEGIN`; await older`SELECT 1 FROM football_grid_boards LIMIT 1`;
+        const drawing = drawnDays.build('grid-daily', 'test');
+        await vi.waitFor(async () => expect((await own`SELECT board->>'reserved' AS by FROM grid_daily_days WHERE day = ${day(1)}`)[0]!.by).not.toBe('zorq-dead'), { timeout: 5_000 });
+        await holds`BEGIN`; await holds`SELECT 1 FROM grid_daily_days WHERE day = ${day(1)} FOR UPDATE`;
+        await older`COMMIT`;
+        await vi.waitFor(async () => expect((await own`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 8_000 });
+        await say(release, late.id, 'disable', 0);
+        await holds`COMMIT`;
+        await drawing;
+        const then = await db.sql<Array<{ id: string; reserved: boolean }>>`SELECT board->>'boardId' AS id, jsonb_exists(board, 'reserved') AS reserved FROM grid_daily_days`;
+        for (const b of [off, late]) expect(then.map((d) => d.id)).not.toContain(b!.id);
+        expect(then.every((d) => !d.reserved)).toBe(true);
+      } finally { older.release(); holds.release(); await own.end(); }
+    } finally {
+      await db.sql`DELETE FROM football_grid_content_quarantines`; await db.sql`DELETE FROM grid_daily_days`; await db.sql`DELETE FROM football_grid_boards`;
+      await db.sql`DELETE FROM football_grid_content_releases WHERE id = ANY(${[release, other]}::uuid[])`;
+    }
+  });
+
   it('does not call a board that is only held for its day done, and lets the wish be cancelled', async () => {
     const wish = async (n: number, more: object) => {
       const [w] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('grid-daily', 'ar', 1, 'Ann') RETURNING id`;

@@ -257,6 +257,8 @@ are in no bank at all, only in Kick Off's pool. Old questions of a revived topic
 other game go by the category alone (`market`, `market_only`, `is_active`), and the database itself keeps those three right from the yes on, for
 good: triggers on `categories`, `harness.local_topics` and `questions` refuse whoever writes something else, HQ and the CMS with a sentence. An
 open topic can only be switched off and on again; its category cannot be deleted, and a hidden question cannot move into or out of it.
+A category on the list, also one nobody said yes to yet, is not deleted together with its questions: take the topic off the list first
+(`--remove`). One gap is known and accepted: a topic that is loaded, suggested and said yes to, all while one such deletion is running.
 
 **A topic belongs to a market, not to a state on the map:** `de` is Germany and Austria, and the page says so.
 

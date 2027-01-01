@@ -16,6 +16,10 @@ import { PLACES } from './harness.wishes.days.js';
 
 type Db = typeof sql;
 const SATURDAY = 6;
+/** Markets of many countries, none of which is theirs more than another: any of their teams will do. The United Kingdom is four teams. */
+const MANY_TEAMS: ReadonlySet<string> = new Set(['arab', 'latam', 'nord', 'uk']);
+/** Pure: of these one has to race. Elsewhere it is the country itself, not its neighbour in the same market: Germany for Germany and Austria. */
+export const teamsOf = (market: string): readonly string[] => (MANY_TEAMS.has(market) ? PLACES[market]!.nations : PLACES[market]!.nations.slice(0, 1));
 /** So far apart may the shares of two races be. */
 const SHARE_GAP = 0.05;
 /** Races dealt for a day before the country has the world's. */
@@ -53,8 +57,7 @@ function kept(version: string, content: object): string {
 const filler = createWeekFiller({
   game: FOOTBALL_RACE_GAME, weekday: SATURDAY, judged: false,
   maker: { label: FOOTBALL_RACE.label, ahead: FOOTBALL_RACE.ahead, calendar: footballRaceCalendar, wrongNow: raceWrongNow },
-  // A place that is more than one country has no team of its own.
-  markets: Object.keys(PLACES).filter((m) => PLACES[m]!.boards || PLACES[m]!.lists.length > 0),
+  markets: Object.keys(PLACES),
   async world(tx, from, to) {
     const days = await tx<Array<{ day: string; version: string }>>`SELECT day::text AS day, content_version::text AS version FROM football_race_days WHERE day BETWEEN ${from}::date AND ${to}::date AND extract(dow FROM day) = ${SATURDAY}::int ORDER BY day`;
     const unknown = days.filter((d) => !levels.has(d.version)).map((d) => d.day);
@@ -64,7 +67,7 @@ const filler = createWeekFiller({
   },
   fits: (row, world) => world.level !== '' && sameLevel(kept(String(row.contentVersion), row.content), world.level),
   async rows(market, days) {
-    const home = PLACES[market]!.nations;
+    const home = teamsOf(market);
     const release = await newestRace(sql);
     if (!release) return [];
     const raced = await racedDays(sql);

@@ -155,7 +155,7 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
     });
 
     it('the Day Judge reads it before it is stored', async () => {
-      for (const key of ['tr-1', 'tr-2', 'tr-3', 'tr-4']) await wait(key, 'medium');
+      for (const key of ['tr-1', 'tr-2', 'tr-3', 'tr-4', 'tr-5']) await wait(key, 'medium');
       await policy('days.tenable.judge', true);
       expect(await build()).toEqual({});
       const [job] = await sql<Array<{ input: { reading: string; game: string; market: string; items: Array<{ id: string }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'day_judge' AND status = 'queued'`;
@@ -165,6 +165,58 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
       await sql`UPDATE harness.day_readings SET answer = ${sql.json(job!.input.items.map((i, n) => ({ id: i.id, verdict: n === 1 ? 'weak' : 'good', reasons: n === 1 ? ['nobody known'] : [], right: 50, doubt: '', why: '' })) as never)}`;
       await sql`UPDATE harness.jobs SET status = 'done'`;
       expect(await build()).toEqual({ tr: ['2027-03-03', '2027-03-31'] });
+    });
+
+    it('one of its four lists is taken out while the judge reads the others: too few are left, and none of them is stored', async () => {
+      for (const key of ['tr-1', 'tr-2', 'tr-3', 'tr-4']) await wait(key, 'medium');
+      await policy('days.tenable.judge', true);
+      expect(await build()).toEqual({});
+      const [job] = await sql<Array<{ input: { items: Array<{ id: string; text: string }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'day_judge'`;
+      const read = (await sql<Array<{ topic: string }>>`SELECT m->'row'->'content'->>'topicKey' AS topic FROM harness.day_readings r, jsonb_array_elements(r.made) m`).map((r) => r.topic);
+      const spare = ['tr-1', 'tr-2', 'tr-3', 'tr-4'].find((k) => !read.includes(k))!;
+      await sql`UPDATE harness.top_lists SET off_at = now() WHERE topic_key = ${spare}`;
+      await sql`UPDATE harness.day_readings SET answer = ${sql.json(job!.input.items.map((i) => ({ id: i.id, verdict: 'good', reasons: [], right: 50, doubt: '', why: '' })) as never)}`;
+      await sql`UPDATE harness.jobs SET status = 'done'`;
+      expect(await build()).toEqual({});
+      expect(await stored()).toEqual([]);
+    });
+
+    it('the seed command of the world refuses a list that is on a country\'s day, also when the ledger has lost it', async () => {
+      const { TENABLE_MATCHER_VERSION } = await import('../../src/modules/tenable/tenable.identify.js');
+      for (const key of ['tr-1', 'tr-2', 'tr-3', 'tr-4']) await wait(key, 'medium');
+      await build();
+      const [theirs] = await sql<Array<{ content: object }>>`SELECT content FROM daily_country_days ORDER BY day LIMIT 1`;
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+      const seed = (list: object) => seedDays(own as never, [{ day: '2027-02-27', number: 139, list: { ...list, matcher: TENABLE_MATCHER_VERSION } as never }], { dryRun: true, allowCorrection: false });
+      try {
+        await expect(seed(theirs!.content)).rejects.toThrow(/on a country's own day/);
+        await expect(seed({ ...theirs!.content, id: 'another-id' })).rejects.toThrow(/on a country's own day/);
+        await sql`DELETE FROM tenable_content_ledger WHERE day IS NULL`;
+        await expect(seed(theirs!.content)).rejects.toThrow(/on a country's own day/);
+        expect(await seed(asDay('zorq-own', ten('easy')))).toMatchObject({ fresh: 1 });
+      } finally { await own.end(); }
+    });
+
+    it('began the evening before and got its lock after midnight: the day that has begun by the database\'s clock gets no list any more', async () => {
+      for (const key of ['tr-1', 'tr-2', 'tr-3', 'tr-4', 'tr-5']) await wait(key, 'medium');
+      const shift = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+      // The last Wednesday that has begun, and the one after it.
+      const today = releaseDay(new Date());
+      const wednesday = shift(today, -((new Date(`${today}T00:00:00Z`).getUTCDay() + 4) % 7));
+      await sql`DELETE FROM tenable_days`;
+      for (const day of [wednesday, shift(wednesday, 7)]) await sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${day}, 1, 1, ${sql.json(asDay(`world-${day}`, ten('medium')) as never)})`;
+      const evening = new Date(`${wednesday}T02:59:30Z`);
+      expect(releaseDay(evening)).toBe(shift(wednesday, -1));
+      const own = postgres(process.env.DATABASE_URL!, { max: 2, onnotice: () => undefined });
+      const hold = await own.reserve();
+      try {
+        await hold`BEGIN`;
+        await hold`SELECT pg_advisory_xact_lock(hashtext('tenable-content'))`;
+        const filling = buildCountryTop10('test', evening);
+        await vi.waitFor(async () => expect((await own`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 5_000 });
+        await hold`COMMIT`;
+        expect(await filling).toEqual({ tr: [shift(wednesday, 7)] });
+      } finally { hold.release(); await own.end(); }
     });
 
     it('a list called wrong since: a coming day is made anew by itself, an opened one is taken out', async () => {
@@ -285,6 +337,21 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
         await sql`UPDATE tenable_days SET list = ${sql.json(world as never)}, content_version = 101, number = 2, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
         await sql`DELETE FROM tenable_content_ledger`; await own_.end(); forget();
       }
+    });
+
+    it('the world\'s list of today is another one by now, harder or easier: nobody new starts the country\'s, also where a server does not know it yet; who has begun goes on', async () => {
+      const ana = await member('TR');
+      const { body } = await start(ana);
+      await sql`UPDATE tenable_days SET list = jsonb_set(list, '{tier}', '"hard"'), content_version = 102, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
+      try {
+        // Nothing here has read it again yet.
+        expect((await start(await member('TR'))).body.country).toBe('world');
+        forget();
+        expect((await start(await member('TR'))).body.country).toBe('world');
+        expect((await request(app).get('/local/me').set(await member('TR'))).body).not.toHaveProperty('days');
+        const more = await move(ana, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(own!.slots[0]!.eid) });
+        expect(more.body).toMatchObject({ country: 'tr', state: { score: 1, ranked: true } });
+      } finally { await sql`UPDATE tenable_days SET list = ${sql.json(world as never)}, content_version = 101, updated_at = clock_timestamp() WHERE day = ${TODAY}`; forget(); }
     });
 
     it('taken away while a start waits for the day: it gets the world\'s', async () => {

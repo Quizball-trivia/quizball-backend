@@ -18,7 +18,8 @@ export const tenableCountries = createCountryDaily<IndexedDay, IndexedDay, Index
   label: 'Tenable of countries',
   index: ({ content, ...row }) => indexDay({ ...row, list: content }),
   worldDays: () => tenableDailyContent.get(),
-  compose: (day) => ({ day, open: true }),
+  // As hard as the world's list of that day: once that one was changed for another, nobody new starts it.
+  compose: (day, world) => ({ day, open: world?.list.tier === day.list.tier }),
   world: worldTenableService,
   mayBegin: () => cupDecided(TENABLE_GAME),
   service: (market, content) => createTenableDailyService({

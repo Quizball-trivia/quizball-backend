@@ -1,5 +1,5 @@
 import type { TransactionSql } from '../../db/index.js';
-import { COUNTRY_DAYS, countryScope, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
+import { COUNTRY_DAYS, countryScope, whileAlike, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
 import { whileDecided } from '../daily/daily.countries.settings.js';
 import { createDailyRunsRepo } from '../daily/daily.repo.js';
 import type { FootballRaceDayRow, FootballRaceRunRow, LeaderboardEntry, RunState } from './football-race.types.js';
@@ -15,7 +15,9 @@ export function createFootballRaceRepo(market: string = WORLD) {
     { statTiebreak: false, payloadAs: 'race', scope: market === WORLD ? WORLD_SCOPE : countryScope(FOOTBALL_RACE_GAME, market) },
   );
   return {
-    ...(market === WORLD ? runs : whileDecided(FOOTBALL_RACE_GAME, runs)),
+    ...(market === WORLD ? runs : whileDecided(FOOTBALL_RACE_GAME, whileAlike({
+      game: FOOTBALL_RACE_GAME, market, worldDays: 'football_race_days', world: "w.race->'data'->'tournament'->>'id'", own: "d.content->'data'->'tournament'->>'id'",
+    }, runs))),
     saveState(
       tx: TransactionSql,
       id: string,

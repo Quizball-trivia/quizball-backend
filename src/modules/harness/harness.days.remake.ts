@@ -10,7 +10,7 @@ import { DRAWN_GAMES, isDrawnGame, lockOf, longestOf, makerOf, PLAYED, played, p
 import { DAYS_PER_ROUND, type JudgedItem, type MadeDay } from './harness.days.facts.js';
 import { answerOn, handToJudge, hasRoom, itemId, MISTAKE, openReadingId, roomsNow, seenNow, toMake, type Said } from './harness.days.judge.js';
 import { ownGame, type OwnKey } from './harness.days.own.js';
-import { raceRows } from './harness.days.race.js';
+import { foursomeKey, raceRows, takenByCountries } from './harness.days.race.js';
 import { betterOrder, listsAround } from './harness.days.top10.js';
 import { changePlaces } from './harness.wishes.days.js';
 
@@ -259,6 +259,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if ((plan.other || codeOf(plan.game)) && (await maker?.spoilt?.(tx, [d.after]))?.has(d.day)) return say(d.day, `${plan.other ? 'its list was changed or given' : 'something of it was given'} to another day since: plan it again`);
       if (plan.game === 'card-detective' && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'one of its cards was switched off or given to another day since: plan it again');
       if (plan.game === 'card-detective' && (await policy(tx, `days.${plan.game}.store`)) !== true) return say(d.day, 'HQ is switched off for this game');
+      if (plan.game === 'football-race' && (await takenByCountries(tx)).includes(foursomeKey((d.after.content as { racers: string[] }).racers))) return say(d.day, 'a country has raced these four since: plan it again');
       if (await maker?.strays?.(tx, d.day)) return say(d.day, STRAYED);
       // The caller is asked first: one of them writes down for himself that a day was played.
       const stop = (await hooks.guard?.(tx)) ?? (await played(tx, plan.game, d.day)) ?? (await own?.guard(tx, d));

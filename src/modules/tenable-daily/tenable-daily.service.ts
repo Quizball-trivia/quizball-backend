@@ -7,7 +7,7 @@ import { sql } from '../../db/index.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
-import { COUNTRY_DAYS, countryScope, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
+import { COUNTRY_DAYS, countryScope, whileAlike, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
 import { whileDecided } from '../daily/daily.countries.settings.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
@@ -46,7 +46,9 @@ export function createTenableRepo(market: string = WORLD) {
     { runs: TENABLE_RUNS, days: market === WORLD ? 'tenable_days' : COUNTRY_DAYS, payload: market === WORLD ? 'list' : 'content', stat: 'lives' },
     { statTiebreak: true, payloadAs: 'list', scope: market === WORLD ? WORLD_SCOPE : countryScope(TENABLE_GAME, market) },
   );
-  return market === WORLD ? repo : whileDecided(TENABLE_GAME, repo);
+  return market === WORLD ? repo : whileDecided(TENABLE_GAME, whileAlike({
+    game: TENABLE_GAME, market, worldDays: 'tenable_days', world: "w.list->>'tier'", own: "d.content->>'tier'",
+  }, repo));
 }
 export const tenableDailyRepo = createTenableRepo();
 

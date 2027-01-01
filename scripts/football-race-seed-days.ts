@@ -78,6 +78,11 @@ async function main(): Promise<void> {
         SELECT day::text AS day, content_version FROM football_race_days WHERE day = ANY(${days.map((d) => d.day)}::date[])`).map((r) => [r.day, Number(r.content_version)]));
       const changed = days.filter((d) => existing.has(d.day) && existing.get(d.day) !== d.version);
       if (changed.length > 0 && !args.allowCorrection) throw new Error(`${changed.length} day(s) already seeded with other content (first ${changed[0].day}); add --allow-correction`);
+      // Nor the four of a country's own race: its answers are public once that day is over.
+      const fourOf = (racers: readonly string[]) => [...racers].sort().join('|');
+      const theirs = new Set((await tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`).map((r) => fourOf(r.racers)));
+      const taken = days.filter((d) => existing.get(d.day) !== d.version && theirs.has(fourOf(d.race.racers)));
+      if (taken.length > 0) throw new Error(`${taken.length} day(s) have the four nations of a country's own race (first ${taken[0].day}); nothing written`);
       let written = 0;
       let unranked = 0;
       for (const d of days) {

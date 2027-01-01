@@ -15,8 +15,8 @@ const numberSchema = z.object({
   fact: z.string().min(1).max(200), prompt: inAll, unit, value: z.number(), precision: z.literal(0), kind: z.string().regex(/^[a-z_]{1,40}$/), source: text, difficulty: z.enum(['easy', 'medium', 'hard']),
 }).strict();
 const topicSchema = z.object({
-  slug: z.string().regex(/^[a-z0-9-]{1,80}$/), country: z.string().regex(/^[a-z]{2,8}$/), newCategory: z.string().uuid().nullable(), names,
-  why: z.object({ en: text, ka: text }).strict(), direction: z.string().max(1000), imageUrl: z.string().url().startsWith('https://').nullable(), numbers: z.array(numberSchema).max(200),
+  slug: z.string().regex(/^(?!local-football-)[a-z0-9-]{1,80}$/), country: z.string().regex(/^[a-z]{2,8}$/), newCategory: z.string().uuid().nullable(), names,
+  why: z.object({ en: text, ka: text }).strict(), direction: z.string().max(1000), imageUrl: z.string().url().startsWith('https://').max(500).nullable(), numbers: z.array(numberSchema).max(200),
 }).strict();
 export const topicsFileSchema = z.object({ topics: z.array(topicSchema).min(1).max(50) }).strict().refine((f) => new Set(f.topics.map((t) => t.slug)).size === f.topics.length, 'a topic is in the file twice');
 export type TopicsFile = z.infer<typeof topicsFileSchema>;
@@ -24,8 +24,7 @@ export type TopicsFile = z.infer<typeof topicsFileSchema>;
 /** Adds what is not there, and puts a topic nobody said yes to as the file has it. Numbers are told apart as Kick Off compares questions. */
 export async function loadTopics(tx: Sql, file: TopicsFile, only?: string): Promise<Array<{ slug: string; topic: 'new' | 'as the file has it' | 'shown to somebody or begun, left as it is'; added: number; there: number }>> {
   if (only && !file.topics.some((t) => t.slug === only)) throw new Error(`${only} is not in the file`);
-  // As every step of the topics (harness.local-topics.ts): none is suggested while the file goes in.
-  await tx`SELECT pg_advisory_xact_lock(hashtext('local-topics'))`;
+  await locks(tx);
   const out = [];
   for (const t of file.topics.filter((x) => !only || x.slug === only)) {
     const [had] = await tx<Array<{ id: string; free: boolean }>>`
@@ -45,7 +44,14 @@ export async function loadTopics(tx: Sql, file: TopicsFile, only?: string): Prom
   return out;
 }
 
+/** In the order of a yes on the Local page (orders, then topics), so that neither waits for the other; and none is suggested while a file goes in. */
+async function locks(tx: Sql): Promise<void> {
+  await tx`SELECT pg_advisory_xact_lock(hashtext('local-desk-orders'))`;
+  await tx`SELECT pg_advisory_xact_lock(hashtext('local-topics'))`;
+}
+
 export async function removeTopic(tx: Sql, slug: string): Promise<string> {
+  await locks(tx);
   const [t] = await tx<Array<{ id: string; state: string }>>`SELECT id, state FROM harness.local_topics WHERE slug = ${slug} FOR UPDATE`;
   if (!t) return `${slug} is not there`;
   if (t.state === 'filling') throw new Error(`${slug} is being filled: stop it on the Local page first`);

@@ -30,7 +30,7 @@ import { forPlayersIn, inSentence } from './harness.wishes.days.js';
 type Db = typeof sql;
 interface Actor { id: string; name: string; isAdmin: boolean }
 const WRITE_MS = 10_000;
-const ORDER_LOCK = 'local-desk-orders';
+const ORDER_LOCK = 'local-desk-orders'; // scripts/local-topics-load.lib.ts takes it too
 /** The worker says every few minutes what it can make. */
 const MAKER_SEEN = '30 minutes';
 const IDEAS_ON_PAGE = 8;

@@ -627,7 +627,9 @@ interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?:
 const hashCache = new Map<string, { md5: string; hash: string }>();
 async function currentHashes(db: Db): Promise<Map<string, string>> {
   const rows = await db<Array<{ item_id: string; m: string }>>`
-    SELECT item_id, md5(payload::text) AS m FROM room_pool WHERE game = ${GAME} AND enabled AND payload->'category'->>'id' IS NOT NULL`;
+    SELECT item_id, md5(payload::text) AS m FROM room_pool WHERE game = ${GAME} AND enabled AND payload->'category'->>'id' IS NOT NULL
+       -- Nobody is dealt those of a topic that was stopped: no check is spent on them.
+       AND payload->'category'->>'id' <> ALL(ARRAY(SELECT category_id::text FROM harness.local_topics WHERE state IN ('stopped', 'short')))`;
   const stale = rows.filter((r) => hashCache.get(r.item_id)?.md5 !== r.m).map((r) => r.item_id);
   for (let i = 0; i < stale.length; i += 500) {
     const got = await db<Array<{ item_id: string; m: string; payload: Record<string, unknown> }>>`

@@ -10,8 +10,7 @@ import { hqService, requireFounder } from '../hq/hq.service.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
-import { categoriesRepo } from '../categories/categories.repo.js';
-import { CLOSED_TOPIC } from '../categories/categories.service.js';
+import { countryTopicHolds } from '../categories/country-topic.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { partsKeeper } from './harness.output.parts.js';
@@ -494,8 +493,7 @@ export const harnessService = {
     if (!(await harnessRepo.categoryExists(categoryId))) throw new NotFoundError('Category not found');
     let scope: { market: MarketOrAll; marketOnly: boolean } | undefined;
     if (body.market !== undefined || body.marketOnly !== undefined) {
-      if (await categoriesRepo.isClosedTopic(categoryId)) throw new ConflictError(CLOSED_TOPIC);
-      const set = await harnessRepo.setCategoryMarket(categoryId, { market: body.market, only: body.marketOnly });
+      const set = await countryTopicHolds(() => harnessRepo.setCategoryMarket(categoryId, { market: body.market, only: body.marketOnly }));
       if (!set) throw new ValidationError('Pick a market first: a category for all markets cannot be market-only', { field: 'marketOnly' });
       const market = (set.market ?? 'all') as MarketOrAll;
       const marketOnly = set.market_only;

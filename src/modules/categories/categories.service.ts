@@ -1,3 +1,4 @@
+import { countryTopicHolds } from './country-topic.js';
 import type { MarketViewer } from '../markets/markets.viewer.js';
 import type { Category, I18nField } from '../../db/types.js';
 import {
@@ -41,8 +42,6 @@ async function assertMarketScope(market: string | null, marketOnly: boolean): Pr
     }
   }
 }
-
-export const CLOSED_TOPIC = 'This is a Kick Off topic for one country that is being filled or was stopped. It opens by itself; who sees it cannot be changed.';
 
 /**
  * Categories service.
@@ -161,11 +160,7 @@ export const categoriesService = {
       );
     }
 
-    const changes = (data.market !== undefined && data.market !== existing.market) || (data.marketOnly !== undefined && data.marketOnly !== existing.market_only)
-      || (data.isActive !== undefined && data.isActive !== existing.is_active) || (data.slug !== undefined && data.slug !== existing.slug);
-    if (changes && await categoriesRepo.isClosedTopic(id)) throw new ConflictError(CLOSED_TOPIC);
-
-    const category = await categoriesRepo.update(id, data);
+    const category = await countryTopicHolds(() => categoriesRepo.update(id, data));
 
     if (!category) {
       throw new NotFoundError('Category not found');
@@ -269,6 +264,8 @@ export const categoriesService = {
       throw new ConflictError('Cannot delete category with child categories');
     }
 
+    if (await categoriesRepo.isCountryTopic(id)) throw new ConflictError('This category is a Kick Off topic for one country and cannot be deleted. Switch it off instead.');
+
     // Handle cascade delete of questions
     let deletedQuestionCount = 0;
     let archivedQuestionCount = 0;
@@ -320,7 +317,7 @@ export const categoriesService = {
     }
 
     try {
-      await categoriesRepo.delete(id);
+      await countryTopicHolds(() => categoriesRepo.delete(id));
       invalidateCategoryCache();
 
       logger.info({ categoryId: id, cascade: options?.cascade ?? false }, 'Deleted category');

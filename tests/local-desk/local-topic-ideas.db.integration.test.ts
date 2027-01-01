@@ -69,7 +69,8 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
   beforeEach(async () => {
     await sql`DELETE FROM harness.jobs`; await sql`DELETE FROM harness.items`; await sql`DELETE FROM harness.briefs`; await sql`DELETE FROM question_payloads`; await sql`DELETE FROM questions`;
     await wipe(sql); await open(sql); await noIdeasToday(sql);
-    await sql`DELETE FROM harness.local_topics`; await sql`DELETE FROM harness.content_rounds`; await sql`DELETE FROM content_checks`; await sql`DELETE FROM content_changes`; await sql`DELETE FROM harness.content_write_requests`;
+    // Whole: a topic somebody said yes to gives its row to nobody one by one.
+    await sql`TRUNCATE harness.local_topics CASCADE`; await sql`DELETE FROM harness.report_items`; await sql`DELETE FROM harness.content_rounds`; await sql`DELETE FROM content_checks`; await sql`DELETE FROM content_changes`; await sql`DELETE FROM harness.content_write_requests`;
     await sql`DELETE FROM room_pool WHERE game = 'zone_match'`; await sql`DELETE FROM harness.steering`; await sql`DELETE FROM categories WHERE slug LIKE 'orvel-%'`;
     for (const [k, v] of [['local_desk.ideas.by_country', true], ['local_desk.ideas.topics', true], ['local_topics.at_once', 2], ['local_topics.numbers', 20], ['local_topics.numbers_per_day', 40], ['content_check.zone_match.on', true], ['content_check.zone_match.per_day', 300], ['content_check.zone_match.written_per_round', 10], ['classic.kick_off.next', ['somebody-elses']]] as const) await set(k, v);
     await sql`UPDATE harness.settings SET paused = false`; await sql`UPDATE harness.agents SET status = 'active' WHERE slug LIKE 'answer-checker-%'`;
@@ -226,26 +227,115 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     expect(await sql`SELECT 1 FROM harness.events WHERE type = 'local_topics' AND message LIKE '%is open%'`).toHaveLength(1);
   });
 
-  it('who sees one that is filled or stopped cannot be changed by hand, and whatever stands there, nobody is dealt it before it opens', async () => {
-    await oldOne('orvel-cups'); await load(file(topic('orvel-cups', { numbers: Array.from({ length: 13 }, (_, n) => number(n, 'orvel-cups')) }))); await yes();
-    const { id } = (await category('orvel-cups'))!;
-    const { categoriesService } = await import('../../src/modules/categories/index.js');
-    for (const change of [{ market: null, marketOnly: false }, { marketOnly: false }, { isActive: true }]) await expect(categoriesService.update(id, change as never), JSON.stringify(change)).rejects.toThrow(/Kick Off topic for one country/);
-    await categoriesService.update(id, { name: L('Cups') } as never);
-    await live(id, 30);
+  const full = async (id: string) => {
+    await live(id, 30); await sql`UPDATE harness.local_topic_numbers SET request_id = gen_random_uuid()`;
     for (let i = 0; i < 12; i += 1) await sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${`s-${i}`}, 'easy', ${`s-${i}`}, ${sql.json({ id: `s-${i}`, category: { id }, ...number(40 + i, 'orvel-cups') } as never)}, ARRAY['stat'])`;
-    // Straight in the database, by somebody who asks nobody.
-    await sql`UPDATE categories SET market_only = false, market = NULL, is_active = true WHERE id = ${id}`;
-    await topics.runDue(); catalog.forget();
-    const now = await catalog.get();
-    expect([now.categories, now.own, now.dealable]).toEqual([[], [], []]);
-    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
-    const drawn = async (market: string | null) => (await roomRepo.pickPool('zone_match', [randomUUID()], { easy: 50 }, 'mcq', null, null, 'pool', false, market)).length;
-    expect([await drawn('ge'), await drawn('tr'), await drawn(null)]).toEqual([0, 0, 0]);
-    expect((await desk.read(TATO)).topics).toMatchObject([{ state: 'filling' }]);
+  };
+  const drawn = async (market: string | null) => (await (await import('../../src/modules/room/room.repo.js')).roomRepo.pickPool('zone_match', [randomUUID()], { easy: 50 }, 'mcq', null, null, 'pool', false, market)).length;
+
+  it('the database keeps its category the country’s own, in every state, whoever writes; HQ and the CMS say it in clear words', async () => {
+    const { categoriesService } = await import('../../src/modules/categories/index.js');
+    const { harnessRepo } = await import('../../src/modules/harness/harness.repo.js');
+    const { countryTopicHolds } = await import('../../src/modules/categories/country-topic.js');
+    const states: string[] = [];
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups')));
+    const { id } = (await category('orvel-cups'))!;
+    // Nobody said yes yet: a category like any other.
+    await categoriesService.update(id, { name: L('Cups'), market: 'tr' } as never); await categoriesService.update(id, { name: L('Cups'), market: null } as never);
+    const holds = async (state: string, mayBeOn: boolean) => {
+      states.push(state);
+      expect((await sql<Array<{ state: string }>>`SELECT state FROM harness.local_topics WHERE slug = 'orvel-cups'`)[0]!.state).toBe(state);
+      const name = L('Cups');
+      for (const change of [{ market: null, marketOnly: false }, { market: 'tr' }, { marketOnly: false }, { slug: 'orvel-other' }]) await expect(categoriesService.update(id, { name, ...change } as never), `${state} ${JSON.stringify(change)}`).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/Kick Off topic for one country\. Who sees it cannot be changed/) });
+      for (const change of [{ market: 'all' }, { market: 'tr' }, { only: false }]) await expect(countryTopicHolds(() => harnessRepo.setCategoryMarket(id, change)), `${state} ${JSON.stringify(change)}`).rejects.toThrow(/Who sees it cannot be changed/);
+      await expect(categoriesService.delete(id, { cascade: true })).rejects.toThrow(/cannot be deleted/);
+      for (const q of [sql`UPDATE categories SET market_only = false WHERE id = ${id}`, sql`UPDATE categories SET market = 'tr' WHERE id = ${id}`, sql`UPDATE categories SET campaign_only = true WHERE id = ${id}`, sql`DELETE FROM categories WHERE id = ${id}`, sql`DELETE FROM harness.local_topics`, sql`UPDATE harness.local_topics SET state = 'ready'`, sql`UPDATE harness.local_topics SET country = 'tr'`]) await expect(q).rejects.toMatchObject({ constraint_name: 'country_topic' });
+      // What says nothing about who sees it stays free.
+      await categoriesService.update(id, { name: L(`Cups ${state}`), description: L('x') } as never);
+      if (!mayBeOn) await expect(categoriesService.update(id, { name, isActive: true } as never)).rejects.toThrow(/cannot be switched on by hand/);
+      else for (const isActive of [false, true]) { await categoriesService.update(id, { name, isActive } as never); catalog.forget(); expect([(await catalog.get()).own!.length, await drawn('ge')]).toEqual(isActive ? [1, 30] : [0, 0]); }
+      expect([await drawn('tr'), await drawn(null)]).toEqual([0, 0]);
+    };
+    await yes();
+    await live(id, 1); await holds('filling', false);
+    await sql`DELETE FROM room_pool WHERE game = 'zone_match'`; await full(id); await topics.runDue();
+    await holds('open', true);
+    expect(states).toEqual(['filling', 'open']);
+    // Closest Wins reads no category of one market.
+    await set('closest_wins.kick_off', true);
+    await (await import('../../src/modules/harness/harness.closest-wins.js')).closestWins.sync();
+    expect(await sql`SELECT 1 FROM room_pool WHERE game = 'aproximado' AND payload::text LIKE '%orvel-cups%'`).toHaveLength(0);
+  });
+
+  it('stopped, it is held the same; a yes and a change of the same moment: one of them gives way', async () => {
+    const { categoriesService } = await import('../../src/modules/categories/index.js');
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await topics.runDue();
+    const { id } = (await category('orvel-cups'))!;
+    const [i] = await ideas();
+    const own = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+    try {
+      let taken: Promise<unknown>;
+      await own.begin(async (tx) => {
+        await tx`UPDATE categories SET market = 'tr' WHERE id = ${id}`;
+        taken = desk.confirmIdea(i!.id, {}, TATO).catch((e: unknown) => e);
+        await expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)[0]!.n).toBeGreaterThan(0);
+      });
+      expect(await taken!).toMatchObject({ message: expect.stringMatching(/changed meanwhile/) });
+      await sql`UPDATE categories SET market = NULL WHERE id = ${id}`;
+      // The other way round: the change waits for the yes, and is refused.
+      let change: Promise<unknown>;
+      await own.begin(async (tx) => {
+        await tx`UPDATE categories SET market = 'ge', market_only = true WHERE id = ${id}`;
+        await tx`UPDATE harness.local_topics SET state = 'filling', category_id = ${id}, idea_id = ${i!.id}, editor_id = ${TATO.id}, editor_name = 'x', started_at = now()`;
+        change = sql`UPDATE categories SET market = 'tr' WHERE id = ${id}`.then(() => 'done', (e: unknown) => e);
+        await expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)[0]!.n).toBeGreaterThan(0);
+      });
+      expect(await change!).toMatchObject({ constraint_name: 'country_topic' });
+    } finally { await own.end(); }
     await desk.stopTopic((await desk.read(TATO)).topics[0]!.id, TATO);
-    expect(await drawn('ge')).toBe(0);
-    await expect(categoriesService.update(id, { market: 'tr' } as never)).rejects.toThrow(/Kick Off topic for one country/);
+    for (const over of [{ market: 'tr' }, { isActive: true }]) await expect(categoriesService.update(id, { name: L('Cups'), ...over } as never)).rejects.toMatchObject({ statusCode: 409 });
+  });
+
+  it('Kick Off deals as today without the table of the topics', async () => {
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await yes();
+    await full((await category('orvel-cups'))!.id); await topics.runDue();
+    const all = randomUUID();
+    await sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${all}, 'orvel-everybody', '{"en": "x"}', true)`; await live(all, 12);
+    const { roomRepo } = await import('../../src/modules/room/room.repo.js');
+    const deal = async () => { catalog.forget(); const c = await catalog.get(); return [c.own!.map((x) => x.market), c.filling!.map((x) => x.id), await drawn('ge'), await drawn('tr'), await drawn(null), (await roomRepo.pickPool('zone_match', [], { easy: 50 }, 'stat', null, null, 'pool', false, 'ge')).length]; };
+    const before = await deal();
+    expect(before).toEqual([['ge'], [all], 42, 12, 12, 12]);
+    await sql`ALTER TABLE harness.local_topics RENAME TO local_topics_gone`;
+    try { expect(await deal()).toEqual(before); } finally { await sql`ALTER TABLE harness.local_topics_gone RENAME TO local_topics`; }
+  });
+
+  it('the place of a country’s solo games never becomes a topic, neither by the file nor by a yes', async () => {
+    expect(() => file(topic('local-football-ge'))).toThrow();
+    await expect(sql`INSERT INTO harness.local_topics (country, slug, names, why) VALUES ('ge', 'local-football-ge', '{"en": "x"}', '{"en": "x", "ka": "x"}')`).rejects.toThrow(/slug/);
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await topics.runDue();
+    const { id } = (await category('orvel-cups'))!; const [i] = await ideas();
+    // Hidden questions of a solo game stand in it since the idea came.
+    await sql`INSERT INTO questions (category_id, type, difficulty, status, prompt, visibility, ranked_eligible) VALUES (${id}, 'mcq_single', 'easy', 'published', '{"en": "x"}', 'local', false)`;
+    await expect(desk.confirmIdea(i!.id, {}, TATO)).rejects.toThrow(/changed meanwhile/);
+    await sql`DELETE FROM harness.local_desk_ideas`; await topics.runDue();
+    expect(await ideas()).toEqual([]);
+    // A public one that Money Drop shows too is no reason.
+    await sql`UPDATE questions SET visibility = 'public'`;
+    await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why) SELECT 'moneyDrop', 'ge', id, 'x' FROM questions`;
+    await topics.runDue();
+    expect(await ideas()).toHaveLength(1);
+    await sql`DELETE FROM daily_home_items`;
+  });
+
+  it('an address of a picture is as long in the file as on the page, and taking a topic out waits for a yes instead of crossing it', async () => {
+    const long = (n: number) => `https://pictures.example/${'x'.repeat(n - 25)}`;
+    expect(() => file(topic('orvel-cups', { imageUrl: long(501) }))).toThrow();
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups', { imageUrl: long(500), names: L('x'.repeat(100)) }))); await topics.runDue();
+    const [i] = await ideas();
+    expect(i).toBeTruthy();
+    const [took, out] = await Promise.allSettled([desk.confirmIdea(i!.id, {}, TATO), sql.begin((tx) => removeTopic(tx as never, 'orvel-cups'))]);
+    expect([took.status, out.status].filter((s) => s === 'fulfilled')).toHaveLength(1);
+    expect(JSON.stringify([took, out])).not.toMatch(/deadlock/);
   });
 
   it('with too few numbers left it is "not enough": it says so and makes room; what nobody checked in time goes again', async () => {
@@ -351,9 +441,50 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
       await sql`DELETE FROM harness.content_rounds`; await care.runDue();
       expect(await asked()).toEqual([]);
       expect(await sql`SELECT 1 FROM harness.content_rounds`).toHaveLength(1);
-      // It would be, were its topic still filled.
+      // Nor does one that is live already take a place of the rechecks.
+      expect(await sql`SELECT 1 FROM harness.content_rounds r, jsonb_array_elements(r.asked) a WHERE a->>'id' LIKE ${`mcq-${id}%`}`).toHaveLength(0);
+      const { rankedRunway } = await import('../../src/modules/harness/harness.ranked-runway.js');
+      for (const kind of ['mcq', 'stat'] as const) await expect(rankedRunway.ask({ categoryId: id, kind, wanted: 10 } as never, 'x')).rejects.toThrow(/stopped\. Nothing more is written/);
+      // One that came in beside the stop.
+      await sql`INSERT INTO harness.content_write_requests (game, category_id, kind, wanted, requested_by) VALUES ('zone_match', ${id}, 'mcq', 5, 'x')`;
+      await topics.runDue();
+      expect((await sql`SELECT DISTINCT status FROM harness.content_write_requests`).map((r) => r.status)).toEqual(['cancelled']);
+      // It would be asked, were its topic still filled.
       await sql`UPDATE harness.local_topics SET state = 'filling'`; await sql`DELETE FROM harness.content_rounds`; await care.runDue();
       expect(await asked()).toEqual([last.id]);
+    });
+
+    it('a complaint about a question of an open topic is looked into, and a hidden question stays in its topic', async () => {
+      const { handToChecker } = await import('../../src/modules/harness/harness.player-reports.js');
+      const { questionsService } = await import('../../src/modules/questions/questions.service.js');
+      await oldOne('orvel-cups'); await oldOne('orvel-free'); await load(file(topic('orvel-cups'))); await yes();
+      const { id } = (await category('orvel-cups'))!; const free = (await category('orvel-free'))!.id;
+      const item = await made.write(await brief(id)); await made.publish(item, 'x'); await words(item.id, 'Whose hidden goalkeeper never conceded on Mars');
+      await set('content_check.bank.on', true);
+      const report = { game: 'zone-match', shelf: 'kickoff', item_id: 'zq-x', state: 'waiting', kinds: ['question_wrong'], players: 1, tries: 0, asked_at: null };
+      const complain = async () => {
+        await sql`DELETE FROM harness.report_items`; await sql`DELETE FROM harness.question_watch`;
+        await sql`INSERT INTO harness.report_items (game, shelf, item_id, state, kinds, players, first_at, last_at) VALUES ('zone-match', 'kickoff', 'zq-x', 'waiting', ARRAY['question_wrong'], 1, now(), now())`;
+        await sql.begin((tx) => handToChecker(tx as never, [report] as never, new Map([['zone-match|kickoff|zq-x', item.id]]), new Date(Date.now() - 3_600_000)));
+        return (await sql<Array<{ state: string; said: string }>>`SELECT state, said FROM harness.report_items`)[0]!;
+      };
+      expect(await complain()).toMatchObject({ state: 'gone' });
+      // Open: its copy in Kick Off reads like the question, so the checker gets it.
+      await full(id); await topics.runDue();
+      const q = asked4('Whose hidden goalkeeper never conceded on Mars');
+      await sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', 'zq-x', 'easy', 'zq-x', ${sql.json({ id: 'zq-x', category: { id }, prompt: q.prompt, options: q.payload.options.map((o) => o.text), correctIndex: 1 } as never)}, ARRAY['mcq'])`;
+      const open = await complain();
+      expect(open.said ?? '').not.toMatch(/no longer in the game/);
+      expect(open.state).toBe('asked');
+      await sql`UPDATE categories SET is_active = false WHERE id = ${id}`;
+      expect(await complain()).toMatchObject({ state: 'gone' });
+      // Out of its topic, and a hidden one of elsewhere into it: neither.
+      await expect(questionsService.update(item.id, { categoryId: free, prompt: q.prompt } as never)).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/only for the players of one country/) });
+      const other = await made.write(await brief(free)); await made.publish(other, 'y');
+      await sql`UPDATE questions SET visibility = 'local', ranked_eligible = false WHERE id = ${other.id}`;
+      await expect(sql`UPDATE questions SET category_id = ${id} WHERE id = ${other.id}`).rejects.toMatchObject({ constraint_name: 'country_topic' });
+      await sql`UPDATE questions SET visibility = 'public' WHERE id = ${other.id}`;
+      await sql`UPDATE questions SET category_id = ${id} WHERE id = ${other.id}`;
     });
 
     it('the switch counts at the moment of the step: off while it waited, nothing opens and no yes is taken', async () => {
@@ -415,9 +546,13 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     const own = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
     try {
       await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await yes();
-      await expect(own.unsafe(back)).rejects.toThrow(/being filled/);
+      await expect(own.unsafe(back)).rejects.toThrow(/said yes/);
       await own.unsafe('ROLLBACK');
+      // A stopped one may hold hidden questions as well.
       await desk.stopTopic((await desk.read(TATO)).topics[0]!.id, TATO);
+      await expect(own.unsafe(back)).rejects.toThrow(/said yes/);
+      await own.unsafe('ROLLBACK');
+      await sql`TRUNCATE harness.local_topics CASCADE`; await load(file(topic('orvel-cups')));
       await own.unsafe(back);
       expect(await own`SELECT to_regclass('harness.local_topics') AS t, to_regproc('harness.local_topics_on') AS f, (SELECT count(*)::int FROM harness.policies WHERE key LIKE 'local_topics.%' OR key = 'local_desk.ideas.topics') AS n, (SELECT count(*)::int FROM harness.local_desk_ideas WHERE kind = 'topic') AS i`).toEqual([{ t: null, f: null, n: 0, i: 0 }]);
       // The new server's loop, should it still run: nothing.

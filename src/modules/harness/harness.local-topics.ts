@@ -1,5 +1,4 @@
 import { ConflictError, AuthorizationError, NotFoundError } from '../../core/errors.js';
-import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN, zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
@@ -7,7 +6,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { checkReady } from './harness.content-care.js';
 import { writerRunsHere } from './harness.content-writer.js';
 import { cancelBriefs } from './harness.repo.js';
-import type { TopicPlan } from './harness.local-desk.pure.js';
+import { LOCAL_CATEGORY, type TopicPlan } from './harness.local-desk.pure.js';
 
 // Kick Off topics of one country (harness.local_topics, a list prepared by hand): suggested as ideas of the Local page, filled after a
 // yes, opened when full. The four-option questions come from the ordinary line, which fills whatever classic.kick_off.next names; the
@@ -76,10 +75,9 @@ async function openFull(db: Db, filling: readonly TopicRow[]): Promise<TopicRow[
   for (const t of filling) {
     const has = stock.get(t.id)!;
     if (!isFull(has)) continue;
-    // Only as it was left: a category somebody gave to everybody meanwhile, or to another country, is not ours to open.
-    const [mine] = await db`UPDATE categories SET is_active = true, updated_at = now() WHERE id = ${t.category_id} AND market_only AND market = ${t.country} RETURNING id`;
-    if (!mine) { logger.warn({ slug: t.slug }, 'Country topic: its category was changed by hand and is not opened'); continue; }
+    // In this order: the database lets nobody switch the category of a topic on that is not open.
     await db`UPDATE harness.local_topics SET state = 'open', opened_at = now() WHERE id = ${t.id}`;
+    await db`UPDATE categories SET is_active = true, updated_at = now() WHERE id = ${t.category_id}`;
     await onTheLine(db, t.slug, false);
     await note(db, 'info', `Kick Off: ${t.names.en} is open for players in ${t.country}, with ${has.questions} questions and ${has.numbers} number questions`);
     opened.push(t);
@@ -137,6 +135,7 @@ async function sweepEnded(db: Db): Promise<void> {
   const late = await db<Array<{ category_id: string }>>`
     SELECT t.category_id FROM harness.local_topics t WHERE t.state IN ('stopped', 'short') AND (
          EXISTS (SELECT 1 FROM harness.briefs b WHERE b.category_id = t.category_id AND b.status = 'open')
+      OR EXISTS (SELECT 1 FROM harness.content_write_requests r WHERE r.category_id = t.category_id::text AND r.status IN ('waiting', 'writing', 'checking'))
       OR EXISTS (SELECT 1 FROM harness.items i WHERE i.category_id = t.category_id AND i.stage = ANY(${ON_THE_WAY}::text[])))`;
   for (const { category_id: id } of late) await takeBack(db, id);
 }
@@ -170,6 +169,15 @@ async function orderNumbers(db: Db, filling: readonly TopicRow[]): Promise<void>
   }
 }
 
+/**
+ * Whether the solo games of a country, or a daily challenge, have category `c` for themselves. (Public questions of a category that a solo game
+ * shows as well are no reason: nothing of them changes.)
+ */
+const ofSoloGames = (db: Db) => db`(c.slug LIKE ${`${LOCAL_CATEGORY}%`}
+  OR EXISTS (SELECT 1 FROM questions q WHERE q.category_id = c.id AND q.visibility = 'local')
+  OR EXISTS (SELECT 1 FROM harness.briefs b WHERE b.category_id = c.id AND b.local_game IS NOT NULL)
+  OR EXISTS (SELECT 1 FROM daily_challenge_configs d WHERE d.settings->'categoryIds' ? c.id::text))`;
+
 /** One idea a country, for a topic that a yes could really fill: picture, names in every language, and number questions enough. */
 async function suggest(db: Db): Promise<void> {
   const ready = await db<Array<TopicRow & { numbers: number }>>`
@@ -178,7 +186,7 @@ async function suggest(db: Db): Promise<void> {
       LEFT JOIN categories c ON c.slug = t.slug
      WHERE t.state = 'ready' AND t.image_url IS NOT NULL AND t.names ?& ${[...ROOM_LOCALES]}::text[]
        -- A new one has no category yet; an old one has it, switched off and not in Kick Off.
-       AND CASE WHEN t.new_category IS NULL THEN c.id IS NOT NULL AND NOT c.is_active AND NOT c.campaign_only AND (c.market IS NULL OR c.market = t.country) ELSE c.id IS NULL END
+       AND CASE WHEN t.new_category IS NULL THEN c.id IS NOT NULL AND NOT c.is_active AND NOT c.campaign_only AND (c.market IS NULL OR c.market = t.country) AND NOT ${ofSoloGames(db)} ELSE c.id IS NULL END
        AND EXISTS (SELECT 1 FROM markets m WHERE m.code = t.country)
        AND NOT EXISTS (SELECT 1 FROM harness.local_topics o WHERE o.country = t.country AND o.state = 'filling')
        AND NOT EXISTS (SELECT 1 FROM harness.local_desk_ideas i WHERE i.kind = 'topic' AND i.country = t.country AND i.status = 'new')
@@ -207,6 +215,7 @@ export async function placeTopic(db: Db, actor: Actor, ideaId: string, plan: Top
     : await db<Array<{ id: string }>>`
         UPDATE categories c SET name = c.name || ${db.json(t.names)}, image_url = ${t.image_url}, market = ${t.country}, market_only = true, updated_at = now()
          WHERE c.slug = ${t.slug} AND NOT c.is_active AND NOT c.campaign_only AND (c.market IS NULL OR c.market = ${t.country})
+           AND NOT ${ofSoloGames(db)}
            AND NOT EXISTS (SELECT 1 FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND p.payload->'category'->>'id' = c.id::text) RETURNING id`;
   if (!category) throw new ConflictError('This category was changed meanwhile. Ask somebody of the team.');
   if (t.direction) await db`INSERT INTO harness.steering (category_id, direction, updated_by) VALUES (${category.id}, ${t.direction}, ${actor.name}) ON CONFLICT (category_id) DO NOTHING`;

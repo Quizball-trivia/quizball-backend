@@ -257,9 +257,7 @@ export const roomRepo = {
           AND (${categories}::text[] IS NULL OR p.payload->'category'->>'id' = ANY(${categories}::text[]))
           -- Asked here, with the questions themselves: whatever a server remembers of the categories, one that only one country sees goes
           -- to nobody else. Read once for the statement, and no read of its own.
-          ${game === 'zone_match' ? sql`AND (p.payload->'category'->>'id' = ANY(ARRAY(SELECT c.id::text FROM categories c WHERE c.market_only AND NOT coalesce(c.is_active AND c.market = ${market}::text, false)
-            -- Nor a topic of one country before it is open, whatever somebody makes of its category meanwhile.
-            UNION ALL SELECT t.category_id::text FROM harness.local_topics t WHERE t.state NOT IN ('ready', 'open')))) IS NOT TRUE` : sql``}
+          ${game === 'zone_match' ? sql`AND (p.payload->'category'->>'id' = ANY(ARRAY(SELECT c.id::text FROM categories c WHERE c.market_only AND NOT coalesce(c.is_active AND c.market = ${market}::text, false)))) IS NOT TRUE` : sql``}
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]
                OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS a(t) WHERE a.t LIKE 'aud:%'))

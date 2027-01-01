@@ -220,9 +220,10 @@ export const categoriesRepo = {
     return category ?? null;
   },
 
-  /** Whether it belongs to a Kick Off topic of one country that is being filled or was stopped (harness.local_topics): then who sees it is not changed by hand. */
-  async isClosedTopic(id: string): Promise<boolean> {
-    return (await sql`SELECT 1 FROM harness.local_topics WHERE category_id = ${id} AND state IN ('filling', 'stopped', 'short')`).length > 0;
+  /** Whether it is a Kick Off topic of one country, which cannot be deleted: asked before its questions go. (The database refuses the category itself.) */
+  async isCountryTopic(id: string): Promise<boolean> {
+    const [there] = await sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.local_topics') IS NOT NULL AS ok`;
+    return there!.ok && (await sql`SELECT 1 FROM harness.local_topics WHERE category_id = ${id} AND state <> 'ready'`).length > 0;
   },
 
   async delete(id: string): Promise<boolean> {

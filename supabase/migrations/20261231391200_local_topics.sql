@@ -1,14 +1,16 @@
 -- Local desk: Kick Off topics of one country as ideas. The list is prepared by hand (harness.local_topics); a topic is suggested once its
 -- picture, its names and enough number questions are there. A yes makes its category one that only the country sees, still closed, and
 -- gives it to the question line; the backend opens it when it is full. Off until local_desk.ideas.topics is true.
--- Locks: harness.local_desk_ideas ACCESS EXCLUSIVE for a moment (a few hundred rows, no player reads them).
+-- Locks: harness.local_desk_ideas ACCESS EXCLUSIVE for a moment (a few hundred rows, no player reads them); public.categories and
+-- public.questions SHARE ROW EXCLUSIVE for the two triggers: players read on, a writer waits that moment. Nothing is read of either.
 SET LOCAL lock_timeout = '3s';
 SET LOCAL statement_timeout = '30s';
 
 CREATE TABLE harness.local_topics (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   country text NOT NULL CHECK (country ~ '^[a-z]{2,8}$'),
-  slug text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9-]{1,80}$'),
+  -- Never the place where the questions of a country's solo games stand.
+  slug text NOT NULL UNIQUE CHECK (slug ~ '^[a-z0-9-]{1,80}$' AND slug NOT LIKE 'local-football-%'),
   -- A new category gets this id; null for one that is there already and was switched off.
   new_category uuid UNIQUE,
   category_id uuid UNIQUE,
@@ -16,7 +18,7 @@ CREATE TABLE harness.local_topics (
   names jsonb NOT NULL CHECK (jsonb_typeof(names) = 'object' AND length(names ->> 'en') BETWEEN 1 AND 120),
   why jsonb NOT NULL CHECK (why ->> 'en' <> '' AND why ->> 'ka' <> ''),
   direction text NOT NULL DEFAULT '' CHECK (length(direction) <= 1000),
-  image_url text CHECK (image_url ~ '^https://'),
+  image_url text CHECK (image_url ~ '^https://' AND length(image_url) <= 500),
   -- ready: may be suggested. filling: somebody said yes. open: players of the country have it. stopped: by a person. short: too few of its
   -- number questions passed, and there are no more.
   state text NOT NULL DEFAULT 'ready' CHECK (state IN ('ready', 'filling', 'open', 'stopped', 'short')),
@@ -77,6 +79,63 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
 $$;
 REVOKE ALL ON FUNCTION harness.is_local_topic(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION harness.is_local_topic(uuid) TO service_role;
+
+-- ── its category stays what it is ──────────────────────────────────────────
+-- From the yes on, for good. Kick Off and every other game go by the category alone (market, market_only, is_active), so those three are kept
+-- right here, whoever writes them: HQ, the CMS, a script. Every refusal names the constraint "country_topic"; the backend shows its words.
+CREATE FUNCTION harness.country_topic_category() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+DECLARE
+  t harness.local_topics;
+BEGIN
+  SELECT * INTO t FROM harness.local_topics WHERE category_id = OLD.id AND state <> 'ready';
+  IF NOT FOUND THEN RETURN CASE TG_OP WHEN 'DELETE' THEN OLD ELSE NEW END; END IF;
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'This category is a Kick Off topic for one country and cannot be deleted. Switch it off instead.' USING ERRCODE = '23514', CONSTRAINT = 'country_topic';
+  END IF;
+  IF NEW.id <> OLD.id OR NEW.slug <> OLD.slug OR NEW.campaign_only OR NOT NEW.market_only OR NEW.market IS DISTINCT FROM t.country THEN
+    RAISE EXCEPTION 'This category is a Kick Off topic for one country. Who sees it cannot be changed.' USING ERRCODE = '23514', CONSTRAINT = 'country_topic';
+  END IF;
+  IF NEW.is_active AND t.state <> 'open' THEN
+    RAISE EXCEPTION 'This Kick Off topic is not open: % It cannot be switched on by hand.', CASE t.state WHEN 'filling' THEN 'it is being filled, and opens by itself.' ELSE 'it was stopped, or had too few number questions.' END
+      USING ERRCODE = '23514', CONSTRAINT = 'country_topic';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER country_topic_stays BEFORE UPDATE OF id, slug, market, market_only, is_active, campaign_only OR DELETE ON public.categories
+  FOR EACH ROW EXECUTE FUNCTION harness.country_topic_category();
+
+-- The other side: a topic begins, opens and ends only with its category as it has to be, and its row is never lost while it says whose it is.
+CREATE FUNCTION harness.country_topic_row() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF TG_OP <> 'INSERT' AND OLD.state <> 'ready' THEN
+    IF TG_OP = 'DELETE' OR NEW.state = 'ready' OR NEW.category_id IS DISTINCT FROM OLD.category_id OR NEW.country <> OLD.country OR NEW.slug <> OLD.slug THEN
+      RAISE EXCEPTION 'a Kick Off topic that somebody said yes to keeps its row, country and category' USING ERRCODE = '23514', CONSTRAINT = 'country_topic';
+    END IF;
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  IF NEW.state <> 'ready' THEN
+    -- Held, so that nobody changes it between this look and the end of the step.
+    PERFORM 1 FROM public.categories c WHERE c.id = NEW.category_id AND c.slug = NEW.slug AND c.market_only AND c.market = NEW.country AND NOT c.campaign_only AND (NOT c.is_active OR NEW.state = 'open') FOR SHARE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'the category of a Kick Off topic has to be its country''s own, and closed until the topic is open' USING ERRCODE = '23514', CONSTRAINT = 'country_topic'; END IF;
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER country_topic_row BEFORE INSERT OR UPDATE OR DELETE ON harness.local_topics FOR EACH ROW EXECUTE FUNCTION harness.country_topic_row();
+
+-- And a hidden question stays where it was approved: in another category it would be another country's.
+CREATE FUNCTION harness.country_topic_question() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM harness.local_topics t WHERE t.category_id IN (OLD.category_id, NEW.category_id) AND t.state <> 'ready') THEN
+    RAISE EXCEPTION 'This question is only for the players of one country. It cannot be moved into or out of a Kick Off topic.' USING ERRCODE = '23514', CONSTRAINT = 'country_topic';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER country_topic_question BEFORE UPDATE OF category_id ON public.questions
+  FOR EACH ROW WHEN (OLD.category_id IS DISTINCT FROM NEW.category_id AND (OLD.visibility = 'local' OR NEW.visibility = 'local')) EXECUTE FUNCTION harness.country_topic_question();
+REVOKE ALL ON FUNCTION harness.country_topic_category(), harness.country_topic_row(), harness.country_topic_question() FROM PUBLIC;
 
 -- As in 20261231390200, and for a topic.
 CREATE OR REPLACE FUNCTION harness.publish_item(

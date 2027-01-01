@@ -835,6 +835,56 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       expect(await refusedThere(sql, await report(1))).toEqual(['zorq second']);
     });
 
+    it.each([false, true])('a complaint about one of the world\'s pairs of a country\'s day, and the world has another pair there since: a person gets it with the old clubs, no checker the new pair (words of players read: %s)', async (words) => {
+      await policy('reports.words.on', words);
+      const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
+      const { playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
+      const { setSwitch } = await import('../../src/modules/harness/harness.maker-switches.js');
+      const [id, plain] = [await user('ES'), await user('GE')];
+      const night = new Date(`${new Date().toISOString().slice(0, 10)}T21:00:00Z`);
+      const names = (p: Pack['pairs'][number]) => `${p.a.label.en} and ${p.b.label.en}`;
+      setSwitch('report-reader', true);
+      for (const t of ['harness.report_complaints', 'harness.report_items', 'game_reports']) await sql.unsafe(`DELETE FROM ${t}`);
+      await sql`UPDATE harness.settings SET paused = false`;
+      await sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
+      const file = (who: string) => gameReportsService.file({ game: 'shared-player', place: 'daily', context: TODAY, round: 1, kind: 'question_wrong', locale: 'en' } as never, { kind: 'member', userId: who }, 'web');
+      const reach = async (who: string, land: string, content: Pack) => {
+        let { body } = await start(as(who, land));
+        ({ body } = await move(as(who, land), 'next', { runId: body.run.id, version: body.run.version }));
+        ({ body } = await move(as(who, land), 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(content.pairs[0]!.accepted[0]!) }));
+        await move(as(who, land), 'next', { runId: body.run.id, version: body.run.version });
+      };
+      try {
+        await reach(id, 'ES', spanish(today, home));
+        expect(await file(id)).toBe(true);
+        expect(await sql`SELECT shelf, item_id FROM game_reports`).toMatchObject([{ shelf: 'days', item_id: `${TODAY}:1` }]);
+        await correct(sql, { release: 'zorq-newer', pairs: today.pairs.map((p, i) => (i === 1 ? pairOf('fixed', 1, 400) : p)).map((p) => ({ ...p, release: 'zorq-newer' })) });
+        forget();
+        await playerReports.runDue(night);
+        expect(await sql`SELECT state, title, said FROM harness.report_items`).toMatchObject([{ state: 'person', title: names(today.pairs[1]!), said: expect.stringContaining(`It was about ${names(today.pairs[1]!)}`) }]);
+        expect(await sql`SELECT 1 FROM harness.content_rounds WHERE game = 'player_reports' AND status = 'checking'`).toHaveLength(0);
+        // "Bad" there would be about the new pair.
+        expect((await playerReports.list({ page: 0 })).items).toMatchObject([{ itemId: `${TODAY}:1`, canMark: false }]);
+      } finally {
+        await uncorrect();
+        for (const t of ['harness.report_complaints', 'harness.report_items', 'game_reports']) await sql.unsafe(`DELETE FROM ${t}`);
+      }
+      try {
+        // Nothing was corrected, and a player of the world's day: the checkers read it as ever.
+        await sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
+        await reach(plain, 'GE', today);
+        expect([await file(id), await file(plain)]).toEqual([true, true]);
+        await playerReports.runDue(night);
+        expect(await sql`SELECT state, players FROM harness.report_items`).toMatchObject([{ state: 'asked', players: 2 }]);
+      } finally {
+        await sql`DELETE FROM harness.policies WHERE key = 'reports.words.on'`;
+        await sql`DELETE FROM harness.jobs WHERE content_round_id IS NOT NULL`; await sql`DELETE FROM harness.content_rounds WHERE game = 'player_reports'`;
+        setSwitch('report-reader', false);
+        await sql`UPDATE harness.settings SET paused = true`;
+        for (const t of ['harness.report_complaints', 'harness.report_items', 'game_reports']) await sql.unsafe(`DELETE FROM ${t}`);
+      }
+    });
+
     it.each([false, true])('a pair both checkers call wrong takes the country\'s day out by itself: who has begun plays on, who starts gets the world\'s (words of players read: %s)', async (words) => {
       await policy('reports.words.on', words);
       const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');

@@ -13,6 +13,7 @@ import { GAME_SHELVES, poolItems, SHELVES, TYPE_NAMES, type ShelfItem, type Shel
 import { GAME_CHECKS } from './harness.game-checks.js';
 import { SAME_AS } from './harness.games.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
+import { pairsMovedOn } from './harness.player-refusals.js';
 import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutContent, notePressed, openAgain, outstandingOf, PASSED_ON, RIGHT, UNCHECKED, wordKey, type Complaint, type ReachOf, type WordClass, type WordItem } from './harness.player-complaints.js';
 import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
@@ -69,6 +70,8 @@ const CHECKER_DAYS = 2;
 const CHECKER_DAYS_WITH_READERS = 1;
 const tooLate = (days: number) => `The checkers did not get to it in ${days === 1 ? 'a day' : `${days} days`}`;
 const NO_PICTURES = 'It has a picture, and the checkers see only text';
+/** Nobody is asked about, or marks, the pair that stands there now. */
+const MOVED_ON = 'This place has another pair since the report';
 const OTHER_WORDS = 'Kick Off asks it in other words than the question bank, and the checkers read the bank';
 /** Handed to a person at once; the rest a minute later. */
 const LATE_AT_ONCE = 50;
@@ -370,6 +373,14 @@ async function lateToPerson(tx: Db, days: number, withReaders: boolean): Promise
                                        ORDER BY coalesce(waiting_since, first_at) LIMIT ${LATE_AT_ONCE} FOR UPDATE SKIP LOCKED)`;
 }
 
+/** Of Played for Both: what was reported is not what stands there any more, so it is a person's, with the clubs it was about. */
+async function movedToPerson(tx: Db): Promise<void> {
+  const moved = await pairsMovedOn(tx);
+  if (moved.size === 0) return;
+  const rows = await tx<ItemRow[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE game = 'shared-player' AND shelf = 'days' AND item_id = ANY(${[...moved.keys()]}::text[]) AND state = 'waiting' AND decided_at IS NULL FOR UPDATE SKIP LOCKED`;
+  for (const r of rows) await settleItem(tx, r, 'person', `${MOVED_ON}. It was about ${moved.get(r.item_id)!}, which players of a country's day still have`, moved.get(r.item_id)!);
+}
+
 type Handed = ItemRow & { late: boolean };
 /** What was handed to the Question Checker and waits for its word. */
 const handedOn = (tx: Db, days: number) => tx<Handed[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late(days)} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
@@ -587,7 +598,10 @@ async function wordsStep(tx: Db): Promise<number> {
   await openAgain(tx);
   // Of what was opened just now too, before anything decides about it.
   await notePressed(tx, reach, since);
+  const moved = await pairsMovedOn(tx);
   return askReaders(tx, since, async (r) => {
+    const was = r.game === 'shared-player' && r.shelf === 'days' ? moved.get(r.item_id) : undefined;
+    if (was) return { title: was, item: null };
     const item = await readItem(r.game, r.shelf as ShelfKey, r.item_id).catch(() => null);
     const [row] = item?.title ? [] : await tx<Array<{ title: string }>>`SELECT title FROM harness.report_items WHERE ${same(r as ItemRow)}`;
     return { title: item?.title ?? row?.title ?? '', item };
@@ -665,7 +679,7 @@ export const playerReports = {
     return {
       total, page, pageSize: REPORTS_PAGE,
       items: items.map((i) => ({ ...i, comments: i.comments.map((c) => forPeople(c.comment, names.get(c.context))!), complaints: i.complaints.map(({ place: _place, context, ...c }) => ({ ...c, name: context && forPeople(c.name, names.get(context)), english: context && forPeople(c.english, names.get(context)) })),
-        outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
+        outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && !i.said.startsWith(MOVED_ON) && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
     };
   },
 
@@ -754,6 +768,7 @@ export const playerReports = {
         const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
         const strange = first && wanted!.on ? await takeStrange(tx) : 0;
         const readings = withReaders ? await wordsStep(tx) : 0;
+        await movedToPerson(tx);
         await lateToPerson(tx, days, withReaders);
         const before = await handedOn(tx, days);
         const all = await waiting(tx, 200, days);

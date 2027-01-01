@@ -418,7 +418,7 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
 
     it('a report is about the country\'s list, and "Bad" by the team takes it out', async () => {
       const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
-      const { refusedThere } = await import('../../src/modules/harness/harness.player-refusals.js');
+      const { handOver, refusedThere } = await import('../../src/modules/harness/harness.player-refusals.js');
       const { playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
       const id = await user('TR');
       const { body } = await start(as(id, 'TR'));
@@ -430,6 +430,9 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
       const [g] = await sql<Array<{ id: string }>>`INSERT INTO content_gaps (game, mode, board_key, context_fp, norm, verdict) VALUES ('tenable', 'daily', 'tr', 'x', 'zorq own', 'miss') RETURNING id`;
       await sql`INSERT INTO content_gap_days (gap_id, day, count) VALUES (${g!.id}, (now() AT TIME ZONE 'Asia/Tbilisi')::date, 1)`;
       expect(await refusedThere(sql, report!.id)).toEqual(['zorq own']);
+      // Passed on as a refused answer it names the list as its check knows it, not in words.
+      await handOver(sql, report!.id, 'words:zorq', 'zorq own');
+      expect((await playerReports.answers(10)).answers).toMatchObject([{ game: 'tenable', typed: 'zorq own', subject: own!.id, itemId: `${TODAY}:tr:0` }]);
       await sql`INSERT INTO harness.report_items (game, shelf, item_id, title, kinds, players, first_at, last_at, waiting_since) VALUES ('tenable', 'days', ${report!.item_id}, 'zorq', '{question_wrong}', 1, now(), now(), now())`;
       await playerReports.marked(['tenable'], 'days', report!.item_id, 'bad', 'Milo', [report!.id]);
       expect(await sql`SELECT 1 FROM daily_country_days WHERE day = ${TODAY} AND out_at IS NOT NULL`).toHaveLength(1);

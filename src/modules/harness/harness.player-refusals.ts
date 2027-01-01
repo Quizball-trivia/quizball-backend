@@ -55,6 +55,25 @@ async function placeOf(tx: Db, r: Report): Promise<{ games: string[]; board: str
   return row ? board([day.game], day.boards(row.content, r.round)) : null;
 }
 
+/**
+ * Played for Both: a complaint about one of the world's pairs of a country's day is filed under the world's day and place. When the
+ * world's day is corrected afterwards, another pair stands there, and who had the country's day plays on with the old one. Of these
+ * items that wait: the pair it was about.
+ */
+export async function pairsMovedOn(tx: Db): Promise<Map<string, string>> {
+  const rows = await tx<Array<{ item: string; said: unknown; now: unknown }>>`
+    WITH open AS MATERIALIZED (
+      SELECT DISTINCT i.item_id AS item, g.round, g.context::date AS day, g.user_id, g.guest_id
+        FROM harness.report_items i JOIN game_reports g ON g.game = i.game AND g.about = i.item_id AND g.shelf = i.shelf AND g.place = 'daily' AND g.kind <> 'answer_right'
+       WHERE i.game = 'shared-player' AND i.shelf = 'days' AND i.state IN ('waiting', 'person') AND i.decided_by IS NULL AND g.round IS NOT NULL)
+    SELECT DISTINCT o.item, d.content->'beside'->'pairs'->o.round AS said, w.pairs->'pairs'->o.round AS now
+      FROM open o JOIN daily_country_days d ON d.game = 'shared-player' AND d.day = o.day AND d.content ? 'beside' JOIN shared_player_days w ON w.day = o.day
+     WHERE EXISTS (SELECT 1 FROM shared_player_runs r WHERE r.day = o.day AND r.market = d.market AND r.user_id = o.user_id)
+        OR EXISTS (SELECT 1 FROM shared_player_runs r WHERE r.day = o.day AND r.market = d.market AND r.guest_id = o.guest_id)`;
+  const label = (pair: unknown, side: string) => String(at(pair, side, 'label', 'en') ?? at(pair, side, 'key'));
+  return new Map(rows.filter((r) => pairOf(r.said) && pairOf(r.said) !== pairOf(r.now)).map((r) => [r.item, `${label(r.said, 'a')} and ${label(r.said, 'b')}`]));
+}
+
 /** Tic Tac Toe keeps every answer of a match: the reporter's own that were refused, and what was taken there from anybody. The match is asked for by its own type, or its index is of no use. */
 export const attemptsOf = (tx: Db, match: string, round: number | null) => tx<Array<{ actor: string; typed: string; outcome: string }>>`
   SELECT actor_user_id AS actor, submitted_text AS typed, outcome FROM football_grid_attempts
@@ -104,12 +123,14 @@ export const passedAs = (reportId: string, k: number) => `words:${reportId}${k >
 
 /** The report once more, as "My answer was right", with its own time, for the check that fetches those (playerReports.answers). Once each. */
 export async function handOver(tx: Db, reportId: string, ref: string, typed: string): Promise<void> {
-  // That check knows a square by the keys of its two clues, not by their words.
+  // That check knows a square by the keys of its two clues, and a country's list by its id, not by their words.
   await tx`
     INSERT INTO game_reports (source_ref, game, place, context, round, shelf, item_id, content_version, kind, typed, subject, locale, platform, user_id, guest_id, created_at, stored_at)
     SELECT ${ref}, r.game, r.place, r.context, r.round, r.shelf, r.item_id, r.content_version, 'answer_right', ${typed},
            CASE WHEN r.shelf = 'boards' THEN (SELECT a.criterion_key || '|' || c.criterion_key FROM football_grid_boards b, football_grid_criteria a, football_grid_criteria c
-             WHERE b.id = CASE WHEN split_part(r.item_id, ':', 1) ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN split_part(r.item_id, ':', 1)::uuid END AND a.id = b.row_criteria[split_part(r.item_id, ':', 2)::int / 3 + 1] AND c.id = b.column_criteria[split_part(r.item_id, ':', 2)::int % 3 + 1]) ELSE r.subject END,
+             WHERE b.id = CASE WHEN split_part(r.item_id, ':', 1) ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' THEN split_part(r.item_id, ':', 1)::uuid END AND a.id = b.row_criteria[split_part(r.item_id, ':', 2)::int / 3 + 1] AND c.id = b.column_criteria[split_part(r.item_id, ':', 2)::int % 3 + 1])
+                WHEN r.game = 'tenable' AND r.shelf = 'days' AND r.item_id ~ '^\\d{4}-\\d{2}-\\d{2}:[a-z]{2,8}:' THEN (SELECT d.content->>'id' FROM daily_country_days d
+                  WHERE d.game = 'tenable' AND d.market = split_part(r.item_id, ':', 2) AND d.day::text = split_part(r.item_id, ':', 1) AND d.content_version::text = r.content_version) ELSE r.subject END,
            r.locale, r.platform, r.user_id, r.guest_id, r.created_at, r.stored_at
       FROM game_reports r WHERE r.id = ${reportId}::uuid ON CONFLICT DO NOTHING`;
 }

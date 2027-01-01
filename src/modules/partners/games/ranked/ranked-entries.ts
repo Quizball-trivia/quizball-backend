@@ -104,6 +104,11 @@ export async function partnerRankedEngine(partner: { slug: string; environment: 
   return row?.ranked_engine ?? 'quiz';
 }
 
+/** The game a player's page opens: a search or draft of the old quiz is finished as that, whatever the partner plays since. */
+export async function partnerRankedEngineFor(partner: { slug: string; environment: string }, open: Pick<PartnerRankedEntry, 'engine'> | null): Promise<PartnerRankedEngine> {
+  return open?.engine === 'quiz' ? 'quiz' : partnerRankedEngine(partner);
+}
+
 /** The entries of one match. */
 const onMatch = (tx: Db, engine: PartnerRankedEngine, matchId: string) =>
   (engine === 'kick_off' ? tx`room_match_id = ${matchId}` : tx`match_id = ${matchId}`);

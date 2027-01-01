@@ -6,7 +6,7 @@ moves an unfinished run of a country's day onto the world's board and starts it 
 countries' boards online although their answers are public. The way back is the switch, and a redeploy only of versions that have
 `src/modules/daily/daily.countries.ts`.
 
-Built for: the daily Tic Tac Toe (a whole board), Played for Both (two of ten pairs) and Top 10 (a whole list on Wednesdays), each with a part of its own below. A player opens the same card and the same page. At the start the server gives the day of the
+Built for: the daily Tic Tac Toe (a whole board), Played for Both (two of ten pairs), Top 10 (a whole list on Wednesdays) and Horserace (a whole race on Saturdays), each with a part of its own below. A player opens the same card and the same page. At the start the server gives the day of the
 player's country if there is one, else the world's. The run keeps it to the end, whatever is switched off or moved to meanwhile.
 
 - **Member:** the country of the profile. **Without an account:** the country of the address, and only the day that has just closed.
@@ -15,7 +15,10 @@ player's country if there is one, else the world's. The run keeps it to the end,
 - **What is not promised:** the world's board is given without a look at who met it online, as it always was. So a player can see a
   board again: one who met both the country's and the world's, or one who opens a link to the world's.
 - A table or a review asked for under a country's name is that country's, also after a switch-off, or "not available" (never kept by
-  the CDN). It is never the world's under a country's address.
+  the CDN). It is never the world's under a country's address. When a read of the days fails, a server goes on with the copy it has, which was right
+  when it was read, and the CDN may keep an answer made from it.
+- After a switch-off a shared link gives somebody new the world's day; who has begun the country's goes on with it.
+- A server remembers for up to five minutes that no country ever had a day. That hides nothing: days are made only for later dates, and it forgets this when it sees the switch.
 - While everything is off, no country's day is read or waited for, and every answer looks as it did before.
 
 ## Order
@@ -63,7 +66,7 @@ the world's board and who has begun plays on. HQ's log says so. A board the new 
 
 ## Take one day out
 
-An opened day is never changed. Taken out, nobody new gets it from that moment on, on any server, and who has begun plays on. It is a production write: the owner's yes first.
+An opened day is never changed, nor one that somebody has a run of, whatever the clock says: the database refuses it. Taken out, nobody new gets it from that moment on, on any server, and who has begun plays on. It is a production write: the owner's yes first.
 
 ```sql
 UPDATE public.daily_country_days SET out_at = now() WHERE game = 'grid-daily' AND market = 'tr' AND day = '2027-01-10' AND out_at IS NULL;
@@ -83,9 +86,12 @@ country. **The other eight are the world's own of that very day**: only the two 
 made beside. If the world's day is changed, nobody starts the country's any more: the world's version is looked at in the database at the
 very start, not in a server's memory. Before the day opens HQ then puts the pairs beside the new one. **Who has begun plays the ten pairs they began
 with to the end**, by the same list of footballers: the database writes the old world's day beside the country's in the moment of the change.
+A correction by the seed command unranks and counts only the world's runs: everybody in a country's table played the same ten pairs, and nobody new can start
+them. **A world's day that has opened is never deleted, only corrected**: the website lists the days of the world, so a run beside a deleted one would not be found.
 The day opens and closes with the world's, by the same clock: without an account nobody gets a pair or an answer of the open day,
 neither of the two nor of the eight. The promise is about the **open day itself**. A pair may come back after its rest (60 or 120 days), as
-in the world's game today, and the answers of its old, closed day are public then as they are now.
+in the world's game today, and the answers of its old, closed day are public then as they are now. Within that rest neither HQ, when it makes or swaps days, nor the
+seed command puts a pair of a country into the world's days or the other way round.
 
 **The season cup is the owner's decision, and without it the game cannot be switched on.**
 
@@ -97,7 +103,8 @@ in the world's game today, and the answers of its old, closed day are public the
 
 - **It holds for a whole season.** Changed once a country's day of the game has opened, the new word counts from the next season on: the database keeps
   the old one for the running season in `local-content.game.shared-player.cup.until`. Before that it changes at once.
-- Taken away, the game is off at once: every start of a country's day asks for the word in the database, and unreadable means the world's day.
+  Runs of the day that is open at a reset and finished after it belong to the new season, so a word changed on that day holds from the season after.
+- Taken away, the game is off at once: every start of a country's day asks for the word in the database, once before and once under the day's lock, and unreadable means the world's day.
 - With `"apart"` only the points stay out. The day is a finished daily all the same (Daily Hero, the days shown beside the cup). What is made
   of cup points (All-Rounder, Team of the Season) follows the points.
 
@@ -118,13 +125,14 @@ in the world's game today, and the answers of its old, closed day are public the
 - Two pairs are the aim, not a promise. When too few go with the day it has one, and with none it is the world's day. A pair whose best answers are not all in
   the list of footballers the world's day was made from is not taken.
 - `local-content.places.shared-player`: 1 to 3 pairs instead of two.
+- The separate table on the public game page shows the world's while the game is off for countries. The result of a run shows its own.
 - Way back: the switch off, as above. The rollback file is only for a release that was never switched on.
 - Finding pairs gives way to the players on the same server: about 11 ms at most at a time.
 
 **A mistake in a country's pairs corrects itself; nobody has to be there.** A day that has not opened is deleted and made anew, and an opened one is taken
 out: whoever starts from then on gets the world's day, and who has begun plays on. It happens when
-- the facts of today rule a shown answer out. Looked at every night with the world's days, under `hurt.auto`. When more days than `hurt.most` are called wrong at once,
-  nothing is changed and HQ's log says that a person has to look at the facts;
+- the facts of today rule a shown answer out. Looked at every night with the world's days, under `hurt.auto`. The world's wrong days and the countries' of one night count together: with more than `hurt.most`
+  nothing is changed on either side, and HQ's log says that a person has to look at the facts;
 - players reported the pair and both checkers call it wrong, or somebody marks it Bad in HQ. That pair is not given to any country again.
 
 A refused answer that turns out right is still added by a person here.
@@ -151,10 +159,38 @@ Tic Tac Toe holds here (one run a day, whole day the country's, guests only the 
   Netherlands 10, France 7, Spain 5, Italy 4, **Turkey 3, Portugal 2, Argentina, Brazil and Georgia none**: these five get no day until lists are added.
 - The world's days still draw from the same lists. A country with few of them can lose its days that way; HQ's table of days per country shows it.
 - `local-content.game.tenable.cup`: the owner's word, as for Played for Both: `"counts"` or `"apart"`, for a whole season, and without it the game cannot be switched on.
-- Mistakes correct themselves in the same way: a list that was corrected, taken out or called bad in HQ since, or that players reported and both checkers call wrong.
+- A correction of the world's list by its seed command leaves a country's runs alone, with their place and rewards.
+- Mistakes correct themselves in the same way: a list that was corrected, taken out or called bad in HQ since, or that players reported and both checkers call wrong. Its wrong days count
+  against the same `hurt.most` of a night.
 - The Day Judge reads each list before it is stored (its reading is called `tenable:tr`).
 
 1. Migrations `20261231391600` (one column and one rule on `tenable_runs`; no row is read under the lock) and `20261231391700` (holds the old rows against the rule).
    Then the backend, then wait until the old servers are gone, then the website.
 2. The owner's word, then `local-content.game.tenable.on` = true. `days.tenable.store`, `.ahead` and `.judge` as for the world's days.
 3. Way back: the switch off. Never a backend from before this one once it was on. The rollback file is only for a release that was never switched on.
+
+## Horserace: a race with the country's own team on Saturdays
+
+On Saturdays one of the four nations is the country's own; on the other six days it is the world's race. Whole day the country's, one run a day, guests only the day that
+is over, begun runs stay, as in Top 10.
+
+- **The level of the world's race**, as far as a program can tell: the same tournament, dealt by the game's own dealer, and the strongest of the four leads about the same share of
+  the numbers (at most 5 in 100 apart). Where no such race exists the country has the world's.
+- **That is likeness, not a measured level.** Over 30 days of December 2026 that share had nothing to do with how often a race was really won (correlation 0.01; races were won by 0 to 85 of 100).
+  And players of a country can know their own team better. So before the cup word is `"counts"`, remember that; and **after four Saturdays compare how often the country's race and the world's were won** (query below).
+- Tried on the real races of December and January (60 days, 9 Saturdays): Germany, Italy and England/Scotland get a race on 8 of 9 Saturdays, France, Portugal and the Netherlands on 7, Turkey on 6,
+  Brazil on 5, Argentina and Georgia on 4, Spain on 3. The rest is the world's race: a tournament the country does not play in, or nothing even enough.
+- No four nations race twice, in the world's days or any country's.
+- `local-content.game.football-race.cup`: the owner's word, `"counts"` or `"apart"`, for a whole season; without it the game cannot be switched on.
+- Nobody reads these days; they are numbers. A race whose numbers were corrected since is taken out or made anew by itself, and counts against `hurt.most`. A correction of the world's race by its
+  seed command leaves a country's runs alone.
+- HQ keeps no race as an item, so a report says whose race of which day it is about, and a person looks.
+
+1. Migrations `20261231391800` (one column and one rule on `football_race_runs`; no row is read under the lock) and `20261231391900`. Then the backend, then wait until the old servers are gone, then the website.
+2. The owner's word, then `local-content.game.football-race.on` = true.
+3. Way back: the switch off. Never a backend from before this one once it was on.
+
+```sql
+SELECT (market <> '') AS of_a_country, count(*) AS runs, round(100.0 * avg((score >= 900)::int), 1) AS won_of_100
+  FROM public.football_race_runs WHERE done AND ranked AND extract(dow FROM day) = 6 AND day >= current_date - 28 GROUP BY 1;
+```

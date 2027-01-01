@@ -5,7 +5,7 @@ import { FOOTBALL_RACE_GAME } from '../football-race/football-race.repo.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
 import { compare } from '../room/games/football-race/football-race.rules.js';
 import { loadRaceTournament } from '../room/games/football-race/football-race.releases.js';
-import { FOOTBALL_RACE, FOOTBALL_RACE_CONTENT_LOCK, foursomeKey, newestRace, nextTo, racedDays, raceDay, raceWrongNow, takenByCountries, tiredNations } from './harness.days.race.js';
+import { FOOTBALL_RACE, foursomeKey, newestRace, nextTo, racedDays, raceDay, raceWrongNow, takenByCountries, tiredNations } from './harness.days.race.js';
 import { createWeekFiller } from './harness.days.week.js';
 import type { MadeDay } from './harness.days.facts.js';
 import { PLACES } from './harness.wishes.days.js';
@@ -52,7 +52,7 @@ function kept(version: string, content: object): string {
 
 const filler = createWeekFiller({
   game: FOOTBALL_RACE_GAME, weekday: SATURDAY, judged: false,
-  maker: { label: FOOTBALL_RACE.label, lock: FOOTBALL_RACE_CONTENT_LOCK, ahead: FOOTBALL_RACE.ahead, calendar: footballRaceCalendar, wrongNow: raceWrongNow },
+  maker: { label: FOOTBALL_RACE.label, ahead: FOOTBALL_RACE.ahead, calendar: footballRaceCalendar, wrongNow: raceWrongNow },
   // A place that is more than one country has no team of its own.
   markets: Object.keys(PLACES).filter((m) => PLACES[m]!.boards || PLACES[m]!.lists.length > 0),
   async world(tx, from, to) {
@@ -93,5 +93,5 @@ const filler = createWeekFiller({
   },
 });
 export const buildCountryRaces = filler.build;
-export const holdCountryRaces = filler.hold;
+export const HELD_RACES = filler.held;
 export const forgetRaceRests = filler.forgetRests;

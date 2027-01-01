@@ -1,7 +1,10 @@
 import { sql } from '../../db/index.js';
 import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { countryDailySwitches } from '../daily/daily.countries.settings.js';
+import { TENABLE_CONTENT_LOCK } from '../tenable/tenable.seed.js';
+import { WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import type { Held } from './harness.days.facts.js';
+import { FOOTBALL_RACE_CONTENT_LOCK } from './harness.days.race.js';
 
 // A country's day (daily_country_days) with a confirmed mistake in it. Nobody has to wait for a person: one that has opened is taken
 // out, so whoever starts from now on gets the world's day and who has begun plays on; one that has not is deleted, and the
@@ -9,9 +12,22 @@ import type { Held } from './harness.days.facts.js';
 // that keeps opened days as they are (daily_country_day_stays).
 
 type Db = typeof sql;
+/** What everybody holds who changes the days of a game, the world's or a country's: its makers, its seed commands, and whoever takes a day out. */
+export const DAYS_LOCK: Readonly<Record<string, string>> = { 'grid-daily': 'harness.days.drawn.grid-daily', 'shared-player': WORDGAMES_CONTENT_LOCK, tenable: TENABLE_CONTENT_LOCK, 'football-race': FOOTBALL_RACE_CONTENT_LOCK };
 export interface CountryDayKey { game: string; market: string; day: string }
 
-/** One that has not opened: nobody saw it, so what it was made of may be used again. (An opened one the database does not let go.) */
+/**
+ * Whether a day may no longer be changed or deleted: it has opened, or somebody has a run of it. Asked only while its row is held, and in a statement
+ * of its own: a start holds the row until its run is written, and the clock of a transaction stands still from its first statement on.
+ */
+export async function hasOpened(tx: Db, { game, market, day }: CountryDayKey): Promise<boolean> {
+  const [row] = await tx<Array<{ opened: boolean }>>`
+    SELECT ${day}::date <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
+           OR EXISTS (SELECT 1 FROM ${tx(`${game.replaceAll('-', '_')}_runs`)} WHERE market = ${market} AND day = ${day}::date) AS opened`;
+  return row!.opened;
+}
+
+/** One that has not opened (`hasOpened`, while its row is held): nobody saw it, so what it was made of may be used again. */
 export async function dropCountryDay(tx: Db, { game, market, day }: CountryDayKey): Promise<void> {
   const [gone] = await tx<Array<{ topic: string | null }>>`DELETE FROM daily_country_days WHERE game = ${game} AND market = ${market} AND day = ${day}::date RETURNING content->>'topicKey' AS topic`;
   // A country's list stands in the ledger without a day (harness.days.top10.countries.ts).
@@ -20,15 +36,16 @@ export async function dropCountryDay(tx: Db, { game, market, day }: CountryDayKe
 
 /** In the transaction that found it out. Null: it is not there, or was taken out before. */
 export async function takeOutCountryDay(tx: Db, { game, market, day }: CountryDayKey, why: string): Promise<'out' | 'again' | null> {
-  const [row] = await tx<Array<{ opened: boolean }>>`
-    SELECT day <= (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AS opened FROM daily_country_days
-     WHERE game = ${game} AND market = ${market} AND day = ${day}::date AND out_at IS NULL FOR UPDATE`;
-  if (!row) return null;
-  if (row.opened) await tx`UPDATE daily_country_days SET out_at = now() WHERE game = ${game} AND market = ${market} AND day = ${day}::date`;
+  // Before the first row: whoever takes out several days, in whatever order, and a correction of the world's days never wait for each other.
+  await tx`SELECT pg_advisory_xact_lock(hashtext(${DAYS_LOCK[game]!}))`;
+  const [held] = await tx`SELECT 1 FROM daily_country_days WHERE game = ${game} AND market = ${market} AND day = ${day}::date AND out_at IS NULL FOR UPDATE`;
+  if (!held) return null;
+  const opened = await hasOpened(tx, { game, market, day });
+  if (opened) await tx`UPDATE daily_country_days SET out_at = now() WHERE game = ${game} AND market = ${market} AND day = ${day}::date`;
   else await dropCountryDay(tx, { game, market, day });
-  const what = row.opened ? 'was taken out: who starts it now gets the world\'s day' : 'is made anew before it opens';
+  const what = opened ? 'was taken out: who starts it now gets the world\'s day' : 'is made anew before it opens';
   await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'warn', ${`${game}, ${market.toUpperCase()}: the country's day of ${day} ${what}. ${why}`.slice(0, 1000)})`;
-  return row.opened ? 'out' : 'again';
+  return opened ? 'out' : 'again';
 }
 
 /** How a report names a part of a country's day: HQ's own days are `day:part`. */
@@ -40,49 +57,53 @@ export function countryItemOf(shelf: string, itemId: string): { day: string; mar
   return m && { day: m[1]!, market: m[2]!, part: Number(m[3]) };
 }
 
-export interface HeldDays { days: number; wrong: number; stopped: boolean }
-interface HeldGame {
+export interface HeldGame {
   game: string; label: string;
-  lock(tx: Db): Promise<void>;
   /** These days held against the facts of today; each goes by the name it is given here. */
   wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<Held>;
   /** A day of this country has to be made anew. */
   again(market: string): void;
 }
+export interface FoundDays { days: number; wrong: Array<{ market: string; day: string; version: string; why: string }> }
 /**
- * Holds a game's countries' days against the facts of today: the coming ones, and the two that players can start now (today's, and
- * yesterday's without an account). A day with a mistake is taken out or made anew (takeOutCountryDay). When more than `most` are called
- * wrong at once, it is the facts that are wrong: then nothing changes. Null: nothing is switched on.
+ * A game's countries' days held against the facts of today: the coming ones, and the two that players can start now (today's, and
+ * yesterday's without an account). Only looks. Null: nothing is switched on.
  */
-export async function holdCountryDays(most: number, now: Date, g: HeldGame): Promise<HeldDays | null> {
+export async function lookAtCountryDays(g: HeldGame, now: Date = new Date()): Promise<FoundDays | null> {
   const { games, markets } = await countryDailySwitches.get();
   if (!games.has(g.game) || markets.size === 0) return null;
-  const { rows, wrong } = await sql.begin(async (t) => {
+  return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true), set_config('idle_in_transaction_session_timeout', '60s', true)`;
     const stored = await tx<Array<{ market: string; day: string; version: string; content: object }>>`
       SELECT market, day::text AS day, content_version::text AS version, content FROM daily_country_days
        WHERE game = ${g.game} AND out_at IS NULL AND day >= ${addDays(releaseDay(now), -1)}::date ORDER BY day, market`;
-    const held = stored.length ? await g.wrongNow(tx, stored.map((r) => ({ day: `${r.market} ${r.day}`, content: r.content }))) : { wrong: new Map<string, string[]>() };
-    return { rows: stored, wrong: held.wrong };
-  }) as { rows: Array<{ market: string; day: string; version: string }>; wrong: ReadonlyMap<string, string[]> };
-  const bad = rows.filter((r) => wrong.has(`${r.market} ${r.day}`));
-  if (bad.length > most) {
-    await sql`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'warn', ${`${g.label}, countries: the facts call ${bad.length} days wrong at once, more than ${most}. None was changed: a person has to look at the facts first`})`;
-    return { days: rows.length, wrong: bad.length, stopped: true };
-  }
-  if (bad.length > 0) {
-    await sql.begin(async (t) => {
-      const tx = t as unknown as Db;
-      await g.lock(tx);
-      const [store] = await tx`SELECT 1 FROM harness.policies WHERE key = ${`days.${g.game}.store`} AND value = 'true'::jsonb FOR SHARE`;
-      if (!store) return;
-      for (const { market, day, version } of bad) {
-        // Made again since it was read: the next night looks at the new one.
-        const [same] = await tx`SELECT 1 FROM daily_country_days WHERE game = ${g.game} AND market = ${market} AND day = ${day}::date AND content_version = ${version}::bigint FOR UPDATE`;
-        if (same && (await takeOutCountryDay(tx, { game: g.game, market, day }, `${wrong.get(`${market} ${day}`)!.join('. ')}.`)) === 'again') g.again(market);
-      }
-    });
-  }
-  return { days: rows.length, wrong: bad.length, stopped: false };
+    const nameOf = (r: { market: string; day: string }) => `${r.market} ${r.day}`;
+    const { wrong } = stored.length ? await g.wrongNow(tx, stored.map((r) => ({ day: nameOf(r), content: r.content }))) : { wrong: new Map<string, string[]>() };
+    return { days: stored.length, wrong: stored.flatMap(({ market, day, version }) => { const why = wrong.get(nameOf({ market, day })); return why ? [{ market, day, version, why: `${why.join('. ')}.` }] : []; }) };
+  }) as Promise<FoundDays>;
+}
+/** Takes out what was found wrong, or has it made anew, if that is still allowed now. Returns how many. */
+export async function correctCountryDays(g: HeldGame, { wrong }: FoundDays): Promise<number> {
+  if (wrong.length === 0) return 0;
+  const again = new Set<string>();
+  const done = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '30s', true)`;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${DAYS_LOCK[g.game]!}))`;
+    // Held to the end: once a switch reads "off" to somebody, nothing is changed after it.
+    const on = await tx`SELECT 1 FROM harness.policies WHERE key IN ('hurt.auto', ${`days.${g.game}.store`}) AND value = 'true'::jsonb ORDER BY key FOR SHARE`;
+    if (on.length < 2) return 0;
+    let n = 0;
+    for (const { market, day, version, why } of wrong) {
+      // Made again since it was read: the next night looks at the new one.
+      const [same] = await tx`SELECT 1 FROM daily_country_days WHERE game = ${g.game} AND market = ${market} AND day = ${day}::date AND content_version = ${version}::bigint FOR UPDATE`;
+      const went = same ? await takeOutCountryDay(tx, { game: g.game, market, day }, why) : null;
+      if (went) n += 1;
+      if (went === 'again') again.add(market);
+    }
+    return n;
+  }) as number;
+  for (const market of again) g.again(market);
+  return done;
 }

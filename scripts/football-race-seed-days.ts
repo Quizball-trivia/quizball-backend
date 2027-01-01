@@ -85,7 +85,8 @@ async function main(): Promise<void> {
         await tx`
           INSERT INTO football_race_days (day, number, content_version, race) VALUES (${d.day}, ${d.number}, ${d.version}, ${tx.json(d.race as never)})
           ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version, race = EXCLUDED.race, updated_at = now()`;
-        if (existing.has(d.day)) unranked += (await tx`UPDATE football_race_runs SET ranked = false WHERE day = ${d.day} AND ranked`).count;
+        // Who has a country's own race that day keeps it, with the place and the rewards: it is not the one that is corrected.
+        if (existing.has(d.day)) unranked += (await tx`UPDATE football_race_runs SET ranked = false WHERE day = ${d.day} AND ranked AND market = ''`).count;
         written += 1;
       }
       return { written, corrected: changed.length, unranked };

@@ -1,5 +1,5 @@
 import { logger } from '../../core/logger.js';
-import { sql } from '../../db/index.js';
+import { sql, type TransactionSql } from '../../db/index.js';
 
 // Which countries get content of their own in which daily, as HQ keeps it (harness.policies). Off unless a switch says on.
 // A read that fails keeps the last answer for a while: a database that is slow for a moment changes nobody's daily.
@@ -22,8 +22,19 @@ export type CupRule = 'counts' | 'apart';
 /** Pure. Anything else than the two words is no decision. */
 export const cupRuleOf = (value: unknown): CupRule | null => (value === 'counts' || value === 'apart' ? value : null);
 /** Whether the owner has decided it, read now and from nobody's memory. Only for a game with a cup. */
-export const cupDecided = async (game: string): Promise<boolean> =>
-  cupRuleOf((await sql<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${cupKey(game)}`)[0]?.value) !== null;
+export const cupDecided = async (game: string, db: typeof sql = sql): Promise<boolean> =>
+  cupRuleOf((await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${cupKey(game)}`)[0]?.value) !== null;
+/**
+ * A country's repo of a game with a cup: while the owner has not decided, its day is as good as taken out. Asked once more in the transaction that
+ * writes the run, after it has waited for the day. Unreadable there: not decided. Who has begun goes on, as on any day that was taken out.
+ */
+export function whileDecided<Repo extends { takenOut?(tx: TransactionSql, day: string): Promise<boolean> }>(game: string, repo: Repo): Repo {
+  return {
+    ...repo,
+    takenOut: async (tx: TransactionSql, day: string) =>
+      (await repo.takenOut!(tx, day)) || !(await (tx.savepoint((s) => cupDecided(game, s as unknown as typeof sql)) as Promise<boolean>).catch(() => false)),
+  };
+}
 /** The words of seasons that were played before the word was changed: by the number of the last season each held for. Written by the database (migration 20261231391400). */
 export const cupUntilKey = (game: string): string => `${cupKey(game)}.until`;
 /** Pure: the word a season was played under. */

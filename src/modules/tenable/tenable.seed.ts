@@ -195,8 +195,9 @@ export async function seedDays(sql: Sql, days: ReadonlyArray<{ day: string; numb
     const changed = withVersion.filter((d) => stored.has(d.day) && stored.get(d.day) !== d.version).map((d) => d.day).sort();
     // Every start and move holds FOR SHARE on its day row until it commits: FOR UPDATE waits for those in flight.
     if (changed.length > 0) await tx`SELECT day FROM tenable_days WHERE day = ANY(${tx.array(changed)}::date[]) ORDER BY day FOR UPDATE`;
+    // Who has a country's own list that day keeps it, with the place and the rewards: it is not the one that is corrected.
     const played = new Map((await tx<Array<{ day: string; runs: number }>>`
-      SELECT day::text AS day, count(*)::int AS runs FROM tenable_runs WHERE day = ANY(${tx.array(changed)}::date[]) GROUP BY day`).map((r) => [r.day, r.runs]));
+      SELECT day::text AS day, count(*)::int AS runs FROM tenable_runs WHERE day = ANY(${tx.array(changed)}::date[]) AND market = '' GROUP BY day`).map((r) => [r.day, r.runs]));
     const blocked = changed.filter((day) => (played.get(day) ?? 0) > 0);
     if (blocked.length > 0 && !opts.allowCorrection) throw new Error(`Refusing to change days that already have runs (${blocked.join(', ')}); pass --allow-correction (their ranked runs are unranked)`);
     const outcome: SeedOutcome = { fresh: 0, unchanged: 0, corrected: 0, unranked: 0 };
@@ -211,7 +212,7 @@ export async function seedDays(sql: Sql, days: ReadonlyArray<{ day: string; numb
       await tx`
         INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids, day, supersedes)
         VALUES ('day', ${d.list.id}, ${d.list.topicKey}, ${d.list.kind}, ${tx.array(d.list.slots.map((s) => s.eid))}, ${d.day}, ${d.list.supersedes ?? null})`;
-      if (stored.has(d.day) && (played.get(d.day) ?? 0) > 0) outcome.unranked += (await tx`UPDATE tenable_runs SET ranked = false WHERE day = ${d.day} AND ranked`).count;
+      if (stored.has(d.day) && (played.get(d.day) ?? 0) > 0) outcome.unranked += (await tx`UPDATE tenable_runs SET ranked = false WHERE day = ${d.day} AND ranked AND market = ''`).count;
     }
     return outcome;
   }) as Promise<SeedOutcome>;

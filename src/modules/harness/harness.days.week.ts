@@ -4,7 +4,7 @@ import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { countryDailySwitches, switchesOf } from '../daily/daily.countries.settings.js';
 import type { DayMaker, JudgedItem, MadeDay } from './harness.days.facts.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
-import { dropCountryDay, holdCountryDays, type HeldDays } from './harness.days.out.js';
+import { DAYS_LOCK, dropCountryDay, hasOpened, type HeldGame } from './harness.days.out.js';
 import { PLACES } from './harness.wishes.days.js';
 
 // A daily whose whole day is a country's own once a week (Top 10, Horserace): the world's on the other six. A country's day stands only beside a
@@ -16,8 +16,8 @@ export interface WorldBeside { day: string; /** What a country's day of that dat
 
 export interface WeekGame {
   game: string;
-  /** Its maker of the world's days: the label, the lock, the calendar and what the judge reads. */
-  maker: Pick<DayMaker, 'label' | 'lock' | 'ahead' | 'calendar'> & Partial<DayMaker>;
+  /** Its maker of the world's days: the label, the calendar and what the judge reads. */
+  maker: Pick<DayMaker, 'label' | 'ahead' | 'calendar'> & Partial<DayMaker>;
   /** 0 is Sunday. */
   weekday: number;
   /** Nobody reads the days of this game: a program made them out of numbers. */
@@ -51,7 +51,7 @@ export function createWeekFiller(g: WeekGame) {
   async function lock(tx: Db): Promise<void> {
     await tx`SET LOCAL lock_timeout = '5s'`;
     await tx`SET LOCAL statement_timeout = '30s'`;
-    await tx`SELECT pg_advisory_xact_lock(hashtext(${g.maker.lock}))`;
+    await tx`SELECT pg_advisory_xact_lock(hashtext(${DAYS_LOCK[g.game]!}))`;
   }
   /** What HQ and the owner have switched on, held to the end of the transaction. Null: this country has no days of its own. */
   async function allowed(tx: Db, market: string): Promise<{ judge: boolean; ahead: number } | null> {
@@ -74,7 +74,10 @@ export function createWeekFiller(g: WeekGame) {
       const row = stored.find((s) => s.day === w.day);
       if (row?.out) continue;
       if (row && g.fits(row, w)) { there += 1; continue; }
-      if (row) await dropCountryDay(tx, { game: g.game, market, day: w.day });
+      const key = { game: g.game, market, day: w.day };
+      // Its row is held: who began it at midnight, while this was under way, keeps it.
+      if (row && await hasOpened(tx, key)) continue;
+      if (row) await dropCountryDay(tx, key);
       missing.push(w);
     }
     return { missing, ahead: there };
@@ -158,11 +161,11 @@ export function createWeekFiller(g: WeekGame) {
       }
       return got;
     },
-    /** Every night: a day the facts of today call wrong is taken out or made anew. Null: nothing is switched on. */
-    hold: (most: number, now: Date = new Date()): Promise<HeldDays | null> => holdCountryDays(most, now, {
-      game: g.game, label: g.maker.label, lock, wrongNow: (tx, rows) => g.maker.wrongNow!(tx, rows, releaseDay(now), now),
+    /** As the nightly look asks for them (harness.days.hurt.ts): a day the facts of today call wrong is taken out or made anew. */
+    held: {
+      game: g.game, label: `${g.maker.label}, countries`, wrongNow: (tx, rows) => g.maker.wrongNow!(tx, rows, releaseDay(new Date())),
       again: (market) => { restsUntil.delete(market); },
-    }),
+    } satisfies HeldGame,
     forgetRests: () => { restsUntil.clear(); nothingOpen = false; },
   };
 }

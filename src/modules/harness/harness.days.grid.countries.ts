@@ -4,7 +4,7 @@ import { countryDailySwitches } from '../daily/daily.countries.settings.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
 import { takeOutCountryDay } from './harness.days.out.js';
-import { assertSeesAll, boardsLeft, countriesOn, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, NOT_OFF, policy, roomOf } from './harness.days.grid.js';
+import { assertSeesAll, boardsLeft, countriesOn, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, NOT_OFF, policy, roomOf } from './harness.days.grid.js';
 
 // The daily Tic Tac Toe of a country (daily_country_days), for the countries that are switched on: tomorrow and the days after it,
 // one board of the country each, in the same steps as the world's days (harness.days.grid.ts): reserved, checked against live
@@ -80,13 +80,16 @@ async function reserve(token: string, now: Date): Promise<number> {
   }) as Promise<number>;
 }
 
+/** Of a day `d`: it has begun by now, whenever this transaction did. */
+const OPENED = (tx: Db) => tx`d.day <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date`;
+
 /** Publishes the reserved days no live match stands on and drops the others. */
 async function settle(token: string, now: Date): Promise<{ published: Array<{ market: string; day: string }>; dropped: number; waiting: boolean }> {
   const taken = await sql.begin(async (t) => {
     const tx = t as unknown as Db;
     await lockGrid(tx, '30s');
     // Left by a run that died, and their day has begun with the world's board.
-    await tx`DELETE FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND jsonb_exists(content, 'reserved') AND day <= ${releaseDay(now)}::date`;
+    await tx`DELETE FROM daily_country_days d WHERE game = ${GRID_DAILY_GAME} AND jsonb_exists(content, 'reserved') AND (day <= ${releaseDay(now)}::date OR ${OPENED(tx)})`;
     return (await tx`UPDATE daily_country_days SET content = jsonb_set(content, '{reserved}', to_jsonb(${token}::text)) WHERE game = ${GRID_DAILY_GAME} AND jsonb_exists(content, 'reserved')`).count;
   }) as number;
   if (taken === 0) return { published: [], dropped: 0, waiting: false };
@@ -97,10 +100,13 @@ async function settle(token: string, now: Date): Promise<{ published: Array<{ ma
     await lockGrid(tx, '30s');
     await tx`SET LOCAL lock_timeout = '5s'`;
     const on = (await policy(tx, 'days.grid-daily.store', true)) === true ? (await countriesOn(tx)).map((c) => c.market) : [];
-    // Switched off during the wait, or the world's day went: nobody was shown these, and their boards go back to online play.
+    // Switched off during the wait, or the world's day went, or somebody switched the board off since it was reserved: nobody was shown
+    // these, and their boards go back to online play. One whose day began meanwhile is the world's.
     const dropped = await tx`
       DELETE FROM daily_country_days d WHERE d.game = ${GRID_DAILY_GAME} AND d.content->>'reserved' = ${token}
-         AND (d.market <> ALL(${tx.array(on)}::text[]) OR NOT EXISTS (SELECT 1 FROM grid_daily_days w WHERE w.day = d.day AND NOT jsonb_exists(w.board, 'reserved')) OR EXISTS (
+         AND (d.market <> ALL(${tx.array(on)}::text[]) OR ${OPENED(tx)}
+           OR NOT EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id::text = d.content->>'boardId' AND ${NOT_OFF(tx)} AND ${DEALABLE(tx)})
+           OR NOT EXISTS (SELECT 1 FROM grid_daily_days w WHERE w.day = d.day AND NOT jsonb_exists(w.board, 'reserved')) OR EXISTS (
            SELECT 1 FROM football_grid_matches m JOIN football_grid_boards mb ON mb.id = m.board_id WHERE m.phase <> 'terminal' AND mb.canonical_checksum = d.content->>'checksum'))`;
     const published = await tx<Array<{ market: string; day: string }>>`
       UPDATE daily_country_days SET content = content - 'reserved' WHERE game = ${GRID_DAILY_GAME} AND content->>'reserved' = ${token} RETURNING market, day::text AS day`;

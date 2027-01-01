@@ -8,7 +8,7 @@ import { homePairsSchema, type HomePairs } from '../shared-player-daily/shared-p
 import { SHARED_PLAYER_GAME } from '../shared-player-daily/shared-player-daily.service.js';
 import { clubPairKey, contentHash } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, daysApart, pacer, seeded, type DayMaker, type MadeDay } from './harness.days.facts.js';
-import { holdCountryDays, type HeldDays } from './harness.days.out.js';
+import { hasOpened, type HeldGame } from './harness.days.out.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
 import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsNow, pairsWrongNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
 import { PLACES } from './harness.wishes.days.js';
@@ -19,7 +19,7 @@ import { PLACES } from './harness.wishes.days.js';
 // pairs are put beside the new one here, or made again when they do not go with it.
 //
 // Made from the same facts and by the same rules as the world's pairs, and read by the Day Judge like them (one reading for a country).
-// And held against the facts every night like them (holdCountryPairs): a day with a mistake is taken out, or made anew.
+// And held against the facts every night like them (HELD_PAIRS): a day with a mistake is taken out, or made anew.
 
 type Db = typeof sql;
 
@@ -150,6 +150,8 @@ async function look(tx: Db, market: string, world: readonly WorldDay[], today: s
     if (row.out) continue;
     const { beside, ...home } = homePairsSchema.safeParse(row.content).data ?? {} as Partial<HomePairs>;
     if (home.world === w.version && !beside) continue;
+    // Its row is held: who began it at midnight, while this was under way, keeps it.
+    if (await hasOpened(tx, { game: SHARED_PLAYER_GAME, market, day: w.day })) continue;
     if (home.world !== undefined && stillFits(home as HomePairs, w)) {
       const content = { ...home as HomePairs, world: w.version };
       await tx`UPDATE daily_country_days SET content = ${tx.json(content as never)}, content_version = ${versionOf(market, content)} WHERE game = ${SHARED_PLAYER_GAME} AND market = ${market} AND day = ${w.day}::date`;
@@ -284,7 +286,7 @@ export async function buildCountryPairs(by: string, now: Date = new Date(), seed
   return got;
 }
 
-/** The countries' pairs held against the facts of today (holdCountryDays). */
-export const holdCountryPairs = (most: number, now: Date = new Date()): Promise<HeldDays | null> => holdCountryDays(most, now, {
-  game: SHARED_PLAYER_GAME, label: SHARED_PLAYER.label, lock, wrongNow: (tx, rows) => pairsWrongNow(tx, rows, pairsOf), again: (market) => { restsUntil.delete(market); },
-});
+/** The countries' pairs as the nightly look asks for them (harness.days.hurt.ts). */
+export const HELD_PAIRS: HeldGame = {
+  game: SHARED_PLAYER_GAME, label: `${SHARED_PLAYER.label}, countries`, wrongNow: (tx, rows) => pairsWrongNow(tx, rows, pairsOf), again: (market) => { restsUntil.delete(market); },
+};

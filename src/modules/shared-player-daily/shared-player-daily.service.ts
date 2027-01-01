@@ -1,5 +1,5 @@
 import { logger } from '../../core/logger.js';
-import type { sql } from '../../db/index.js';
+import type { sql, TransactionSql } from '../../db/index.js';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { safeGap, type GapSeen } from '../content-gaps/content-gaps.buffer.js';
 import { sharedPlayerGap } from '../footballers/footballers.gaps.js';
@@ -7,6 +7,7 @@ import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { contentChanged } from '../daily/daily.errors.js';
 import { COUNTRY_DAYS, countryScope, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
+import { whileDecided } from '../daily/daily.countries.settings.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { activeGreekVersion } from '../footballers/footballers.greek.js';
@@ -61,19 +62,19 @@ type SharedPlayerRepo = ReturnType<typeof runsRepo>;
 export function createSharedPlayerRepo(market: string = WORLD): SharedPlayerRepo {
   const repo = runsRepo(market);
   if (market === WORLD) return repo;
-  return {
+  return whileDecided(SHARED_PLAYER_GAME, {
     ...repo,
-    async lockDay(tx, day) {
+    async lockDay(tx: TransactionSql, day: string) {
       await (tx as unknown as typeof sql)`SELECT 1 FROM shared_player_days WHERE day = ${day} FOR SHARE`;
       return repo.lockDay(tx, day);
     },
-    async takenOut(tx, day) {
+    async takenOut(tx: TransactionSql, day: string) {
       const [row] = await (tx as unknown as typeof sql)<Array<{ out: boolean }>>`
         SELECT d.out_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM shared_player_days w WHERE w.day = d.day AND w.content_version::text = d.content->>'world') AS out
           FROM daily_country_days d WHERE d.game = ${SHARED_PLAYER_GAME} AND d.market = ${market} AND d.day = ${day}`;
       return row?.out === true;
     },
-  };
+  });
 }
 export const sharedPlayerDailyRepo = createSharedPlayerRepo();
 

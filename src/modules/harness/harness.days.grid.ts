@@ -2,6 +2,7 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { sql } from '../../db/index.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { switchesOf } from '../daily/daily.countries.settings.js';
+import { DAYS_LOCK } from './harness.days.out.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
 import { bringForward, markPlain, PLACES, withWishes } from './harness.wishes.days.js';
 
@@ -19,7 +20,7 @@ import { bringForward, markPlain, PLACES, withWishes } from './harness.wishes.da
 type Db = typeof sql;
 
 export const GRID_DAILY = { label: 'Daily Tic Tac Toe', table: 'grid_daily_days', ahead: 30, minScore: 0.55 } as const;
-const LOCK = 'harness.days.drawn.grid-daily';
+const LOCK = DAYS_LOCK['grid-daily']!;
 /** The boards of a day nobody asked to be about one country. */
 const EVERYWHERE = 'european';
 /** How long to wait for transactions that began before the reservation; they are match starts, seconds long. */

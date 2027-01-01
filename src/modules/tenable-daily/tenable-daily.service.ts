@@ -8,6 +8,7 @@ import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { COUNTRY_DAYS, countryScope, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
+import { whileDecided } from '../daily/daily.countries.settings.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
@@ -40,10 +41,13 @@ export interface PracticeResponse { days: string[] }
 export const TENABLE_GAME = 'tenable';
 export const TENABLE_RUNS = 'tenable_runs';
 /** The kit's runs repo for the world's days or one country's; equal scores rank by lives left (fewer misses first). */
-export const createTenableRepo = (market: string = WORLD) => createDailyRunsRepo<rules.RunState, TenableRunRow, LeaderboardEntry, TenableDayRow>(
-  { runs: TENABLE_RUNS, days: market === WORLD ? 'tenable_days' : COUNTRY_DAYS, payload: market === WORLD ? 'list' : 'content', stat: 'lives' },
-  { statTiebreak: true, payloadAs: 'list', scope: market === WORLD ? WORLD_SCOPE : countryScope(TENABLE_GAME, market) },
-);
+export function createTenableRepo(market: string = WORLD) {
+  const repo = createDailyRunsRepo<rules.RunState, TenableRunRow, LeaderboardEntry, TenableDayRow>(
+    { runs: TENABLE_RUNS, days: market === WORLD ? 'tenable_days' : COUNTRY_DAYS, payload: market === WORLD ? 'list' : 'content', stat: 'lives' },
+    { statTiebreak: true, payloadAs: 'list', scope: market === WORLD ? WORLD_SCOPE : countryScope(TENABLE_GAME, market) },
+  );
+  return market === WORLD ? repo : whileDecided(TENABLE_GAME, repo);
+}
 export const tenableDailyRepo = createTenableRepo();
 
 /** A stored day in serving form; null when the row is malformed (it is then not served). */

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import 'express-async-errors';
 import express from 'express';
+import postgres from 'postgres';
 import request from 'supertest';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
@@ -36,6 +37,7 @@ const { createCountryDaily } = await import('../../src/modules/daily/daily.count
 const { countryDailySwitches } = await import('../../src/modules/daily/daily.countries.settings.js');
 const { errorHandler } = await import('../../src/http/middleware/error-handler.js');
 const { releaseDay } = await import('../../src/modules/grid-daily/grid-daily.days.js');
+const { takeOutCountryDay } = await import('../../src/modules/harness/harness.days.out.js');
 const { buildCountryGridDays } = await import('../../src/modules/harness/harness.days.grid.countries.js');
 const { buildGridDays, daysOfBoards } = await import('../../src/modules/harness/harness.days.grid.js');
 const { ticTacToeBoards } = await import('../../src/modules/harness/harness.ranked-runway.js');
@@ -255,6 +257,77 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect(await db.sql`SELECT count(*)::int AS n FROM grid_daily_runs WHERE market = 'tr'`).toEqual([{ n: 1 }]);
     });
 
+    it('a day made anew a moment ago: who starts gets the new one at once; a page that shows another version is told so', async () => {
+      const anew = await board();
+      await start(await member('TR'));
+      // This server has read the old one, and does not know the new one yet.
+      const change = (b: Board, version: number) => write((tx) => tx`UPDATE daily_country_days SET content = ${tx.json({ boardId: b.id, checksum: b.checksum })}, content_version = ${version}, updated_at = clock_timestamp() WHERE market = 'tr' AND day = ${TODAY}`);
+      const [old] = await db.sql<Array<{ version: string }>>`SELECT content_version::text AS version FROM daily_country_days WHERE market = 'tr' AND day = ${TODAY}`;
+      try {
+        await change(anew, 901);
+        const { status, body } = await start(await member('TR'));
+        expect([status, body.country]).toEqual([200, 'tr']);
+        expect((await db.sql`SELECT content_version::int AS v FROM grid_daily_runs WHERE id = ${body.run.id}`)[0]!.v).toBe(901);
+        await change(boards.tr, 902);
+        expect((await start(await member('TR'), { contentVersion: 101 })).body.country).toBe('tr');
+        await change(anew, 903);
+        expect((await start(await member('TR'), { contentVersion: 902 })).status).toBe(409);
+      } finally { await change(boards.tr, Number(old!.version)); forget(); }
+    });
+
+    describe('midnight in the middle of a take-out', () => {
+      // A clock of its own for this database: it says what this test wants, also inside a transaction that began before.
+      const night = postgres(process.env.DATABASE_URL!, { max: 4, onnotice: () => undefined, connection: { search_path: 'zorq, pg_catalog, public' } as never });
+      const at = (offset: string) => night`UPDATE zorq.clock SET ahead = ${offset}::interval`;
+      const next = day(1);
+      const run = async (tx: typeof night) => tx`INSERT INTO grid_daily_runs (user_id, day, market, content_version, state, closes_at) VALUES (${await user('TR')}, ${next}, 'tr', 940, '{}', now() + interval '2 days')`;
+      let trigger = '';
+      beforeAll(async () => {
+        await night`CREATE SCHEMA zorq`;
+        await night`CREATE TABLE zorq.clock AS SELECT interval '0' AS ahead`;
+        await night`CREATE FUNCTION zorq.clock_timestamp() RETURNS timestamptz LANGUAGE sql VOLATILE AS 'SELECT pg_catalog.clock_timestamp() + ahead FROM zorq.clock'`;
+        trigger = (await night`SELECT pg_get_functiondef('public.daily_country_day_stays'::regproc) AS def`)[0]!.def;
+        await night.unsafe(trigger.replaceAll('clock_timestamp()', 'zorq.clock_timestamp()'));
+      });
+      beforeEach(async () => { await at('0'); await write((tx) => tx`DELETE FROM daily_country_days WHERE day = ${next}`); await storeCountry('tr', next, await board(), 940); });
+      afterAll(async () => { await night.unsafe(trigger); await night`DROP SCHEMA zorq CASCADE`; await write((tx) => tx`DELETE FROM daily_country_days WHERE day = ${next}`); await night.end(); });
+      const row = async () => (await night`SELECT out_at IS NOT NULL AS out FROM daily_country_days WHERE market = 'tr' AND day = ${next}`)[0];
+
+      it.each([['the clock alone', false], ['a run and the clock', true]])('a take-out that began before midnight and waits for a start after it takes the day out and never deletes it (%s)', async (_, withRun) => {
+        const [starts, takes] = [await night.reserve(), await night.reserve()];
+        try {
+          await takes`BEGIN`;
+          // Its clock stands still from here on, for everything that asks now().
+          await takes`SELECT now()`;
+          await starts`BEGIN`;
+          await starts`SELECT 1 FROM daily_country_days WHERE market = 'tr' AND day = ${next} FOR SHARE`;
+          const out = takeOutCountryDay(takes as never, { game: 'grid-daily', market: 'tr', day: next }, 'zorq');
+          await vi.waitFor(async () => expect((await night`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 5_000 });
+          await at('1 day');
+          if (withRun) await run(starts as never);
+          await starts`COMMIT`;
+          expect(await out).toBe('out');
+          await takes`COMMIT`;
+          expect(await row()).toEqual({ out: true });
+        } finally { starts.release(); takes.release(); }
+      });
+
+      it('a day somebody has a run of is never deleted, whatever the clock says, by nobody', async () => {
+        await night.begin((tx) => run(tx as never));
+        expect(await night.begin((tx) => takeOutCountryDay(tx as never, { game: 'grid-daily', market: 'tr', day: next }, 'zorq'))).toBe('out');
+        await expect(night`DELETE FROM daily_country_days WHERE market = 'tr' AND day = ${next}`).rejects.toThrow(/has opened/);
+        await expect(night`UPDATE daily_country_days SET content_version = 5 WHERE market = 'tr' AND day = ${next}`).rejects.toThrow(/has opened/);
+        await night`DELETE FROM grid_daily_runs WHERE day = ${next}`;
+        await at('1 day');
+        await expect(night`DELETE FROM daily_country_days WHERE market = 'tr' AND day = ${next}`).rejects.toThrow(/has opened/);
+        await at('0');
+        // Still to come and begun by nobody: it can go.
+        await night`UPDATE daily_country_days SET out_at = NULL WHERE day = ${next}`;
+        expect(await night.begin((tx) => takeOutCountryDay(tx as never, { game: 'grid-daily', market: 'tr', day: next }, 'zorq'))).toBe('again');
+        expect(await row()).toBeUndefined();
+      });
+    });
+
     it('no country\'s day where the world has none of that date', async () => {
       const [stored] = await db.sql<Array<{ board: Board }>>`DELETE FROM grid_daily_days WHERE day = ${TODAY} RETURNING board`;
       forget();
@@ -435,6 +508,23 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       // Four are left to play: two of them may become days.
       expect(await buildCountryGridDays('test')).toEqual({ tr: 2 });
       expect((await days()).map((d) => [d.day, d.id])).toEqual([[day(1), boards[8]!.id], [day(3), boards[9]!.id]]);
+      await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
+    });
+
+    it('a reservation a dead run left behind is not published when its board was switched off, or is no longer filled, since', async () => {
+      const [off, unfilled, ...boards] = await many(14);
+      await storeCountry('tr', day(1), off!, 900, { reserved: 'zorq-dead' }); await storeCountry('tr', day(2), unfilled!, 901, { reserved: 'zorq-dead' });
+      await write((tx) => tx`INSERT INTO football_grid_content_quarantines (release_id, board_id, action, reason, actor) VALUES (${RELEASE}, ${off!.id}, 'disable', 'zorq', 'test')`);
+      await write(async (tx) => {
+        const version = randomUUID();
+        await tx`INSERT INTO football_grid_judge_versions (id, label, status, ready_at, activated_at) VALUES (${version}, 'zorq', 'active', now(), now())`;
+        for (const b of [off, unfilled, ...boards]) await tx`INSERT INTO football_grid_board_certifications (judge_version_id, board_id, status) VALUES (${version}, ${b!.id}, ${b === unfilled ? 'rejected' : 'certified'})`;
+      });
+      await buildCountryGridDays('test');
+      const now = await days();
+      expect(now.map((d) => d.id)).toEqual(expect.not.arrayContaining([off!.id]));
+      expect(now.map((d) => d.id)).toEqual(expect.not.arrayContaining([unfilled!.id]));
+      expect(now.slice(0, 2).map((d) => [d.day, d.reserved])).toEqual([[day(1), false], [day(2), false]]);
       await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
     });
 

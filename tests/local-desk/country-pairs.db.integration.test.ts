@@ -351,6 +351,26 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       } finally { await own.end(); }
     });
 
+    it('began the evening before and got its lock after midnight: the day that has begun by the database\'s clock gets no pairs any more', async () => {
+      const today = releaseDay(new Date());
+      const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      await sql`DELETE FROM shared_player_days WHERE day IN ('2027-03-01', '2027-03-04', '2027-03-05')`;
+      for (const [from, to] of [['2027-03-02', today], ['2027-03-03', tomorrow]] as const) await sql`UPDATE shared_player_days SET day = ${to} WHERE day = ${from}`;
+      const evening = new Date(`${today}T02:59:30Z`);
+      expect(releaseDay(evening) < today).toBe(true);
+      const own = postgres(process.env.DATABASE_URL!, { max: 2, onnotice: () => undefined });
+      const hold = await own.reserve();
+      try {
+        await hold`BEGIN`;
+        await hold`SELECT pg_advisory_xact_lock(hashtext('wordgames-content'))`;
+        const filling = buildCountryPairs('test', evening, () => 11);
+        await vi.waitFor(async () => expect((await own`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 5_000 });
+        await hold`COMMIT`;
+        expect(await filling).toEqual({ es: [tomorrow] });
+        expect((await homes()).map((h) => h.day)).toEqual([tomorrow]);
+      } finally { hold.release(); await own.end(); }
+    });
+
     it('a pair whose best answers are not all in the older list of footballers the world\'s day was made from is not taken', async () => {
       const OLD = 'zorq-older';
       await build();

@@ -292,13 +292,16 @@ async function reviewed(tx: Db, clubs: readonly string[]): Promise<Map<string, s
   return new Map(rows.map((r) => [r.key, r.players]));
 }
 
-/** Pure: how badly two stored days would sit if they changed places: a pair that comes back too soon above all. */
+/**
+ * Pure: how badly two stored days would sit if they changed places: a pair that comes back too soon above all, also after a country had
+ * it. Only the world's pairs move: a country's stay on their day, and are made to go with the new one (harness.days.pairs.countries.ts).
+ */
 export function swapClash(shown: readonly ShownPair[]): Unfit {
   return (from, to) => {
-    const after = shown.map((s) => (s.day === from ? { ...s, day: to } : s.day === to ? { ...s, day: from } : s));
+    const after = shown.map((s) => (s.home ? s : s.day === from ? { ...s, day: to } : s.day === to ? { ...s, day: from } : s));
     let bad = 0;
     for (const s of after) {
-      if (s.day !== from && s.day !== to) continue;
+      if (s.home || (s.day !== from && s.day !== to)) continue;
       for (const near of after) {
         const gap = Math.abs(daysApart(near.day, s.day));
         if (gap === 0) continue;
@@ -454,5 +457,5 @@ export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; c
 
 export const SHARED_PLAYER: DayMaker = {
   label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: (tx, rows) => pairItems(tx, rows), wrongNow: (tx, rows) => pairsWrongNow(tx, rows),
-  unfit: async (tx) => swapClash((await used(tx)).shown.filter((s) => !s.home)),
+  unfit: async (tx) => swapClash((await used(tx)).shown),
 };

@@ -86,9 +86,12 @@ country. **The other eight are the world's own of that very day**: only the two 
 made beside. If the world's day is changed, nobody starts the country's any more: the world's version is looked at in the database at the
 very start, not in a server's memory. Before the day opens HQ then puts the pairs beside the new one. **Who has begun plays the ten pairs they began
 with to the end**, by the same list of footballers: the database writes the old world's day beside the country's in the moment of the change.
+A correction by the seed command unranks and counts only the world's runs: everybody in a country's table played the same ten pairs, and nobody new can start
+them. **A world's day that has opened is never deleted, only corrected**: the website lists the days of the world, so a run beside a deleted one would not be found.
 The day opens and closes with the world's, by the same clock: without an account nobody gets a pair or an answer of the open day,
 neither of the two nor of the eight. The promise is about the **open day itself**. A pair may come back after its rest (60 or 120 days), as
-in the world's game today, and the answers of its old, closed day are public then as they are now.
+in the world's game today, and the answers of its old, closed day are public then as they are now. Within that rest neither HQ, when it makes or swaps days, nor the
+seed command puts a pair of a country into the world's days or the other way round.
 
 **The season cup is the owner's decision, and without it the game cannot be switched on.**
 
@@ -100,7 +103,8 @@ in the world's game today, and the answers of its old, closed day are public the
 
 - **It holds for a whole season.** Changed once a country's day of the game has opened, the new word counts from the next season on: the database keeps
   the old one for the running season in `local-content.game.shared-player.cup.until`. Before that it changes at once.
-- Taken away, the game is off at once: every start of a country's day asks for the word in the database, and unreadable means the world's day.
+  Runs of the day that is open at a reset and finished after it belong to the new season, so a word changed on that day holds from the season after.
+- Taken away, the game is off at once: every start of a country's day asks for the word in the database, once before and once under the day's lock, and unreadable means the world's day.
 - With `"apart"` only the points stay out. The day is a finished daily all the same (Daily Hero, the days shown beside the cup). What is made
   of cup points (All-Rounder, Team of the Season) follows the points.
 
@@ -121,13 +125,14 @@ in the world's game today, and the answers of its old, closed day are public the
 - Two pairs are the aim, not a promise. When too few go with the day it has one, and with none it is the world's day. A pair whose best answers are not all in
   the list of footballers the world's day was made from is not taken.
 - `local-content.places.shared-player`: 1 to 3 pairs instead of two.
+- The separate table on the public game page shows the world's while the game is off for countries. The result of a run shows its own.
 - Way back: the switch off, as above. The rollback file is only for a release that was never switched on.
 - Finding pairs gives way to the players on the same server: about 11 ms at most at a time.
 
 **A mistake in a country's pairs corrects itself; nobody has to be there.** A day that has not opened is deleted and made anew, and an opened one is taken
 out: whoever starts from then on gets the world's day, and who has begun plays on. It happens when
-- the facts of today rule a shown answer out. Looked at every night with the world's days, under `hurt.auto`. When more days than `hurt.most` are called wrong at once,
-  nothing is changed and HQ's log says that a person has to look at the facts;
+- the facts of today rule a shown answer out. Looked at every night with the world's days, under `hurt.auto`. The world's wrong days and the countries' of one night count together: with more than `hurt.most`
+  nothing is changed on either side, and HQ's log says that a person has to look at the facts;
 - players reported the pair and both checkers call it wrong, or somebody marks it Bad in HQ. That pair is not given to any country again.
 
 A refused answer that turns out right is still added by a person here.

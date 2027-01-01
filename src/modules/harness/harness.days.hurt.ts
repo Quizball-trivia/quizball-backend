@@ -6,7 +6,8 @@ import { makerOf, played, policy } from './harness.days.drawn.js';
 import { factsInUse, type DayMaker, type Held } from './harness.days.facts.js';
 import { minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceReleases, raceWrongNow } from './harness.days.race.js';
-import { holdCountryPairs } from './harness.days.pairs.countries.js';
+import { correctCountryDays, lookAtCountryDays, type FoundDays, type HeldGame } from './harness.days.out.js';
+import { HELD_PAIRS } from './harness.days.pairs.countries.js';
 import { ownGame } from './harness.days.own.js';
 import { firstOpenDay, georgiaDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
 import { faultWords, isFactGame, saidOf } from './harness.fact-days.js';
@@ -24,8 +25,8 @@ import { listInUse, listOf } from './harness.lists.js';
 // Who Am I? and Darts 501 have no maker here: their days keep everything but what is wrong (harness.days.own.ts). What only the
 // football database knows its machine says every night (harness.fact-days.ts).
 //
-// The pairs of a country in Played for Both are looked at in the same night, under the same switch and after the same looks, but nobody
-// has to ask: such a day is taken out or made anew at once, for the world's day stands behind it (holdCountryPairs).
+// The pairs of a country in Played for Both are looked at in the same night, under the same switch and after the same looks, and count against
+// the same limit. Nobody has to ask for them: such a day is taken out or made anew at once, for the world's day stands behind it.
 //
 // `now` is given by tests only. Without it every step reads the clock itself, also inside the transaction that changes a
 // day: what began before midnight must not change what is tomorrow by then.
@@ -69,7 +70,7 @@ const MOST_LINES = 12;
 
 const LOOKS = 'hurt.looks';
 /** `at`, `days`: the last look that worked. `unseen`: puzzles it could not compare in full, said in HQ, so that no mistake found is not read as all right. `failed`: since then one did not. `broke`: the last one that did not, also when a later one worked. */
-interface Looked { at?: string; days?: number; unseen?: number; unread?: number; failed?: string; broke?: string }
+interface Looked { at?: string; days?: number; /** Only of countries' days: how many of them were wrong. */ wrong?: number; unseen?: number; unread?: number; failed?: string; broke?: string }
 export type HurtState = 'found' | 'asked' | 'done' | 'person' | 'gone';
 interface Hurt { game: string; day: string; version: string; claim: string; by: string | null; hash: string | null; tries: number; note: string; plan: Plan | null; late: boolean }
 export interface HurtBoard {
@@ -93,16 +94,22 @@ const setting = async (db: Db, key: string): Promise<unknown> => (await db<Array
 const AUTO = 'HQ';
 const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
-const mostAtOnce = async (db: Db): Promise<number> => { const said = await setting(db, 'hurt.most'); return typeof said === 'number' ? said : MOST_AT_ONCE; };
 export interface TooMany { days: number; most: number; games: Array<{ label: string; days: number }> }
-/** The days still to come that the facts call wrong and nobody has decided on, when there are too many of them to be true; else null. */
+/** The games with countries' days. Their looks stand in the same record as the games' own, each under its label. */
+const COUNTRIES: readonly HeldGame[] = [HELD_PAIRS];
+const lookOf = (g: HeldGame): string => `${g.game}.countries`;
+/** The days still to come that the facts call wrong and nobody has decided on, the countries' of this night with them, when there are too many of them to be true; else null. */
 export async function tooMany(db: Db, now?: Date): Promise<TooMany | null> {
-  const most = await mostAtOnce(db);
+  const said = await setting(db, 'hurt.most');
+  const most = typeof said === 'number' ? said : MOST_AT_ONCE;
   const rows = await db<Array<{ game: string; n: number }>>`
     SELECT game, count(DISTINCT day)::int AS n FROM harness.hurt_days
      WHERE (state = 'asked' OR (state = 'found' AND asked_at IS NULL)) AND day >= ${firstOpenDay(now ?? new Date())}::date GROUP BY game ORDER BY n DESC, game`;
-  const days = rows.reduce((n, r) => n + r.n, 0);
-  return days > most ? { days, most, games: rows.map((r) => ({ label: checkOf(r.game)?.label ?? r.game, days: r.n })) } : null;
+  const seen = await looks(db);
+  const own = COUNTRIES.flatMap((g) => { const last = seen[lookOf(g)]; return last?.wrong && inNight(last.at, now ?? new Date()) ? [{ label: g.label, days: last.wrong }] : []; });
+  const games = [...rows.map((r) => ({ label: checkOf(r.game)?.label ?? r.game, days: r.n })), ...own];
+  const days = games.reduce((n, r) => n + r.days, 0);
+  return days > most ? { days, most, games } : null;
 }
 
 /** Pure: when the night a moment belongs to began. It lasts until the next one: what was looked at in it holds for the whole day. */
@@ -388,24 +395,46 @@ export const hurtDays = {
       }
     }
     if ((await setting(sql, 'hurt.auto')) !== true) return;
-    await askByItself(now);
     await countriesTonight(at, now);
+    await askByItself(now);
   },
 };
 
-/** The look at the countries' pairs, in the same record as the games' but none of them: no game waits for it. */
-const COUNTRIES = 'shared-player.countries';
+/**
+ * After every game was looked at, and before HQ asks for anything: first all countries' days are looked at, then what is wrong with them counts beside
+ * the world's (tooMany), and only then one is taken out or made anew. No game waits for a look that failed.
+ */
 async function countriesTonight(at: Date, now?: Date): Promise<void> {
   const seen = await looks(sql);
-  if (inNight(seen[COUNTRIES]?.at, at) || failedLately(seen[COUNTRIES]?.failed, at) || lacking(seen, at) || (await tooMany(sql, now))) return;
-  try {
-    const held = await holdCountryPairs(await mostAtOnce(sql), now);
-    if (!held) return;
-    await noteLook(sql, COUNTRIES, { at: at.toISOString(), days: held.days, failed: '' });
-    logger.info(held, 'Pairs of the countries held against the facts of today');
-  } catch (err) {
-    await noteLook(sql, COUNTRIES, { failed: at.toISOString() });
-    throw err;
+  if (lacking(seen, at)) return;
+  const found: Array<{ g: HeldGame; of: FoundDays }> = [];
+  for (const g of COUNTRIES) {
+    const last = seen[lookOf(g)];
+    if (inNight(last?.at, at) || failedLately(last?.failed, at)) continue;
+    try {
+      const of = await lookAtCountryDays(g, now);
+      if (!of) continue;
+      await noteLook(sql, lookOf(g), { at: at.toISOString(), days: of.days, wrong: of.wrong.length, failed: '' });
+      logger.info({ game: g.label, days: of.days, wrong: of.wrong.length }, 'Days of the countries held against the facts of today');
+      found.push({ g, of });
+    } catch (err) {
+      await noteLook(sql, lookOf(g), { failed: at.toISOString() });
+      logger.warn({ err, game: g.label }, 'Days of the countries could not be held against the facts');
+    }
+  }
+  const wrong = found.filter(({ of }) => of.wrong.length > 0);
+  if (wrong.length === 0) return;
+  const many = await tooMany(sql, now ?? at);
+  if (many) {
+    await sql`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'warn', ${`The facts call ${many.days} stored days wrong at once, the world's and the countries' together, more than ${many.most}. None was changed: a person has to look at the facts first`})`;
+    return;
+  }
+  for (const { g, of } of wrong) {
+    await correctCountryDays(g, of).catch(async (err: unknown) => {
+      // Not done: it is looked at again later this night.
+      await noteLook(sql, lookOf(g), { at: '', failed: at.toISOString() });
+      logger.warn({ err, game: g.label }, 'Days of the countries could not be corrected');
+    });
   }
 }
 

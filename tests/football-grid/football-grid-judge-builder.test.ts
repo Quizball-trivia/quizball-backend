@@ -15,7 +15,7 @@ import {
   semanticLabel,
   type CriterionRow,
 } from '../../src/modules/football-grid/football-grid-judge-builder.js';
-import { takenBackRecords, teammateFactProblem } from '../../src/modules/football-grid/football-grid-judge-builder.js';
+import { lineProblem, saidByPerson, takenBackRecords, teammateFactProblem } from '../../src/modules/football-grid/football-grid-judge-builder.js';
 import { canonicalFootballGridBoardChecksum } from '../../src/modules/football-grid/football-grid.content-validator.js';
 import { assertFootballGridSoloTicket, signFootballGridSoloTicket } from '../../src/modules/football-grid/football-grid-solo.service.js';
 import { judgeVersionFor, newState, pinJudgeVersion, kickOff, miss } from '../../src/modules/grid-daily/grid-daily.rules.js';
@@ -90,6 +90,14 @@ describe('fact routing', () => {
     expect(routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [person] }, keys)).toEqual({ kind: 'definition', definitionKey: keys.get('trophy:vesper-cup') });
     // What a report says against it still counts.
     expect(routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [person, { source: 'EU', detail: 'no appearances' }] }, keys)).toMatchObject({ kind: 'squad-rule' });
+    for (const detail of ['looks fine to me', [person.detail], 'a person in HQ said it is right, noted on 2030-02-31']) {
+      const line = { player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [{ source: 'person', detail: detail as string }] };
+      expect(saidByPerson(line)).toBe(false);
+      expect(routeFact(line, keys)).toEqual({ kind: 'refused', reason: "a person's word is taken in its fixed words only" });
+    }
+    expect(lineProblem({ evidence: [person], op: 'ignore' })).toMatch(/unknown op/);
+    expect(lineProblem({ evidence: [null] as never })).toMatch(/not a list of sources/);
+    expect([lineProblem({ evidence: [person] }), lineProblem({}), lineProblem({ op: 'retract' })]).toEqual([null, null, null]);
     // A stated absence is not an appearance, whatever else the evidence mentions.
     const unused = routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award',
       evidence: [{ source: 'EU', detail: 'unused substitute; no appearances in the winning campaign' }] }, keys);

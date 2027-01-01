@@ -124,14 +124,23 @@ export function factId(fact: Pick<FactRecord, 'player_id' | 'criterion_key'>): s
   return createHash('sha256').update(`${fact.player_id}|${fact.criterion_key}`).digest('hex').slice(0, 24);
 }
 
-const PERSON_SAYS = /^a person in HQ said it is right, noted on \d{4}-\d{2}-\d{2}$/;
-const ofPerson = (fact: Pick<FactRecord, 'evidence'>) => (fact.evidence ?? []).filter(({ source }) => source === 'person');
+const isDay = (day: string): boolean => new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
+const isPersonsYes = (detail: unknown): boolean => {
+  const [, day] = (typeof detail === 'string' && /^a person in HQ said it is right, noted on (\d{4}-\d{2}-\d{2})$/.exec(detail)) || [];
+  return day !== undefined && isDay(day);
+};
 
 /** One source is enough, and a person who said in HQ that the answer is right is one (owner rule). */
-export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean => ofPerson(fact).some(({ detail }) => PERSON_SAYS.test(detail ?? ''));
-/** A person's word counts in its fixed words only: anything else under that name is somebody's note. Null when nothing is wrong. */
-export const personProblem = (fact: Pick<FactRecord, 'evidence'>): string | null =>
-  (ofPerson(fact).every(({ detail }) => PERSON_SAYS.test(detail ?? '')) ? null : "a person's word is taken in its fixed words only");
+export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean =>
+  (fact.evidence ?? []).some(({ source, detail }) => source === 'person' && isPersonsYes(detail));
+/** What is wrong with a line of the facts file, whatever its clue; null for a good one. A person's word counts in its
+ *  fixed words only: anything else under that name is somebody's note. */
+export function lineProblem(fact: Pick<FactRecord, 'evidence'> & { op?: unknown }): string | null {
+  if (fact.op !== undefined && fact.op !== 'assert' && fact.op !== 'retract') return `unknown op ${JSON.stringify(fact.op)}`;
+  const evidence: unknown = fact.evidence ?? [];
+  if (!Array.isArray(evidence) || evidence.some((item) => typeof item !== 'object' || item === null)) return 'its evidence is not a list of sources';
+  return (fact.evidence ?? []).every(({ source, detail }) => source !== 'person' || isPersonsYes(detail)) ? null : "a person's word is taken in its fixed words only";
+}
 
 /**
  * A trophy criterion on today's boards means an appearance in the winning campaign. A curated trophy fact counts for
@@ -181,7 +190,7 @@ const NOT_A_SENIOR_CLUB = /\b(?:national|under[- ]?\d+|u-?\d{2}|youth|academy|le
 
 function namesTimeTogether(detail: string): boolean {
   const [, day, club = ''] = /^shared (?:friendly|training|squad) on (\d{4}-\d{2}-\d{2}) for club (\S[^,]{0,39}), https:\/\/[^\s/]+\.[^\s/]+\/\S+$/.exec(detail) ?? [];
-  if (day) return !NOT_A_SENIOR_CLUB.test(club) && day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
+  if (day) return !NOT_A_SENIOR_CLUB.test(club) && day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && isDay(day);
   if (/^shared [1-9]\d* club season\(s\), e\.g\. club \S+ in \d{4}$/.test(detail)) return true;
   const spell = /^both at .+ (\d{4})-(\d{4}), [1-9]\d*\+ league games each$/.exec(detail);
   return spell !== null && Number(spell[2]) > Number(spell[1]);
@@ -212,7 +221,7 @@ export function routeFact(
 ): FactRouting {
   const definitionKey = definitionKeyByCriterionKey.get(fact.criterion_key);
   if (!definitionKey) return { kind: 'unknown-criterion' };
-  const problem = fact.op === 'retract' ? null : personProblem(fact) ?? teammateFactProblem(fact, definitionKey.split('|')[0]);
+  const problem = fact.op === 'retract' ? null : lineProblem(fact) ?? teammateFactProblem(fact, definitionKey.split('|')[0]);
   if (problem) return { kind: 'refused', reason: problem };
   if (fact.family === 'trophy_award' && !trophyFactMeetsAppearanceRule(fact, appearanceOrigins)) {
     return { kind: 'squad-rule', definition: definitionSpec('trophy_award', 'winning-squad', fact.criterion_key, 'in-winning-squad-that-season') };

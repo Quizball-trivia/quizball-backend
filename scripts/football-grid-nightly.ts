@@ -23,7 +23,7 @@ import { pathToFileURL } from 'node:url';
 import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { footballGridKeptOnBoards, footballGridSquareJudge, footballGridSquareReader, footballGridVersionAnswers, type TypedName, type VersionChanges } from '../src/modules/football-grid/football-grid-square-judge.js';
-import { personProblem, teammateFactProblem, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
+import { lineProblem, teammateFactProblem, type FactRecord } from '../src/modules/football-grid/football-grid-judge-builder.js';
 import { activate, ActivationRefused, checkLinks, discard, extend, languageProblems, revoke } from './football-grid-judge-build.js';
 
 /** More than this in one night is not a night's worth: a person looks first. */
@@ -253,7 +253,7 @@ export function readNightInputs(dir: string): { summary: { waiting: number; sour
 
 /** Said on a dry run too, before anything is built. */
 export function badTeammates(dir: string): string | null {
-  const bad = readJsonl<FactRecord>(join(dir, 'facts.jsonl')).flatMap((fact) => personProblem(fact) ?? teammateFactProblem(fact) ?? []);
+  const bad = readJsonl<FactRecord>(join(dir, 'facts.jsonl')).flatMap((fact) => lineProblem(fact) ?? teammateFactProblem(fact) ?? []);
   return bad.length === 0 ? null : `${bad.length} facts cannot go in: ${bad[0]}.`;
 }
 

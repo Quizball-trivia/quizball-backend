@@ -19225,6 +19225,352 @@
         "required": [
           "ticked"
         ]
+      },
+      "PodcastQuizOverview": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "seconds": {
+            "type": "integer"
+          },
+          "players": {
+            "type": "integer"
+          },
+          "you": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "answered": {
+                "type": "integer"
+              },
+              "correct": {
+                "type": "integer"
+              },
+              "time_ms": {
+                "type": "integer"
+              },
+              "done": {
+                "type": "boolean"
+              },
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "boolean"
+                }
+              },
+              "rank": {
+                "type": "integer",
+                "nullable": true
+              }
+            },
+            "required": [
+              "answered",
+              "correct",
+              "time_ms",
+              "done",
+              "results",
+              "rank"
+            ]
+          }
+        },
+        "required": [
+          "slug",
+          "title",
+          "total",
+          "seconds",
+          "players",
+          "you"
+        ]
+      },
+      "PodcastQuizBoard": {
+        "type": "object",
+        "properties": {
+          "players": {
+            "type": "integer"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "rank": {
+                  "type": "integer"
+                },
+                "nickname": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "avatar_url": {
+                  "type": "string",
+                  "nullable": true
+                },
+                "correct": {
+                  "type": "integer"
+                },
+                "time_ms": {
+                  "type": "integer"
+                },
+                "is_you": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "rank",
+                "nickname",
+                "avatar_url",
+                "correct",
+                "time_ms",
+                "is_you"
+              ]
+            }
+          },
+          "me": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "rank": {
+                "type": "integer"
+              },
+              "nickname": {
+                "type": "string",
+                "nullable": true
+              },
+              "avatar_url": {
+                "type": "string",
+                "nullable": true
+              },
+              "correct": {
+                "type": "integer"
+              },
+              "time_ms": {
+                "type": "integer"
+              },
+              "is_you": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "rank",
+              "nickname",
+              "avatar_url",
+              "correct",
+              "time_ms",
+              "is_you"
+            ]
+          }
+        },
+        "required": [
+          "players",
+          "rows",
+          "me"
+        ]
+      },
+      "PodcastQuizQuestion": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "choice",
+              "true_false",
+              "typed",
+              "number",
+              "order"
+            ]
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "clues": {
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "string"
+            }
+          },
+          "unit": {
+            "type": "string",
+            "nullable": true
+          },
+          "left_ms": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "index",
+          "total",
+          "kind",
+          "prompt",
+          "options",
+          "clues",
+          "unit",
+          "left_ms"
+        ]
+      },
+      "PodcastQuizResult": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer"
+          },
+          "correct": {
+            "type": "boolean"
+          },
+          "timed_out": {
+            "type": "boolean"
+          },
+          "answer": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              {
+                "nullable": true
+              }
+            ]
+          },
+          "solution": {
+            "type": "object",
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "right": {
+                "anyOf": [
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "nullable": true
+                  }
+                ]
+              },
+              "order": {
+                "type": "array",
+                "nullable": true,
+                "items": {
+                  "type": "integer"
+                }
+              },
+              "episode": {
+                "type": "integer"
+              },
+              "clip": {
+                "type": "object",
+                "nullable": true,
+                "properties": {
+                  "youtube": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  },
+                  "start": {
+                    "type": "number"
+                  },
+                  "end": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "start",
+                  "end"
+                ]
+              }
+            },
+            "required": [
+              "text",
+              "right",
+              "order",
+              "episode",
+              "clip"
+            ]
+          },
+          "right_share": {
+            "type": "number",
+            "nullable": true
+          },
+          "you": {
+            "type": "object",
+            "properties": {
+              "answered": {
+                "type": "integer"
+              },
+              "correct": {
+                "type": "integer"
+              },
+              "time_ms": {
+                "type": "integer"
+              },
+              "done": {
+                "type": "boolean"
+              },
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "boolean"
+                }
+              },
+              "rank": {
+                "type": "integer",
+                "nullable": true
+              }
+            },
+            "required": [
+              "answered",
+              "correct",
+              "time_ms",
+              "done",
+              "results",
+              "rank"
+            ]
+          }
+        },
+        "required": [
+          "index",
+          "correct",
+          "timed_out",
+          "answer",
+          "solution",
+          "right_share",
+          "you"
+        ]
       }
     },
     "parameters": {}
@@ -51289,6 +51635,292 @@
           },
           "401": {
             "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/podcast-quiz/{slug}": {
+      "get": {
+        "summary": "A podcast quiz: its size, how many finished it, and the signed-in caller's own run",
+        "tags": [
+          "PodcastQuiz"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,60}$"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The quiz",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PodcastQuizOverview"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such quiz, or it is not open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/podcast-quiz/{slug}/leaderboard": {
+      "get": {
+        "summary": "Finished players: most right answers, then the fastest",
+        "tags": [
+          "PodcastQuiz"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,60}$"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Top 100 and the caller's own place",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PodcastQuizBoard"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such quiz, or it is not open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/podcast-quiz/{slug}/question": {
+      "post": {
+        "summary": "Open the next question (index 0 starts the one attempt); its clock runs from the first call",
+        "tags": [
+          "PodcastQuiz"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,60}$"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                  }
+                },
+                "required": [
+                  "index"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The open question and the time left",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PodcastQuizQuestion"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such quiz, or it is not open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the player's next or open question",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/podcast-quiz/{slug}/answer": {
+      "post": {
+        "summary": "Answer the open question; replies with the result, the right answer and its clip",
+        "tags": [
+          "PodcastQuiz"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{1,60}$"
+            },
+            "required": true,
+            "name": "slug",
+            "in": "path"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 59
+                  },
+                  "answer": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 1000000000
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "string",
+                        "maxLength": 120
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        },
+                        "maxItems": 6
+                      },
+                      {
+                        "nullable": true
+                      },
+                      {
+                        "nullable": true
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "index",
+                  "answer"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PodcastQuizResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such quiz, or it is not open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not the player's next or open question",
             "content": {
               "application/json": {
                 "schema": {

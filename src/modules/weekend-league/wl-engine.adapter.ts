@@ -13,7 +13,7 @@ import { sql } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
 import { wlEventsRepo } from './wl-events.repo.js';
 import { type WlOrchestratorTournament } from './wl-orchestrator.repo.js';
-import { WL_BREAK_MS, WL_FINAL_GAME_INDEX, WL_FINALISTS, WL_LATE_JOIN_MS, WL_MONEY_DROP_REVEAL_HOLD_MS, WL_PUT_IN_ORDER_REVEAL_HOLD_MS, WL_ROUND_BREATHER_MS, WL_STEP_REVEAL_HOLD_MS, wlBuildLadder, wlClipRevealHoldMs } from './wl-rules.js';
+import { WL_BREAK_MS, WL_FINAL_GAME_INDEX, WL_FINALISTS, WL_LATE_JOIN_MS, WL_MONEY_DROP_REVEAL_HOLD_MS, WL_PUT_IN_ORDER_REVEAL_HOLD_MS, WL_ROUND_BREATHER_MS, WL_STEP_REVEAL_HOLD_MS, wlBuildLadder } from './wl-rules.js';
 import { wlConfigFrom, wlShowLayoutOf } from './wl-config.js';
 
 export interface WlEngine {
@@ -498,9 +498,9 @@ export const wlEngineLive: WlEngine = {
           // A round boundary takes the LONGER of the breather and the kind's
           // own hold — put-in-order's comparison must not get cut to the
           // breather on the round's last question.
-          // A clip from the show plays out in full, and the right answer still gets its time after it.
-          const clipHoldMs = wlClipRevealHoldMs(await wlLiveEngineInternals.clipOf(frontier.question_id));
-          const holdMs = Math.max(clipHoldMs, cappedKindHoldMs, crossesRound ? WL_ROUND_BREATHER_MS : 0);
+          const holdMs = crossesRound
+            ? Math.max(WL_ROUND_BREATHER_MS, cappedKindHoldMs)
+            : cappedKindHoldMs;
           const revealedAt = Number(frontier.revealed_at_ms ?? 0);
           if (holdMs > 0 && Number.isFinite(revealedAt) && revealedAt > 0
             && redisNow - revealedAt < holdMs) {

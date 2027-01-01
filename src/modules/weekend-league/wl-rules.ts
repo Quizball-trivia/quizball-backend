@@ -115,19 +115,6 @@ export const WL_STEP_REVEAL_HOLD_MS = 3_000;
  *  comparison is actually readable (playtest: 5s still read as a flash). */
 export const WL_PUT_IN_ORDER_REVEAL_HOLD_MS = 9_000;
 
-/** Show clips: the longest one, the time a phone gets to load it, and how long the right answer stays up after it. */
-export const WL_CLIP_MAX_S = 40;
-export const WL_CLIP_LOAD_MS = 2_500;
-export const WL_CLIP_ANSWER_HOLD_MS = 5_000;
-
-/** How long a reveal that opens with a clip holds the next question back; 0 without a (valid) clip. */
-export function wlClipRevealHoldMs(clip: unknown): number {
-  const { start, end } = (clip ?? {}) as { start?: unknown; end?: unknown };
-  const seconds = Number(end) - Number(start);
-  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
-  return WL_CLIP_LOAD_MS + Math.min(seconds, WL_CLIP_MAX_S) * 1000 + WL_CLIP_ANSWER_HOLD_MS;
-}
-
 /** Ordering four items is a slower interaction than one tap — two base
  *  windows (20s at the prod 10s clock). Was 3 (ranked's 30s clock); 30s of
  *  forced watching for early finishers dragged the round (owner call

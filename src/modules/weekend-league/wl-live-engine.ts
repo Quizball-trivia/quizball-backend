@@ -702,14 +702,6 @@ export const wlLiveEngineInternals = {
     }));
   },
 
-  /** The clip a show question's reveal opens with, if it has one. */
-  async clipOf(questionId: string): Promise<unknown> {
-    const [row] = await sql<Array<{ clip: unknown }>>`
-      SELECT evaluation->'clip' AS clip FROM wl_questions WHERE question_id = ${questionId}
-    `;
-    return row?.clip ?? null;
-  },
-
   async kindOf(questionId: string): Promise<WlRoundKind> {
     const [row] = await sql<Array<{ kind: WlRoundKind }>>`
       SELECT kind FROM wl_questions WHERE question_id = ${questionId}
@@ -1208,9 +1200,7 @@ export async function wlAcceptAnswer(input: {
   }
   // One-tap kinds: the right option comes back with the accepted answer (as in Ranked), so the client can light it up
   // at once. Only after this player's answer is locked in; nothing about it reaches a player who has not answered.
-  // A question with a clip keeps it until the clip has played.
   const correctId = (content.kind === 'mcq' || content.kind === 'true_false') && content.evaluation
-    && !(content.evaluation as Record<string, unknown>)['clip']
     && typeof (content.evaluation as Record<string, unknown>)['correct_id'] === 'string'
     ? { correct_id: (content.evaluation as Record<string, unknown>)['correct_id'] as string }
     : {};

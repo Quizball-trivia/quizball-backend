@@ -8,7 +8,8 @@ export function throwaway(url: string): string {
   return url;
 }
 
-// Plays the agents' worker with its own database functions, with invented football: clubs of Tarnwick and Orvel.
+// Plays the agents' worker with its own database functions, with invented football: clubs of Tarnwick and Orvel. The desk's own
+// line (`line`, `oldOrder`) makes nothing any more; its functions stay in the database until it is taken away.
 
 export const LANGS = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
 export const GAMES = ['moneyDrop'];
@@ -92,13 +93,23 @@ export function line(sql: typeof Sql, seats: { claude?: string; codex?: string }
 export async function open(sql: typeof Sql, who: 'admins' | 'editors' = 'editors'): Promise<void> {
   await sql`UPDATE harness.settings SET paused = false, daily_run_limit = 100000, max_concurrent_runs = 50`;
   await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.on', 'true'), ('local_desk.orders_on', ${sql.json(who)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
-  await sql`INSERT INTO harness.worker_skills (skill) VALUES ('local_desk:moneyDrop') ON CONFLICT (skill) DO UPDATE SET seen_at = now()`;
+  await sql`INSERT INTO harness.worker_skills (skill) VALUES ('local_line:moneyDrop') ON CONFLICT (skill) DO UPDATE SET seen_at = now()`;
 }
 /** The morning's ideas are made already: an order's own jobs come first. */
 export const noIdeasToday = (sql: typeof Sql) => sql`
   INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, status) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date, 'done') ON CONFLICT (idea_day) DO NOTHING`;
 export const wipe = async (sql: typeof Sql) => {
   await sql`TRUNCATE harness.local_desk_served, harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs, harness.local_desk_ideas, harness.local_desk_cards, harness.local_desk_decisions, harness.local_desk_fact_flags, harness.content_marks CASCADE`;
+  await sql`DELETE FROM harness.jobs WHERE brief_id IN (SELECT id FROM harness.briefs WHERE local_game IS NOT NULL)`;
+  await sql`DELETE FROM harness.briefs WHERE local_game IS NOT NULL AND NOT EXISTS (SELECT 1 FROM harness.items i WHERE i.brief_id = briefs.id)`;
   await sql`DELETE FROM harness.local_desk_orders`;
 };
+/** An order of the desk's own line, as its server placed it before the ordinary line made the questions. */
+export async function oldOrder(sql: typeof Sql, o: { market: string; count: number; difficulty: string; topic: string; requestKey: string }, who: { id: string; name: string }): Promise<{ id: string }> {
+  const [row] = await sql<Array<{ id: string }>>`SELECT harness.local_desk_place(${who.id}::uuid, ${who.name}, ${sql.json({ market: o.market, count: o.count, difficulty: o.difficulty, topic: o.topic, key: o.requestKey } as never)}) AS id`;
+  return row!;
+}
 export const order = (count: number, over: Record<string, unknown> = {}) => ({ game: 'moneyDrop' as const, market: 'ge', count, difficulty: 'easy' as const, topic: 'Tarnwick', requestKey: randomUUID(), ...over });
+/** What the page sends back with a decision: which text its card shows. */
+export const seenOf = async (sql: typeof Sql, id: string, market = 'ge'): Promise<string> =>
+  (await sql<Array<{ text_hash: string }>>`SELECT text_hash FROM harness.local_desk_cards WHERE question_id = ${id}::uuid AND market = ${market}`)[0]?.text_hash ?? '0'.repeat(32);

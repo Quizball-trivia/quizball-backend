@@ -310,7 +310,7 @@ export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
       FROM public.questions q
       JOIN public.question_payloads qp ON qp.question_id = q.id
      WHERE q.status = 'published'
-       AND q.visibility = 'public'
+       AND q.visibility IN ('public', 'local')
        AND q.type = 'mcq_single'
        AND jsonb_typeof(q.prompt) = 'object'
        AND q.prompt ->> 'en' IS NOT NULL`;

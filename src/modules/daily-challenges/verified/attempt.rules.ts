@@ -263,7 +263,7 @@ const moneyDropRules: AttemptRules<MoneyDropItem, MoneyDropState, MoneyDropActio
   seconds: (header) => num(header.secondsPerQuestion, 30),
   initialState: () => ({ resolved: false }),
   view: (item, s) => ({
-    ...without(item, ['correctAnswerIndex', 'clue', 'desk', 'spare']),
+    ...without(item, ['correctAnswerIndex', 'clue', 'desk', 'spare', 'version']),
     hasClue: typeof item.clue === 'string' && item.clue.trim().length > 0,
     clue: s.clueShown ? item.clue : null,
     hiddenAnswers: s.hidden ?? [],

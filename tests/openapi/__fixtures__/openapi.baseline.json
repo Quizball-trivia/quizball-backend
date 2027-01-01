@@ -10087,7 +10087,8 @@
             "type": "string",
             "enum": [
               "public",
-              "wl_private"
+              "wl_private",
+              "local"
             ]
           },
           "prompt": {
@@ -13469,6 +13470,50 @@
           "sortOrder",
           "isActive",
           "availableCategories"
+        ]
+      },
+      "LocalContentTodayResponse": {
+        "type": "object",
+        "properties": {
+          "country": {
+            "type": "string",
+            "nullable": true
+          },
+          "games": {
+            "type": "object",
+            "properties": {
+              "moneyDrop": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              },
+              "careerPath": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              },
+              "missingXi": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              },
+              "countdown": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 5
+              }
+            },
+            "required": [
+              "moneyDrop",
+              "careerPath",
+              "missingXi",
+              "countdown"
+            ]
+          }
+        },
+        "required": [
+          "country",
+          "games"
         ]
       },
       "ListNotificationsResponse": {
@@ -39557,7 +39602,8 @@
               "type": "string",
               "enum": [
                 "public",
-                "wl_private"
+                "wl_private",
+                "local"
               ],
               "description": "Admin-only pool filter; players are always pinned to public."
             },
@@ -40454,6 +40500,67 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/local-content/me": {
+      "get": {
+        "summary": "How many places of today's solo games are the player's country's own (0 for guests and while switched off)",
+        "tags": [
+          "Daily Challenges"
+        ],
+        "responses": {
+          "200": {
+            "description": "The country, only while it is switched on for this player, and the number of places per game",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "country": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "games": {
+                      "type": "object",
+                      "properties": {
+                        "moneyDrop": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        },
+                        "careerPath": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        },
+                        "missingXi": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        },
+                        "countdown": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 5
+                        }
+                      },
+                      "required": [
+                        "moneyDrop",
+                        "careerPath",
+                        "missingXi",
+                        "countdown"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "country",
+                    "games"
+                  ]
                 }
               }
             }

@@ -28,6 +28,7 @@ import type { Server as HttpServer } from 'http';
 import { Server, type Socket } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { config } from '../core/config.js';
+import { PREVIEW_ORIGINS } from '../core/preview-origin.js';
 import { logger } from '../core/logger.js';
 import { initRedisClients } from './redis.js';
 import { socketAuthMiddleware, type SocketAuthData } from './socket-auth.js';
@@ -771,7 +772,7 @@ export function socketWorkPending(): boolean {
 export async function initSocketServer(httpServer: HttpServer): Promise<QuizballServer> {
   const io: QuizballServer = new Server(httpServer, {
     cors: {
-      origin: [NATIVE_ORIGIN, ...(config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean)],
+      origin: [NATIVE_ORIGIN, ...(config.CORS_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean), ...PREVIEW_ORIGINS],
       credentials: true,
       // Only matters for the HTTP polling fallback (clients are websocket-only
       // today): cache preflight verdicts instead of the 5s browser default.

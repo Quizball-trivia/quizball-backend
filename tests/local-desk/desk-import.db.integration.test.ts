@@ -9,7 +9,7 @@ import tls from 'node:tls';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { ImportUndo } from '../../scripts/desk-questions-import.lib.js';
-import { ALL_PASSED, LANGS, byHand, line, noIdeasToday, open, order, question, throwaway, wipe } from './desk-line.js';
+import { ALL_PASSED, LANGS, byHand, line, noIdeasToday, oldOrder, open, order, question, throwaway, wipe, seenOf } from './desk-line.js';
 
 // Questions made by hand: from their file onto the shelf and Tato's page, whatever the switch of the orders says, and to a
 // player only the way every desk question goes.
@@ -320,12 +320,12 @@ describe('what the checks of the pull request found', () => {
     const [hand] = [byHand('zorp', 'g01')];
     await load([hand!]);
     const before = await everything();
-    const done = await desk.review(hand!.id, { game: 'moneyDrop', market: 'ge', note: '', ...decision }, TATO);
+    const done = await desk.review(hand!.id, { game: 'moneyDrop', market: 'ge', note: '', seen: await seenOf(sql, hand!.id), ...decision }, TATO);
     expect(done.desk!.reviewQueue).toHaveLength(0);
     expect(await sql`SELECT 1 FROM harness.local_desk_cards WHERE out_at IS NULL`).toHaveLength(still);
     // The counters are of the question bank: they do not move.
     expect((await sql`SELECT items_total, items_ready, items_open, items_soft FROM harness.local_desk_summaries`)[0]).toEqual({ items_total: 5, items_ready: 2, items_open: 3, items_soft: 5 });
-    await expect(desk.review(hand!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO)).rejects.toThrow();
+    await expect(desk.review(hand!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, hand!.id) }, TATO)).rejects.toThrow();
     expect((await desk.undoDecision(done.decisionId, TATO)).desk!.reviewQueue.map((c) => c.id)).toEqual([hand!.id]);
     expect(await everything()).toBe(before);
   });
@@ -336,14 +336,19 @@ describe('what the checks of the pull request found', () => {
     await load(hand, { g02: unread });
     const user = randomUUID();
     await sql`INSERT INTO users (id, email, nickname, role, country) VALUES (${user}, ${`${user}@example.invalid`}, ${user.slice(0, 12)}, 'user', 'GE')`;
-    const plays = async () => (await Promise.all(hand.map(async (q) => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_desk_plays(${user}, ${q.id}) AS yes`)[0]!.yes)));
-    const drawn = async () => (await sql<Array<{ id: string }>>`SELECT id FROM harness.local_desk_draw(${user})`).map((r) => r.id);
-    for (const q of hand.slice(0, 2)) await desk.review(q.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    const joined = () => sql`SELECT harness.local_shelf_joins()`;
+    const plays = async () => (await Promise.all(hand.map(async (q) => (await sql<Array<{ yes: boolean }>>`SELECT harness.local_plays(${user}, 'moneyDrop', ${q.id}, harness.local_parts(${q.id}) ->> 'v') AS yes`)[0]!.yes)));
+    const drawn = async () => (await sql<Array<{ id: string }>>`SELECT id FROM harness.local_draw(${user}, 'moneyDrop')`).map((r) => r.id);
+    for (const q of hand.slice(0, 2)) await desk.review(q.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, q.id) }, TATO);
     expect([await plays(), await drawn()]).toEqual([[false, false, false], []]);
     await sql`INSERT INTO harness.policies (key, value) VALUES ('local-content.on', 'true'), ('local-content.market.ge.on', 'true'), ('local-content.places.money-drop', '5')`;
+    // Not from the shelf: from the bank, once it is there.
+    expect([await plays(), await drawn()]).toEqual([[false, false, false], []]);
+    await joined();
     expect(await plays()).toEqual([true, false, false]);
     // The blind answer came, and it was ours: Tato's Good counts now. The other one's proof fell.
     await load(hand, { g01: { ...ALL_PASSED, source: { state: 'failed', note: 'the page says something else' } } });
+    await joined();
     expect(await plays()).toEqual([false, true, false]);
     expect(await drawn()).toEqual([hand[1]!.id]);
     expect((await sql`SELECT has_failed FROM harness.local_desk_cards WHERE question_id = ${hand[0]!.id}`)[0]!.has_failed).toBe(true);
@@ -353,6 +358,22 @@ describe('what the checks of the pull request found', () => {
       await load(hand, { g01: ALL_PASSED }); await load(hand, { g01: { ...ALL_PASSED, [extra]: 'failed' } });
       expect((await plays())[0], extra).toBe(false);
     }
+  });
+
+  it('an import and the round that puts the shelf into the bank never run beside each other: a check that failed meanwhile keeps its question out', async () => {
+    const hand = [byHand('zorp race', 'g01')];
+    await load(hand);
+    // The import that says it failed is on its way, and not finished.
+    const other = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+    try {
+      await other`BEGIN`; await other`SELECT pg_advisory_xact_lock(hashtext('local-desk-load'))`;
+      expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
+      await expect(load(hand, { g01: { ...ALL_PASSED, source: { state: 'failed', note: 'x' } } })).rejects.toThrow(/try again/);
+      await other`COMMIT`;
+      await load(hand, { g01: { ...ALL_PASSED, source: { state: 'failed', note: 'x' } } });
+      expect((await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n).toBe(0);
+      expect(await sql`SELECT 1 FROM questions WHERE id = ${hand[0]!.id} AND status = 'published'`).toHaveLength(0);
+    } finally { await other.end(); }
   });
 
   it('one import is taken back whole, until somebody has decided, a player has had one, or a later import changed it', async () => {
@@ -372,7 +393,7 @@ describe('what the checks of the pull request found', () => {
     expect(await undoImport(raw, second, { write: true, target: 'local' })).toEqual({ removed: 0, rechecked: 1 });
     expect(await everything()).toBe(loaded);
 
-    const { decisionId } = await desk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    const { decisionId } = await desk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, hand[0]!.id) }, TATO);
     await expect(undoImport(raw, first, { write: true, target: 'local' })).rejects.toThrow(/g01: somebody has decided on it/);
     await desk.undoDecision(decisionId, TATO);
     await sql`DELETE FROM harness.local_desk_decisions`;
@@ -390,7 +411,7 @@ describe('what the checks of the pull request found', () => {
     await load(hand);
     const recheck = undo!;
     expect([recheck.added.length, recheck.rechecked.length]).toEqual([0, 1]);
-    const { decisionId } = await desk.review(hand[1]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    const { decisionId } = await desk.review(hand[1]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, hand[1]!.id) }, TATO);
     const decided = await everything();
     for (const write of [false, true]) await expect(undoImport(raw, recheck, { write, target: 'local' })).rejects.toThrow(/g02: somebody has decided on it/);
     expect(await everything()).toBe(decided);
@@ -401,9 +422,39 @@ describe('what the checks of the pull request found', () => {
     await expect(undoImport(raw, recheck, { write: true, target: 'local' })).rejects.toThrow(/g02: a player has had it/);
     await sql`DELETE FROM harness.local_desk_served`;
     // What was said of a question it does not touch is no matter.
-    await desk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, TATO);
+    await desk.review(hand[0]!.id, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, hand[0]!.id) }, TATO);
     expect(await undoImport(raw, recheck, { write: true, target: 'local' })).toEqual({ removed: 0, rechecked: 1 });
     expect((await sql`SELECT state FROM harness.local_desk_questions WHERE id = ${hand[1]!.id}`)[0]!.state).toBe('written');
+  });
+
+  it('also once they are in the bank for their country: the same file again changes nothing, a failed check takes one out, and an import is taken back whole unless one was changed there', async () => {
+    const hand = three();
+    await load(hand);
+    const first = undo!;
+    const joined = (await sql<Array<{ n: number }>>`SELECT harness.local_shelf_joins() AS n`)[0]!.n;
+    expect(joined).toBe(3);
+    const bank = () => sql<Array<{ status: string; visibility: string }>>`SELECT status, visibility FROM questions WHERE id = ANY(${hand.map((q) => q.id)}::uuid[]) ORDER BY status`;
+    expect(await load(hand)).toMatchObject({ added: [], rechecked: [] });
+    await load(hand, { g02: { ...ALL_PASSED, language: 'failed' } });
+    expect((await bank()).map((q) => q.status)).toEqual(['archived', 'published', 'published']);
+    expect(await undoImport(raw, undo!, { write: true, target: 'local' })).toEqual({ removed: 0, rechecked: 1 });
+    // Its checks are as before. Whether it is asked again is for a person: until then the import counts as touched.
+    await expect(undoImport(raw, first, { write: true, target: 'local' })).rejects.toThrow(/g02: it was changed or taken out in the question bank/);
+    await sql`UPDATE questions SET status = 'published' WHERE id = ${hand[1]!.id}`;
+    // Somebody corrects one while it is taken back: it waits for them, sees it, and takes nothing.
+    let let_go!: () => void; const held = new Promise<void>((ok) => { let_go = ok; });
+    let began!: () => void; const holds = new Promise<void>((ok) => { began = ok; });
+    const edit = sql.begin(async (tx) => { await tx`UPDATE questions SET prompt = prompt || '{"en": "Corrected meanwhile?"}' WHERE id = ${hand[0]!.id}`; began(); await held; });
+    await holds;
+    const undoing = undoImport(raw, first, { write: true, target: 'local' }).then(() => 'taken', (e: Error) => e.message);
+    await new Promise((ok) => { setTimeout(ok, 300); });
+    let_go(); await edit;
+    expect(await undoing).toMatch(/g01: it was changed or taken out in the question bank/);
+    expect(await bank()).toHaveLength(3);
+    await sql`UPDATE questions q SET prompt = d.prompt FROM harness.local_desk_questions d WHERE d.id = q.id`;
+    expect(await undoImport(raw, first, { write: true, target: 'local' })).toEqual({ removed: 3, rechecked: 0 });
+    expect(await bank()).toHaveLength(0);
+    expect(await sql`SELECT 1 FROM daily_home_items WHERE question_id = ANY(${hand.map((q) => q.id)}::uuid[])`).toHaveLength(0);
   });
 
   it('an ordered question keeps every rule it had, and the line never asks one of these again', async () => {
@@ -411,7 +462,7 @@ describe('what the checks of the pull request found', () => {
     const w = line(sql);
     const hand = byHand('zorp', 'g01');
     await load([hand]);
-    const made = await desk.createOrder(order(2), TATO);
+    const made = await oldOrder(sql, order(2), TATO);
     const write = (await w.claim())!;
     await w.run(write);
     await w.done(write, { questions: [question('zorp'), question('quax')] });

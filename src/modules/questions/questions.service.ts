@@ -183,6 +183,10 @@ export const questionsService = {
     if (!existing) {
       throw new NotFoundError('Question not found');
     }
+    // Everybody would get it, or a show; and whoever approved it did so for one country.
+    if (data.visibility !== undefined && existing.visibility === 'local') {
+      throw new BadRequestError('This question is only for the players of one country. It cannot be opened to everybody here.');
+    }
 
     // Validate category if being changed
     if (data.categoryId && data.categoryId !== existing.category_id) {

@@ -461,6 +461,24 @@ const PICTURE = { image: { url: 'https://example.invalid/tarnwick.png', width: 6
     expect(got.lastIndexOf(true) - got.indexOf(true)).toBe(3);
   });
 
+  it('what a campaign has for a day stays with the members: no set takes it, on its day or before', async () => {
+    await world('moneyDrop');
+    const mine = await home('moneyDrop');
+    const day = async (add: number) => {
+      await sql`DELETE FROM harness.local_desk_cards WHERE question_id = ${mine}`; await sql`DELETE FROM harness.local_desk_orders`;
+      const [c] = await sql<Array<{ id: string }>>`INSERT INTO harness.local_campaigns (idea_id, country, title, event, starts, ends, editor_id, editor_name) VALUES (${randomUUID()}, 'ge', '{"en": "Derby week"}', '{}', ${days.utcDay(new Date(), add)}, ${days.utcDay(new Date(), add)}, ${randomUUID()}, 'x') RETURNING id`;
+      const [o] = await sql<Array<{ id: string }>>`INSERT INTO harness.local_desk_orders (name, game, market, wanted, state, night_day, editor_id, editor_name, request_key, campaign_id, play_day) VALUES ('Derby', 'moneyDrop', 'ge', 1, 'done', ${days.utcDay(new Date(), -1)}, ${randomUUID()}, 'x', ${randomUUID()}, ${c!.id}, ${days.utcDay(new Date(), add)}) RETURNING id`;
+      await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, preview_en, preview_ka, proof, order_id) VALUES ('moneyDrop', 'ge', ${mine}, 'easy', '{}', '{}', '{}', ${o!.id})`;
+    };
+    const taken = async () => { switches.forgetLocalSwitch(); await read(); maker.forgetTried(); await maker.makeGuestDays(); await read(); return row('moneyDrop', 'ge', 2); };
+    await allOn(1, ['moneyDrop']);
+    for (const add of [2, 1, 0]) { await day(add); expect(await taken(), `in ${add} days`).toBeUndefined(); }
+    expect((await daily.getChallengeSession(await player(), 'moneyDrop', 'en') as { questions: Array<{ id: string }> }).questions.map((q) => q.id)).toContain(mine);
+    // When its day is over it is a question like any other.
+    await day(-1);
+    expect(await taken()).toContain(mine);
+  });
+
   it('a set is made once for all who come at the same moment, and says nothing of anybody in the log', async () => {
     const { logger } = await import('../../src/core/logger.js');
     const warned = vi.spyOn(logger, 'warn');

@@ -176,14 +176,14 @@ const pairsOf = (content: object) => homePairsSchema.parse(content).pairs.map((p
 /** What the Day Judge's steps ask of a maker. A reading counts for the world's days as they were when it was given out. */
 const makerOf = (market: string): DayMaker => ({ ...SHARED_PLAYER, label: labelOf(market), items: (tx, rows) => pairItems(tx, rows, pairsOf) });
 
-/** Stores days beside the world's days they were made beside. One whose world's day is another one by now is left for the next round. */
+/** Stores days beside the world's days they were made beside. One whose world's day is another one by now is left for the next round, and one that began while this waited for its lock gets none. */
 async function put(tx: Db, market: string, rows: readonly MadeDay[], today: string, by: string): Promise<string[]> {
   const added: string[] = [];
   for (const r of rows) {
     const content = homePairsSchema.parse(r.content);
     const [ok] = await tx<Array<{ day: string }>>`
       INSERT INTO daily_country_days (game, market, day, number, content_version, content)
-      SELECT ${SHARED_PLAYER_GAME}, ${market}, d.day, ${r.number}, ${r.contentVersion}, ${tx.json(content as never)} FROM shared_player_days d WHERE d.day = ${r.day}::date AND d.day > ${today}::date AND d.content_version = ${content.world}
+      SELECT ${SHARED_PLAYER_GAME}, ${market}, d.day, ${r.number}, ${r.contentVersion}, ${tx.json(content as never)} FROM shared_player_days d WHERE d.day = ${r.day}::date AND d.day > ${today}::date AND d.day > (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AND d.content_version = ${content.world}
       ON CONFLICT DO NOTHING RETURNING day::text AS day`;
     if (ok) added.push(ok.day);
   }

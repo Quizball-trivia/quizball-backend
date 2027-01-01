@@ -114,7 +114,7 @@ describe('GET /practice-sets/:game', () => {
     expect(setOf).toHaveBeenLastCalledWith('questions', 'en');
   });
   it('knows its games and languages, and keeps no error', async () => {
-    for (const path of ['/p/zorq', '/p/questions?locale=xx', '/p/questions?locale=en&more=1']) { const { status, headers } = await request(app).get(path); expect(status, path).toBeGreaterThanOrEqual(400); expect(headers['cache-control'], path).toBe('no-store'); }
+    for (const path of ['/p/zorq', '/p/questions?locale=xx', '/p/questions?locale=en&more=1']) { const { status, headers } = await request(app).get(path); expect([400, 422], path).toContain(status); expect(headers['cache-control'], path).toBe('no-store'); }
     expect(setOf).not.toHaveBeenCalled();
     setOf.mockRejectedValueOnce(new NotFoundError('none'));
     const none = await request(app).get('/p/questions');

@@ -69,6 +69,8 @@ export async function storePracticeSets(db: Sql, rows: readonly SetRow[]): Promi
   return await db.begin(async (t) => {
     const tx = t as unknown as Sql;
     await tx`SET LOCAL lock_timeout = '5s'`;
+    // One file after the other: rows that are not there yet cannot be locked.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('practice_sets'))`;
     const had = new Map((await tx<Array<{ key: string; version: string }>>`SELECT game || ':' || locale AS key, version FROM practice_sets FOR UPDATE`).map((r) => [r.key, r.version]));
     const change = rows.filter((r) => had.get(`${r.game}:${r.locale}`) !== r.version);
     const keys = new Set(rows.map((r) => `${r.game}:${r.locale}`));

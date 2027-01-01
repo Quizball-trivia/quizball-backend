@@ -388,6 +388,11 @@ async function loadRecentlyServed(userId: string, reservedOf?: string): Promise<
     const answerKeys = new Set(rows.flatMap((row) => row.answer_keys ?? []));
     return { ids, answerKeys, local, ...(reservedOf && { reserved: new Set(rows.filter((row) => row.reserved).map((row) => row.question_id)) }) };
   } catch (error) {
+    if (reservedOf) {
+      // The member's own history does not go with it, and what this server knew last of the guests' sets still holds (`reserved` in getChallengeSession).
+      logger.warn({ err: error, challengeType: reservedOf }, 'What the guests\' sets hold could not be read; the last list this server has is used');
+      return loadRecentlyServed(userId);
+    }
     logger.warn({ err: error, userId }, 'Failed to load recently served daily challenge questions');
     return { ids: new Set(), answerKeys: new Set(), local: new Set() };
   }
@@ -1221,6 +1226,15 @@ async function getContentAvailabilityDetails<TType extends QuestionPayloadType>(
 /** Everybody gets the same cards of the day in these: nothing in them is drawn for one player. */
 const SAME_FOR_ALL: ReadonlySet<DailyChallengeType> = new Set(['statSniper', 'fifaCards', 'cardDetective']);
 
+/** What a game's settings call the number of its questions. */
+const COUNT_KEY: Record<LocalDaily, string> = { moneyDrop: 'questionCount', careerPath: 'questionCount', missingXi: 'squadCount', countdown: 'roundCount' };
+
+/** Pure: what a game can deal. Money Drop shows no picture, and a line-up reaches players only when a second source (UEFA / Wikipedia) confirmed it. */
+const dealable = (locale?: string) => ({ row, payload }: { row: QuestionContentRow; payload: PayloadOfType<QuestionPayloadType> }): boolean => {
+  if (payload.type === 'missing_xi') return Boolean(payload.verified);
+  return payload.type !== 'mcq_single' || (getOptionalQuestionPrompt(row, locale) !== null && (payload as { image?: unknown }).image == null);
+};
+
 /** The questions of a set, whatever its game calls them. */
 const guestItems = (session: unknown): Array<{ id: string }> => { const s = session as Record<string, Array<{ id: string }> | undefined>; return s.questions ?? s.squads ?? s.rounds ?? []; };
 
@@ -1502,10 +1516,12 @@ export const dailyChallengesService = {
    */
   async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null; /** For an attempt that stays on the server and opens its items one by one: it is told which are the local desk's, and what stands in for them. */ kept?: boolean; /** A guests' set of a country: these questions in this order. `own`: which of them are the country's, with what stands in; or `candidates`, of which at most `places` go into it. */ given?: { set: QuestionContentRow[]; country: string; own?: Array<{ local: LocalRow; spare: QuestionContentRow }>; candidates?: LocalRow[]; places?: number }; /** For a new guests' set: none of these. */ without?: ReadonlySet<string> } = {}) {
     const day = getDailyChallengeDay();
-    const config = await dailyChallengesRepo.getConfig(challengeType);
-    if (!config || !config.is_active) {
+    const today = await dailyChallengesRepo.getConfig(challengeType);
+    if (!today || !today.is_active) {
       throw new NotFoundError('Daily challenge not available');
     }
+    // A set that is written down keeps its own number of questions, whatever the settings say by now.
+    const config = options.given ? { ...today, settings: { ...(today.settings as object), [COUNT_KEY[challengeType as LocalDaily]]: options.given.set.length } } : today;
 
     if (!options.guest) {
       const completion = await dailyChallengesRepo.getCompletionForUserOnDay(userId, challengeType, day);
@@ -1522,7 +1538,7 @@ export const dailyChallengesService = {
     const history = ownSet
       ? loadRecentlyServed(userId, unread ? challengeType : undefined)
       : Promise.resolve<RecentlyServed>({ ids: new Set<string>(), answerKeys: new Set<string>(), local: new Set<string>() });
-    const reserved = async (): Promise<ReadonlySet<string>> => (unread ? (await history).reserved ?? NO_IDS : options.without ?? (ownSet ? reservedNow(challengeType) : NO_IDS));
+    const reserved = async (): Promise<ReadonlySet<string>> => (unread ? (await history).reserved ?? reservedNow(challengeType) : options.without ?? (ownSet ? reservedNow(challengeType) : NO_IDS));
     // What HQ set for the player's country. Without any levels nothing below differs from a plain draw.
     const mix = ownSet ? await marketMixService.forMatch('daily_challenges', [userId]) : null;
     const levelOf = mix?.leveled.length ? ({ row }: { row: QuestionContentRow }) => mix.category(row.category_id) : undefined;
@@ -1608,7 +1624,7 @@ export const dailyChallengesService = {
         { limit: settings.questionCount * 8, excludeImagePayloads: true }
       );
       const recentlyServed = await history;
-      const playable = ({ row, payload }: DailyItem<'mcq_single'>) => getOptionalQuestionPrompt(row, locale) !== null && (payload as { image?: unknown }).image == null;
+      const playable = dealable(locale);
       const validQuestions = validRows.filter(playable);
       // A deliberate difficulty curve: a mix of tiers, played easy → hard, so the
       // run opens with a warm-up and the bank is tested hardest at the end.
@@ -1728,8 +1744,7 @@ export const dailyChallengesService = {
     if (challengeType === 'missingXi') {
       const settings = missingXiSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
-      // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
-      const playable = ({ payload }: DailyItem<'missing_xi'>) => Boolean(payload.verified);
+      const playable = dealable(locale);
       const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
         .filter(playable);
       markGameplay('poolLoaded');
@@ -2298,8 +2313,10 @@ export const dailyChallengesService = {
       dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, [], { questionIds: [...set.questions.filter((id) => !set.own.includes(id)), ...set.instead, ...set.spares] }),
       countryQuestions(challengeType, country, set.own),
     ]);
-    const rows = new Map(typedRows(world, type).map(({ row }) => [row.id, row]));
-    const own = new Map(locals.filter(({ row }) => typedRows([row], type).length > 0).map((l) => [l.row.id, l]));
+    // The game's own rule comes before a spare is chosen: what it cannot deal by now is as good as taken out.
+    const fits = (list: QuestionContentRow[]) => typedRows(list, type).filter(dealable(locale)).map(({ row }) => row);
+    const rows = new Map(fits(world).map((row) => [row.id, row]));
+    const own = new Map(locals.filter(({ row }) => fits([row]).length > 0).map((l) => [l.row.id, l]));
     const kept = new Set([...set.questions, ...set.instead]);
     const spares = set.spares.filter((id) => rows.has(id) && !kept.has(id));
     const spare = () => rows.get(spares.shift() ?? '');
@@ -2323,9 +2340,10 @@ export const dailyChallengesService = {
     const [rows, candidates] = await Promise.all([
       dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(type, [], { questionIds: [...world.questions, ...world.spares] }), countryQuestions(challengeType, country, own),
     ]);
-    const there = new Map(typedRows(rows, type).map(({ row }) => [row.id, row]));
+    const there = new Map(typedRows(rows, type).filter(dealable('en')).map(({ row }) => [row.id, row]));
     const spares = world.spares.filter((id) => there.has(id));
     const set = world.questions.flatMap((id) => there.get(id) ?? there.get(spares.shift() ?? '') ?? []);
+    if (set.length < world.questions.length) return null;
     const items = guestItems(await this.getChallengeSession(GUEST_ACTOR, challengeType, 'en', { guest: true, kept: true, given: { set, candidates, places, country } }));
     const desk = items.filter(isDeskItem);
     return desk.length ? { questions: items.map((x) => x.id), own: desk.map((x) => x.id), instead: desk.map((x) => x.spare.id) } : null;

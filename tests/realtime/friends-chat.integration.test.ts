@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { sql } from '../../src/db/index.js';
 import { lobbyChallengeInvitationsRepo as invites } from '../../src/modules/lobbies/lobby-challenge-invitations.repo.js';
 import { registerFriendsHandlers } from '../../src/realtime/handlers/friends.handler.js';
-import { forgetIdle, IDLE_REPORT_FRESH_MS } from '../../src/realtime/friend-presence.js';
+import { countActivities, forgetIdle, IDLE_REPORT_FRESH_MS } from '../../src/realtime/friend-presence.js';
 import type { FriendsCommand, FriendsResult } from '../../src/realtime/friend-chat.types.js';
 import type { QuizballServer } from '../../src/realtime/socket-server.js';
 
@@ -186,6 +186,10 @@ describe.skipIf(!enabled)('local friends socket', () => {
         expect(of(gone)).toMatchObject({ status: 'offline', lastSeenAt: expect.any(Number) });
         expect(of(dropped)).toEqual({ friendId: dropped, status: 'online' });
         expect(of(out)).toMatchObject({ status: 'online', canInvite: false, stage: 'lobby', game: 'tenable' });
+        // HQ's "online now" counts the same states over everybody at once.
+        expect(await countActivities(people.filter((id) => id !== gone))).toEqual({
+          playing: 3, searching: 2, waiting: 2, games: { tenable: 1, darts501: 1, auction: 1 },
+        });
         const idleOf = async () => {
           const next = await call(0, { op: 'list' });
           return 'friends' in next ? next.friends.find((friend) => friend.friendId === idle) : undefined;

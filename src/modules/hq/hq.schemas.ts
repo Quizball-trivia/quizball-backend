@@ -77,12 +77,17 @@ export interface MainNumbers {
   played: { total: number; since: string | null };
   registered: number;
   active: { last30Days: number; last7Days: number; last24Hours: number };
-  /** The ten countries with the most registered players (by account country); `played` is ever, `active30` the last 30 days. */
-  countries: { country: string; registered: number; played: number; active30: number }[];
-  /** How many countries have registered players at all. */
-  countriesCount: number;
-  /** Registered players with no country on the account. */
-  noCountry: number;
+  /**
+   * Visitors of the last 30 days in the 15 biggest countries, biggest first. Not of all time like `visitors`: that
+   * is not kept by country. Null when it could not be read.
+   */
+  visitorCountries: { country: string; visitors: number }[] | null;
+  /**
+   * Every country with registered players, by the country on the account, most registered first; `played` is ever,
+   * the actives are the last 30 and 7 days. Guests, partner players and accounts without a country are in the totals
+   * above and in no country, so these add up to less. `active7` is null where that count is not kept.
+   */
+  countries: { country: string; registered: number; played: number; active30: number; active7: number | null }[];
 }
 
 export type PosthogAnalytics =

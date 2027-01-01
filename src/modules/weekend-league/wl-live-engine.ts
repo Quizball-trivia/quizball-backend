@@ -702,6 +702,14 @@ export const wlLiveEngineInternals = {
     }));
   },
 
+  /** The clip a show question's reveal opens with, if it has one. */
+  async clipOf(questionId: string): Promise<unknown> {
+    const [row] = await sql<Array<{ clip: unknown }>>`
+      SELECT evaluation->'clip' AS clip FROM wl_questions WHERE question_id = ${questionId}
+    `;
+    return row?.clip ?? null;
+  },
+
   async kindOf(questionId: string): Promise<WlRoundKind> {
     const [row] = await sql<Array<{ kind: WlRoundKind }>>`
       SELECT kind FROM wl_questions WHERE question_id = ${questionId}
@@ -828,10 +836,15 @@ export function matchesAccepted(guess: unknown, evaluation: Record<string, unkno
   const targets = accepted.map(normalizeGuess);
   if (targets.includes(normalized)) return true;
   // Then as every other game reads a name (name-reader.ts); a slip is never another known footballer's name.
+  // A slip is never another number either: "1966" is not a near miss for "1986".
+  const said = digitsOf(guess);
+  const near = accepted.filter((a) => said === '' || digitsOf(a) === '' || digitsOf(a) === said);
   const names = currentFootballerNames();
-  if (namesFootballer(guess, accepted, names)) return true;
-  return targets.some((target) => withinTypoDistance(normalized, target)) && !namesSomeoneElseThan(names, guess, () => accepted);
+  if (namesFootballer(guess, near, names)) return true;
+  return near.some((a) => withinTypoDistance(normalized, normalizeGuess(a))) && !namesSomeoneElseThan(names, guess, () => accepted);
 }
+
+const digitsOf = (text: string) => (text.match(/\d+/g) ?? []).join(' ');
 
 /** Typos must not cost the answer (playtest ask): small edit-distance budget,
  *  scaled to length so short forms ("son", "cr7", "kdb") stay exact-only. */
@@ -1193,7 +1206,9 @@ export async function wlAcceptAnswer(input: {
   }
   // One-tap kinds: the right option comes back with the accepted answer (as in Ranked), so the client can light it up
   // at once. Only after this player's answer is locked in; nothing about it reaches a player who has not answered.
+  // A question with a clip keeps it until the clip has played.
   const correctId = (content.kind === 'mcq' || content.kind === 'true_false') && content.evaluation
+    && !(content.evaluation as Record<string, unknown>)['clip']
     && typeof (content.evaluation as Record<string, unknown>)['correct_id'] === 'string'
     ? { correct_id: (content.evaluation as Record<string, unknown>)['correct_id'] as string }
     : {};

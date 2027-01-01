@@ -65,7 +65,7 @@ export function practiceSetRows(raw: unknown): SetRow[] {
 }
 
 /** Stores them in one go. A language that is not in the file any more goes. Returns how many changed. */
-export async function storePracticeSets(db: Sql, rows: readonly SetRow[], write: boolean): Promise<{ changed: number; gone: number }> {
+export async function storePracticeSets(db: Sql, rows: readonly SetRow[]): Promise<{ changed: number; gone: number }> {
   return await db.begin(async (t) => {
     const tx = t as unknown as Sql;
     await tx`SET LOCAL lock_timeout = '5s'`;
@@ -73,12 +73,10 @@ export async function storePracticeSets(db: Sql, rows: readonly SetRow[], write:
     const change = rows.filter((r) => had.get(`${r.game}:${r.locale}`) !== r.version);
     const keys = new Set(rows.map((r) => `${r.game}:${r.locale}`));
     const gone = [...had.keys()].filter((k) => !keys.has(k));
-    if (write) {
-      for (const r of change) await tx`
-        INSERT INTO practice_sets (game, locale, version, content) VALUES (${r.game}, ${r.locale}, ${r.version}, ${tx.json(r.content as never)})
-        ON CONFLICT (game, locale) DO UPDATE SET version = EXCLUDED.version, content = EXCLUDED.content, updated_at = now()`;
-      if (gone.length) await tx`DELETE FROM practice_sets WHERE game || ':' || locale = ANY(${gone}::text[])`;
-    }
+    for (const r of change) await tx`
+      INSERT INTO practice_sets (game, locale, version, content) VALUES (${r.game}, ${r.locale}, ${r.version}, ${tx.json(r.content as never)})
+      ON CONFLICT (game, locale) DO UPDATE SET version = EXCLUDED.version, content = EXCLUDED.content, updated_at = now()`;
+    if (gone.length) await tx`DELETE FROM practice_sets WHERE game || ':' || locale = ANY(${gone}::text[])`;
     return { changed: change.length, gone: gone.length };
   }) as { changed: number; gone: number };
 }

@@ -52,7 +52,7 @@ export const PRACTICE_SETS = {
   }).strict(),
   'true-false': session('trueFalse', { questionCount: count, secondsPerQuestion: seconds, questions: each({ ...ask, trueLabel: text, falseLabel: text, correctAnswer: z.boolean() }) }).refine(allOf, 'another number of questions'),
   clues: session('clues', { questionCount: count, secondsPerClueStep: seconds, questions: each({ category: text, difficulty, ...person, clues: some(z.object({ type: z.literal('text'), content: text }).strict(), 2) }) }).refine(allOf, 'another number of questions'),
-  countdown: session('countdown', { roundCount: count, secondsPerRound: seconds, rounds: each({ category: text, prompt: text, answerGroups: each({ display: text, acceptedAnswers: names }, 2, 500) }) }).refine(enough, 'fewer rounds than it plays'),
+  countdown: session('countdown', { roundCount: count, secondsPerRound: seconds, rounds: each({ category: text, prompt: text, answerGroups: each({ display: text, acceptedAnswers: names }, 2, 500).refine((l) => new Set(l.map((g) => [...g.acceptedAnswers].map((a) => a.toLowerCase()).sort().join('|'))).size === l.length, 'two groups take the same names') }) }).refine(enough, 'fewer rounds than it plays'),
   'put-in-order': session('putInOrder', {
     roundCount: count, itemsPerRound: z.number().int().min(2).max(10),
     rounds: each({

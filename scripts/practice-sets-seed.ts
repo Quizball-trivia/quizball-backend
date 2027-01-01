@@ -1,6 +1,6 @@
 /**
  * Loads the questions of the public practice rounds into practice_sets from a private file ({game: {locale: set}}), all of them in one
- * transaction. Dry run unless --write. Prints counts only, never a question.
+ * transaction. Without --write it only looks at the file and asks no database. Prints counts only, never a question.
  *
  *   npx tsx scripts/practice-sets-seed.ts --file <sets.json> --target local|staging|production [--write]
  *
@@ -13,6 +13,12 @@ import postgres from 'postgres';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { practiceSetRows, storePracticeSets } from '../src/modules/practice-sets/practice-sets.service.js';
 
+/** A file that is no JSON: Node's own message would repeat a piece of it. */
+function read(file: string): unknown {
+  const text = readFileSync(file, 'utf8');
+  try { return JSON.parse(text); } catch { throw new Error('The file is not valid JSON'); }
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const valueOf = (name: string) => { const at = args.indexOf(name); return at >= 0 ? args[at + 1] : undefined; };
@@ -24,11 +30,13 @@ async function main(): Promise<void> {
   // The host is checked before any file is read or any connection opened.
   const url = process.env.DATABASE_URL;
   resolvePistasSeedTarget(url, target as PistasSeedTarget);
-  const rows = practiceSetRows(JSON.parse(readFileSync(file, 'utf8')));
+  const rows = practiceSetRows(read(file));
+  const all = `${target}: ${rows.length} sets of ${new Set(rows.map((r) => r.game)).size} games`;
+  if (!args.includes('--write')) { console.log(`${all}, each can be played (dry run: the database was not asked, nothing written)`); return; }
   const db = postgres(url!, { max: 1, prepare: false });
   try {
-    const { changed, gone } = await storePracticeSets(db, rows, args.includes('--write'));
-    console.log(`${target}: ${rows.length} sets of ${new Set(rows.map((r) => r.game)).size} games, ${changed} new or changed, ${gone} taken away${args.includes('--write') ? ', written' : ' (dry run, nothing written)'}`);
+    const { changed, gone } = await storePracticeSets(db, rows);
+    console.log(`${all}, ${changed} new or changed, ${gone} taken away, written`);
   } finally {
     await db.end();
   }

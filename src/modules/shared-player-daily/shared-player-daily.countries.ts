@@ -92,12 +92,14 @@ export const sharedPlayerDailyService = {
   },
 };
 
-/** The clubs of a pair that stands only in the day of the player's own country ('a|b'), and null for one of the world's. `clubs` null: the country's day cannot be read, so nobody knows which it was. `own`: it is one of the country's pairs, not one of a world's day that was changed since. */
-export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<{ market: string; clubs: string | null; own: boolean } | null> {
+/** The clubs of a pair that stands only in the day of the player's own country ('a|b'), and null for one of the world's. `clubs` null: the country's day cannot be read as they had it, so nobody knows which it was. `own`: it is one of the country's pairs, not one of a world's day that was changed since. */
+export async function homePairOf(player: DailyPlayer, day: string, place: number, /** Of the run. */ version: string): Promise<{ market: string; clubs: string | null; own: boolean } | null> {
   const market = await days.begun(player, day);
-  const theirs = market ? await days.day(market, day) : undefined;
   if (!market) return null;
-  if (!theirs) return { market, clubs: null, own: false };
+  let theirs = await days.day(market, day);
+  // This server can hold the day as it was before it was made anew: another pair may have stood there.
+  if (String(theirs?.contentVersion) !== version) { days.refresh(); theirs = await days.day(market, day); }
+  if (!theirs || String(theirs.contentVersion) !== version) return { market, clubs: null, own: false };
   const own = theirs.home.includes(place);
   const pair = own || theirs.alone ? theirs.pairs[place] : undefined;
   return pair ? { market, clubs: [pair.a.key, pair.b.key].sort().join('|'), own } : null;

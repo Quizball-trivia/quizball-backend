@@ -468,10 +468,27 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
         } finally { await db.sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
         // Two reads at once: the one that was begun before the switch-off comes back last, and changes nothing.
         const on = [{ key: 'local-content.on', value: true }, { key: 'local-content.game.grid-daily.on', value: true }, { key: 'local-content.market.tr.on', value: true }];
-        const [before, after] = [countryDailySwitches.asking(), countryDailySwitches.asking()];
-        countryDailySwitches.learn(on.map((r) => ({ ...r, value: false })), after);
-        countryDailySwitches.learn(on, before);
+        const { withGamesThatHadDays } = await import('../../src/modules/daily/daily.countries.settings.js');
+        const off = on.map((r) => ({ ...r, value: false }));
+        const before = await withGamesThatHadDays(async () => on), after = await withGamesThatHadDays(async () => off);
+        countryDailySwitches.learn(after.rows, after.asked);
+        countryDailySwitches.learn(before.rows, before.asked);
         expect(countryDailySwitches.known().games.size).toBe(0);
+        // The same when the newer one had to ask a second time, without the days: it counts from then.
+        let first: typeof before | undefined, tries = 0;
+        const again = await withGamesThatHadDays(async () => {
+          if ((tries += 1) === 1) { first = await withGamesThatHadDays(async () => on); throw Object.assign(new Error('zorq'), { code: '42501' }); }
+          return off;
+        });
+        countryDailySwitches.learn(again.rows, again.asked);
+        countryDailySwitches.learn(first!.rows, first!.asked);
+        expect([tries, countryDailySwitches.known().games.size]).toEqual([2, 0]);
+        // Seen on without a word about the days, and then off: who began one is still looked for.
+        countryDailySwitches.forget();
+        countryDailySwitches.learn([{ key: 'country-days.had', value: [] }]);
+        expect(countryDailySwitches.ever('grid-daily')).toBe(false);
+        countryDailySwitches.learn(on); countryDailySwitches.learn(off);
+        expect(countryDailySwitches.ever('grid-daily')).toBe(true);
       } finally { await db.sql`DELETE FROM harness.policies WHERE key = 'local-content.game.football-race.on'`; await switches(ON); forget(); }
     });
 

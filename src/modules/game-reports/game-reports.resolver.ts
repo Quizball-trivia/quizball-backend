@@ -111,7 +111,7 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   if (claim === null) return null;
   // A pair of the player's country is an item of its own, and the report says which clubs it is about. A refused answer goes by the
   // clubs alone: the check of those knows only the places of the world's day.
-  const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round) : null;
+  const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round, run.version) : null;
   // (One of a world's day that was changed since stands nowhere as an item any more: the clubs say what it was. So does one of a country's day that cannot be read, without them.)
   if (home) return { ...(kind === 'answer_right' ? NOTHING : home.own ? itemOf(game, 'days', countryItemId({ market: home.market, day }, round!), run.version) : ofCountry(game, home.market, day, round)), subject: home.clubs ?? claim?.refusal.subject ?? null, checked: claim !== undefined };
   // HQ keeps no race as an item: the report says at least whose race it was.

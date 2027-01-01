@@ -648,8 +648,8 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
         expect(seen).toEqual(mine.pairs.map((p) => p.a.key));
         expect(body).toMatchObject({ country: 'es', state: { done: true, score: 10, ranked: true, rank: 1 } });
         const { homePairOf } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
-        const [run] = await sql<Array<{ user_id: string }>>`SELECT user_id FROM shared_player_runs WHERE id = ${body.run.id}`;
-        expect(await homePairOf({ kind: 'member', userId: run!.user_id }, TODAY, 4)).toEqual({ market: 'es', own: false, clubs: [mine.pairs[4]!.a.key, mine.pairs[4]!.b.key].sort().join('|') });
+        const [run] = await sql<Array<{ user_id: string; version: string }>>`SELECT user_id, content_version::text AS version FROM shared_player_runs WHERE id = ${body.run.id}`;
+        expect(await homePairOf({ kind: 'member', userId: run!.user_id }, TODAY, 4, run!.version)).toEqual({ market: 'es', own: false, clubs: [mine.pairs[4]!.a.key, mine.pairs[4]!.b.key].sort().join('|') });
         // The filler does not touch a day that has opened, and nobody else gets it.
         await policy('days.shared-player.store', true);
         await buildCountryPairs('test');
@@ -823,8 +823,13 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       await start(as(id, 'ES'));
       const player = { kind: 'member' as const, userId: id };
       const pairKey = (p: Pack['pairs'][number]) => [p.a.key, p.b.key].sort().join('|');
-      expect(await homePairOf(player, TODAY, 0)).toEqual({ market: 'es', clubs: pairKey(home.pairs[0]!.pair), own: true });
-      expect(await homePairOf(player, TODAY, 1)).toBeNull();
+      const [{ version }] = await sql<[{ version: string }]>`SELECT content_version::text AS version FROM shared_player_runs WHERE user_id = ${id}`;
+      expect(await homePairOf(player, TODAY, 0, version)).toEqual({ market: 'es', clubs: pairKey(home.pairs[0]!.pair), own: true });
+      expect(await homePairOf(player, TODAY, 1, version)).toBeNull();
+      // The day as it was before it was made anew is no word on what this player had; it is read once more, and if that does not help nobody knows.
+      const older = vi.spyOn(sharedPlayerCountries, 'day').mockResolvedValueOnce({ ...(await sharedPlayerCountries.day('es', TODAY))!, contentVersion: 1, home: [] });
+      try { expect(await homePairOf(player, TODAY, 0, version)).toMatchObject({ own: true }); } finally { older.mockRestore(); }
+      expect(await homePairOf(player, TODAY, 0, '1')).toEqual({ market: 'es', clubs: null, own: false });
       // Its day cannot be read just now: still a report about the country's day, never about the world's pair in that place.
       const { resolveReported } = await import('../../src/modules/game-reports/game-reports.resolver.js');
       await move(as(id, 'ES'), 'next', { runId: (await start(as(id, 'ES'))).body.run.id, version: (await start(as(id, 'ES'))).body.run.version });

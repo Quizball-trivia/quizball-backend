@@ -6,8 +6,8 @@ import { sql, withStatementTimeout } from '../../db/index.js';
 // writes later changes nothing.
 
 type Db = typeof sql;
-interface Kept { at: string; of: Record<string, string> }
-const keyOf = (name: string): string => `since.${name}`;
+export interface Kept { at: string; of: Record<string, string> }
+export const keyOf = (name: string): string => `since.${name}`;
 const times = (kept: Kept | undefined): Map<string, Date> => new Map(Object.entries(kept?.of ?? {}).map(([k, at]) => [k, new Date(at)]));
 
 /** For a note beside other work: whoever holds the row or the database up, it gives up after a moment. */

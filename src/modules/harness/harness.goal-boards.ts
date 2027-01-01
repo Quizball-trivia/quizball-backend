@@ -5,6 +5,7 @@ import { BY_CLIP, GATE, GATE_VERSION, GOAL_AGENT, GOAL_STEPS, NO_SHA, askedInVai
 import { bytesNamed, clipSha, clipStands, fixedClip } from './harness.goal-clip.js';
 import { textsFor } from './harness.goal-gate.js';
 import type { Built } from './harness.goal-texts.js';
+import { gaveWay } from './harness.rounds.js';
 
 // The Goal maker: every day a few goals of Guess the Goal are drawn from their video clips, compared with them, and their
 // texts checked. What an answer means is decided in harness.goal-boards.rules.ts; this file keeps the books
@@ -36,6 +37,7 @@ const goalOf = (db: Db) => db`g.id, g.slug, g.status, g.difficulty, g.title, g.o
 const alone = <T>(work: (tx: Db) => Promise<T>): Promise<T | null> => sql.begin(async (t) => {
   const tx = t as unknown as Db;
   const [mine] = await tx<Array<{ yes: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${LOCK})) AS yes`;
+  if (!mine!.yes) gaveWay();
   return mine!.yes ? work(tx) : null;
 }) as Promise<T | null>;
 

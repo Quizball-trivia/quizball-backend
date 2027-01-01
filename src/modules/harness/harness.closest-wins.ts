@@ -3,6 +3,7 @@ import { sql } from '../../db/index.js';
 import { aproximadoItemSchema, type AproximadoItem } from '../room/room.types.js';
 import { kickoffItem, poolItem, type ShelfItem } from './harness.game-shelves.js';
 import { readWords } from './harness.quality.js';
+import { gaveWay } from './harness.rounds.js';
 
 // Closest Wins takes the number questions of Kick Off that also suit it. They were answered blind by two checkers and
 // read by the judge of quality before, so nothing is written or checked again here: this only decides which of them
@@ -183,6 +184,7 @@ async function state(): Promise<string> {
 
 async function alone(tx: typeof sql): Promise<boolean> {
   const [lock] = await tx<Array<{ mine: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('harness_closest_wins')) AS mine`;
+  if (!lock!.mine) gaveWay();
   return lock!.mine;
 }
 

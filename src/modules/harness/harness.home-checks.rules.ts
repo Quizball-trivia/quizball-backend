@@ -123,6 +123,28 @@ export function shownOf(question: HomeQuestion): { title: string; lines: Array<{
   }
 }
 
+/** What one person may read and call right after a change: the clue, and whatever else a player reads or is scored by (harness.local_parts: `c`, `r`). Its words are for the two checkers. */
+export const READ_PARTS = ['clue', 'facts'] as const;
+export type ReadPart = (typeof READ_PARTS)[number];
+export interface ReadLine { label: string; text: string }
+/** Where a payload keeps its words, and what is typed: no part of the facts. */
+const WORDS_IN: Record<string, readonly string[]> = {
+  mcq_single: ['options'], career_path: ['clubs', 'display_answer', 'accepted_answers'], missing_xi: ['team', 'opponent', 'match_label', 'slots'], countdown_list: ['prompt', 'answer_groups'],
+};
+/** All of one part, to be read by a person: what harness.local_parts hashes for it, and nothing left out. */
+export function linesOf(part: ReadPart, { payload, explanation }: HomeQuestion & { explanation: Text | null }): ReadLine[] {
+  if (part === 'clue') return [...new Set([...ROOM_LOCALES, ...Object.keys(explanation ?? {})])].map((l) => ({ label: l, text: explanation?.[l] ?? '—' }));
+  const say = (v: unknown) => (typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v));
+  const without = (v: Record<string, unknown>, keys: readonly string[]) => Object.entries(v).filter(([k]) => !keys.includes(k));
+  const source = (payload.verified as { source?: unknown } | undefined)?.source;
+  return [
+    ...without(payload, ['type', 'score_checked', 'verified', ...WORDS_IN[String(payload.type)] ?? []]).map(([k, v]) => ({ label: k, text: say(v) })),
+    ...(source === undefined ? [] : [{ label: 'source', text: say(source) }]),
+    ...[...list(payload.slots).map((s) => ({ of: s, name: text(s.name) })), ...list(payload.answer_groups).map((g) => ({ of: g, name: text(g.display) }))]
+      .map(({ of, name }) => ({ label: name.en ?? '', text: without(of, ['name', 'display', 'accepted_answers']).map(([k, v]) => `${k}: ${say(v)}`).join(', ') })),
+  ];
+}
+
 export type State = 'passed' | 'failed' | 'not done';
 export interface CheckRow { point: Point; market: string; passed: boolean; guess: boolean; seen: string; note: string | null; checked_by: string }
 /** Each point as it stands for one country. A check made on another text is as none. */

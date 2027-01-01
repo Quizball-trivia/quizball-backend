@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { HomeGame, HomeQuestion, Point, State } from './harness.home-checks.rules.js';
+import { READ_PARTS, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
 import type { HomeStockLine } from './harness.home-stock.js';
 
 // Pure helpers and schemas for HQ -> Local content (Tato's desk): player-view extraction, weekly need ranking,
@@ -27,9 +27,33 @@ export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
 export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
-  filter: z.enum(['open', 'seen', 'out', 'failed', 'all']).default('open'),
+  filter: z.enum(['open', 'seen', 'out', 'held', 'failed', 'all']).default('open'),
+  /**
+   * Which question of the list is looked at, by its own place in time and not by a number: others come and go meanwhile. `at`: the
+   * `key` of the one on screen; alone it is that one, or the one after it when it is gone. With `step` the one after or before it.
+   * `find`: this question, wherever it stands by now. None of them: the first one.
+   */
+  at: z.string().regex(/^[0-9T:.-]{10,50}~[0-9a-f-]{36}$/).optional(),
+  step: z.enum(['next', 'previous']).optional(),
+  find: z.string().uuid().optional(),
 });
 export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
+
+/** `key`: where or when it came into its list, and its id: no two are the same, and nobody else's work moves it. */
+export interface Listed { id: string; key: string }
+/** Pure. The list in its order: by that, then id. */
+export const inOrder = (list: readonly Listed[], newestFirst = false): Listed[] => [...list].sort((a, b) => (a.key < b.key === newestFirst ? 1 : -1));
+/** Pure. Where in a list, in its order, the question stands that is looked at. `missing`: the one to find is not in it. */
+export function placeIn(list: readonly Listed[], look: Pick<LocalDeskReadQuery, 'at' | 'step' | 'find'>, newestFirst = false): { index: number; missing: boolean } {
+  const found = look.find ? list.findIndex((x) => x.id === look.find) : -1;
+  const missing = Boolean(look.find) && found < 0;
+  if (found >= 0 || !look.at) return { index: Math.max(0, found), missing };
+  const { at } = look;
+  const isBefore = (x: Listed) => x.key !== at && x.key < at !== newestFirst;
+  const before = list.filter(isBefore).length;
+  const index = look.step === 'previous' ? before - 1 : look.step === 'next' && list[before]?.key === at ? before + 1 : before;
+  return { index: Math.max(0, Math.min(index, list.length - 1)), missing };
+}
 
 export const localDeskReviewParamSchema = z.object({
   itemId: z.string().uuid(),
@@ -54,9 +78,20 @@ export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
 /** Takes back what was said against a question: just what the person saw (`against` of the card), as it was then. */
 export const localDeskBringBackBodySchema = z.object({
   game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  /** `textHash` of the card this is about, as for a review. A page from before does not send it. */
+  text: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   seen: z.array(z.object({ id: z.string().uuid(), at: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$/) })).min(1).max(50),
 });
 export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
+
+/** "I read it, it is right", for a clue or a fact that was changed since the checks: just what nobody has checked (`held.read` of the card), of exactly the text on screen. */
+export const localDeskReadItBodySchema = z.object({
+  game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  /** `textHash` of the card, and `whole` of what was read. */
+  text: z.string().regex(/^[0-9a-f]{32}$/), whole: z.string().regex(/^[0-9a-f]{32}$/),
+  parts: z.array(z.enum(READ_PARTS)).min(1).max(READ_PARTS.length),
+});
+export type LocalDeskReadItBody = z.infer<typeof localDeskReadItBodySchema>;
 
 export const localDeskReviewBodySchema = z
   .object({

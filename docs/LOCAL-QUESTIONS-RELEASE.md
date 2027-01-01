@@ -88,16 +88,22 @@ How a changed question opens again:
 | What was changed | What opens it |
 | --- | --- |
 | Words of a multiple choice question, in any language | Both checkers of the Question Checker call the new text right. It asks edited questions again at night. HQ looks every half hour for the countries' own questions, and every morning for those of everybody |
-| The English, the level, the answers of any other question | Its points handed in again (`harness.home_item_checks`), as before |
-| The clue, a score, a formation, a number, a position, a face, a season, or another language of a career, line-up or list | Point `a` handed in again by a person or by a script that held it against our football database. The old checks do not count for it, and a check has to say which text it was made on (`whole`): handed in late, for a text that is another one by then, it counts for nothing. Until then the question stays closed; the Local page counts it under "not live" |
+| Only the level or the category | Nothing has to be handed in for a country's own question: it is open again within half an hour. That is meant to be so: HQ corrects levels from what players answer, and no fact changes with it. One of everybody is open again with the morning's look; if it was the level, its level point (`e`) has to be handed in again first, as before |
+| The English or the answers of any other question | Its points handed in again (`harness.home_item_checks`), as before |
+| The clue, a score, a formation, a number, a position, a face, a season, or another language of a career, line-up or list | A changed clue or fact, on the Local page: "Show why" beside the number that is not live, then "I read it, it is right" by an admin or an editor, for just the text on their screen; it is live at once, under their name. Its undo takes that word back whatever was changed since, and the question is closed unless another check covers it. There is no such button for changed words, in any language, and none in a question of everybody whose other points have to be made again. Or point `a` handed in again by a script that held it against our football database. The old checks do not count for it, and a check has to say which text it was made on (`whole`): handed in late, for a text that is another one by then, it counts for nothing. Until then the question stays closed; the Local page counts it under "not live" |
 
 Nothing is dealt from the desk's own shelf any more. What is imported there joins the bank within half an hour, for its country
 alone, with what was checked written beside it. An import and that round never run beside each other.
 
-On the Local page a country on `spot_check` has no pile to approve and no number: its live questions, those the editor has not looked at
+On the Local page a country on `spot_check` has no pile to approve: its number is said while it is on screen, and is that of the list below it. It shows its live questions, those the editor has not looked at
 first, with "Fine, next" and "Take out"; what was looked at; and what was taken out, with "Bring it back". Whoever may use the
 page sees and takes out every live question, whatever `local_desk.orders_on` says. The number in an editor's menu counts ideas
 and the questions of the other countries. Release the backend before the CMS.
+
+Every list is looked through with "Previous" and "Next". The next question is the one after the one on screen, whatever other
+editors put in or take out meanwhile; "3 of 41" is only said. A decision and "Bring it back" are for the text on screen: with
+another text by now the backend refuses, and the page shows the new text and says that it is new. A page opened before this
+release cannot bring back until it is loaded again.
 
 ### Before the first country goes to `spot_check`
 

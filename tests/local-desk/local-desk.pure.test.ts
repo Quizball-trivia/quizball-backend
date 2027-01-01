@@ -3,8 +3,11 @@ import {
   buildPlayerPreview,
   checkNightlyOrderCap,
   contentMarkShelf,
+  inOrder,
+  localDeskReadQuerySchema,
   localDeskReviewBodySchema,
   mapReviewToMark,
+  placeIn,
   reportTargetForGame,
 } from '../../src/modules/harness/harness.local-desk.pure.js';
 import { consecutiveDaysFromTomorrow } from '../../scripts/local-desk-load.lib.js';
@@ -60,5 +63,36 @@ describe('harness.local-desk.pure + Decisions 5, 6, L5, Step 3', () => {
     expect(checkNightlyOrderCap({ wanted: 5, usedTotalTonight: 15, usedForGameCountryTonight: 0 })).toBeNull();
     expect(checkNightlyOrderCap({ wanted: 1, usedTotalTonight: 5, usedForGameCountryTonight: 5 })).toMatch(/max 5/i);
     expect(checkNightlyOrderCap({ wanted: 3, usedTotalTonight: 19, usedForGameCountryTonight: 0 })).toMatch(/20/);
+  });
+});
+
+describe('the place in a list, by the question that is looked at', () => {
+  const list = ['b', 'd', 'f'].map((key) => ({ id: `id-${key}`, key }));
+  const at = (look: Parameters<typeof placeIn>[1], from = list) => placeIn(from, look).index;
+
+  it('the one on screen, its neighbours, and what stands for one that is gone', () => {
+    expect([at({}), at({ at: 'd' }), at({ at: 'd', step: 'next' }), at({ at: 'd', step: 'previous' })]).toEqual([0, 1, 2, 0]);
+    // 'c' was taken out: the one after it stands there, and is the next one too.
+    expect([at({ at: 'c' }), at({ at: 'c', step: 'next' }), at({ at: 'c', step: 'previous' })]).toEqual([1, 1, 0]);
+    // Past either end, the last or the first.
+    expect([at({ at: 'z' }), at({ at: 'f', step: 'next' }), at({ at: 'b', step: 'previous' }), at({ at: 'b' }, [])]).toEqual([2, 2, 0, 0]);
+  });
+
+  it('newest first it is the other way round', () => {
+    const newest = inOrder(list, true);
+    expect(newest.map((x) => x.key)).toEqual(['f', 'd', 'b']);
+    expect([placeIn(newest, { at: 'e' }, true).index, placeIn(newest, { at: 'd', step: 'next' }, true).index, placeIn(newest, { at: 'd', step: 'previous' }, true).index]).toEqual([1, 2, 0]);
+  });
+
+  it('one to find stands where it stands; not there, it is missing and the one on screen stays', () => {
+    expect(placeIn(list, { find: 'id-f', at: 'b' })).toEqual({ index: 2, missing: false });
+    expect(placeIn(list, { find: 'id-x', at: 'd' })).toEqual({ index: 1, missing: true });
+    expect(placeIn(list, { find: 'id-x' })).toEqual({ index: 0, missing: true });
+  });
+
+  it('takes a key as the list writes it, and nothing else', () => {
+    const id = '3f0d9a4e-1111-4222-8333-444455556666';
+    expect(localDeskReadQuerySchema.parse({ at: `5000000000.2026-12-31T10:00:00.123456~${id}`, step: 'next' })).toMatchObject({ step: 'next' });
+    for (const wrong of ['20', id, `x' OR 1~${id}`, `2026~${id}`]) expect(localDeskReadQuerySchema.safeParse({ at: wrong }).success, wrong).toBe(false);
   });
 });

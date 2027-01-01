@@ -99,7 +99,10 @@ export function arrangeLine(
   slots: readonly Auction2Position[] | null
 ): Auction2Placement[] | null {
   if (!slots || footballers.length > slots.length) return null;
-  const fit = footballers.map((footballer) => slots.map((slot) => playsSlot(footballer, slot)));
+  const fit = footballers.map((footballer) => {
+    const positions = positionsOf(footballer);
+    return slots.map((slot) => positions.length === 0 || positions.some((position) => SLOT_FITS[slot].includes(position)));
+  });
   let best: number[] = [];
   let bestScore = -1;
   const taken = new Array<boolean>(slots.length).fill(false);
@@ -113,6 +116,8 @@ export function arrangeLine(
     return false;
   };
   const place = (at: number, score: number) => {
+    // Everyone at home: layouts are tried from the left, so none after this one is better.
+    if (bestScore === footballers.length) return;
     // Even with every player still to place at home, this branch cannot match the best.
     if (score + (footballers.length - at) < bestScore) return;
     if (at === footballers.length) {

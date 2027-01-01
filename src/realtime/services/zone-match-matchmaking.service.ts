@@ -89,10 +89,13 @@ const searchKey = (searchId: string) => `${SEARCH_PREFIX}${searchId}`;
 const searchExpiresAt = (search: QueuedZoneSearch) => search.queuedAt + MAX_SEARCH_AGE_MS;
 const isSearchExpired = (search: QueuedZoneSearch, now = Date.now()) => now >= searchExpiresAt(search);
 
+const PARTNER_FALLBACK_MS = [10_000, 12_000] as const;
+
 /** When this search gives up on humans: 10–20 s drawn per search (1 s under the test harness). */
-function nextFallbackAt(search: Pick<QueuedZoneSearch, 'queuedAt'>, now = Date.now()): number {
+function nextFallbackAt(search: Pick<QueuedZoneSearch, 'queuedAt' | 'pool'>, now = Date.now()): number {
   // Ranked (Season 3): the shared search rule — people only for the first window, then the bot after a further random wait.
-  const [min, max] = zoneRankedOn()
+  // A partner's players were promised an opponent after about 10 seconds.
+  const [min, max] = search.pool ? PARTNER_FALLBACK_MS : zoneRankedOn()
     ? [config.ONLINE_HUMAN_ONLY_MS, config.ONLINE_HUMAN_ONLY_MS + config.ONLINE_BOT_JOIN_MAX_MS]
     : [config.ZONE_MATCH_BOT_FALLBACK_MIN_MS, config.ZONE_MATCH_BOT_FALLBACK_MAX_MS];
   const span = Math.max(0, max - min);
@@ -654,7 +657,7 @@ export const zoneMatchMatchmakingService = {
         isGuest,
         ...(pool ? { pool, playId } : {}),
         queuedAt: now,
-        fallbackAt: nextFallbackAt({ queuedAt: now }, now),
+        fallbackAt: nextFallbackAt({ queuedAt: now, pool }, now),
         ...(attemptId ? { attemptId } : {}),
         socketId: socket.id,
         receivedAt: start.receivedAt,

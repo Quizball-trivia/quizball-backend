@@ -6,7 +6,7 @@
   },
   "deploy": {
     "preDeployCommand": "npm run migrate:deploy",
-    "startCommand": "node --max-old-space-size=12288 --max-semi-space-size=64 --heap-growing-percent=100 --no-memory-reducer dist/bootstrap.js",
+    "startCommand": "node --max-old-space-size=12288 --max-semi-space-size=64 --heap-growing-percent=100 --no-memory-reducer --external-memory-accounted-in-global-limit dist/bootstrap.js",
     "healthcheckPath": "/health/ready",
     "healthcheckTimeout": 720,
     "restartPolicyType": "ALWAYS",

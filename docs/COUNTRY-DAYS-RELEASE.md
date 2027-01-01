@@ -6,6 +6,68 @@ moves an unfinished run of a country's day onto the world's board and starts it 
 countries' boards online although their answers are public. The way back is the switch, and a redeploy only of versions that have
 `src/modules/daily/daily.countries.ts`.
 
+## The order of switching on, step by step (decided by the owner on 1 January 2027: small tables yes; cup: Played for Both "counts", Top 10 and Horserace "apart" at first)
+
+**A game has one switch for all countries that are on.** On 1 January these are eight: Brazil, England/Scotland, France, Georgia, Germany, Italy, Spain, Turkey. To begin with fewer, switch
+countries off first, but that takes their question games away too. One game at a time: the next only when the one before had a good day. Days open at 07:00 Georgia time.
+
+| Step | Do | Look at, and go on only if |
+| --- | --- | --- |
+| 1 | The migrations `20261231390700` (guests) and `391000` to `391900`, in their order; the release runner does it. They wait at most two or three seconds for a lock; "lock timeout" means: run again. Not between 19:00 and 01:00 | Query A says `t` four times. Players go on starting dailies |
+| 2 | Backend, everything switched off | `/health` is well. Start each of the four games once: as before, no country in the answer |
+| 3 | Wait until every older server is "Removed" on Railway (up to 30 minutes) | None is left. Not one switch before that |
+| 4 | Website | The four games open. A guest at a link to today is asked to sign in. Horserace in Arabic runs from the names to the left |
+| 5 | The two owner words and the one for Played for Both: statement B. They switch nothing on | Query C shows three words |
+| 6 | **Tic Tac Toe** on: statement D with `grid-daily`. It has no cup | Within the hour query E shows days from tomorrow on for the countries with enough boards. After 07:00 next morning query F: runs with a country, some finished. The server's log on Railway has no "could not be made" |
+| 7 | One good day later: **Played for Both**, `shared-player` | The Day Judge reads first, so the first days can take some hours. Query E, next morning query F. Who has the country's day sees two pairs of their own among the first three |
+| 8 | One good day later: **Top 10**, `tenable` | Only Wednesdays. Lists were enough for England/Scotland, Germany, France, Spain and Italy; Turkey needs one more, Georgia and Brazil four. Query E by Monday evening, query F on Wednesday after 07:00 |
+| 9 | After that Wednesday: **Horserace**, `football-race` | Only Saturdays, and only where the country plays in that day's tournament. Query E by Thursday evening, query F on Saturday after 07:00 |
+| 10 | After two weeks of Played for Both and after four Saturdays | The two comparisons further down: solve rate (`AT_HOME`), and how often races are won. Then the owner decides the cup words of Top 10 and Horserace again; a new word counts from the next season |
+
+The guests' switch (`local-content.guests`) is its own step, any time after step 4, and not on the same day as a game, so that it can be told what did what. It begins two days later.
+
+**Switch a game off again at once when** its starts fail (query F stays empty two hours after 07:00 while the world's runs come in), when players get no table, or when the server's log says "Days of the countries could not be made"
+(or "Pairs of the countries") two rounds in a row. Nobody loses a game by it.
+
+```sql
+-- A: the migrations are there
+SELECT (SELECT count(*) = 4 FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'market' AND table_name IN ('grid_daily_runs', 'shared_player_runs', 'tenable_runs', 'football_race_runs')) AS runs_know_a_country,
+       to_regclass('harness.guest_days') IS NOT NULL AS guests,
+       (SELECT count(*) = 4 FROM pg_constraint WHERE contype = 'c' AND convalidated AND conname LIKE 'chk%market%' AND conrelid::regclass::text IN ('grid_daily_runs', 'shared_player_runs', 'tenable_runs', 'football_race_runs')) AS rules_hold,
+       NOT EXISTS (SELECT 1 FROM harness.policies WHERE key ~ '^local-content\.(game\..*\.on|guests)$' AND value = 'true') AS all_off;
+
+-- B: the cup words (a write on production: the owner said them on 1 January 2027)
+INSERT INTO harness.policies (key, value, note) VALUES
+  ('local-content.game.shared-player.cup', '"counts"', 'Owner, 1 January 2027'), ('local-content.game.tenable.cup', '"apart"', 'Owner, 1 January 2027'), ('local-content.game.football-race.cup', '"apart"', 'Owner, 1 January 2027')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, note = EXCLUDED.note, updated_at = now();
+
+-- C: what is said and what is on
+SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.game.%' OR key = 'local-content.on' ORDER BY key;
+
+-- D: one game on ('true') or off ('false'): grid-daily, shared-player, tenable, football-race
+INSERT INTO harness.policies (key, value) VALUES ('local-content.game.grid-daily.on', 'true') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
+
+-- E: the days that are ready
+SELECT game, market, count(*) AS days, min(day) AS first, max(day) AS last FROM public.daily_country_days
+ WHERE day > (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AND out_at IS NULL AND NOT content ? 'reserved' GROUP BY 1, 2 ORDER BY 1, 2;
+
+-- F: who plays what today ('' is the world's)
+SELECT game, market, count(*) AS runs, count(*) FILTER (WHERE done) AS finished FROM (
+  SELECT 'grid-daily' AS game, market, done, day FROM public.grid_daily_runs UNION ALL SELECT 'shared-player', market, done, day FROM public.shared_player_runs
+  UNION ALL SELECT 'tenable', market, done, day FROM public.tenable_runs UNION ALL SELECT 'football-race', market, done, day FROM public.football_race_runs) r
+ WHERE day = (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date GROUP BY 1, 2 ORDER BY 1, 2;
+```
+
+**The way back, smallest step first**
+
+1. One game: statement D with `false`. Each server knows it within a minute; one that cannot read the switches within ten. New starts get the world's day, who has begun plays on, tables and links stay. Days
+   that are ready stay stored and open again when the switch is on again.
+2. One country in everything: `local-content.market.<code>.on` = `false`. It switches its question games off too.
+3. One wrong day: see "Take one day out".
+4. The website alone can go back at any time: an old one plays the countries' days, but shows the wrong table after a switch-off and shares links without the country.
+5. The backend: **after the first `true` only to versions that have `daily.countries.ts`.** Before it: back to the release before, then the rollback files, the newest first: `391800`, `391600`, `391500`, `391400`,
+   `391200`, `391000`, then the guests' `390700` with its own rule in LOCAL-QUESTIONS-RELEASE.md. They refuse while there is a run of a country's day.
+
 Built for: the daily Tic Tac Toe (a whole board), Played for Both (two of ten pairs), Top 10 (a whole list on Wednesdays) and Horserace (a whole race on Saturdays), each with a part of its own below. A player opens the same card and the same page. At the start the server gives the day of the
 player's country if there is one, else the world's. The run keeps it to the end, whatever is switched off or moved to meanwhile.
 

@@ -182,9 +182,15 @@ is over, begun runs stay, as in Top 10.
   the numbers (at most 5 in 100 apart). Where no such race exists the country has the world's.
 - **That is likeness, not a measured level.** Over 30 days of December 2026 that share had nothing to do with how often a race was really won (correlation 0.01; races were won by 0 to 85 of 100).
   And players of a country can know their own team better. So before the cup word is `"counts"`, remember that; and **after four Saturdays compare how often the country's race and the world's were won** (query below).
-- Tried on the real races of December and January (60 days, 9 Saturdays): Germany, Italy and England/Scotland get a race on 8 of 9 Saturdays, France, Portugal and the Netherlands on 7, Turkey on 6,
-  Brazil on 5, Argentina and Georgia on 4, Spain on 3. The rest is the world's race: a tournament the country does not play in, or nothing even enough.
-- No four nations race twice, in the world's days or any country's.
+- **The country itself is in its race, not only a neighbour of the same market**: Germany for Germany and Austria, the Netherlands for the Netherlands and Belgium, Greece for Greece and Cyprus, the United States
+  for the USA and Canada. So a player from Austria or Belgium has the race of the bigger neighbour. In three markets of many countries one of their teams is enough: the Arab countries, the rest of Latin America, the
+  Nordic countries. For the United Kingdom it is England, Scotland, Wales or Northern Ireland.
+- Every market can have it, also those that have no Top 10 or Tic Tac Toe of their own; `local-content.market.<code>.on` decides.
+- Tried on the real races of December and January (9 Saturdays): Italy and the United Kingdom get a race on 8, Germany, France, Portugal and the Netherlands on 7, Turkey and the Nordic countries on 6, Brazil, Greece, the Arab
+  countries and the rest of Latin America on 5, Argentina, Georgia, Indonesia and India on 4, Spain and the USA on 3. The rest is the world's race: a tournament the country does not play in, or nothing even enough.
+- If the world's race of an open Saturday is corrected to one of another tournament, nobody new starts the country's; who has begun races on.
+- Rooms deal from a tournament and a random number and look at no day, the world's or a country's: the same four can come up there, as before.
+- No four nations race twice, in the world's days or any country's: HQ's makers and repairs and the seed command all keep to it.
 - `local-content.game.football-race.cup`: the owner's word, `"counts"` or `"apart"`, for a whole season; without it the game cannot be switched on.
 - Nobody reads these days; they are numbers. A race whose numbers were corrected since is taken out or made anew by itself, and counts against `hurt.most`. A correction of the world's race by its
   seed command leaves a country's runs alone.

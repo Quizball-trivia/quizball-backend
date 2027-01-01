@@ -119,6 +119,14 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
       await switches(ON);
     });
 
+    it('while no country ever had a race the makers of the world\'s read none of them', async () => {
+      await switches({ on: false });
+      const made = await raceRows(sql, ['2027-04-01'], () => 3);
+      await sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+      try { expect(await raceRows(sql, ['2027-04-01'], () => 3)).toEqual(made); } finally { await sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+      expect(made).toHaveLength(1);
+    });
+
     it('on Saturdays only, the country in it, of the tournament of the world\'s race and about as even; where there is no such race it is the world\'s', async () => {
       const got = await build();
       // Georgia is in neither tournament.

@@ -10,7 +10,7 @@ import { clubPairKey, contentHash } from '../wordgame-daily/wordgame-daily.seed.
 import { DAYS_PER_ROUND, daysApart, pacer, seeded, type DayMaker, type MadeDay } from './harness.days.facts.js';
 import { hasOpened, type HeldGame } from './harness.days.out.js';
 import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
-import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsNow, pairsWrongNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
+import { EASY_CHANCE, EASY_REST_DAYS, EASY_START, isFrom, pairItem, pairItems, pairsGiven, pairsNow, pairsWrongNow, SHARED_PLAYER, whoCounts, type PairOption, type ShownPair } from './harness.days.pairs.js';
 import { PLACES } from './harness.wishes.days.js';
 
 // The pairs of a country in Played for Both (daily_country_days): beside each coming day of the world a few pairs with a club of the
@@ -174,12 +174,14 @@ const event = (tx: Db, message: string) => tx`INSERT INTO harness.events (type, 
 const labelOf = (market: string) => `${SHARED_PLAYER.label}, ${market.toUpperCase()}`;
 const pairsOf = (content: object) => homePairsSchema.parse(content).pairs.map((p) => p.pair);
 /** What the Day Judge's steps ask of a maker. A reading counts for the world's days as they were when it was given out. */
-const makerOf = (market: string): DayMaker => ({ ...SHARED_PLAYER, label: labelOf(market), items: (tx, rows) => pairItems(tx, rows, pairsOf) });
+const makerOf = (market: string): DayMaker => ({ ...SHARED_PLAYER, label: labelOf(market), items: (tx, rows) => pairItems(tx, rows, pairsOf), spoilt: (tx, rows) => pairsGiven(tx, rows, pairsOf, true) });
 
 /** Stores days beside the world's days they were made beside. One whose world's day is another one by now is left for the next round, and one that began while this waited for its lock gets none. */
 async function put(tx: Db, market: string, rows: readonly MadeDay[], today: string, by: string): Promise<string[]> {
   const added: string[] = [];
-  for (const r of rows) {
+  // Picked without the lock: a room or another day can have got one of them since. Such a day is made again.
+  const given = await pairsGiven(tx, rows, pairsOf, true);
+  for (const r of rows.filter((x) => !given.has(x.day))) {
     const content = homePairsSchema.parse(r.content);
     const [ok] = await tx<Array<{ day: string }>>`
       INSERT INTO daily_country_days (game, market, day, number, content_version, content)

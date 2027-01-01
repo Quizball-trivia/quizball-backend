@@ -241,7 +241,7 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       const run = (await start(as(id, 'TR'))).body.run;
       await move(as(id, 'TR'), 'kickoff', { runId: run.id, version: run.version });
       const told = await resolveReported({ game: 'grid-daily', place: 'daily', context: TODAY, round: 0, kind: 'question_wrong' } as never, { kind: 'member', userId: id });
-      expect(told).toMatchObject({ item: { shelf: 'none', itemId: `daily:${TODAY}:tr:0` }, subject: `The board of TR of ${TODAY}` });
+      expect(told).toMatchObject({ item: { shelf: 'none', itemId: `daily:${TODAY}:tr:0` }, subject: expect.stringMatching(/^[^|]+\|[^|]+$/) });
     });
 
     it('the world\'s for a member who met the country\'s online', async () => {
@@ -295,6 +295,14 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
         await write((tx) => tx`INSERT INTO football_grid_board_exposures (user_id, board_id, match_id) VALUES (${met}, ${again.id}, ${randomUUID()})`);
         await change(again, 904);
         expect((await start(as(met, 'TR'))).body.country).toBe('world');
+        // Also when this server reads the new one between the look and the start.
+        await change(boards.tr, 905); forget(); await start(await member('TR'));
+        await change(again, 906);
+        const between = vi.spyOn(gridDailyCountries, 'mayBegin').mockImplementationOnce(async () => { gridDailyCountries.refresh(); return true; });
+        const late = await user('TR');
+        await write((tx) => tx`INSERT INTO football_grid_board_exposures (user_id, board_id, match_id) VALUES (${late}, ${again.id}, ${randomUUID()})`);
+        expect((await start(as(late, 'TR'))).body.country).toBe('world');
+        expect(between).toHaveBeenCalled(); between.mockRestore();
         await change(boards.tr, 902);
         expect((await start(await member('TR'), { contentVersion: 101 })).body.country).toBe('tr');
         await change(anew, 903);

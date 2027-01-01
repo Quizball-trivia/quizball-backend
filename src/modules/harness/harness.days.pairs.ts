@@ -260,6 +260,19 @@ const playedPairs = (tx: Db, today: string): Promise<PlayedPair[]> => tx<PlayedP
   SELECT p.pair->'a'->>'key' AS a, p.pair->'b'->>'key' AS b, runs.place, runs.seen, runs.solved
     FROM runs JOIN shared_player_days d USING (day) CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') WITH ORDINALITY AS p(pair, at) WHERE p.at = runs.place + 1`;
 
+/**
+ * The days among these with a pair that was given away since it was picked, asked right before they are stored: a country had it less than two months
+ * away, and its answers are public once that day is over. `rooms`: the pairs of a country, which keep away from the rooms and the world's days as well.
+ */
+export async function pairsGiven(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack, rooms = false): Promise<Set<string>> {
+  if (rows.length === 0) return new Set();
+  const now = await used(tx);
+  return new Set(rows.filter((r) => pairsOf(r.content).some((p) => {
+    const key = clubPairKey(p.a.key, p.b.key);
+    return (rooms && now.rooms.has(key)) || now.shown.some((s) => (rooms || s.home) && s.day !== r.day && clubPairKey(s.a, s.b) === key && Math.abs(daysApart(s.day, r.day)) < EASY_REST_DAYS);
+  })).map((r) => r.day));
+}
+
 /** Every pair the rooms and the stored days use, without their long answer lists. */
 async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; clubs: StoredClub[]; release: string | null }> {
   const worlds = await tx<ShownPair[]>`
@@ -464,4 +477,5 @@ export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; c
 export const SHARED_PLAYER: DayMaker = {
   label: 'Played for Both', table: 'shared_player_days', countries: 'shared-player', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: (tx, rows) => pairItems(tx, rows), wrongNow: (tx, rows) => pairsWrongNow(tx, rows),
   unfit: async (tx) => swapClash((await used(tx)).shown),
+  spoilt: (tx, rows) => pairsGiven(tx, rows),
 };

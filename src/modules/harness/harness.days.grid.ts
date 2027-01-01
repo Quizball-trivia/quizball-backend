@@ -147,7 +147,7 @@ export async function countriesOn(tx: Db, hold = true): Promise<Array<{ market: 
 /** How many more boards of each theme may become a day, the world's or the country's, with enough left for online play. */
 export async function roomOf(tx: Db, themes: readonly string[]): Promise<Map<string, number>> {
   const rows = await tx<Array<{ theme: string; all: number; used: number }>>`
-    SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum))::int AS used
+    SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g LEFT JOIN football_grid_boards o ON g.checksum IS NULL AND o.id::text = g.board_id WHERE coalesce(g.checksum, o.canonical_checksum) = b.canonical_checksum))::int AS used
       FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' WHERE b.theme = ANY(${tx.array([...themes])}::text[]) AND ${DEALABLE(tx)} AND ${NOT_OFF(tx)} GROUP BY 1`;
   return new Map(rows.map((r) => [r.theme, daysOfBoards(r.all, r.used)]));
 }

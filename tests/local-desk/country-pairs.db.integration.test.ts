@@ -350,6 +350,20 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       expect(await seen(SHARED_PLAYER)).not.toBe(before);
     });
 
+    it('a pair somebody else was given since it was picked is not stored: for the world\'s days a country\'s, for a country\'s day a room\'s too', async () => {
+      const { pairsGiven, SHARED_PLAYER } = await import('../../src/modules/harness/harness.days.pairs.js');
+      await build();
+      const [home] = await homes();
+      const pair = home!.content.pairs[0]!.pair;
+      const near = (await world()).find((d) => d.day === '2027-03-04')!;
+      const row = (day: string) => ({ day, number: 1, contentVersion: 1, content: { ...near.pairs, pairs: [pair, ...near.pairs.pairs.slice(1)] } });
+      expect([...(await SHARED_PLAYER.spoilt!(sql as never, [row('2027-03-04'), row('2027-09-04')] as never))]).toEqual(['2027-03-04']);
+      const own = { day: '2027-09-04', content: { pairs: [pair] } }, pairsOf = (c: object) => (c as { pairs: [] }).pairs;
+      expect((await pairsGiven(sql as never, [own], pairsOf, true)).size).toBe(0);
+      await sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('shared_player', 'zorq-given', 'easy', 'zorq-given', ${sql.json(pair as never)}, true)`;
+      try { expect((await pairsGiven(sql as never, [own], pairsOf, true)).size).toBe(1); } finally { await sql`DELETE FROM room_pool WHERE item_id = 'zorq-given'`; }
+    });
+
     it('the same name refused in two countries\' pairs of one place is two answers to read', async () => {
       const { playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
       await sql`INSERT INTO game_reports (game, place, context, round, kind, typed, subject, locale) VALUES ('shared-player', 'daily', '2027-03-02', 0, 'answer_right', 'Zorq Name', 'a|b', 'es'), ('shared-player', 'daily', '2027-03-02', 0, 'answer_right', 'zorq name', 'c|d', 'tr'), ('shared-player', 'daily', '2027-03-02', 0, 'answer_right', 'Zorq Name', 'a|b', 'es')`;

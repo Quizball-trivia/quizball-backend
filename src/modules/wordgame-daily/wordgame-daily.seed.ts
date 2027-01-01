@@ -154,7 +154,8 @@ export async function seedDays(sql: Sql, input: { game: WordgameDaily; days: rea
       // Nor soon before or after it was a country's: the answers of that day are public once it is over.
       const written = input.days.filter((d) => stored.get(d.day) !== d.contentVersion).flatMap((d) => (d.content as z.infer<typeof sharedPlayerPackSchema>).pairs.map((p) => ({ day: d.day, pair: clubPairKey(p.a.key, p.b.key) })));
       const [found] = await ofCountryDays(tx, () => tx<Array<{ n: number }>>`
-        SELECT count(*)::int AS n FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p
+        SELECT count(*)::int AS n FROM daily_country_days d CROSS JOIN LATERAL (
+            SELECT p FROM jsonb_array_elements(d.content->'pairs') AS p UNION ALL SELECT jsonb_build_object('pair', q) FROM jsonb_array_elements(d.content->'beside'->'pairs') AS q) AS e(p)
           JOIN jsonb_to_recordset(${tx.json(written)}::jsonb) AS w (day date, pair text)
             ON w.pair = least(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') || '|' || greatest(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') AND w.day <> d.day AND abs(w.day - d.day) < ${COUNTRY_REST_DAYS}::int
          WHERE d.game = 'shared-player'`);

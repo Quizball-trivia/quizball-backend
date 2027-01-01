@@ -80,8 +80,9 @@ const filler = createWeekFiller({
       const others = raced.filter((r) => r.day !== day);
       for (let deal = 0; deal < DEALS; deal += 1) {
         const row = await raceDay(day, [data], used, seeds.next(), home, nextTo(day, others), tiredNations(day, others));
-        // Without the country in it, it is no race of the country.
-        if (!row || row.plain) break;
+        if (!row) break;
+        // Without the country in it, it is no race of the country; another deal may have it.
+        if (row.plain) continue;
         if (!sameLevel(levelOf(row.content), level)) continue;
         used.add(foursomeKey(row.content.racers));
         out.push(row);

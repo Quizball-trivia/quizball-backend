@@ -66,7 +66,8 @@ SELECT game, market, count(*) AS runs, count(*) FILTER (WHERE done) AS finished 
 3. One wrong day: see "Take one day out".
 4. The website alone can go back at any time: an old one plays the countries' days, but shows the wrong table after a switch-off and shares links without the country.
 5. The backend: **after the first `true` only to versions that have `daily.countries.ts`.** Before it: back to the release before, then the rollback files, the newest first: the six files `20270102100800`, `100600`, `100500`, `100400`,
-   `100200`, `100000` (each is one transaction, and the release runner then runs its migrations again), then the guests' `20261231390700` with its own rule in LOCAL-QUESTIONS-RELEASE.md. They refuse while there is a run of a country's day.
+   `100200`, `100000` (each is one transaction, and the release runner then runs its migrations again). **Not one further**: the guests' `20261231390700` belongs to the release before, whose backend needs it. No deployment meanwhile: the release runner must not read its list
+   while these files change it. They refuse while there is a run of a country's day.
 
 Built for: the daily Tic Tac Toe (a whole board), Played for Both (two of ten pairs), Top 10 (a whole list on Wednesdays) and Horserace (a whole race on Saturdays), each with a part of its own below. A player opens the same card and the same page. At the start the server gives the day of the
 player's country if there is one, else the world's. The run keeps it to the end, whatever is switched off or moved to meanwhile.
@@ -85,7 +86,7 @@ player's country if there is one, else the world's. The run keeps it to the end,
 - **Accepted:** an insert begun a moment before midnight may commit a moment after it. Days are stored about 30 days ahead, so it can only meet a day that was missing until the last minute.
 - The world's seed commands and makers keep away from what the countries have. Where the table `daily_country_days` does not exist they work as before; where it is there and cannot be read they
   stop and write nothing.
-- While everything is off, no country's day is read or waited for, and every answer looks as it did before.
+- While everything is off, no country's day is read, and every answer looks as it did before. Only once after its start does a server look whether there ever was one, and nobody waits longer than 0.3 seconds for that.
 
 ## Order
 
@@ -256,7 +257,7 @@ is over, begun runs stay, as in Top 10.
 - If the world's race of an open Saturday is corrected to one of another tournament, nobody new starts the country's; who has begun races on.
 - **Accepted:** a race of the same tournament may be somewhat easier or harder than a world's race that was corrected later the same day.
 - Rooms deal from a tournament and a random number and look at no day, the world's or a country's: the same four can come up there, as before.
-- No four nations race twice, in the world's days or any country's: HQ's makers, repairs, the undo of a repair and the seed command all keep to it, and ask the database each time.
+- No four nations race twice, in the world's days or any country's: HQ's makers, repairs and the undo of a repair keep to it, and ask the database each time. The seed command keeps away from the countries' races; that the days in its own file differ is up to whoever makes the file.
 - `local-content.game.football-race.cup`: the owner's word, `"counts"` or `"apart"`, for a whole season; without it the game cannot be switched on.
 - Nobody reads these days; they are numbers. A race whose numbers were corrected since is taken out or made anew by itself, and counts against `hurt.most`. A correction of the world's race by its
   seed command leaves a country's runs alone.

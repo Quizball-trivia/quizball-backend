@@ -88,8 +88,10 @@ async function main(): Promise<void> {
     const token = randomUUID();
     let redone = 0;
     const reserveMissing = (alsoDays: string[] = []) => sql.begin(async (tx) => {
+      // (A database from before the countries' days has the world's alone.)
+      const [all] = await tx<Array<{ there: boolean }>>`SELECT to_regclass('public.grid_daily_boards') IS NOT NULL AS there`;
       const taken = await tx<Array<{ day: string; market: string; board_id: string; checksum: string | null }>>`
-        SELECT day::text AS day, market, board_id, checksum FROM grid_daily_boards`;
+        ${all!.there ? tx`SELECT day::text AS day, market, board_id, checksum FROM grid_daily_boards` : tx`SELECT day::text AS day, '' AS market, board->>'boardId' AS board_id, board->>'checksum' AS checksum FROM grid_daily_days`}`;
       // Never today or tomorrow: somewhere in the world that day is already open.
       const blocked = !args.redoBlocked ? [] : (await tx<Array<{ day: string }>>`
         SELECT g.day::text AS day FROM grid_daily_days g

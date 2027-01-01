@@ -86,13 +86,15 @@ async function main(): Promise<void> {
       if (taken.length > 0) throw new Error(`${taken.length} day(s) have the four nations of a country's own race (first ${taken[0].day}); nothing written`);
       let written = 0;
       let unranked = 0;
+      // (A database from before the countries' days has no such column.)
+      const [own] = await tx`SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'football_race_runs' AND column_name = 'market'`;
       for (const d of days) {
         if (existing.get(d.day) === d.version) continue;
         await tx`
           INSERT INTO football_race_days (day, number, content_version, race) VALUES (${d.day}, ${d.number}, ${d.version}, ${tx.json(d.race as never)})
           ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version, race = EXCLUDED.race, updated_at = now()`;
         // Who has a country's own race that day keeps it, with the place and the rewards: it is not the one that is corrected.
-        if (existing.has(d.day)) unranked += (await tx`UPDATE football_race_runs SET ranked = false WHERE day = ${d.day} AND ranked AND market = ''`).count;
+        if (existing.has(d.day)) unranked += (await tx`UPDATE football_race_runs SET ranked = false WHERE day = ${d.day} AND ranked ${own ? tx`AND market = ''` : tx``}`).count;
         written += 1;
       }
       return { written, corrected: changed.length, unranked };

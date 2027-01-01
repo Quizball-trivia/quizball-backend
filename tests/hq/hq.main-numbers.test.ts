@@ -3,10 +3,11 @@ import '../setup.js';
 
 vi.mock('../../src/modules/hq/hq.analytics.service.js', () => ({ hqAnalyticsService: { analytics: vi.fn(async () => ({})) } }));
 
-const { buildMainNumbers, computeMainNumbers, TOP_COUNTRIES } = await import('../../src/modules/hq/hq.main-numbers.js');
+const { buildMainNumbers, computeMainNumbers } = await import('../../src/modules/hq/hq.main-numbers.js');
 const posthog = await import('../../src/modules/hq/hq.posthog.js');
 
 const country = (code: string, registered: number, played = 0, active30 = 0) => ({ country: code, registered, played, active30 });
+const shown = (code: string, registered: number, played = 0, active30 = 0) => ({ ...country(code, registered, played, active30), active7: null });
 const row = {
   registered: 900, played: 2400, d30: 1500, d7: 400, since: '2026-05-01',
   countries: [country('AR', 100, 80, 30), country('unknown', 120, 60, 60), country('GE', 300, 280, 90), country('BR', 100, 90, 40), ...Array.from({ length: 12 }, (_, i) => country(`X${String.fromCharCode(65 + i)}`, 12 - i))],
@@ -14,7 +15,7 @@ const row = {
 const now = new Date('2026-12-02T10:00:00Z');
 
 describe('HQ main numbers', () => {
-  it('keeps the ten countries with the most registered players, and counts accounts without one apart', () => {
+  it('gives every country, most registered players first, and leaves accounts without one out', () => {
     const m = buildMainNumbers({ row, last24Hours: 77, visitors: { total: 9000, since: '2026-02-01', source: 'posthog' }, now });
     expect(m).toMatchObject({
       generatedAt: '2026-12-02T10:00:00.000Z',
@@ -22,12 +23,11 @@ describe('HQ main numbers', () => {
       played: { total: 2400, since: '2026-05-01' },
       registered: 900,
       active: { last30Days: 1500, last7Days: 400, last24Hours: 77 },
-      countriesCount: 15,
-      noCountry: 120,
+      visitorCountries: null,
     });
-    expect(m.countries).toHaveLength(TOP_COUNTRIES);
+    expect(m.countries).toHaveLength(15);
     // Most registered first; equal counts by who played more.
-    expect(m.countries.slice(0, 4)).toEqual([country('GE', 300, 280, 90), country('BR', 100, 90, 40), country('AR', 100, 80, 30), country('XA', 12)]);
+    expect(m.countries.slice(0, 4)).toEqual([shown('GE', 300, 280, 90), shown('BR', 100, 90, 40), shown('AR', 100, 80, 30), shown('XA', 12)]);
     expect(m.countries.some((c) => c.country === 'unknown')).toBe(false);
   });
 

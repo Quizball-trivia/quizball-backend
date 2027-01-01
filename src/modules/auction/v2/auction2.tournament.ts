@@ -20,7 +20,8 @@ import {
   auction2FormatOf,
   type Auction2Format,
 } from './auction2.constants.js';
-import { awardsOf, byMinute, shootoutKicks, tellMatch } from './auction2.matchstory.js';
+import { afterReds, engineOdds, engineShootout, engineSide, playEngineMatch, quickMatches, type Auction2Side, type Auction2SimMatch } from './auction2.match-engine.js';
+import { atBreakOf, awardsOf, byMinute, CHANCE_HOW, joinHalves, shootoutKicks, tellMatch } from './auction2.matchstory.js';
 import { AUCTION2_MANAGER_STYLES, isAuction2ManagerStyle } from './auction2.managers.js';
 import { lineRatings } from './auction2.positions.js';
 import type {
@@ -41,7 +42,9 @@ import type {
  *
  * The match model is Football Draft's (attack v defence per line, an edge in
  * rating points turned into expected goals, a per-fixture luck swing), so the
- * two modes agree on what a rating point is worth.
+ * two modes agree on what a rating point is worth. A match made with the chance
+ * engine on (`chanceEngine`) is played by auction2.match-engine.ts instead; the
+ * calendar, the table, the knockouts and the prizes are the same.
  */
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
@@ -218,13 +221,19 @@ function oddsFor(
     else if (homeGoals === awayGoals) level++;
     if (homeGoals > 0 && awayGoals > 0) both++;
   }
+  return pricesFrom({ home, level, both }, ODDS_RUNS);
+}
+
+function pricesFrom({ home, level, both }: { home: number; level: number; both: number }, of: number): Auction2Odds {
   // Never a certainty and never a giveaway: chances are kept between 2% and 96%.
   const price = (hits: number) => {
-    const chance = Math.min(0.96, Math.max(0.02, hits / ODDS_RUNS));
+    const chance = Math.min(0.96, Math.max(0.02, hits / of));
     return Math.max(1.01, Math.round((1 / (chance * ODDS_MARGIN)) * 100) / 100);
   };
-  return { home: price(home), draw: price(level), away: price(ODDS_RUNS - home - level), bothScore: price(both), bothScoreNo: price(ODDS_RUNS - both) };
+  return { home: price(home), draw: price(level), away: price(of - home - level), bothScore: price(both), bothScoreNo: price(of - both) };
 }
+
+type FixtureInput = Parameters<typeof playFixture>[0];
 
 function playFixture(input: {
   seed: string;
@@ -244,7 +253,16 @@ function playFixture(input: {
   computeStory?: boolean;
   /** Only who wins, by how much: no scorers and no kicks of a shoot-out (each on a stream of its own, drawn after the result). */
   scoreOnly?: boolean;
+  /** The squads as the chance engine reads them: it plays the match instead of the score model below. */
+  engine?: EngineSquads;
+  /** Chance engine: the match has a half-time break. */
+  halfTime?: boolean;
+  /** The break is over: this match, its first half already shown, goes on with the tactics the managers have now. */
+  goesOn?: Auction2Fixture;
+  /** Points of help to one side in that second half, for the manager who stayed when he has to come back against one who quit. */
+  help?: { seatId: string; by: number };
 }): Auction2Fixture {
+  if (input.engine) return playChanceFixture({ ...input, engine: input.engine });
   const { seed, fixtureId, stage, matchday, home, away } = input;
   const fullHome = withTactic(input.strengths.get(home.seatId)!, home.tactic, away.tactic, home.manager?.style);
   const fullAway = withTactic(input.strengths.get(away.seatId)!, away.tactic, home.tactic, away.manager?.style);
@@ -313,6 +331,7 @@ function playFixture(input: {
 
   return {
     ...result,
+    tactics: { home: home.tactic ?? 'balanced', away: away.tactic ?? 'balanced' },
     goals: story.goals,
     penalties,
     events: story.events,
@@ -327,6 +346,84 @@ function playFixture(input: {
   };
 }
 
+
+/** Every squad as the chance engine reads it, and the meetings already prepared for the title chances. */
+interface EngineSquads { sides: ReadonlyMap<string, Auction2Side>; quick: Map<string, ReturnType<typeof quickMatches>> }
+
+function engineSquads(seats: readonly AuctionPlayer[], academySeatId?: string): EngineSquads {
+  return { sides: new Map(seats.map((seat) => [seat.seatId, engineSide(seat, { academy: seat.seatId === academySeatId })])), quick: new Map() };
+}
+
+/**
+ * A fixture played chance by chance: the score, the scorers and the numbers all come from the same chances. Who is in form
+ * is shown and nothing more: here a likelier scorer would mean another score, and form must not change a side's strength
+ * (owner 2026-12-07).
+ */
+function playChanceFixture(input: FixtureInput & { engine: EngineSquads }): Auction2Fixture {
+  const { fixtureId, stage, matchday, home, away, engine } = input;
+  const seed = `${input.seed}|${fixtureId}`;
+  const { goesOn, help } = input;
+  const helped = (side: Auction2Side): Auction2Side => (help?.seatId === side.seatId ? { ...side, shape: side.shape + help.by } : side);
+  const homeSide = helped(engine.sides.get(home.seatId)!), awaySide = helped(engine.sides.get(away.seatId)!);
+  let homeGoals: number, awayGoals: number;
+  let played: Auction2SimMatch | null = null;
+  let reds: readonly Auction2RedCard[];
+  if (input.scoreOnly) {
+    const key = `${home.seatId}|${away.seatId}`;
+    let meet = engine.quick.get(key);
+    if (!meet) engine.quick.set(key, meet = quickMatches(homeSide, awaySide));
+    [homeGoals, awayGoals, reds] = meet(rng(seed));
+  } else {
+    // The first half is worked out again exactly as it was shown: the same squads, tactics and seed.
+    played = goesOn?.seed && goesOn.tactics
+      ? playEngineMatch({
+        home: { ...engine.sides.get(home.seatId)!, tactic: goesOn.tactics.home }, away: { ...engine.sides.get(away.seatId)!, tactic: goesOn.tactics.away },
+        seed: `${goesOn.seed}|${fixtureId}`, halfTime: { home: homeSide, away: awaySide, seed },
+      })
+      : playEngineMatch({ home: homeSide, away: awaySide, seed });
+    ({ homeGoals, awayGoals, reds } = played);
+  }
+
+  let penalties: Auction2Fixture['penalties'] = null;
+  let kicks: Auction2Fixture['shootout'];
+  let winnerSeatId = homeGoals === awayGoals ? null : homeGoals > awayGoals ? home.seatId : away.seatId;
+  if (stage !== 'league' && winnerSeatId === null) {
+    // Whoever was sent off takes no penalty.
+    const result = engineShootout(afterReds(homeSide, reds), afterReds(awaySide, reds), seed);
+    penalties = { home: result.home, away: result.away };
+    winnerSeatId = result.home > result.away ? home.seatId : away.seatId;
+    if (!input.scoreOnly) kicks = result.kicks;
+  }
+
+  const goals = (played?.chances ?? []).filter((chance) => chance.outcome === 'goal').map((chance): Auction2Goal => ({
+    minute: chance.minute, ...(chance.extra ? { extra: chance.extra } : {}), seatId: chance.seatId,
+    footballerId: chance.shooterId, scorerName: chance.shooterName, how: CHANCE_HOW[chance.kind],
+  }));
+  let odds: Auction2Odds | undefined;
+  if (input.computeOdds !== false) {
+    const chance = engineOdds(homeSide, awaySide);
+    odds = pricesFrom({ home: chance.home, level: chance.draw, both: chance.both }, 1);
+  }
+  const result = { fixtureId, stage, matchday, homeSeatId: home.seatId, awaySeatId: away.seatId, homeGoals, awayGoals, goals, winnerSeatId };
+  const extras = { ...(odds === undefined ? {} : { odds }), ...(kicks ? { shootout: kicks } : {}) };
+  if (!played || input.computeStory === false) return { ...result, penalties, ...extras };
+
+  const lines = (seat: AuctionPlayer, other: AuctionPlayer) => withTactic(input.strengths.get(seat.seatId)!, seat.tactic, other.tactic, seat.manager?.style);
+  const story = tellMatch({
+    // (After a break the seed the first half was dressed with, so that nothing in it is told differently.)
+    seed: goesOn?.seed ?? input.seed, fixture: result, home, away, homeLines: lines(home, away), awayLines: lines(away, home), reds: played.reds,
+    heat: input.grudge ? AUCTION2_DRAMA.grudgeHeat : 1, played,
+  });
+  const hot = input.hot ?? new Set<string>();
+  const squadIds = new Set([home, away].flatMap((seat) => POSITION_GROUPS.flatMap((position) => seat.team.slots[position].map((footballer) => footballer.id))));
+  const told: Auction2Fixture = {
+    ...result, tactics: { home: home.tactic ?? 'balanced', away: away.tactic ?? 'balanced' }, goals: story.goals, penalties, events: story.events, stats: story.stats, ...extras,
+    addedTime: [played.addedTime[0], Math.min(9, played.addedTime[1] + story.reviews + played.reds.length)],
+    inForm: [...hot].filter((id) => squadIds.has(id)), players: story.players, manOfTheMatchId: story.manOfTheMatchId,
+  };
+  if (goesOn) return joinHalves(goesOn, told);
+  return input.halfTime ? { ...told, atBreak: atBreakOf(told, played), seed: input.seed } : told;
+}
 
 /** Every pair once: for four teams, three matchdays of two games. Works for any even or odd count. The league plays it twice. */
 function roundRobin(seatIds: readonly string[]): [string, string][][] {
@@ -411,12 +508,19 @@ export function playTournament(
   kept: readonly Auction2Fixture[] = [],
   /** What the fixture list was drawn from. A replay on a new seed keeps the calendar it started with. */
   calendarSeed: string = seed,
-  options?: { computeOdds?: boolean; computeStory?: boolean; scoreOnly?: boolean; teams?: Auction2TeamStrength[]; format?: Partial<Auction2Format> | null }
+  options?: {
+    computeOdds?: boolean; computeStory?: boolean; scoreOnly?: boolean; teams?: Auction2TeamStrength[]; format?: Partial<Auction2Format> | null; chanceEngine?: boolean; engine?: EngineSquads;
+    /** The semi-finals and the final have a half-time break (chance engine only). */
+    halfTime?: boolean;
+    /** One of those breaks is over: the semi-finals or the final go on from their first half; semi-finals already over stand. */
+    afterBreak?: { stage: 'semi' | 'final'; semis?: readonly Auction2Fixture[]; final: Auction2Fixture };
+  }
 ): Auction2Tournament {
   if (seats.length < 2) throw new Error('A tournament needs at least two squads');
   const format = auction2FormatOf(seats.length, options?.format);
   const teams = options?.teams ?? seats.map(teamStrengthOf);
   const strengths = new Map(teams.map((team) => [team.seatId, team]));
+  const engine = options?.chanceEngine ? options.engine ?? engineSquads(seats) : undefined;
   const bySeat = new Map(seats.map((seat) => [seat.seatId, seat]));
 
   // The fixture order is drawn from the seed, so seat 1 does not always open against seat 2.
@@ -453,6 +557,7 @@ export function playTournament(
         computeOdds: options?.computeOdds,
         computeStory: options?.computeStory,
         scoreOnly: options?.scoreOnly,
+        engine,
       });
     });
     // Every side plays once a round, so the round's scorers are exactly "scored last time out".
@@ -468,18 +573,20 @@ export function playTournament(
    * A knockout tie. When only one of the two managers is still at the table, the squad of the one who quit plays it
    * as an academy eleven and it is replayed until the manager who stayed has won: a quitter never goes through.
    */
-  const knockout = (fixtureId: string, stage: 'semi' | 'final', homeId: string, awayId: string) => {
+  const knockout = (fixtureId: string, stage: 'semi' | 'final', homeId: string, awayId: string, goesOn?: Auction2Fixture) => {
     const stayed = [homeId, awayId].filter((seatId) => !bySeat.get(seatId)?.forfeited);
     const walkover = stayed.length === 1 ? stayed[0] : null;
     const tieStrengths = new Map(strengths);
+    let tieEngine = engine;
     if (walkover) {
       for (const seatId of [homeId, awayId]) {
         if (seatId === walkover) continue;
         const lines = AUCTION2_ACADEMY_RATING;
         tieStrengths.set(seatId, { ...strengths.get(seatId)!, gk: lines, def: lines, mid: lines, att: lines, overall: lines });
+        if (tieEngine) tieEngine = engineSquads(seats, seatId);
       }
     }
-    const play = (tieSeed: string) => playFixture({
+    const play = (tieSeed: string, help?: number) => playFixture({
       seed: tieSeed,
       fixtureId,
       stage,
@@ -491,16 +598,22 @@ export function playTournament(
       computeOdds: options?.computeOdds,
       computeStory: options?.computeStory,
       scoreOnly: options?.scoreOnly,
+      engine: tieEngine,
+      halfTime: options?.halfTime,
+      goesOn,
+      ...(walkover && help ? { help: { seatId: walkover, by: help } } : {}),
     });
     let tie = play(seed);
-    for (let replay = 1; walkover && tie.winnerSeatId !== walkover && replay <= 500; replay++) tie = play(`${seed}|replay-${replay}`);
+    // (Far behind at the break against someone who quit, he is helped back into it a little more every time.)
+    for (let replay = 1; walkover && tie.winnerSeatId !== walkover && replay <= 500; replay++) tie = play(`${seed}|replay-${replay}`, goesOn ? replay * 0.01 : undefined);
     return tie;
   };
+  const { afterBreak } = options ?? {};
 
   // Five or six managers: 1st v 4th and 2nd v 3rd, the higher-placed side listed first; the winners meet in the final.
-  const semis = format.semis
-    ? [knockout('semi-1', 'semi', table[0].seatId, table[3].seatId), knockout('semi-2', 'semi', table[1].seatId, table[2].seatId)]
-    : null;
+  const semis = !format.semis ? null
+    : afterBreak?.semis ? (afterBreak.stage === 'semi' ? afterBreak.semis.map((tie) => knockout(tie.fixtureId, 'semi', tie.homeSeatId, tie.awaySeatId, tie)) : [...afterBreak.semis])
+    : [knockout('semi-1', 'semi', table[0].seatId, table[3].seatId), knockout('semi-2', 'semi', table[1].seatId, table[2].seatId)];
   const finalists = semis
     ? semis.map((tie) => tie.winnerSeatId!).sort((a, b) => table.findIndex((row) => row.seatId === a) - table.findIndex((row) => row.seatId === b))
     : [table[0].seatId, table[1].seatId];
@@ -509,7 +622,7 @@ export function playTournament(
     hot.clear();
     for (const tie of semis) for (const goal of tie.goals) if (goal.footballerId && !goal.ownGoal) hot.add(goal.footballerId);
   }
-  const final = knockout('final', 'final', finalists[0], finalists[1]);
+  const final = knockout('final', 'final', finalists[0], finalists[1], afterBreak?.stage === 'final' ? afterBreak.final : undefined);
 
   return {
     seed,
@@ -544,16 +657,17 @@ export function titleChanceRuns(seatCount: number, chosen?: Partial<Auction2Form
  * Each seat's chance to win the title, in whole percent (they add up to 100): the same league and final played
  * up to `most` times (fewer when `budgetMs` runs out) on seeds of their own, never the real one, so they say what is likely and nothing about what happens.
  */
-export function titleChances(seats: readonly AuctionPlayer[], seed: string, most = titleChanceRuns(seats.length), format?: Partial<Auction2Format> | null, budgetMs = Infinity): Record<string, number> {
+export function titleChances(seats: readonly AuctionPlayer[], seed: string, most = titleChanceRuns(seats.length), format?: Partial<Auction2Format> | null, budgetMs = Infinity, chanceEngine = false): Record<string, number> {
   const wins = new Map(seats.map((seat) => [seat.seatId, 0]));
   // The squads are the same in every run. Rating them again each time, and drawing scorers nobody is shown, held a
   // live server up for 1.5 s: this runs inside the match lock.
   const teams = seats.map(teamStrengthOf);
+  const engine = chanceEngine ? engineSquads(seats) : undefined;
   const startedAt = performance.now();
   let runs = 0;
   // On a slow or busy server a rougher estimate, never a server that stands still.
   for (; runs < most && (runs < TITLE_CHANCE_LEAST_RUNS || performance.now() - startedAt < budgetMs); runs++) {
-    const played = playTournament(seats, `${seed}|chances|${runs}`, [], `${seed}|chances|${runs}`, { computeOdds: false, computeStory: false, scoreOnly: true, teams, format });
+    const played = playTournament(seats, `${seed}|chances|${runs}`, [], `${seed}|chances|${runs}`, { computeOdds: false, computeStory: false, scoreOnly: true, teams, format, chanceEngine, engine });
     wins.set(played.championSeatId, (wins.get(played.championSeatId) ?? 0) + 1);
   }
   // Largest remainder, so the shown percentages add up to exactly 100.

@@ -145,7 +145,7 @@ type Session = { questionCount: number; questions: Array<{ id: string; category:
     await say('not_good', TATO);
     expect(await plays()).toEqual([]);
     await expect(say('good', OTHER)).rejects.toThrow(/Bring it back/);
-    await desk.bringBack(id!, { game: 'moneyDrop', market: 'ge', seen: await sql<Array<{ id: string; at: string }>>`SELECT id, marked_at::text AS at FROM harness.content_marks WHERE mark = 'bad' AND settled_at IS NULL` }, OTHER);
+    await desk.bringBack(id!, { game: 'moneyDrop', market: 'ge', text: await seenOf(sql, id!), seen: await sql<Array<{ id: string; at: string }>>`SELECT id, marked_at::text AS at FROM harness.content_marks WHERE mark = 'bad' AND settled_at IS NULL` }, OTHER);
     expect(await plays()).toEqual([id]);
   });
 

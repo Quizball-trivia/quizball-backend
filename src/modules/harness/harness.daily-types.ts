@@ -9,6 +9,7 @@ import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
 import { IMPORTED_MAKER, isImported, notImportedDraftSql } from './harness.import-origin.js';
 import { pacer } from './harness.days.facts.js';
 import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { gaveWay } from './harness.rounds.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
 // answer → facts → translation → last reading, and what passes all five is published by itself. The agents only answer;
@@ -47,6 +48,7 @@ const tally = (kinds: readonly TypeKind[]) => KINDS.flatMap((k) => { const n = k
 const alone = <T>(work: (tx: Db) => Promise<T>): Promise<T | null> => sql.begin(async (t) => {
   const tx = t as unknown as Db;
   const [mine] = await tx<Array<{ yes: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${LOCK})) AS yes`;
+  if (!mine!.yes) gaveWay();
   return mine!.yes ? work(tx) : null;
 }) as Promise<T | null>;
 

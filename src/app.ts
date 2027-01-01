@@ -15,6 +15,7 @@ import { observeGameplay, gameplayParsed } from './http/middleware/gameplay-timi
 import { config } from './core/config.js';
 import { logger } from './core/logger.js';
 import { AuthorizationError } from './core/errors.js';
+import { isPreviewOrigin } from './core/preview-origin.js';
 import { analyticsMiddleware } from './http/middleware/analytics.middleware.js';
 import { createStoreWebhookRouter, stripe as storeStripe } from './modules/store/index.js';
 import {
@@ -72,7 +73,7 @@ export function createApp(observe?: import("express").RequestHandler): Express {
   const browserCors = cors({
       origin: (origin, callback) => {
         // Allow requests with no origin (like mobile apps or curl)
-        if (!origin || allowedOrigins.includes(origin) || FIRST_PARTY_ORIGIN.test(origin)) {
+        if (!origin || allowedOrigins.includes(origin) || FIRST_PARTY_ORIGIN.test(origin) || isPreviewOrigin(origin)) {
           callback(null, true);
         } else {
           callback(new AuthorizationError('CORS origin not allowed'));

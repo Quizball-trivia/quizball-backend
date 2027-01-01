@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { HomeGame, HomeQuestion, Point, State } from './harness.home-checks.rules.js';
+import { READ_PARTS, type HomeGame, type HomeQuestion, type Point, type State } from './harness.home-checks.rules.js';
 import type { HomeStockLine } from './harness.home-stock.js';
 
 // Pure helpers and schemas for HQ -> Local content (Tato's desk): player-view extraction, weekly need ranking,
@@ -18,8 +18,15 @@ export type OrderableGame = keyof typeof DESK_MAKERS;
 /** Where the questions of one country stand in the bank: a category of its own, switched off and for that country alone. */
 export const LOCAL_CATEGORY = 'local-football-';
 
+/** How many questions may be ordered a night, while local_desk.per_night and local_desk.per_country_night say nothing else. */
 export const MAX_ITEMS_PER_NIGHT = 20;
 export const MAX_ITEMS_PER_GAME_COUNTRY_NIGHT = 5;
+export interface NightLimits { total: number; perCountry: number }
+/** Pure: the limits HQ set. What is no whole number from 0 to 200 counts as not set. */
+export function nightLimits(policies: ReadonlyMap<string, unknown>): NightLimits {
+  const of = (key: string, otherwise: number) => { const v = policies.get(key); return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 200 ? v : otherwise; };
+  return { total: of('local_desk.per_night', MAX_ITEMS_PER_NIGHT), perCountry: of('local_desk.per_country_night', MAX_ITEMS_PER_GAME_COUNTRY_NIGHT) };
+}
 
 export const REJECT_REASONS = ['fact_wrong', 'too_hard', 'too_obvious', 'weak_options', 'bad_wording', 'not_local'] as const;
 export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
@@ -27,9 +34,33 @@ export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
 export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
-  filter: z.enum(['open', 'seen', 'out', 'failed', 'all']).default('open'),
+  filter: z.enum(['open', 'seen', 'out', 'held', 'failed', 'all']).default('open'),
+  /**
+   * Which question of the list is looked at, by its own place in time and not by a number: others come and go meanwhile. `at`: the
+   * `key` of the one on screen; alone it is that one, or the one after it when it is gone. With `step` the one after or before it.
+   * `find`: this question, wherever it stands by now. None of them: the first one.
+   */
+  at: z.string().regex(/^[0-9T:.-]{10,50}~[0-9a-f-]{36}$/).optional(),
+  step: z.enum(['next', 'previous']).optional(),
+  find: z.string().uuid().optional(),
 });
 export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
+
+/** `key`: where or when it came into its list, and its id: no two are the same, and nobody else's work moves it. */
+export interface Listed { id: string; key: string }
+/** Pure. The list in its order: by that, then id. */
+export const inOrder = (list: readonly Listed[], newestFirst = false): Listed[] => [...list].sort((a, b) => (a.key < b.key === newestFirst ? 1 : -1));
+/** Pure. Where in a list, in its order, the question stands that is looked at. `missing`: the one to find is not in it. */
+export function placeIn(list: readonly Listed[], look: Pick<LocalDeskReadQuery, 'at' | 'step' | 'find'>, newestFirst = false): { index: number; missing: boolean } {
+  const found = look.find ? list.findIndex((x) => x.id === look.find) : -1;
+  const missing = Boolean(look.find) && found < 0;
+  if (found >= 0 || !look.at) return { index: Math.max(0, found), missing };
+  const { at } = look;
+  const isBefore = (x: Listed) => x.key !== at && x.key < at !== newestFirst;
+  const before = list.filter(isBefore).length;
+  const index = look.step === 'previous' ? before - 1 : look.step === 'next' && list[before]?.key === at ? before + 1 : before;
+  return { index: Math.max(0, Math.min(index, list.length - 1)), missing };
+}
 
 export const localDeskReviewParamSchema = z.object({
   itemId: z.string().uuid(),
@@ -54,9 +85,20 @@ export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
 /** Takes back what was said against a question: just what the person saw (`against` of the card), as it was then. */
 export const localDeskBringBackBodySchema = z.object({
   game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  /** `textHash` of the card this is about, as for a review. A page from before does not send it. */
+  text: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   seen: z.array(z.object({ id: z.string().uuid(), at: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$/) })).min(1).max(50),
 });
 export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
+
+/** "I read it, it is right", for a clue or a fact that was changed since the checks: just what nobody has checked (`held.read` of the card), of exactly the text on screen. */
+export const localDeskReadItBodySchema = z.object({
+  game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  /** `textHash` of the card, and `whole` of what was read. */
+  text: z.string().regex(/^[0-9a-f]{32}$/), whole: z.string().regex(/^[0-9a-f]{32}$/),
+  parts: z.array(z.enum(READ_PARTS)).min(1).max(READ_PARTS.length),
+});
+export type LocalDeskReadItBody = z.infer<typeof localDeskReadItBodySchema>;
 
 export const localDeskReviewBodySchema = z
   .object({
@@ -102,12 +144,15 @@ export const localDeskConfirmIdeaBodySchema = z.object({ count: count.optional()
 export type LocalDeskConfirmIdeaBody = z.infer<typeof localDeskConfirmIdeaBodySchema>;
 export const localDeskPressParamSchema = z.object({ requestKey: z.string().uuid() });
 export type LocalDeskPressParam = z.infer<typeof localDeskPressParamSchema>;
-export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_history', 'wrong_timing', 'not_local', 'wrong_level']).optional() });
+export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_history', 'wrong_timing', 'not_local', 'wrong_level', 'one_club', 'wrong_date']).optional() });
 export type LocalDeskDeclineIdeaBody = z.infer<typeof localDeskDeclineIdeaBodySchema>;
 
 /** An idea of the morning's agent. The two examples show the direction: nobody has checked them. */
 export const deskIdeaPlanSchema = z.object({
+  /** Ideas from before had one kind. */
+  kind: z.enum(['questions']).default('questions'),
   country: z.string().regex(/^[a-z]{2,8}$/), game: z.literal('moneyDrop'), count, difficulty: level, topic: line(250),
+  clubs: z.array(line(80)).max(4).default([]),
   title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });
 export type DeskIdeaPlan = z.infer<typeof deskIdeaPlanSchema>;
@@ -459,24 +504,40 @@ export function mapReviewToMark(body: LocalDeskReviewBody): {
   };
 }
 
-/** Pure: validates nightly order caps (max 5 per game+country, max 20 total per night). */
+/** Why a country has no new ideas by noon, as harness.local_ideas_missing says it. */
+export type IdeasMissingWhy = 'no_worker' | 'accounts' | 'login' | 'shut' | 'tries' | 'waiting' | 'none';
+export interface IdeasMissing { country: string; why: IdeasMissingWhy }
+const MISSING_WORDS: Record<IdeasMissingWhy, string> = {
+  no_worker: 'no agent that runs can make them: the agents have to be released or started again', accounts: 'the AI accounts are used up', login: 'an AI account has to be logged in again',
+  shut: 'HQ is paused, or its AI runs of the day are used up', tries: 'it was tried to the end and nothing usable came', waiting: 'they are still being made or wait for their turn', none: 'the run for all countries brought none for it',
+};
+/** Pure: what HQ says of a morning that did not bring all its ideas; null when nothing is missing. */
+export function ideasMissingSays(missing: readonly IdeasMissing[]): string | null {
+  if (missing.length === 0) return null;
+  const by = new Map<IdeasMissingWhy, string[]>();
+  for (const m of missing) by.set(m.why, [...(by.get(m.why) ?? []), COUNTRY_META[m.country]?.name ?? m.country.toUpperCase()]);
+  return `Local ideas of this morning are missing. ${[...by].map(([why, names]) => `${names.join(', ')}: ${MISSING_WORDS[why] ?? why}`).join('. ')}`;
+}
+
+/** Pure: validates nightly order caps. */
 export function checkNightlyOrderCap(params: {
   wanted: number;
   usedTotalTonight: number;
   usedForGameCountryTonight: number;
+  limits?: NightLimits;
 }): string | null {
-  const { wanted, usedTotalTonight, usedForGameCountryTonight } = params;
-  if (usedForGameCountryTonight + wanted > MAX_ITEMS_PER_GAME_COUNTRY_NIGHT) {
-    const left = Math.max(0, MAX_ITEMS_PER_GAME_COUNTRY_NIGHT - usedForGameCountryTonight);
+  const { wanted, usedTotalTonight, usedForGameCountryTonight, limits = nightLimits(new Map()) } = params;
+  if (usedForGameCountryTonight + wanted > limits.perCountry) {
+    const left = Math.max(0, limits.perCountry - usedForGameCountryTonight);
     return left === 0
-      ? `Limit reached for this game and country tonight (max ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT}).`
-      : `At most ${MAX_ITEMS_PER_GAME_COUNTRY_NIGHT} items per game and country a night (${left} left tonight).`;
+      ? `Limit reached for this game and country tonight (max ${limits.perCountry}).`
+      : `At most ${limits.perCountry} items per game and country a night (${left} left tonight).`;
   }
-  if (usedTotalTonight + wanted > MAX_ITEMS_PER_NIGHT) {
-    const left = Math.max(0, MAX_ITEMS_PER_NIGHT - usedTotalTonight);
+  if (usedTotalTonight + wanted > limits.total) {
+    const left = Math.max(0, limits.total - usedTotalTonight);
     return left === 0
-      ? `Nightly limit reached across all games (max ${MAX_ITEMS_PER_NIGHT}).`
-      : `At most ${MAX_ITEMS_PER_NIGHT} items a night across all games (${left} left tonight).`;
+      ? `Nightly limit reached across all games (max ${limits.total}).`
+      : `At most ${limits.total} items a night across all games (${left} left tonight).`;
   }
   return null;
 }

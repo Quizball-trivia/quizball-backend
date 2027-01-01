@@ -10,6 +10,7 @@ import {
 } from './auction2.categories.js';
 import { audienceCodes, type Auction2AudienceMember, type Auction2Pack, type Auction2PackCardRow, type Auction2PackStatus, type Auction2RatingBasis } from './auction2.packs.js';
 import { isAuction2Position, type Auction2Position } from './auction2.positions.js';
+import { isAuction2PlayerType, type Auction2PlayerType } from './auction2.player-types.js';
 
 interface CategoryDbRow {
   id: string;
@@ -176,10 +177,12 @@ async function ifPacksExist<T>(query: () => Promise<T>, fallback: T): Promise<T>
  * the positions migration has not reached yet still serves its packs: the
  * cards simply come without positions, and nobody is ever out of position.
  */
-async function listPackPositions(packId: string): Promise<Map<string, { position: Auction2Position | null; altPositions: Auction2Position[] }>> {
+async function listPackPositions(packId: string): Promise<Map<string, { position: Auction2Position | null; altPositions: Auction2Position[]; playerType: Auction2PlayerType | null }>> {
   try {
-    const rows = await sql<{ football_player_id: string; position: string | null; alt_positions: string[] | null }[]>`
-      SELECT fp.id AS football_player_id, fp.auction_position AS position, fp.auction_alt_positions AS alt_positions
+    const rows = await sql<{ football_player_id: string; position: string | null; alt_positions: string[] | null; player_type: string | null }[]>`
+      SELECT fp.id AS football_player_id, fp.auction_position AS position, fp.auction_alt_positions AS alt_positions,
+             -- (Read this way a database without the column yet answers "no type" instead of failing.)
+             to_jsonb(fp) ->> 'auction_player_type' AS player_type
       FROM auction_pack_cards c
       JOIN football_players fp ON fp.id = c.football_player_id
       WHERE c.pack_id = ${packId} AND fp.auction_position IS NOT NULL
@@ -187,6 +190,7 @@ async function listPackPositions(packId: string): Promise<Map<string, { position
     return new Map(rows.map((row) => [row.football_player_id, {
       position: isAuction2Position(row.position) ? row.position : null,
       altPositions: (row.alt_positions ?? []).filter(isAuction2Position),
+      playerType: isAuction2PlayerType(row.player_type) ? row.player_type : null,
     }]));
   } catch (error) {
     if ((error as { code?: string }).code === '42703') return new Map();
@@ -344,6 +348,7 @@ export const auction2ContentRepo = {
         todayCard: row.today_card,
         position: positions.get(row.football_player_id)?.position ?? null,
         altPositions: positions.get(row.football_player_id)?.altPositions ?? [],
+        playerType: positions.get(row.football_player_id)?.playerType ?? null,
         bornYear: row.born_year ?? null,
       }));
     }, []);

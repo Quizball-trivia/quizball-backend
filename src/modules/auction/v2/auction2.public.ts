@@ -10,7 +10,9 @@ import {
   auction2TimelineOf,
   type Auction2Timeline,
 } from './auction2.constants.js';
+import type { Auction2PlayerType } from './auction2.player-types.js';
 import { arrangeLine, slotsOf, type Auction2Position } from './auction2.positions.js';
+import { nextHalfTime } from './auction2.engine.js';
 import { packDraftOpen, packDraftSeat } from './auction2.pack-draft.js';
 import { emptySlotsOf, hostSeatOf, isVacant, maxBidFor, minBidFor } from './auction2.rules.js';
 import type {
@@ -54,6 +56,8 @@ export interface PublicAuction2Footballer {
   /** The exact position he is known for, and others he also plays. Null/empty: at home anywhere in his line. */
   position: Auction2Position | null;
   altPositions: Auction2Position[];
+  /** What kind of player he is: known before he is sold, like his position. Absent: all-round. */
+  playerType?: Auction2PlayerType;
   /** For a squad member: the slot of his line he stands in (left to right), and whether he plays there. */
   slotIndex?: number;
   slot?: Auction2Position;
@@ -256,6 +260,7 @@ export function toPublicAuction2Footballer(
     version: footballer.version ?? null,
     position: footballer.position ?? null,
     altPositions: [...(footballer.altPositions ?? [])],
+    ...(footballer.playerType && footballer.playerType !== 'all_round' ? { playerType: footballer.playerType } : {}),
     ...(options.revealRating && footballer.rating !== undefined ? { rating: footballer.rating } : {}),
     ...(isAcademy(footballer) ? { academy: true } : {}),
   };
@@ -384,8 +389,12 @@ function toPublicLot(lot: Auction2LotState, openRatings: boolean): PublicAuction
  * scoreless, so the client's timetable does not move.
  */
 function publicTournament(state: Auction2MatchState): Auction2Tournament | null {
-  const tournament = state.tournament;
-  if (!tournament || state.phase !== 'tournament' || state.tournamentRevised) return tournament;
+  if (!state.tournament) return null;
+  // What a first half was played from stays on the server.
+  const unsealed = ({ seed: _seed, ...tie }: Auction2Fixture): Auction2Fixture => tie;
+  const tournament = { ...state.tournament, ...(state.tournament.semis ? { semis: state.tournament.semis.map(unsealed) } : {}), final: unsealed(state.tournament.final) };
+  if (state.phase !== 'tournament' || state.tournamentRevised) return tournament;
+  const half = nextHalfTime(state);
   // Every talk that has closed has let one more matchday be seen.
   const cut = auction2TimelineOf(state).changeAfterMatchday + (state.tournamentRevisions ?? 0);
   // The whole league has been shown and only the talk before the final is open: the table is final and so is who plays it.
@@ -394,6 +403,14 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
     fixtureId: fixture.fixtureId, stage: fixture.stage, matchday: fixture.matchday,
     homeSeatId: fixture.homeSeatId, awaySeatId: fixture.awaySeatId,
     homeGoals: 0, awayGoals: 0, goals: [], penalties: null, winnerSeatId: null, events: [],
+  });
+  // Up to the break of the knockout being played: the second half is only a forecast until the managers have chosen in it.
+  const firstHalf = (tie: Auction2Fixture): Auction2Fixture => ({
+    ...blank(tie),
+    homeGoals: tie.atBreak?.home ?? 0, awayGoals: tie.atBreak?.away ?? 0,
+    goals: tie.goals.filter((goal) => goal.minute <= 45), events: (tie.events ?? []).filter((event) => event.minute <= 45),
+    addedTime: [tie.addedTime?.[0] ?? 0, 0], firstHalfOnly: true,
+    ...(tie.atBreak ? { atBreak: tie.atBreak } : {}), ...(tie.tactics ? { tactics: tie.tactics } : {}), ...(tie.odds ? { odds: tie.odds } : {}), ...(tie.inForm ? { inForm: tie.inForm } : {}),
   });
   return {
     // The provisional seed stays here as well. It could not give the future away in any case: the rest of the
@@ -407,9 +424,9 @@ function publicTournament(state: Auction2MatchState): Auction2Tournament | null 
       seatId: seat.seatId, played: 0, won: 0, drawn: 0, lost: 0, goalsFor: 0, goalsAgainst: 0, points: 0, position: index + 1,
     })),
     // Who reaches the semi-finals is a result too, until the league is over; who wins them, until they are played.
-    ...(tournament.semis ? { semis: tournament.semis.map((tie) => (leagueOver ? blank(tie) : { ...blank(tie), homeSeatId: '', awaySeatId: '' })) } : {}),
+    ...(tournament.semis ? { semis: tournament.semis.map((tie) => (half === 'final' ? tie : half === 'semi' ? firstHalf(tie) : leagueOver ? blank(tie) : { ...blank(tie), homeSeatId: '', awaySeatId: '' })) } : {}),
     // Who reaches the final is a result too, until the league is over (and, with semi-finals, until they are played).
-    final: leagueOver && !tournament.semis ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
+    final: half === 'final' ? firstHalf(tournament.final) : leagueOver && !tournament.semis ? blank(tournament.final) : { ...blank(tournament.final), homeSeatId: '', awaySeatId: '' },
     championSeatId: '',
   };
 }

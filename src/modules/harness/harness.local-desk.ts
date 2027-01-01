@@ -3,6 +3,7 @@ import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { LOCAL_DAILIES } from '../daily-challenges/local-questions.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
+import { homeChecks, type Held, type ReadBefore } from './harness.home-checks.js';
 import { HOME_GAMES, type Point } from './harness.home-checks.rules.js';
 import { deskOrders, mayOrder } from './harness.local-desk-orders.js';
 import { TITLE } from './harness.marks.js';
@@ -22,8 +23,12 @@ import {
   type LocalDeskNeed,
   type LocalDeskReadQuery,
   type LocalDeskBringBackBody,
+  type LocalDeskReadItBody,
   type LocalDeskReviewBody,
   type PlayerPreviewText,
+  inOrder,
+  placeIn,
+  type Listed,
 } from './harness.local-desk.pure.js';
 
 // HQ -> Local content (Tato's desk):
@@ -40,6 +45,8 @@ import {
 type Db = typeof sql;
 const READ_MS = 10_000;
 export const REVIEW_PAGE_SIZE = 20;
+/** The `reason` of a decision that is no word about the question's use, but a check: its changed text was read and is right. */
+const READ_IT = 'read_it';
 const DEFAULT_FLOOR = 30;
 const DEFAULT_ALARM = 10;
 const HARD_EVERY = 3;
@@ -167,6 +174,11 @@ async function loadAgent(policies: ReadonlyMap<string, unknown>) {
 /** Whether a word (m) is about the text its card (c) shows now. A "good" from before that was written down says nothing. (harness.local_item_open reads them so too.) */
 const stillSaid = () => sql`(CASE WHEN m.mark = 'bad' AND m.settled_at IS NOT NULL THEN false WHEN m.text_seen IS NULL THEN m.mark <> 'good' ELSE m.text_seen = c.text_hash END)`;
 /** Whether a "no" or a wish for a change stands against a card (c), whoever said it and of whatever text: it is closed until somebody brings it back. (harness.local_item_open_at reads it so too.) */
+/** A moment as text that sorts as time does, to the last digit. */
+const instant = (at: ReturnType<typeof sql>) => sql`to_char(${at} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US')`;
+/** Where a card (`c`) came in: before the others when it was put there by hand (`sort_order`, written once), else in time. */
+const cameIn = () => sql`lpad((c.sort_order::bigint + 5000000000)::text, 10, '0') || '.' || ${instant(sql`c.created_at`)}`;
+
 const refused = () => sql`EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.mark = 'bad' AND m.settled_at IS NULL)`;
 
 interface StoredCardRow {
@@ -193,8 +205,8 @@ interface StoredCardRow {
 
 interface LiveRow {
   game: LocalDeskGame; id: string; failed: boolean; live: boolean;
-  /** When this editor called the text it has now fine. */
-  seen_at: Date | null;
+  /** Where it came in, when this editor called the text it has now fine, and when the last word against it was said: in one time zone, so that they sort as they stand. */
+  made: string; seen: string | null; refused: string | null;
   /** All that stands against it, the last one first. `at`: as the database writes it, so that it can be said back. `since`: the text was changed after it. */
   against: Array<{ id: string; by: string; at: string; note: string; change: boolean; since: boolean }> | null;
 }
@@ -205,12 +217,14 @@ interface LiveRow {
  */
 export function liveOf(rows: readonly LiveRow[], byChecks: boolean, game?: LocalDeskGame) {
   const open = rows.filter((r) => r.live);
-  const unseen = byChecks ? open.filter((r) => !r.seen_at) : [];
-  const seen = byChecks ? open.filter((r) => r.seen_at).sort((a, b) => a.seen_at!.getTime() - b.seen_at!.getTime()) : open;
-  const out = rows.filter((r) => r.against).sort((a, b) => (a.against![0]!.at < b.against![0]!.at ? 1 : -1));
+  const unseen = byChecks ? open.filter((r) => !r.seen) : [];
+  const seen = byChecks ? open.filter((r) => r.seen) : open;
+  const out = rows.filter((r) => r.against);
+  const held = byChecks ? rows.filter((r) => !r.live && !r.failed && !r.against) : [];
   const count = (list: readonly LiveRow[]) => list.reduce<Partial<Record<LocalDeskGame, number>>>((n, r) => ({ ...n, [r.game]: (n[r.game] ?? 0) + 1 }), {});
   const chosen = (list: readonly LiveRow[]) => (game ? list.filter((r) => r.game === game) : list);
-  return { unseen: chosen(unseen), seen: chosen(seen), out: chosen(out), byGame: { open: count(unseen), seen: count(seen), out: count(out) }, held: byChecks ? chosen(rows).filter((r) => !r.live && !r.failed && !r.against).length : 0 };
+  const sorted = (list: readonly LiveRow[], when: 'made' | 'seen' | 'refused') => inOrder(chosen(list).map((r) => ({ ...r, key: `${r[when]}~${r.id}` })), when === 'refused');
+  return { unseen: sorted(unseen, 'made'), seen: sorted(seen, byChecks ? 'seen' : 'made'), out: sorted(out, 'refused'), against: new Map(out.map((r) => [r.id, r.against])), byGame: { open: count(unseen), seen: count(seen), out: count(out), held: count(held) }, held: sorted(held, 'made') };
 }
 
 interface StoredSummaryRow {
@@ -498,6 +512,8 @@ export const localDesk = {
     const gateOf = (code: string) => (policies.get(`local_desk.gate.${code}`) === 'spot_check' ? ('spot_check' as const) : ('wait_for_good' as const));
 
     const knownMarkets = summaries.map((s) => s.market);
+    // What waits for a person's yes. On 'spot_check' nothing does: what is new there is said of the country on screen alone (below),
+    // because the gate is asked question by question.
     const openCountsByCountry = buildReviewCountsMap(
       knownMarkets,
       countRows.map((r) => ({ market: r.market, n: gateOf(r.market) === 'spot_check' ? 0 : r.open_n })),
@@ -516,31 +532,43 @@ export const localDesk = {
     const gate = gateOf(selectedCountry);
     const byChecks = gate === 'spot_check';
     const filter = query.filter ?? 'open';
-    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, countRows.map((r) => ({
-      market: r.market,
-      n: filter === 'failed' ? r.failed_n : (openCountsByCountry[r.market] ?? 0) + (filter === 'all' ? r.failed_n : 0),
-    })));
     // Whoever may open this page sees all that players may get, and may take it out: also what was made for an order they could not give.
     const live = liveOf(await sql<LiveRow[]>`
-      SELECT c.challenge_type AS game, c.question_id AS id, c.has_failed AS failed, CASE WHEN c.has_failed THEN false ELSE harness.local_item_open(c.challenge_type, c.market, c.question_id) END AS live, mine.at AS seen_at, no.said AS against
+      SELECT c.challenge_type AS game, c.question_id AS id, c.has_failed AS failed, CASE WHEN c.has_failed THEN false ELSE harness.local_item_open(c.challenge_type, c.market, c.question_id) END AS live, ${cameIn()} AS made, ${instant(sql`mine.at`)} AS seen, ${instant(sql`no.at`)} AS refused, no.said AS against
         FROM harness.local_desk_cards c LEFT JOIN LATERAL (
           SELECT m.marked_at AS at FROM harness.content_marks m
            WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.member_id = ${actor.id} AND m.mark = 'good' AND m.text_seen = c.text_hash) mine ON true
         LEFT JOIN LATERAL (
-          SELECT jsonb_agg(jsonb_build_object('id', m.id, 'by', m.member, 'at', m.marked_at::text, 'note', m.note, 'change', m.reasons = '{unclear}' AND m.note LIKE 'change:%', 'since', m.text_seen IS DISTINCT FROM c.text_hash) ORDER BY m.marked_at DESC, m.id) AS said FROM harness.content_marks m
+          SELECT jsonb_agg(jsonb_build_object('id', m.id, 'by', m.member, 'at', m.marked_at::text, 'note', m.note, 'change', m.reasons = '{unclear}' AND m.note LIKE 'change:%', 'since', m.text_seen IS DISTINCT FROM c.text_hash) ORDER BY m.marked_at DESC, m.id) AS said, max(m.marked_at) AS at FROM harness.content_marks m
            WHERE m.game = 'local-' || c.challenge_type AND m.shelf = 'home:' || c.market AND m.item_id = c.question_id::text AND m.mark = 'bad' AND m.settled_at IS NULL) no ON true
-       WHERE c.market = ${selectedCountry} AND c.out_at IS NULL ORDER BY c.sort_order, c.question_id`, byChecks, query.game);
-    const page = filter === 'seen' || filter === 'out' ? live[filter] : filter === 'open' && byChecks ? live.unseen : null;
-    const openTotal = byChecks ? live.unseen.length : openCountsByCountry[selectedCountry] ?? 0;
-    const reviewTotal = page ? page.length : reviewCountsByCountry[selectedCountry] ?? 0;
-    const pageIds = page?.slice(0, REVIEW_PAGE_SIZE).map((x) => x.id) ?? [];
+       WHERE c.market = ${selectedCountry} AND c.out_at IS NULL`, byChecks, query.game);
+    const known = filter === 'seen' || filter === 'out' || filter === 'held' ? live[filter] : filter === 'open' && byChecks ? live.unseen : null;
+    if (byChecks) openCountsByCountry[selectedCountry] = live.unseen.length;
+    const openTotal = openCountsByCountry[selectedCountry] ?? 0;
+    const page = known ?? inOrder(await sql<Listed[]>`
+      SELECT c.question_id AS id, ${cameIn()} || '~' || c.question_id AS key FROM harness.local_desk_cards c
+       WHERE c.market = ${selectedCountry} AND c.out_at IS NULL ${shown}
+           ${filter === 'open' ? sql`AND NOT c.has_failed AND NOT ${refused()}` : filter === 'failed' ? sql`AND c.has_failed` : sql``}
+           ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
+           AND NOT EXISTS (
+             SELECT 1 FROM harness.content_marks m
+              WHERE m.game = 'local-' || c.challenge_type
+                AND m.shelf = 'home:' || c.market
+                AND m.item_id = c.question_id::text
+                AND m.member_id = ${actor.id} AND ${stillSaid()}
+           )`);
+    const reviewTotal = page.length;
+    const reviewCountsByCountry = buildReviewCountsMap(knownMarkets, countRows.map((r) => ({
+      market: r.market,
+      n: filter === 'failed' ? r.failed_n : (openCountsByCountry[r.market] ?? 0) + (filter === 'all' ? r.failed_n : 0),
+    })));
+    reviewCountsByCountry[selectedCountry] = reviewTotal;
+    // The twenty around the one that is looked at.
+    const place = placeIn(page, query, filter === 'out');
+    const from = Math.floor(place.index / REVIEW_PAGE_SIZE) * REVIEW_PAGE_SIZE;
+    const shownIds = page.slice(from, from + REVIEW_PAGE_SIZE);
+    const keys = new Map(shownIds.map((x) => [x.id, x.key]));
     const failedTotal = failedCountsByCountry[selectedCountry] ?? 0;
-
-    // Default (`filter = 'open'`) serves ONLY the open/ready items first; failed items appear ONLY behind `?filter=failed` with their reason.
-    const failedClause =
-      page ? sql`` : filter === 'open' ? sql`AND c.has_failed = false AND NOT ${refused()}`
-        : filter === 'failed' ? sql`AND c.has_failed = true`
-          : sql``;
 
     // Fetch ONLY one page of 20 pre-built cards + agent row (if seat connected)
     const [cards, agent, gameRows] = await boundedAll([
@@ -549,19 +577,8 @@ export const localDesk = {
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
                c.live_for_all, c.out_at, c.created_at, c.text_hash, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
-         WHERE c.market = ${selectedCountry}
-           AND c.out_at IS NULL ${page ? sql`` : shown}
-           ${failedClause}
-           ${query.game ? sql`AND c.challenge_type = ${query.game}` : sql``}
-           ${page ? sql`AND c.question_id = ANY(${sql.array(pageIds)}::uuid[])` : sql`AND NOT EXISTS (
-             SELECT 1 FROM harness.content_marks m
-              WHERE m.game = 'local-' || c.challenge_type
-                AND m.shelf = 'home:' || c.market
-                AND m.item_id = c.question_id::text
-                AND m.member_id = ${actor.id} AND ${stillSaid()}
-           )`}
-         ORDER BY ${page ? sql`array_position(${sql.array(pageIds)}::uuid[], c.question_id)` : sql`c.sort_order, c.question_id`}
-         LIMIT ${REVIEW_PAGE_SIZE}`,
+         WHERE c.market = ${selectedCountry} AND c.out_at IS NULL AND c.question_id = ANY(${sql.array(shownIds.map((x) => x.id))}::uuid[])
+         ORDER BY array_position(${sql.array(shownIds.map((x) => x.id))}::uuid[], c.question_id)`,
       () => loadAgent(policies),
       () => sql<Array<{ game: string; open_n: number; failed_n: number }>>`
         SELECT c.challenge_type AS game, count(*) FILTER (WHERE NOT c.has_failed AND NOT ${refused()})::int AS open_n, count(*) FILTER (WHERE c.has_failed)::int AS failed_n
@@ -577,13 +594,15 @@ export const localDesk = {
          GROUP BY 1`,
     ]);
 
-    const against = new Map(live.out.map((x) => [x.id, x.against]));
+    const { against } = live;
+    const held = filter === 'held' ? await homeChecks.held(selectedCountry, cards.map((c) => ({ game: c.challenge_type, id: c.question_id }))) : null;
     const reviewQueue = cards.map((card) => {
       const gMeta = GAME_META[card.challenge_type];
       const cMeta = COUNTRY_META[card.market];
       const rel = relativeTime(new Date(card.created_at), now);
       return {
         id: card.question_id,
+        key: keys.get(card.question_id)!,
         country: card.market,
         game: card.challenge_type,
         gameName: gMeta.name,
@@ -604,6 +623,7 @@ export const localDesk = {
         /** Which text this is: goes back with the press. */
         textHash: card.text_hash,
         ...(against.has(card.question_id) ? { against: against.get(card.question_id)! } : {}),
+        ...(held ? { held: held.get(card.question_id) ?? { why: 'unfinished', said: [] } satisfies Held } : {}),
       };
     });
 
@@ -655,15 +675,19 @@ export const localDesk = {
       reportsLive: policies.get('local_desk.report_live') === true,
       gate,
       /** `total`: what players may get. On 'spot_check' also how much of it this editor has looked at, and how many a check or a doubt holds back. `out`: taken out, or waiting for a change somebody wished for. */
-      live: { total: live.unseen.length + live.seen.length, seen: live.seen.length, out: live.out.length, held: live.held },
-      openCountsByGame: page ? live.byGame[filter as 'open' | 'seen' | 'out'] : Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
+      live: { total: live.unseen.length + live.seen.length, seen: live.seen.length, out: live.out.length, held: live.held.length },
+      openCountsByGame: known ? live.byGame[filter as 'open' | 'seen' | 'out' | 'held'] : Object.fromEntries(gameRows.map((g) => [g.game, g.open_n])),
       failedCountsByGame: Object.fromEntries(gameRows.map((g) => [g.game, g.failed_n])),
       filter,
       pageSize: REVIEW_PAGE_SIZE,
       reviewTotal,
       openTotal,
       failedTotal,
-      hasMore: reviewTotal > reviewQueue.length,
+      /** The place in the list of the first card here, which of them is looked at, and whether the one to find is not in this list. */
+      from,
+      index: Math.max(0, Math.min(shownIds.slice(0, place.index - from).filter((x) => reviewQueue.some((q) => q.id === x.id)).length, reviewQueue.length - 1)),
+      missing: place.missing,
+      hasMore: reviewTotal > from + reviewQueue.length,
       reviewCountsByCountry,
       openCountsByCountry,
       failedCountsByCountry,
@@ -928,8 +952,11 @@ export const localDesk = {
     const actor = assertActor(actorInput);
     const left = await withStatementTimeout(async (tx) => {
       const db = tx as unknown as Db;
-      const [card] = await db`SELECT 1 FROM harness.local_desk_cards WHERE market = ${body.market} AND challenge_type = ${body.game} AND question_id = ${itemId}::uuid AND out_at IS NULL FOR UPDATE`;
+      const [card] = await db<Array<{ text_hash: string }>>`SELECT text_hash FROM harness.local_desk_cards WHERE market = ${body.market} AND challenge_type = ${body.game} AND question_id = ${itemId}::uuid AND out_at IS NULL FOR UPDATE`;
       if (!card) throw new NotFoundError('Item not found.');
+      // As an approval: for a text somebody has seen.
+      if (!body.text) throw new ConflictError('Reload the page: it is from before the last update, and bringing back has to say which text it is for.');
+      if (body.text !== card.text_hash) throw new ConflictError('This question was changed meanwhile. Look at the new text first.');
       const done = await db`
         UPDATE harness.content_marks m SET settled_by = ${actor.name}, settled_at = now() FROM jsonb_to_recordset(${db.json(body.seen)}::jsonb) AS s (id uuid, at text)
          WHERE m.id = s.id AND m.marked_at = s.at::timestamptz AND m.game = ${contentMarkGame(body.game)} AND m.shelf = ${contentMarkShelf(body.market)} AND m.item_id = ${itemId} AND m.mark = 'bad' AND m.settled_at IS NULL`;
@@ -940,6 +967,32 @@ export const localDesk = {
     }, READ_MS);
     const desk = await this.read(actor, { country: body.market, filter: 'out' }).catch((err: unknown) => { logger.warn({ err }, 'Local desk could not be read after a question was brought back'); return null; });
     return { itemId, market: body.market, left, desk, refreshFailed: desk === null };
+  },
+
+  /**
+   * "I read it, it is right": the check that a changed question lacks, handed in by a person for exactly the text that was on their
+   * screen. The question is live again at once, unless somebody doubts it. It is a decision like the others, with the same undo.
+   */
+  async readIt(itemId: string, body: LocalDeskReadItBody, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    const actor = assertActor(actorInput);
+    const done = await withStatementTimeout(async (tx) => {
+      const db = tx as unknown as Db;
+      const [card] = await db<Array<{ text_hash: string; refused: boolean }>>`
+        SELECT c.text_hash, ${refused()} AS refused FROM harness.local_desk_cards c WHERE c.market = ${body.market} AND c.challenge_type = ${body.game} AND c.question_id = ${itemId}::uuid AND c.out_at IS NULL FOR UPDATE`;
+      if (!card) throw new NotFoundError('Item not found.');
+      if (card.refused) throw new ConflictError('Somebody said no to this question. Bring it back first.');
+      const before = card.text_hash === body.text ? await homeChecks.read(db, { ...body, id: itemId }, actor) : null;
+      if (!before) throw new ConflictError('This question was changed or checked meanwhile. Look at it again first.');
+      const [decision] = await db<Array<{ id: string; live: boolean }>>`
+        INSERT INTO harness.local_desk_decisions (editor_id, editor_name, game, market, question_id, action, reason, note, prev_check, applied_check_at)
+        SELECT ${actor.id}::uuid, ${actor.name}, ${body.game}, ${body.market}, ${itemId}::uuid, 'good', ${READ_IT}, ${body.parts.join(', ')}, ${db.json(before as never)}, c.checked_at
+          FROM harness.home_item_checks c WHERE c.challenge_type = ${body.game} AND c.question_id = ${itemId}::uuid AND c.point = 'a' AND c.market = ''
+        RETURNING id, harness.local_item_open(${body.game}, ${body.market}, ${itemId}::uuid) AS live`;
+      return { decisionId: decision!.id, live: decision!.live };
+    }, READ_MS);
+    const desk = await this.read(actor, { country: body.market, filter: 'held' }).catch((err: unknown) => { logger.warn({ err }, 'Local desk could not be read after a changed question was read'); return null; });
+    return { itemId, market: body.market, ...done, desk, refreshFailed: desk === null };
   },
 
   /**
@@ -964,6 +1017,7 @@ export const localDesk = {
           reason: string | null;
           prev_mark: StoredMarkPreImage | null;
           prev_home_items: StoredHomeItemPreImage[];
+          /** Of a changed text that was read: ReadBefore. */
           prev_check: StoredCheckPreImage | null;
           applied_mark_at: string | null;
           applied_check_at: string | null;
@@ -988,6 +1042,13 @@ export const localDesk = {
       }
       if (dec.undone_at !== null) {
         throw new ValidationError('This decision was already undone.');
+      }
+
+      if (dec.reason === READ_IT) {
+        const back = await homeChecks.unread(db, { game: dec.game, id: dec.question_id, at: dec.applied_check_at! }, actor.id, dec.prev_check as unknown as ReadBefore);
+        if (!back) throw new ConflictError('Changed since, not undone.');
+        await db`UPDATE harness.local_desk_decisions SET undone_at = now() WHERE id = ${decisionId}::uuid`;
+        return { decisionId, itemId: dec.question_id, game: dec.game, market: dec.market, country: dec.market, undone: true, restoredMarkets: [] };
       }
 
       const markGame = contentMarkGame(dec.game);

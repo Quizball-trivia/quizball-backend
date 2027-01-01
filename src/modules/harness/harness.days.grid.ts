@@ -229,7 +229,7 @@ export async function earlierTransactionsEnded(since: string): Promise<boolean> 
   }
 }
 
-/** Publishes the reserved days no live match stands on; drops the others and says which days they were. */
+/** Publishes the reserved days no live match stands on and nobody has switched off; drops the others and says which days they were. */
 async function settle(token: string, now: Date): Promise<{ published: string[]; dropped: string[]; waiting: boolean }> {
   // Days another run left reserved become this run's: from here only this token can change them, and the wait
   // below starts after the takeover, so whatever is published was checked under it.
@@ -252,23 +252,36 @@ async function settle(token: string, now: Date): Promise<{ published: string[]; 
     // The switch again, under a lock held to the end: turned off during the wait, the picked days stay reserved
     // (not playable) and nothing is published after an owner read "off".
     if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return { published: [], dropped: [], waiting: false };
+    // Of a day `g`: somebody switched its board or the whole release off since it was reserved (a run that died can have left it days ago).
+    const off = tx`EXISTS (
+           SELECT 1 FROM football_grid_boards b
+             JOIN football_grid_content_quarantines q ON q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
+              AND (q.expires_at IS NULL OR q.expires_at > now())
+              AND NOT EXISTS (
+                SELECT 1 FROM football_grid_content_quarantines newer
+                 WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
+                   AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
+              )
+            WHERE b.id::text = g.board->>'boardId')`;
     // Only ever a row still reserved under this run's token: a published day is never taken back, and a day
     // another run has taken over is left to it.
     const dropped = await tx<Array<{ day: string }>>`
       DELETE FROM grid_daily_days g
        WHERE g.board->>'reserved' = ${token}
-         AND EXISTS (
+         AND (${off} OR EXISTS (
            SELECT 1 FROM football_grid_matches m
              JOIN football_grid_boards mb ON mb.id = m.board_id
             WHERE m.phase <> 'terminal' AND mb.canonical_checksum = g.board->>'checksum'
-         )
+         ))
       RETURNING g.day::text AS day`;
+    // Asked again by the very statement that publishes: whoever switches a board off takes no lock of this, and can do it between the two.
     const published = await tx<Array<{ day: string }>>`
-      UPDATE grid_daily_days SET board = board - 'reserved'
-       WHERE board->>'reserved' = ${token}
-      RETURNING day::text AS day`;
+      UPDATE grid_daily_days g SET board = board - 'reserved'
+       WHERE g.board->>'reserved' = ${token} AND NOT ${off}
+      RETURNING g.day::text AS day`;
+    const late = await tx<Array<{ day: string }>>`DELETE FROM grid_daily_days WHERE board->>'reserved' = ${token} RETURNING day::text AS day`;
     await bringForward(tx, 'grid-daily', GRID_DAILY.table, releaseDay(now), published.map((r) => r.day));
-    return { published: published.map((r) => r.day).sort(), dropped: dropped.map((r) => r.day), waiting: false };
+    return { published: published.map((r) => r.day).sort(), dropped: [...dropped, ...late].map((r) => r.day), waiting: false };
   }) as Promise<{ published: string[]; dropped: string[]; waiting: boolean }>;
 }
 

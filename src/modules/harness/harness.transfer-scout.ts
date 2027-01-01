@@ -3,6 +3,7 @@ import { sql } from '../../db/index.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import type { TransferState } from './harness.transfers.js';
 import { askHours, BEATS, beatsDue, dayOf, newsAnswerSchema, playedAnswerSchema, readerDue, readFrom, seasonOf, signsFor, takeIn, windowOpen, type MoveKind, type NewsRow, type Reading, type Said, type Source } from './harness.transfer-scout.rules.js';
+import { gaveWay } from './harness.rounds.js';
 
 // The Transfer Scout: an agent reads the sites that write about transfers several times a day and hands in the moves that
 // are done; at night two readers look whether a footballer who changed club has played for the new one. The football
@@ -26,6 +27,7 @@ const event = (db: Db, message: string) => db`INSERT INTO harness.events (type, 
 const alone = <T>(work: (tx: Db) => Promise<T>): Promise<T | null> => sql.begin(async (t) => {
   const tx = t as unknown as Db;
   const [mine] = await tx<Array<{ yes: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${LOCK})) AS yes`;
+  if (!mine!.yes) gaveWay();
   return mine!.yes ? work(tx) : null;
 }) as Promise<T | null>;
 

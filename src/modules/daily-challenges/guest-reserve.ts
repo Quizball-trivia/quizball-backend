@@ -20,7 +20,10 @@ export const forgetGuestDays = (): void => { keepGuestDays(null); readAt = 0; };
 
 /** Whether this server has read them lately. One that has not gets them with a player's history. */
 export const knowsReserve = (): boolean => Date.now() - readAt < KEEP_MS;
-/** What stands in a guests' set of this game from two days before its day until three days after: no member is dealt it. */
+/**
+ * What stands in a guests' set of this game from two days before its day until three days after: no member is dealt it. As read last, however long ago:
+ * a set is written two days ahead, so a list of yesterday holds those of today.
+ */
 export const reservedNow = (game: string): ReadonlySet<string> => held.get(game) ?? NONE;
 /** Another word as soon as anything of that is another one; '' while nothing is held. */
 export const reserveVersion = (): string => sets.map((s) => `${s.day}${s.game}${s.country}`).join();

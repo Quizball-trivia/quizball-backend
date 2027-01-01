@@ -1,5 +1,6 @@
 -- Undoes 20261231390700_guests_of_a_country.sql. First 'local-content.guests' = false. The backend that knows this table keeps what guests
--- have seen away from the members until the last set is three days old: wait for that, or accept that a member may meet such a question.
+-- have seen away from the members until the last set is OLDER than three days (four days past its date, UTC): wait for that, or accept that
+-- a member may meet such a question.
 -- THEN THE BACKEND OF BEFORE, AND THIS FILE ONLY WHEN THE LAST SERVER OF THE NEW ONE IS GONE: it reads this table in the statement that
 -- reads the switches, and without the table it reads neither.
 BEGIN;

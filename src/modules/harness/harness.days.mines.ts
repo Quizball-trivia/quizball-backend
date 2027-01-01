@@ -8,7 +8,8 @@ import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { careerOver, careers, FINALS, LATE_TRANSFERS, managerSpells, mayChange, mayMove, mentions, rulesOut, seasonsAt, TRANSFERS, withoutNamesakes, type Career } from './harness.days.careers.js';
 import { clubNames, countryOf, countryOfName, LEAGUES, refName } from './harness.days.places.js';
 import { clubLink, linksOf, storedTexts, type Link } from './harness.days.connections.js';
-import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, seeded, text12, type Clue, type DayMaker, type Footballer, type Held, type JudgedItem, type Kept, type MadeDay, type Text12 } from './harness.days.facts.js';
+import { answerSet, clues, daysApart, foldText, mergeClubs, newestRelease, pacer, restClash, seeded, text12, type Clue, type DayMaker, type Footballer, type Held, type JudgedItem, type Kept, type MadeDay, type Text12 } from './harness.days.facts.js';
+import type { Unfit } from './harness.wishes.days.js';
 
 // Minesweeper days, made by HQ. A round is a claim and sixteen cards: twelve footballers it is true of, four it is not.
 //
@@ -618,6 +619,12 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<Pick<MadeDay, 'day' | 'conte
   return { wrong: found, unseen };
 }
 
+/** A day has twenty claims, so none that waits a month away is free of all its new neighbours ask: the one that repeats least comes. */
+async function unfit(tx: Db): Promise<Unfit> {
+  const rows = await tx<Array<{ day: string; key: string }>>`SELECT d.day::text AS day, x.r->'prompt'->>'en' AS key FROM buscaminas_days d, jsonb_array_elements(d.board->'rounds') AS x(r)`;
+  return restClash(rows.map((r) => ({ ...r, never: 0, rest: Math.ceil(REST_DAYS[kindOf(r.key) ?? 'club'] * EARLY) })));
+}
+
 export const BUSCAMINAS: DayMaker = {
-  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rooms: { table: 'duel_pool', game: 'buscaminas' }, rows: buscaminasRows, items: roundItems, wrongNow, apart: 'answers', dealt: ['mines stand out'],
+  label: 'Minesweeper', table: 'buscaminas_days', column: 'board', ahead: 30, calendar: { LAST_DAY }, lock: BUSCAMINAS_CONTENT_LOCK, rooms: { table: 'duel_pool', game: 'buscaminas' }, rows: buscaminasRows, items: roundItems, wrongNow, unfit, apart: 'answers', dealt: ['mines stand out'],
 };

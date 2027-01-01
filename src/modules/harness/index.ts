@@ -23,6 +23,7 @@ export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-c
 export { startTryAgainLoop, stopTryAgainLoop } from './harness.try-again.js';
 export {
   localDeskBringBackBodySchema,
+  localDeskReadItBodySchema,
   localDeskConfirmIdeaBodySchema,
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,

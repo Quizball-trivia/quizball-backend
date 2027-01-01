@@ -108,6 +108,7 @@ export const wipe = async (sql: typeof Sql) => {
   await sql`DELETE FROM harness.jobs WHERE brief_id IN (SELECT id FROM harness.briefs WHERE local_game IS NOT NULL)`;
   await sql`DELETE FROM harness.briefs WHERE local_game IS NOT NULL AND NOT EXISTS (SELECT 1 FROM harness.items i WHERE i.brief_id = briefs.id)`;
   await sql`DELETE FROM harness.local_desk_orders`;
+  await sql`TRUNCATE harness.local_campaigns, harness.local_big_days CASCADE`;
 };
 /** An order of the desk's own line, as its server placed it before the ordinary line made the questions. */
 export async function oldOrder(sql: typeof Sql, o: { market: string; count: number; difficulty: string; topic: string; requestKey: string }, who: { id: string; name: string }): Promise<{ id: string }> {

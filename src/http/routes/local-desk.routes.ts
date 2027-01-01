@@ -8,6 +8,8 @@ import {
   harnessController,
   idParamSchema,
   localDeskBringBackBodySchema,
+  localDeskCampaignParamSchema,
+  localDeskTopicParamSchema,
   localDeskConfirmIdeaBodySchema,
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,
@@ -57,6 +59,8 @@ router.post('/orders', validate({ body: localDeskCreateOrderBodySchema }), harne
 router.get('/presses/:requestKey', validate({ params: localDeskPressParamSchema }), harnessController.localDeskPress);
 router.post('/presses/:requestKey/give-up', validate({ params: localDeskPressParamSchema }), harnessController.localDeskGiveUpPress);
 router.post('/orders/:orderId/cancel', validate({ params: localDeskOrderParamSchema }), harnessController.localDeskCancelOrder);
+router.post('/campaigns/:campaignId/stop', validate({ params: localDeskCampaignParamSchema }), harnessController.localDeskStopCampaign);
+router.post('/topics/:topicId/stop', validate({ params: localDeskTopicParamSchema }), harnessController.localDeskStopTopic);
 router.post('/ideas/:ideaId/confirm', validate({ params: localDeskIdeaParamSchema, body: localDeskConfirmIdeaBodySchema }), harnessController.localDeskConfirmIdea);
 router.post('/ideas/:ideaId/decline', validate({ params: localDeskIdeaParamSchema, body: localDeskDeclineIdeaBodySchema }), harnessController.localDeskDeclineIdea);
 

@@ -93,6 +93,18 @@ describe('the settings of a match', () => {
     expect(playerMarkets).not.toHaveBeenCalled();
   });
 
+  it('says whether all are from one market, when that is wanted, and also while nothing is set', async () => {
+    list.mockResolvedValue([]);
+    const shared = async (markets: Array<string | null>, ids = ['a', 'b']) => { playerMarkets.mockReset().mockResolvedValue(markets); return (await marketMixService.forMatch('zone_match', ids, { shared: true })).shared; };
+    expect(await shared(['ar', 'ar'])).toBe('ar');
+    expect(playerMarkets).toHaveBeenCalledTimes(1);
+    // Of two, one is from nowhere we know, or was not found at all.
+    for (const markets of [['ar', 'tr'], ['ar', null], [null, null], ['ar'], []]) expect(await shared(markets)).toBeNull();
+    expect(await shared(['ar'], ['a', 'a'])).toBe('ar');
+    playerMarkets.mockReset().mockRejectedValue(new Error('connection lost'));
+    expect((await marketMixService.forMatch('zone_match', ['a'], { shared: true })).shared).toBeNull();
+  });
+
   it('reads them once for many matches', async () => {
     list.mockResolvedValue([row('ar', 'pampas', 'more')]);
     for (let i = 0; i < 3; i += 1) expect((await marketMixService.forMatch('zone_match', ['a'])).category('pampas')).toBe(3);
@@ -148,6 +160,14 @@ describe('the settings of a match', () => {
       const mix = marketMixService.forMatch('zone_match', ['a']);
       await vi.advanceTimersByTimeAsync(900);
       expect((await mix).category('pampas')).toBe(1);
+    });
+
+    it('and is of no common market when that is not known by then', async () => {
+      list.mockResolvedValue([]);
+      playerMarkets.mockReset().mockReturnValue(new Promise(() => undefined));
+      const mix = marketMixService.forMatch('zone_match', ['a'], { shared: true });
+      await vi.advanceTimersByTimeAsync(900);
+      expect((await mix).shared).toBeNull();
     });
 
     it('uses what is known while it is read again', async () => {

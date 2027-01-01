@@ -39,6 +39,8 @@ scripts/*
 !scripts/content-checks-load.ts
 !scripts/local-desk-load.ts
 !scripts/local-desk-load.lib.ts
+!scripts/local-topics-load.ts
+!scripts/local-topics-load.lib.ts
 !scripts/local-desk-editor.ts
 !scripts/desk-questions-import.ts
 !scripts/desk-questions-import.lib.ts

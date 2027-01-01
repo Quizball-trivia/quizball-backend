@@ -48,7 +48,7 @@ export interface RoomStartContext {
  * `source: 'questions'`: the published multiple-choice bank instead of the game's own pool (a game with both, such as
  * Football Treble: its roster from the pool, its questions from the bank). See poolOf.
  */
-export type RoomPoolPick = (wanted: Record<string, number>, tag?: string, opts?: { history?: boolean; audience?: string[] | null; categories?: string[] | null; source?: 'pool' | 'questions' }) => Promise<RoomPoolItem[]>;
+export type RoomPoolPick = (wanted: Record<string, number>, tag?: string, opts?: { history?: boolean; audience?: string[] | null; categories?: string[] | null; source?: 'pool' | 'questions'; /** The market everybody in the match is from: only then what just that market sees may be among them (Kick Off's categories). */ market?: string | null }) => Promise<RoomPoolItem[]>;
 
 /** Who the match is for, as known when it is dealt: the human seats' interface languages (those that sent one). */
 export interface RoomDealContext {

@@ -7,10 +7,12 @@ import {
   contentMarkShelf,
   inOrder,
   localDeskReadQuerySchema,
+  deskIdeaPlanSchema,
   localDeskReviewBodySchema,
   mapReviewToMark,
   placeIn,
   reportTargetForGame,
+  siteOf,
 } from '../../src/modules/harness/harness.local-desk.pure.js';
 import { consecutiveDaysFromTomorrow } from '../../scripts/local-desk-load.lib.js';
 
@@ -104,5 +106,24 @@ describe('the place in a list, by the question that is looked at', () => {
     const id = '3f0d9a4e-1111-4222-8333-444455556666';
     expect(localDeskReadQuerySchema.parse({ at: `5000000000.2026-12-31T10:00:00.123456~${id}`, step: 'next' })).toMatchObject({ step: 'next' });
     for (const wrong of ['20', id, `x' OR 1~${id}`, `2026~${id}`]) expect(localDeskReadQuerySchema.safeParse({ at: wrong }).success, wrong).toBe(false);
+  });
+});
+
+describe('the day of a campaign', () => {
+  const plan = (event: Record<string, unknown>) => ({
+    kind: 'campaign', country: 'ge', starts: '2027-01-15', ends: '2027-01-16', event: { what: 'Tarnwick plays Orvel', day: '2027-01-16', past: false, url: 'https://www.orvel.example/a', also: 'https://tarnwick.example/b', ...event },
+    days: [15, 16].map((d) => ({ day: `2027-01-${d}`, game: 'moneyDrop', count: 2, difficulty: 'mixed', topic: `Old derbies ${d}` })), clubs: [],
+    title: { en: 'Derby week', ka: 'კვირა' }, why: { en: 'It is near.', ka: 'ახლოსაა.' }, examples: [{ en: 'a', ka: 'ა' }, { en: 'b', ka: 'ბ' }],
+  });
+  const takes = (event: Record<string, unknown>) => deskIdeaPlanSchema.safeParse(plan(event)).success;
+  it('a match needs two pages of two websites, what is remembered one', () => {
+    expect(takes({})).toBe(true);
+    expect(takes({ past: true, also: undefined })).toBe(true);
+    for (const event of [{ also: undefined }, { past: undefined }, { also: 'https://www.orvel.example/a' }, { also: 'https://news.orvel.example./b' }, { also: 'ftp://tarnwick.example/b' }, { also: 'mailto:a@tarnwick.example' }, { url: 'javascript:alert(1)' }, { past: true, url: 'nothing', also: undefined }]) {
+      expect(takes(event), JSON.stringify(event)).toBe(false);
+    }
+  });
+  it('whose website', () => {
+    expect(['https://WWW.Orvel.example./a', 'https://news.orvel.co.uk', 'https://orvel.com.tr/x', 'https://münchen.example', 'ftp://orvel.example', 'x'].map(siteOf)).toEqual(['orvel.example', 'orvel.co.uk', 'orvel.com.tr', 'xn--mnchen-3ya.example', '', '']);
   });
 });

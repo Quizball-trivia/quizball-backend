@@ -148,14 +148,49 @@ export const localDeskDeclineIdeaBodySchema = z.object({ reason: z.enum(['club_h
 export type LocalDeskDeclineIdeaBody = z.infer<typeof localDeskDeclineIdeaBodySchema>;
 
 /** An idea of the morning's agent. The two examples show the direction: nobody has checked them. */
-export const deskIdeaPlanSchema = z.object({
+const questionsPlanSchema = z.object({
   /** Ideas from before had one kind. */
-  kind: z.enum(['questions']).default('questions'),
+  kind: z.literal('questions').default('questions'),
   country: z.string().regex(/^[a-z]{2,8}$/), game: z.literal('moneyDrop'), count, difficulty: level, topic: line(250),
   clubs: z.array(line(80)).max(4).default([]),
   title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
 });
+const day = z.string().regex(/^\d{4}-\d\d-\d\d$/);
+/** Whose website an address is: "www.orvel.co.uk." and "news.orvel.co.uk" are one. '' for what is no address of a page. */
+export function siteOf(url: string): string {
+  let u: URL;
+  try { u = new URL(url); } catch { return ''; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+  const parts = u.hostname.replace(/\.+$/, '').split('.');
+  const two = parts.length > 2 && parts[parts.length - 1]!.length === 2 && /^(?:com?|org|net|gov|gob|gouv|edu|ac|or|ne|gen|web|info)$/.test(parts[parts.length - 2]!);
+  return parts.slice(two ? -3 : -2).join('.');
+}
+/**
+ * The day of a campaign and the pages on which code found it. `past`: it is remembered on that day, and one page is enough. A match still to
+ * come needs two pages of two websites (`also`); an older worker, which does not say which of the two it is, is not believed.
+ */
+const eventSchema = z.object({ what: line(400), day, past: z.boolean(), url: z.string().max(500), also: z.string().max(500).optional() })
+  .refine((e) => siteOf(e.url) !== '' && (e.also === undefined ? e.past : siteOf(e.also) !== '' && (e.past || siteOf(e.also) !== siteOf(e.url))), 'its day is not proven');
+/** Questions over some days around a day in the country's calendar. */
+const campaignPlanSchema = z.object({
+  kind: z.literal('campaign'), country: z.string().regex(/^[a-z]{2,8}$/), starts: day, ends: day,
+  event: eventSchema,
+  days: z.array(z.object({ day, game: z.enum(Object.keys(DESK_MAKERS) as [OrderableGame, ...OrderableGame[]]), count: z.number().int().min(1).max(3), difficulty: z.enum(['easy', 'medium', 'mixed']), topic: line(250) })).min(2).max(6),
+  clubs: z.array(line(80)).max(4).default([]), title: inBoth(120), why: inBoth(300), examples: z.array(inBoth(200)).length(2),
+});
+/** A Kick Off topic for one country, from the prepared list (harness.local_topics). `back`: one that was switched off before, with its old questions. */
+const topicPlanSchema = z.object({
+  kind: z.literal('topic'), country: z.string().regex(/^[a-z]{2,8}$/), topicId: z.string().uuid(), back: z.boolean(), title: inBoth(120), why: inBoth(600), imageUrl: z.string().url().max(500),
+  needs: z.object({ questions: z.number().int(), numbers: z.number().int() }),
+});
+export type TopicPlan = z.infer<typeof topicPlanSchema>;
+export const localDeskTopicParamSchema = z.object({ topicId: z.string().uuid() });
+export type LocalDeskTopicParam = z.infer<typeof localDeskTopicParamSchema>;
+export const deskIdeaPlanSchema = z.union([campaignPlanSchema, topicPlanSchema, questionsPlanSchema]);
+export type CampaignPlan = z.infer<typeof campaignPlanSchema>;
 export type DeskIdeaPlan = z.infer<typeof deskIdeaPlanSchema>;
+export const localDeskCampaignParamSchema = z.object({ campaignId: z.string().uuid() });
+export type LocalDeskCampaignParam = z.infer<typeof localDeskCampaignParamSchema>;
 
 /** 'nothing': the checks let none through. 'trouble': it ended for a reason that is not the questions', with `ready` of them there. */
 export type OrderStage = 'waiting' | 'making' | 'done' | 'short' | 'nothing' | 'trouble' | 'cancelled';

@@ -293,10 +293,10 @@ export const roomRealtimeService = {
     if (answers) waitingAnswers.add(data.matchId, data.commandId);
     // Judged by when it was tapped, not by how far away the player lives (the game decides what that changes).
     if (answers && receivedAt !== undefined) receivedAt -= travelMs(socket);
-    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt, { deferPostCommit: true }))
+    const { result, effects, told } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt, { deferPostCommit: true }))
       .finally(() => { if (answers) waitingAnswers.done(data.matchId, data.commandId); });
     socket.emit('room:command_result', { matchId: data.matchId, commandId: data.commandId, ...result });
-    if (answers && result.ok) roomSignalsService.taken(io, data.matchId, socket.data.user.id, data.command);
+    if (answers && result.ok) roomSignalsService.taken(io, data.matchId, socket.data.user.id, data.command, told);
     if (type === 'skip' && result.ok) wakeZoneMatchBot(data.matchId);
     if (effects) await deliver(io, effects);
     else if (!result.ok) await emitSnapshot(io, data.matchId, socket.data.user.id);

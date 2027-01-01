@@ -7,5 +7,5 @@
   "src/features/zone-match/zoneMatch.reveal.ts": "81ad972717701b55a17bcff9f7f3399b541a0ee646d8aa182485d3956cdee7cb",
   "src/features/zone-match/zoneMatch.rules.ts": "802350e97de0861ef4989a253dbd1af5fb7b14de107060bfd7285f3900476daa",
   "src/features/zone-match/zoneMatch.shootout.ts": "b57152dc64b51bb4e0b6ed6957dccfa9189c6469df623b00685f6652d6ad0860",
-  "src/features/zone-match/zoneMatch.view.ts": "a26a3988f1cf680cf1d674d9149907396d7880142bc457e0a8129426a3593ecd"
+  "src/features/zone-match/zoneMatch.view.ts": "5f312d81bfa78c2a2d34f4ca4e1bcc19d57179c614e52a96c2d3f9bf0c7b5dff"
 }

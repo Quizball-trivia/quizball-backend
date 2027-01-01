@@ -6,7 +6,8 @@ import type { QuizballServer, QuizballSocket } from '../socket-server.js';
 /**
  * What the other player of a 1v1 room match is doing this very moment, sent straight to the rival's screen: no database,
  * no queue, nothing kept. The match itself never reads one; the state that follows (room:state) is what counts, and a
- * lost signal costs nothing. Never what was answered or guessed, only that it was.
+ * lost signal costs nothing. Never which option was tapped or what was guessed: an answer is told as right or wrong and
+ * how long it took (owner 2027-01-01), a guess only as made.
  */
 const key = z.number().int().min(0).max(1_000_000);
 export const roomSignalSchema = z.discriminatedUnion('kind', [
@@ -17,7 +18,7 @@ export const roomSignalSchema = z.discriminatedUnion('kind', [
 ]);
 export type RoomSignal = z.infer<typeof roomSignalSchema>;
 /** Sent by the server itself once an answer or a guess is in (`key`: the question). */
-export type RoomSignalOut = RoomSignal | { kind: 'answered' | 'guessed'; key: number };
+export type RoomSignalOut = RoomSignal | { kind: 'answered'; key: number; right?: boolean; ms?: number } | { kind: 'guessed'; key: number };
 
 const payloadSchema = z.object({ matchId: z.string().uuid(), signal: roomSignalSchema });
 
@@ -70,10 +71,11 @@ export const roomSignalsService = {
   },
 
   /** An answer (or a number guess) was taken: the rival's screen hears it ahead of the state. */
-  taken(io: QuizballServer, matchId: string, fromUserId: string, command: unknown): void {
+  taken(io: QuizballServer, matchId: string, fromUserId: string, command: unknown, told?: { right: boolean; ms: number } | null): void {
     const cmd = command as { type?: unknown; key?: unknown } | null;
-    const kind = cmd?.type === 'answer' ? 'answered' : cmd?.type === 'guess' ? 'guessed' : null;
-    if (kind && typeof cmd!.key === 'number') this.say(io, matchId, fromUserId, { kind, key: cmd!.key });
+    if (typeof cmd?.key !== 'number') return;
+    if (cmd.type === 'answer') this.say(io, matchId, fromUserId, { kind: 'answered', key: cmd.key, ...(told ? { right: told.right, ms: told.ms } : {}) });
+    else if (cmd.type === 'guess') this.say(io, matchId, fromUserId, { kind: 'guessed', key: cmd.key });
   },
 
   /** For tests. */

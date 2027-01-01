@@ -11,7 +11,7 @@ import { RULES, setRules } from './engine/zoneMatch.playtest.js';
 import { MATCH_ROUNDS } from './engine/zoneMatch.rules.js';
 import { withRandom } from './engine/zoneMatch.random.js';
 import { shootoutGoals } from './engine/zoneMatch.shootout.js';
-import { seatView } from './engine/zoneMatch.view.js';
+import { answerResult, seatView, type AnswerResult } from './engine/zoneMatch.view.js';
 import { answerCheck, type AnswerCheck } from './zone-match.answer-check.js';
 
 /**
@@ -573,6 +573,11 @@ export function judgedByArrival(s: ZoneMatchState, cmd: ZoneMatchCommand, arrive
   return !!question && arrivedMs >= question.startedAt;
 }
 
+/** The answer `seat` just gave, as the rival's screen may hear it ahead of the state. */
+export function toldOf(s: ZoneMatchState, seat: number, cmd: ZoneMatchCommand): AnswerResult | null {
+  return cmd.type === 'answer' && s.match.mcq?.key === cmd.key ? answerResult(s.match, sideOf(seat)) : null;
+}
+
 export function openToAnswers({ match: m }: ZoneMatchState): boolean {
   return m.battleStep === 'mcq' ? m.mcq !== null : m.battleStep === 'numeric' && m.numeric !== null && !m.numeric.result;
 }
@@ -711,6 +716,8 @@ export interface ZoneMatchView {
   loadoutIn: { you: boolean; them: boolean };
   match: MatchState;
   opponentAnswered: boolean;
+  /** Right or wrong and how long it took, once they have answered the open question (never which option). */
+  opponentResult: AnswerResult | null;
   opponentGuessed: boolean;
   /** The question and its options in your language (the engine works on ids). */
   question: { prompt: string; options: string[] } | null;
@@ -782,6 +789,7 @@ export function viewOf(s: ZoneMatchState, content: ZoneMatchContent, seat: numbe
     loadoutIn: { you: !!s.loadouts[seat], them: !!s.loadouts[other(seat)] },
     match,
     opponentAnswered: seen.opponentAnswered,
+    opponentResult: seen.opponentResult,
     opponentGuessed: seen.opponentGuessed,
     question: match.mcq ? { prompt: match.mcq.question.prompt, options: match.mcq.question.options } : null,
     ...(mcq && m.mcq && s.match.battleStep === 'mcq' && m.mcq.answers.player === null ? { tapCheck: answerCheck(mcq.id, m.mcq.key, mcq.correctIndex) } : {}),

@@ -116,6 +116,8 @@ export interface RoomEngine<Content, State extends RoomEngineState, Command, Opt
   judgedByArrival?(state: State, command: Command, arrivedMs: number): boolean;
   /** Whether the phase now running takes such commands: while one waits to be handled, neither the timer nor a late command closes it. */
   openToAnswers?(state: State): boolean;
+  /** What the other player's screen may hear of a command just applied, ahead of the state (see room-signals). Absent or null: only that it was made. */
+  told?(state: State, seat: number, command: Command): { right: boolean; ms: number } | null;
   terminal(state: State): 'completed' | 'cancelled' | null;
   standings(state: State): RoomEngineStanding[];
   /**

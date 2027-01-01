@@ -1,5 +1,6 @@
 import type { Request, Response } from 'express';
 import { gamesHub } from './harness.games.js';
+import { onlineNow } from './harness.online-now.js';
 import type { DecideReplyBody, OutreachSettings, SetInvestorBody } from './harness.outreach.js';
 import { contentMap } from './harness.content-map.js';
 import { contentFlow } from './harness.flow.js';
@@ -108,6 +109,11 @@ const withAge = <T extends { at: string }>(value: T): T & { ageMs: number } => (
 const hurtDayOf = (req: Request): HurtDay => ({ ...(req.validated.params as { game: string; day: string }), version: (req.validated.body as { version: string }).version });
 
 export const harnessController = {
+  /** How many people are online this second, and what they are doing. */
+  async onlineNow(_req: Request, res: Response): Promise<void> {
+    res.json(await onlineNow.read());
+  },
+
   /** The Games hub: every game, its state, its plays and where to play a preview. Read-only. */
   async games(_req: Request, res: Response): Promise<void> {
     res.json(await gamesHub.overview());

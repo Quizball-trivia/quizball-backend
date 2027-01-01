@@ -832,19 +832,21 @@ export function matchesAccepted(guess: unknown, evaluation: Record<string, unkno
   // localized display answers are always valid guesses too (same rule as the
   // possession clue handler and daily challenges).
   const accepted = mergeLocalizedAcceptedAnswers(listed, evaluation['display_answer'] as Json);
-  const normalized = normalizeGuess(guess);
-  const targets = accepted.map(normalizeGuess);
-  if (targets.includes(normalized)) return true;
-  // Then as every other game reads a name (name-reader.ts); a slip is never another known footballer's name.
-  // A slip is never another number either: "1966" is not a near miss for "1986".
+  const normalized = normalizeGuess(plainNumbers(guess));
+  // Another number is never the answer: "1966" is no near miss for "1986", nor "12" the same as "1.2".
   const said = digitsOf(guess);
   const near = accepted.filter((a) => said === '' || digitsOf(a) === '' || digitsOf(a) === said);
+  if (near.some((a) => normalizeGuess(plainNumbers(a)) === normalized)) return true;
+  // Then as every other game reads a name (name-reader.ts); a slip is never another known footballer's name.
   const names = currentFootballerNames();
   if (namesFootballer(guess, near, names)) return true;
-  return near.some((a) => withinTypoDistance(normalized, normalizeGuess(a))) && !namesSomeoneElseThan(names, guess, () => accepted);
+  return near.some((a) => withinTypoDistance(normalized, normalizeGuess(plainNumbers(a)))) && !namesSomeoneElseThan(names, guess, () => accepted);
 }
 
-const digitsOf = (text: string) => (text.match(/\d+/g) ?? []).join(' ');
+/** "7,400" and "7 400" as 7400, full-width digits as plain ones. */
+const plainNumbers = (text: string) => text.normalize('NFKC').replace(/(?<=\d)[,.\s](?=\d{3}(?!\d))/g, '');
+/** The numbers in a text, in order. */
+const digitsOf = (text: string) => (plainNumbers(text).match(/\d+/g) ?? []).join(' ');
 
 /** Typos must not cost the answer (playtest ask): small edit-distance budget,
  *  scaled to length so short forms ("son", "cr7", "kdb") stay exact-only. */

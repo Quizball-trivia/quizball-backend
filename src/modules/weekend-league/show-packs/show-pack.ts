@@ -48,7 +48,7 @@ const clip = z.object({
   /** A YouTube video id. */
   youtube: z.string().regex(/^[A-Za-z0-9_-]{11}$/).optional(),
   /** Or a video file. */
-  url: z.string().trim().regex(/^https:\/\/\S+$/).optional(),
+  url: z.string().trim().regex(/^https:\/\/[^\s/.]+(\.[^\s/.]+)+\/\S+$/).optional(),
   /** Seconds into the video. */
   start: z.number().min(0),
   end: z.number().min(0),

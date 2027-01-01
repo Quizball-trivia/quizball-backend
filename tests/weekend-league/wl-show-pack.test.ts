@@ -131,6 +131,8 @@ describe('show pack native kinds', () => {
     expect(ok({ youtube: 'Vu-N7uoVY6U', start: 0, end: 40 })).toBe(true);
     expect(ok({ url: 'https://example.com/a.mp4', start: 0, end: 12.5 })).toBe(true);
     expect(ok({ youtube: 'Vu-N7uoVY6U', start: 0, end: 41 })).toBe(false);
+    expect(ok({ url: 'https://example.com/a.mp4', start: 0, end: 5 })).toBe(true);
+    for (const url of ['https:///', 'https:///a.mp4', 'https://a.mp4', 'http://example.com/a.mp4']) expect(ok({ url, start: 0, end: 5 }), url).toBe(false);
     expect(ok({ youtube: 'Vu-N7uoVY6U', start: 9, end: 3 })).toBe(false);
     expect(ok({ youtube: 'Vu-N7uoVY6U', url: 'https://example.com/a.mp4', start: 0, end: 5 })).toBe(false);
     expect(ok({ start: 0, end: 5 })).toBe(false);
@@ -151,6 +153,10 @@ describe('show pack native kinds', () => {
     for (const right of ['12', 'თორმეტი', ' 12 კლუბს ', '12 კლუბი']) expect(matchesAccepted(right, slot!.evaluation)).toBe(true);
     for (const slip of ['12 კლუბო', '12 clubz']) expect(matchesAccepted(slip, slot!.evaluation)).toBe(true);
     for (const wrong of ['13', '120', 'ორი', '', '13 კლუბს', '13 კლუბი', '120 clubs', '1 კლუბი', 'კლუბი', 'clubs']) expect(matchesAccepted(wrong, slot!.evaluation)).toBe(false);
+    const only = (answer: string) => ({ accepted_answers: [answer], display_answer: { ka: answer, en: answer } });
+    for (const [answer, guess, ok] of [['1.2', '1.2', true], ['1.2', '12', false], ['4-3', '4:3', true], ['4-3', '43', false], ['7400', '7,400', true], ['7400', '7 400', true], ['7400', '740', false], ['12', '１2', true], ['7 400 km', '7 400 kn', true]] as const) {
+      expect(matchesAccepted(guess, only(answer)), `${guess} for ${answer}`).toBe(ok);
+    }
     const missing = structuredClone(typed) as any;
     delete missing.rounds[0].questions[0].answer;
     expect(showPackSchema.safeParse(missing).success).toBe(false);

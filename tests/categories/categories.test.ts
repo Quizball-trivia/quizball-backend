@@ -23,6 +23,7 @@ vi.mock('../../src/modules/categories/categories.repo.js', () => ({
     hasQuestions: vi.fn(),
     exists: vi.fn(),
     getChildren: vi.fn(),
+    isClosedTopic: vi.fn().mockResolvedValue(false),
   },
 }));
 
@@ -168,6 +169,19 @@ describe('Categories API', () => {
 
       expect(response.status).toBe(200);
       expect(response.body.slug).toBe('updated-slug');
+    });
+
+    it('refuses to change who sees a Kick Off topic of one country before it opens', async () => {
+      (categoriesRepo.getById as Mock).mockResolvedValue(mockCategory);
+      (categoriesRepo.isClosedTopic as Mock).mockResolvedValueOnce(true);
+      (categoriesRepo.update as Mock).mockClear();
+
+      const response = await request(app)
+        .put(`/api/v1/categories/${mockCategory.id}`)
+        .send({ is_active: !mockCategory.is_active });
+
+      expect(response.status).toBe(409);
+      expect(categoriesRepo.update).not.toHaveBeenCalled();
     });
 
     it('should return 400 when setting self as parent', async () => {

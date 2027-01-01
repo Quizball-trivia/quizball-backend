@@ -7,7 +7,7 @@ import { unifiedMainNumbersData } from './hq.analytics-unified.repo.js';
 import type { MainNumbers } from './hq.schemas.js';
 
 // The company's main numbers, for the top of the HQ home page: how many people ever visited, how many of them
-// played, how many registered, how many played lately, and the ten biggest countries.
+// played, how many registered, how many played lately, and each of those by country.
 //
 // Where each comes from:
 //   visitors    PostHog, every $pageview it holds; when PostHog is not connected or does not answer, our own
@@ -19,15 +19,13 @@ import type { MainNumbers } from './hq.schemas.js';
 //   active      the same identities over the last 30 and 7 Georgia days (today included) and the last 24 hours.
 //   countries   registered accounts by the country on the account; guests have none.
 
-export const TOP_COUNTRIES = 10;
-
 export interface MainNumbersRow {
   registered: number;
   played: number;
   d30: number;
   d7: number;
   since: string | null;
-  countries: { country: string; registered: number; played: number; active30: number }[];
+  countries: { country: string; registered: number; played: number; active30: number; active7?: number }[];
 }
 
 export interface VisitorsEver {
@@ -37,12 +35,12 @@ export interface VisitorsEver {
   source: 'posthog' | 'own';
 }
 
-/** Pure shaping (exported for tests): the ten countries with the most registered players; accounts without one apart. */
-export function buildMainNumbers(input: { row: MainNumbersRow; last24Hours: number; visitors: VisitorsEver | null; now: Date }): MainNumbers {
+/** Pure shaping (exported for tests): countries with the most registered players first; accounts without one are left out. */
+export function buildMainNumbers(input: { row: MainNumbersRow; last24Hours: number; visitors: VisitorsEver | null; visitorCountries?: MainNumbers['visitorCountries']; now: Date }): MainNumbers {
   const { row } = input;
-  const all = row.countries.map((c) => ({ country: c.country, registered: Number(c.registered), played: Number(c.played), active30: Number(c.active30) }));
-  const known = all
+  const countries = row.countries
     .filter((c) => c.country !== 'unknown')
+    .map((c) => ({ country: c.country, registered: Number(c.registered), played: Number(c.played), active30: Number(c.active30), active7: c.active7 === undefined ? null : Number(c.active7) }))
     .sort((a, b) => b.registered - a.registered || b.played - a.played || a.country.localeCompare(b.country));
   return {
     generatedAt: input.now.toISOString(),
@@ -50,9 +48,8 @@ export function buildMainNumbers(input: { row: MainNumbersRow; last24Hours: numb
     played: { total: Number(row.played), since: row.since },
     registered: Number(row.registered),
     active: { last30Days: Number(row.d30), last7Days: Number(row.d7), last24Hours: input.last24Hours },
-    countries: known.slice(0, TOP_COUNTRIES),
-    countriesCount: known.length,
-    noCountry: all.filter((c) => c.country === 'unknown').reduce((n, c) => n + c.registered, 0),
+    visitorCountries: input.visitorCountries ?? null,
+    countries,
   };
 }
 
@@ -93,7 +90,8 @@ export const mainNumbersRepo = {
                COALESCE((
                  SELECT jsonb_agg(c) FROM (
                    SELECT ru.country, count(*)::int AS registered, count(bu.user_id)::int AS played,
-                          (count(*) FILTER (WHERE bu.last_day > today.d - 30))::int AS active30
+                          (count(*) FILTER (WHERE bu.last_day > today.d - 30))::int AS active30,
+                          (count(*) FILTER (WHERE bu.last_day > today.d - 7))::int AS active7
                      FROM real_users ru
                      LEFT JOIN by_user bu ON bu.user_id = ru.id
                     CROSS JOIN today
@@ -171,7 +169,7 @@ export const hqMainNumbers = {
   /** 2-tier L1 + L2 Redis cache: fresh for 5 minutes, same-day SWR with Redis lock. */
   get(optsOrNow: (() => number) | { fresh?: boolean; now?: () => number } = {}): Promise<MainNumbers> {
     if (usesOverview())
-      return readOverview().then(({ core, computedAt, tiles }) => {
+      return readOverview().then(({ core, computedAt, tiles, website }) => {
         const [today, week, month] = tiles['12142642'];
         const row: MainNumbersRow = {
           registered: Number(tiles['11916540'][0].registered_members),
@@ -186,6 +184,7 @@ export const hqMainNumbers = {
             row,
             last24Hours: Number(today.including_guests),
             visitors: { ...core.visitors, source: 'own' },
+            visitorCountries: website[30].topCountries.filter((c) => c.country !== 'unknown').sort((a, b) => b.visitors - a.visitors),
             now: new Date(computedAt),
           }),
           engine: 'clickhouse' as const,

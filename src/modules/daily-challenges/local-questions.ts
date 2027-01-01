@@ -36,6 +36,8 @@ let timer: NodeJS.Timeout | null = null;
 export const localQuestionsOn = (game: string, now = Date.now()): game is LocalDaily => known !== null && isLocalDaily(game) && known.games.has(game) && now - known.at < KEEP_MS;
 /** harness.local_desk_country: the desk's name of a player's country. */
 const DESK_COUNTRIES: Readonly<Record<string, string>> = { GE: 'ge', TR: 'tr', GB: 'uk', DE: 'de', ES: 'es', IT: 'it', FR: 'fr', BR: 'br', PT: 'pt', AR: 'ar', NL: 'nl' };
+/** The countries somebody can come from by it. */
+export const DESK_MARKETS: readonly string[] = Object.values(DESK_COUNTRIES);
 export const deskCountry = (code: string | null | undefined): string | undefined => DESK_COUNTRIES[code?.trim().toUpperCase() ?? ''];
 export const localCountryOn = (country: string): boolean => anyLocalQuestions() && known!.countries.has(country);
 /** Whether players without an account may have any of it. */

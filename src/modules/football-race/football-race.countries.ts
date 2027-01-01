@@ -16,6 +16,7 @@ export const footballRaceCountries = createCountryDaily<IndexedDay, IndexedDay, 
   label: 'Football Horserace of countries',
   index: ({ content, ...row }) => indexDay({ ...row, race: content }),
   worldDays: () => footballRaceContent.get(),
+  worldStale: () => footballRaceContent.invalidate(),
   // Of the tournament of the world's race of that day: once that one was changed for another, nobody new starts it.
   compose: (day, world) => ({ day, open: world?.race.data.tournament.id === day.race.data.tournament.id }),
   world: worldFootballRaceService,

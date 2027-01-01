@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { SOLO_TARGET } from '../football-race/football-race.constants.js';
-import { footballRaceCountries } from '../football-race/football-race.countries.js';
+import { ofCountryDays } from '../daily/daily.countries.table.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
 import { compare, dealRace, displayed, raceTournamentDataSchema, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
@@ -139,12 +139,11 @@ export const newestRace = async (tx: typeof sql): Promise<string | undefined> =>
 export const racedDays = async (tx: typeof sql): Promise<Array<{ day: string; racers: string[] }>> => [...await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(race->'racers') = 'array' THEN race->'racers' ELSE '[]' END)) AS racers FROM football_race_days ORDER BY day`];
 /**
  * The fours that raced on a day of a country's own (harness.days.race.countries.ts): their answers are public once it is over, so neither the world nor another
- * country races them. While no country ever had a race nothing is read.
+ * country races them. Asked of the database every time: another server can have stored one a moment ago.
  */
 export async function takenByCountries(tx: typeof sql): Promise<string[]> {
-  if (!(await footballRaceCountries.everHad())) return [];
-  return (await tx<Array<{ racers: string[] }>>`
-    SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`).map((r) => foursomeKey(r.racers));
+  return (await ofCountryDays(tx, () => tx<Array<{ racers: string[] }>>`
+    SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`)).map((r) => foursomeKey(r.racers));
 }
 
 /** The newest release's tournaments and what ran on every stored day; null while there is no release. */

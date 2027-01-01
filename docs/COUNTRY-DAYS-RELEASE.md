@@ -19,6 +19,10 @@ player's country if there is one, else the world's. The run keeps it to the end,
   when it was read, and the CDN may keep an answer made from it.
 - After a switch-off a shared link gives somebody new the world's day; who has begun the country's goes on with it.
 - A server remembers for up to five minutes that no country ever had a day. That hides nothing: days are made only for later dates, and it forgets this when it sees the switch.
+- A server's copy of the world's days and of the countries' can be of different age. When the two do not go together, both are read again before a start gives somebody the world's day.
+- **Accepted:** an insert begun a moment before midnight may commit a moment after it. Days are stored about 30 days ahead, so it can only meet a day that was missing until the last minute.
+- The world's seed commands and makers keep away from what the countries have. Where the table `daily_country_days` does not exist they work as before; where it is there and cannot be read they
+  stop and write nothing.
 - While everything is off, no country's day is read or waited for, and every answer looks as it did before.
 
 ## Order
@@ -163,7 +167,7 @@ Tic Tac Toe holds here (one run a day, whole day the country's, guests only the 
 - `local-content.game.tenable.cup`: the owner's word, as for Played for Both: `"counts"` or `"apart"`, for a whole season, and without it the game cannot be switched on.
 - A correction of the world's list by its seed command leaves a country's runs alone, with their place and rewards.
 - If the world's list of an open Wednesday is corrected to an easier or harder one, nobody new starts the country's; who has begun goes on.
-- The seed command refuses a list that is on a country's day.
+- The seed command refuses a list that is on a country's day, one that stands in the place of such a list, and one with the same ten answers.
 - Mistakes correct themselves in the same way: a list that was corrected, taken out or called bad in HQ since, or that players reported and both checkers call wrong. Its wrong days count
   against the same `hurt.most` of a night.
 - The Day Judge reads each list before it is stored (its reading is called `tenable:tr`).
@@ -182,15 +186,15 @@ is over, begun runs stay, as in Top 10.
   the numbers (at most 5 in 100 apart). Where no such race exists the country has the world's.
 - **That is likeness, not a measured level.** Over 30 days of December 2026 that share had nothing to do with how often a race was really won (correlation 0.01; races were won by 0 to 85 of 100).
   And players of a country can know their own team better. So before the cup word is `"counts"`, remember that; and **after four Saturdays compare how often the country's race and the world's were won** (query below).
-- **The country itself is in its race, not only a neighbour of the same market**: Germany for Germany and Austria, the Netherlands for the Netherlands and Belgium, Greece for Greece and Cyprus, the United States
-  for the USA and Canada. So a player from Austria or Belgium has the race of the bigger neighbour. In three markets of many countries one of their teams is enough: the Arab countries, the rest of Latin America, the
-  Nordic countries. For the United Kingdom it is England, Scotland, Wales or Northern Ireland.
-- Every market can have it, also those that have no Top 10 or Tic Tac Toe of their own; `local-content.market.<code>.on` decides.
-- Tried on the real races of December and January (9 Saturdays): Italy and the United Kingdom get a race on 8, Germany, France, Portugal and the Netherlands on 7, Turkey and the Nordic countries on 6, Brazil, Greece, the Arab
-  countries and the rest of Latin America on 5, Argentina, Georgia, Indonesia and India on 4, Spain and the USA on 3. The rest is the world's race: a tournament the country does not play in, or nothing even enough.
+- **The country itself is in its race**, not a neighbour. For the United Kingdom it is England, Scotland, Wales or Northern Ireland.
+- **For the eleven countries the server knows a player's country by** (Argentina, Brazil, France, Georgia, Germany, Italy, the Netherlands, Portugal, Spain, Turkey, the United Kingdom).
+  Everybody else gets the world's race, Austria and Belgium too. `local-content.market.<code>.on` decides for each.
+- Tried on the real races of December and January (9 Saturdays): Italy and the United Kingdom get a race on 8, Germany, France, Portugal and the Netherlands on 7, Turkey on 6, Brazil on 5,
+  Argentina and Georgia on 4, Spain on 3. The rest is the world's race: a tournament the country does not play in, or nothing even enough.
 - If the world's race of an open Saturday is corrected to one of another tournament, nobody new starts the country's; who has begun races on.
+- **Accepted:** a race of the same tournament may be somewhat easier or harder than a world's race that was corrected later the same day.
 - Rooms deal from a tournament and a random number and look at no day, the world's or a country's: the same four can come up there, as before.
-- No four nations race twice, in the world's days or any country's: HQ's makers and repairs and the seed command all keep to it.
+- No four nations race twice, in the world's days or any country's: HQ's makers, repairs, the undo of a repair and the seed command all keep to it, and ask the database each time.
 - `local-content.game.football-race.cup`: the owner's word, `"counts"` or `"apart"`, for a whole season; without it the game cannot be switched on.
 - Nobody reads these days; they are numbers. A race whose numbers were corrected since is taken out or made anew by itself, and counts against `hurt.most`. A correction of the world's race by its
   seed command leaves a country's runs alone.

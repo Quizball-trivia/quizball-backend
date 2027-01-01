@@ -43,8 +43,8 @@ const { clearRaceTournamentCache } = await import('../../src/modules/room/games/
 const { countryDailySwitches } = await import('../../src/modules/daily/daily.countries.settings.js');
 const { buildCountryRaces, forgetRaceRests, HELD_RACES, sameLevel, seeds, shareOf, teamsOf } = await import('../../src/modules/harness/harness.days.race.countries.js');
 const { raceChecker } = await import('../../src/modules/harness/harness.days.readers.js');
-const { loadDays } = await import('../../src/modules/harness/harness.days.remake.js');
-const { PLACES } = await import('../../src/modules/harness/harness.wishes.days.js');
+const { loadDays, undoPlan } = await import('../../src/modules/harness/harness.days.remake.js');
+const { deskCountry, DESK_MARKETS } = await import('../../src/modules/daily-challenges/local-questions.js');
 const { foursomeKey, raceDay, raceRows, raceVersion } = await import('../../src/modules/harness/harness.days.race.js');
 const { correctCountryDays, lookAtCountryDays } = await import('../../src/modules/harness/harness.days.out.js');
 const { releaseDay } = await import('../../src/modules/daily/daily.calendar.js');
@@ -60,7 +60,7 @@ const called = (id: string, names: readonly string[]) => {
   const keys = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [as.get(k) ?? k, v]));
   return raceTournamentDataSchema.parse({ ...tournament(id), nations: nations.map((n) => ({ ...n, id: as.get(n.id)! })), stats: stats.map((s) => ({ ...s, values: keys(s.values), ...('details' in s && s.details ? { details: keys(s.details) } : {}) })) });
 };
-const WC = called('WC', ['Turkey', 'Brazil', 'Spain', 'Italy', 'Germany', 'France']);
+const WC = called('WC', ['Turkey', 'Brazil', 'Spain', 'Italy', 'Germany', 'France', 'Mexico']);
 const COPA = called('COPA', ['Brazil', 'Argentina']);
 /** Austria plays in it, and Germany does not. */
 const EURO = called('EURO', ['Austria', 'Brazil', 'Spain', 'Italy', 'France', 'Belgium', 'Portugal']);
@@ -79,9 +79,13 @@ describe('how alike two races are', () => {
 });
 
 describe('whose team has to race', () => {
-  it('the country itself and not its neighbour; any of them where a market is many countries, and any of the four of the United Kingdom', () => {
-    for (const [market, teams] of [['de', ['Germany']], ['nl', ['Netherlands']], ['gr', ['Greece']], ['us', ['United States']], ['tr', ['Turkey']]] as const) expect(teamsOf(market), market).toEqual(teams);
-    expect(Object.keys(PLACES).filter((m) => teamsOf(m).length > 1).sort()).toEqual(['arab', 'latam', 'nord', 'uk']);
+  it('the country itself and not its neighbour, and any of the four of the United Kingdom', () => {
+    for (const [market, teams] of [['de', ['Germany']], ['nl', ['Netherlands']], ['tr', ['Turkey']]] as const) expect(teamsOf(market), market).toEqual(teams);
+    expect(DESK_MARKETS.filter((m) => teamsOf(m).length !== 1)).toEqual(['uk']);
+  });
+  it('only countries somebody can come from: whoever is from elsewhere has the world\'s race', () => {
+    expect([...DESK_MARKETS].sort()).toEqual(['ar', 'br', 'de', 'es', 'fr', 'ge', 'it', 'nl', 'pt', 'tr', 'uk']);
+    for (const code of ['AT', 'BE', 'GR', 'US', 'SE', 'MX', 'EG', 'IN', 'ID']) expect(deskCountry(code), code).toBeUndefined();
   });
 });
 
@@ -119,12 +123,42 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
       await switches(ON);
     });
 
-    it('while no country ever had a race the makers of the world\'s read none of them', async () => {
+    /** The seed command of the world with one race, as a person runs it. */
+    const command = async (release: string, race: DayRace) => {
+      const folder = await mkdtemp(join(tmpdir(), 'zorq-race-'));
+      try {
+        await writeFile(join(folder, 'days.json'), JSON.stringify({ release, days: [{ day: '2027-03-09', number: 2, race }] }));
+        return await promisify(execFile)('npx', ['tsx', 'scripts/football-race-seed-days.ts', '--file', join(folder, 'days.json'), '--target', 'local', '--write'], { env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL! } }).then((r) => r.stdout, (e: { stderr: string }) => { throw new Error(e.stderr); });
+      } finally { await rm(folder, { recursive: true }); }
+    };
+
+    it('without the table of the countries\' days the makers of the world\'s races work as before there were any; when it is there and cannot be read they write nothing', async () => {
+      // A server that has just started and remembers nothing.
       await switches({ on: false });
-      const made = await raceRows(sql, ['2027-04-01'], () => 3);
+      const make = () => raceRows(sql, ['2027-04-01'], () => 3);
+      const spare = (await raceDay('2027-03-09', [EURO], new Set(), 21))!.content;
       await sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
-      try { expect(await raceRows(sql, ['2027-04-01'], () => 3)).toEqual(made); } finally { await sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
-      expect(made).toHaveLength(1);
+      try {
+        expect(await make()).toHaveLength(1);
+        expect(await command(EURO.release, spare)).toMatch(/Written: 1 day/);
+      } finally { await sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+      await sql`DELETE FROM football_race_days WHERE day = '2027-03-09'`;
+      await sql`ALTER TABLE daily_country_days RENAME COLUMN content TO content_away`;
+      try {
+        await expect(make()).rejects.toThrow(/days of the countries cannot be read.*nothing was written/);
+        await expect(command(EURO.release, spare)).rejects.toThrow(/days of the countries cannot be read.*nothing was written/);
+      } finally { await sql`ALTER TABLE daily_country_days RENAME COLUMN content_away TO content`; }
+    });
+
+    it('another server stored a country\'s first race a moment after this one had seen that there are none: the makers of the world\'s keep away from it all the same', async () => {
+      await switches({ on: false });
+      expect(await footballRaceCountries.everHad()).toBe(false);
+      const make = async () => (await raceRows(sql, ['2027-04-01'], () => 3))[0]!.content;
+      const first = await make();
+      await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('football-race', 'tr', '2027-03-13', 1, 5, ${sql.json(first as never)})`;
+      // To the players' requests it still says so, for up to five minutes.
+      expect(await footballRaceCountries.everHad()).toBe(false);
+      expect(foursomeKey((await make()).racers)).not.toBe(foursomeKey(first.racers));
     });
 
     it('on Saturdays only, the country in it, of the tournament of the world\'s race and about as even; where there is no such race it is the world\'s', async () => {
@@ -164,6 +198,13 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
       expect(await stored()).toEqual([]);
     });
 
+    it('a market nobody can come from gets none, even switched on and with its team in the tournament', async () => {
+      await switches({ ...ON, 'market.latam.on': true });
+      expect(WC.nations.map((n) => n.id)).toContain('Mexico');
+      expect(Object.keys(await build())).toEqual(['tr']);
+      await switches({ 'market.latam.on': undefined });
+    });
+
     it('Germany\'s race has Germany in it, or there is none: Austria alone is not enough', async () => {
       await switches({ ...ON, 'market.de.on': true });
       // Every Saturday's world race is of the tournament with Austria and without Germany, but the first.
@@ -178,7 +219,7 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
       await switches({ 'market.de.on': false });
     });
 
-    it('whoever makes the world\'s races keeps away from a country\'s four: the repair of a bad day, a day put back in its place, and the seed command', async () => {
+    it('whoever makes the world\'s races keeps away from a country\'s four: the repair of a bad day, a day put back in its place, the undo of a repair, and the seed command', async () => {
       // A release with one tournament of four nations: there is one race in it.
       const of = (four: readonly string[]) => {
         const pick = <T>(o: Record<string, T>) => Object.fromEntries(Object.entries(o).filter(([k]) => four.includes(k)));
@@ -191,16 +232,11 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
       const small = of(four);
       const only = (await raceDay('2027-03-06', [small], new Set(), 1))!;
       expect([...only.content.racers].sort()).toEqual([...four].sort());
-      const folder = await mkdtemp(join(tmpdir(), 'zorq-race-'));
       const theirs = () => sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('football-race', 'tr', '2027-03-13', 1, 5, ${sql.json(only.content as never)})`;
       await sql`DELETE FROM football_race_days WHERE day <> '2027-03-06'`;
       const bad = (await world()).get('2027-03-06')!;
       const [{ v }] = await sql<[{ v: string }]>`SELECT content_version::text AS v FROM football_race_days`;
       const plan = () => ({ id: randomUUID(), game: 'football-race' as const, madeAt: NOW.toISOString(), rooms: '', left: [], days: [{ day: '2027-03-06', state: 'good', before: { version: v, content: bad, number: 1 }, after: { ...only, day: '2027-03-06' } }] });
-      const command = async () => {
-        await writeFile(join(folder, 'days.json'), JSON.stringify({ release: small.release, days: [{ day: '2027-03-07', number: 2, race: only.content }] }));
-        return promisify(execFile)('npx', ['tsx', 'scripts/football-race-seed-days.ts', '--file', join(folder, 'days.json'), '--target', 'local', '--write'], { env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL! } }).then((r) => r.stdout, (e: { stderr: string }) => { throw new Error(e.stderr); });
-      };
       try {
         await sql`INSERT INTO football_race_releases (release, cutoff, created_at) VALUES (${small.release}, '2026-01-01', now() + interval '1 day')`;
         await sql`INSERT INTO football_race_tournaments (release, tournament, payload, checksum) VALUES (${small.release}, 'WC', ${sql.json(small as never)}, ${'b'.repeat(64)})`;
@@ -211,12 +247,21 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
         expect(await again()).toBeNull();
         expect(await loadDays(plan() as never, 1, NOW)).toEqual([{ day: '2027-03-06', done: false, why: expect.stringContaining('a country has raced these four') }]);
         expect((await world()).get('2027-03-06')).toEqual(bad);
-        await expect(command()).rejects.toThrow(/four nations of a country's own race/);
+        await expect(command(small.release, only.content)).rejects.toThrow(/four nations of a country's own race/);
         await sql`DELETE FROM daily_country_days`;
-        expect(await command()).toMatch(/1/);
-        expect([...(await world()).keys()]).toContain('2027-03-07');
+        expect(await command(small.release, only.content)).toMatch(/Written: 1 day/);
+        expect([...(await world()).keys()]).toContain('2027-03-09');
+        // The bad day is repaired, and then a country gets the four it had before.
+        const repair = plan();
+        repair.days[0]!.after = { ...(await raceDay('2027-03-06', [EURO], new Set(), 33))!, day: '2027-03-06' };
+        expect(await loadDays(repair as never, 1, NOW)).toMatchObject([{ done: true }]);
+        await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('football-race', 'tr', '2027-03-13', 1, 5, ${sql.json(bad as never)})`;
+        for (const write of [false, true]) expect(await undoPlan('football-race', repair.id, write, NOW)).toEqual([{ day: '2027-03-06', done: false, why: expect.stringContaining('a country has raced its old four since') }]);
+        expect((await world()).get('2027-03-06')).toEqual(repair.days[0]!.after.content);
+        await sql`DELETE FROM daily_country_days`;
+        expect(await undoPlan('football-race', repair.id, true, NOW)).toMatchObject([{ done: true }]);
+        expect((await world()).get('2027-03-06')).toEqual(bad);
       } finally {
-        await rm(folder, { recursive: true });
         await sql`DELETE FROM football_race_days`; await sql`DELETE FROM football_race_tournaments WHERE release = ${small.release}`; await sql`DELETE FROM football_race_releases WHERE release = ${small.release}`;
       }
     });
@@ -332,6 +377,17 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
         ({ body } = await move(ana, 'pick', { runId: body.run.id, version: body.run.version, stat: winners(own)[0] }));
         expect(body).toMatchObject({ country: 'tr', state: { picks: 1, ranked: true } });
       } finally { await sql`UPDATE football_race_days SET race = ${sql.json(world as never)}, content_version = 101, updated_at = clock_timestamp() WHERE day = ${TODAY}`; forget(); }
+    });
+
+    it('the world\'s race is of the country\'s tournament only since a correction this server has not read: who starts gets the country\'s', async () => {
+      const other = (await raceDay(TODAY, [COPA], new Set(), 5))!.content;
+      const put = (race: DayRace, version: number) => sql`UPDATE football_race_days SET race = ${sql.json(race as never)}, content_version = ${version}, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
+      await put(other, 102); forget();
+      try {
+        expect((await start(await member('TR'))).body.country).toBe('world');
+        await put(world, 103);
+        expect((await start(await member('TR'))).body.country).toBe('tr');
+      } finally { await put(world, 101); forget(); }
     });
 
     it('the world\'s race corrected by its seed command: only the world\'s runs lose their rank', async () => {

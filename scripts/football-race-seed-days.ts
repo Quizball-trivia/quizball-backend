@@ -14,6 +14,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import postgres from 'postgres';
 import { z } from 'zod';
+import { ofCountryDays } from '../src/modules/daily/daily.countries.table.js';
 import { dayRaceSchema } from '../src/modules/football-race/football-race.types.js';
 import { CONTENT_START, LAST_DAY } from '../src/modules/football-race/football-race.days.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
@@ -80,7 +81,7 @@ async function main(): Promise<void> {
       if (changed.length > 0 && !args.allowCorrection) throw new Error(`${changed.length} day(s) already seeded with other content (first ${changed[0].day}); add --allow-correction`);
       // Nor the four of a country's own race: its answers are public once that day is over.
       const fourOf = (racers: readonly string[]) => [...racers].sort().join('|');
-      const theirs = new Set((await tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`).map((r) => fourOf(r.racers)));
+      const theirs = new Set((await ofCountryDays(tx, () => tx<Array<{ racers: string[] }>>`SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`)).map((r) => fourOf(r.racers)));
       const taken = days.filter((d) => existing.get(d.day) !== d.version && theirs.has(fourOf(d.race.racers)));
       if (taken.length > 0) throw new Error(`${taken.length} day(s) have the four nations of a country's own race (first ${taken[0].day}); nothing written`);
       let written = 0;

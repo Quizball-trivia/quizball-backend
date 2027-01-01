@@ -158,8 +158,12 @@ A guest costs nothing to make, so whatever guests get is known to everybody. Tha
 a set is written down two days before (`harness.guest_days`), once and never changed, with what stands in for a question that is taken
 out, and no member is dealt a question of it from then until three days after its day, neither from the bank nor as one of their country.
 The home page promises members none of them either. The list comes with the switches, in one statement, once a minute; a
-server whose list is older than ten minutes reads it with the player's history, and when that fails too, the member plays without it:
-now and then somebody meets a question that a guest had, and no coins or ranks hang on that.
+server whose list is older than ten minutes reads it with the player's history. When that fails too, the daily does not fail for the member: the
+server goes by the last list it had. A set is written two days ahead, so a list of yesterday still holds the sets of today. Only a server that
+could not read it once since it started has none; then a member can meet a question that a guest had, and the log says so.
+
+A set keeps its own number of questions, also when the game's settings change after it was written. What the game cannot deal any more (a picture in
+Money Drop, a line-up without its second source) counts as taken out, and the spare comes.
 
 **SWITCH IT ON ONLY WHEN EVERY SERVER RUNS A BACKEND THAT KNOWS THIS MIGRATION AND THE LAST OLD ONE IS GONE.** An older server deals
 members what guests get.
@@ -197,7 +201,7 @@ come back empty before this release; if it does not, stop and undo them with the
 
 ## Rollback
 
-0. When guests were switched on: `local-content.guests` = `false` first. The backend that knows it keeps what they have seen from the members until the last set is three days old: wait for that, or accept that a member may meet such a question.
+0. When guests were switched on: `local-content.guests` = `false` first. The backend that knows it keeps what they have seen from the members until the last set is OLDER than three days (four days past its date, UTC; the last set is for two days after the switch-off): wait for that, or accept that a member may meet such a question.
 1. `local-content.on` = `false`, every `local_desk.gate.<country>` = `"wait_for_good"`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
 3. The rollback files, the newest first, `20261231390700` before all others. **Never while a backend that knows it still runs**: it reads the guests' table in

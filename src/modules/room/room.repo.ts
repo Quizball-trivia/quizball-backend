@@ -40,6 +40,8 @@ export interface RoomSeatRow {
   absent_since: Date | null;
   absence_deadline_at: Date | null;
   absence_used_ms: number;
+  /** How many times it has dropped out of the running match. */
+  absences: number;
   presence_gen: number;
   active: boolean;
   left_at: Date | null;
@@ -326,7 +328,7 @@ export const roomRepo = {
   async seats(q: Q | undefined, id: string): Promise<RoomSeatRow[]> {
     const rows = await exec(q)<Array<Omit<RoomSeatRow, 'avatar_customization'> & { avatar_customization: unknown }>>`
       SELECT s.user_id, s.slot, s.seat, s.admitted, s.is_guest, s.locale, s.ready_at, s.connected, s.absent_since,
-             s.absence_deadline_at, s.absence_used_ms, s.presence_gen, s.active, s.left_at, s.place, s.points,
+             s.absence_deadline_at, s.absence_used_ms, s.absences, s.presence_gen, s.active, s.left_at, s.place, s.points,
              u.nickname, u.avatar_url, u.avatar_customization, u.is_ai,
              (s.ready_at IS NOT NULL AND s.ready_at <= clock_timestamp()) AS ready_now
       FROM room_seats s JOIN users u ON u.id = s.user_id
@@ -471,7 +473,8 @@ export const roomRepo = {
   /** No socket left: away from now (the first moment counts), with its own deadline (null at the ready gate). */
   async markAbsent(tx: TransactionSql, id: string, userId: string, deadlineAt: Date | null): Promise<void> {
     await exec(tx)`
-      UPDATE room_seats SET connected = false, absent_since = COALESCE(absent_since, clock_timestamp()), absence_deadline_at = ${deadlineAt}::timestamptz
+      UPDATE room_seats SET connected = false, absent_since = COALESCE(absent_since, clock_timestamp()), absence_deadline_at = ${deadlineAt}::timestamptz,
+        absences = absences + CASE WHEN ${deadlineAt}::timestamptz IS NULL THEN 0 ELSE 1 END
       WHERE match_id = ${id} AND user_id = ${userId}
     `;
   },

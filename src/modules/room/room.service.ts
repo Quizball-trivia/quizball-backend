@@ -31,8 +31,9 @@ export const ROOM_READY_MS = 20_000;
 export const ROOM_AWAY_MS = 30_000;
 /** ...and all of a seat's absences in a match together this long. */
 export const ROOM_AWAY_BUDGET_MS = 60_000;
-/** What Freecroco was promised for its matches: one disconnection is over after this. */
+/** What Freecroco was promised for its matches: one disconnection is over after this, and the fourth at once. */
 export const PARTNER_AWAY_MS = 20_000;
+export const PARTNER_MAX_ABSENCES = 3;
 /** After a server outage every away seat gets at least this long to come back (nobody is withdrawn by an outage). */
 export const ROOM_OUTAGE_GRACE_MS = 5_000;
 export const ROOM_MAX_AGE_MS = 3 * 60 * 60 * 1000;
@@ -654,7 +655,8 @@ async function presentLocked(tx: TransactionSql, l: Loaded, userId: string, afte
 
 /** How long this absence may last: the game's own allowance (a slow game gives more), else the runtime's. */
 const absenceWindow = (s: RoomSeatRow, { row, engine }: Pick<Loaded, 'row' | 'engine'>) =>
-  Math.max(0, Math.min(row.partner_pool ? PARTNER_AWAY_MS : engine.absence?.awayMs ?? ROOM_AWAY_MS, (engine.absence?.budgetMs ?? ROOM_AWAY_BUDGET_MS) - s.absence_used_ms));
+  (row.partner_pool && s.absences >= PARTNER_MAX_ABSENCES ? 0
+    : Math.max(0, Math.min(row.partner_pool ? PARTNER_AWAY_MS : engine.absence?.awayMs ?? ROOM_AWAY_MS, (engine.absence?.budgetMs ?? ROOM_AWAY_BUDGET_MS) - s.absence_used_ms)));
 
 function seatOf(l: Loaded, userId: string): RoomSeatRow {
   const me = l.seats.find((s) => s.user_id === userId);

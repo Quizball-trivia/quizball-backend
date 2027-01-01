@@ -175,6 +175,20 @@ describe.skipIf(!url)("Freecroco's Kick Off through the room runtime", () => {
     expect(away.s).toBeLessThan(21);
   });
 
+  it('the fourth time a player drops out of one match, they are out at once', async () => {
+    const [a, b] = [await partnerPlayer('a'), await partnerPlayer('b')];
+    const r = await match(lastStep((s) => questionOpen(s) && (s.feats?.windows ?? 0) >= 3), [a, b]);
+    for (let i = 0; i < 3; i += 1) {
+      await roomService.absent(a.userId);
+      await roomService.present(a.userId, ['zone_match', `zone_match@${ZONE_MATCH_PAID_VERSION}`]);
+    }
+    expect((await outcome(r.plays[0]!))!.state).toBe('playing');
+    await roomService.absent(a.userId);
+    await roomService.expire(r.matchId, null);
+    expect(await outcome(r.plays[0]!)).toMatchObject({ state: 'settled', cause: 'left', score: 0 });
+    expect(await outcome(r.plays[1]!)).toMatchObject({ state: 'settled', cause: 'left', score: 100 });
+  });
+
   it('a player who never came to the gate has used the play, the one who did gets it back', async () => {
     const [a, b] = [await partnerPlayer('a'), await partnerPlayer('b')];
     const r = await match(null, [a, b], { ready: [true, false], due: true });

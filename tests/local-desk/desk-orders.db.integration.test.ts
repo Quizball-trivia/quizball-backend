@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { GAMES, idea, line, noIdeasToday, oldOrder, open, order, passage, proof, question, texts, throwaway, wipe, type Job, seenOf } from './desk-line.js';
+import { GAMES, beginMorning, idea, line, noIdeasToday, oldOrder, open, order, passage, proof, question, texts, throwaway, wipe, type Job, seenOf } from './desk-line.js';
 
 const TEST_DB = process.env.DESK_ORDERS_TEST_DATABASE_URL;
 if (TEST_DB) process.env.DATABASE_URL = throwaway(TEST_DB);
@@ -29,9 +29,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
 
   describe('from an idea to a checked card', () => {
     it('ideas come once a morning, and one click makes one order', async () => {
-      await sql`DELETE FROM harness.local_desk_jobs`;
-      const early = (await sql<Array<{ h: number }>>`SELECT extract(hour FROM now() AT TIME ZONE 'Asia/Tbilisi')::int AS h`)[0]!.h < 7;
-      if (early) await sql`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date)`;
+      await beginMorning(sql, 'all', ['ge', 'tr']);
       expect((await w.step('x'))!.kind).toBe('local_ideas');
       expect(await w.claim()).toBeUndefined();
 
@@ -779,6 +777,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       try {
         const now = await shape();
         // The ordinary line, and the draw of the dailies, stand on all of these: they go first, and come back last.
+        await db.unsafe(await file('rollbacks/20261231390800_local_ideas_by_country_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390500_local_today_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390400_open_by_the_checks_rollback.sql'));
         await db.unsafe(await file('rollbacks/20261231390300_local_questions_in_four_dailies_rollback.sql'));
@@ -818,6 +817,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390300_local_questions_in_four_dailies.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390400_open_by_the_checks.sql')); });
         await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390500_local_today.sql')); });
+        await db.begin(async (tx) => { await tx.unsafe(await file('migrations/20261231390800_local_ideas_by_country.sql')); });
         expect(await shape()).toBe(now);
         expect((await db`SELECT status FROM harness.agents WHERE slug = 'local-helper'`)[0]!.status).toBe('active');
       } finally { await db.end(); }

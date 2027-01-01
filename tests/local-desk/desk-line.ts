@@ -97,9 +97,14 @@ export async function open(sql: typeof Sql, who: 'admins' | 'editors' = 'editors
 }
 /** The morning's ideas are made already: an order's own jobs come first. */
 export const noIdeasToday = (sql: typeof Sql) => sql`
-  INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, status) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date, 'done') ON CONFLICT (idea_day) DO NOTHING`;
+  INSERT INTO harness.local_idea_mornings (day, mode, countries) VALUES ((now() AT TIME ZONE 'Asia/Tbilisi')::date, 'all', '{}') ON CONFLICT DO NOTHING`;
+/** A morning of today with its jobs, whatever the hour is. */
+export const beginMorning = async (sql: typeof Sql, mode: 'all' | 'country', countries: string[]) => {
+  await sql`INSERT INTO harness.local_idea_mornings (day, mode, countries) VALUES ((now() AT TIME ZONE 'Asia/Tbilisi')::date, ${mode}, ${countries}) ON CONFLICT (day) DO UPDATE SET mode = EXCLUDED.mode, countries = EXCLUDED.countries`;
+  for (const c of mode === 'country' ? countries : [null]) await sql`INSERT INTO harness.local_desk_jobs (kind, agent_slug, game, idea_day, country) VALUES ('local_ideas', 'local-helper', 'moneyDrop', (now() AT TIME ZONE 'Asia/Tbilisi')::date, ${c}) ON CONFLICT DO NOTHING`;
+};
 export const wipe = async (sql: typeof Sql) => {
-  await sql`TRUNCATE harness.local_desk_served, harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs, harness.local_desk_ideas, harness.local_desk_cards, harness.local_desk_decisions, harness.local_desk_fact_flags, harness.content_marks CASCADE`;
+  await sql`TRUNCATE harness.local_idea_mornings, harness.local_desk_served, harness.local_desk_jobs, harness.local_desk_questions, harness.local_desk_briefs, harness.local_desk_ideas, harness.local_desk_cards, harness.local_desk_decisions, harness.local_desk_fact_flags, harness.content_marks CASCADE`;
   await sql`DELETE FROM harness.jobs WHERE brief_id IN (SELECT id FROM harness.briefs WHERE local_game IS NOT NULL)`;
   await sql`DELETE FROM harness.briefs WHERE local_game IS NOT NULL AND NOT EXISTS (SELECT 1 FROM harness.items i WHERE i.brief_id = briefs.id)`;
   await sql`DELETE FROM harness.local_desk_orders`;

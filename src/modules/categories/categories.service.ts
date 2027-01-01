@@ -1,3 +1,4 @@
+import type { MarketViewer } from '../markets/markets.viewer.js';
 import type { Category, I18nField } from '../../db/types.js';
 import {
   categoriesRepo,
@@ -62,10 +63,11 @@ export const categoriesService = {
    * Get category by ID.
    * Throws NotFoundError if category doesn't exist.
    */
-  async getById(id: string): Promise<Category> {
+  /** `viewer`: a player is not told of one that is switched off and of a single country, where that country's own questions stand. */
+  async getById(id: string, viewer?: MarketViewer): Promise<Category> {
     const category = await categoriesRepo.getById(id);
 
-    if (!category) {
+    if (!category || (viewer && !viewer.all && category.market_only && !category.is_active)) {
       throw new NotFoundError('Category not found');
     }
 

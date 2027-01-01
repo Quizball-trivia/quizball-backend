@@ -382,12 +382,13 @@ export const dailyChallengesRepo = {
   async listRecentlyServedQuestions(
     userId: string,
     windowDays: number
-  ): Promise<Array<{ question_id: string; answer_keys: string[] }>> {
-    return sql<Array<{ question_id: string; answer_keys: string[] }>>`
-      SELECT question_id, answer_keys
+  ): Promise<Array<{ question_id: string; answer_keys: string[]; /** From the draw for the player's country: this one counts for good. */ by_country?: boolean }>> {
+    return sql<Array<{ question_id: string; answer_keys: string[]; by_country: boolean }>>`
+      SELECT question_id, answer_keys, false AS by_country
       FROM daily_challenge_served_questions
       WHERE user_id = ${userId}
         AND served_at >= NOW() - make_interval(days => ${windowDays})
+      UNION ALL SELECT question_id, '{}'::text[], true FROM harness.local_desk_served WHERE user_id = ${userId}
     `;
   },
 

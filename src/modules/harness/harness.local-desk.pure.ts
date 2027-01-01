@@ -9,9 +9,14 @@ export const LOCAL_DESK_GAMES = ['moneyDrop', 'careerPath', 'missingXi', 'countd
 export type LocalDeskGame = (typeof LOCAL_DESK_GAMES)[number];
 export type LocalDeskGameOrDay = LocalDeskGame | 'ticTacToe';
 
-/** The games something makes for an order, by what the agents' worker writes down that it can do (harness.worker_skills). */
-export const DESK_MAKERS = { moneyDrop: 'local_desk:moneyDrop' } as const;
+/**
+ * The games something makes for an order, by what the agents' worker writes down that it can do (harness.worker_skills). A
+ * worker from before the ordinary line made them says 'local_desk:moneyDrop': its repeat guard does not see local questions.
+ */
+export const DESK_MAKERS = { moneyDrop: 'local_line:moneyDrop' } as const;
 export type OrderableGame = keyof typeof DESK_MAKERS;
+/** Where the questions of one country stand in the bank: a category of its own, switched off and for that country alone. */
+export const LOCAL_CATEGORY = 'local-football-';
 
 export const MAX_ITEMS_PER_NIGHT = 20;
 export const MAX_ITEMS_PER_GAME_COUNTRY_NIGHT = 5;
@@ -22,7 +27,7 @@ export type LocalDeskRejectReason = (typeof REJECT_REASONS)[number];
 export const localDeskReadQuerySchema = z.object({
   country: z.string().regex(/^[a-z]{2,8}$/).optional(),
   game: z.enum(LOCAL_DESK_GAMES).optional(),
-  filter: z.enum(['open', 'failed', 'all']).default('open'),
+  filter: z.enum(['open', 'seen', 'out', 'failed', 'all']).default('open'),
 });
 export type LocalDeskReadQuery = z.infer<typeof localDeskReadQuerySchema>;
 
@@ -46,6 +51,13 @@ export const localDeskIdeaParamSchema = z.object({
 });
 export type LocalDeskIdeaParam = z.infer<typeof localDeskIdeaParamSchema>;
 
+/** Takes back what was said against a question: just what the person saw (`against` of the card), as it was then. */
+export const localDeskBringBackBodySchema = z.object({
+  game: z.enum(LOCAL_DESK_GAMES), market: z.string().regex(/^[a-z]{2,8}$/),
+  seen: z.array(z.object({ id: z.string().uuid(), at: z.string().regex(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(\.\d+)?[+-]\d\d(:?\d\d)?$/) })).min(1).max(50),
+});
+export type LocalDeskBringBackBody = z.infer<typeof localDeskBringBackBodySchema>;
+
 export const localDeskReviewBodySchema = z
   .object({
     game: z.enum(LOCAL_DESK_GAMES),
@@ -53,6 +65,8 @@ export const localDeskReviewBodySchema = z
     action: z.enum(['good', 'change', 'not_good']),
     reason: z.enum(REJECT_REASONS).optional(),
     note: z.string().trim().max(450).default(''),
+    /** `textHash` of the card this is about. A page from before does not send it, and can approve nothing. */
+    seen: z.string().regex(/^[0-9a-f]{32}$/).optional(),
   })
   .superRefine((body, ctx) => {
     if (body.action === 'not_good' && !body.reason) {
@@ -76,7 +90,7 @@ export const localDeskCreateOrderBodySchema = z.object({
   difficulty: level.default('mixed'),
   /** The web is searched for this. */
   topic: z.string().trim().max(300).default(''),
-  /** For the writer alone: it never goes into a search. */
+  /** For the planner and the writer, beside the topic. */
   note: z.string().trim().max(300).default(''),
   /** One for each press of the button. */
   requestKey: z.string().uuid(),

@@ -111,9 +111,13 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
   const http = createHistogram();
   const loop = monitorEventLoopDelay({ resolution: 20 });
   loop.enable();
-  let majorCollections = 0, pressureCollections = 0, gcMs = 0;
-  let external = { min: Infinity, max: 0 };
+  let majorCollections = 0, gcMs = 0;
   let heapAfterMajorGcMiB: number | null = null;
+  // Why a full clean-up began. V8 starts one when the heap has grown enough, or, however much room the heap has, when native
+  // memory (buffers, typed arrays) stands 64 MB above its lowest point since the last one. Both levels when marking began and
+  // after the clean-up tell which; the flag says that native memory asked before it ended.
+  const levels = () => { const now = getHeapStatistics(); return { heapMiB: Math.round(now.used_heap_size / 1048576), nativeMiB: Math.round(now.external_memory / 1048576) }; };
+  let majorGc: { began?: ReturnType<typeof levels>; ended?: ReturnType<typeof levels>; nativeAsked?: boolean } | null = null;
   let gc = 0,
     startup = 0,
     lastTimeouts = 0,
@@ -123,20 +127,16 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
     for (const entry of list.getEntries()) {
       gc = Math.max(gc, Math.round(entry.duration));
       gcMs += entry.duration;
-      if ((entry as { detail?: { kind: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) {
+      const detail = (entry as { detail?: { kind: number; flags?: number } }).detail;
+      if (detail?.kind === constants.NODE_PERFORMANCE_GC_INCREMENTAL) majorGc = { ...majorGc, began: levels() };
+      if (detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) {
         majorCollections++;
-        // V8 asks for these itself once 64 MB of native memory (buffers, typed arrays) came on top since the last one,
-        // however much room the heap has.
-        if (((entry as { detail?: { flags?: number } }).detail?.flags ?? 0) & constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY) pressureCollections++;
+        majorGc = { ...majorGc, ended: levels(), nativeAsked: Boolean((detail.flags ?? 0) & constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY) };
         heapAfterMajorGcMiB = Math.round(getHeapStatistics().used_heap_size / 1048576);
       }
     }
   });
   observer.observe({ entryTypes: ['gc'] });
-  setInterval(() => {
-    const now = getHeapStatistics().external_memory;
-    external = { min: Math.min(external.min, now), max: Math.max(external.max, now) };
-  }, 1_000).unref();
   let previous = readCpu();
   let scheduler = readScheduler();
   let cgroupPrev = readCgroupCpuStat();
@@ -193,19 +193,18 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
       logger.info({
         replica: id.slice(0, 8), windowMs: Math.round(now - lastSample),
         httpP99Ms: sample.http, requests: sample.n, loopMaxMs: max, steal,
-        thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections, pressureCollections,
+        thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
         heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
-        heapAfterMajorGcMiB,
-        externalMinMiB: Number.isFinite(external.min) ? Math.round(external.min / 1048576) : null,
-        externalMaxMiB: Math.round(external.max / 1048576),
+        heapAfterMajorGcMiB, majorGc,
+        nativeMiB: Math.round(heap.external_memory / 1048576),
         arrayBuffersMiB: Math.round(process.memoryUsage().arrayBuffers / 1048576),
         heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
         queue: sample.queue, timeouts: sample.timeouts,
       }, 'Replica latency sample');
       lastSample = now;
-      gcMs = majorCollections = pressureCollections = 0;
-      external = { min: Infinity, max: 0 };
+      gcMs = majorCollections = 0;
       heapAfterMajorGcMiB = null;
+      majorGc = null;
       lastTimeouts = p.timeouts;
       loop.reset();
       http.reset();

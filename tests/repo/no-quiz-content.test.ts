@@ -9,11 +9,11 @@ import { describe, expect, it } from 'vitest';
  */
 const ANSWER = /\bis_?correct\\?["']?\s?[:=]>?\s?\\?["']?true|\bcorrect_?(?:answer|option|index|idx)\\?["']?\s?:\s?(?:\\?["'[{]|\d)|\b(?:answer|solution)_?(?:index|idx)\\?["']?\s?:\s?\d|\b(?:accepted_?answers|display_?answer|answers?)\\?["']?\s?:\s?\\?["'[{]/gi;
 /** The short form of it. Score counters are written the same way, so it counts only beside questions. */
-const RIGHT = /\bcorrect\\?["']?\s?:\s?(?:\\?["']?true|\d)/gi;
+const RIGHT = /\bcorrect\\?["']?\s?:\s?(?:\\?["']?true|\\?["'][a-f]\\?["']|\d)/gi;
 /** The end of a sentence and the quote after it. A fixed length before it, so that no file is slow. */
 const QUESTION = /[^\n"`?]{14}[\p{L}\p{N}]\)?\?\\?(?:["`]|'(?!'))/gu;
 /** A field that holds a question's text, whether or not it ends in a question mark ("Name a club that ..."). Not one that code puts together. */
-const PROMPT = /\b(?:prompt|question|question_?text|clue)\\?["']?\s?:\s?(?:\{\s{0,40}\\?["']?en\\?["']?\s?:\s?)?\\?["'`](?!\\?["'`])(?=[^"`\n]{15})(?![^"`\n]{0,200}\$\{)/gi;
+const PROMPT = /\b(?:prompt|question|question_?text|clue)\\?["']?\s?:\s?(?:\{\s{0,40}\\?["']?[a-z]{2}\\?["']?\s?:\s?)?\\?["'`](?!\\?["'`])(?=[^"`\n]{15})(?![^"`\n]{0,200}\$\{)/gi;
 const STARRED_OPTION = /^\s{0,4}[A-F][).]\s.{1,300}\*\s*$/;
 const TABLE_HEAD = /^(?=(?:.*[,;\t])?"?(?:question|prompt)(?:_?(?:en|text))?"?[,;\t])(?=.*(?:correct|answer|solution))/i;
 const DATA_FILE = /\.(?:jsonl?|csv|tsv|txt|sql|md|ya?ml)$/i;
@@ -81,6 +81,7 @@ describe('no quiz content in a public repository', () => {
     ['scripts/orvel-day.json', JSON.stringify(many(7, (n) => ({ prompt: { en: `Name a player of Orvel in year ${n}` }, answers: ['Mirek', 'Varga'] })))],
     ['scripts/orvel-day-indented.json', JSON.stringify(many(7, (n) => ({ prompt: { en: `Name a player of Orvel in year ${n}` }, answers: ['Mirek', 'Varga'] })), null, 2)],
     ['scripts/orvel-options.json', JSON.stringify(many(4, (n) => ({ prompt: { en: `Name the captain of Orvel in year ${n}` }, options: [{ text: 'Mirek', correct: true }] })), null, 2)],
+    ['scripts/orvel-show.json', JSON.stringify(many(5, (n) => ({ prompt: { ka: `დაასახელეთ ორველის კაპიტანი, ${n}`, en: 'Name him' }, options: [{ id: 'a' }], correct: 'a' })), null, 2)],
     ['scripts/orvel-options.ts', many(4, (n) => `{ prompt: 'Name the captain of Orvel in year ${n}', options: [{ text: 'Mirek', correct: true }] },`).join('\n')],
     ['scripts/orvel-seed.ts', many(4, (n) => `{ prompt: 'Name the captain of Orvel in year ${n}', options: ['Mirek', 'Varga'], correct: 1 },`).join('\n')],
     ['scripts/orvel-clubs.json', JSON.stringify(many(15, (n) => ({ clue: `Orvel ${n}`, display_answer: { en: 'Mirek' } })))],

@@ -889,8 +889,6 @@ function getQuestionPromptOrFallback(row: QuestionContentRow, fallback: string, 
 // --- Pass Chain helpers -------------------------------------------------------
 type PassChainClub = { key: string; kind?: 'club' | 'manager'; en: string; ka?: string; es?: string; de?: string; id?: string; ar?: string; it?: string; fr?: string; el?: string };
 const PASS_CHAIN_UNIVERSE_TTL_MS = 10 * 60 * 1000;
-/** From here on the next pool is waited for: before it runs out for an attempt that has begun (twice the usual age). */
-const PASS_CHAIN_TOO_OLD_MS = 2 * PASS_CHAIN_UNIVERSE_TTL_MS - 60_000;
 interface PassChainUniverse {
   loadedAt: number;
   players: PassChainPlayerRow[];
@@ -902,9 +900,6 @@ interface PassChainUniverse {
 }
 let passChainUniverseCache: PassChainUniverse | null = null;
 let passChainUniverseLoading: Promise<PassChainUniverse> | null = null;
-/** Reads begun, and the one the held pool is from: a read that ends late never replaces a newer one. */
-let passChainReads = 0;
-let passChainHeldRead = 0;
 
 const PASS_CHAIN_GAP_DEDUPE_MS = 2 * 60_000;
 const passChainGapSeen = new Map<string, number>();
@@ -944,41 +939,22 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
 }
 
 async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Promise<PassChainUniverse> {
-  const held = passChainUniverseCache;
-  const age = held ? Date.now() - held.loadedAt : Infinity;
-  if (held && age < maxAgeMs) return held;
+  if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < maxAgeMs) return passChainUniverseCache;
   // One read for everybody who finds it too old at the same moment.
   passChainUniverseLoading ??= readPassChainUniverse().finally(() => { passChainUniverseLoading = null; });
-  // (Who asks for a newer one than players get, the check of a new puzzle, waits for it too.)
-  if (!held || age >= PASS_CHAIN_TOO_OLD_MS || maxAgeMs < PASS_CHAIN_UNIVERSE_TTL_MS) return passChainUniverseLoading;
-  // Nobody waits for the next one while this one is still good.
-  passChainUniverseLoading.catch((error: unknown) => logger.warn({ err: error }, 'Pass Chain: the pool was not read again'));
-  return held;
-}
-
-/** A puzzle can be newer than the held pool: when that lacks its players and is due to be read again, the next one is waited for. */
-async function passChainUniverseWith(holds: (pool: PassChainUniverse) => boolean, maxAgeMs?: number): Promise<PassChainUniverse> {
-  const held = await loadPassChainUniverse(maxAgeMs);
-  if (holds(held) || Date.now() - held.loadedAt < PASS_CHAIN_UNIVERSE_TTL_MS) return held;
-  // (Unless it just came.)
-  await loadPassChainUniverse();
-  return passChainUniverseLoading ?? passChainUniverseCache!;
+  return passChainUniverseLoading;
 }
 
 async function readPassChainUniverse(): Promise<PassChainUniverse> {
-  const read = ++passChainReads;
+  const readAt = Date.now();
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
   // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
   const twice = new Map((await recordsOfOneMan('Pass Chain', readPassChainUniverse)).flatMap((ids) => ids.map((id) => [id, ids] as const)));
-  const names = preparePassChainNames(players);
-  const held = passChainUniverseCache;
-  // Whoever waits for this pool (there is none, or a very old one) has a clock running: he is answered from it at once.
-  if (held && Date.now() - held.loadedAt < PASS_CHAIN_TOO_OLD_MS) await names;
-  else names.catch(() => undefined);
-  if (passChainUniverseCache && read < passChainHeldRead) return passChainUniverseCache;
-  passChainHeldRead = read;
+  await preparePassChainNames(players);
+  // A read that ends late never replaces a newer one.
+  if (passChainUniverseCache && passChainUniverseCache.loadedAt > readAt) return passChainUniverseCache;
   passChainUniverseCache = {
-    loadedAt: Date.now(),
+    loadedAt: readAt,
     players,
     byId: new Map(players.map((p) => [p.id, p])),
     byTm: new Map(players.map((p) => [p.tm_id, p])),
@@ -1417,7 +1393,7 @@ export const dailyChallengesService = {
     if (!question || question.type !== 'pass_chain') throw new NotFoundError('Puzzle not found');
     const payload = questionPayloadSchema.parse(question.payload);
     if (payload.type !== 'pass_chain') throw new NotFoundError('Puzzle not found');
-    const universe = await passChainUniverseWith((pool) => pool.byId.has(body.fromPlayerId) && pool.byTm.has(payload.target_tm_id));
+    const universe = await loadPassChainUniverse();
     const from = universe.byId.get(body.fromPlayerId);
     const target = universe.byTm.get(payload.target_tm_id);
     if (!from || !target) throw new NotFoundError('Puzzle not found');
@@ -1457,7 +1433,7 @@ export const dailyChallengesService = {
   /** The same judgement for a verified attempt: the chain's end and the target come from the attempt, not the browser. */
   async judgePassChainLink(input: { puzzleId: string; fromPlayerId: string; targetPlayerId: string; chain?: readonly string[]; text: string }, locale?: string) {
     // The caller warmed it before it took the lock of the attempt: one that expired since then is still good here.
-    const universe = await passChainUniverseWith((pool) => pool.byId.has(input.fromPlayerId) && pool.byId.has(input.targetPlayerId), 2 * PASS_CHAIN_UNIVERSE_TTL_MS);
+    const universe = await loadPassChainUniverse(2 * PASS_CHAIN_UNIVERSE_TTL_MS);
     const from = universe.byId.get(input.fromPlayerId);
     const target = universe.byId.get(input.targetPlayerId);
     if (!from || !target) throw new NotFoundError('Puzzle not found');

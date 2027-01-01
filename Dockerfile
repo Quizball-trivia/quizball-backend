@@ -1,5 +1,6 @@
 # Build stage
-FROM node:20-alpine AS builder
+# One exact version: the start command in railway.json uses a switch of this V8 that a later one may drop, and then no server starts.
+FROM node:24.24.0-alpine AS builder
 
 WORKDIR /app
 
@@ -29,7 +30,7 @@ RUN if [ "$RAILWAY_ENVIRONMENT_NAME" = "staging" ]; then \
     fi
 
 # Production stage
-FROM node:20-alpine AS production
+FROM node:24.24.0-alpine AS production
 
 WORKDIR /app
 

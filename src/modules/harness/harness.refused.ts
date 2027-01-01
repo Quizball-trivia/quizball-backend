@@ -104,7 +104,7 @@ const readAnswers = (where: And) => sql<AnswerRow[]>`
   FROM harness.refused_answers ${where}`;
 
 /** Of `a`: a person really has to judge it: found right or not clear, nobody's yet, and no program's to mend. (HQ's page has the same rule: needsPersonAnswers.) */
-const forPerson = () => sql`a.verdict <> 'wrong' AND a.state IN ('found', 'held') AND a.state_by IS NULL AND a.action !~* ${"is not in the games[’'] own list"} AND (btrim(a.owner) = '' OR btrim(a.owner) ~* '^(person|owner|human)$')`;
+export const forPerson = () => sql`a.verdict <> 'wrong' AND a.state IN ('found', 'held') AND a.state_by IS NULL AND a.action !~* ${"is not in the games[’'] own list"} AND (btrim(a.owner) = '' OR btrim(a.owner) ~* '^(person|owner|human)$')`;
 /** What a page that only decides shows of one: not how many players typed it. */
 export type WaitingRefused = Pick<RefusedAnswer, 'id' | 'game' | 'question' | 'answer' | 'verdict' | 'reason' | 'action' | 'state'>;
 const WAITING_SHOWN = 100;

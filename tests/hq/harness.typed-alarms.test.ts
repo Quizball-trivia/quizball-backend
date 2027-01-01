@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { checkSeatAlarm, noStepAlarm } from '../../src/modules/harness/harness.typed-alarms.js';
+import { checkSeatAlarm, noStepAlarm, readCheckSeat } from '../../src/modules/harness/harness.typed-alarms.js';
 
 const NOW = new Date('2030-01-02T10:00:00Z');
 const ge = (at: Date | string) => new Date(at).toISOString().slice(0, 16);
@@ -23,5 +23,12 @@ describe('alarms about what players type', () => {
     expect(alarm).toMatchObject({ key: 'seat:live-check', level: 'orange' });
     expect(alarm!.text).toBe('Live answer check: its account has used 80% of its 5 hours (new 2030-01-02T12:00) and 85% of its week (new 2030-01-08T00:00). When it is full, right answers that are not on a list do not count');
     expect(alarm!.plain).toBe(alarm!.text);
+  });
+
+  it('an account nobody knows yet is not an account with room', async () => {
+    const rows = (found: unknown[]) => (async () => found) as never;
+    await expect(readCheckSeat(rows([]), null)).rejects.toThrow(/not known/);
+    await expect(readCheckSeat(rows([]), 'moss-1')).rejects.toThrow(/not known/);
+    expect(await readCheckSeat(rows([{ windows: null }]), 'moss-1')).toEqual({});
   });
 });

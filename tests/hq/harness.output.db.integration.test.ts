@@ -67,14 +67,16 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       VALUES (${String(n).padStart(16, '0')}, '2099-03-01', 'moon-quiz', 'q', ${`a${n}`}, 1, ${verdict}, ${action}, ${owner}, ${state}, ${new Date(at)})`;
     const said = async () => (await one('pistas')).board.alarms.find((a) => a.key === 'no-step:refused-answers');
     await row(1, 'Spelling list', 'goes in tonight', '2099-03-01T00:00:00Z');
-    await row(2, 'person', 'whose name is it', '2099-03-01T00:00:00Z');
+    for (const [i, who] of ['person', 'Human', 'owner', ' '].entries()) await row(20 + i, who, 'whose name is it', '2099-03-01T00:00:00Z');
     await row(3, 'Answer hunter', 'find a source', '2099-03-10T00:00:00Z');
     await row(4, 'Answer hunter', '', '2099-03-01T00:00:00Z', 'right', 'rejected');
     await row(5, 'Answer hunter', '', '2099-03-01T00:00:00Z', 'wrong', 'rejected');
     expect(await said()).toBeUndefined();
     await row(6, 'Answer hunter', 'find a source', '2099-03-08T00:00:00Z');
+    // The page for a person leaves this one out: he cannot do anything about it.
+    await row(8, 'person', "X is not in the games' own list of footballers", '2099-03-09T00:00:00Z');
     await row(7, 'Spelling list', '', '2099-03-07T08:00:00Z');
-    expect(await said()).toMatchObject({ level: 'orange', text: 'Answers players typed: 2 right answers are still refused and nobody works on them, the oldest since 7 Mar 12:00' });
+    expect(await said()).toMatchObject({ level: 'orange', text: 'Answers players typed: 3 right answers are still refused and nobody works on them, the oldest since 7 Mar 12:00' });
   });
 
   it('Who Am I? stands still: drafts are dropped, and every job says it went well', async () => {

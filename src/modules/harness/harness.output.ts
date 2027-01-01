@@ -26,7 +26,7 @@ import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow } from './harness.runway.js';
 import { checkSeatAlarm, noStepAlarm, readCheckSeat, readNoStep } from './harness.typed-alarms.js';
-import { cardOfSeat } from '../open-answers/open-answers.seat.js';
+import { cardOfSeat, onSeat } from '../open-answers/open-answers.seat.js';
 import { dailyPoolAlarms, readDailyPoolHealth, type DailyPoolHealth } from './harness.daily-pool-health.js';
 import { trebleMen } from './harness.treble-men.js';
 import type { MovedMan, UnplacedMan } from './harness.treble-men.rules.js';
@@ -727,8 +727,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const weakDays = await read('weak-days', 'stored days with a weak puzzle', (tx) => readWeakDays(tx, today));
   const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
   const noStep = await read('no-step', 'the refused answers nobody works on', (tx) => readNoStep(tx, now));
-  const checkSeat = cardOfSeat();
-  const checkWindows = checkSeat ? await read('check-seat', 'the account of the live answer check', (tx) => readCheckSeat(tx, checkSeat)) : null;
+  const checkWindows = config.NODE_ENV === 'prod' && onSeat() ? await read('check-seat', 'the account of the live answer check', (tx) => readCheckSeat(tx, cardOfSeat())) : null;
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));

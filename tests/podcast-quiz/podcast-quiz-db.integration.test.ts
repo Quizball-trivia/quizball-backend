@@ -59,6 +59,19 @@ describe.skipIf(!url)('podcast quiz on real Postgres', () => {
   });
   afterAll(async () => { await db.sql?.end(); });
 
+  it('deals from the questions stored when the attempt starts, not from an earlier read', async () => {
+    const [a] = users as [string];
+    const { podcastQuizRepo: repo } = await import('../../src/modules/podcast-quiz/podcast-quiz.repo.js');
+    const { createPodcastQuizService } = await import('../../src/modules/podcast-quiz/podcast-quiz.service.js');
+    const swapped = { ...quiz, questions: [{ ...quiz.questions[1]!, id: 'q9', prompt: 'ახალი' }] };
+    const racing = createPodcastQuizService({
+      // The reload lands between the first look at the quiz and the start of the attempt.
+      repo: { ...repo, withTx: async (fn) => { await store(db.sql as never, swapped, true); return repo.withTx(fn); } },
+      cachedShares: (_slug, load) => load(),
+    });
+    expect(await racing.question('test', a, 0)).toMatchObject({ prompt: 'ახალი', total: 1 });
+  });
+
   it('is one attempt: each question once, in order, with the result at once', async () => {
     const [a] = users as [string];
     expect((await service.overview('test', a)).you).toBeNull();

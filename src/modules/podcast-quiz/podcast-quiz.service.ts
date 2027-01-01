@@ -18,8 +18,8 @@ type Share = { index: number; answered: number; right: number };
 interface Deps { repo: PodcastQuizRepo; cachedShares: (slug: string, load: () => Promise<Share[]>) => Promise<Share[]> }
 
 export function createPodcastQuizService({ repo, cachedShares }: Deps) {
-  async function quizOf(slug: string): Promise<QuizRow> {
-    const quiz = await repo.openQuiz(slug);
+  async function quizOf(slug: string, tx?: Parameters<PodcastQuizRepo['openQuiz']>[1]): Promise<QuizRow> {
+    const quiz = await repo.openQuiz(slug, tx);
     if (!quiz) throw new NotFoundError('No such quiz');
     return quiz;
   }
@@ -47,9 +47,11 @@ export function createPodcastQuizService({ repo, cachedShares }: Deps) {
 
     /** Opens the player's next question, or returns the one already open with the time it has left. */
     async question(slug: string, userId: string, index: number): Promise<PodcastQuizQuestionView> {
-      const quiz = await quizOf(slug);
+      await quizOf(slug);
       return repo.withTx(async (tx) => {
         if (index === 0) await repo.createRun(tx, slug, userId);
+        // Read only now: from the first run on, a reload can no longer swap the questions.
+        const quiz = await quizOf(slug, tx);
         const run = await repo.lockRun(tx, slug, userId);
         const q = quiz.questions[index];
         if (!run || !q || run.done || run.answers.length !== index) throw new ConflictError('That is not your next question');

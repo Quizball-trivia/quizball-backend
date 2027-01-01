@@ -46,6 +46,7 @@ scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts
 !scripts/wl-show-pack-load.ts
+!scripts/podcast-quiz-load.ts
 !scripts/wl-show-pack-from-bank.ts
 # One-off Table Derby counts backfill (counts only, no secrets).
 !scripts/partner-stats-backfill.ts

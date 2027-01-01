@@ -27,8 +27,8 @@ export const podcastQuizRepo = {
     return sql.begin((tx) => fn(tx)) as Promise<T>;
   },
 
-  async openQuiz(slug: string): Promise<QuizRow | null> {
-    const [row] = await sql<QuizRow[]>`SELECT slug, title, questions FROM podcast_quizzes WHERE slug = ${slug} AND is_open`;
+  async openQuiz(slug: string, tx?: TransactionSql): Promise<QuizRow | null> {
+    const [row] = await exec(tx)<QuizRow[]>`SELECT slug, title, questions FROM podcast_quizzes WHERE slug = ${slug} AND is_open`;
     return row ?? null;
   },
 

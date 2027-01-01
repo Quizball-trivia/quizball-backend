@@ -185,6 +185,11 @@ export async function seedDays(sql: Sql, days: ReadonlyArray<{ day: string; numb
     const ledger = await lockAndReadLedger(tx);
     await tx`LOCK TABLE tenable_days IN SHARE ROW EXCLUSIVE MODE`;
     await checkPlayable(tx, days.map((d) => d.list));
+    // A list of a country's own day is used up, whatever the ledger says of it: its answers are public once that day is over.
+    const theirs = await tx<Array<{ id: string }>>`
+      SELECT DISTINCT content->>'id' AS id FROM daily_country_days
+       WHERE game = 'tenable' AND (content->>'id' = ANY(${tx.array(days.map((d) => d.list.id))}::text[]) OR content->>'topicKey' = ANY(${tx.array(days.map((d) => d.list.topicKey))}::text[]))`;
+    if (theirs.length > 0) throw new Error(`${theirs.length} list(s) are on a country's own day; nothing written:\n${theirs.slice(0, 20).map((t) => t.id).join('\n')}`);
     const overlaps = overlapFailures(days.map((d) => ({ ...d.list, day: d.day })), 'day', ledger);
     if (overlaps.length > 0) throw new Error(`${overlaps.length} overlap(s); nothing written:\n${overlaps.slice(0, 20).join('\n')}`);
     const stored = new Map((await tx<Array<{ day: string; contentVersion: string }>>`SELECT day::text AS day, content_version AS "contentVersion" FROM tenable_days`).map((r) => [r.day, Number(r.contentVersion)]));

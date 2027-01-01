@@ -156,12 +156,14 @@ Tic Tac Toe holds here (one run a day, whole day the country's, guests only the 
 
 - **As hard as the world's list of that Wednesday** (easy, medium or hard), because the season cup adds both up. When no list of that level is left the country
   has the world's day that week.
-- **None for a country with fewer than four weeks of lists**, counting those already on its coming days. The lists are the ones that wait in HQ for the world's days; a country
+- **None for a country with fewer than four weeks of lists**, counting those already on its coming days. It is counted before the lists are chosen and once more when they are stored. The lists are the ones that wait in HQ for the world's days; a country
   uses them up like the world does, so no day and no room ever has them again. Counted on production on 1 January 2027, unused: England/Scotland 34 and more, Germany 14,
   Netherlands 10, France 7, Spain 5, Italy 4, **Turkey 3, Portugal 2, Argentina, Brazil and Georgia none**: these five get no day until lists are added.
 - The world's days still draw from the same lists. A country with few of them can lose its days that way; HQ's table of days per country shows it.
 - `local-content.game.tenable.cup`: the owner's word, as for Played for Both: `"counts"` or `"apart"`, for a whole season, and without it the game cannot be switched on.
 - A correction of the world's list by its seed command leaves a country's runs alone, with their place and rewards.
+- If the world's list of an open Wednesday is corrected to an easier or harder one, nobody new starts the country's; who has begun goes on.
+- The seed command refuses a list that is on a country's day.
 - Mistakes correct themselves in the same way: a list that was corrected, taken out or called bad in HQ since, or that players reported and both checkers call wrong. Its wrong days count
   against the same `hurt.most` of a night.
 - The Day Judge reads each list before it is stored (its reading is called `tenable:tr`).

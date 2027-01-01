@@ -28,8 +28,10 @@ export interface WeekGame {
   world(tx: Db, from: string, to: string): Promise<WorldBeside[]>;
   /** Pure: whether a stored day still has the level of the world's. */
   fits(content: object, world: WorldBeside): boolean;
-  /** Days for these dates, nearest first; fewer when nothing good is left. Long work: no transaction is open. `ahead`: how many of its days are stored already. */
-  rows(market: string, days: readonly WorldBeside[], more: { today: string; avoid: ReadonlySet<string>; kept: NonNullable<NextStep['make']>['kept']; ahead: number }): Promise<MadeDay[]>;
+  /** Days for these dates, nearest first; fewer when nothing good is left. Long work: no transaction is open. */
+  rows(market: string, days: readonly WorldBeside[], more: { today: string; avoid: ReadonlySet<string>; kept: NonNullable<NextStep['make']>['kept'] }): Promise<MadeDay[]>;
+  /** Whether the country has enough for days of its own at all. Asked before they are made, and again in the transaction that stores them. `ahead`: how many of its days are stored already. */
+  enough?(db: Db, market: string, ahead: number): Promise<boolean>;
   /** The days that may not be stored any more, read under the lock. */
   spoilt?(tx: Db, rows: readonly MadeDay[]): Promise<ReadonlySet<string>>;
   /** What else is written with a day. */
@@ -64,7 +66,10 @@ export function createWeekFiller(g: WeekGame) {
   }
 
   /** The dates that need a day, and how many are there. One whose world's day has another level by now is dropped and made anew. */
-  async function look(tx: Db, market: string, today: string, ahead: number): Promise<{ missing: WorldBeside[]; ahead: number }> {
+  async function look(tx: Db, market: string, since: string, ahead: number): Promise<{ missing: WorldBeside[]; ahead: number }> {
+    // Read after the lock, which can have been waited for past midnight: a day that has begun gets none any more.
+    const [clock] = await tx<Array<{ day: string }>>`SELECT (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date::text AS day`;
+    const today = clock!.day > since ? clock!.day : since;
     const world = (await g.world(tx, addDays(today, 1), addDays(today, ahead))).filter((w) => isWeekday(w.day, g.weekday));
     const stored = await tx<Array<{ day: string; content: object; out: boolean }>>`
       SELECT day::text AS day, content, out_at IS NOT NULL AS out FROM daily_country_days WHERE game = ${g.game} AND market = ${market} AND day > ${today}::date FOR UPDATE`;
@@ -83,13 +88,16 @@ export function createWeekFiller(g: WeekGame) {
     return { missing, ahead: there };
   }
 
-  async function put(tx: Db, market: string, rows: readonly MadeDay[], world: readonly WorldBeside[], by: string): Promise<string[]> {
+  async function put(tx: Db, market: string, rows: readonly MadeDay[], { missing: world, ahead }: { missing: readonly WorldBeside[]; ahead: number }, by: string): Promise<string[]> {
     const added: string[] = [];
+    // Counted again: something can have been used up or called bad while these were made and read.
+    if (rows.length > 0 && g.enough && !(await g.enough(tx, market, ahead))) return added;
     for (const r of rows) {
       const beside = world.find((w) => w.day === r.day);
       if (!beside || !g.fits(r.content, beside)) continue;
       const [ok] = await tx`
-        INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES (${g.game}, ${market}, ${r.day}::date, ${r.number}, ${r.contentVersion}, ${tx.json(r.content as never)})
+        INSERT INTO daily_country_days (game, market, day, number, content_version, content)
+        SELECT ${g.game}, ${market}, ${r.day}::date, ${r.number}, ${r.contentVersion}, ${tx.json(r.content as never)} WHERE ${r.day}::date > (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date
         ON CONFLICT DO NOTHING RETURNING 1`;
       if (!ok) continue;
       await g.stored?.(tx, market, r);
@@ -117,12 +125,12 @@ export function createWeekFiller(g: WeekGame) {
       if (!on.judge) return { added: [], make: { days: missing, avoid: await avoid(), kept: new Map(), seen: '', ahead } };
       const next = await nextStep(tx, reading, judgeOf(market), missing.map((w) => w.day), today);
       const make = next.make && { ...next.make, avoid: await avoid(next.make.avoid), days: missing.filter((w) => next.make!.days.includes(w.day)), ahead };
-      return { added: await put(tx, market, next.store, missing, by), make };
+      return { added: await put(tx, market, next.store, { missing, ahead }, by), make };
     }) as { added: string[]; make: (Omit<NonNullable<NextStep['make']>, 'days'> & { days: WorldBeside[]; ahead: number }) | null };
     if (!plan.make || (by === SCHEDULE && now.getTime() < (restsUntil.get(market) ?? 0))) return plan.added;
 
     const { make } = plan;
-    const rows = await g.rows(market, make.days, { today, avoid: make.avoid, kept: make.kept, ahead: make.ahead });
+    const rows = g.enough && !(await g.enough(sql, market, make.ahead)) ? [] : await g.rows(market, make.days, { today, avoid: make.avoid, kept: make.kept });
     if (rows.length < make.days.length) restsUntil.set(market, Date.parse(`${addDays(today, 1)}T03:00:00Z`));
     if (rows.length === 0) return plan.added;
     const items: JudgedItem[][] = g.judged ? await g.maker.items!(sql, rows) : [];
@@ -131,14 +139,14 @@ export function createWeekFiller(g: WeekGame) {
       await lock(tx);
       const on = await allowed(tx, market);
       if (!on) return [];
-      const { missing } = await look(tx, market, today, on.ahead);
+      const { missing, ahead } = await look(tx, market, today, on.ahead);
       // Somebody made some of them meanwhile: the next round goes on from there.
       if (rows.some((r) => !missing.some((w) => w.day === r.day))) return [];
       const spoilt = await g.spoilt?.(tx, rows);
       const good = rows.map((row, i) => ({ row, items: items[i] ?? [] })).filter(({ row }) => !spoilt?.has(row.day));
       if (good.length === 0) return [];
       const ready = on.judge ? await handToJudge(tx, reading, today, good.map((x) => x.row), good.map((x) => x.items), make, { input: { game: g.game, market } }) : good.map((x) => x.row);
-      return put(tx, market, ready, missing, by);
+      return put(tx, market, ready, { missing, ahead }, by);
     }) as string[];
     return [...plan.added, ...more];
   }

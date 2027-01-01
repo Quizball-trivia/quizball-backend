@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { AppError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
-import { sql } from '../../db/index.js';
+import { sql, type TransactionSql } from '../../db/index.js';
 import { countryDailySwitches } from './daily.countries.settings.js';
 import { createDailyContentStore } from './daily.content.js';
 import type { DailyPlayer, DailyScopes } from './daily.repo.js';
@@ -20,6 +20,26 @@ export const COUNTRY_DAYS = 'daily_country_days';
 
 /** Whose day a shared link opens: a code of public.markets, or 'world'. One that has no such day is as none. */
 export const countrySchema = z.string().regex(/^[a-z]{2,8}$/).optional().catch(undefined);
+
+/**
+ * A country's repo of a game whose whole day is the country's: it was made as hard as the world's day of that date, so it is as good as taken out
+ * once that one is another. Asked where the run is written, under the day's lock; who has begun goes on. `world`, `own`: what makes the two alike, as SQL of the world's row
+ * `w` and the country's row `d`. Fixed text of the game, never input.
+ */
+export function whileAlike<Repo extends { takenOut?(tx: TransactionSql, day: string): Promise<boolean> }>(
+  { game, market, worldDays, world, own }: { game: string; market: string; worldDays: string; world: string; own: string }, repo: Repo,
+): Repo {
+  return {
+    ...repo,
+    async takenOut(tx: TransactionSql, day: string) {
+      if (await repo.takenOut!(tx, day)) return true;
+      const q = tx as unknown as typeof sql;
+      // Held like the country's: a correction of the world's day is before this start or after it.
+      const alike = await q`SELECT 1 FROM ${q.unsafe(worldDays)} w JOIN ${q.unsafe(COUNTRY_DAYS)} d ON d.day = w.day AND d.game = ${game} AND d.market = ${market} WHERE w.day = ${day} AND ${q.unsafe(world)} = ${q.unsafe(own)} FOR SHARE OF w`;
+      return alike.length === 0;
+    },
+  };
+}
 
 /** The part of the shared days table and of the game's runs that belongs to one country. */
 export const countryScope = (game: string, market: string): DailyScopes => ({ runs: { market }, days: { game, market } });

@@ -104,6 +104,7 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
   /** Until when it is known that no country ever had a day (`everHad`); and that one had. */
   let never = 0;
   let had = false;
+  let looking: Promise<boolean> | null = null;
   /** The countries that are on for this game, as this server knows it. */
   const marketsOn = (): ReadonlySet<string> => {
     const { games, markets } = countryDailySwitches.known();
@@ -177,12 +178,14 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
   async function everHad(): Promise<boolean> {
     if (had || on()) return true;
     if (never > Date.now()) return false;
-    // Unreadable: then it is not known, and what hangs on it is looked up.
-    const rows = await sql<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM daily_country_days WHERE game = ${config.game}) AS yes`.catch(() => null);
-    if (!rows) return true;
-    had = rows[0]!.yes;
-    if (!had) never = Date.now() + NEVER_FOR_MS;
-    return had;
+    // One look for everybody who asks. Unreadable: then it is not known, and what hangs on it is looked up.
+    looking ??= sql<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM daily_country_days WHERE game = ${config.game}) AS yes`.then(([row]) => {
+      had = row!.yes;
+      if (!had) never = Date.now() + NEVER_FOR_MS;
+      return had;
+    }).catch(() => { never = 0; return true; }).finally(() => { looking = null; });
+    // It was no a moment ago: nobody waits for the next look.
+    return never > 0 ? false : looking;
   }
 
   /** A run's country never changes, so it is read once. */
@@ -333,7 +336,8 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
       const madeAnew = async (market: string, error: unknown) => market !== WORLD && changedMeanwhile(error) && (await ownVersion()) === undefined;
       const go = (market: string) => once(market).catch(async (error: unknown) => {
         if (!(await madeAnew(market, error))) throw error;
-        return once(market);
+        // It is another board now, and a member may have met this one online: asked again like the first time.
+        return once((await days.decide({ player, day, home, asked: country, forRun: true })).market);
       });
       const chosen = await days.decide({ player, day, home, asked: country, forRun: true });
       const market = chosen.market === WORLD || chosen.begun || await days.mayBegin() ? chosen.market : WORLD;
@@ -364,6 +368,11 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
     boards: () => game.world.boards(),
     /** Whose service a player's own run of a day is asked of. */
     ofPlayer: async (player: DailyPlayer, day: string): Promise<Service> => days.of((await days.begun(player, day)) ?? WORLD),
+    /** The same for a report, a favour from the player: when it cannot be read, the report is dropped and never the request. */
+    reportTo: (player: DailyPlayer, day: string): Promise<Service | null> => days.begun(player, day).then((market) => days.of(market ?? WORLD), (error: unknown) => {
+      logger.warn({ err: error, day }, 'Whose day a report was about could not be read');
+      return null;
+    }),
     /** Whose closed day a client asks for. (NotFoundError: see `named`.) */
     ofNamed: async (country: string | undefined, day: string): Promise<Service> => days.of((await days.named(country, day)) ?? WORLD),
     /**
@@ -373,7 +382,10 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
     async leaderboard(day: string | undefined, userId: string | null, { home, country }: { home: () => string | null; country?: string }): Promise<{ table: WithCountry<Table> & { small?: boolean }; everybody: boolean }> {
       const on = day ?? game.boardDay();
       const asked = await days.named(country, on);
-      const { market, looked } = asked !== null ? { market: asked, looked: false } : await days.decide({ player: userId ? { kind: 'member', userId } : null, day: on, home });
+      const player: DailyPlayer | null = userId ? { kind: 'member', userId } : null;
+      // Switched off since they began: their table is still that of their run.
+      const left = asked === null && player && !days.on() && await days.everHad() ? await days.begun(player, on) : null;
+      const { market, looked } = asked !== null ? { market: asked, looked: false } : left ? { market: left, looked: true } : await days.decide({ player, day: on, home });
       const table = named(await days.of(market).leaderboard(market === WORLD ? day : on, userId), market);
       return { table: table.country === undefined ? table : { ...table, small: market !== WORLD && table.players < TABLE_FROM }, everybody: !looked };
     },

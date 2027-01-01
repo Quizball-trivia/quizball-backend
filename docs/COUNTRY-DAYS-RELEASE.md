@@ -13,7 +13,7 @@ countries off first, but that takes their question games away too. One game at a
 
 | Step | Do | Look at, and go on only if |
 | --- | --- | --- |
-| 1 | The migrations `20261231390700` (guests) and `391000` to `391900`, in their order; the release runner does it. They wait at most two or three seconds for a lock; "lock timeout" means: run again. Not between 19:00 and 01:00 | Query A says `t` four times. Players go on starting dailies |
+| 1 | The migrations `20261231390700` (guests) and `20270102100000` to `20270102100900`, in their order; the release runner does it. They wait at most two or three seconds for a lock; "lock timeout" means: run again. Not between 19:00 and 01:00 | Query A says `t` four times. Players go on starting dailies |
 | 2 | Backend, everything switched off | `/health` is well. Start each of the four games once: as before, no country in the answer |
 | 3 | Wait until every older server is "Removed" on Railway (up to 30 minutes) | None is left. Not one switch before that |
 | 4 | Website | The four games open. A guest at a link to today is asked to sign in. Horserace in Arabic runs from the names to the left |
@@ -65,8 +65,8 @@ SELECT game, market, count(*) AS runs, count(*) FILTER (WHERE done) AS finished 
 2. One country in everything: `local-content.market.<code>.on` = `false`. It switches its question games off too.
 3. One wrong day: see "Take one day out".
 4. The website alone can go back at any time: an old one plays the countries' days, but shows the wrong table after a switch-off and shares links without the country.
-5. The backend: **after the first `true` only to versions that have `daily.countries.ts`.** Before it: back to the release before, then the rollback files, the newest first: `391800`, `391600`, `391500`, `391400`,
-   `391200`, `391000`, then the guests' `390700` with its own rule in LOCAL-QUESTIONS-RELEASE.md. They refuse while there is a run of a country's day.
+5. The backend: **after the first `true` only to versions that have `daily.countries.ts`.** Before it: back to the release before, then the rollback files, the newest first: the six files `20270102100800`, `100600`, `100500`, `100400`,
+   `100200`, `100000` (each is one transaction, and the release runner then runs its migrations again), then the guests' `20261231390700` with its own rule in LOCAL-QUESTIONS-RELEASE.md. They refuse while there is a run of a country's day.
 
 Built for: the daily Tic Tac Toe (a whole board), Played for Both (two of ten pairs), Top 10 (a whole list on Wednesdays) and Horserace (a whole race on Saturdays), each with a part of its own below. A player opens the same card and the same page. At the start the server gives the day of the
 player's country if there is one, else the world's. The run keeps it to the end, whatever is switched off or moved to meanwhile.

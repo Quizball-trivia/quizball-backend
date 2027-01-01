@@ -42,7 +42,7 @@ export const tenableDailyService = {
     days.byRun(runId, async (service, market) => named(await service.say(player, runId, version, text, pick), market)),
   giveUp: (player: DailyPlayer, runId: string, version: number): Promise<WithCountry<RunResponse>> =>
     days.byRun(runId, async (service, market) => named(await service.giveUp(player, runId, version), market)),
-  report: async (player: DailyPlayer, day: string, text: string): Promise<void> => (await front.ofPlayer(player, day)).report(player, day, text),
+  report: async (player: DailyPlayer, day: string, text: string): Promise<void> => (await front.reportTo(player, day))?.report(player, day, text),
   refused: async (player: DailyPlayer, day: string, text: string, orFinished = false) => (await front.ofPlayer(player, day)).refused(player, day, text, orFinished),
   current: front.current,
   boards: front.boards,

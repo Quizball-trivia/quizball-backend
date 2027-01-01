@@ -183,6 +183,18 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       // The page asks for the table of its run: that is the country's, not the world's the first player is in.
       const after = await table(before, { country: 'tr' });
       expect(after.body).toMatchObject({ country: 'tr', players: 1, me: { rank: 1 } });
+      // An older page names no country: it is still the table of the run.
+      expect((await table(before)).body).toMatchObject({ country: 'tr', players: 1, me: { rank: 1 } });
+      expect((await table(who)).body).not.toHaveProperty('country');
+    });
+
+    it('a report whose board cannot be read is dropped, and the request answered as always', async () => {
+      const id = await user('TR');
+      await start(as(id, 'TR'));
+      await db.sql`ALTER TABLE grid_daily_runs RENAME TO grid_daily_runs_away`;
+      const { gridDailyService } = await import('../../src/modules/grid-daily/grid-daily.countries.js');
+      try { await expect(gridDailyService.report({ kind: 'member', userId: id }, { day: TODAY, cellIndex: 0, text: 'Zorq' } as never)).resolves.toBeUndefined(); }
+      finally { await db.sql`ALTER TABLE grid_daily_runs_away RENAME TO grid_daily_runs`; }
     });
 
     it('a member by the profile, wherever they are; one without a country in it the world\'s', async () => {
@@ -221,6 +233,15 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect((await start(await member('TR'), { country: 'world' })).body.country).toBe('world');
       expect((await start(await member('TR'), { country: 'ge' })).body.country).toBe('tr');
       expect((await start(await member('TR'), { country: 'DROP TABLE' })).body.country).toBe('tr');
+    });
+
+    it('a complaint about a country\'s board is none about the world\'s square of that day', async () => {
+      const { resolveReported } = await import('../../src/modules/game-reports/game-reports.resolver.js');
+      const id = await user('TR');
+      const run = (await start(as(id, 'TR'))).body.run;
+      await move(as(id, 'TR'), 'kickoff', { runId: run.id, version: run.version });
+      const told = await resolveReported({ game: 'grid-daily', place: 'daily', context: TODAY, round: 0, kind: 'question_wrong' } as never, { kind: 'member', userId: id });
+      expect(told).toMatchObject({ item: { shelf: 'none', itemId: `daily:${TODAY}:tr:0` }, subject: `The board of TR of ${TODAY}` });
     });
 
     it('the world\'s for a member who met the country\'s online', async () => {
@@ -268,6 +289,12 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
         const { status, body } = await start(await member('TR'));
         expect([status, body.country]).toEqual([200, 'tr']);
         expect((await db.sql`SELECT content_version::int AS v FROM grid_daily_runs WHERE id = ${body.run.id}`)[0]!.v).toBe(901);
+        // Who met the new one online gets the world's, though this server still knew the old one when they asked.
+        const again = await board();
+        const met = await user('TR');
+        await write((tx) => tx`INSERT INTO football_grid_board_exposures (user_id, board_id, match_id) VALUES (${met}, ${again.id}, ${randomUUID()})`);
+        await change(again, 904);
+        expect((await start(as(met, 'TR'))).body.country).toBe('world');
         await change(boards.tr, 902);
         expect((await start(await member('TR'), { contentVersion: 101 })).body.country).toBe('tr');
         await change(anew, 903);
@@ -553,6 +580,14 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
     });
 
+    it('a reservation a dead run left behind goes back to online play, also when everything was switched off since', async () => {
+      const [held] = await many(1);
+      await storeCountry('tr', day(1), held!, 900, { reserved: 'zorq-dead' });
+      await switches({ on: false });
+      try { expect(await buildCountryGridDays('test')).toEqual({}); } finally { await switches({ on: true }); }
+      expect((await days()).map((d) => d.id)).not.toContain(held!.id);
+    });
+
     it('a board somebody switches off between the check and the publishing is not published', async () => {
       const [off, slow, ...boards] = await many(14);
       await storeCountry('tr', day(1), off!, 900, { reserved: 'zorq-dead' }); await storeCountry('tr', day(2), slow!, 901, { reserved: 'zorq-dead' });
@@ -707,7 +742,12 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
     const { default: connect } = await import('postgres');
     const own = connect(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
     try {
-      const run = async (path: string) => { const text = await file(path); await own.begin((tx) => tx.unsafe(text)); };
+      const run = async (path: string) => { const text = await file(path); 
+      if (!path.startsWith('rollbacks/')) { await own.begin((tx) => tx.unsafe(text)); return; }
+      // By hand, as in the release paper: a transaction of its own, and a second time it changes nothing.
+      await own.unsafe(text).catch(async (error) => { await own.unsafe('ROLLBACK'); throw error; });
+      await own.unsafe(text);
+    };
       await run('rollbacks/20270102100000_daily_boards_of_a_country_rollback.sql');
       expect(await own`SELECT 1 FROM information_schema.columns WHERE table_name = 'grid_daily_runs' AND column_name = 'market'`).toHaveLength(0);
       await run('migrations/20270102100000_daily_boards_of_a_country.sql');

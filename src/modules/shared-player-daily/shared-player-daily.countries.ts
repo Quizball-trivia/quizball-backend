@@ -34,7 +34,7 @@ export const homePairsSchema = z.object({
 export type HomePairs = z.infer<typeof homePairsSchema>;
 interface StoredHome { day: string; number: number; contentVersion: number; content: HomePairs }
 /** `home`: the places with a pair of the country. */
-type CountryDay = IndexedDay & { home: number[] };
+type CountryDay = IndexedDay & { home: number[]; /** The world's day is another one since: none of these pairs is found there any more. */ alone: boolean };
 
 /**
  * Pure: the country's day beside the world's day it was made beside, never beside another one. It can be started while that is the
@@ -46,7 +46,7 @@ export function composePairs({ day, number, contentVersion, content }: StoredHom
   // The names of one release judge the whole day.
   if (!theirs || theirs.release !== content.release) return null;
   const at = new Map(content.pairs.map((p) => [p.at, p.pair]));
-  return { day: { day, number, release: theirs.release, contentVersion, pairs: theirs.pairs.map((pair, i) => at.get(i) ?? pair), home: [...at.keys()].sort((a, b) => a - b) }, open };
+  return { day: { day, number, release: theirs.release, contentVersion, pairs: theirs.pairs.map((pair, i) => at.get(i) ?? pair), home: [...at.keys()].sort((a, b) => a - b), alone: !open }, open };
 }
 
 export const sharedPlayerCountries = createCountryDaily<StoredHome, IndexedDay, CountryDay, SharedPlayerService>({
@@ -78,7 +78,7 @@ export const sharedPlayerDailyService = {
     days.byRun(runId, async (service, market) => named(await service.next(player, runId, version), market)),
   answer: (player: DailyPlayer, runId: string, version: number, text: string): ReturnType<SharedPlayerService['answer']> =>
     days.byRun(runId, async (service, market) => named(await service.answer(player, runId, version, text), market)),
-  report: async (player: DailyPlayer, day: string, pair: number, text: string): Promise<void> => (await front.ofPlayer(player, day)).report(player, day, pair, text),
+  report: async (player: DailyPlayer, day: string, pair: number, text: string): Promise<void> => (await front.reportTo(player, day))?.report(player, day, pair, text),
   refused: async (player: DailyPlayer, day: string, pair: number, text: string) => (await front.ofPlayer(player, day)).refused(player, day, pair, text),
   current: front.current,
   boards: front.boards,
@@ -92,12 +92,13 @@ export const sharedPlayerDailyService = {
   },
 };
 
-/** The clubs of a pair of the player's own country ('a|b'), and null for one of the world's. */
-export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<{ market: string; clubs: string } | null> {
+/** The clubs of a pair that stands only in the day of the player's own country ('a|b'), and null for one of the world's. `own`: it is one of the country's pairs, not one of a world's day that was changed since. */
+export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<{ market: string; clubs: string; own: boolean } | null> {
   const market = await days.begun(player, day);
-  const own = market ? await days.day(market, day) : undefined;
-  const pair = own?.home.includes(place) ? own.pairs[place] : undefined;
-  return market && pair ? { market, clubs: [pair.a.key, pair.b.key].sort().join('|') } : null;
+  const theirs = market ? await days.day(market, day) : undefined;
+  const own = theirs?.home.includes(place) === true;
+  const pair = own || theirs?.alone ? theirs!.pairs[place] : undefined;
+  return market && pair ? { market, clubs: [pair.a.key, pair.b.key].sort().join('|'), own } : null;
 }
 
 const SETTLE_EVERY_MS = 30_000;

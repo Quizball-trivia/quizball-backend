@@ -267,7 +267,10 @@ async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; c
       FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p`;
   const countries = await ofCountryDays(tx, () => tx<ShownPair[]>`
     SELECT d.day::text AS day, p->'pair'->'a'->>'key' AS a, p->'pair'->'b'->>'key' AS b, ARRAY[p->'pair'->'accepted'->>0, p->'pair'->'accepted'->>1] AS stars, true AS home
-      FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player'`);
+      FROM daily_country_days d CROSS JOIN LATERAL (
+        SELECT p FROM jsonb_array_elements(d.content->'pairs') AS p
+        -- The world's day they stood in, once that was changed: a run begun before still asks those.
+        UNION ALL SELECT jsonb_build_object('pair', q) FROM jsonb_array_elements(d.content->'beside'->'pairs') AS q) AS e(p) WHERE d.game = 'shared-player'`);
   const shown = [...worlds, ...countries];
   const rooms = await tx<Array<{ a: string; b: string }>>`SELECT payload->'a'->>'key' AS a, payload->'b'->>'key' AS b FROM room_pool WHERE game = 'shared_player'`;
   const clubs = await tx<StoredClub[]>`
@@ -459,6 +462,6 @@ export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; c
 }
 
 export const SHARED_PLAYER: DayMaker = {
-  label: 'Played for Both', table: 'shared_player_days', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: (tx, rows) => pairItems(tx, rows), wrongNow: (tx, rows) => pairsWrongNow(tx, rows),
+  label: 'Played for Both', table: 'shared_player_days', countries: 'shared-player', column: 'pairs', ahead: 30, calendar: sharedPlayerCalendar, lock: WORDGAMES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'shared_player' }, rows: sharedPlayerRows, items: (tx, rows) => pairItems(tx, rows), wrongNow: (tx, rows) => pairsWrongNow(tx, rows),
   unfit: async (tx) => swapClash((await used(tx)).shown),
 };

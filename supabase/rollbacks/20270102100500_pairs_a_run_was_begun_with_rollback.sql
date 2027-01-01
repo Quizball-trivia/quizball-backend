@@ -1,10 +1,17 @@
 -- Undo of 20270102100500, only for a release that was never switched on: without it a run of a country's day loses its pairs when the
 -- world's day is changed. The function that keeps opened days goes back to 20270102100000.
+-- All or nothing, also by hand; run a second time it changes nothing. The release runner then knows that the migrations are to be run again.
+BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 DO $$
+DECLARE played boolean;
 BEGIN
-  IF EXISTS (SELECT 1 FROM public.shared_player_runs WHERE market <> '') THEN RAISE EXCEPTION 'Runs of a country''s day exist: keep this'; END IF;
+  -- (Without the column nothing of it is left to keep.)
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'shared_player_runs' AND column_name = 'market') THEN
+    EXECUTE $q$SELECT EXISTS (SELECT 1 FROM public.shared_player_runs WHERE market <> '')$q$ INTO played;
+    IF played THEN RAISE EXCEPTION 'Runs of a country''s day exist: keep this'; END IF;
+  END IF;
 END $$;
 DROP TRIGGER IF EXISTS shared_player_day_kept_beside ON public.shared_player_days;
 DROP FUNCTION IF EXISTS public.shared_player_day_kept_beside();
@@ -19,3 +26,9 @@ BEGIN
   IF begun THEN RAISE EXCEPTION 'The day % of % for % has opened and stays as it is; take it out instead', OLD.day, OLD.game, OLD.market; END IF;
   RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END;
 END $$;
+DO $$ BEGIN
+  IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
+    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270102100500');
+  END IF;
+END $$;
+COMMIT;

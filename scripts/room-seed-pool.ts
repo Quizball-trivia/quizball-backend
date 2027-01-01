@@ -211,7 +211,10 @@ async function main(): Promise<void> {
             const { a, b } = r.payload as { a?: { key?: unknown }; b?: { key?: unknown } };
             return typeof a?.key === 'string' && typeof b?.key === 'string' ? [clubPairKey(a.key, b.key)] : [];
           });
-          const countries = await ofCountryDays(tx, () => tx<Array<{ pair: unknown }>>`SELECT jsonb_array_elements(content->'pairs')->'pair' AS pair FROM daily_country_days WHERE game = 'shared-player'`);
+          const countries = await ofCountryDays(tx, () => tx<Array<{ pair: unknown }>>`
+            SELECT jsonb_array_elements(content->'pairs')->'pair' AS pair FROM daily_country_days WHERE game = 'shared-player'
+            -- The world's day they stood in, once that was changed: a run begun before still asks those.
+            UNION ALL SELECT jsonb_array_elements(content->'beside'->'pairs') FROM daily_country_days WHERE game = 'shared-player'`);
           const [{ n: inDaily }] = await tx<Array<{ n: number }>>`
             SELECT count(*)::int AS n FROM (SELECT jsonb_array_elements(pairs->'pairs') AS pair FROM shared_player_days UNION ALL SELECT jsonb_array_elements(${tx.json(countries.map((c) => c.pair) as never)}::jsonb)) AS p
             WHERE p.pair->>'id' = ANY(${tx.array(rows.map((r) => r.item_id))}::text[])

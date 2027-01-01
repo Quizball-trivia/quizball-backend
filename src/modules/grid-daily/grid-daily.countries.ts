@@ -49,7 +49,7 @@ export const gridDailyService = {
     days.byRun(runId, async (service, market) => named(await service.kickOff(player, runId, version), market)),
   finish: (player: Player, runId: string, version: number): Promise<WithCountry<RunResponse>> =>
     days.byRun(runId, async (service, market) => named(await service.finish(player, runId, version), market)),
-  report: async (player: Player, input: ReportRequest): Promise<void> => (await front.ofPlayer(player, input.day)).report(player, input),
+  report: async (player: Player, input: ReportRequest): Promise<void> => (await front.reportTo(player, input.day))?.report(player, input),
   refused: async (player: Player, input: { day: string; cellIndex: number; text: string }) => (await front.ofPlayer(player, input.day)).refused(player, input),
   current: front.current,
   boards: front.boards,

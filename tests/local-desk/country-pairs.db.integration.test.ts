@@ -337,6 +337,28 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       } finally { batch.release(); await own.end(); }
     });
 
+    it('a reading of the world\'s days that was begun before a country got its pairs is not stored as it is', async () => {
+      const { seenNow } = await import('../../src/modules/harness/harness.days.judge.js');
+      const { SHARED_PLAYER } = await import('../../src/modules/harness/harness.days.pairs.js');
+      const seen = (maker: object) => seenNow(sql as never, maker as never);
+      const plain = { table: SHARED_PLAYER.table, rooms: SHARED_PLAYER.rooms };
+      // Without a country's day it is what it was before there were any, so a reading from before the release goes on.
+      const before = await seen(SHARED_PLAYER);
+      expect(before).toBe(await seen(plain));
+      await build();
+      expect(await seen(plain)).toBe(before);
+      expect(await seen(SHARED_PLAYER)).not.toBe(before);
+    });
+
+    it('the same name refused in two countries\' pairs of one place is two answers to read', async () => {
+      const { playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
+      await sql`INSERT INTO game_reports (game, place, context, round, kind, typed, subject, locale) VALUES ('shared-player', 'daily', '2027-03-02', 0, 'answer_right', 'Zorq Name', 'a|b', 'es'), ('shared-player', 'daily', '2027-03-02', 0, 'answer_right', 'zorq name', 'c|d', 'tr'), ('shared-player', 'daily', '2027-03-02', 0, 'answer_right', 'Zorq Name', 'a|b', 'es')`;
+      try {
+        const { answers } = await playerReports.answers(50);
+        expect(answers.filter((a) => /zorq name/i.test(a.typed)).map((a) => [a.subject, a.ids.length]).sort()).toEqual([['a|b', 2], ['c|d', 1]]);
+      } finally { await sql`DELETE FROM game_reports WHERE typed ILIKE 'zorq name'`; }
+    });
+
     it('the seed command keeps a country\'s pair away from the world\'s days around it', async () => {
       await build();
       const [home] = await homes();
@@ -599,6 +621,10 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       try {
         await pair(0);
         await correct(sql);
+        // The pairs they still have are no free ones for anybody, and a report about one of them is about that one.
+        const { pairsNow } = await import('../../src/modules/harness/harness.days.pairs.js');
+        const shown = (await pairsNow(sql as never, TODAY)).shown.filter((s) => s.home && s.day === TODAY).map((s) => `${s.a}|${s.b}`);
+        expect(shown).toEqual(expect.arrayContaining(today.pairs.map((p) => `${p.a.key}|${p.b.key}`)));
         // Nothing here has read it again yet.
         const late = await start(await member('ES'));
         expect([late.status, late.body.country]).toEqual([200, 'world']);
@@ -607,6 +633,9 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
         for (let i = 3; i < 10; i += 1) await pair(i);
         expect(seen).toEqual(mine.pairs.map((p) => p.a.key));
         expect(body).toMatchObject({ country: 'es', state: { done: true, score: 10, ranked: true, rank: 1 } });
+        const { homePairOf } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
+        const [run] = await sql<Array<{ user_id: string }>>`SELECT user_id FROM shared_player_runs WHERE id = ${body.run.id}`;
+        expect(await homePairOf({ kind: 'member', userId: run!.user_id }, TODAY, 4)).toEqual({ market: 'es', own: false, clubs: [mine.pairs[4]!.a.key, mine.pairs[4]!.b.key].sort().join('|') });
         // The filler does not touch a day that has opened, and nobody else gets it.
         await policy('days.shared-player.store', true);
         await buildCountryPairs('test');
@@ -780,7 +809,7 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       await start(as(id, 'ES'));
       const player = { kind: 'member' as const, userId: id };
       const pairKey = (p: Pack['pairs'][number]) => [p.a.key, p.b.key].sort().join('|');
-      expect(await homePairOf(player, TODAY, 0)).toEqual({ market: 'es', clubs: pairKey(home.pairs[0]!.pair) });
+      expect(await homePairOf(player, TODAY, 0)).toEqual({ market: 'es', clubs: pairKey(home.pairs[0]!.pair), own: true });
       expect(await homePairOf(player, TODAY, 1)).toBeNull();
       const gap = async (key: string, typed: string) => {
         const [g] = await sql<Array<{ id: string }>>`INSERT INTO content_gaps (game, mode, board_key, context_fp, norm, verdict) VALUES ('shared_player', 'daily', ${key}, 'x', ${typed}, 'miss') RETURNING id`;
@@ -886,7 +915,12 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
 
   it('the migration can be taken back while nobody has played, and run again', async () => {
     const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
-    const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text_)); };
+    const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); 
+      if (!path.startsWith('rollbacks/')) { await own.begin((tx) => tx.unsafe(text_)); return; }
+      // By hand, as in the release paper: a transaction of its own, and a second time it changes nothing.
+      await own.unsafe(text_).catch(async (error) => { await own.unsafe('ROLLBACK'); throw error; });
+      await own.unsafe(text_);
+    };
     try {
       await own`UPDATE shared_player_runs SET market = 'es' WHERE id = (SELECT id FROM shared_player_runs LIMIT 1)`;
       for (const f of ['20270102100500_pairs_a_run_was_begun_with', '20270102100200_pairs_of_a_country']) await expect(run(`rollbacks/${f}_rollback.sql`)).rejects.toThrow(/keep this/);

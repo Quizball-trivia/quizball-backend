@@ -121,9 +121,13 @@ async function settle(token: string, now: Date): Promise<{ published: Array<{ ma
 
 /** Adds the missing days of the countries. Returns how many each got. A stored day is changed only when its board turned out wrong. */
 export async function buildCountryGridDays(by: string, now: Date = new Date()): Promise<Record<string, number>> {
-  // Nothing switched on: not even a look at the days.
   const switches = await countryDailySwitches.get();
-  if (!switches.games.has(GRID_DAILY_GAME) || switches.markets.size === 0) return {};
+  if (!switches.games.has(GRID_DAILY_GAME) || switches.markets.size === 0) {
+    // Nothing is made. Only what a run that died had reserved goes back to online play. (Unreadable: the next round looks again.)
+    const [left] = await sql`SELECT 1 FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND jsonb_exists(content, 'reserved') LIMIT 1`.catch(() => []);
+    if (left) await settle(randomUUID(), now);
+    return {};
+  }
   await dropWrong();
   await assertSeesAll();
   const token = randomUUID();

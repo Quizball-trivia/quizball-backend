@@ -5,7 +5,7 @@ import { releaseDay } from '../daily/daily.calendar.js';
 import type { DailyPlayer } from '../daily/daily.repo.js';
 import { darts501DailyService } from '../darts501-daily/darts501-daily.service.js';
 import { normalizeTyped } from '../footballers/footballers.text.js';
-import { gridDailyService } from '../grid-daily/grid-daily.countries.js';
+import { gridDailyCountries, gridDailyService } from '../grid-daily/grid-daily.countries.js';
 import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
 import { newGameKeys } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';
@@ -15,7 +15,7 @@ import { footballRaceCountries } from '../football-race/football-race.countries.
 import { homePairOf, sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.countries.js';
 import { tenableCountries, tenableDailyService } from '../tenable-daily/tenable-daily.countries.js';
 import { countryItemId } from '../harness/harness.days.out.js';
-import type { GameReportBody } from './game-reports.schemas.js';
+import { NO_ITEM, type GameReportBody } from './game-reports.schemas.js';
 
 /** An item as HQ files it: the shelf and the id on it (harness.game-shelves.ts). */
 export interface ReportedItem { game: string; shelf: string; itemId: string; version: string | null }
@@ -112,15 +112,22 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   // A pair of the player's country is an item of its own, and the report says which clubs it is about. A refused answer goes by the
   // clubs alone: the check of those knows only the places of the world's day.
   const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round) : null;
-  if (home) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market: home.market, day }, round!), run.version)), subject: home.clubs, checked: claim !== undefined };
+  // (One of a world's day that was changed since stands nowhere as an item any more: the clubs say what it was.)
+  if (home) return { ...(kind === 'answer_right' ? NOTHING : home.own ? itemOf(game, 'days', countryItemId({ market: home.market, day }, round!), run.version) : ofCountry(game, home.market, day, round)), subject: home.clubs, checked: claim !== undefined };
   // HQ keeps no race as an item: the report says at least whose race it was.
   const race = game === 'football-race' ? await footballRaceCountries.begun(player, day) : null;
-  if (race) return { ...NOTHING, subject: `The race of ${race.toUpperCase()} of ${day}` };
+  if (race) return { ...ofCountry(game, race, day, round), subject: `The race of ${race.toUpperCase()} of ${day}` };
+  // Nor a board of Tic Tac Toe.
+  const board = game === 'grid-daily' && kind !== 'answer_right' ? await gridDailyCountries.begun(player, day) : null;
+  if (board) return { ...ofCountry(game, board, day, round), subject: `The board of ${board.toUpperCase()} of ${day}` };
   // A country's own list is an item of its own too.
   const market = game === 'tenable' ? await tenableCountries.begun(player, day) : null;
-  if (market) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market, day }, 0), run.version)), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
+  if (market) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market, day }, 0), run.version)), subject: claim?.refusal.subject ?? `The list of ${market.toUpperCase()} of ${day}`, checked: claim !== undefined };
   return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
 }
+
+/** What HQ keeps as no item is told apart by its country all the same: two countries' boards of one day are two things to read. */
+const ofCountry = (game: string, market: string, day: string, round: number | undefined): Resolved => itemOf(game, NO_ITEM, `daily:${day}:${market}${round === undefined ? '' : `:${round}`}`);
 
 async function dayItem(game: string, day: string, round: number | undefined, run: Run): Promise<Resolved> {
   if (DAYS_DRAWN.has(game)) return NOTHING;

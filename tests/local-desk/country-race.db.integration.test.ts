@@ -410,7 +410,12 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
 
   it('the migration can be taken back while nobody has played, and run again', async () => {
     const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
-    const run = async (path: string) => { const text = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text)); };
+    const run = async (path: string) => { const text = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); 
+      if (!path.startsWith('rollbacks/')) { await own.begin((tx) => tx.unsafe(text)); return; }
+      // By hand, as in the release paper: a transaction of its own, and a second time it changes nothing.
+      await own.unsafe(text).catch(async (error) => { await own.unsafe('ROLLBACK'); throw error; });
+      await own.unsafe(text);
+    };
     try {
       await own`UPDATE football_race_runs SET market = 'tr' WHERE id = (SELECT id FROM football_race_runs LIMIT 1)`;
       await expect(run('rollbacks/20270102100800_race_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);

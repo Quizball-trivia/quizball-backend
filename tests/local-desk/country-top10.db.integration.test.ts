@@ -439,7 +439,12 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
 
   it('the migration can be taken back while nobody has played, and run again', async () => {
     const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
-    const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text_)); };
+    const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); 
+      if (!path.startsWith('rollbacks/')) { await own.begin((tx) => tx.unsafe(text_)); return; }
+      // By hand, as in the release paper: a transaction of its own, and a second time it changes nothing.
+      await own.unsafe(text_).catch(async (error) => { await own.unsafe('ROLLBACK'); throw error; });
+      await own.unsafe(text_);
+    };
     try {
       await own`UPDATE tenable_runs SET market = 'tr' WHERE id = (SELECT id FROM tenable_runs LIMIT 1)`;
       await expect(run('rollbacks/20270102100600_top10_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);

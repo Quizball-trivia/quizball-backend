@@ -197,10 +197,12 @@ const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const roomsSeen = (maker: Pick<DayMaker, 'rooms'>): string => `(SELECT count(*) || ':' || max(updated_at) FROM public.${maker.rooms.table} WHERE game = $1${maker.rooms.table === 'duel_pool' ? ' AND day_part IS NULL' : ''})`;
 /** What a new day must not repeat, as it is now: the stored days and what the rooms ask, but for rounds they took from past days. */
-export async function seenNow(tx: Db, maker: Pick<DayMaker, 'table' | 'rooms'>): Promise<string> {
+export async function seenNow(tx: Db, maker: Pick<DayMaker, 'table' | 'rooms' | 'countries'>): Promise<string> {
   const [row] = await tx.unsafe<Array<{ seen: string }>>(`
     SELECT md5(concat_ws('|', (SELECT string_agg(day || ':' || content_version, ',' ORDER BY day) FROM public.${maker.table}),
-      ${roomsSeen(maker)})) AS seen`, [maker.rooms.game]);
+      ${roomsSeen(maker)}${maker.countries ? `,
+      -- Nothing as long as no country has a day, so a reading from before there were any is still the same.
+      (SELECT string_agg(market || day || ':' || content_version, ',' ORDER BY market, day) FROM public.daily_country_days WHERE game = '${maker.countries}')` : ''})) AS seen`, [maker.rooms.game]);
   return row!.seen;
 }
 /** Only what the rooms ask. */

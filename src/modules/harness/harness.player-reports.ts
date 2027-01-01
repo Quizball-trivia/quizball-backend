@@ -4,7 +4,7 @@ import { NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { keptText } from '../game-reports/game-reports.service.js';
-import { COMMENT_MAX, TYPED_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
+import { COMMENT_MAX, NO_ITEM, TYPED_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
 import { hqService } from '../hq/hq.service.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId } from '../room/content-checks.js';
 import { CHECKERS, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, standsIn, type Answer, type Asked, type Judged } from './harness.content-care.js';
@@ -172,9 +172,6 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
 }
 
 // ── one row per item ───────────────────────────────────────────────────────
-
-/** The shelf of a report that names no item: it is a row of its own (game_reports.about), for a person. */
-const NO_ITEM = 'none';
 
 /** What a row is known by until HQ has read its item. `r`: its reports, `k`: the item. */
 const titleOf = (tx: Db) => tx`coalesce(max(r.subject), CASE WHEN k.shelf <> ${NO_ITEM} THEN '' WHEN min(r.context) = 'rating' THEN 'A comment left with few stars' ELSE
@@ -624,7 +621,7 @@ export const playerReports = {
       SELECT (array_agg(id ORDER BY created_at))[1] AS id, game, min(place) AS place, min(context) AS context, min(round)::int AS round, max(CASE WHEN shelf = 'boards' THEN split_part(item_id, ':', 1) ELSE item_id END) AS "itemId", max(content_version) AS version, min(typed) AS typed, max(subject) AS subject,
              min(locale) AS locale, count(DISTINCT coalesce(user_id, guest_id))::int AS players, min(created_at) AS at, array_agg(id) AS ids
         FROM (SELECT * FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL ${only} ORDER BY created_at LIMIT ${BATCH}) r
-       GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL THEN round END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
+       GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL THEN round END, CASE WHEN item_id IS NULL THEN subject END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
   },
 

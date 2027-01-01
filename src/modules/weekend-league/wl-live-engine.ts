@@ -827,7 +827,9 @@ export function matchesAccepted(guess: unknown, evaluation: Record<string, unkno
   const normalized = normalizeGuess(plainNumbers(guess));
   // Another number is never the answer: "1966" is no near miss for "1986", nor "12" the same as "1.2".
   const said = digitsOf(guess);
-  const near = accepted.filter((a) => said === '' || digitsOf(a) === '' || digitsOf(a) === said);
+  // Nor may it pass through a spelling that leaves the number out.
+  const numbered = accepted.some((a) => digitsOf(a) !== '');
+  const near = accepted.filter((a) => said === '' || digitsOf(a) === said || (!numbered && digitsOf(a) === ''));
   if (near.some((a) => normalizeGuess(plainNumbers(a)) === normalized)) return true;
   // Then as every other game reads a name (name-reader.ts); a slip is never another known footballer's name.
   const names = currentFootballerNames();

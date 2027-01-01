@@ -84,7 +84,7 @@ export const podcastQuizRepo = {
     `;
   },
 
-  /** One finished player's place; null while they are still playing. */
+  /** One finished player's place; null while they are still playing, and for an account the board does not list. */
   async place(slug: string, userId: string): Promise<BoardRow | null> {
     const [row] = await sql<BoardRow[]>`
       SELECT me.user_id, mu.nickname, mu.avatar_url, me.correct, me.time_ms,
@@ -93,6 +93,7 @@ export const podcastQuizRepo = {
                 AND (-r.correct, r.time_ms, r.completed_at, r.id) < (-me.correct, me.time_ms, me.completed_at, me.id))::int AS rank
       FROM podcast_quiz_runs me JOIN users mu ON mu.id = me.user_id
       WHERE me.slug = ${slug} AND me.user_id = ${userId} AND me.completed_at IS NOT NULL
+        AND EXISTS (SELECT 1 FROM users u WHERE u.id = me.user_id AND ${sql.unsafe(REAL)})
     `;
     return row ?? null;
   },

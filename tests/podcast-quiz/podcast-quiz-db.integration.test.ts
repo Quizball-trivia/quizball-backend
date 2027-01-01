@@ -123,12 +123,18 @@ describe.skipIf(!url)('podcast quiz on real Postgres', () => {
     expect(board.me).toMatchObject({ rank: 3, is_you: true });
     expect(JSON.stringify(board)).not.toContain(a);
     expect((await service.overview('test', b)).you!.rank).toBe(1);
+    // An account the board does not list has no place on it either.
+    expect((await service.leaderboard('test', bot)).me).toBeNull();
   });
 
   it('a closed quiz does not exist, and played questions stay in their places', async () => {
     const [a] = users as [string];
     await service.question('test', a, 0);
     await expect(store(db.sql as never, { ...quiz, questions: [...quiz.questions].reverse() }, undefined)).rejects.toThrow('can be corrected');
+    const [first, second] = quiz.questions as [Extract<(typeof quiz.questions)[number], { kind: 'choice' }>, (typeof quiz.questions)[number]];
+    await expect(store(db.sql as never, { ...quiz, questions: [{ ...first, options: [...first.options].reverse() }, second] }, undefined)).rejects.toThrow('can be corrected');
+    // The right answer was entered wrong: that is a correction.
+    expect(await store(db.sql as never, { ...quiz, questions: [{ ...first, right: 0 }, second] }, undefined)).toEqual({ runs: 1, open: true });
     expect(await store(db.sql as never, { ...quiz, title: 'სხვა' }, undefined)).toEqual({ runs: 1, open: true });
     expect((await service.overview('test', null)).title).toBe('სხვა');
     await store(db.sql as never, quiz, false);

@@ -1449,9 +1449,10 @@ export function reducer(s: MatchState, action: Action): MatchState {
       if (action.card === 'substitution') {
         // The new question starts both sides fresh (newMcq resets firstMiss): any Second Ball miss on the old
         // question is void — it is never asked again, so there is nothing to reveal and nothing to leak.
+        // In place of the extra question it is the extra question still: there is one per duel (oneMore).
         const swapped = newMcq(paid, action.content, action.now);
         const deadline = Math.max(action.now, mcq.startedAt) + MCQ_MS;
-        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline } }, deadline + LATE_ANSWER_MS);
+        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline, ...(mcq.extra ? { extra: true as const } : {}) } }, deadline + LATE_ANSWER_MS);
       }
       return paid;
     }

@@ -1,0 +1,27 @@
+import { describe, expect, it } from 'vitest';
+import '../setup.js';
+import { checkSeatAlarm, noStepAlarm } from '../../src/modules/harness/harness.typed-alarms.js';
+
+const NOW = new Date('2030-01-02T10:00:00Z');
+const ge = (at: Date | string) => new Date(at).toISOString().slice(0, 16);
+const windows = (five: number | null, week: number, resets = '2030-01-02T12:00:00Z') => ({ five_hour: { utilization: five, resets_at: resets }, seven_day: { utilization: week, resets_at: '2030-01-08T00:00:00Z' } });
+
+describe('alarms about what players type', () => {
+  it('says how many refused right answers nobody works on, and since when', () => {
+    expect(noStepAlarm({ waiting: 0, oldest: null }, ge)).toEqual([]);
+    expect(noStepAlarm({ waiting: 1, oldest: new Date('2030-01-01T00:00:00Z') }, ge)[0]!.text).toBe('Answers players typed: 1 right answer is still refused and nobody works on it, the oldest since 2030-01-01T00:00');
+    expect(noStepAlarm({ waiting: 1200, oldest: new Date('2030-01-01T00:00:00Z') }, ge)).toMatchObject([{ key: 'no-step:refused-answers', level: 'orange', text: expect.stringContaining('1,200 right answers are') }]);
+  });
+
+  it('warns before the account of the live check is full, without its name', () => {
+    expect(checkSeatAlarm(null, NOW, ge)).toEqual([]);
+    expect(checkSeatAlarm(windows(0.79, 0.3), NOW, ge)).toEqual([]);
+    expect(checkSeatAlarm(windows(null, 0.3), NOW, ge)).toEqual([]);
+    // A reading from before the reset says nothing any more.
+    expect(checkSeatAlarm(windows(0.99, 0.3, '2030-01-02T09:00:00Z'), NOW, ge)).toEqual([]);
+    const [alarm] = checkSeatAlarm(windows(0.8, 0.85), NOW, ge);
+    expect(alarm).toMatchObject({ key: 'seat:live-check', level: 'orange' });
+    expect(alarm!.text).toBe('Live answer check: its account has used 80% of its 5 hours (new 2030-01-02T12:00) and 85% of its week (new 2030-01-08T00:00). When it is full, right answers that are not on a list do not count');
+    expect(alarm!.plain).toBe(alarm!.text);
+  });
+});

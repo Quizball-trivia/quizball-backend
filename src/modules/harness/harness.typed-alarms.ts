@@ -1,0 +1,42 @@
+import type { sql } from '../../db/index.js';
+import type { Alarm } from './harness.output.js';
+
+// Two lines of the output alarm about what players type: an answer refused by mistake that nobody works on, and the
+// account of the live answer check when it is nearly used up.
+
+type Db = typeof sql;
+const HOUR = 3_600_000;
+/** Who takes an answer further by himself: the two nightly lists, and the page a person reads. Nobody works for any other name yet. */
+const AT_WORK = ['spelling list', 'tic tac toe facts', 'person'];
+const WAITS_MS = 24 * HOUR;
+
+export interface NoStep { waiting: number; oldest: Date | null }
+/** Answers refused by mistake, found longer ago than a day, with no job and no person for them. */
+export const readNoStep = async (tx: Db, now: Date): Promise<NoStep> => (await tx<[NoStep]>`
+  SELECT count(*)::int AS waiting, min(state_at) AS oldest FROM harness.refused_answers
+   WHERE verdict = 'right' AND state = 'found' AND state_at < ${new Date(now.getTime() - WAITS_MS)} AND (action = '' OR NOT (lower(owner) = ANY(${AT_WORK}::text[])))`)[0];
+
+/** Pure. */
+export function noStepAlarm({ waiting, oldest }: NoStep, ge: (at: Date | string) => string): Alarm[] {
+  if (!waiting || !oldest) return [];
+  const text = `Answers players typed: ${waiting.toLocaleString('en-US')} right ${waiting === 1 ? 'answer is' : 'answers are'} still refused and nobody works on ${waiting === 1 ? 'it' : 'them'}, the oldest since ${ge(oldest)}`;
+  return [{ key: 'no-step:refused-answers', name: 'Answers players typed', level: 'orange', text, plain: text }];
+}
+
+export type Windows = Record<string, { utilization?: number | null; resets_at?: string | null }>;
+/** Told while there is still time to do something: at 90% the check stops by itself. */
+export const NEARLY = 0.8;
+const OF: Readonly<Record<string, string>> = { five_hour: 'its 5 hours', seven_day: 'its week' };
+export const readCheckSeat = async (tx: Db, account: string): Promise<Windows | null> => (await tx<Array<{ windows: Windows | null }>>`SELECT windows FROM harness.accounts WHERE id = ${account}`)[0]?.windows ?? null;
+
+/** Pure. */
+export function checkSeatAlarm(windows: Windows | null, now: Date, ge: (at: Date | string) => string): Alarm[] {
+  const full = Object.entries(OF).flatMap(([key, name]) => {
+    const w = windows?.[key];
+    return typeof w?.utilization === 'number' && w.utilization >= NEARLY && w.resets_at && Date.parse(w.resets_at) > now.getTime()
+      ? [`${Math.round(w.utilization * 100)}% of ${name} (new ${ge(w.resets_at)})`] : [];
+  });
+  if (!full.length) return [];
+  const text = `Live answer check: its account has used ${full.join(' and ')}. When it is full, right answers that are not on a list do not count`;
+  return [{ key: 'seat:live-check', name: 'Live answer check', level: 'orange', text, plain: text }];
+}

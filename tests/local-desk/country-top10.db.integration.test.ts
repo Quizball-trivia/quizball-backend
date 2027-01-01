@@ -179,6 +179,7 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
       await sql`UPDATE harness.jobs SET status = 'done'`;
       expect(await build()).toEqual({});
       expect(await stored()).toEqual([]);
+      expect((await sql`SELECT status, result->'stored' AS stored FROM harness.day_readings WHERE answer IS NOT NULL`)[0]).toEqual({ status: 'done', stored: [] });
     });
 
     it('the seed command of the world refuses a list that is on a country\'s day, also when the ledger has lost it', async () => {
@@ -194,6 +195,37 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
         await sql`DELETE FROM tenable_content_ledger WHERE day IS NULL`;
         await expect(seed(theirs!.content)).rejects.toThrow(/on a country's own day/);
         expect(await seed(asDay('zorq-own', ten('easy')))).toMatchObject({ fresh: 1 });
+      } finally { await own.end(); }
+    });
+
+    it('nor one that stands in the place of such a list, at once or over another one, nor the same ten answers in another order under another name', async () => {
+      const { TENABLE_MATCHER_VERSION } = await import('../../src/modules/tenable/tenable.identify.js');
+      for (const key of ['tr-1', 'tr-2', 'tr-3', 'tr-4']) await wait(key, 'medium');
+      await build();
+      const [theirs] = await sql<Array<{ content: { id: string; slots: Array<{ eid: string; figure: object }> } }>>`SELECT content FROM daily_country_days ORDER BY day LIMIT 1`;
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+      const seed = (...lists: object[]) => seedDays(own as never, lists.map((list, i) => ({ day: `2027-02-2${i + 6}`, number: 138 + i, list: { ...list, matcher: TENABLE_MATCHER_VERSION } as never })), { dryRun: true, allowCorrection: false });
+      const { id, slots } = theirs!.content;
+      try {
+        await expect(seed({ ...asDay('newer', ten('easy')), supersedes: id })).rejects.toThrow(/on a country's own day; nothing written:\nnewer \(there as/);
+        await sql`INSERT INTO tenable_content_ledger (side, list_id, topic_key, kind, eids, supersedes) VALUES ('day', 'between', 'between', 'player', ${sql.array(ten('easy').slots.map((s) => s.eid))}, ${id})`;
+        await expect(seed({ ...asDay('newest', ten('easy')), supersedes: 'between' })).rejects.toThrow(/on a country's own day/);
+        const figures = slots.map((s) => s.figure);
+        const turned = { ...asDay('turned', ten('easy')), slots: [...slots].reverse().map((s, i) => ({ ...s, figure: figures[i] })) };
+        await expect(seed(turned)).rejects.toThrow(/on a country's own day/);
+        expect(await seed({ ...turned, slots: [{ ...ten('easy').slots[0]!, figure: figures[0] }, ...turned.slots.slice(1)] })).toMatchObject({ fresh: 1 });
+      } finally { await own.end(); }
+    });
+
+    it('the seed command without the table of the countries\' days works as before there were any; when it is there and cannot be read it writes nothing', async () => {
+      const { TENABLE_MATCHER_VERSION } = await import('../../src/modules/tenable/tenable.identify.js');
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+      const seed = (key: string) => seedDays(own as never, [{ day: '2027-02-27', number: 139, list: { ...asDay(key, ten('easy')), matcher: TENABLE_MATCHER_VERSION } as never }], { dryRun: false, allowCorrection: false });
+      try {
+        await sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+        try { expect(await seed('cold')).toMatchObject({ fresh: 1 }); } finally { await sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+        await sql`ALTER TABLE daily_country_days RENAME COLUMN content TO content_away`;
+        try { await expect(seed('cold')).rejects.toThrow(/days of the countries cannot be read.*nothing was written/); } finally { await sql`ALTER TABLE daily_country_days RENAME COLUMN content_away TO content`; }
       } finally { await own.end(); }
     });
 
@@ -351,6 +383,16 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
         expect((await request(app).get('/local/me').set(await member('TR'))).body).not.toHaveProperty('days');
         const more = await move(ana, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(own!.slots[0]!.eid) });
         expect(more.body).toMatchObject({ country: 'tr', state: { score: 1, ranked: true } });
+      } finally { await sql`UPDATE tenable_days SET list = ${sql.json(world as never)}, content_version = 101, updated_at = clock_timestamp() WHERE day = ${TODAY}`; forget(); }
+    });
+
+    it('the world\'s list was as hard as the country\'s only since a correction this server has not read: who starts gets the country\'s', async () => {
+      const level = (tier: string, version: number) => sql`UPDATE tenable_days SET list = jsonb_set(list, '{tier}', ${sql.json(tier as never)}), content_version = ${version}, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
+      await level('hard', 102); forget();
+      try {
+        expect((await start(await member('TR'))).body.country).toBe('world');
+        await level('medium', 103);
+        expect((await start(await member('TR'))).body.country).toBe('tr');
       } finally { await sql`UPDATE tenable_days SET list = ${sql.json(world as never)}, content_version = 101, updated_at = clock_timestamp() WHERE day = ${TODAY}`; forget(); }
     });
 

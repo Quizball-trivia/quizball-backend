@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
 import { z } from 'zod';
 import { addDays } from '../daily/daily.calendar.js';
+import { ofCountryDays } from '../daily/daily.countries.table.js';
 import { canonical } from '../pistas/pistas.seed.js';
 import { CONTENT_START } from '../tenable-daily/tenable-daily.days.js';
 import { listProblems, tenableListSchema, type TenableList } from './tenable.content.js';
@@ -108,22 +109,17 @@ async function checkPlayable(tx: Sql, lists: readonly SeedList[]): Promise<void>
 
 interface LedgerRow { side: string; list_id: string; topic_key: string; eids: string[]; supersedes: string | null; day: string | null }
 
-/**
- * A list may not repeat the topic of anything published under another id (except its own lineage on the same side: what
- * it supersedes, transitively, and what supersedes it), nor share OVERLAP_ENTITIES entities with a list on the other
- * side: a room reveal must never hand out a daily answer (and the reserved demo lists are public already). A daily list
- * belongs to its day: neither it nor a correction of it may land on another day (the old day is in the public archive).
- */
-export function overlapFailures(lists: ReadonlyArray<SeedList & { day?: string }>, side: 'day' | 'room', ledger: readonly LedgerRow[]): string[] {
-  const failures: string[] = [];
-  const all: LedgerRow[] = [...ledger, ...lists.map((l) => ({ side, list_id: l.id, topic_key: l.topicKey, eids: l.slots.map((s) => s.eid), supersedes: l.supersedes ?? null, day: l.day ?? null }))];
+const asRow = (side: string, l: SeedList & { day?: string }): LedgerRow => ({ side, list_id: l.id, topic_key: l.topicKey, eids: l.slots.map((s) => s.eid), supersedes: l.supersedes ?? null, day: l.day ?? null });
+
+/** What a list supersedes on its side, transitively. */
+function lineage(all: readonly LedgerRow[], side: string): (id: string) => Set<string> {
   const parents = new Map<string, Set<string>>();
   for (const r of all) {
     if (r.side !== side || !r.supersedes) continue;
     if (!parents.has(r.list_id)) parents.set(r.list_id, new Set());
     parents.get(r.list_id)!.add(r.supersedes);
   }
-  const ancestors = (id: string): Set<string> => {
+  return (id) => {
     const seen = new Set<string>();
     const stack = [...(parents.get(id) ?? [])];
     while (stack.length > 0) {
@@ -134,6 +130,18 @@ export function overlapFailures(lists: ReadonlyArray<SeedList & { day?: string }
     }
     return seen;
   };
+}
+
+/**
+ * A list may not repeat the topic of anything published under another id (except its own lineage on the same side: what
+ * it supersedes, transitively, and what supersedes it), nor share OVERLAP_ENTITIES entities with a list on the other
+ * side: a room reveal must never hand out a daily answer (and the reserved demo lists are public already). A daily list
+ * belongs to its day: neither it nor a correction of it may land on another day (the old day is in the public archive).
+ */
+export function overlapFailures(lists: ReadonlyArray<SeedList & { day?: string }>, side: 'day' | 'room', ledger: readonly LedgerRow[]): string[] {
+  const failures: string[] = [];
+  const all = [...ledger, ...lists.map((l) => asRow(side, l))];
+  const ancestors = lineage(all, side);
   for (const list of lists) {
     const up = ancestors(list.id);
     if (up.has(list.id)) { failures.push(`${list.id}: its supersedes chain loops`); continue; }
@@ -186,10 +194,15 @@ export async function seedDays(sql: Sql, days: ReadonlyArray<{ day: string; numb
     await tx`LOCK TABLE tenable_days IN SHARE ROW EXCLUSIVE MODE`;
     await checkPlayable(tx, days.map((d) => d.list));
     // A list of a country's own day is used up, whatever the ledger says of it: its answers are public once that day is over.
-    const theirs = await tx<Array<{ id: string }>>`
-      SELECT DISTINCT content->>'id' AS id FROM daily_country_days
-       WHERE game = 'tenable' AND (content->>'id' = ANY(${tx.array(days.map((d) => d.list.id))}::text[]) OR content->>'topicKey' = ANY(${tx.array(days.map((d) => d.list.topicKey))}::text[]))`;
-    if (theirs.length > 0) throw new Error(`${theirs.length} list(s) are on a country's own day; nothing written:\n${theirs.slice(0, 20).map((t) => t.id).join('\n')}`);
+    const theirs = await ofCountryDays(tx, () => tx<Array<{ id: string; topic: string; eids: string[] }>>`
+      SELECT DISTINCT content->>'id' AS id, content->>'topicKey' AS topic, ARRAY(SELECT s->>'eid' FROM jsonb_array_elements(content->'slots') AS s) AS eids FROM daily_country_days WHERE game = 'tenable'`);
+    const before = lineage([...ledger, ...days.map((d) => asRow('day', d.list))], 'day');
+    const taken = days.flatMap(({ list }) => {
+      const [up, ten] = [before(list.id), new Set(list.slots.map((s) => s.eid))];
+      const other = theirs.find((t) => t.id === list.id || t.topic === list.topicKey || up.has(t.id) || (t.eids.length === ten.size && t.eids.every((e) => ten.has(e))));
+      return other ? [other.id === list.id ? list.id : `${list.id} (there as ${other.id})`] : [];
+    });
+    if (taken.length > 0) throw new Error(`${taken.length} list(s) are on a country's own day; nothing written:\n${taken.slice(0, 20).join('\n')}`);
     const overlaps = overlapFailures(days.map((d) => ({ ...d.list, day: d.day })), 'day', ledger);
     if (overlaps.length > 0) throw new Error(`${overlaps.length} overlap(s); nothing written:\n${overlaps.slice(0, 20).join('\n')}`);
     const stored = new Map((await tx<Array<{ day: string; contentVersion: string }>>`SELECT day::text AS day, content_version AS "contentVersion" FROM tenable_days`).map((r) => [r.day, Number(r.contentVersion)]));

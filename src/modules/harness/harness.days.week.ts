@@ -123,9 +123,9 @@ export function createWeekFiller(g: WeekGame) {
       // What was turned down for the world's days is no better in a country's.
       const avoid = async (more: Iterable<string> = []) => new Set([...more, ...(g.judged ? await turnedDown(tx, g.game, g.maker as DayMaker) : [])]);
       if (!on.judge) return { added: [], make: { days: missing, avoid: await avoid(), kept: new Map(), seen: '', ahead } };
-      const next = await nextStep(tx, reading, judgeOf(market), missing.map((w) => w.day), today);
+      const next = await nextStep(tx, reading, judgeOf(market), missing.map((w) => w.day), today, (rows) => put(tx, market, rows, { missing, ahead }, by));
       const make = next.make && { ...next.make, avoid: await avoid(next.make.avoid), days: missing.filter((w) => next.make!.days.includes(w.day)), ahead };
-      return { added: await put(tx, market, next.store, { missing, ahead }, by), make };
+      return { added: next.store.map((r) => r.day), make };
     }) as { added: string[]; make: (Omit<NonNullable<NextStep['make']>, 'days'> & { days: WorldBeside[]; ahead: number }) | null };
     if (!plan.make || (by === SCHEDULE && now.getTime() < (restsUntil.get(market) ?? 0))) return plan.added;
 

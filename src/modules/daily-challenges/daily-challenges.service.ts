@@ -2,8 +2,7 @@ import { portraitBalls } from '../badges/badges.flair.js';
 import { createHash } from 'node:crypto';
 import { contentGaps } from '../content-gaps/content-gaps.recorder.js';
 import { pacer } from '../harness/harness.days.facts.js';
-import { revisionOf } from '../content-gaps/content-gaps.context.js';
-import { safeGap } from '../content-gaps/content-gaps.buffer.js';
+import { revisionOfLong } from '../content-gaps/content-gaps.context.js';
 import type { Json } from '../../db/types.js';
 import { getOrLoadJson, readJsonCache } from '../../core/json-cache.js';
 import {
@@ -69,7 +68,7 @@ import { marketMixService, weightedOrder } from '../markets/index.js';
 import { normalizeAnswerString } from './answer-normalize.js';
 import { withFeeSource } from '../questions/fee-source.js';
 import { recordsOfOneMan } from '../footballers/footballers.same-man.js';
-import { resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
+import { preparePassChainNames, resolvePassChainPlayer, type PassChainStep, type PassChainUnread } from './pass-chain.resolve.js';
 import {
   minimumPerAnswer,
   moneyDropDifficultyQuota,
@@ -939,7 +938,9 @@ function passChainGapFresh(place: string, text: string): boolean {
  */
 function notePassChain(universe: { players: PassChainPlayerRow[] }, boardKey: string, text: string, verdict: 'unknown' | 'accepted' | 'miss', locale?: string, resolvedId?: string): void {
   if (!passChainGapFresh(`${boardKey}|${verdict}`, text)) return;
-  contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey, context: `pass_chain_players|${safeGap(() => revisionOf(universe.players)) ?? '-'}`, verdict, text, locale, ...(resolvedId && { resolvedId }) });
+  void revisionOfLong(universe.players).catch(() => '-').then((revision) => {
+    contentGaps.record({ game: 'pass_chain', mode: 'daily', boardKey, context: `pass_chain_players|${revision}`, verdict, text, locale, ...(resolvedId && { resolvedId }) });
+  }).catch(() => undefined);
 }
 
 /**
@@ -961,8 +962,10 @@ async function readPassChainUniverse(): Promise<PassChainUniverse> {
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
   // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
   const twice = new Map((await recordsOfOneMan('Pass Chain', readPassChainUniverse)).flatMap((ids) => ids.map((id) => [id, ids] as const)));
+  const readAt = Date.now();
+  await preparePassChainNames(players);
   passChainUniverseCache = {
-    loadedAt: Date.now(),
+    loadedAt: readAt,
     players,
     byId: new Map(players.map((p) => [p.id, p])),
     byTm: new Map(players.map((p) => [p.tm_id, p])),

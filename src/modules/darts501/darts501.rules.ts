@@ -70,6 +70,8 @@ export interface Board {
   entries: Entries;
   /** One player against the board. A room never says so: `knownInCategory` needs names that only this process may have loaded, and two servers must judge a dart alike. */
   solo?: true;
+  /** Called when a text needs the category's names and they are not read yet: that takes a while, so a caller may want it done elsewhere. */
+  unread?: () => never;
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
@@ -462,7 +464,7 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
  */
 function knownInCategory(board: Board, text: string): string | null {
   if (!isLatinText(text) || isTeamName(text) !== false) return null;
-  const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text);
+  const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text, board.unread);
   return eid && !maybeAnother(board, text, eid) ? eid : null;
 }
 
@@ -504,7 +506,7 @@ function readInPlace(board: Board, used: ReadonlySet<string>, remaining: number,
   const eid = ownOfBoard(board.directory, board.entries, eids, text, (typed) => {
     const read = readOnce(board, new Set(), remaining, typed, null, pro);
     return read.eid !== null && board.entries.has(read.eid) ? read.eid : null;
-  });
+  }, board.unread);
   if (eid === null || !board.coverage.has(eid)) return null;
   const his = new Set(board.directory.entity(eid)?.records ?? [eid]);
   const lacking = (other: string): boolean => !board.coverage.has(heldRecord(board, other)) && !his.has(other) && (board.directory.entity(other)?.fame ?? 0) >= NAME_RULES.heardOf;

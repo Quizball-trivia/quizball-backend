@@ -7,11 +7,13 @@ import { describe, expect, it } from 'vitest';
  * This repository is public: questions with their answers live in the database only. This looks for whole question sentences next
  * to written-out answers. It cannot know whether a question is a real one: single examples pass, and tests use invented names.
  */
-const ANSWER = /\bis_?correct\\?["']?\s?[:=]>?\s?\\?["']?true|\bcorrect_?(?:answer|option|index|idx)\\?["']?\s?:\s?(?:\\?["'[{]|\d)|\bcorrect\\?["']?\s?:\s?\d|\b(?:answer|solution)_?(?:index|idx)\\?["']?\s?:\s?\d|\b(?:accepted_?answers|display_?answer|answers?)\\?["']?\s?:\s?\\?["'[{]/gi;
+const ANSWER = /\bis_?correct\\?["']?\s?[:=]>?\s?\\?["']?true|\bcorrect_?(?:answer|option|index|idx)\\?["']?\s?:\s?(?:\\?["'[{]|\d)|\b(?:answer|solution)_?(?:index|idx)\\?["']?\s?:\s?\d|\b(?:accepted_?answers|display_?answer|answers?)\\?["']?\s?:\s?\\?["'[{]/gi;
+/** The short form of it. Score counters are written the same way, so it counts only beside questions. */
+const RIGHT = /\bcorrect\\?["']?\s?:\s?(?:\\?["']?true|\d)/gi;
 /** The end of a sentence and the quote after it. A fixed length before it, so that no file is slow. */
 const QUESTION = /[^\n"`?]{14}[\p{L}\p{N}]\)?\?\\?(?:["`]|'(?!'))/gu;
 /** A field that holds a question's text, whether or not it ends in a question mark ("Name a club that ..."). Not one that code puts together. */
-const PROMPT = /\b(?:prompt|question|question_?text|clue)\\?["']?\s?:\s?(?:\{\s?\\?["']?en\\?["']?\s?:\s?)?\\?["'`](?=[^"`\n]{15})(?![^"`\n]{0,200}\$\{)/gi;
+const PROMPT = /\b(?:prompt|question|question_?text|clue)\\?["']?\s?:\s?(?:\{\s{0,40}\\?["']?en\\?["']?\s?:\s?)?\\?["'`](?!\\?["'`])(?=[^"`\n]{15})(?![^"`\n]{0,200}\$\{)/gi;
 const STARRED_OPTION = /^\s{0,4}[A-F][).]\s.{1,300}\*\s*$/;
 const TABLE_HEAD = /^(?=(?:.*[,;\t])?"?(?:question|prompt)(?:_?(?:en|text))?"?[,;\t])(?=.*(?:correct|answer|solution))/i;
 const DATA_FILE = /\.(?:jsonl?|csv|tsv|txt|sql|md|ya?ml)$/i;
@@ -22,13 +24,14 @@ export function quizContentIn(path: string, text: string): string[] {
   const lines = text.split('\n');
   const starred = lines.filter((line) => line.length < 320 && STARRED_OPTION.test(line)).length;
   const answers = text.match(ANSWER)?.length ?? 0;
+  const right = text.match(RIGHT)?.length ?? 0;
   const questions = Math.max((text.match(QUESTION) ?? []).filter((end) => end.includes(' ')).length, text.match(PROMPT)?.length ?? 0);
   const found: string[] = [];
   if (starred >= 3) found.push(`${starred} options marked as right with a star`);
   if (/\.[ct]sv$/i.test(path) && TABLE_HEAD.test(lines[0] ?? '') && lines.filter((line) => line.trim()).length > 3) found.push('a table of questions and answers');
   // Invented questions are at home in tests; a file of them as large as a bank is not.
   const pairs = TEST_FILE.test(path) ? 60 : IN_TESTS.test(path) ? 20 : 3;
-  if (questions >= pairs && answers >= pairs) found.push(`${questions} questions with ${answers} answers`);
+  if (questions >= pairs && answers + right >= pairs) found.push(`${questions} questions with ${answers + right} answers`);
   else if (!TEST_FILE.test(path) && !IN_TESTS.test(path)) {
     if (answers >= 15) found.push(`${answers} answers written out`);
     if (DATA_FILE.test(path) && questions >= 10) found.push(`${questions} questions`);
@@ -76,6 +79,9 @@ describe('no quiz content in a public repository', () => {
     ['scripts/orvel-list.json', JSON.stringify(many(10, ask))],
     ['scripts/orvel-shot.json', JSON.stringify(many(4, (n) => ({ question: ask(n), answers: ['Mirek', 'Varga'] })))],
     ['scripts/orvel-day.json', JSON.stringify(many(7, (n) => ({ prompt: { en: `Name a player of Orvel in year ${n}` }, answers: ['Mirek', 'Varga'] })))],
+    ['scripts/orvel-day-indented.json', JSON.stringify(many(7, (n) => ({ prompt: { en: `Name a player of Orvel in year ${n}` }, answers: ['Mirek', 'Varga'] })), null, 2)],
+    ['scripts/orvel-options.json', JSON.stringify(many(4, (n) => ({ prompt: { en: `Name the captain of Orvel in year ${n}` }, options: [{ text: 'Mirek', correct: true }] })), null, 2)],
+    ['scripts/orvel-options.ts', many(4, (n) => `{ prompt: 'Name the captain of Orvel in year ${n}', options: [{ text: 'Mirek', correct: true }] },`).join('\n')],
     ['scripts/orvel-seed.ts', many(4, (n) => `{ prompt: 'Name the captain of Orvel in year ${n}', options: ['Mirek', 'Varga'], correct: 1 },`).join('\n')],
     ['scripts/orvel-clubs.json', JSON.stringify(many(15, (n) => ({ clue: `Orvel ${n}`, display_answer: { en: 'Mirek' } })))],
     ['supabase/migrations/20990101000000_orvel.sql', `INSERT INTO x VALUES ('${JSON.stringify(many(3, (n) => ({ prompt: ask(n), correct_answer: 'Mirek' })))}')`],
@@ -88,6 +94,8 @@ describe('no quiz content in a public repository', () => {
     ['src/orvel.ts', 'const right = options.findIndex((o) => o.is_correct === true); return { correctIndex: right, displayAnswer: payload.display_answer };'],
     ['src/orvel.rules.ts', many(6, () => '{ acceptedAnswers: [] }').join('\n')],
     ['src/orvel.texts.ts', many(5, () => '{ question: `Name the eleven: ${title}`, answer: [] }').join('\n')],
+    ['src/orvel.engine.ts', many(5, () => "{ question: '', answer: '', prompt: '', correct: 0 }").join('\n')],
+    ['src/orvel.score.ts', many(20, (n) => `{ played: ${n}, correct: ${n} }`).join('\n')],
     ['docs/orvel.csv', 'day,questions_attempted,correct_count\n1,20,11\n2,20,12\n3,20,13'],
     ['docs/orvel.md', many(6, () => '{ "correctIndex": 2 }').join('\n')],
     ['supabase/migrations/20990101000000_orvel.sql', many(12, () => "SELECT COALESCE(status, '?'), count(*) FILTER (WHERE is_correct = true) FROM orvel;").join('\n')],

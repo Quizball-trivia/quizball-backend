@@ -6,10 +6,11 @@ import { dartsGap } from '../darts501/darts501.gaps.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
-import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
+import { createDailyService, LoadFirst, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { timesLoadedAgain } from '../footballers/footballers.same-man.js';
 import { eachOnce } from '../footballers/footballers.universe.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
+import { prepareBoard } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { oneAtATime } from '../tenable-daily/tenable-daily.service.js';
 import { CONTENT_REFRESH_MS, LEADERBOARD_CACHE_MS, LEADERBOARD_TOP } from '../wordgame-daily/wordgame-daily.shared.js';
@@ -227,6 +228,11 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
   const optional = <T>(what: string, read: Promise<T>): Promise<T | null> =>
     read.catch((error: unknown) => { logger.warn({ err: error, what }, 'Darts 501 calendar read failed; the days show without it'); return null; });
 
+  const readNames = (day: rules.Day): Promise<void> => {
+    const entries = entriesOf(day.category);
+    return prepareBoard(day.directory, entries, () => [...entries.keys()]);
+  };
+
   /** What a text refused in the player's own run was about; null when there is nothing to report. `orFinished`: also a day still open, once that run is over. */
   async function refused(player: DailyPlayer, dayId: string, text: string, orFinished = false): Promise<{ runId: string; refusal: Refusal } | null> {
     const closed = await core.closedDay(dayId).catch(() => null);
@@ -234,7 +240,15 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
     const run = await deps.repo.getRun(player, dayId);
     const day = closed ?? (run?.state.done ? (await deps.content()).get(dayId) : null);
     if (!run || !day || run.content_version !== day.contentVersion || run.state.k === 0) return null;
-    const read = readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true }, new Set(), D501.start, text, null);
+    const judge = (unread?: () => never) => readDart({ directory: day.directory, coverage: day.coverage, entries: entriesOf(day.category), solo: true, unread }, new Set(), D501.start, text, null);
+    let read: ReturnType<typeof judge>;
+    try {
+      read = judge(() => { throw new LoadFirst(() => readNames(day)); });
+    } catch (error) {
+      if (!(error instanceof LoadFirst)) throw error;
+      await error.load();
+      read = judge();
+    }
     if (!read.free && read.value !== null) return null;
     return { runId: run.id, refusal: { release: day.category.release, subject: day.category.id, resolvedPid: read.eid } };
   }
@@ -247,7 +261,8 @@ export function createDarts501DailyService(deps: Darts501DailyDeps) {
       // What this answer revealed, kept from the step that committed (a retried step replaces it) and recorded after.
       const seen: { gap: GapSeen | null; locale: string | null } = { gap: null, locale: null };
       const response = await core.mutate(player, runId, version, (s, day) => {
-        const next = rules.say(s, day, text, pick);
+        // Read outside the transaction, which holds the run's lock and a connection.
+        const next = rules.say(s, day, text, pick, () => { throw new LoadFirst(() => readNames(day)); });
         seen.gap = safeGap(() => (next.k > s.k && next.last ? dartsGap(next.last.v, next.last.t, next.last.e, day.category, day.directory) : null));
         seen.locale = next.lc;
         return { state: next };

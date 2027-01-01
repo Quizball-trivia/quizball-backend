@@ -9,7 +9,7 @@ const map = vi.hoisted(() => ({ records: [] as string[][], late: null as null | 
 vi.mock('../../src/modules/footballers/footballers.same-man.js', async (original) => ({ ...(await original<object>()), recordsOfOneMan: async (_what: string, loadAgain: () => unknown) => { map.late = loadAgain; return map.records; } }));
 vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record } }));
 const { installFootballerNames } = await import('../../src/modules/footballers/footballers.names.js');
-const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
+const { dailyChallengesService, passChainNow } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
 
 // Invented footballers and clubs.
 rows.puzzle = { type: 'pass_chain', payload: { type: 'pass_chain', start_tm_id: 1, target_tm_id: 2, par: 2, solution: [{ tm_id: 3, via: { en: 'Club x' } }] } };
@@ -21,7 +21,7 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
 
   it('notes a footballer who is known but shares nothing, with who he is and the end of the chain', async () => {
     expect((await judge('Gus Holt')).status).toBe('noLink');
-    expect(record).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(record).toHaveBeenCalledTimes(1));
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ game: 'pass_chain', verdict: 'miss', boardKey: 'p1#a', text: 'Gus Holt', resolvedId: 'd' }));
     await judge('Gus Holt');
     expect(record).toHaveBeenCalledTimes(1);
@@ -30,7 +30,7 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
   it('notes a right answer on the puzzle itself, also when the same name was refused at another end', async () => {
     expect((await judge('Eli Farr', 'd')).status).toBe('noLink');
     expect((await judge('Eli Farr')).status).toBe('linked');
-    expect(record.mock.calls.map(([o]) => [o.verdict, o.boardKey])).toEqual([['miss', 'p1#d'], ['accepted', 'p1']]);
+    await vi.waitFor(() => expect(record.mock.calls.map(([o]) => [o.verdict, o.boardKey])).toEqual([['miss', 'p1#d'], ['accepted', 'p1']]));
   });
 
   it('notes nothing for the chain’s own end, the target tried too early or somebody already in the chain', async () => {
@@ -43,7 +43,7 @@ describe('what Pass Chain writes down for the people who repair its data', () =>
   it('does the same on the route that asks for the puzzle by its id', async () => {
     const answer = await dailyChallengesService.linkPassChain('u1', { puzzleId: 'p2', fromPlayerId: 'a', text: 'Gus Holt' });
     expect(answer.status).toBe('noLink');
-    expect(record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'miss', boardKey: 'p2#a', resolvedId: 'd' }));
+    await vi.waitFor(() => expect(record).toHaveBeenCalledWith(expect.objectContaining({ verdict: 'miss', boardKey: 'p2#a', resolvedId: 'd' })));
   });
 });
 
@@ -67,8 +67,9 @@ describe('a footballer the pool holds twice', () => {
     rows.players = [];
     vi.setSystemTime(now += 10 * 60_000 + 1_000);
     expect((await judge('Eli Farr')).status).toBe('linked');
+    // The next one is read behind the answers.
     await dailyChallengesService.warmPassChainUniverse();
-    await expect(judge('Eli Farr')).rejects.toThrow('Puzzle not found');
+    await vi.waitFor(() => expect(judge('Eli Farr')).rejects.toThrow('Puzzle not found'));
   });
 
   it('is read under both ids by a name only the release gives one of them, whichever release a server holds', async () => {
@@ -142,5 +143,42 @@ describe('a footballer the pool holds twice', () => {
     } finally {
       installFootballerNames(null);
     }
+  });
+});
+
+describe('the pool, read again every ten minutes', () => {
+  const { players } = rows;
+  let now = Date.now() + 24 * 60 * 60_000;
+  beforeEach(() => { map.records = []; vi.useFakeTimers({ now: (now += 60 * 60_000), toFake: ['Date'] }); });
+  afterEach(() => { vi.useRealTimers(); rows.players = players; });
+
+  it('is read behind the answers while the held one is still good, and waited for when it is too old', async () => {
+    await dailyChallengesService.warmPassChainUniverse();
+    rows.players = [...players, man('n', 9, 'Nemo Vult', ['x', 'y'])];
+    vi.setSystemTime(now += 11 * 60_000);
+    await dailyChallengesService.warmPassChainUniverse();
+    expect((await judge('Nemo Vult')).status).toBe('unknown');
+    await vi.waitFor(async () => expect((await judge('Nemo Vult')).status).toBe('linked'));
+    rows.players = players;
+    vi.setSystemTime(now += 21 * 60_000);
+    await dailyChallengesService.warmPassChainUniverse();
+    expect((await judge('Nemo Vult')).status).toBe('unknown');
+  });
+
+  it('is a minute old at most for the check of a new puzzle, also while players still get the held one', async () => {
+    await dailyChallengesService.warmPassChainUniverse();
+    rows.players = players.map((row) => ((row as { id: string }).id === 'c' ? man('c', 3, 'Eli Farr', ['x', 'y', 'w']) : row));
+    vi.setSystemTime(now += 61_000);
+    const { men } = await passChainNow({ start_tm_id: 1, target_tm_id: 2, solution: [{ tm_id: 3 }] });
+    expect(men.find((m) => m.tm_id === 3)!.clubs).toHaveLength(3);
+  });
+
+  it('is waited for by a puzzle whose players the held one lacks', async () => {
+    await dailyChallengesService.warmPassChainUniverse();
+    rows.players = [...players, man('new', 9, 'Nemo Vult', ['x'])];
+    await expect(judge('Eli Farr', 'new')).rejects.toThrow('Puzzle not found');
+    vi.setSystemTime(now += 11 * 60_000);
+    await dailyChallengesService.warmPassChainUniverse();
+    expect((await judge('Eli Farr', 'new')).status).toBe('linked');
   });
 });

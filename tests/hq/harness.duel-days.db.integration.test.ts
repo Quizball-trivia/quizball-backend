@@ -234,11 +234,19 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
       await setDay(list({ 1: ['vesp b'] }, 8));
       await duelDays.bringIn(TODAY);
       expect([await of('a1'), await of('a8'), (await copy()).length]).toEqual([['vesp b', 'vespr b'], undefined, 8]);
-      // A day looked at before its spellings were written down is looked at once more, and then it is known what was added.
-      await db.sql`UPDATE harness.past_days SET spellings = NULL WHERE game = 'ultimo'`;
+      // The same list in another place of the day keeps them.
+      await db.sql`UPDATE ultimo_days SET categories = ${db.sql.json([{ ...list({}), id: 'other-cups', title: all('Other cups'), answers: list({}).answers.map((a) => ({ ...a, display: name(`Other ${a.id}`) })) }, list({ 1: ['vesp b'] }, 8)] as never)} WHERE day = '2026-11-20'`;
       await duelDays.bringIn(TODAY);
-      expect((await db.sql`SELECT spellings->'0'->'a1' AS own FROM harness.past_days WHERE game = 'ultimo'`)[0]!.own).toEqual(['vesp b']);
-      expect(await of('a1')).toEqual(['vesp b', 'vespr b']);
+      const [moved] = await db.sql<Array<{ part: string; aliases: string[] }>>`SELECT day_part AS part, payload#>'{answers,1,aliases}' AS aliases FROM duel_pool WHERE item_id = 'quill-cups'`;
+      expect(moved).toEqual({ part: '2026-11-20:1', aliases: ['vesp b', 'vespr b'] });
+      // A server with older code looked at the day: what it wrote down is of another look, so the day is looked at once more.
+      const written = async () => (await db.sql`SELECT spellings->'rounds'->'quill-cups'->'a1' AS own, spellings->>'version' = version AS fits FROM harness.past_days WHERE game = 'ultimo'`)[0]!;
+      for (const older of [db.sql`spellings = NULL`, db.sql`spellings = jsonb_set(spellings, '{version}', '"1:0:1"')`]) {
+        await db.sql`UPDATE harness.past_days SET ${older} WHERE game = 'ultimo'`;
+        await duelDays.bringIn(TODAY);
+        expect(await written()).toEqual({ own: ['vesp b'], fits: true });
+        expect((await db.sql`SELECT payload#>'{answers,1,aliases}' AS a FROM duel_pool WHERE item_id = 'quill-cups'`)[0]!.a).toEqual(['vesp b', 'vespr b']);
+      }
     } finally {
       await db.sql`DELETE FROM ultimo_days WHERE day = '2026-11-20'`;
     }

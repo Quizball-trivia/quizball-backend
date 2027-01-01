@@ -123,9 +123,11 @@ const spellings = (game: DuelGameId, payload: unknown): Array<[string, string[]]
 /**
  * The round with the spellings that were added to it here (harness.answer-adds.ts): no day knows them. `before`: what the
  * day had when it was copied last, so that a spelling somebody took out of the day since is not taken for an added one.
+ * Not known (null), nothing is added: a wrong spelling that comes back is worse than a good one that has to be added again.
  * One that does not fit the round any more is left out.
  */
-function withAdded(game: DuelGameId, fresh: PoolRow, here: unknown, before: Record<string, string[]>): PoolRow {
+function withAdded(game: DuelGameId, fresh: PoolRow, here: unknown, before: Record<string, string[]> | null): PoolRow {
+  if (!before) return fresh;
   const had = new Map(spellings(game, here));
   let row = fresh;
   for (const [whose] of spellings(game, fresh.payload)) {
@@ -158,9 +160,9 @@ export async function pastRounds(game: DuelGameId, days: readonly Day[], there: 
       const fresh = valid(game, raw);
       if (!fresh || ids.has(fresh.itemId)) continue;
       const dayPart = `${day}:${i}`;
-      const was = here.get(`${dayPart}|${fresh.itemId}`);
+      const was = here.get(fresh.itemId);
       const own = Object.fromEntries(spellings(game, fresh.payload));
-      const row = was ? withAdded(game, fresh, was, before?.[i] ?? (same ? own : {})) : fresh;
+      const row = was ? withAdded(game, fresh, was, before?.[fresh.itemId] ?? (same ? own : null)) : fresh;
       out.push({ ...row, own, dayPart, lacks: !inEveryLanguage(row.payload), twins: known.like(row) });
       ids.add(row.itemId);
       known.add(row.itemId, row);
@@ -175,10 +177,7 @@ const asStored = (game: string, r: { itemId: string; difficulty: string; payload
 /** What the days themselves accept, to be written down beside them. */
 function ownSpellings(rounds: readonly PastRound[]): Record<string, Spellings> {
   const out: Record<string, Spellings> = {};
-  for (const { dayPart, own } of rounds) {
-    const [day, i] = dayPart.split(':') as [string, string];
-    (out[day] ??= {})[i] = own;
-  }
+  for (const { dayPart, itemId, own } of rounds) (out[dayPart.split(':')[0]!] ??= {})[itemId] = own;
   return out;
 }
 
@@ -197,7 +196,7 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
   const had = await tx<StoredRow[]>`
     SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[])`;
   const stored = (lock: boolean) => tx<Array<{ at: string; payload: unknown }>>`
-    SELECT day_part || '|' || item_id AS at, payload FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[]) ORDER BY item_id ${lock ? tx`FOR UPDATE` : tx``}`;
+    SELECT item_id AS at, payload FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[]) ORDER BY item_id ${lock ? tx`FOR UPDATE` : tx``}`;
   const added = (rows: Array<{ at: string; payload: unknown }>) => JSON.stringify(rows.map((r) => [r.at, spellings(game, r.payload)]));
   const here = await stored(false);
   const rounds = await pastRounds(game, days, there, new Map(here.map((r) => [r.at, r.payload])));

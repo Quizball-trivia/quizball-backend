@@ -288,6 +288,33 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       }
     });
 
+    it('the common count fails after the look: nothing is corrected, and the look is done again later the same night', async () => {
+      await build();
+      const first = new Date(`${new Date().toISOString().slice(0, 10)}T01:00:00Z`);
+      const later = new Date(first.getTime() + 2.5 * 3_600_000);
+      const own = facts();
+      const real = HELD_PAIRS.wrongNow;
+      try {
+        const shows = await mistake(own);
+        const before = await homes();
+        await sql`DELETE FROM harness.hurt_days`; await policy('hurt.auto', true); await policy('hurt.most', 25);
+        await policy('hurt.looks', Object.fromEntries(['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race', 'pistas', 'darts501', 'tenable', 'minuto'].map((g) => [g, { at: first.toISOString(), days: 1 }])));
+        // The table of the count is gone the moment the look is over.
+        HELD_PAIRS.wrongNow = async (tx, rows) => { const held = await real(tx, rows); await sql`ALTER TABLE harness.hurt_days RENAME TO hurt_days_away`; return held; };
+        await hurtDays.runDue(first).catch(() => undefined);
+        HELD_PAIRS.wrongNow = real;
+        await sql`ALTER TABLE harness.hurt_days_away RENAME TO hurt_days`;
+        expect(await homes()).toEqual(before);
+        await hurtDays.runDue(later);
+        expect((await homes()).map((h) => h.day)).toEqual(before.map((h) => h.day).filter((d) => !shows(before).includes(d)));
+      } finally {
+        HELD_PAIRS.wrongNow = real;
+        await sql`ALTER TABLE IF EXISTS harness.hurt_days_away RENAME TO hurt_days`;
+        await sql`DELETE FROM harness.policies WHERE key IN ('hurt.most', 'hurt.looks')`; await policy('hurt.auto', false);
+        await heal(own);
+      }
+    });
+
     it('a correction of two of the world\'s days and a batch that takes the same two out in the other order do not hold each other up', async () => {
       await build();
       const [a, b] = await homes();

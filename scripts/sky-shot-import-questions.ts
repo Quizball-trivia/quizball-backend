@@ -18,6 +18,8 @@ import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '..
 import { problemsOf, questionContentSchema } from '../src/modules/sky-shot/sky-shot.library.js';
 import { approvedAsItStands, logChange, originSchema } from '../src/modules/sky-shot/sky-shot.origin.js';
 import { contentHash, isPlayable, lockContent } from '../src/modules/sky-shot/sky-shot.seed.js';
+import { brokenNote, brokenTexts } from '../src/modules/questions/broken-words.js';
+import { allowedIn, allowWordsOfRun } from '../src/modules/questions/check-words.js';
 
 const fileSchema = z.array(z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,78}[a-z0-9]$/), status: z.enum(['draft', 'ready']).default('draft'),
@@ -58,6 +60,7 @@ async function main(): Promise<void> {
   let inUse = 0;
   let edited = 0;
   try {
+    allowWordsOfRun(await allowedIn(sql));
     await sql.begin(async (transaction) => {
       const tx = transaction as unknown as postgres.Sql;
       // The same lock as HQ edits and day building: a day cannot take a question while it is being replaced here.
@@ -65,6 +68,13 @@ async function main(): Promise<void> {
       for (const entry of entries) {
         const outcome = (what: Outcome) => { outcomes[entry.id] = what; };
         const content = questionContentSchema.safeParse(entry.content);
+        const broken = content.success ? brokenTexts(content.data) : [];
+        if (broken.length) {
+          refused += 1;
+          outcome('refused');
+          console.log(`  refused ${entry.id}: ${broken.map((t) => `${t.path} ${brokenNote(t.words)}`).join('; ')}`);
+          continue;
+        }
         const problems = content.success ? (entry.status === 'ready' ? problemsOf(entry.id, content.data) : []) : content.error.issues.slice(0, 4).map((issue) => issue.path.join('.') || 'shape');
         if (problems.length) {
           refused += 1;
@@ -125,7 +135,8 @@ async function main(): Promise<void> {
     console.log(`${args.write ? 'Written' : 'Dry run (add --write)'}: ${stored} questions.`);
     // For the builder: what happened to each question, by id (ids only).
     console.log(`OUTCOMES ${JSON.stringify(outcomes)}`);
-    if (refused) process.exitCode = 1;
+    // The night job runs on `set -e`: one refused question must not hold back the others.
+    if (refused && refused === entries.length) process.exitCode = 1;
   } finally {
     await sql.end({ timeout: 5 });
   }

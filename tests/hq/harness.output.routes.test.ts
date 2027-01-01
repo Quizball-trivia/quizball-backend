@@ -6,6 +6,7 @@ import '../setup.js';
 
 const { config } = await import('../../src/core/config.js');
 const { createApp } = await import('../../src/app.js');
+const { factDays } = await import('../../src/modules/harness/harness.fact-days.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
 
 let app: Server;
@@ -35,9 +36,21 @@ describe('what stands still', () => {
 
   it('names no account and repeats no word of a program', async () => {
     vi.mocked(output.alarms).mockRestore();
-    vi.spyOn(output, 'board').mockResolvedValue({ at: alarms.at, alarms: [{ key: 'seat:0a1b2c3d', name: 'Moon Premium', level: 'red', text: 'AI account Moon Premium is empty.', plain: 'One GPT account is empty.' }] } as never);
+    vi.spyOn(output, 'board').mockResolvedValue({ at: alarms.at, notRead: [], alarms: [{ key: 'seat:0a1b2c3d', name: 'Moon Premium', level: 'red', text: 'AI account Moon Premium is empty.', plain: 'One GPT account is empty.' }] } as never);
     const told = await request(app).get('/api/v1/agent/makers/alarms').set('Authorization', 'Bearer facts-token');
     expect(told.body.alarms).toEqual([{ key: 'seat:0a1b2c3d', name: 'AI account', level: 'red', text: 'One GPT account is empty.' }]);
+  });
+
+  it('takes which stored boards are wrong only from the machine the match records live on', async () => {
+    const receive = vi.spyOn(factDays, 'receive').mockResolvedValue({ kept: 1, changed: [] });
+    const word = { game: 'darts501', readAt: '2027-03-01T19:45:00Z', days: [{ day: '2027-03-10', version: '7', checked: 50, unsure: 4, wrong: [{ kind: 'figure', eid: 'p3', name: 'Ollo Brindle', has: 174, is: 170, by: ['moss', 'fern'] }] }] };
+    const send = (token: string, body: object = word) => request(app).post('/api/v1/agent/makers/fact-days').set('Authorization', `Bearer ${token}`).send(body);
+    expect([(await send('nobody')).status, (await send('server-token')).status, (await send('desk-token')).status]).toEqual([401, 401, 401]);
+    expect((await send('facts-token', { ...word, days: [] })).status).toBe(422);
+    expect(receive).not.toHaveBeenCalled();
+    const told = await send('facts-token');
+    expect([told.status, told.body]).toEqual([200, { kept: 1, changed: [] }]);
+    expect(receive).toHaveBeenCalledWith({ ...word, days: [{ ...word.days[0]!, wrong: [{ ...word.days[0]!.wrong[0]!, why: '' }] }] });
   });
 
   it('is shown in HQ only to people of HQ', async () => {

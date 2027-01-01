@@ -56,11 +56,38 @@ export const CHECKER_FAMILY: Readonly<Record<string, string>> = {
 };
 /** Taken by every Kick Off publisher before any pool row, and by the one-live-copy trigger (migration 20261221150000). */
 export const ZONE_PUBLISH_LOCK = 'zone_match:publish';
+/**
+ * A change of bank questions that Kick Off may have copies of. The copies change with their questions under the publish
+ * lock, so it is taken here first, before any question, as every checker does; the other way round two of them can wait
+ * for each other. Should that happen all the same, Postgres undoes one of the two whole, and here it is done again.
+ * Whoever writes questions in a transaction of his own takes it as his first lock: `takePublishLock`.
+ */
+export const takePublishLock = (tx: typeof sql) => tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
+export async function bankChange<T>(work: (tx: typeof sql) => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await sql.begin(async (t) => {
+        const tx = t as unknown as typeof sql;
+        await takePublishLock(tx);
+        return work(tx);
+      }) as T;
+    } catch (error) {
+      if (tries === 3 || (error as { code?: string }).code !== '40P01') throw error;
+    }
+  }
+}
 
 /** The pool id a bank question has in Kick Off (`zq-` + the start of its sha256), as SQL. */
 export const kickOffPoolId = (questionId: ReturnType<typeof sql>) => sql`'zq-' || left(encode(sha256(convert_to(${questionId}::text, 'UTF8')), 'hex'), 16)`;
 /** The pool id of the number question made from a bank question whose answer is a number (`zs-` of `bank:<id>`). */
 export const kickOffStatPoolId = (questionId: ReturnType<typeof sql>) => sql`'zs-' || left(encode(sha256(convert_to('bank:' || ${questionId}::text, 'UTF8')), 'hex'), 16)`;
+
+/**
+ * Pure: whether a Kick Off question was made from a bank question. Those say nothing of where they come from, or "Question
+ * bank" (number questions); one that was written for Kick Off or counted from match data names its source.
+ */
+export const isBankCopy = (itemId: string, payload: Record<string, unknown>): boolean =>
+  /^z[qs]-/.test(itemId) && (String(payload.source ?? '').trim() || 'Question bank') === 'Question bank';
 
 /**
  * Whether Kick Off has this bank question in its pool, live or waiting: as itself, as a number question made from it,
@@ -166,6 +193,29 @@ export function keepsLive(checks: ReadonlyArray<Check>, hash: string, kind: 'mcq
   if (person) return person.verdict === 'ok' ? 'keep' : 'off';
   if (now.some((c) => DAILY_CHECKERS.has(c.checker))) return 'keep';
   return loadable(checks, hash, kind) ? 'keep' : 'off';
+}
+
+/** How the log says that a copy's text was corrected with its question. */
+export const CORRECTED = 'Corrected with its question';
+type Asks = { prompt?: unknown; options?: unknown; correctIndex?: unknown; value?: unknown };
+const textsOf = (p: Asks): Array<Record<string, unknown>> => [p.prompt, ...(Array.isArray(p.options) ? p.options : [])].map((t) => (t && typeof t === 'object' ? t as Record<string, unknown> : {}));
+const sameText = (a: unknown, b: unknown): boolean => String(a ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+/** Pure: whether two versions of a question ask the same in English, with the same right answer. */
+export function sameInEnglish(a: Asks, b: Asks): boolean {
+  const [x, y] = [textsOf(a), textsOf(b)];
+  return x.length === y.length && x.every((t, i) => sameText(t.en, y[i]!.en)) && (Array.isArray(a.options) ? a.correctIndex === b.correctIndex : Number(a.value) === Number(b.value));
+}
+/**
+ * Pure: whether a question of a pool file is from before a correction, so that loading it would undo that. `copy`: as Kick
+ * Off has it now. `bank`: its question as the bank has it, in the same shape. `corrected`: the copy got a text with its
+ * question. The file is old when the copy asks what the bank asks and the file does not; and, once a correction came, when
+ * it says anything that neither of the two says now. (Without one, better translations of a new file are welcome.)
+ */
+export function isOldText(file: Asks, copy: Asks, bank: Asks, corrected: boolean): boolean {
+  if (sameInEnglish(copy, bank) && !sameInEnglish(file, bank)) return true;
+  if (!corrected) return false;
+  const [f, c, b] = [textsOf(file), textsOf(copy), textsOf(bank)];
+  return f.some((t, i) => HASHED.some((l) => String(t[l] ?? '').trim() !== '' && String(t[l]).trim() !== String(c[i]?.[l] ?? '').trim() && String(t[l]).trim() !== String(b[i]?.[l] ?? '').trim()));
 }
 
 /** Two checkers, both of the question as it is now, both fine with it; or a person who looked and kept it (checker `person`). */

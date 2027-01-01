@@ -28,6 +28,12 @@ const dailyChallengeLocaleOpenApiQuerySchema = z.object({
   locale: z.string().min(2).max(16).optional(),
 });
 
+const placesSchema = z.number().int().min(0).max(5);
+const localContentTodayResponseSchema = z.object({
+  country: z.string().nullable(),
+  games: z.object({ moneyDrop: placesSchema, careerPath: placesSchema, missingXi: placesSchema, countdown: placesSchema }),
+});
+
 export function registerDailyChallengesOpenApi(registry: OpenAPIRegistry): void {
   const dailyChallengeSettingsOpenApiSchema = dailyChallengeSettingsSchema.openapi('DailyChallengeSettings');
   const adminDailyChallengeCategoryOptionOpenApiSchema = adminDailyChallengeCategoryOptionSchema.openapi('AdminDailyChallengeCategoryOption');
@@ -42,6 +48,17 @@ export function registerDailyChallengesOpenApi(registry: OpenAPIRegistry): void 
   registry.register('SetDailyComebackReminderResponse', setDailyComebackReminderResponseSchema.openapi('SetDailyComebackReminderResponse'));
   registry.register('ResetDailyChallengeResponse', resetDailyChallengeResponseSchema.openapi('ResetDailyChallengeResponse'));
   registry.register('AdminDailyChallengeConfigResponse', adminDailyChallengeConfigResponseOpenApiSchema);
+
+  registry.register('LocalContentTodayResponse', localContentTodayResponseSchema.openapi('LocalContentTodayResponse'));
+  registerEndpoint(registry, {
+    method: 'get',
+    path: '/api/v1/local-content/me',
+    summary: 'How many places of today\'s solo games are the player\'s country\'s own (0 for guests and while switched off)',
+    tags: ['Daily Challenges'],
+    responses: {
+      200: { description: 'The country, only while it is switched on for this player, and the number of places per game', schema: localContentTodayResponseSchema },
+    },
+  });
 
   registerEndpoint(registry, {
     method: 'get',

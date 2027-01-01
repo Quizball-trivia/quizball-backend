@@ -3,10 +3,12 @@ import { logger } from '../../core/logger.js';
 import { ConflictError } from '../../core/errors.js';
 import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { makerOf, played, policy } from './harness.days.drawn.js';
-import { factsInUse, type DayMaker } from './harness.days.facts.js';
+import { factsInUse, type DayMaker, type Held } from './harness.days.facts.js';
 import { minutoWrongNow } from './harness.days.minuto.check.js';
 import { FOOTBALL_RACE, raceReleases, raceWrongNow } from './harness.days.race.js';
-import { firstOpenDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
+import { ownGame } from './harness.days.own.js';
+import { firstOpenDay, georgiaDay, isBack, judgeDays, loadDays, planDays, undoPlan, type Hooks, type Plan, type RemadeGame } from './harness.days.remake.js';
+import { faultWords, isFactGame, saidOf } from './harness.fact-days.js';
 import { listInUse, listOf } from './harness.lists.js';
 
 // Old mistakes in stored days. A day is true when it is made, but it waits for weeks, and meanwhile a fact, a name or a list
@@ -14,15 +16,22 @@ import { listInUse, listOf } from './harness.lists.js';
 // What is wrong is shown in HQ; "Make again" sends that day alone through the remake (harness.days.remake.ts), with
 // the Day Judge and with undo. Today, tomorrow and a day somebody played are never touched.
 //
+// With hurt.auto on HQ asks by itself, once every game was looked at that night and no look failed: for all of the next
+// SOON_DAYS days the same night, for three later ones a day. Until then nothing it asked for earlier goes on either. When more than hurt.most days are called wrong at once, the facts are wrong and not the days: then it
+// changes nothing and an alarm asks a person to look (harness.output.ts). A person can still ask for a day.
+//
+// Who Am I? and Darts 501 have no maker here: their days keep everything but what is wrong (harness.days.own.ts). What only the
+// football database knows its machine says every night (harness.fact-days.ts).
+//
 // `now` is given by tests only. Without it every step reads the clock itself, also inside the transaction that changes a
 // day: what began before midnight must not change what is tomorrow by then.
 
 type Db = typeof sql;
-const REMAKES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race'];
+const REMAKES: readonly RemadeGame[] = ['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race', 'pistas', 'darts501'];
 /** Looked at too, but not made here: a person gives a Top 10 day another list, and What Minute? days come out of the Day Builder. */
 const GAMES: readonly string[] = [...REMAKES, 'tenable', 'minuto'];
 /** Daily games on the Play page whose stored days nothing here can hold against facts. */
-const WITHOUT = ['Who Am I?', 'Darts 501'];
+const WITHOUT: string[] = [];
 type Checked = Pick<DayMaker, 'label' | 'table' | 'column' | 'apart' | 'wrongNow'>;
 /** Its days are cut out of stored numbers, so it has no maker like the others, and no judge reads them. */
 const RACE: Checked = { label: FOOTBALL_RACE.label, table: FOOTBALL_RACE.table, column: 'race', wrongNow: raceWrongNow };
@@ -30,19 +39,24 @@ const MINUTO: Checked = { label: 'What Minute?', table: 'minuto_days', column: '
 const checkOf = (game: string): Checked | undefined => {
   if (game === 'football-race') return RACE;
   if (game === 'minuto') return MINUTO;
-  return makerOf(game);
+  return ownGame(game) ?? makerOf(game);
 };
+/** The switch that lets HQ change the stored days of a game by itself. */
+const storeOf = (game: string): string => ownGame(game)?.store ?? `days.${game}.store`;
 const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
 
 /** The quiet hours, Georgia time; one game a round, so no round is heavy. */
 const HOURS = { from: 4, to: 10 };
-const AGAIN_AFTER_HOURS = 20;
 const RETRY_AFTER_HOURS = 2;
 /** Days worked on in one round. */
 const STEPS = 3;
 const TRIES = 3;
 const GIVE_UP_HOURS = 48;
+/** Days this near are all made again the night they are found; of the later ones so many a day. */
+const SOON_DAYS = 10;
 const AUTO_A_DAY = 3;
+/** More days than this called wrong at once, when hurt.most does not say otherwise: then it is the facts. */
+const MOST_AT_ONCE = 25;
 const DONE_SHOWN_DAYS = 14;
 const MOST_SHOWN = 200;
 /** The nearest stored days of a game that are looked at: the others have their turn as they come nearer. */
@@ -50,14 +64,22 @@ const MOST_DAYS = 60;
 const MOST_LINES = 12;
 
 const LOOKS = 'hurt.looks';
-/** `at`, `days`: the last look that worked. `unseen`: puzzles it could not compare in full, said in HQ, so that no mistake found is not read as all right. `failed`: since then one did not. */
-interface Looked { at?: string; days?: number; unseen?: number; failed?: string }
+/** `at`, `days`: the last look that worked. `unseen`: puzzles it could not compare in full, said in HQ, so that no mistake found is not read as all right. `failed`: since then one did not. `broke`: the last one that did not, also when a later one worked. */
+interface Looked { at?: string; days?: number; unseen?: number; unread?: number; failed?: string; broke?: string }
 export type HurtState = 'found' | 'asked' | 'done' | 'person' | 'gone';
 interface Hurt { game: string; day: string; version: string; claim: string; by: string | null; hash: string | null; tries: number; note: string; plan: Plan | null; late: boolean }
 export interface HurtBoard {
   auto: boolean;
   without: string[];
-  games: Array<{ game: string; label: string; remake: boolean; lookedAt: string | null; days: number; unseen: number; failed: boolean }>;
+  /** All days this near are made again the same night, and of the later ones so many a day. */
+  soonDays: number;
+  aDay: number;
+  /** Too many days are called wrong at once: HQ changes none by itself until a person has looked. */
+  stopped: { days: number; most: number } | null;
+  /** HQ does nothing by itself: the look at these games failed tonight, or has not been yet. Null: every look worked, or it is switched off. */
+  tonight: Tonight | null;
+  /** `unseen`: how many `parts` of those days could be held against nothing sure. `unread`: days the football database's machine has said nothing about. */
+  games: Array<{ game: string; label: string; remake: boolean; /** HQ changes its days without anybody asking. */ byItself: boolean; lookedAt: string | null; days: number; unseen: number; parts: 'puzzle' | 'clue' | 'number'; unread: number; failed: boolean }>;
   /** How many more days with a mistake there are than are shown. */
   more: number;
   days: Array<{ game: string; label: string; day: string; version: string; plan: string | null; what: string[]; state: HurtState; note: string; foundAt: string; canRemake: boolean; canUndo: boolean }>;
@@ -65,13 +87,63 @@ export interface HurtBoard {
 
 const setting = async (db: Db, key: string): Promise<unknown> => (await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${key}`)[0]?.value;
 const AUTO = 'HQ';
-/** Whether HQ may still make days of this game again by itself. In a transaction the switches stay as they were read until it ends. */
-const mayByItself = async (db: Db, game: string): Promise<boolean> => (await policy(db, 'hurt.auto')) === true && (await policy(db, `days.${game}.store`)) === true;
+const addDays = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+export interface TooMany { days: number; most: number; games: Array<{ label: string; days: number }> }
+/** The days still to come that the facts call wrong and nobody has decided on, when there are too many of them to be true; else null. */
+export async function tooMany(db: Db, now?: Date): Promise<TooMany | null> {
+  const said = await setting(db, 'hurt.most');
+  const most = typeof said === 'number' ? said : MOST_AT_ONCE;
+  const rows = await db<Array<{ game: string; n: number }>>`
+    SELECT game, count(DISTINCT day)::int AS n FROM harness.hurt_days
+     WHERE (state = 'asked' OR (state = 'found' AND asked_at IS NULL)) AND day >= ${firstOpenDay(now ?? new Date())}::date GROUP BY game ORDER BY n DESC, game`;
+  const days = rows.reduce((n, r) => n + r.n, 0);
+  return days > most ? { days, most, games: rows.map((r) => ({ label: checkOf(r.game)?.label ?? r.game, days: r.n })) } : null;
+}
+
+/** Pure: when the night a moment belongs to began. It lasts until the next one: what was looked at in it holds for the whole day. */
+const nightOf = (at: Date): number => {
+  const from = Date.parse(`${georgiaDay(at)}T00:00:00Z`) + (HOURS.from - 4) * 3_600_000;
+  return at.getTime() < from ? from - 86_400_000 : from;
+};
+const inNight = (then: string | undefined, at: Date): boolean => !!then && Date.parse(then) >= nightOf(at);
+export interface Tonight { failed: string[]; left: string[] }
+/** Pure: the games whose look failed tonight, and those that have not had one; null when every look worked. One that failed first and worked later counts as failed until the next night. */
+export function lacking(seen: Record<string, Looked>, at: Date): Tonight | null {
+  const failed = GAMES.filter((g) => inNight(seen[g]?.failed, at) || inNight(seen[g]?.broke, at));
+  const left = GAMES.filter((g) => !failed.includes(g) && !inNight(seen[g]?.at, at));
+  return failed.length + left.length ? { failed, left } : null;
+}
+
+/** `why`: HQ may not make days of this game again by itself now. `waits`: only until every game was looked at. */
+interface Stop { why: string; waits?: true }
+/** Null: it may. In a transaction the switches and the looks stay as they were read until it ends. */
+const whyNot = async (db: Db, game: string, now?: Date): Promise<Stop | null> => {
+  if ((await policy(db, 'hurt.auto')) !== true || (await policy(db, storeOf(game))) !== true) return { why: 'HQ asked for this day by itself and was switched off meanwhile' };
+  const many = await tooMany(db, now);
+  if (many) return { why: `HQ asked for this day by itself, but ${many.days} days are called wrong at once: a person has to look at the facts first` };
+  const lacks = lacking(((await policy(db, LOOKS)) as Record<string, Looked> | undefined) ?? {}, now ?? new Date());
+  return lacks && { waits: true, why: lacks.failed.length ? 'It waits for the next night: not every game could be looked at tonight' : 'It waits until every game was looked at tonight' };
+};
+
+type Read = { day: string; version?: string; content: object; apart?: Record<string, object> | null };
+/** These days of a game held against today's facts: by the game's own check, and by what the football database's machine said of them. */
+async function against(db: Db, game: string, rows: readonly Read[], now: Date = new Date()): Promise<Held> {
+  const own = await checkOf(game)!.wrongNow!(db, rows.map(({ apart, ...r }) => ({ ...r, ...(apart && { apart }) })), releaseDay(now), now);
+  // The check of Darts 501 reads those words itself.
+  if (game === 'darts501' || !isFactGame(game)) return own;
+  const said = await saidOf(db, game, rows, now);
+  const wrong = new Map(own.wrong);
+  for (const [day, { wrong: faults }] of said) if (faults.length) wrong.set(day, [...(wrong.get(day) ?? []), ...faults.map(faultWords)]);
+  return { ...own, wrong };
+}
 
 /** The releases of the facts both are held against, the old day and the new one: a new race can be of another tournament. */
-export const factsOf = async (db: Db, game: RemadeGame, { before, after }: { before: { content: object }; after: { content: object } }, held = false): Promise<string> =>
+export const factsOf = async (db: Db, game: Exclude<RemadeGame, 'pistas' | 'darts501'>, { before, after }: { before: { content: object }; after: { content: object } }, held = false): Promise<string> =>
   game === 'football-race' ? raceReleases(db, [before.content, after.content]) : factsInUse(db, await (game === 'shared-player' ? listOf(db, game) : listInUse(db)), held);
 
+/** What `unseen` counts, where it is not whole puzzles. */
+const PARTS: Readonly<Record<string, 'clue' | 'number'>> = { pistas: 'clue', darts501: 'number' };
 const looks = async (db: Db): Promise<Record<string, Looked>> => ((await setting(db, LOOKS)) as Record<string, Looked> | undefined) ?? {};
 const noteLook = (db: Db, game: string, look: Looked) => db`
   INSERT INTO harness.policies AS p (key, value, note) VALUES (${LOOKS}, ${db.json({ [game]: look } as never)}, 'Written by HQ itself: when stored days were last held against the facts')
@@ -96,38 +168,42 @@ export async function look(game: string, now?: Date): Promise<{ days: number; wr
     const rows = await tx.unsafe<Array<{ day: string; version: string; content: object; apart: Record<string, object> | null }>>(`
       SELECT day::text AS day, content_version::text AS version, ${maker.column} AS content, ${maker.apart ? `jsonb_build_object('${maker.apart}', ${maker.apart})` : 'NULL::jsonb'} AS apart
         FROM public.${maker.table} WHERE day >= $1::date ORDER BY day LIMIT ${MOST_DAYS}`, [firstOpenDay(now ?? new Date())]);
-    const { wrong, unseen } = rows.length ? await maker.wrongNow!(tx, rows.map((r) => ({ day: r.day, content: r.content, ...(r.apart && { apart: r.apart }) })), releaseDay(now ?? new Date())) : { wrong: new Map<string, readonly string[]>(), unseen: 0 };
+    const { wrong, unseen, unread = 0 }: Held = rows.length ? await against(tx, game, rows, now) : { wrong: new Map(), unseen: 0 };
     const hurt = rows.flatMap((r) => (wrong.has(r.day) ? [{ day: r.day, version: r.version, what: wrong.get(r.day)!.slice(0, MOST_LINES).map((w) => w.slice(0, 300)) }] : []));
     await tx`
       INSERT INTO harness.hurt_days AS h (game, day, version, what)
       SELECT ${game}, x.day, x.version, x.what FROM jsonb_to_recordset(${tx.json(hurt as never)}::jsonb) AS x(day date, version bigint, what text[])
-      ON CONFLICT (game, day, version) DO UPDATE SET what = excluded.what, state = CASE WHEN h.state = 'gone' THEN 'found' ELSE h.state END, changed_at = CASE WHEN h.state = 'gone' THEN now() ELSE h.changed_at END`;
+      ON CONFLICT (game, day, version) DO UPDATE SET what = excluded.what, state = CASE WHEN h.state = 'gone' THEN 'found' ELSE h.state END, changed_at = CASE WHEN h.state = 'gone' THEN now() ELSE h.changed_at END,
+        -- A mistake that comes back is a new one: what was decided about the old one does not hold.
+        asked_at = CASE WHEN h.state = 'gone' THEN NULL ELSE h.asked_at END, asked_by = CASE WHEN h.state = 'gone' THEN NULL ELSE h.asked_by END`;
     // Only what nobody asked for is forgotten: one on its way is held against the facts again before anything changes.
     await tx`
       UPDATE harness.hurt_days SET state = 'gone', changed_at = now() WHERE game = ${game} AND state IN ('found', 'person') AND (${rows.length < MOST_DAYS} OR day <= ${rows.at(-1)?.day ?? null}::date)
          AND NOT (day::text || ' ' || version::text = ANY(${tx.array(hurt.map((h) => `${h.day} ${h.version}`))}::text[]))`;
-    await noteLook(tx, game, { at: (now ?? new Date()).toISOString(), days: rows.length, unseen, failed: '' });
+    await noteLook(tx, game, { at: (now ?? new Date()).toISOString(), days: rows.length, unseen, unread, failed: '' });
     return { days: rows.length, wrong: hurt.length };
   }) as { days: number; wrong: number } | null;
 }
 
 /** `loaded`: the change was written with the day itself. `unasked`: as if HQ had never asked, so it may ask again once it is switched on. */
 interface Change { state?: HurtState; note: string; plan?: Plan | null; hash?: string; tries?: number; loaded?: true; unasked?: true }
-const SWITCHED_OFF: Change = { state: 'found', plan: null, tries: 0, note: 'HQ asked for this day by itself and was switched off meanwhile', unasked: true };
+const notByItself = ({ why, waits }: Stop): Change => (waits ? { note: why } : { state: 'found', plan: null, tries: 0, note: why, unasked: true });
 type Stored = Pick<Plan['days'][number], 'before' | 'after' | 'day'>;
 /** One step for one day: made and handed to the judge, his answer taken in, put in its place. */
 async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change> {
   const person = (note: string): Change => ({ state: 'person', plan: null, note });
   const again = (note: string): Change => (r.tries + 1 >= TRIES ? person(`${note}, ${TRIES} times`) : { plan: null, tries: r.tries + 1, note: `${note}: it is made once more` });
-  const wrongNow = async (row: { content: object; apart?: Record<string, object> | null }) =>
-    (await checkOf(r.game)!.wrongNow!(sql, [{ day: r.day, content: row.content, ...(row.apart && { apart: row.apart }) }], releaseDay(now ?? new Date()))).wrong.has(r.day);
+  const own = ownGame(r.game);
+  const wrongNow = async (row: Omit<Read, 'day'>) => (await against(sql, r.game, [{ day: r.day, ...row }], now)).wrong.has(r.day);
+  const factsRead = (db: Db, d: Stored, held = false) => (own ? own.facts(db, d, held, now ?? new Date()) : factsOf(db, r.game as Parameters<typeof factsOf>[1], d, held));
   let read = '';
   /** The facts move on while the judge reads: the old day has to be wrong still, and the new one right. */
-  const facts = async (d: Stored): Promise<Change | null> => {
-    read = await factsOf(sql, r.game, d);
-    return !(await wrongNow(d.before)) ? { state: 'gone', plan: null, note: 'The facts do not say so any more' } : (await wrongNow(d.after)) ? again('The new one holds a mistake too') : null;
+  const facts = async (d: Plan['days'][number]): Promise<Change | null> => {
+    read = d.word ?? (await factsRead(sql, d));
+    return !(await wrongNow(d.before)) ? { state: 'gone', plan: null, note: 'The facts do not say so any more' } : (await wrongNow({ ...d.after, version: String(d.after.contentVersion) })) ? again('The new one holds a mistake too') : null;
   };
-  if (r.by === AUTO && !(await mayByItself(sql, r.game))) return SWITCHED_OFF;
+  const stopped = r.by === AUTO ? await whyNot(sql, r.game, now) : null;
+  if (stopped) return notByItself(stopped);
   if (r.day < firstOpenDay(now ?? new Date())) return person('Too near by now: today and tomorrow stay as they are');
   if (r.late) return person(`Not ready after two days. ${r.note}`.trim());
   const planned = r.plan === null;
@@ -136,7 +212,11 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
     hash = (await hashOf(sql, r.game, r.day)) ?? null;
     const seen = await played(sql, r.game, r.day);
     if (seen) return person(`Left alone: ${seen}`);
-    const made = await planDays(r.game, { from: r.day, to: r.day, again: true, ...(now && { now }) });
+    const mended = own && (await own.plan(sql, r.day, now ?? new Date()));
+    if (mended && 'person' in mended) return person(mended.person);
+    if (mended && 'waits' in mended) return { note: mended.waits };
+    if (mended && 'gone' in mended) return { state: 'gone', note: 'The day is not stored any more' };
+    const made = mended ? { plan: mended.plan, skipped: new Map<string, string>() } : await planDays(r.game, { from: r.day, to: r.day, again: true, ...(now && { now }) });
     const held = made.skipped.get(r.day);
     if (held) return person(`Left alone: ${held}`);
     const d = made.plan.days[0];
@@ -146,21 +226,21 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
     if (stop) return stop;
     plan = made.plan;
   }
-  const said = await judgeDays(plan, now);
+  const said = await judgeDays(plan, now, true);
   const d = plan.days[0]!;
   if (d.state === 'back') return again('The Day Judge sent the new one back');
   if (d.state !== 'good') return { plan, hash: hash!, note: said };
   const stop = planned ? null : await facts(d);
   if (stop) return stop;
   const mine = (tx: Db) => tx`game = ${r.game} AND day = ${r.day}::date AND version = ${r.version}::bigint AND state = 'asked' AND claim = ${r.claim}`;
-  let off = false;
+  let off: Stop | null = null;
   const hooks: Hooks = {
     guard: async (tx) => {
       if ((await tx`SELECT 1 FROM harness.hurt_days WHERE ${mine(tx)} FOR UPDATE`).length === 0) return 'another server works on it';
       if ((await hashOf(tx, r.game, r.day)) !== hash) return 'changed since it was planned: plan it again';
-      off = r.by === AUTO && !(await mayByItself(tx, r.game));
-      if (off) return SWITCHED_OFF.note;
-      return (await factsOf(tx, r.game, d, true)) === read ? null : 'the facts moved on since it was planned: plan it again';
+      off = r.by === AUTO ? await whyNot(tx, r.game, now) : null;
+      if (off) return off.why;
+      return (await factsRead(tx, d, true)) === read ? null : 'the facts moved on since it was planned: plan it again';
     },
     // With the day itself: whatever stops the server afterwards, HQ knows what to undo.
     done: async (tx) => {
@@ -169,7 +249,7 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
   };
   const [o] = await loadDays(plan, 1, now, hooks);
   if (o!.done) return { note: '', loaded: true };
-  if (off) return SWITCHED_OFF;
+  if (off) return notByItself(off);
   return o!.why.endsWith('plan it again') ? again(o!.why.split(':')[0]!) : person(o!.why);
 }
 
@@ -180,8 +260,8 @@ export async function work(now?: Date): Promise<number> {
   for (; done < STEPS; done += 1) {
     // Taken one by one under a number of its own: a server that hangs and wakes up later finds that the day is no longer its.
     const [r] = await sql<Hurt[]>`
-      UPDATE harness.hurt_days h SET busy_until = clock_timestamp() + interval '10 minutes', claim = gen_random_uuid()
-        FROM (SELECT game, day, version FROM harness.hurt_days WHERE state = 'asked' AND (busy_until IS NULL OR busy_until < ${start}::text::timestamptz) ORDER BY busy_until NULLS FIRST, day LIMIT 1 FOR UPDATE SKIP LOCKED) x
+      WITH x AS MATERIALIZED (SELECT game, day, version FROM harness.hurt_days WHERE state = 'asked' AND (busy_until IS NULL OR busy_until < ${start}::text::timestamptz) ORDER BY busy_until NULLS FIRST, day LIMIT 1 FOR UPDATE SKIP LOCKED)
+      UPDATE harness.hurt_days h SET busy_until = clock_timestamp() + interval '10 minutes', claim = gen_random_uuid() FROM x
        WHERE h.game = x.game AND h.day = x.day AND h.version = x.version
       RETURNING h.game, h.day::text AS day, h.version::text AS version, h.claim::text AS claim, h.asked_by AS by, h.hash, h.tries, h.note, h.plan, h.asked_at < now() - make_interval(hours => ${GIVE_UP_HOURS}) AS late`;
     if (!r) break;
@@ -215,10 +295,18 @@ export const hurtDays = {
       const done = await tx<Row[]>`SELECT ${fields} FROM harness.hurt_days WHERE state = 'done' AND changed_at > now() - make_interval(days => ${DONE_SHOWN_DAYS}) ORDER BY hurt_days.day, game LIMIT ${MOST_SHOWN}`;
       const seen = await looks(tx);
       const label = (game: string) => checkOf(game)?.label ?? game;
+      const many = await tooMany(tx, now);
+      const auto = (await setting(tx, 'hurt.auto')) === true;
+      const lacks = auto ? lacking(seen, now ?? new Date()) : null;
+      const on = auto ? await storesOn(tx) : [];
       return {
-        auto: (await setting(tx, 'hurt.auto')) === true,
+        auto,
         without: WITHOUT,
-        games: GAMES.map((game) => ({ game, label: label(game), remake: canRemake(game), lookedAt: seen[game]?.at ?? null, days: seen[game]?.days ?? 0, unseen: seen[game]?.unseen ?? 0, failed: !!seen[game]?.failed })),
+        soonDays: SOON_DAYS,
+        aDay: AUTO_A_DAY,
+        stopped: many && { days: many.days, most: many.most },
+        tonight: lacks && { failed: lacks.failed.map(label), left: lacks.left.map(label) },
+        games: GAMES.map((game) => ({ game, label: label(game), remake: canRemake(game), byItself: on.some((g) => g === game), lookedAt: seen[game]?.at ?? null, days: seen[game]?.days ?? 0, unseen: seen[game]?.unseen ?? 0, parts: PARTS[game] ?? 'puzzle', unread: seen[game]?.unread ?? 0, failed: !!seen[game]?.failed })),
         more: (wrong[0]?.all ?? 0) - wrong.length,
         days: [...wrong, ...done].map(({ found_at, all: _, ...r }) => ({
           ...r, label: label(r.game), foundAt: found_at.toISOString(),
@@ -282,31 +370,49 @@ export const hurtDays = {
     const hour = (at.getUTCHours() + 4) % 24;
     if (hour < HOURS.from || hour >= HOURS.to) return;
     const seen = await looks(sql);
-    const before = (then: string | undefined, hours: number) => !then || Date.parse(then) < at.getTime() - hours * 3_600_000;
-    const game = GAMES.find((g) => before(seen[g]?.at, AGAIN_AFTER_HOURS) && before(seen[g]?.failed, RETRY_AFTER_HOURS));
-    if (!game) return;
-    try {
-      const found = await look(game, now);
-      if (!found) return;
-      logger.info({ game, ...found }, 'Stored days held against the facts of today');
-    } catch (err) {
-      await noteLook(sql, game, { failed: at.toISOString() });
-      throw err;
+    const lately = (then: string | undefined) => !!then && Date.parse(then) >= at.getTime() - RETRY_AFTER_HOURS * 3_600_000;
+    const game = GAMES.find((g) => !inNight(seen[g]?.at, at) && !lately(seen[g]?.failed));
+    if (game) {
+      try {
+        const found = await look(game, now);
+        if (!found) return;
+        logger.info({ game, ...found }, 'Stored days held against the facts of today');
+      } catch (err) {
+        await noteLook(sql, game, { failed: at.toISOString(), broke: at.toISOString() });
+        throw err;
+      }
     }
     if ((await setting(sql, 'hurt.auto')) !== true) return;
-    await sql.begin(async (t) => {
-      const tx = t as unknown as Db;
-      // Two servers counting at once would both find room for three.
-      await tx`SELECT pg_advisory_xact_lock(hashtext('hurt.auto'))`;
-      const [{ n }] = await tx<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.hurt_days WHERE asked_by = ${AUTO} AND asked_at > now() - interval '24 hours'`;
-      if (n >= AUTO_A_DAY) return;
-      // A day a person put back, or that HQ gave up on, waits for a person.
-      await tx`
-        UPDATE harness.hurt_days h SET state = 'asked', asked_at = now(), asked_by = ${AUTO}, changed_at = now()
-          FROM (SELECT game, day, version FROM harness.hurt_days WHERE state = 'found' AND asked_at IS NULL AND game = ANY(${tx.array([...REMAKES])}::text[])
-                   AND EXISTS (SELECT 1 FROM harness.policies p WHERE p.key = 'days.' || game || '.store' AND p.value = 'true'::jsonb) AND day >= ${firstOpenDay(now ?? new Date())}::date
-                 ORDER BY day, game LIMIT ${AUTO_A_DAY - n} FOR UPDATE SKIP LOCKED) x
-         WHERE h.game = x.game AND h.day = x.day AND h.version = x.version`;
-    });
+    await askByItself(now);
   },
 };
+
+/** Games whose days HQ may change by itself while hurt.auto is on. */
+async function storesOn(db: Db): Promise<RemadeGame[]> {
+  const on = (await db<Array<{ key: string }>>`SELECT key FROM harness.policies WHERE key = ANY(${db.array(REMAKES.map(storeOf))}::text[]) AND value = 'true'::jsonb`).map((r) => r.key);
+  return REMAKES.filter((g) => on.includes(storeOf(g)));
+}
+
+async function askByItself(now?: Date): Promise<void> {
+  await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    // Two servers counting at once would both find room for three.
+    await tx`SELECT pg_advisory_xact_lock(hashtext('hurt.auto'))`;
+    const at = now ?? new Date();
+    // Whether it is too much to be true is known only when every game was looked at.
+    if (lacking(await looks(tx), at) || (await tooMany(tx, now))) return;
+    const games = await storesOn(tx);
+    const soon = addDays(georgiaDay(at), SOON_DAYS);
+    // Of the later days: those HQ asked for in the last 24 hours, by how far they were then.
+    const [{ n }] = await tx<[{ n: number }]>`
+      SELECT count(*)::int AS n FROM harness.hurt_days WHERE asked_by = ${AUTO} AND asked_at > ${at}::timestamptz - interval '24 hours' AND day > (asked_at AT TIME ZONE 'Asia/Tbilisi')::date + ${SOON_DAYS}::int`;
+    // A day a person put back, or that HQ gave up on, waits for a person. MATERIALIZED: as a part of the UPDATE the choice can be made more than once, and then the most is passed.
+    const ask = (which: ReturnType<typeof tx>, most: number | null) => tx`
+      WITH x AS MATERIALIZED (SELECT game, day, version FROM harness.hurt_days
+               WHERE state = 'found' AND asked_at IS NULL AND game = ANY(${tx.array(games)}::text[]) AND ${which} ORDER BY day, game LIMIT ${most} FOR UPDATE SKIP LOCKED)
+      UPDATE harness.hurt_days h SET state = 'asked', asked_at = ${at}, asked_by = ${AUTO}, changed_at = now() FROM x
+       WHERE h.game = x.game AND h.day = x.day AND h.version = x.version`;
+    await ask(tx`day BETWEEN ${firstOpenDay(at)}::date AND ${soon}::date`, null);
+    await ask(tx`day > ${soon}::date`, Math.max(0, AUTO_A_DAY - n));
+  });
+}

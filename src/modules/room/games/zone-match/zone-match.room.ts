@@ -5,7 +5,7 @@ import { marketMixService, weightedOrder, type MatchMix, type WeightOf } from '.
 import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engine.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, openToAnswers, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
+  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, openToAnswers, parsePackInSlices, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
   ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
 import { botCategoryStats } from './zone-match.bot.js';
@@ -270,6 +270,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
     const parsed = zoneMatchPackSchema.safeParse(raw);
     return parsed.success ? parsed.data : null;
   },
+  parseContentInSlices: parsePackInSlices,
 
   parseOptions(raw) {
     return raw === null || raw === undefined ? null : undefined;
@@ -300,9 +301,9 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
       fallback: shuffled(dealt.mcqs.map((q) => q.id)).slice(0, 24),
       rules: { counters: false, downsides: false, attackerWinsTies: false, energy: false, hiddenLoadouts: false, bicycle: 'comeback' as const },
     };
-    const parsed = zoneMatchPackSchema.safeParse(content);
-    if (!parsed.success) return null;
-    return { itemIds: [...dealt.mcqs.map((q) => q.id), ...dealt.numerics.map((n) => n.id)], content: parsed.data };
+    const parsed = await parsePackInSlices(content);
+    if (!parsed) return null;
+    return { itemIds: [...dealt.mcqs.map((q) => q.id), ...dealt.numerics.map((n) => n.id)], content: parsed };
   },
 
   start: (seats, content, nowMs) => startMatch(seats, content, nowMs),

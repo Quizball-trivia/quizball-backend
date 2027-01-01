@@ -1,5 +1,6 @@
 import { sql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
+import { bankChange } from '../room/content-checks.js';
 
 // Reads/writes the `agents` schema (orchestration state) populated by the
 // quizball-agents service. The CMS spawns jobs by INSERTing a job row here;
@@ -98,7 +99,12 @@ export interface AgentReviewRow {
   verdicts: Json;
   warnings: Json;
   payload: Json;
+  /** The versions of what the list shows, as text. */
+  questionAt: string;
+  payloadAt: string | null;
 }
+
+export interface AgentDraft { type: string; prompt: Json; explanation: Json | null; payload: Json | null; /** As text: a date read here would lose its last digits. */ questionAt: string; payloadAt: string | null }
 
 export const agentsRepo = {
   async listJobs(limit = 50, offset = 0): Promise<AgentJobRow[]> {
@@ -380,7 +386,9 @@ export const agentsRepo = {
         t.id     AS task_id,
         t.verdicts,
         t.warnings,
-        p.payload
+        p.payload,
+        q.updated_at::text AS "questionAt",
+        p.updated_at::text AS "payloadAt"
       FROM public.questions q
       JOIN agents.tasks t ON t.published_question_id = q.id
       JOIN agents.jobs  j ON j.id = t.job_id
@@ -402,16 +410,36 @@ export const agentsRepo = {
     return row?.count ?? 0;
   },
 
-  // approve → publish (goes live); reject → archive. Scoped to draft agent
-  // questions so we can't accidentally flip an unrelated question.
-  async setQuestionStatus(questionId: string, status: 'published' | 'archived'): Promise<boolean> {
-    const rows = await sql`
-      UPDATE public.questions SET status = ${status}, updated_at = now()
+  // A draft of the agents with the versions of what was read: the question's and its payload's, in one look.
+  async draftAsRead(questionId: string): Promise<AgentDraft | null> {
+    const [row] = await sql<AgentDraft[]>`
+      SELECT q.type, q.prompt, q.explanation, p.payload, q.updated_at::text AS "questionAt", p.updated_at::text AS "payloadAt"
+      FROM public.questions q LEFT JOIN public.question_payloads p ON p.question_id = q.id
+      WHERE q.id = ${questionId} AND q.status = 'draft'
+        AND EXISTS (SELECT 1 FROM agents.tasks t WHERE t.published_question_id = q.id)
+    `;
+    return row ?? null;
+  },
+
+  // approve → publish (goes live), and only what was read and checked: an edit
+  // since then moved a version, and nothing is published.
+  async publishAsRead(questionId: string, read: Pick<AgentDraft, 'questionAt' | 'payloadAt'>): Promise<boolean> {
+    const [row] = await bankChange((tx) => tx<{ ok: boolean }[]>`
+      SELECT question_flip_as_read(${questionId}::uuid, ${read.questionAt}::text::timestamptz, ${read.payloadAt}::text::timestamptz, 'published') AS ok
+    `);
+    return row?.ok === true;
+  },
+
+  // reject → archive. Scoped to draft agent questions so we can't accidentally
+  // flip an unrelated question.
+  async archiveDraft(questionId: string): Promise<boolean> {
+    const rows = await bankChange((tx) => tx`
+      UPDATE public.questions SET status = 'archived', updated_at = now()
       WHERE id = ${questionId}
         AND status = 'draft'
         AND id IN (SELECT published_question_id FROM agents.tasks WHERE published_question_id = ${questionId})
       RETURNING id
-    `;
+    `);
     return rows.length > 0;
   },
 
@@ -436,20 +464,23 @@ export const agentsRepo = {
   // its payload text. Scoped to DRAFT agent questions only (same guard as
   // approve/reject) so unrelated live questions can't be touched.
   async updateQuestionContent(questionId: string, prompt?: Json, payload?: Json): Promise<boolean> {
-    const guard = sql`
-      SELECT q.id FROM public.questions q
-      JOIN agents.tasks t ON t.published_question_id = q.id
-      WHERE q.id = ${questionId} AND q.status = 'draft'
-    `;
-    const [exists] = await guard;
-    if (!exists) return false;
-    if (prompt !== undefined) {
-      await sql`UPDATE public.questions SET prompt = ${sql.json(prompt)}, updated_at = now() WHERE id = ${questionId}`;
-    }
-    if (payload !== undefined) {
-      await sql`UPDATE public.question_payloads SET payload = ${sql.json(payload)} WHERE question_id = ${questionId}`;
-    }
-    return true;
+    // Held while it is written: it is a draft then too, and never half corrected when somebody approves it.
+    return bankChange(async (tx) => {
+      const [draft] = await tx`
+        SELECT q.id FROM public.questions q
+        WHERE q.id = ${questionId} AND q.status = 'draft'
+          AND EXISTS (SELECT 1 FROM agents.tasks t WHERE t.published_question_id = q.id)
+        FOR UPDATE OF q
+      `;
+      if (!draft) return false;
+      if (prompt !== undefined) {
+        await tx`UPDATE public.questions SET prompt = ${sql.json(prompt)}, updated_at = clock_timestamp() WHERE id = ${questionId}`;
+      }
+      if (payload !== undefined) {
+        await tx`UPDATE public.question_payloads SET payload = ${sql.json(payload)} WHERE question_id = ${questionId}`;
+      }
+      return true;
+    });
   },
 
   // The context needed to regenerate a draft question: its type + category +

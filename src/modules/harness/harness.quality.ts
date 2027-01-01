@@ -57,7 +57,7 @@ export const LIVE: Readonly<Partial<Record<ShelfKey, string>>> = {
   room: `SELECT game || ':' || item_id AS id, replace(game, '_', '-') AS game, '' AS grp, created_at AS born FROM room_pool WHERE game NOT IN ('zone_match', 'football_treble') AND enabled`,
   men: `SELECT p.item_id || ':' || (l ->> 'id') AS id, 'football-treble' AS game, '' AS grp, p.created_at AS born FROM room_pool p CROSS JOIN jsonb_array_elements(p.payload -> 'leagues') l WHERE p.game = 'football_treble' AND p.enabled`,
   duel: `SELECT game || ':' || item_id AS id, 'duels' AS game, game AS grp, created_at AS born FROM duel_pool WHERE enabled`,
-  bank: `SELECT id::text AS id, 'ranked' AS game, '' AS grp, created_at AS born FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility = 'public'`,
+  bank: `SELECT id::text AS id, 'ranked' AS game, '' AS grp, created_at AS born FROM questions WHERE type = 'mcq_single' AND status = 'published' AND visibility IN ('public', 'local')`,
   types: `SELECT q.id::text AS id, 'daily-challenges' AS game, q.type AS grp, coalesce(d.published_at, q.created_at) AS born FROM questions q LEFT JOIN harness.type_drafts d ON d.question_id = q.id AND d.state = 'published'
            WHERE q.type <> 'mcq_single' AND q.status = 'published' AND q.visibility = 'public'`,
   partner: `SELECT p.question_id::text AS id, 'partner-games' AS game, p.game_id AS grp, p.added_at AS born FROM partner_content_pool p JOIN questions q ON q.id = p.question_id AND q.status = 'published' WHERE p.active`,

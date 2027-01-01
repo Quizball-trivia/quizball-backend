@@ -1,9 +1,11 @@
 import { createServer } from 'node:http';
+import { seenOf } from './desk-line.js';
 import type { AddressInfo } from 'node:net';
 import { Server as SocketIoServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import request from 'supertest';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { throwaway } from './desk-line.js';
 import {
   assertOwnServerAnswer,
   discoverAdminRoutes,
@@ -13,7 +15,7 @@ import {
 
 const TEST_DB = process.env.LOCAL_DESK_TEST_DATABASE_URL;
 if (TEST_DB) {
-  process.env.DATABASE_URL = TEST_DB;
+  process.env.DATABASE_URL = throwaway(TEST_DB);
 }
 
 const describeDb = TEST_DB ? describe : describe.skip;
@@ -37,7 +39,6 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   let sql: typeof import('../../src/db/index.js').sql;
   let disconnectDb: typeof import('../../src/db/index.js').disconnectDb;
   let localDesk: typeof import('../../src/modules/harness/harness.local-desk.js').localDesk;
-  let setLocalDeskIdeaPlanner: typeof import('../../src/modules/harness/harness.local-desk.js').setLocalDeskIdeaPlanner;
   let marks: typeof import('../../src/modules/harness/harness.marks.js').contentMarks;
   let routes: typeof import('../../src/http/routes/index.js').routes;
   let guarded: GuardedTestServer;
@@ -56,7 +57,6 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     disconnectDb = dbMod.disconnectDb;
     const deskMod = await import('../../src/modules/harness/harness.local-desk.js');
     localDesk = deskMod.localDesk;
-    setLocalDeskIdeaPlanner = deskMod.setLocalDeskIdeaPlanner;
     const marksMod = await import('../../src/modules/harness/harness.marks.js');
     marks = marksMod.contentMarks;
     const routesMod = await import('../../src/http/routes/index.js');
@@ -118,7 +118,6 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
   }, 45_000);
 
   beforeEach(async () => {
-    setLocalDeskIdeaPlanner(null);
     await sql`DELETE FROM harness.policies WHERE key = 'local_desk.orders_on'`;
     await sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'local_desk.on'`;
     await sql`UPDATE harness.policies SET value = 'false'::jsonb WHERE key = 'local_desk.report_live'`;
@@ -128,7 +127,8 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       VALUES
         (${EDITOR_1_ID}::uuid, true, 'test local editor 1'),
         (${EDITOR_2_ID}::uuid, true, 'test local editor 2')
-      ON CONFLICT (user_id) DO UPDATE SET active = true`;
+      ON CONFLICT (user_id) DO UPDATE SET active = true, desk = true, goals = false, answers = false`;
+    await sql`DELETE FROM harness.editor_decisions`;
     await sql`DELETE FROM harness.local_desk_fact_flags`;
     await sql`DELETE FROM harness.local_desk_decisions WHERE editor_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid)`;
     await sql`DELETE FROM harness.local_desk_orders WHERE editor_id IN (${EDITOR_1_ID}::uuid, ${EDITOR_2_ID}::uuid)`;
@@ -203,13 +203,16 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     // Granted ordinary user -> /local-desk/me & /local-desk return 200 (guarded header + record verified!)
     const meRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-editor' });
     expect(meRes.status).toBe(200);
-    expect(meRes.body).toEqual({ localEditor: true, role: 'local_editor' });
+    expect(meRes.body).toEqual({ localEditor: true, role: 'local_editor', rights: { desk: true, goals: false, answers: false }, waiting: { desk: expect.any(Number), goals: null, answers: null } });
     expect(meRes.record.role).toBe('user');
     expect(meRes.record.outcome).toBe('allowed');
 
     const deskRes = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk?country=ge', token: 'tok-editor' });
     expect(deskRes.status).toBe(200);
     expect(deskRes.record.role).toBe('user');
+    // Whose AI account the helper runs on, and how much of it is used, is for admins.
+    expect(deskRes.text).not.toMatch(/seatLabel|weekly|"agent"/);
+    expect((await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk?country=ge', token: 'tok-admin' })).body).toHaveProperty('agent.weeklyUsed');
 
     // Plain user without grant -> 403 on BOTH /me and /
     const plainMe = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk/me', token: 'tok-plain' });
@@ -220,6 +223,9 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
 
     // EVERY SINGLE GET/POST/PUT/DELETE route under /api/v1/admin (except local-desk), walked directly from Express router:
     // must answer 401 without login and 403 for the desk editor, NEVER 2xx!
+    // (An editor with every right there is.)
+    await sql`UPDATE harness.local_desk_editors SET goals = true, answers = true WHERE user_id = ${EDITOR_1_ID}::uuid`;
+    expect(adminRoutes.map((r) => `${r.method} ${r.template}`)).toEqual(expect.arrayContaining(['PATCH /api/v1/admin/harness/settings', 'PUT /api/v1/admin/harness/local-desk-editors/:userId/right', 'GET /api/v1/admin/goal-boards', 'PUT /api/v1/admin/doubt-checker/:id/decision', 'PUT /api/v1/admin/harness/refused/:id/state', 'PUT /api/v1/admin/harness/makers/:id/on']));
     for (const r of adminRoutes) {
       const unauth = await guarded.send({ method: r.method, path: r.samplePath });
       expect(unauth.status, `UNAUTH ${r.method} ${r.template} (${r.samplePath})`).toBe(401);
@@ -242,6 +248,87 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     const revokedDesk = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk', token: 'tok-editor' });
     expect(revokedDesk.status).toBe(403);
   }, 30_000);
+
+  it('gives each page by a right of its own, for reading and for deciding, from the very next click', async () => {
+    const { localDeskRoutes } = discoverAdminRoutes(routes);
+    const DOOR = '/api/v1/admin/harness/local-desk';
+    const pageOf = (template: string) => (template === `${DOOR}/me` ? 'me' : template.startsWith(`${DOOR}/goals`) ? 'goals' : template.startsWith(`${DOOR}/answers`) ? 'answers' : 'desk');
+    const seen = new Map<string, number>();
+    for (const [desk, goals, answers] of [[true, false, false], [false, true, false], [false, false, true], [true, true, true], [false, false, false]] as const) {
+      const rights = { me: desk || goals || answers, desk, goals, answers };
+      await sql`UPDATE harness.local_desk_editors SET desk = ${desk}, goals = ${goals}, answers = ${answers} WHERE user_id = ${EDITOR_1_ID}::uuid`;
+      for (const r of localDeskRoutes) {
+        const page = pageOf(r.template), at = `${JSON.stringify(rights)} ${r.method} ${r.template}`;
+        const { status } = await guarded.send({ method: r.method, path: r.samplePath, token: 'tok-editor' });
+        // Behind the door the sample is answered in some other way: it names nothing that is there.
+        if (rights[page]) { expect([401, 403, 500], at).not.toContain(status); seen.set(page, (seen.get(page) ?? 0) + 1); } else expect(status, at).toBe(403);
+        expect((await guarded.send({ method: r.method, path: r.samplePath })).status, at).toBe(401);
+        expect((await guarded.send({ method: r.method, path: r.samplePath, token: 'tok-plain' })).status, at).toBe(403);
+      }
+      const me = await guarded.send({ method: 'GET', path: `${DOOR}/me`, token: 'tok-editor' });
+      if (rights.me) expect(me.body, String(me.status)).toEqual({ localEditor: true, role: 'local_editor', rights: { desk, goals, answers }, waiting: { desk: desk ? expect.any(Number) : null, goals: goals ? expect.any(Number) : null, answers: answers ? expect.any(Number) : null } });
+    }
+    expect([...seen.keys()].sort()).toEqual(['answers', 'desk', 'goals', 'me']);
+    // Switched off as a person, no right counts; and an admin has pages of their own for goals and answers, where a founder decides.
+    await sql`UPDATE harness.local_desk_editors SET active = false, desk = true, goals = true, answers = true WHERE user_id = ${EDITOR_1_ID}::uuid`;
+    for (const path of ['/me', '', '/goals', '/answers']) expect((await guarded.send({ method: 'GET', path: `${DOOR}${path}`, token: 'tok-editor' })).status, path).toBe(403);
+    expect((await guarded.send({ method: 'GET', path: `${DOOR}/me`, token: 'tok-admin' })).body).toMatchObject({ role: 'admin', rights: { desk: true, goals: false, answers: false } });
+    for (const path of ['/goals', '/answers']) expect((await guarded.send({ method: 'GET', path: `${DOOR}${path}`, token: 'tok-admin' })).status, path).toBe(403);
+    expect((await guarded.send({ method: 'GET', path: DOOR, token: 'tok-admin' })).status).toBe(200);
+  }, 60_000);
+
+  it('asks the database for two things at a time at most on each page, whatever there is on it', async () => {
+    const { dbPoolStats } = await import('../../src/db/index.js');
+    await sql`UPDATE harness.local_desk_editors SET goals = true, answers = true WHERE user_id = ${EDITOR_1_ID}::uuid`;
+    await seedPreparedCard('ge', Q_GE_TR_ID);
+    // (A last decision on both pages, so that it is looked up too.)
+    await sql`INSERT INTO harness.editor_decisions (user_id, member, kind, item_id, word, before, after) VALUES (${EDITOR_1_ID}, 'Tato Test', 'goal', gen_random_uuid()::text, 'no', '{}', 'x'), (${EDITOR_1_ID}, 'Tato Test', 'doubt', gen_random_uuid()::text, 'no', '{}', 'x')`;
+    for (const path of ['', '/goals', '/answers', '/me']) {
+      let most = 0, on = true;
+      const watch = (async () => { while (on) { most = Math.max(most, dbPoolStats().active); await new Promise((r) => { setImmediate(r); }); } })();
+      for (let i = 0; i < 5; i += 1) expect((await guarded.send({ method: 'GET', path: `/api/v1/admin/harness/local-desk${path}`, token: 'tok-editor' })).status, path).toBe(200);
+      on = false; await watch;
+      expect(most, path).toBeGreaterThan(0);
+      expect(most, path).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('an editor decides under their own name, is no member of HQ by it, and loses a page while it is open', async () => {
+    const answersAt = '/api/v1/admin/harness/local-desk/answers', id = 'e'.repeat(16), rightAt = `/api/v1/admin/harness/local-desk-editors/${EDITOR_1_ID}/right`;
+    await sql`DELETE FROM harness.refused_answers`;
+    await sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, state) VALUES (${id}, '2030-01-02', 'pebble-toss', 'Mossford × Fernland', 'Ollo Brindle', 7, 'right', 'held')`;
+    const give = (body: Record<string, unknown>, token = 'tok-admin') => guarded.send({ method: 'PUT', path: rightAt, token, body });
+    // Nobody gives rights to themselves, and one is changed at a time.
+    expect((await give({ right: 'goals', on: true }, 'tok-editor')).status).toBe(403);
+    for (const wrong of [{ desk: true, goals: true, answers: true }, { right: 'active', on: true }, { right: 'goals' }, { right: 'goals', on: true, desk: true }]) expect((await give(wrong)).status, JSON.stringify(wrong)).toBe(422);
+    expect((await give({ right: 'goals', on: true })).body).toEqual({ userId: EDITOR_1_ID, rights: { desk: true, goals: true, answers: false } });
+    // Two admins at once, and one with an old page: each changes what they ticked and nothing else.
+    await Promise.all([give({ right: 'answers', on: true }), give({ right: 'goals', on: false })]);
+    expect((await give({ right: 'desk', on: false })).body).toEqual({ userId: EDITOR_1_ID, rights: { desk: false, goals: false, answers: true } });
+    const list = await guarded.send({ method: 'GET', path: '/api/v1/admin/harness/local-desk-editors', token: 'tok-admin' });
+    expect((list.body as { items: Array<{ userId: string }> }).items.find((e) => e.userId === EDITOR_1_ID)).toMatchObject({ rights: { desk: false, goals: false, answers: true } });
+    const page = await guarded.send({ method: 'GET', path: answersAt, token: 'tok-editor' });
+    expect(page.body).toMatchObject({ total: 1, refused: [{ id, answer: 'Ollo Brindle' }] });
+    expect(page.text).not.toMatch(/players|"by"/);
+    expect((await guarded.send({ method: 'POST', path: `${answersAt}/refused/${id}`, token: 'tok-editor', body: { word: 'maybe' } })).status).toBe(422);
+    expect((await guarded.send({ method: 'POST', path: `${answersAt}/refused/${id}`, token: 'tok-editor', body: { word: 'yes' } })).status).toBe(200);
+    expect((await sql`SELECT state, state_by FROM harness.refused_answers WHERE id = ${id}`)[0]).toMatchObject({ state: 'ready', state_by: 'Tato Test' });
+    expect((await sql`SELECT user_id, member, kind, word FROM harness.editor_decisions`).map((d) => ({ ...d }))).toEqual([{ user_id: EDITOR_1_ID, member: 'Tato Test', kind: 'refused', word: 'yes' }]);
+    expect(await sql`SELECT id FROM hq.members WHERE user_id = ${EDITOR_1_ID}::uuid`).toHaveLength(0);
+    const { last } = (await guarded.send({ method: 'GET', path: answersAt, token: 'tok-editor' })).body as { last: { id: string } };
+    // The right is taken: the next click is refused, and changes nothing.
+    await give({ right: 'answers', on: false });
+    expect((await guarded.send({ method: 'DELETE', path: `${answersAt}/decisions/${last.id}`, token: 'tok-editor' })).status).toBe(403);
+    expect((await sql`SELECT state FROM harness.refused_answers WHERE id = ${id}`)[0]).toMatchObject({ state: 'ready' });
+    await give({ right: 'answers', on: true });
+    expect((await guarded.send({ method: 'DELETE', path: `${answersAt}/decisions/${last.id}`, token: 'tok-editor' })).status).toBe(200);
+    expect((await sql`SELECT state, state_by FROM harness.refused_answers WHERE id = ${id}`)[0]).toMatchObject({ state: 'held', state_by: null });
+    expect(await sql`SELECT 1 FROM public.audit_logs WHERE action = 'local_desk_editor.right' AND entity_id = ${EDITOR_1_ID}::uuid`).not.toHaveLength(0);
+    // Somebody who was switched off gets nothing, and who comes back has local questions alone.
+    await sql`UPDATE harness.local_desk_editors SET active = false WHERE user_id = ${EDITOR_1_ID}::uuid`;
+    expect((await give({ right: 'goals', on: true })).status).toBe(404);
+    await sql`DELETE FROM harness.refused_answers`;
+  });
 
   it('Guarded server helper detects a foreign server response with "answer of a foreign server", headers, and body', async () => {
     const foreign = createServer((_req, res) => {
@@ -273,12 +360,14 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       void socketAuthMiddleware(socket, next);
     });
 
-    const serverSideSeen: { role?: string; rooms?: string[] } = {};
+    const serverSideSeen: { role?: string; rooms?: string[]; events: string[] } = { events: [] };
     ioServer.on('connection', (socket) => {
       const u = socket.data.user as { id: string; role: string };
       socket.join(`user:${u.id}`);
       serverSideSeen.role = u.role;
       serverSideSeen.rooms = [...socket.rooms];
+      socket.onAny((eventName: string) => serverSideSeen.events.push(eventName));
+      socket.on('test:done', (answer: () => void) => answer());
     });
 
     await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
@@ -302,7 +391,9 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       client.emit('admin:overview');
       client.emit('hq:members');
       client.emit('harness:status');
-      await new Promise((r) => setTimeout(r, 80));
+      // One socket keeps the order: once this is answered, the server had all three and whatever it said to them is here.
+      await client.emitWithAck('test:done');
+      expect(serverSideSeen.events).toEqual(['admin:overview', 'hq:members', 'harness:status', 'test:done']);
 
       expect(serverSideSeen.role).toBe('user');
       expect(serverSideSeen.rooms?.every((r) => !/admin|hq|harness/i.test(r))).toBe(true);
@@ -361,11 +452,11 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       } else if (kind === 'editor-desk') {
         expect(r.status).toBe(200);
         expect(r.record.role).toBe('user');
-        expect(r.body).toEqual({ localEditor: true, role: 'local_editor' });
+        expect(r.body).toMatchObject({ localEditor: true, role: 'local_editor', rights: { desk: true, goals: false, answers: false } });
       } else if (kind === 'admin-desk') {
         expect(r.status).toBe(200);
         expect(r.record.role).toBe('admin');
-        expect(r.body).toEqual({ localEditor: true, role: 'admin' });
+        expect(r.body).toMatchObject({ localEditor: true, role: 'admin' });
       } else if (kind === 'admin-admin') {
         expect(r.status).toBe(200);
         expect(r.record.role).toBe('admin');
@@ -433,7 +524,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     // Now test Decision 7: mark Good, then simulate a newer edit to content_marks -> Undo MUST refuse!
     const goodRev = await localDesk.review(
       Q_GE_TR_ID,
-      { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+      { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) },
       actor1,
     );
     await sql`
@@ -449,36 +540,14 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     expect(stillThere?.note).toBe('edited later');
   });
 
-  it('Step 3 & Step 4: enforces 5/game+country and 20/night order caps, refuses Missing XI, cancels cleanly, and ideas wait for connected seat', async () => {
-    const wants = { game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'mixed', topic: '' } as const;
-    // Shut until somebody opens them, for editors and for admins.
-    expect(await localDesk.read(actor1)).toMatchObject({ canOrder: false, reportsLive: false, selectedGame: null });
-    await expect(localDesk.createOrder(wants, actor1)).rejects.toThrow(/not open yet/i);
-    await expect(localDesk.createIdea({ prompt: '5 easy Tarnwick questions', country: 'ge' }, actor1)).rejects.toThrow(/not open yet/i);
-    expect((await sql`SELECT 1 FROM harness.local_desk_orders WHERE editor_id = ${EDITOR_1_ID}::uuid`).length + (await sql`SELECT 1 FROM harness.local_desk_ideas WHERE editor_id = ${EDITOR_1_ID}::uuid`).length).toBe(0);
-    await sql`INSERT INTO harness.policies (key, value) VALUES ('local_desk.orders_on', 'true'::jsonb) ON CONFLICT (key) DO UPDATE SET value = 'true'::jsonb`;
-    expect((await localDesk.read(actor1)).canOrder).toBe(true);
-    await expect(
-      localDesk.createOrder({ game: 'missingXi', market: 'ge', count: 3, difficulty: 'mixed', topic: '' }, actor1),
-    ).rejects.toThrow(/no HQ maker/i);
-
-    const o1 = await localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 5, difficulty: 'easy', topic: 'Test GE' }, actor1);
-    await expect(
-      localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'easy', topic: '' }, actor1),
-    ).rejects.toThrow(/max 5/i);
-    await localDesk.cancelOrder(o1.id, actor1);
-
-    await localDesk.createOrder({ game: 'moneyDrop', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await localDesk.createOrder({ game: 'countdown', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await localDesk.createOrder({ game: 'careerPath', market: 'ge', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await localDesk.createOrder({ game: 'moneyDrop', market: 'tr', count: 5, difficulty: 'mixed', topic: '' }, actor1);
-    await expect(
-      localDesk.createOrder({ game: 'countdown', market: 'tr', count: 1, difficulty: 'mixed', topic: '' }, actor1),
-    ).rejects.toThrow(/max 20/i);
-
-    const noSeat = await localDesk.createIdea({ prompt: '5 easy Tarnwick questions', country: 'ge' }, actor1);
-    expect(noSeat.seatConnected).toBe(false);
-    expect(noSeat.message).toBe('Your agent has no AI account yet');
+  it('orders and ideas are shut until somebody opens them, for editors and for admins', async () => {
+    const wants = { game: 'moneyDrop', market: 'ge', count: 1, difficulty: 'mixed', topic: '', requestKey: '00000000-0000-4000-8000-00000000f101' } as const;
+    for (const actor of [actor1, { ...actor1, isAdmin: true }]) {
+      expect(await localDesk.read(actor)).toMatchObject({ canOrder: false, makers: [], ideas: [], reportsLive: false, selectedGame: null });
+      await expect(localDesk.createOrder(wants, actor)).rejects.toThrow(/not open yet/i);
+      await expect(localDesk.confirmIdea(wants.requestKey, {}, actor)).rejects.toThrow(/not open yet/i);
+    }
+    expect(await sql`SELECT 1 FROM harness.local_desk_orders`).toHaveLength(0);
   });
 
   it('Decisions 6A, 6B, 6D: refuses duplicate decision with 409 "Already done.", returns 0 for finished countries, and derives shortages live from inventory counters', async () => {
@@ -519,12 +588,12 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     // 6A: Decide Good once, then try deciding the SAME card again -> 409 "Already done." (never double-counted!)
     const first = await localDesk.review(
       Q_GE_TR_ID,
-      { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+      { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) },
       actor1,
     );
     expect(first.reviewedToday).toBe(1);
     await expect(
-      localDesk.review(Q_GE_TR_ID, { game: 'moneyDrop', market: 'ge', action: 'good', note: '' }, actor1),
+      localDesk.review(Q_GE_TR_ID, { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) }, actor1),
     ).rejects.toThrow(/Already done/i);
     const checkCount = await localDesk.read(actor1, { country: 'ge' });
     expect(checkCount.reviewedToday).toBe(1);
@@ -621,7 +690,7 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
     try {
       const res = await localDesk.review(
         Q_GE_TR_ID,
-        { game: 'moneyDrop', market: 'ge', action: 'good', note: '' },
+        { game: 'moneyDrop', market: 'ge', action: 'good', note: '', seen: await seenOf(sql, Q_GE_TR_ID) },
         actor1,
       );
       expect(res.decisionId).toBeTruthy();
@@ -874,7 +943,8 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       return new Map(ids.map((id) => [id, new Date()]));
     });
     try {
-      await sql`UPDATE harness.local_desk_editors SET active = false WHERE user_id = ${PLAIN_USER_ID}::uuid`;
+      // (They had everything before, and come back with local questions alone.)
+      await sql`UPDATE harness.local_desk_editors SET active = false, goals = true, answers = true WHERE user_id = ${PLAIN_USER_ID}::uuid`;
       const addWithRace = await guarded.send({
         method: 'POST',
         path: '/api/v1/admin/harness/local-desk-editors',
@@ -886,7 +956,9 @@ describeDb('local-desk DB integration (Decisions 1-7)', () => {
       expect((addWithRace.body as { editor: { userId: string; email: string } }).editor).toMatchObject({
         userId: PLAIN_USER_ID,
         email: verifiedPlainEmail,
+        rights: { desk: true, goals: false, answers: false },
       });
+      expect((await sql`SELECT desk, goals, answers FROM harness.local_desk_editors WHERE user_id = ${PLAIN_USER_ID}::uuid`)[0]).toMatchObject({ desk: true, goals: false, answers: false });
       // Confirm the parallel switch-off actually took effect while add() still succeeded
       const [postRaceRow] = await sql<Array<{ active: boolean }>>`
         SELECT active FROM harness.local_desk_editors WHERE user_id = ${PLAIN_USER_ID}::uuid`;

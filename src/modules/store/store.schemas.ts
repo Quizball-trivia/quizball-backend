@@ -117,9 +117,9 @@ export const crateHistoryQuerySchema = z.object({
 
 export const purchaseWithCoinsBodySchema = z.object({
   productSlug: z.string().min(1).max(120),
-  /** Purchase intent, game items only (required there; ignored for the legacy types): the same id never charges twice. */
+  /** Purchase intent, game items and Star Packs (required there; ignored for the legacy types): the same id never charges twice. */
   requestId: z.string().uuid().transform((value) => value.toLowerCase()).optional(),
-  /** Game items and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
+  /** Game items, Star Packs and Season 3 avatar parts: refuse (409 price_changed) instead of charging more than this, e.g. the price the player saw. */
   maxPrice: z.number().int().positive().optional(),
 });
 
@@ -256,6 +256,25 @@ export const realMoneyOffersResponseSchema = z.object({
         options: z.array(z.object({ era: z.enum(['current', 'alt', 'retro']), slug: z.string(), owned: z.boolean() })),
       })),
     }).optional(),
+  })),
+});
+
+export const starPacksResponseSchema = z.object({
+  tier: z.enum(['standard', 'reduced']),
+  /** The buyer's canonical club id and country code: whose packs come first. */
+  club: z.string().nullable(),
+  country: z.string().nullable(),
+  offers: z.array(z.object({
+    slug: z.string(),
+    /** In this buyer's price tier; `quoteHash` is what checkout confirms. */
+    priceCents: z.number().int().positive(),
+    quoteHash: z.string(),
+    standardPriceCents: z.number().int().positive(),
+    /** Set: it is sold for this many coins (`purchase-coins`), and the prices in money above are not for sale. */
+    coinPrice: z.number().int().positive().nullable(),
+    /** Bought once already, a refunded purchase included: never sold again. */
+    claimed: z.boolean(),
+    claimRefunded: z.boolean(),
   })),
 });
 

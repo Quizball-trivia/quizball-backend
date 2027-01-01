@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
+import { asked } from '../harness/asked.js';
 import { dailyPoolAlarms, evaluatePoolPage, missingLocales, missingXiLacks, passChainLacks, passChainRequiredTmIds, readDailyPoolHealth } from '../../src/modules/harness/harness.daily-pool-health.js';
 import { ROOM_LOCALES } from '../../src/modules/room/room.types.js';
 
@@ -81,31 +82,17 @@ describe('Missing XI and Pass Chain 12-language checks and stock alarms', () => 
     // All three exist -> ready
     expect((await evaluatePoolPage('pass-chain', [row], new Set([101, 102, 103]))).live).toBe(1);
 
-    // Pacing check over 1,000 Missing XI squads: yields cooperatively so no single slice exceeds 10 ms
+    // Pacing check over 1,000 Missing XI squads: it asks the pacer for every single one (that the pacer then gives way: daily-types.pacer.test.ts)
     const batch = Array.from({ length: 1_000 }, (_, i) => ({
       id: `xi-${i}`,
       payload: validXiPayload(),
       created_at: new Date('2026-12-29T00:00:00Z'),
     }));
-    let yields = 0;
-    let sliceStart = performance.now();
-    let maxSliceMs = 0;
-    const measuredPace = async () => {
-      const elapsed = performance.now() - sliceStart;
-      if (elapsed >= 6) {
-        if (elapsed > maxSliceMs) maxSliceMs = elapsed;
-        yields += 1;
-        await new Promise<void>((r) => setImmediate(r));
-        sliceStart = performance.now();
-      }
-    };
-    const res = await evaluatePoolPage('missing-xi', batch, new Set(), measuredPace);
-    const tail = performance.now() - sliceStart;
-    if (tail > maxSliceMs) maxSliceMs = tail;
+    const work = asked();
+    const res = await evaluatePoolPage('missing-xi', work.counted(batch), new Set(), work.pace);
     expect(res.live).toBe(1_000);
     expect(res.lacks).toEqual([]);
-    expect(yields).toBeGreaterThan(0);
-    expect(maxSliceMs).toBeLessThan(15);
+    work.expectFew(1, 1_000);
   });
 });
 

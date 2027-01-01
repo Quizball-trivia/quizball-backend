@@ -8,6 +8,7 @@ import type {
   PlayerClueCardDetail,
   PlayerClueCardRow,
 } from './player-clue-cards.types.js';
+import { cleanWith, wordsBeforeLive } from './clue-cards.words.js';
 import { normalizeText, resolveAlias } from './player-clue-cards.aliases.js';
 
 export interface FootballPlayerRow {
@@ -292,6 +293,7 @@ export const playerClueCardsRepo = {
     // needs_review forever and the game returns auction_content_unavailable.
     // Both writes run in one transaction. Only the publish gate is mirrored.
     return sql.begin(async (tx) => {
+      const clean = status === 'published' ? await cleanWith(tx, id) : [];
       const [row] = await tx.unsafe<PlayerClueCardRow[]>(
         `UPDATE player_clue_cards
          SET status = $2, review_notes = $3, rejection_reason = $4, updated_at = NOW()
@@ -305,8 +307,8 @@ export const playerClueCardsRepo = {
         await tx.unsafe(
           `UPDATE player_clue_cards
            SET status = 'published', updated_at = NOW()
-           WHERE football_player_id = $1 AND locale = 'ka' AND status <> 'published'`,
-          [row.football_player_id]
+           WHERE football_player_id = $1 AND locale = 'ka' AND status <> 'published' AND id = ANY($2::uuid[])`,
+          [row.football_player_id, clean]
         );
       }
       return row;
@@ -317,13 +319,15 @@ export const playerClueCardsRepo = {
     ids: string[],
     status: ClueCardStatus,
     reviewNotes: string | null
-  ): Promise<number> {
+  ): Promise<{ updated: number; refused: Array<{ id: string; why: string }> }> {
     return sql.begin(async (tx) => {
+      const { broken, clean } = status === 'published' ? await wordsBeforeLive(tx, ids) : { broken: new Map<string, string[]>(), clean: [] };
+      const held = [...broken.keys()];
       const result = await tx.unsafe(
         `UPDATE player_clue_cards
          SET status = $2, review_notes = $3, updated_at = NOW()
-         WHERE id = ANY($1::uuid[])`,
-        [ids, status, reviewNotes]
+         WHERE id = ANY($1::uuid[]) AND NOT (id = ANY($4::uuid[]))`,
+        [ids, status, reviewNotes, held]
       );
 
       // Cascade publish to the ka siblings of every en card just published.
@@ -336,11 +340,13 @@ export const playerClueCardsRepo = {
              AND en.locale = 'en'
              AND ka.football_player_id = en.football_player_id
              AND ka.locale = 'ka'
-             AND ka.status <> 'published'`,
-          [ids]
+             AND ka.status <> 'published'
+             AND NOT (en.id = ANY($2::uuid[]))
+             AND ka.id = ANY($3::uuid[])`,
+          [ids, held, clean]
         );
       }
-      return result.count;
+      return { updated: result.count, refused: [...broken].map(([id, why]) => ({ id, why: why.join('; ') })) };
     });
   },
 
@@ -360,9 +366,10 @@ export const playerClueCardsRepo = {
     return row ? parseInt(row.count, 10) : 0;
   },
 
-  /** Fetch a batch of en cards needing a ka translation, source clues included. */
+  /** Fetch a batch of en cards needing a ka translation, source clues included; `asked` are left out. */
   async listCardsMissingKaSibling(
-    limit: number
+    limit: number,
+    asked: string[]
   ): Promise<Array<{ id: string; footballPlayerId: string; clue1: string; clue2: string; clue3: string; difficulty: ClueCardDifficulty; promptVersion: string }>> {
     const rows = await sql<
       Array<{
@@ -384,6 +391,7 @@ export const playerClueCardsRepo = {
             AND ka.locale = 'ka'
             AND ka.clue_1 IS NOT NULL AND ka.clue_1 <> ''
         )
+        AND en.id <> ALL(${asked}::uuid[])
       ORDER BY en.updated_at DESC
       LIMIT ${limit}
     `;

@@ -1,0 +1,289 @@
+import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { sql, withStatementTimeout } from '../../db/index.js';
+import { boundedAll } from '../hq/hq.concurrency.js';
+import {
+  COUNTRY_META,
+  DESK_MAKERS,
+  GAME_META,
+  LOCAL_CATEGORY,
+  MAX_ITEMS_PER_GAME_COUNTRY_NIGHT,
+  MAX_ITEMS_PER_NIGHT,
+  checkNightlyOrderCap,
+  deskIdeaPlanSchema,
+  orderStage,
+  type LocalDeskConfirmIdeaBody,
+  type LocalDeskCreateOrderBody,
+  type LocalDeskDeclineIdeaBody,
+  type OrderableGame,
+} from './harness.local-desk.pure.js';
+import { cancelBriefs, notWritten, placeBrief } from './harness.repo.js';
+import { forPlayersIn, inSentence } from './harness.wishes.days.js';
+
+// Local desk: the morning's ideas and the orders. An order, or an idea somebody said yes to, is an ordinary order of the
+// question line (harness.briefs) with its country and its solo game; there is no second line and no second proof. The desk's
+// own queue (migration 20261231280000) makes the ideas and nothing else.
+
+type Db = typeof sql;
+interface Actor { id: string; name: string; isAdmin: boolean }
+const WRITE_MS = 10_000;
+const ORDER_LOCK = 'local-desk-orders';
+/** The worker says every few minutes what it can make. */
+const MAKER_SEEN = '30 minutes';
+const IDEAS_ON_PAGE = 5;
+
+/** Georgian calendar day: the nightly limit counts by it. */
+const georgiaDay = (now = new Date()) => new Date(now.getTime() + 4 * 3_600_000).toISOString().slice(0, 10);
+
+/** Whether this person may see and place orders: the policy `local_desk.orders_on` says "admins" or "editors". Unset is off. */
+export async function mayOrder(actor: Pick<Actor, 'isAdmin'>, db: Db = sql): Promise<boolean> {
+  const [row] = await db<Array<{ who: string }>>`SELECT harness.local_desk_orders_for() AS who`;
+  return row?.who === 'editors' || (row?.who === 'admins' && actor.isAdmin);
+}
+async function assertOpen(actor: Actor): Promise<void> {
+  if (!(await mayOrder(actor))) throw new ConflictError('Orders and ideas are not open yet.');
+}
+
+/** The games a running worker can make now. */
+async function makersRunning(db: Db = sql): Promise<OrderableGame[]> {
+  const rows = await db<Array<{ skill: string }>>`
+    SELECT skill FROM harness.worker_skills WHERE skill = ANY(${db.array(Object.values(DESK_MAKERS))}::text[]) AND seen_at > now() - ${MAKER_SEEN}::interval`;
+  return (Object.keys(DESK_MAKERS) as OrderableGame[]).filter((g) => rows.some((r) => r.skill === DESK_MAKERS[g]));
+}
+
+interface UsedRow { game: string; market: string; total: number }
+/** What the night has used: every order that is not cancelled, and a cancelled one whose work had begun. */
+const usedOn = (db: Db, day: string) => db<UsedRow[]>`
+  SELECT game, market, sum(wanted)::int AS total FROM harness.local_desk_orders
+   WHERE night_day = ${day}::date AND (state <> 'cancelled' OR started_at IS NOT NULL) GROUP BY game, market`;
+
+interface OrderRow {
+  id: string; name: string; game: OrderableGame; market: string; wanted: number; difficulty: string; topic: string; note: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+  night_day: string; editor_id: string; editor_name: string; built_count: number; ended_by: 'fault' | 'waited' | null; created_at: Date; finished_at: Date | null; working: boolean; refused: Record<string, number> | null;
+  waits: string | null;
+  /** Of `wanted`, how many were taken back before anybody wrote them, and whether some still can be. */
+  back: number; can_cancel: boolean;
+}
+/**
+ * How far an order is follows from its briefs and the questions written for them (state 'line'); nothing of it is kept
+ * twice. An order from before the ordinary line made them says it itself.
+ */
+const ordersWhere = async (db: Db, where: ReturnType<Db>): Promise<OrderRow[]> => {
+  const rows = await db<Array<Omit<OrderRow, 'state'> & { state: OrderRow['state'] | 'line'; briefs: number; off: number; moving: number; live: number; ended: Date | null; drafts: boolean }>>`
+    SELECT o.id, o.name, o.game, o.market, o.wanted, o.difficulty, o.topic, o.note, o.state, o.night_day::text AS night_day, o.editor_id, o.editor_name, o.built_count, o.ended_by, o.created_at, o.finished_at,
+           l.briefs, l.off, l.back, l.moving, l.live, l.ended, l.drafts, l.can_cancel, w.waits, w.working, r.refused
+      FROM harness.local_desk_orders o
+      CROSS JOIN LATERAL (
+        SELECT count(*)::int AS briefs, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS off, coalesce(sum(greatest(b.count - i.written, 0)) FILTER (WHERE b.status = 'cancelled'), 0)::int AS back, coalesce(bool_or(b.status = 'open' AND b.free), false) AS can_cancel, coalesce(bool_or(i.drafts), false) AS drafts, (count(*) FILTER (WHERE b.status = 'open') + coalesce(sum(i.moving), 0))::int AS moving, coalesce(sum(i.live), 0)::int AS live, max(greatest(b.updated_at, i.at)) AS ended
+          FROM (SELECT briefs.*, ${notWritten} AS free FROM harness.briefs) b CROSS JOIN LATERAL (
+            SELECT count(*) AS written, count(*) FILTER (WHERE stage IN ('live', 'resting', 'retired')) AS live, count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, max(updated_at) AS at, bool_or(stage = 'approved' AND last_issues @> '[{"code": "release-is-draft"}]') AS drafts FROM harness.items WHERE brief_id = b.id) i
+         WHERE b.order_id = o.id) l
+      CROSS JOIN LATERAL (
+        SELECT (array_agg(j.error ORDER BY j.created_at) FILTER (WHERE j.status = 'queued' AND j.error IS NOT NULL))[1] AS waits, coalesce(bool_or(j.status = 'running' AND j.lease_until > now()), false) AS working
+          FROM (SELECT j.id, j.status, j.error, j.created_at, j.lease_until FROM harness.briefs b JOIN harness.jobs j ON j.brief_id = b.id WHERE b.order_id = o.id AND j.status IN ('queued', 'running')
+                UNION SELECT j.id, j.status, j.error, j.created_at, j.lease_until FROM harness.briefs b JOIN harness.items i ON i.brief_id = b.id JOIN harness.jobs j ON j.item_id = i.id WHERE b.order_id = o.id AND j.status IN ('queued', 'running')) j) w
+      CROSS JOIN LATERAL (
+        SELECT jsonb_object_agg(why, n) AS refused FROM (
+          SELECT CASE WHEN i.last_issues @> '[{"code": "same-fact"}]' OR i.last_issues @> '[{"code": "duplicate"}]' THEN 'repeat'
+                      WHEN v.kind = 'fact' THEN 'fact' WHEN v.kind = 'locale' THEN 'language' ELSE 'dull' END AS why, count(*)::int AS n
+            FROM harness.briefs b JOIN harness.items i ON i.brief_id = b.id AND i.stage = 'rejected'
+            LEFT JOIN LATERAL (SELECT kind FROM harness.verdicts WHERE item_id = i.id AND decision <> 'pass' ORDER BY created_at DESC LIMIT 1) v ON true
+           WHERE b.order_id = o.id GROUP BY 1) x) r
+     WHERE ${where} ORDER BY o.created_at DESC LIMIT 40`;
+  return rows.map(({ briefs, off, moving, live, ended, drafts, state, ...o }) => {
+    // One that was taken back whole says 'cancelled' in its row, for the night's count, and is told from its briefs all the same.
+    if (state !== 'line' && briefs === 0) return { ...o, state: state as OrderRow['state'], back: 0, can_cancel: state === 'queued' || state === 'running' };
+    // Taken back, here or on the page of all orders, before anything of it was written.
+    const now = off === briefs && moving === 0 && live === 0 ? 'cancelled' : moving > 0 ? 'running' : live > 0 ? 'done' : 'failed';
+    return { ...o, state: now, waits: drafts ? DRAFTS : o.waits, built_count: Math.min(live, o.wanted), finished_at: now === 'running' ? null : ended };
+  });
+};
+
+/** Questions are released as drafts now, and a local one waits for that to end (harness.publish_item says so on its item). */
+const DRAFTS = 'released as drafts';
+/** Why nothing is being done for an order now, from what the worker wrote down. Its words stay in HQ's books. */
+const waitsFor = (error: string | null): 'account' | 'login' | 'drafts' | null => (error === DRAFTS ? 'drafts' : error?.startsWith('no proof of a subscription') ? 'login' : error?.startsWith('waiting for an account') ? 'account' : null);
+
+const shownOrder = (r: OrderRow, actor: Actor) => ({
+  id: r.id, name: r.name, game: r.game, gameName: GAME_META[r.game].name, gameNameKa: GAME_META[r.game].nameKa, market: r.market,
+  wanted: r.wanted, difficulty: r.difficulty, topic: r.topic, note: r.note, state: r.state,
+  /** What is really going on: work counts only while a run is under way, "done" only with what came. */
+  stage: orderStage({ ...r, wanted: r.state === 'cancelled' ? r.wanted : r.wanted - r.back }), ready: r.built_count, takenBack: r.back, refused: r.refused ?? {}, endedBy: r.ended_by, waitsFor: r.state === 'queued' || r.state === 'running' ? waitsFor(r.waits) : null,
+  canCancel: r.can_cancel && (actor.isAdmin || r.editor_id === actor.id),
+  nightDay: r.night_day, by: r.editor_name, createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null,
+});
+
+/** The night's limit. The caller holds the order lock. */
+async function assertRoom(db: Db, market: string, count: number): Promise<void> {
+  const used = await usedOn(db, georgiaDay());
+  const over = checkNightlyOrderCap({
+    wanted: count, usedTotalTonight: used.reduce((n, r) => n + r.total, 0), usedForGameCountryTonight: used.find((r) => r.game === 'moneyDrop' && r.market === market)?.total ?? 0,
+  });
+  if (over) throw new ValidationError(over);
+}
+interface NewOrder { market: string; count: number; difficulty: string; topic?: string; note?: string; requestKey?: string; ideaId?: string }
+/** Pure: how hard the briefs of an order are. "Mixed" is easy and medium here: a hard one comes to a player every third day at most. */
+export const deskLevels = (count: number, difficulty: string): Array<[level: string, count: number]> =>
+  difficulty === 'mixed' ? ([['easy', Math.ceil(count / 2)], ['medium', Math.floor(count / 2)]] as Array<[string, number]>).filter(([, n]) => n > 0) : [[difficulty, count]];
+
+/**
+ * An order becomes ordinary briefs of its country, and the ordinary line does the rest: plan, write, check, translate, look
+ * for repeats, publish. What this keeps of its own is who pressed and what they said. The caller holds the order lock and has
+ * looked at the night's limit and at who is asking.
+ */
+async function place(db: Db, actor: Actor, o: NewOrder): Promise<string> {
+  if (o.requestKey) {
+    const [gone] = await db`SELECT 1 FROM harness.local_desk_void_presses WHERE editor_id = ${actor.id}::uuid AND request_key = ${o.requestKey}::uuid`;
+    if (gone) throw new ConflictError('This press was given up already.');
+  }
+  const [category] = await db<Array<{ id: string }>>`SELECT id FROM public.categories WHERE slug = ${`${LOCAL_CATEGORY}${o.market}`} AND market = ${o.market} AND market_only`;
+  if (!category) throw new ConflictError('This country has no place for its questions yet.');
+  const country = COUNTRY_META[o.market]!.name;
+  const topic = (o.topic ?? '').trim();
+  const note = (o.note ?? '').trim();
+  const [{ id }] = await db<[{ id: string }]>`
+    INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, note, state, night_day, editor_id, editor_name, request_key, idea_id)
+    VALUES (${`${o.market} · ${o.count}`}, 'moneyDrop', ${o.market}, ${o.count}, ${o.difficulty}, ${topic}, ${note}, 'line', ${georgiaDay()}::date, ${actor.id}::uuid, ${actor.name}, ${o.requestKey ?? null}, ${o.ideaId ?? null}) RETURNING id`;
+  const about = forPlayersIn(country, `${topic || `football of ${inSentence(country)}, whatever fans there love to remember`}${note ? `. The editor adds: ${note}` : ''}`);
+  for (const [difficulty, count] of deskLevels(o.count, o.difficulty)) {
+    await placeBrief(db, { categoryId: category.id, difficulty, count, topic: about, deadline: null, by: actor.name, market: o.market, forGame: 'daily-challenges', localGame: 'moneyDrop', orderId: id });
+  }
+  if (o.ideaId) await db`UPDATE harness.local_desk_ideas SET status = 'ordered', order_id = ${id}, editor_id = ${actor.id}::uuid, editor_name = ${actor.name}, decided_at = now() WHERE id = ${o.ideaId}::uuid`;
+  return id;
+}
+
+function assertCountry(market: string): void {
+  if (!Object.hasOwn(COUNTRY_META, market)) throw new ValidationError(`No local content for ${market}.`);
+}
+async function assertMaker(game: string): Promise<OrderableGame> {
+  if (!Object.hasOwn(DESK_MAKERS, game)) throw new ValidationError(`${GAME_META[game as OrderableGame]?.name ?? game} cannot be ordered yet: nothing makes it.`);
+  if (!(await makersRunning()).includes(game as OrderableGame)) throw new ConflictError('The helper is not running now, so nothing would be made. Try again later.');
+  return game as OrderableGame;
+}
+const locked = <T>(work: (db: Db) => Promise<T>) => withStatementTimeout(async (tx) => {
+  const db = tx as unknown as Db;
+  await db`SELECT pg_advisory_xact_lock(hashtext(${ORDER_LOCK}))`;
+  return work(db);
+}, WRITE_MS);
+
+async function orderOf(id: string, actor: Actor) {
+  const [row] = await ordersWhere(sql, sql`o.id = ${id}::uuid`);
+  return shownOrder(row!, actor);
+}
+
+export const deskOrders = {
+  /** All the desk page shows of ideas and orders. */
+  async read(actor: Actor) {
+    const day = georgiaDay();
+    // Shut for this person: not a word of the orders of others either.
+    if (!(await mayOrder(actor))) {
+      return { canOrder: false, makers: [], ideas: [], orders: [], nightlyCap: { nightDay: day, maxTotal: MAX_ITEMS_PER_NIGHT, usedTotal: 0, remainingTotal: 0, maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT, usedByGameCountry: {} } };
+    }
+    // One after the other: the page reads something else beside it (HQ_DB_CONCURRENCY).
+    const [makers, orders, used, ideas] = await boundedAll([
+      () => makersRunning(), () => ordersWhere(sql, sql`o.created_at > now() - interval '14 days'`), () => usedOn(sql, day),
+      () => sql<Array<{ id: string; country: string; day: string; plan: unknown }>>`
+        SELECT id, country, day::text AS day, plan FROM harness.local_desk_ideas WHERE status = 'new' ORDER BY created_at DESC, id LIMIT ${IDEAS_ON_PAGE}`,
+    ], 1);
+    const total = used.reduce((n, r) => n + r.total, 0);
+    return {
+      // Whose presses these are: the page keeps an unanswered one in the browser, which somebody else may use next.
+      editorId: actor.id, canOrder: true, makers,
+      ideas: ideas.flatMap((i) => { const plan = deskIdeaPlanSchema.safeParse(i.plan); return plan.success ? [{ id: i.id, day: i.day, ...plan.data }] : []; }),
+      orders: orders.map((r) => shownOrder(r, actor)),
+      nightlyCap: {
+        nightDay: day, maxTotal: MAX_ITEMS_PER_NIGHT, usedTotal: total, remainingTotal: Math.max(0, MAX_ITEMS_PER_NIGHT - total),
+        maxPerGameCountry: MAX_ITEMS_PER_GAME_COUNTRY_NIGHT, usedByGameCountry: Object.fromEntries(used.map((r) => [`${r.game}:${r.market}`, r.total])),
+      },
+    };
+  },
+
+  /** The same press twice (its key) is one order. */
+  async create(body: LocalDeskCreateOrderBody, actor: Actor) {
+    await assertOpen(actor);
+    assertCountry(body.market);
+    // Asked before the lock, and of weight only for a new order: one that is there already is there, whoever is away now.
+    const nobody = await assertMaker(body.game).then(() => null, (error: unknown) => error);
+    const id = await locked(async (db) => {
+      const [had] = await db<Array<{ id: string }>>`SELECT id FROM harness.local_desk_orders WHERE editor_id = ${actor.id}::uuid AND request_key = ${body.requestKey}::uuid`;
+      if (had) return had.id;
+      if (nobody) throw nobody;
+      await assertRoom(db, body.market, body.count);
+      return place(db, actor, body);
+    });
+    return orderOf(id, actor);
+  },
+
+  /** What is known of a press whose answer has not come. Changes nothing: with neither an order nor `givenUp` it may still be on its way. */
+  async press(requestKey: string, actor: Actor) {
+    await assertOpen(actor);
+    const [known] = await sql<Array<{ order_id: string | null; given_up: boolean }>>`SELECT order_id, given_up FROM harness.local_desk_press(${actor.id}::uuid, ${requestKey}::uuid)`;
+    return { order: known!.order_id ? await orderOf(known!.order_id, actor) : null, givenUp: known!.given_up };
+  },
+
+  /** Only when a person says so: the press can place no order any more, however late it arrives. Its order, if it had become one. */
+  async giveUpPress(requestKey: string, actor: Actor) {
+    await assertOpen(actor);
+    const id = await locked(async (db) => (await db<Array<{ id: string | null }>>`SELECT harness.local_desk_give_up_press(${actor.id}::uuid, ${requestKey}::uuid) AS id`)[0]!.id);
+    return { order: id ? await orderOf(id, actor) : null, givenUp: id === null };
+  },
+
+  async cancel(orderId: string, actor: Actor) {
+    await assertOpen(actor);
+    const market = await locked(async (db) => {
+      const [order] = await db<Array<{ market: string; editor_id: string; state: string }>>`SELECT market, editor_id, state FROM harness.local_desk_orders WHERE id = ${orderId}::uuid`;
+      if (!order) throw new NotFoundError('Order not found.');
+      if (!actor.isAdmin && order.editor_id !== actor.id) throw new AuthorizationError('You can only cancel your own orders.');
+      if (order.state !== 'line') {
+        const [{ state }] = await db<Array<{ state: string }>>`SELECT harness.local_desk_cancel(${orderId}::uuid) AS state`;
+        if (state !== 'cancelled') throw new ConflictError('This order is finished already.');
+        return order.market;
+      }
+      // Jobs, then briefs: the same order as the worker's finish path. What is written, or being written now, ends its checks and
+      // comes; the rest of the order is taken back, and the order goes on saying how far it is.
+      const jobs = await db<Array<{ begun: Date | null }>>`SELECT j.started_at AS begun FROM harness.jobs j JOIN harness.briefs b ON b.id = j.brief_id WHERE b.order_id = ${orderId}::uuid ORDER BY j.id FOR UPDATE OF j`;
+      if ((await cancelBriefs(db, db`order_id = ${orderId}::uuid`, actor.name, { notWriting: true })) === 0) throw new ConflictError('Its questions are written already, or being written now.');
+      // What has begun has cost something: it counts for the night, cancelled or not.
+      const begun = jobs.flatMap((j) => (j.begun ? [j.begun.getTime()] : [])).sort((a, b) => a - b)[0];
+      await db`UPDATE harness.local_desk_orders SET cancelled_at = now(), started_at = ${begun ? new Date(begun) : null},
+                state = CASE WHEN EXISTS (SELECT 1 FROM harness.briefs b WHERE b.order_id = local_desk_orders.id AND b.status <> 'cancelled') THEN state ELSE 'cancelled' END WHERE id = ${orderId}::uuid`;
+      return order.market;
+    });
+    return { id: orderId, state: (await orderOf(orderId, actor)).state, market };
+  },
+
+  /** A person's click makes the idea an order; a second click, or somebody else's, finds the same order. */
+  async confirmIdea(ideaId: string, change: LocalDeskConfirmIdeaBody, actor: Actor) {
+    await assertOpen(actor);
+    const id = await locked(async (db) => {
+      const [idea] = await db<Array<{ status: string; plan: unknown; order_id: string | null }>>`SELECT status, plan, order_id FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid FOR UPDATE`;
+      if (!idea) throw new NotFoundError('Idea not found.');
+      if (idea.status === 'ordered' && idea.order_id) return idea.order_id;
+      if (idea.status !== 'new') throw new ConflictError('This idea is no longer open.');
+      const plan = deskIdeaPlanSchema.parse(idea.plan);
+      const count = change.count ?? plan.count;
+      assertCountry(plan.country);
+      await assertMaker(plan.game);
+      await assertRoom(db, plan.country, count);
+      return place(db, actor, { market: plan.country, count, difficulty: change.difficulty ?? plan.difficulty, topic: plan.topic, note: change.note, ideaId });
+    });
+    return { ideaId, status: 'ordered' as const, order: await orderOf(id, actor) };
+  },
+
+  /** The reason may come after the no. Only whoever said no, or an admin, changes it. */
+  async declineIdea(ideaId: string, body: LocalDeskDeclineIdeaBody, actor: Actor) {
+    await assertOpen(actor);
+    await locked(async (db) => {
+      const [idea] = await db<Array<{ status: string; editor_id: string | null }>>`SELECT status, editor_id FROM harness.local_desk_ideas WHERE id = ${ideaId}::uuid FOR UPDATE`;
+      if (!idea) throw new NotFoundError('Idea not found.');
+      if (idea.status === 'new') {
+        await db`UPDATE harness.local_desk_ideas SET status = 'declined', decline_reason = ${body.reason ?? null}, editor_id = ${actor.id}::uuid, editor_name = ${actor.name}, decided_at = now() WHERE id = ${ideaId}::uuid`;
+        return;
+      }
+      if (idea.status !== 'declined') throw new ConflictError('This idea is no longer open.');
+      if (idea.editor_id !== actor.id && !actor.isAdmin) throw new AuthorizationError('Somebody else declined this idea.');
+      // Who declined it stays who declined it.
+      if (body.reason) await db`UPDATE harness.local_desk_ideas SET decline_reason = ${body.reason} WHERE id = ${ideaId}::uuid`;
+    });
+    return { ideaId, status: 'declined' as const };
+  },
+};

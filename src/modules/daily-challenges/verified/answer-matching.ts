@@ -154,6 +154,8 @@ function namesOf(accepted: readonly string[]): { whole: Set<string>; endings: Se
 export interface AnswerReading {
   names?: FootballerNames | null;
   normalize?: (value: string) => string;
+  /** The question has said this text: one that is his only there gives nothing away any more. */
+  said?: boolean;
 }
 
 /**
@@ -174,7 +176,7 @@ function knownBy(names: FootballerNames | null, word: string, accepted: readonly
 /** The free-text check of Who Am I, Career Path, Football Logic and Missing XI. */
 export function fuzzyMatchesAnswer(input: string, accepted: string[], reading: AnswerReading = {}): boolean {
   const names = reading.names === undefined ? currentFootballerNames() : reading.names;
-  return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names);
+  return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names, { only: !reading.said });
 }
 
 function matchesByRules(input: string, accepted: string[], names: FootballerNames | null, normalize: (value: string) => string): boolean {
@@ -296,9 +298,11 @@ export function matchesUnseenName(input: string, accepted: readonly string[], di
   // Another listed spelling of a name that was said ("Heronn") goes with it.
   const said = (bare: string) => seen.some((name) => name === bare || (name.length > 4 && editDistance(name, bare) <= 1)) && !ownWords.includes(bare);
   const unseen = accepted.filter((name) => !said(bareName(name)));
+  // A text listed as his only where he is the answer is never taken here (`said`): most are nicknames, and a clue can say one in
+  // more ways, bent or in other letters, than can be compared.
   // The shared reader knows nicknames the content does not list: one near a name that was said is read by the listed ones alone.
   const near = seen.some((name) => editDistance(name, bareName(input)) <= 2);
-  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, reading);
+  return near ? matchesByRules(input, unseen, reading?.names === undefined ? currentFootballerNames() : reading.names, reading?.normalize ?? normalizeAnswer) : fuzzyMatchesAnswer(input, unseen, { ...reading, said: true });
 }
 
 /**

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 
-const { alarmsOf, gapsOf, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
+const { alarmsOf, gapsOf, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
-const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
+const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView, standingQueues } = await import('../../src/modules/harness/harness.output.seats.js');
 type Evidence = Parameters<typeof outputOf>[0];
 type Seat = Parameters<typeof seatView>[0];
 
@@ -129,6 +129,15 @@ describe('when it is quiet for a good reason', () => {
   });
 });
 
+describe('too many stored days called wrong at once', () => {
+  it('is one red alarm, under one key while the number moves, and none when it is over', () => {
+    const say = (days: number | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, tooManyWrong: days === null ? null : { days, most: 25, games: [{ label: 'Moon Quiz', days }] } }, [], now);
+    expect(say(31)).toEqual([{ key: 'hurt-days', name: 'Stored days', level: 'red', text: expect.stringContaining('31 stored days are called wrong at once, more than 25 (Moon Quiz 31)'), plain: expect.stringContaining('A person has to look') }]);
+    expect(say(44).map((a) => a.key)).toEqual(['hurt-days']);
+    expect(say(null)).toEqual([]);
+  });
+});
+
 describe('a game nobody set an aim for', () => {
   it('shows when the last one came and is never an alarm', () => {
     const out = outputOf(line({ noAim: true, wantedSince: null, lastAt: ago(900) }), none, now);
@@ -167,6 +176,12 @@ describe('a day that is not there', () => {
 });
 
 describe('days ahead', () => {
+  it('Sky Shot wants questions when its days and its unused questions together last less than three weeks', () => {
+    expect(skyQuestionsWanted(13, 56)).toBeNull();
+    expect(skyQuestionsWanted(13, 55)).toBe(56);
+    expect(skyQuestionsWanted(26, 2)).toBeNull();
+    expect(skyQuestionsWanted(20, 6)).toBe(7);
+  });
   it('wants what the policy says, never past the end of the calendar', () => {
     expect(wantedDays('pistas', { calendarEnds: null }, 30, '2099-03-10')).toBe(30);
     expect(wantedDays('pistas', { calendarEnds: null }, undefined, '2099-03-10')).toBe(21);
@@ -415,5 +430,53 @@ describe('a game that deals its own day', () => {
   it('counts as made by HQ only once the switch is on; every other game until it is switched off', () => {
     expect([undefined, false, true].map((v) => hqMakesDays('card-detective', v))).toEqual([false, false, true]);
     expect([undefined, false, true].map((v) => hqMakesDays('pistas', v))).toEqual([true, false, true]);
+  });
+});
+
+describe('a queue that finishes nothing although an account is free', () => {
+  const gpt = seat({ id: 'gpt-1', provider: 'codex' }); const claude = seat({ id: 'cl-1', provider: 'claude' });
+  type Q = Parameters<typeof standingQueues>[0][number];
+  const agent = (q: Partial<Q>): Q => ({ slug: 'moon-writer', name: 'Moon Writer', status: 'active', provider: 'claude', alt_provider: null, alt_model: null, primary_account: 'cl-1', fallback_accounts: [], queued: 3, oldest: ago(5), said: null, running: 0, done: ago(3), ...q });
+  const codex = (q: Partial<Q> = {}) => agent({ slug: 'refusal-reader-codex', name: 'Refusal Reader (Codex)', provider: 'codex', primary_account: 'gpt-1', queued: 0, oldest: null, done: ago(2.5), ...q });
+  const second = (q: Partial<Q> = {}) => agent({ slug: 'refusal-reader-claude', name: 'Refusal Reader (Claude)', queued: 17, oldest: ago(20), done: ago(6), said: 'waiting for an account: gpt-1: a codex account; cl-1: its share of the week is used (61% of 58%)', ...q });
+  const say = (agents: Q[], seats = [gpt, claude]) => standingQueues(agents, seats, now, 2 * 3_600_000).map((q) => [q.name, q.waiting, q.why]);
+  const own = "waiting for an account: gpt-1: would run on the writer's own model; cl-1: a claude account";
+
+  it('says it when all that waits is for one without an account, and the other stands idle beside it', () => {
+    expect(say([codex(), second()])).toEqual([['Refused answers', 17, 'Nothing was read for 2 hours, they wait for a Claude account']]);
+    // As on 31 December: the first reader has some too that he may not read.
+    expect(say([codex({ queued: 7, oldest: ago(19), said: own }), second()])).toEqual([['Refused answers', 24, 'Nothing was read for 2 hours, they wait for a Claude account']]);
+    expect(standingQueues([second(), codex()], [gpt, claude], now, 2 * 3_600_000)[0]).toMatchObject({ agent: 'refusal-reader-codex', of: ['refusal-reader-codex', 'refusal-reader-claude'], since: ago(20) });
+  });
+
+  it('says nothing of that while the other gets on, or has no account either', () => {
+    expect(say([codex({ done: ago(1) }), second()])).toEqual([]);
+    expect(say([codex({ running: 1 }), second()])).toEqual([]);
+    expect(say([codex(), second({ done: ago(1) })])).toEqual([]);
+    expect(say([codex(), second()], [seat({ id: 'gpt-1', state: 'limit' }), claude])).toEqual([]);
+    expect(say([codex(), second()], [seat({ id: 'gpt-1', blocked_until: ago(-3) }), claude])).toEqual([]);
+  });
+
+  it('says it of one reader that stands still, however well the other gets on', () => {
+    const still = codex({ queued: 12, oldest: ago(6), done: ago(8) });
+    const says = ['Refused answers', 12, 'GPT has read nothing for 6 hours, although its account is free'];
+    for (const other of [second({ done: ago(0.2) }), second({ running: 2 }), second({ queued: 0, oldest: null, done: ago(1) }), second()]) expect(say([still, other])).toEqual([says]);
+    expect(standingQueues([still, second({ running: 1 })], [gpt, claude], now, 2 * 3_600_000)[0]).toMatchObject({ agent: 'refusal-reader-codex', of: ['refusal-reader-codex'], since: ago(6) });
+    expect(say([codex({ running: 1 }), second({ said: null })])).toEqual([['Refused answers', 17, 'Claude has read nothing for 6 hours, although its account is free']]);
+    // Without room, not yet two hours, or at work: no.
+    for (const q of [{ oldest: ago(1) }, { done: ago(1) }, { running: 1 }]) expect(say([codex({ queued: 12, oldest: ago(6), done: ago(8), ...q }), second({ done: ago(0.2) })])).toEqual([]);
+    expect(say([still, second({ done: ago(0.2) })], [seat({ id: 'gpt-1', state: 'limit' }), claude])).toEqual([]);
+  });
+
+  it('says both in one line when both stand still', () => {
+    expect(say([codex({ queued: 12, oldest: ago(6), done: ago(8) }), second({ said: null })])).toEqual([['Refused answers', 29, 'GPT has read nothing for 6 hours, although its account is free. Claude has read nothing for 6 hours, although its account is free']]);
+  });
+
+  it('says it of any agent, but not of work that keeps its turn or has only just come', () => {
+    expect(say([agent({})])).toEqual([['Moon Writer', 3, 'Nothing was finished for 3 hours, although an account is free']]);
+    expect(say([agent({ said: "waiting for an account: cl-1: of the writer's own make" })])).toEqual([['Moon Writer', 3, 'Nothing was finished for 3 hours, the free account may not take them, and they have no other']]);
+    for (const q of [{ said: 'waiting for an account (busy): cl-1: busy (2 running)' }, { said: 'waiting for an account: cl-1: reserved for Tato (80% of 70% non-Tato cap)' }, { oldest: ago(1) }, { queued: 0 }, { status: 'paused' }]) expect(say([agent(q)])).toEqual([]);
+    // It never finished one: counted from its oldest work.
+    expect(say([agent({ done: null })])[0]![2]).toContain('for 5 hours');
   });
 });

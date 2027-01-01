@@ -1,12 +1,13 @@
 import { NameHolders } from '../../core/name-holders.js';
-import { finishIndex, loadIndex, sortedRuns } from '../../core/index-build.js';
+import { letterCount, PackedTexts } from '../../core/packed-texts.js';
+import { finishIndex, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { namedInPlace, nameList, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { normalizeAnswer } from '../name-reader/name-text.js';
-import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillic, surnameOfGreek, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
+import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
  * Who a typed text means, decided against every entity of one kind and never against a hidden list: every verdict a
@@ -15,7 +16,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 8;
+export const TENABLE_JUDGE_VERSION = 9;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -81,11 +82,12 @@ function typoReadable(key: string): boolean {
 
 /** How names are compared: the Latin alphabet (every list's own names), Cyrillic (Russian names) or Greek (Greek names). */
 export type DirectoryAlphabet = 'latin' | 'cyrillic' | 'greek' | 'arabic';
+/** `surname` reads a normalised name. */
 const ALPHABETS = {
-  latin: { normalize: normalizeLatin, surname: surnameOfLatin, particles: PARTICLES },
-  cyrillic: { normalize: normalizeNameCyrillic, surname: surnameOfCyrillic, particles: PARTICLES_CYRILLIC },
-  arabic: { normalize: normalizeNameArabic, surname: (text: string) => normalizeNameArabic(text).split(' ').at(-1) ?? '', particles: new Set(['بن','ابن','ال','نادي','منتخب','دي','دو','دا','فان','فون']) },
-  greek: { normalize: normalizeNameGreek, surname: surnameOfGreek, particles: PARTICLES_GREEK },
+  latin: { normalize: normalizeLatin, surname: surnameOfLatinKey, particles: PARTICLES },
+  cyrillic: { normalize: normalizeNameCyrillic, surname: surnameOfCyrillicKey, particles: PARTICLES_CYRILLIC },
+  arabic: { normalize: normalizeNameArabic, surname: (key: string) => key.slice(key.lastIndexOf(' ') + 1), particles: new Set(['بن','ابن','ال','نادي','منتخب','دي','دو','دا','فان','فون']) },
+  greek: { normalize: normalizeNameGreek, surname: surnameOfGreekKey, particles: PARTICLES_GREEK },
 } as const;
 const MIN_WORD = 3;
 export const SUGGEST_MIN = 2;
@@ -177,7 +179,8 @@ export function loadDirectoryIndex(...args: Parameters<typeof buildDirectory>): 
 
 function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly TenableEntity[], alphabet: DirectoryAlphabet,
   typoVeto: (() => TypoVeto | undefined) | undefined, warmTails: boolean): Generator<void, Directory> {
-  const { normalize: normalizeName, surname: surnameOf, particles } = ALPHABETS[alphabet];
+  const { normalize: normalizeName, surname: surnameOfKey, particles } = ALPHABETS[alphabet];
+  const surnameOf = (name: string) => surnameOfKey(normalizeName(name));
   // Best known first, ties by id: every "best known" decision depends on the release only.
   const all = yield* sortedRuns([...rows], (a, b) => b.fame - a.fame || (a.eid < b.eid ? -1 : a.eid > b.eid ? 1 : 0));
   const byEid = new Map<string, number>();
@@ -185,9 +188,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const names = new NameHolders();
   const words = new NameHolders();
   const shownOnly = new NameHolders();
-  // Parallel arrays avoid a tuple object per spelling. Only keys of length
-  // five or more can ever pass the typo test below.
-  const typoBuckets = new Map<string, { keys: string[]; owners: number[] }>();
+  // Only keys of length five or more can ever pass the typo test below. By first letter and length: numbers of them.
+  const typoKeys = new PackedTexts();
+  const typoOwners: number[] = [];
+  const typoBuckets = new Map<string, number[]>();
   const reverse = (word: string) => [...word].reverse().join('');
   function tailBuilder() {
     const last = new NameHolders();
@@ -208,16 +212,17 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   // Suggestions matching the shown name come before ones found only through an alias or another spelling ("sp":
   // Sporting before Tottenham's "Spurs"). The best known holders of every short prefix, the two kinds apart: entities
   // arrive best known first, so the first few of each are the answer (the same as rank() below, built in one pass).
-  const shortShown = new Map<string, number[]>();
-  const shortOther = new Map<string, number[]>();
-  // The last entity each short prefix was counted for, per kind: no per-entity sets on a 100k-name release.
-  const lastShown = new Map<string, number>();
-  const lastOther = new Map<string, number>();
-  const keepTop = (map: Map<string, number[]>, prefix: string, i: number) => {
-    const top = map.get(prefix);
-    if (!top) map.set(prefix, [i]);
-    // His other record takes no second place.
-    else if (top.length < SUGGEST_LIMIT && !(all[i].records && top.some((j) => all[i].records!.includes(all[j].eid)))) top.push(i);
+  // `last…`: the last entity the prefix was counted for, so none is counted twice.
+  const short = new Map<string, { shown: number[]; other: number[]; lastShown: number; lastOther: number }>();
+  const shortOf = (key: string, length: number) => {
+    const prefix = key.slice(0, length);
+    let held = short.get(prefix);
+    if (!held) short.set(prefix, (held = { shown: [], other: [], lastShown: -1, lastOther: -1 }));
+    return held;
+  };
+  /** His other record takes no second place. */
+  const keepTop = (top: number[], i: number) => {
+    if (top.length < SUGGEST_LIMIT && !(all[i].records && top.some((j) => all[i].records!.includes(all[j].eid)))) top.push(i);
   };
   // The Latin names a Georgian text may sound like; of the many footballers only the well-known ones.
   // (A wrong answer costs a life or a dart: only Georgian is read by ear here.)
@@ -230,20 +235,23 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     if (byEid.has(e.eid)) throw new Error('Duplicate entity id in the release');
     byEid.set(e.eid, i);
     other.clear();
-    const own = [normalizeName(e.name), normalizeName(e.known)];
+    const name = normalizeName(e.name);
+    const own = [name, e.known === e.name ? name : normalizeName(e.known)];
     const aliases = e.aliases.map(normalizeName);
+    const surname = surnameOfKey(name);
     const whole = new Set([...own, ...aliases].filter(Boolean));
-    if (alphabet === 'latin' && (kind !== 'player' || e.fame >= MISSPELT_MIN_FAME)) ear.add(i, TEAM_KINDS.has(kind) ? whole : own, TEAM_KINDS.has(kind) ? [] : [surnameOf(own[0])]);
+    if (alphabet === 'latin' && (kind !== 'player' || e.fame >= MISSPELT_MIN_FAME)) ear.add(i, TEAM_KINDS.has(kind) ? whole : own, TEAM_KINDS.has(kind) ? [] : [surname]);
     if (!TEAM_KINDS.has(kind)) for (const key of whole) if (isGeorgian(key)) for (const word of key.split(' ').slice(0, -1)) given.add(word);
     for (const key of whole) {
       const joined = compact(key);
       eager?.add(key, i);
       if (joined.length >= 5) {
         const bucketKey = joined.charAt(0) + joined.length;
-        let bucket = typoBuckets.get(bucketKey);
-        if (!bucket) typoBuckets.set(bucketKey, (bucket = { keys: [], owners: [] }));
-        bucket.keys.push(joined);
-        bucket.owners.push(i);
+        const bucket = typoBuckets.get(bucketKey);
+        const at = typoKeys.push(joined);
+        typoOwners.push(i);
+        if (bucket) bucket.push(at);
+        else typoBuckets.set(bucketKey, [at]);
       }
       // A name of several words identifies outright; a single word (a known name like "Vega", an alias, a surname)
       // always goes through the dominance rule, whichever way the release happened to classify it.
@@ -254,7 +262,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       }
     }
     // One word identifies only as a surname or a one-word name, never as a first name or a particle.
-    for (const word of new Set([surnameOf(own[0]), ...[...whole].filter((k) => !k.includes(' '))])) {
+    for (const word of new Set([surname, ...[...whole].filter((k) => !k.includes(' '))])) {
       if (word.length >= MIN_WORD && !particles.has(word)) {
         other.add(word);
         words.add(word, i);
@@ -273,25 +281,21 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     for (const key of visible) {
       if (!other.has(key)) shownOnly.add(key, i);
       for (let n = SUGGEST_MIN; n <= Math.min(SHORT_PREFIX, key.length); n += 1) {
-        const prefix = key.slice(0, n);
-        if (lastShown.get(prefix) === i) continue;
-        lastShown.set(prefix, i);
-        keepTop(shortShown, prefix, i);
+        const held = shortOf(key, n);
+        if (held.lastShown === i) continue;
+        held.lastShown = i;
+        keepTop(held.shown, i);
       }
     }
     for (const key of other) {
       for (let n = SUGGEST_MIN; n <= Math.min(SHORT_PREFIX, key.length); n += 1) {
-        const prefix = key.slice(0, n);
-        if (lastShown.get(prefix) === i || lastOther.get(prefix) === i) continue;
-        lastOther.set(prefix, i);
-        keepTop(shortOther, prefix, i);
+        const held = shortOf(key, n);
+        if (held.lastShown === i || held.lastOther === i) continue;
+        held.lastOther = i;
+        keepTop(held.other, i);
       }
     }
   }
-  // Build-only state shares the scope the returned functions keep alive.
-  lastShown.clear();
-  lastOther.clear();
-  other.clear();
   /** Best known first, a footballer with several records once: by his best-known one. */
   const men = (holders: Iterable<number>): number[] => once([...new Set(holders)].sort((a, b) => a - b));
   const once = (holders: readonly number[]): number[] => {
@@ -303,6 +307,16 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       return true;
     });
   };
+  const shortTops = new Map<string, number[]>();
+  for (const [prefix, { shown, other: rest }] of short) {
+    if (shortTops.size % 4096 === 4095) yield;
+    shortTops.set(prefix, once([...shown, ...rest]).slice(0, SUGGEST_LIMIT));
+  }
+  // Build-only state shares the scope the returned functions keep alive.
+  short.clear();
+  other.clear();
+  typoKeys.trim();
+  for (const held of [names, words, shownOnly]) held.trim();
   /** One holder, or the dominant one of several, or ambiguous. Indices are best known first. */
   const decide = (holders: readonly number[]): Identity => {
     const sorted = men(holders);
@@ -341,11 +355,10 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const budget = typoBudget(target.length);
     if (budget === 0) return null;
     const near = new Set<number>();
+    const letters = letterCount(target);
     for (let length = target.length - budget; length <= target.length + budget; length += 1) {
-      const bucket = typoBuckets.get(target.charAt(0) + length);
-      if (!bucket) continue;
-      for (let j = 0; j < bucket.keys.length; j++) {
-        if (withinEdits(target, bucket.keys[j], budget)) near.add(bucket.owners[j]);
+      for (const at of typoBuckets.get(target.charAt(0) + length) ?? []) {
+        if (typoKeys.maybeNear(at, letters, budget) && withinEdits(target, typoKeys.at(at), budget)) near.add(typoOwners[at]);
       }
     }
     if (veto) for (const i of [...near]) if (veto(text, all[i])) near.delete(i);
@@ -453,7 +466,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     return found;
   };
   // Last words of every name, and every one-word name reversed and sorted (a word it ends with is a prefix there).
-  let tails: { last: NameHolders; reversed: string[]; owner: Int32Array } | undefined;
+  let tails: { last: NameHolders; reversed: PackedTexts; owner: Int32Array } | undefined;
   function* buildTails() {
     const builder = eager ?? tailBuilder();
     if (!eager) {
@@ -462,8 +475,9 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       }
     }
     const { last, single } = builder;
-    const sorted = yield* sortedRuns(single, (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
-    const reversed: string[] = [];
+    // Pushed in rising order of owner, which equal words keep.
+    const sorted = yield* sortedByText(single, ([word]) => word);
+    const reversed = new PackedTexts();
     const owner = new Int32Array(sorted.length);
     for (let i = 0; i < sorted.length; i++) {
       if (i && i % 4096 === 0) yield;
@@ -471,7 +485,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       owner[i] = sorted[i][1];
     }
     single.length = 0;
-    return { last, reversed, owner };
+    return { last: last.trim(), reversed: reversed.trim(), owner };
   }
   if (warmTails) tails = yield* buildTails();
   /** Everyone with a name whose last word is this word. */
@@ -487,10 +501,8 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     const found = new Set<number>();
     if ([...key].length >= 4 && !key.includes(' ')) {
       const prefix = reverse(key);
-      let lo = 0;
-      let hi = tails.reversed.length;
-      while (lo < hi) { const mid = (lo + hi) >> 1; if (tails.reversed[mid] < prefix) lo = mid + 1; else hi = mid; }
-      for (let i = lo; i < tails.reversed.length && tails.reversed[i].startsWith(prefix); i += 1) if (tails.reversed[i] !== prefix) found.add(tails.owner[i]);
+      const { reversed, owner } = tails;
+      for (let i = reversed.firstFrom(prefix); i < reversed.size && reversed.startsWith(i, prefix); i += 1) if (!reversed.is(i, prefix)) found.add(owner[i]);
     }
     return [...found].sort((a, b) => a - b).map((i) => all[i].eid);
   };
@@ -499,27 +511,29 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
   const namesakes = (text: string): readonly string[] => read(text).held;
 
   // Prefix search: every key (whole names, compact forms, identifying words, shown-only words), sorted once.
-  const keys = new Set<string>();
-  for (const map of [names, words, shownOnly]) {
+  const keys: string[] = [];
+  for (const [map, ...before] of [[names], [words, names], [shownOnly, words, names]]) {
     let count = 0;
     for (const key of map.keys()) {
       if (++count % 4096 === 0) yield;
-      keys.add(key);
+      if (!before.some((earlier) => earlier.has(key))) keys.push(key);
     }
   }
-  const prefixKeys = yield* sortedRuns([...keys], (a, b) => a < b ? -1 : a > b ? 1 : 0);
-  keys.clear();
-  const holdersOf = (k: string) => [...(names.get(k) ?? []), ...(words.get(k) ?? []), ...(shownOnly.get(k) ?? [])];
+  const prefixKeys = new PackedTexts();
+  // Its number among each of the three, so that a common beginning is answered without making its thousands of keys anew.
+  const kinds = [names, words, shownOnly].map((held) => ({ held, ids: new Int32Array(keys.length) }));
+  for (const key of yield* sortedByText(keys, (text) => text)) {
+    const at = prefixKeys.push(key);
+    for (const { held, ids } of kinds) ids[at] = held.idOf(key);
+    if (at % 4096 === 4095) yield;
+  }
+  prefixKeys.trim();
+  keys.length = 0;
   const rank = (q: string, max: number): number[] => {
-    let lo = 0;
-    let hi = prefixKeys.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (prefixKeys[mid] < q) lo = mid + 1;
-      else hi = mid;
-    }
     const found = new Set<number>();
-    for (let i = lo; i < prefixKeys.length && prefixKeys[i].startsWith(q); i += 1) for (const h of holdersOf(prefixKeys[i])) found.add(h);
+    for (let i = prefixKeys.firstFrom(q); i < prefixKeys.size && prefixKeys.startsWith(i, q); i += 1) {
+      for (const { held, ids } of kinds) if (ids[i] >= 0) for (const h of held.at(ids[i])) found.add(h);
+    }
     const first: number[] = [];
     const rest: number[] = [];
     for (const i of men(found)) {
@@ -530,12 +544,11 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
     }
     return [...first, ...rest].slice(0, max);
   };
-  const shortTop = (q: string) => once([...(shortShown.get(q) ?? []), ...(shortOther.get(q) ?? [])]);
   const suggest = (query: string, limit = SUGGEST_LIMIT): Suggestion[] => {
     const q = normalizeName(query.slice(0, SUGGEST_MAX));
     if (q.length < SUGGEST_MIN) return [];
     const max = Math.max(0, Math.min(limit, SUGGEST_LIMIT));
-    const top = q.length <= SHORT_PREFIX ? shortTop(q).slice(0, max) : rank(q, max);
+    const top = q.length <= SHORT_PREFIX ? (shortTops.get(q) ?? []).slice(0, max) : rank(q, max);
     return top.map((i) => ({ eid: all[i].eid, label: all[i].name, qualifier: all[i].qualifier }));
   };
 
@@ -855,16 +868,21 @@ function boardList(directory: Directory, board: object, eids: () => readonly str
   return made;
 }
 
-/** The footballer of a board a text means there though not everywhere (`namedInPlace`); `unread`: the game makes nothing of it. */
-export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, unread: (text: string) => boolean): string | null {
+/**
+ * The footballer of a board a text means there though not everywhere (`namedInPlace`), found already or not. Ask it for a text
+ * the game takes for nobody on the board. `takes`: whom of the board the game would take a text for with nobody found yet.
+ * Another holder of the name on the board stops it, by the directory's own books too.
+ */
+export function ownOfBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, takes: (text: string) => string | null): string | null {
   const names = currentFootballerNames();
   if (!names?.inPlace?.(text).length || TEAM_KINDS.has(directory.kind)) return null;
   const held = boardList(directory, board, eids);
   const { eids: all } = held;
   // The ids of coaches are not the release's: they are found by their names.
   if (directory.kind !== 'player') held.byName ??= nameList(all.map((eid) => ({ ...nameEntry(directory, eid), pid: undefined })), { people: true });
-  const at = namedInPlace(held.byName ?? held.list, text, names, unread);
-  if (at === null) return null;
+  const placeOf = (eid: string): number[] => { const his = new Set(directory.entity(eid)?.records ?? [eid]); return all.flatMap((other, i) => (his.has(other) ? [i] : [])); };
+  const [at] = namedInPlace(held.byName ?? held.list, text, names, { takes: (typed) => [takes(typed) ?? [], directory.namesakes(typed)].flat().flatMap(placeOf) });
+  if (at === undefined) return null;
   // Found by his name, he is the one footballer called so, and the text is that one's.
   if (held.byName) {
     const called = names.holders(directory.entity(all[at]!)?.name ?? '');
@@ -1007,12 +1025,22 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
 
 /**
  * The list's own judge, and for a text it cannot place, or takes for somebody not on the list, the shared reader: it can
- * only turn that into an open slot, never a costly answer into a free one.
+ * only turn that into an open slot, never a costly answer into a free one. Then a text listed for a man of the list only
+ * where he is an answer (`ownOfBoard`): it is him, whoever off the list it was taken for, and said again it is "already said".
  */
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
-  if (picked || own.kind === 'right' || (own.kind === 'wrong' && paid?.has(own.eid))) return own;
+  if (picked || own.kind === 'right') return own;
   const slots = eidsOf(list);
+  const inPlace = (): Verdict | null => {
+    const eid = ownOfBoard(directory, list, () => slots, text, (typed) => {
+      const said = judgeByDirectory(directory, list, new Set(), typed);
+      return said.kind === 'right' ? said.eid : readOnBoard(directory, list, () => slots, typed);
+    });
+    const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
+    return slot < 0 ? null : { kind: found.has(slot) ? 'repeat' : 'right', slot, eid: slots[slot]! };
+  };
+  if (own.kind === 'wrong' && paid?.has(own.eid)) return inPlace() ?? own;
   if (TEAM_KINDS.has(directory.kind)) {
     const slot = partOfOpenSlot(directory, list, found, text);
     return slot === null ? own : { kind: 'right', slot, eid: slots[slot] };
@@ -1020,10 +1048,11 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
   if (own.kind === 'repeat') return own;
   const again = saidAgain(directory, list, found, text);
   if (again) return again;
-  const unread = (typed: string): boolean => judgeByDirectory(directory, list, found, typed, null, paid).kind === 'unknown' && readOnBoard(directory, list, () => slots, typed) === null;
-  const eid = readOnBoard(directory, list, () => slots, text) ?? (own.kind === 'unknown' ? ownOfBoard(directory, list, () => slots, text, unread) : null);
+  const eid = readOnBoard(directory, list, () => slots, text);
   const slot = eid === null ? -1 : slots.indexOf(slotReader(directory, list, found)(eid));
   if (slot >= 0 && !found.has(slot)) return { kind: 'right', slot, eid: slots[slot] };
+  const his = inPlace();
+  if (his) return his;
   return own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) ?? own : own;
 }
 

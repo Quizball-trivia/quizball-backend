@@ -1,3 +1,4 @@
+import { brokenWords } from '../questions/broken-words.js';
 import { ROOM_LOCALES } from './room.types.js';
 
 /** The languages not written in Latin letters: there an English sentence left untranslated can be recognised. */
@@ -23,10 +24,15 @@ export function languageGaps({ sentences, options = [], optional = [] }: { sente
   // Two options translated to the same words: a player of that language cannot tell them apart.
   const same = options.length < 2 ? [] : ROOM_LOCALES.filter((l) => !missing.includes(l)
     && new Set(options.map((o) => sameText(o[l] ?? '', l))).size < options.length);
+  const broken = ROOM_LOCALES.flatMap((l) => {
+    const words = [...new Set(texts.flatMap((t) => brokenWords(t[l] ?? '', l, t.en)))];
+    return words.length > 0 ? [`${l} (${words.slice(0, 5).join(', ')})`] : [];
+  });
   return [
     ...(missing.length > 0 ? [`Missing in: ${missing.join(', ')}`] : []),
     ...(untranslated.length > 0 ? [`Not translated in: ${untranslated.join(', ')}`] : []),
     ...(same.length > 0 ? [`Two options read the same in: ${same.join(', ')}`] : []),
+    ...(broken.length > 0 ? [`Broken words in: ${broken.join('; ')}`] : []),
   ];
 }
 

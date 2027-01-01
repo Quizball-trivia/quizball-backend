@@ -2,7 +2,9 @@ import { expect, it, vi } from 'vitest';
 import '../setup.js';
 
 const checked = vi.hoisted(() => [] as string[]);
-vi.mock('../../src/modules/sky-shot/sky-shot.seed.js', () => ({ *playableSteps({ id, content }: { id: string; content: { ok: boolean } }) { checked.push(id); yield; return content.ok; } }));
+vi.mock('../../src/modules/sky-shot/sky-shot.library.js', async (original) => ({ ...(await original<object>()),
+  *problemSteps(id: string, content: { ok: boolean }) { checked.push(id); yield; return content.ok ? [] : ['not right']; } }));
+const { namePassed } = await import('../../src/modules/questions/broken-words.kept.js');
 const { builderView, unusedPlayable } = await import('../../src/modules/sky-shot/sky-shot.builder.js');
 
 let library = new Map<string, { ok: boolean; v: number }>();
@@ -54,4 +56,16 @@ it('another connection gets its own count, and a count that hangs is not waited 
   vi.advanceTimersByTime(31_000);
   expect(await unusedPlayable(stuck)).toBe(1);
   vi.useRealTimers();
+});
+
+it('reads a question again once a person passed a word', async () => {
+  library = new Map([['w', { ok: false, v: 1 }]]);
+  expect((await builderView(db)).unused).toBe(0);
+  checked.length = 0;
+  expect((await builderView(db)).unused).toBe(0);
+  expect(checked).toEqual([]);
+  library.get('w')!.ok = true;
+  namePassed(['Lunara']);
+  expect((await builderView(db)).unused).toBe(1);
+  namePassed([]);
 });

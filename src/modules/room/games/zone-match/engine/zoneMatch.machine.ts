@@ -57,8 +57,8 @@ export const HOME_PICK_MS = 6000;
 /** The question alone on the sheet, before its four answers show and the clock starts. */
 export const MCQ_READ_MS = 2_000;
 export const MCQ_MS = 7_000;
-/** The answers stay open this long after the clock: one tapped in time still counts when it arrives a moment late. */
-export const LATE_ANSWER_MS = 800;
+/** The answers stay open this long after the clock: players tap up to about 1.4 s past zero, and a tap needs time to arrive. */
+export const LATE_ANSWER_MS = 1_500;
 /** Penalty shootout: the countdown, the points' bar battle, the kick (the 3D shot plays it), the final result. */
 export const SHOOTOUT_INTRO_MS = 3600;
 export const SHOOTOUT_BATTLE_MS = 1800;

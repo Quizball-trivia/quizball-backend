@@ -6,7 +6,7 @@ import express, { type ErrorRequestHandler, type Request, type Router } from 'ex
 import request from 'supertest';
 import { closeServer, listenOnLoopback } from '../http/loopback-server.js';
 
-export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 export interface DiscoveredRoute {
   method: HttpMethod;
@@ -140,13 +140,15 @@ export async function startGuardedTestServer(
     records,
     async send({ method, path, token, body }) {
       const reqId = `${runId.slice(0, 8)}-${++seq}`;
-      const lower = method.toLowerCase() as 'get' | 'post' | 'put' | 'delete';
+      const lower = method.toLowerCase() as 'get' | 'post' | 'put' | 'patch' | 'delete';
       let req = request(server)[lower](path).set(REQ_HEADER, reqId);
       if (token) req = req.set('Authorization', `Bearer ${token}`);
       if (body !== undefined || method === 'POST' || method === 'PUT') {
         req = req.send(body ?? {});
       }
       const res = await req;
+      // A big answer can be here before its request is written down.
+      for (let i = 0; i < 50 && !records.has(reqId); i += 1) await new Promise((r) => { setTimeout(r, 2); });
       const record = assertOwnServerAnswer({
         runId,
         reqId,
@@ -203,13 +205,15 @@ interface ExpressLayerLike {
 }
 
 /**
- * Walks an Express router tree and collects every GET/POST/PUT/DELETE route under
- * `/api/v1/admin` excluding `/api/v1/admin/harness/local-desk`, so any newly added
+ * Walks an Express router tree and collects every GET/POST/PUT/PATCH/DELETE route under
+ * `/api/v1/admin` excluding the editors' own `/api/v1/admin/harness/local-desk` and what is below it, so any newly added
  * admin route is covered automatically.
  */
 export function discoverAdminRoutes(root: Router): {
   adminRoutes: DiscoveredRoute[];
   localDeskRoutes: DiscoveredRoute[];
+  /** Everything else that is mounted: what players, guests and partners can ask. */
+  playerRoutes: DiscoveredRoute[];
 } {
   const all: DiscoveredRoute[] = [];
   const seen = new Set<string>();
@@ -221,7 +225,7 @@ export function discoverAdminRoutes(root: Router): {
         const methods = Object.keys(layer.route.methods)
           .filter((m) => layer.route!.methods[m])
           .map((m) => m.toUpperCase())
-          .filter((m): m is HttpMethod => m === 'GET' || m === 'POST' || m === 'PUT' || m === 'DELETE');
+          .filter((m): m is HttpMethod => m === 'GET' || m === 'POST' || m === 'PUT' || m === 'PATCH' || m === 'DELETE');
         for (const p of paths) {
           const template = `${prefix}${p === '/' ? '' : p}` || '/';
           for (const method of methods) {
@@ -238,13 +242,14 @@ export function discoverAdminRoutes(root: Router): {
     }
   }
 
+  const DOOR = '/api/v1/admin/harness/local-desk';
+  const ofEditors = (r: DiscoveredRoute) => r.template === DOOR || r.template.startsWith(`${DOOR}/`);
   const rootStack = (root as unknown as { stack?: ExpressLayerLike[] }).stack ?? [];
   walk(rootStack, '');
 
   return {
-    adminRoutes: all.filter(
-      (r) => r.template.startsWith('/api/v1/admin') && !r.template.startsWith('/api/v1/admin/harness/local-desk'),
-    ),
-    localDeskRoutes: all.filter((r) => r.template.startsWith('/api/v1/admin/harness/local-desk')),
+    adminRoutes: all.filter((r) => r.template.startsWith('/api/v1/admin') && !ofEditors(r)),
+    localDeskRoutes: all.filter(ofEditors),
+    playerRoutes: all.filter((r) => !r.template.startsWith('/api/v1/admin')),
   };
 }

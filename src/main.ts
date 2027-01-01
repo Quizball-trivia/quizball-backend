@@ -15,6 +15,7 @@ import { startPlayerEventsWorker, stopPlayerEventsWorker } from './modules/playe
 import { startTableDerbyStatsSync, stopTableDerbyStatsSync } from './modules/partner-stats/index.js';
 import { startHqLinkedGuestWorker, stopHqLinkedGuestWorker } from './modules/hq/index.js';
 import { startAnswerSeat } from './modules/open-answers/open-answers.seat.js';
+import { startLocalQuestionsTimer, stopLocalQuestionsTimer } from './modules/daily-challenges/local-questions.js';
 import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
@@ -71,6 +72,7 @@ import { stopWlRewardsWorker } from './modules/weekend-league/wl-rewards.js';
 import { createApp } from './app.js';
 import { config } from './core/config.js';
 import { startContentFreshnessCheck } from './core/content-freshness.js';
+import { startAllowedWords } from './modules/questions/broken-words.allowed.js';
 import { logger } from './core/logger.js';
 import { shutdownLokiLogStream } from './core/loki.js';
 import { shutdownTelemetry } from './core/otel.js';
@@ -155,6 +157,7 @@ startReportsLoop();
 startCountryPlaysLoop();
 // Questions whose check broke off go through it again.
 startTryAgainLoop();
+startLocalQuestionsTimer();
 startGameBuildLoop();
 startPartnerJanitor();
 startPartnerDailiesSweeper();
@@ -266,6 +269,7 @@ if (config.NODE_ENV !== 'local' && config.DB_WATCHDOG_ENABLED) {
   dbWatchdog.start();
 }
 startContentFreshnessCheck();
+startAllowedWords();
 
 // Names what makes this server stand still. It begins once the loading at start, which is known to be busy, is over.
 if (config.NODE_ENV !== 'local' && config.STALL_RECORDER_ENABLED) {
@@ -330,6 +334,7 @@ const shutdown = async (signal: string) => {
   stopReportsLoop();
   stopCountryPlaysLoop();
   stopTryAgainLoop();
+  stopLocalQuestionsTimer();
   stopGameBuildLoop();
   const workersStopped = allOf([
     stopAiFriendResponder(),

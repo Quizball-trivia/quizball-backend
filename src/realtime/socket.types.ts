@@ -1354,8 +1354,21 @@ export interface Auction2LotActionPayload {
   lotId: string;
 }
 
+/** The last deal: which of his two cards the last manager of a line takes. */
+export interface Auction2DealPayload {
+  matchId: string;
+  lotId: string;
+  pick: 'named' | 'mystery';
+}
+
 export interface Auction2MatchRefPayload {
   matchId: string;
+}
+
+/** Ranked: the manager whose turn it is blocks one of the packs on the table. */
+export interface Auction2BanPackPayload {
+  matchId: string;
+  slug: string;
 }
 
 export interface Auction2FormationPayload {
@@ -1667,7 +1680,7 @@ export interface ClientToServerEvents {
     ack?: (result:
       /** carry: money-drop only — the amount that survived this question. */
       | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number }
-      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'unsure' | 'locked'; lock_ms?: number }
+      | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'invalid' | 'wrong' | 'unsure' | 'later' | 'locked'; lock_ms?: number }
     ) => void
   ) => void;
   'lobby:resync': () => void;
@@ -1728,6 +1741,8 @@ export interface ClientToServerEvents {
   'auction:bid': (data: AuctionBidPayload) => void;
   'auction2:bid': (data: Auction2BidPayload) => void;
   'auction2:out': (data: Auction2LotActionPayload) => void;
+  'auction2:deal': (data: Auction2DealPayload) => void;
+  'auction2:ban_pack': (data: Auction2BanPackPayload) => void;
   'auction2:formation': (data: Auction2FormationPayload) => void;
   'auction2:tactic': (data: Auction2TacticPayload) => void;
   'auction2:transfer': (data: Auction2TransferPayload) => void;
@@ -1960,6 +1975,19 @@ export interface GridCheckingPayload {
   until: string;
 }
 
+export interface WlSkyLatePayload {
+  tournamentId: string;
+  attempt_id: string;
+  typed: string;
+  result: 'right' | 'wrong' | 'unsure';
+  /** What the answer is worth, and how much of it is new (a better answer may have been counted already). */
+  points: number;
+  added: number;
+  elapsedMs: number;
+  answer_id?: string;
+  sky?: { name: Record<string, string>; tier: number };
+}
+
 export interface ServerToClientEvents {
   'friends:changed': (event: { friendId: string; read?: boolean }) => void;
   'error': (data: ErrorPayload) => void;
@@ -1973,6 +2001,8 @@ export interface ServerToClientEvents {
   'wl:game_result': (data: WlGameResultEventPayload) => void;
   'wl:final_result': (data: WlFinalResultEventPayload) => void;
   'wl:cancellation': (data: WlCancellationEventPayload) => void;
+  /** To one player: what became of an answer that was checked in the background. */
+  'wl:sky_late': (data: WlSkyLatePayload) => void;
   'presence:online_count': (data: PresenceOnlineCountPayload) => void;
   'notification:new': (data: NotificationPayload) => void;
   'notification:unread_count': (data: NotificationUnreadCountPayload) => void;

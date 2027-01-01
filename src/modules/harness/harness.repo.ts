@@ -5,6 +5,7 @@ import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js'
 import { gptGap } from './harness.gpt-gap.js';
 import { notImportedItemSql } from './harness.import-origin.js';
 import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
+import { bankChange } from '../room/content-checks.js';
 
 type Db = typeof sql;
 
@@ -326,7 +327,8 @@ export const harnessRepo = {
   },
 
   /** An order for one country, or for everybody: its briefs land together or not at all. */
-  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string | null; forGame: string; by: string }): Promise<string> {
+  /** `localGame`: for the players of `market` alone, in that solo game. */
+  async createOrder(r: { categoryId: string; parts: ReadonlyArray<readonly [difficulty: string, count: number]>; topic: string; market: string | null; forGame: string; localGame?: string; by: string }): Promise<string> {
     return sql.begin(async (t) => {
       const tx = t as unknown as Db;
       const [{ id: orderId }] = await tx<[{ id: string }]>`SELECT gen_random_uuid() AS id`;
@@ -379,8 +381,9 @@ export const harnessRepo = {
    * Returns null when the item moved since it was read.
    */
   async itemAction(a: { itemId: string; version: number; action: 'flag' | 'approve' | 'reject' | 'send_back' | 'again' | 'use'; note: string; by: string }) {
-    return sql.begin(async (t) => {
-      const tx = t as unknown as Db;
+    // A flagged question leaves the bank, and Kick Off with it.
+    const change = <T>(work: (tx: Db) => Promise<T>) => (a.action === 'flag' ? bankChange(work) : sql.begin((t) => work(t as unknown as Db)) as Promise<T>);
+    return change(async (tx) => {
       const [it] = await tx<Array<{ stage: string; version: number; question_id: string | null; last_issues: unknown }>>`
         SELECT stage, version, question_id, last_issues FROM harness.items WHERE id = ${a.itemId} FOR UPDATE`;
       if (!it) return { ok: false as const, reason: 'not_found' };
@@ -627,14 +630,17 @@ export function slugify(name: string): string {
     .slice(0, 60);
 }
 
+/** A brief (harness.briefs) nobody writes questions for at this moment. */
+export const notWritten = sql`NOT EXISTS (SELECT 1 FROM harness.jobs w WHERE w.brief_id = briefs.id AND w.kind = 'make' AND w.status = 'running')`;
 /**
  * Cancels the open briefs matching `where` and their unfinished planning and
  * writing jobs (leases cleared, so late results are refused): no new questions
  * are made for them. Questions already written finish their checks and are
  * published as usual; they are valid questions either way.
+ * `notWriting`: one that somebody writes for right now is left to finish.
  */
-async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): Promise<number> {
-  const briefs = await tx<Array<{ id: string }>>`UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE ${where} AND status = 'open' RETURNING id`;
+export async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string, { notWriting = false }: { notWriting?: boolean } = {}): Promise<number> {
+  const briefs = await tx<Array<{ id: string }>>`UPDATE harness.briefs SET status = 'cancelled', updated_at = now() WHERE ${where} AND status = 'open' ${notWriting ? sql`AND ${notWritten}` : sql``} RETURNING id`;
   const ids = briefs.map((b) => b.id);
   if (ids.length)
     await tx`UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = ${`cancelled by ${by}`}, lease_owner = NULL, lease_token = NULL, lease_until = NULL
@@ -643,13 +649,13 @@ async function cancelBriefs(tx: Db, where: ReturnType<typeof sql>, by: string): 
 }
 
 /** One brief a person asked for, with its planning job. */
-async function placeBrief(tx: Db, r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null; forGame?: string; orderId?: string }): Promise<string> {
+export async function placeBrief(tx: Db, r: { categoryId: string; difficulty: string; count: number; topic: string; deadline: string | null; by: string; market?: string | null; forGame?: string; orderId?: string; /** Only the players of `market` get its questions, in this solo game. */ localGame?: string }): Promise<string> {
   const [contract] = await tx<Array<{ version: number }>>`SELECT version FROM harness.contracts WHERE mode = 'classic' AND active`;
   if (!contract) throw new Error('no active classic contract');
   const [brief] = await tx<Array<{ id: string }>>`
-    INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by, market, for_game, order_id)
+    INSERT INTO harness.briefs (mode, contract_version, category_id, difficulty, count, reason, source, topic, deadline, requested_by, market, for_game, order_id, local_game)
     VALUES ('classic', ${contract.version}, ${r.categoryId}, ${r.difficulty}, ${r.count}, ${`ordered by ${r.by}: ${r.topic}`}, 'request', ${r.topic}, ${r.deadline}, ${r.by},
-            ${r.market ?? null}, ${r.forGame ?? null}, ${r.orderId ?? null})
+            ${r.market ?? null}, ${r.forGame ?? null}, ${r.orderId ?? null}, ${r.localGame ?? null})
     RETURNING id`;
   const [agent] = await tx<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = 'content-planner'`;
   await tx`INSERT INTO harness.jobs (kind, agent_slug, brief_id, priority) VALUES ('plan', ${agent?.slug ?? 'content-planner'}, ${brief.id}, ${r.deadline ? 0 : 1})`;

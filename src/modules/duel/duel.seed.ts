@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
-import { normalizeAnswer, samePlayer } from '../pistas/pistas.normalize.js';
+import { normalizeAnswer, playersKnown } from '../pistas/pistas.normalize.js';
 import { buscaminasRoundSchema } from './engines/buscaminas.engine.js';
 import { pistasRoundSchema } from './engines/pistas.engine.js';
 import { canonical } from '../pistas/pistas.seed.js';
@@ -110,8 +110,8 @@ export async function findDailyOverlap(sql: Sql, game: DuelGameId, rows: PoolRow
   if (game === 'minuto') return { overlapping: await minutoDailyOverlap(sql, rows) };
   if (game === 'pistas') {
     const days = await sql<Array<{ rounds: Array<{ answer: { display: Record<string, string>; accepted: string[] } }> }>>`SELECT rounds FROM pistas_days`;
-    const players = days.flatMap((day) => day.rounds.map((round) => ({ display: Object.values(round.answer.display), accepted: round.answer.accepted })));
-    const overlapping = rows.flatMap((row, i) => (row.player && players.some((player) => samePlayer(row.player!, player)) ? [i] : []));
+    const players = playersKnown(days.flatMap((day) => day.rounds.map((round) => ({ display: Object.values(round.answer.display), accepted: round.answer.accepted ?? [] }))));
+    const overlapping = rows.flatMap((row, i) => (row.player && players.has(row.player) ? [i] : []));
     return { overlapping };
   } else {
     const days = await sql<Array<{ board: { rounds: Array<{ prompt: Record<string, string> }> } }>>`SELECT board FROM buscaminas_days`;

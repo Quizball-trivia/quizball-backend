@@ -290,6 +290,16 @@ export const storeRepo = {
     );
   },
 
+  /** What a quote reads of a product, without its texts in twelve languages (`name` and `description` are empty). */
+  async getProductsForQuoteInTx(tx: TransactionSql, slugs: string[]): Promise<StoreProductRow[]> {
+    if (slugs.length === 0) return [];
+    return tx.unsafe<StoreProductRow[]>(
+      `SELECT id, slug, type, '{}'::jsonb AS name, '{}'::jsonb AS description, price_cents, currency, metadata, is_active, sort_order, created_at
+       FROM store_products WHERE slug = ANY($1::text[]) ORDER BY id`,
+      [slugs]
+    );
+  },
+
   /** product id → quantity owned, for the given products. */
   async getInventoryQuantitiesInTx(
     tx: TransactionSql,

@@ -218,8 +218,8 @@ export const playerClueCardsService = {
     });
   },
 
-  async bulkUpdateStatus(params: BulkUpdateStatusRequest, adminUserId: string): Promise<{ updated: number }> {
-    const count = await playerClueCardsRepo.bulkUpdateStatus(
+  async bulkUpdateStatus(params: BulkUpdateStatusRequest, adminUserId: string): Promise<{ updated: number; refused: Array<{ id: string; why: string }> }> {
+    const { updated, refused } = await playerClueCardsRepo.bulkUpdateStatus(
       params.ids,
       params.status as ClueCardStatus,
       params.reviewNotes ?? null
@@ -233,11 +233,12 @@ export const playerClueCardsService = {
         ids: params.ids,
         newStatus: params.status,
         reviewNotes: params.reviewNotes ?? null,
-        updatedCount: count,
+        updatedCount: updated,
+        ...(refused.length > 0 ? { refused } : {}),
       },
     });
 
-    return { updated: count };
+    return { updated, refused };
   },
 
   /** How many en clue cards still lack a ka translation. */
@@ -268,11 +269,13 @@ export const playerClueCardsService = {
     let translated = 0;
     let failed = 0;
 
-    // Drain the queue batch by batch; each loop re-queries so already-written
-    // siblings drop out and we converge to zero.
+    // Drain the queue batch by batch. A card is asked for once per run: one without a
+    // full answer stays in the queue and would otherwise come back in every batch.
+    const asked: string[] = [];
     for (;;) {
-      const cards = await playerClueCardsRepo.listCardsMissingKaSibling(BATCH_SIZE);
+      const cards = await playerClueCardsRepo.listCardsMissingKaSibling(BATCH_SIZE, asked);
       if (cards.length === 0) break;
+      asked.push(...cards.map((c) => c.id));
 
       try {
         const outputs = await provider.translateClues(

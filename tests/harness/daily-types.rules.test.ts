@@ -57,6 +57,7 @@ describe('the shape a daily question must have', () => {
   });
   it('stops a statement that names nobody, for no page could prove it', () => {
     expect(R.shapeFaults(statement('The referee blows twice at half-time.')).join()).toMatch(/names nobody/);
+    expect(R.shapeFaults(statement('Dust Unіted won the 2041 Moon Cup final.')).join()).toMatch(/^In English .*Unіted/);
   });
 });
 

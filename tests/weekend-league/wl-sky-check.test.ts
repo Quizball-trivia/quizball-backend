@@ -21,6 +21,8 @@ const redis = {
   hSetNX: async (key: string, field: string, value: string) => { if (!hash(key).has(field)) hash(key).set(field, value); },
   hSet: async (key: string, field: string, value: string) => { hash(key).set(field, value); },
   hGet: async (key: string, field: string) => hash(key).get(field) ?? null,
+  hGetAll: async (key: string) => Object.fromEntries(hash(key)),
+  hDel: async (key: string, field: string) => { hash(key).delete(field); },
   zAdd: async (key: string, member: { score: number; value: string }) => { zset(key).set(member.value, member.score); },
   zRem: async (key: string, value: string) => { zset(key).delete(value); },
   zCount: async (key: string, min: number) => [...zset(key).values()].filter((score) => score >= min).length,
@@ -28,6 +30,7 @@ const redis = {
     const out: unknown[] = [];
     const chain = {
       incr: (key: string) => { strings.set(key, String(Number(strings.get(key) ?? 0) + 1)); out.push(Number(strings.get(key))); return chain; },
+      hSetNX: (key: string, field: string, value: string) => { if (!hash(key).has(field)) hash(key).set(field, value); out.push(1); return chain; },
       hSet: (key: string, field: string, value: string) => { hash(key).set(field, value); out.push(1); return chain; },
       expire: () => { out.push(true); return chain; },
       exec: async () => out,
@@ -59,7 +62,7 @@ const redis = {
 const scripts = { verdict: '', begin: '' };
 vi.mock('../../src/modules/weekend-league/wl-redis.js', () => ({ wlRedis: () => redis }));
 
-const { showJudgements, showLogKey, SKY_BEGIN_SCRIPT, SKY_VERDICT_SCRIPT, wlSkyCheck, wlSkyCheckRunning, wlSkyChecksPending, wlSkyQuestion } = await import('../../src/modules/weekend-league/wl-sky-check.js');
+const { showJudgements, showLogKey, SKY_BEGIN_SCRIPT, SKY_VERDICT_SCRIPT, wlSkyCheck, wlSkyCheckRunning, wlSkyChecksPending, wlSkyClaim, wlSkyClaimDone, wlSkyClaims, wlSkyQuestion } = await import('../../src/modules/weekend-league/wl-sky-check.js');
 Object.assign(scripts, { verdict: SKY_VERDICT_SCRIPT, begin: SKY_BEGIN_SCRIPT });
 
 // Invented universe: none of these players exist.
@@ -127,20 +130,38 @@ describe('the live check of a show answer', () => {
     expect(recall).toHaveBeenCalledTimes(1);
   });
 
-  it('is unsure when neither the model nor a search can tell', async () => {
-    expect(await wlSkyCheck(at('Someone Odd'), question, async (c) => c, deps({ recall: async () => said({ verdict: 'unsure', name: 'Someone Odd' }) }))).toBe('unsure');
+  it('leaves what the model does not know to the background check, and starts no search itself', async () => {
+    const search = vi.fn(async () => null);
+    expect(await wlSkyCheck(at('Someone Odd'), question, async (c) => c, deps({ search, recall: async () => said({ verdict: 'unsure', name: 'Someone Odd' }) }))).toBe('later');
+    expect(search).not.toHaveBeenCalled();
   });
 
-  it('is off without a key; without allowance, or when the model does not answer, nobody can tell', async () => {
+  it('is unsure once a search could not tell either', async () => {
+    await showJudgements.put('q-1', 'someoneodd', { fits: false, name: null, tier: null, answerId: null, typed: 'Someone Odd', refused: false, unsure: true, searched: true, source: null, model: 'm' });
+    expect(await wlSkyCheck(at('Someone Odd'), question, async (c) => c, deps())).toBe('unsure');
+  });
+
+  it('keeps an answer in line once, from the moment it was first sent', async () => {
+    const claim = { attemptId: 'a1', questionId: 'q-1', userId: 'u1', typed: 'Someone Odd', elapsedMs: 900, until: 40_000 };
+    await wlSkyClaim('t', claim);
+    await wlSkyClaim('t', { ...claim, typed: 'someone odd', elapsedMs: 5_000 });
+    expect(await wlSkyClaims('t')).toEqual([claim]);
+    await wlSkyClaimDone('t', claim);
+    expect(await wlSkyClaims('t')).toEqual([]);
+  });
+
+  it('is off without a key; without allowance nobody can tell; a model that does not answer is asked again in the background', async () => {
     expect(await wlSkyCheck(at('x one'), question, async (c) => c, deps({ enabled: () => false }))).toBe('off');
     expect(await wlSkyCheck(at('x two'), question, async (c) => c, deps({ take: async () => false }))).toBe('unsure');
-    expect(await wlSkyCheck(at('x three'), question, async (c) => c, deps({ recall: async () => null }))).toBe('unsure');
+    expect(await wlSkyCheck(at('x three'), question, async (c) => c, deps({ recall: async () => null }))).toBe('later');
+    let on = true;
+    expect(await wlSkyCheck(at('x four'), question, async (c) => c, deps({ enabled: () => on, recall: async () => { on = false; return null; } }))).toBe('off');
   });
 
   it('two players sharing one failed check hear the same', async () => {
     const recall = async () => { await tick(); return null; };
     const both = await Promise.all(['u1', 'u2'].map((user) => wlSkyCheck(at('Shared One', user), question, async (c) => c, deps({ recall }))));
-    expect(both).toEqual(['unsure', 'unsure']);
+    expect(both).toEqual(['later', 'later']);
   });
 
   it('asks a model about four answers of a player per question, not more', async () => {
@@ -148,6 +169,14 @@ describe('the live check of a show answer', () => {
     for (const typed of ['aaa', 'bbb', 'ccc', 'ddd']) await wlSkyCheck(at(typed), question, async (c) => c, deps({ recall }));
     expect(await wlSkyCheck(at('eee'), question, async (c) => c, deps({ recall }))).toBe('spent');
     expect(recall).toHaveBeenCalledTimes(4);
+  });
+
+  it('a model too slow for the player uses up one check, not two', async () => {
+    const asked = 'wl:t:a:a1:skychecks:u1:asked';
+    const { reading, release } = held(said({ verdict: 'no', name: 'Slow Model' }));
+    expect(await wlSkyCheck({ ...at('Slow Model'), now: 21_800 }, question, async (c) => c, deps({ recall: () => reading }))).toBe('later');
+    release();
+    expect(strings.get(asked)).toBe('1');
   });
 
   it('holds the question open until the verdict is written, and lets it go afterwards', async () => {

@@ -2,6 +2,8 @@
 // comes back, and which agents have none left. The rules of "may be used now" are the worker's own (its account router).
 
 const HOUR = 3_600_000;
+/** The makers of our accounts, as people call them. */
+export const AI_NAME: Readonly<Record<string, string>> = { codex: 'GPT', claude: 'Claude' };
 
 interface Window { status?: string; utilization?: number | null; resets_at?: string; seen_at?: string }
 export interface SeatRow {
@@ -81,6 +83,54 @@ export function seatsDown(agents: readonly SeatAgent[], rows: readonly SeatRow[]
     const mine = seatsOf(a, seats);
     return mine.some((s) => s.state === 'ok' && usableSeat(s, now)) ? [] : [[a.slug, mine] as const];
   }));
+}
+
+/** `said`: what the worker wrote lately on the last job it put back for want of an account; null: nothing, or too long ago to count. `running`: how many it works on now. `done`: when it last finished one. */
+export interface AgentQueue extends SeatAgent { said: string | null; running: number; done: Date | null }
+/** Readers of one pile: said together, in one line. */
+const PILES: ReadonlyArray<{ agents: readonly string[]; name: string; did: string }> = [{ agents: ['refusal-reader-codex', 'refusal-reader-claude'], name: 'Refused answers', did: 'read' }];
+/** The account has room, only not for a text of its own maker's. */
+const NOT_FOR_THIS = /would run on the writer's own model|of the writer's own make/;
+/** `of`: the agents it is said of. */
+export interface StandingQueue { agent: string; of: readonly string[]; name: string; waiting: number; since: Date; why: string }
+/**
+ * Pure: queues that finish nothing although an account is free. Each agent for itself: work of its own, room on an account,
+ * and nothing done. And a pile of several readers: what waits is all for one without an account, and the other stands idle
+ * beside it. An account counts as free when it has room and the worker's last word is not another one: the worker also keeps
+ * shares of the week for other work. (Without a free account it is the account's own alarm.)
+ */
+export function standingQueues(agents: readonly AgentQueue[], rows: readonly SeatRow[], now: Date, afterMs: number): StandingQueue[] {
+  const seats = new Map(rows.map((s) => [s.id, s]));
+  const wordOn = (a: AgentQueue, s: SeatRow) => (a.said ?? '').split('; ').find((part) => part.includes(`${s.id}: `)) ?? '';
+  const free = (a: AgentQueue, s: SeatRow): boolean => s.state === 'ok' && usableSeat(s, now) && (!wordOn(a, s) || NOT_FOR_THIS.test(wordOn(a, s)));
+  const roomy = (a: AgentQueue) => seatsOf(a, seats).some((s) => free(a, s));
+  /** It has room, but not for what it was given. */
+  const barred = (a: AgentQueue) => a.queued > 0 && roomy(a) && seatsOf(a, seats).filter((s) => free(a, s)).every((s) => NOT_FOR_THIS.test(wordOn(a, s)));
+  const quiet = (a: AgentQueue) => (a.running > 0 ? 0 : now.getTime() - Math.max(a.queued > 0 ? a.oldest?.getTime() ?? 0 : 0, a.done?.getTime() ?? 0));
+  const waits = (a: AgentQueue) => a.queued > 0 && a.oldest !== null;
+  /** Of the accounts it may use: the makers of those that have no room. */
+  const full = (list: readonly AgentQueue[]) => [...new Set(list.flatMap((a) => seatsOf(a, seats).filter((s) => !free(a, s)).map((s) => AI_NAME[s.provider] ?? 'AI')))];
+  const forHours = (ms: number) => `for ${Math.floor(ms / HOUR)} hours`;
+  const line = (name: string, of: readonly AgentQueue[], why: string): StandingQueue => {
+    const waiting = of.filter(waits);
+    return { agent: of[0]!.slug, of: of.map((a) => a.slug), name, waiting: waiting.reduce((n, a) => n + a.queued, 0), since: new Date(Math.min(...waiting.map((a) => a.oldest!.getTime()))), why };
+  };
+  const working = agents.filter((a) => a.status === 'active');
+  const stands = (a: AgentQueue) => waits(a) && quiet(a) > afterMs && roomy(a);
+  const reason = (a: AgentQueue, account: string) => (!barred(a) ? `although ${account} is free` : full([a]).length ? `they wait for a ${full([a]).join(' or ')} account` : 'the free account may not take them, and they have no other');
+
+  const piles = PILES.flatMap((pile): StandingQueue[] => {
+    const mine = pile.agents.flatMap((slug) => working.filter((a) => a.slug === slug));
+    const stuck = mine.filter((a) => waits(a) && !roomy(a));
+    const idle = mine.filter((a) => roomy(a) && (!waits(a) || barred(a)));
+    if (stuck.length && idle.length && stuck.length + idle.length === mine.length && mine.every((a) => quiet(a) > afterMs)) {
+      return [line(pile.name, mine, `Nothing was ${pile.did} ${forHours(Math.min(...mine.map(quiet)))}, they wait for a ${full(stuck).join(' or ')} account`)];
+    }
+    const still = mine.filter(stands);
+    return still.length ? [line(pile.name, still, still.map((a) => `${AI_NAME[a.provider] ?? a.name} has ${pile.did} nothing ${forHours(quiet(a))}, ${reason(a, 'its account')}`).join('. '))] : [];
+  });
+  const alone = working.filter((a) => !PILES.some((p) => p.agents.includes(a.slug)) && stands(a));
+  return [...piles, ...alone.map((a) => line(a.name, [a], `Nothing was finished ${forHours(quiet(a))}, ${reason(a, 'an account')}`))];
 }
 
 /** The Fact Checker's GPT accounts, also one that is switched off, the new questions Claude checked alone since GPT's last check, and those that no account could take. */

@@ -223,7 +223,7 @@ async function questionPage(where: ReturnType<typeof sql>, page: number): Promis
         id: r.id, title: questionTitle(r.type, r.prompt, r.payload), lines: questionLines(r.type, r.payload),
         tags: [r.difficulty, ...(r.type === 'mcq_single' ? [] : [TYPE_NAMES[r.type] ?? r.type]), r.category ?? ''].filter(Boolean),
         missing: missingIn(r.prompt), madeBy, madeAt: iso(r.made_at), live: r.visibility === 'public',
-        sources: sourceLinks(r.said ? obj(r.said).sources : itemRow?.sources), note: r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
+        sources: sourceLinks(r.said ? obj(r.said).sources : itemRow?.sources), note: r.visibility === 'local' ? 'Only for the players of its country: HQ → Local content says who gets it' : r.visibility !== 'public' ? 'Kept for a show, so players do not get it here' : r.said ? publishedNote(r.said) : '',
       };
     }),
   };

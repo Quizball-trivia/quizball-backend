@@ -19,6 +19,7 @@ import { readFileSync } from 'node:fs';
 import postgres from 'postgres';
 import { resolveSeedTarget, PROJECT_REFS, type SeedTargetName } from '../src/modules/buscaminas/buscaminas.seed.js';
 import { redactedIssues, showPackHash, showPackLayout, showPackSchema } from '../src/modules/weekend-league/show-packs/show-pack.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 /** Same lock as lockShowNight() in show-packs/index.ts (kept here so the script never loads the app's DB pool). */
 const SHOW_NIGHT_LOCK = (sql: postgres.Sql, slug: string, eventDate: string) =>
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
   console.log(`[show-pack] ${pack.slug} ${pack.eventDate}: ${total} questions (${layout}), hash ${hash}`);
 
   const target = resolveSeedTarget(process.env.DATABASE_URL, args.target);
+  await stopOnBrokenWords(target, args.file);
   console.log(`[show-pack] database: ${target.label}`);
   if (args.dryRun) {
     console.log('[show-pack] dry run: nothing written');

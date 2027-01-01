@@ -1,3 +1,4 @@
+import type postgres from 'postgres';
 import { z } from 'zod';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { ConflictError, NotFoundError } from '../../core/errors.js';
@@ -97,11 +98,28 @@ export interface RefusedAnswer {
 interface AnswerRow extends Omit<RefusedAnswer, 'stateAt' | 'stateBy'> { state_at: Date; state_by: string | null }
 const answerOf = ({ state_at, state_by, ...a }: AnswerRow): RefusedAnswer => ({ ...a, stateAt: state_at.toISOString(), stateBy: state_by });
 
-const readAnswers = (where: ReturnType<typeof sql>) => sql<AnswerRow[]>`
+type And = postgres.PendingQuery<postgres.Row[]>;
+const readAnswers = (where: And) => sql<AnswerRow[]>`
   SELECT id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, owner, state, state_at, state_by
   FROM harness.refused_answers ${where}`;
 
+/** Of `a`: a person really has to judge it: found right or not clear, nobody's yet, and no program's to mend. (HQ's page has the same rule: needsPersonAnswers.) */
+const forPerson = () => sql`a.verdict <> 'wrong' AND a.state IN ('found', 'held') AND a.state_by IS NULL AND a.action !~* ${"is not in the games[’'] own list"} AND (btrim(a.owner) = '' OR btrim(a.owner) ~* '^(person|owner|human)$')`;
+/** What a page that only decides shows of one: not how many players typed it. */
+export type WaitingRefused = Pick<RefusedAnswer, 'id' | 'game' | 'question' | 'answer' | 'verdict' | 'reason' | 'action' | 'state'>;
+const WAITING_SHOWN = 100;
+const waitingRows = (and: And, db: typeof sql = sql) => db<WaitingRefused[]>`
+  SELECT a.id, a.game, a.question, a.answer, a.verdict, a.reason, a.action, a.state FROM harness.refused_answers a WHERE ${forPerson()} ${and} ORDER BY a.verdict = 'right' DESC, a.day DESC, a.players DESC, a.id LIMIT ${WAITING_SHOWN}`;
+
 export const refusedAnswers = {
+  waiting: async (and: And): Promise<WaitingRefused[]> => (await waitingRows(and)).map((a) => ({ ...a })),
+  waitingCount: async (and: And): Promise<number> => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.refused_answers a WHERE ${forPerson()} ${and}`)[0]!.n,
+  waitingOne: async (id: string, db: typeof sql): Promise<WaitingRefused | undefined> => (await waitingRows(db`AND a.id = ${id}`, db))[0],
+  /** Takes a word back that nobody has touched since: it waits again. `was`: the row before it, as JSON. The caller holds the row. */
+  async putBackIn(tx: typeof sql, id: string, was: string): Promise<void> {
+    await tx`UPDATE harness.refused_answers a SET state = w.state, decided = w.decided, state_by = w.state_by, state_at = w.state_at FROM jsonb_populate_record(NULL::harness.refused_answers, ${was}::text::jsonb) w WHERE a.id = ${id}`;
+  },
+
   /** The check's own machine sends a day; the same day again replaces it. Tells what people decided, of any day. */
   async receive(report: RefusedReport): Promise<{ written: number; decided: Array<{ id: string; state: string }> }> {
     return sql.begin(async (t: TransactionSql) => {
@@ -188,14 +206,19 @@ export const refusedAnswers = {
 
   /** A person holds or approves a proposed answer. Approved means 'ready': nothing goes into a game here. */
   async decide(answerId: string, body: DecideRefused, userId: string | null | undefined): Promise<RefusedAnswer> {
-    const me = await hqService.actingMember(userId);
-    const [row] = await sql<AnswerRow[]>`
-      UPDATE harness.refused_answers SET state = ${body.state}, decided = ${body.state}, state_by = ${me.name}, state_at = now()
-      WHERE id = ${answerId} AND verdict <> 'wrong' AND state <> 'added'
+    return refusedAnswers.decideAs(answerId, body, (await hqService.actingMember(userId)).name);
+  },
+
+  /** `first`: in a transaction from outside, and only while nobody else has decided it. */
+  async decideAs(answerId: string, body: DecideRefused, by: string, first?: typeof sql): Promise<RefusedAnswer> {
+    const [row] = await (first ?? sql)<AnswerRow[]>`
+      UPDATE harness.refused_answers SET state = ${body.state}, decided = ${body.state}, state_by = ${by}, state_at = now()
+      WHERE id = ${answerId} AND verdict <> 'wrong' AND state <> 'added' ${first ? sql`AND state_by IS NULL` : sql``}
       RETURNING id, day::text AS day, game, question, answer, players, verdict, reason, cause, action, owner, state, state_at, state_by`;
     if (row) return answerOf(row);
-    const [held] = await readAnswers(sql`WHERE id = ${answerId}`);
+    const [held] = (await readAnswers(sql`WHERE id = ${answerId}`)).map(answerOf);
     if (!held) throw new NotFoundError('Answer not found');
+    if (first && held.stateBy) throw new ConflictError('Somebody decided it meanwhile. Load the page again.');
     throw new ConflictError(held.state === 'added' ? 'The game accepts it already.' : 'It was found wrong, so there is nothing to approve.');
   },
 };

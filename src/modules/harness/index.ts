@@ -4,6 +4,7 @@ export { startShowPackLoop, stopShowPackLoop } from './harness.show.js';
 export { startGameBuildLoop, stopGameBuildLoop } from './harness.game-builds.js';
 export * from './harness.schemas.js';
 export { agentSlugParamSchema, makerParamSchema, makerSyncBodySchema, switchMakerBodySchema } from './harness.makers.js';
+export { factDaysSchema } from './harness.fact-days.js';
 export { footballClubParamSchema, footballCopySchema, footballPeopleQuerySchema } from './harness.football.js';
 export { marksQuerySchema, setMarkBodySchema, settleMarkBodySchema } from './harness.marks.js';
 export { setMarketMixBodySchema } from './harness.market-mix.js';
@@ -21,11 +22,14 @@ export { startReportsLoop, stopReportsLoop } from './harness.reports.js';
 export { startCountryPlaysLoop, stopCountryPlaysLoop } from './harness.country-count.js';
 export { startTryAgainLoop, stopTryAgainLoop } from './harness.try-again.js';
 export {
-  localDeskCreateIdeaBodySchema,
+  localDeskBringBackBodySchema,
+  localDeskConfirmIdeaBodySchema,
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,
+  localDeskDeclineIdeaBodySchema,
   localDeskIdeaParamSchema,
   localDeskOrderParamSchema,
+  localDeskPressParamSchema,
   localDeskReadQuerySchema,
   localDeskReviewBodySchema,
   localDeskReviewParamSchema,
@@ -33,4 +37,6 @@ export {
 export {
   localDeskEditorAddBodySchema,
   localDeskEditorParamSchema,
+  localDeskEditorRightBodySchema,
 } from './harness.local-desk-editors.js';
+export { editorAnswerBodySchema, editorGoalBodySchema } from './harness.editor-pages.js';

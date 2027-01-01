@@ -131,7 +131,8 @@ export const categoriesRepo = {
     const viewer = filter?.viewer;
     const viewerMarket = viewer && !viewer.all ? viewer.market : null;
     const marketFilter = viewer && !viewer.all
-      ? sql`AND (market_only = false OR market IS NOT DISTINCT FROM ${viewerMarket})`
+      // One for a single country that is switched off is where that country's own questions stand: no player chooses it.
+      ? sql`AND (market_only = false OR (is_active AND market IS NOT DISTINCT FROM ${viewerMarket}))`
       : sql``;
     const homeFirst = viewerMarket
       ? sql`(market IS NOT DISTINCT FROM ${viewerMarket}) DESC,`

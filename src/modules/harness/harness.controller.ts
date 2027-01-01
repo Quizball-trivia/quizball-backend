@@ -10,6 +10,7 @@ import { answerChecks } from './harness.answer-checks.js';
 import { tryAnswer, type TryAnswer } from './harness.try-answer.js';
 import { answerTester, type DecideFind, type FindsQuery } from './harness.answer-tester.js';
 import { answerTrial, type TrialBody } from './harness.answer-trial.js';
+import { factDays, type FactDays } from './harness.fact-days.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
 import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
@@ -30,23 +31,30 @@ import { transfers, type TransfersQuery, type TransfersReport } from './harness.
 import { contentMarks, type MarksQuery, type SetMarkBody } from './harness.marks.js';
 import { countries } from './harness.countries.js';
 import { localDesk, type LocalDeskActor } from './harness.local-desk.js';
+import { editorPages, type EditorAnswerBody, type EditorGoalBody, type EditorPage } from './harness.editor-pages.js';
+import { editorRights } from './local-editor.js';
 import {
   localDeskEditorsService,
   type LocalDeskEditorAddBody,
   type LocalDeskEditorParam,
+  type LocalDeskEditorRightBody,
 } from './harness.local-desk-editors.js';
 import type {
-  LocalDeskCreateIdeaBody,
+  LocalDeskConfirmIdeaBody,
   LocalDeskCreateOrderBody,
   LocalDeskDecisionParam,
+  LocalDeskDeclineIdeaBody,
   LocalDeskIdeaParam,
   LocalDeskOrderParam,
+  LocalDeskPressParam,
   LocalDeskReadQuery,
+  LocalDeskBringBackBody,
   LocalDeskReviewBody,
   LocalDeskReviewParam,
 } from './harness.local-desk.pure.js';
 import { countryOrders } from './harness.country-orders.js';
 import { marketMix, type SetMarketMixBody } from './harness.market-mix.js';
+import { kickOffCopies, type CopiesQuery, type KeepCopyBody } from './harness.kick-off-copies.js';
 import { contentWishes, type OrderGame } from './harness.wishes.js';
 import { harnessService } from './harness.service.js';
 import type {
@@ -268,6 +276,10 @@ export const harnessController = {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The football database does not live on this machine');
     res.json(await footballDatabase.receive(req.validated.body as FootballCopy));
   },
+  /** A machine: which stored boards the match records call wrong. Only from the computer they live on (watchMachineAuth). */
+  async receiveFactDays(req: Request, res: Response): Promise<void> {
+    res.json(await factDays.receive(req.validated.body as FactDays));
+  },
   /** A machine: one day of refused answers, read again. Only from the computer the check runs on. */
   async receiveRefused(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
@@ -340,6 +352,16 @@ export const harnessController = {
   /** Everything that makes content outside HQ's own agents. */
   async makers(_req: Request, res: Response): Promise<void> {
     res.json(await makersService.list());
+  },
+  /** Kick Off's copies that are not as in the question bank. */
+  async kickOffCopies(req: Request, res: Response): Promise<void> {
+    res.json({ ...(await kickOffCopies.status(req.validated.query as CopiesQuery)), can: await harnessService.mayDecideCopies(userId(req)) });
+  },
+  async kickOffCopy(req: Request, res: Response): Promise<void> {
+    res.json(await kickOffCopies.pair((req.validated.params as { id: string }).id));
+  },
+  async keepKickOffCopy(req: Request, res: Response): Promise<void> {
+    res.json(await harnessService.keepCopy((req.validated.params as { id: string }).id, req.validated.body as KeepCopyBody, userId(req)));
   },
   /** What really came out for every game, the AI accounts, and what somebody must hear of. */
   async output(_req: Request, res: Response): Promise<void> {
@@ -533,10 +555,29 @@ export const harnessController = {
   },
   /** HQ -> Local content (Tato's desk): access probe, fast prepared read, review/undo, orders, and ideas. */
   async localDeskMe(req: Request, res: Response): Promise<void> {
-    res.json({
-      localEditor: true,
-      role: req.user?.role === 'admin' ? 'admin' : 'local_editor',
-    });
+    const admin = req.user?.role === 'admin';
+    // (Goals and answers have pages of their own for admins, and their menu has no numbers.)
+    if (admin) return void res.json({ localEditor: true, role: 'admin', rights: { desk: true, goals: false, answers: false } });
+    const rights = await editorRights(req.user?.id);
+    res.json({ localEditor: true, role: 'local_editor', rights, waiting: await editorPages.waiting(rights, localDeskActor(req)!) });
+  },
+  async editorGoals(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.goals(localDeskActor(req)!));
+  },
+  async editorDecideGoal(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideGoal((req.validated.params as IdParam).id, req.validated.body as EditorGoalBody, localDeskActor(req)!));
+  },
+  async editorAnswers(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.answers(localDeskActor(req)!));
+  },
+  async editorDecideDoubt(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideDoubt((req.validated.params as IdParam).id, req.validated.body as EditorAnswerBody, localDeskActor(req)!));
+  },
+  async editorDecideRefused(req: Request, res: Response): Promise<void> {
+    res.json(await editorPages.decideRefused((req.validated.params as IdParam).id, req.validated.body as EditorAnswerBody, localDeskActor(req)!));
+  },
+  editorUndo: (page: EditorPage) => async (req: Request, res: Response): Promise<void> => {
+    res.json(await editorPages.undo(page, (req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)!));
   },
   async localDeskRead(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.read(localDeskActor(req), (req.validated?.query ?? {}) as LocalDeskReadQuery));
@@ -544,23 +585,29 @@ export const harnessController = {
   async localDeskReview(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.review((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskReviewBody, localDeskActor(req)));
   },
+  async localDeskBringBack(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.bringBack((req.validated.params as LocalDeskReviewParam).itemId, req.validated.body as LocalDeskBringBackBody, localDeskActor(req)));
+  },
   async localDeskUndoDecision(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.undoDecision((req.validated.params as LocalDeskDecisionParam).decisionId, localDeskActor(req)));
   },
   async localDeskCreateOrder(req: Request, res: Response): Promise<void> {
     res.status(201).json(await localDesk.createOrder(req.validated.body as LocalDeskCreateOrderBody, localDeskActor(req)));
   },
+  async localDeskPress(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.press((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
+  },
+  async localDeskGiveUpPress(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.giveUpPress((req.validated.params as LocalDeskPressParam).requestKey, localDeskActor(req)));
+  },
   async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
   },
-  async localDeskCreateIdea(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await localDesk.createIdea(req.validated.body as LocalDeskCreateIdeaBody, localDeskActor(req)));
-  },
   async localDeskConfirmIdea(req: Request, res: Response): Promise<void> {
-    res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+    res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskConfirmIdeaBody, localDeskActor(req)));
   },
-  async localDeskCancelIdea(req: Request, res: Response): Promise<void> {
-    res.json(await localDesk.cancelIdea((req.validated.params as LocalDeskIdeaParam).ideaId, localDeskActor(req)));
+  async localDeskDeclineIdea(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.declineIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskDeclineIdeaBody, localDeskActor(req)));
   },
   /** Admin-only management of people who can open /hq/local. */
   async localDeskEditorsList(_req: Request, res: Response): Promise<void> {
@@ -571,6 +618,11 @@ export const harnessController = {
     if (!actorId) throw new AuthorizationError('Authentication required');
     const result = await localDeskEditorsService.add(req.validated.body as LocalDeskEditorAddBody, actorId);
     res.status(result.alreadyActive ? 200 : 201).json(result);
+  },
+  async localDeskEditorsRight(req: Request, res: Response): Promise<void> {
+    const actorId = userId(req);
+    if (!actorId) throw new AuthorizationError('Authentication required');
+    res.json(await localDeskEditorsService.setRight((req.validated.params as LocalDeskEditorParam).userId, req.validated.body as LocalDeskEditorRightBody, actorId));
   },
   async localDeskEditorsDisable(req: Request, res: Response): Promise<void> {
     const actorId = userId(req);

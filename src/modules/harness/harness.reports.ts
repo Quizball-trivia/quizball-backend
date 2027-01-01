@@ -327,6 +327,8 @@ async function moveOn(): Promise<void> {
   if (moving) return;
   moving = true;
   try {
+    // No agent works here, so it runs while HQ is paused too: its own switch is copies.mode.
+    await (await import('./harness.kick-off-copies.js')).kickOffCopies.runDue().catch((err: unknown) => logger.warn({ err }, 'Kick Off copies not held against the question bank'));
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;
     await (await import('./harness.daily-types.js')).dailyTypes.moveOn().catch((err: unknown) => logger.warn({ err }, 'Daily questions did not move on'));
@@ -352,6 +354,8 @@ async function tick(): Promise<void> {
     await (await import('./harness.goal-boards.js')).goalBoards.tidy().catch((err: unknown) => logger.warn({ err }, 'Guess the Goal: bad goals not taken out'));
     await (await import('./harness.labels.js')).labels.runDue().catch((err: unknown) => logger.warn({ err }, 'Easy, medium and hard not corrected'));
     await (await import('./harness.player-reports.js')).playerReports.tidy().catch((err: unknown) => logger.warn({ err }, 'Old players’ reports still say who wrote them'));
+    // The countries' own questions: texts change and questions go, so every night it is looked again which are ready.
+    await (await import('./harness.home-checks.js')).homeChecks.runDue().catch((err: unknown) => logger.warn({ err }, 'Which questions of the countries are ready was not looked at'));
     // Paused means the agents do nothing.
     const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
     if (!settings || settings.paused) return;

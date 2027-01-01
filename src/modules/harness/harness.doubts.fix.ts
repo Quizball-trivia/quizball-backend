@@ -57,6 +57,9 @@ export function dayTrouble(day: string, now: Date): Outcome | null {
   return day < firstOpenDay(now) ? { state: 'person', note: 'It is asked tomorrow, and no program changes the days of today and tomorrow. It can only be changed by hand before midnight.' } : null;
 }
 
+/** In the transaction from outside, or in one of its own. */
+export const within = <T>(outer: Db | undefined, work: (tx: Db) => Promise<T>): Promise<T> => (outer ? work(outer) : sql.begin((t) => work(t as unknown as Db)) as Promise<T>);
+
 /** One repair at a time over all servers; what is put back takes its turn with them. Before every other lock. */
 export async function lockRepairs(tx: Db): Promise<void> {
   await tx`SET LOCAL lock_timeout = '5s'`;
@@ -299,18 +302,17 @@ async function makeAgain(c: Check, day: string, now: Date | undefined, tell: Tel
   return stop ? save(stop) : wait(null, fix.tries + 1);
 }
 
-/** Does what follows for one item both call wrong, and writes it down with it. Null: not now. */
-export async function carryOut(c: Check, now: Date | undefined, tell: Tell): Promise<Outcome | null> {
+/** Does what follows for one item both call wrong, and writes it down with it. Null: not now. `outer`: in a transaction from outside, which holds `lockRepairs` and calls `forgetRepairs` when it is over; a day takes minutes, so it is left to the next round. */
+export async function carryOut(c: Check, now: Date | undefined, tell: Tell, outer?: Db): Promise<Outcome | null> {
   const day = dayOfItem(c.shelf, c.item_id);
   const at = now ?? new Date();
   const person = whyPerson(c.game, c.shelf);
   const early: Outcome | null = (day ? dayTrouble(day, at) : null)
     ?? (person ? { state: 'person', note: person } : null);
-  if (early) return (await writeDown(sql, c, early, tell)) ? early : null;
-  if (c.shelf === 'days' && (c.game !== 'shared-player' || c.fix?.way === 'making')) return makeAgain(c, day, now, tell);
+  if (early) return (await writeDown(outer ?? sql, c, early, tell)) ? early : null;
+  if (c.shelf === 'days' && (c.game !== 'shared-player' || c.fix?.way === 'making')) return outer ? null : makeAgain(c, day, now, tell);
 
-  const done = await sql.begin(async (t): Promise<Outcome | 'the day' | null> => {
-    const tx = t as unknown as Db;
+  const done = await within(outer, async (tx): Promise<Outcome | 'the day' | null> => {
     await lockRepairs(tx);
     const bank = BANK.includes(c.shelf);
     if (bank) await lockBank(tx);
@@ -327,18 +329,19 @@ export async function carryOut(c: Check, now: Date | undefined, tell: Tell): Pro
     const o = did.rows ? { ...did.o, fix: `{"way":"${did.way}","rows":${did.rows}}` } : did.o;
     if (!(await writeDown(tx, c, o, tell))) throw new Error('The check was settled meanwhile');
     return o;
-  }) as Outcome | 'the day' | null;
-  if (done === 'the day') return makeAgain(c, day, now, tell);
-  if (done?.state === 'fixed') forget();
+  });
+  if (done === 'the day') return outer ? null : makeAgain(c, day, now, tell);
+  if (done?.state === 'fixed' && !outer) forgetRepairs();
   return done;
 }
-const forget = () => { answerAdds.forget(); questionChecker.forget(); };
+/** What this server keeps of right answers and questions is read again. */
+export const forgetRepairs = (): void => { answerAdds.forget(); questionChecker.forget(); };
 
 /**
  * Puts everything back as it was before the repair, or nothing: a row changed since, a day that is near or was played, stop it
  * with a sentence for a person. `done`: what is written down with it, in the same transaction.
  */
-export async function undoFix(c: Check, by: string, now: Date | undefined, done: (tx: Db) => Promise<void>): Promise<void> {
+export async function undoFix(c: Check, by: string, now: Date | undefined, done: (tx: Db) => Promise<void>, outer?: Db): Promise<void> {
   const { fix } = c;
   if (!fix || fix.way === 'making') throw new ConflictError('Nothing of it can be put back.');
   const day = dayOfItem(c.shelf, c.item_id);
@@ -349,6 +352,7 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     if (stop) throw new ConflictError(stop.note);
   };
   if (fix.way === 'day') {
+    if (outer) throw new ConflictError('A day that was made again is put back on the page of the Doubt Checker.');
     const [o] = await undoPlan(fix.game, fix.plan, true, now, {
       first: lockRepairs,
       guard: async (tx) => { await mine(tx); await untouched(tx, fix.rows); return null; },
@@ -357,8 +361,7 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     if (!o?.done) throw new ConflictError(`The old day cannot come back: ${o?.why ?? 'nothing is kept of it'}.`);
     return;
   }
-  await sql.begin(async (t) => {
-    const tx = t as unknown as Db;
+  await within(outer, async (tx) => {
     await lockRepairs(tx);
     if (fix.way === 'bank') await lockBank(tx);
     if (fix.way === 'answers') await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
@@ -366,10 +369,10 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Doubt Checker took it out', true)`;
     if (fix.way === 'bank') {
       await untouched(tx, fix.rows);
-      await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by);
+      await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by, true);
       await untouched(tx, fix.rows, 'before');
     } else await putBackRows(tx, c.id, fix.rows);
     await done(tx);
   });
-  forget();
+  if (!outer) forgetRepairs();
 }

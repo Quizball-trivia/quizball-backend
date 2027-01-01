@@ -4,10 +4,11 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
-import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, proposedRepairs, renewCopies, settleRepairs, startRepairs, whyOff, type OffWith } from './harness.question-repairs.js';
+import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, ownCopies, proposedRepairs, readsAs, renewCopies, settleRepairs, startRepairs, waitingCopies, WENT_OFF, whyOff, type OffWith } from './harness.question-repairs.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { holdMarks } from './harness.marks.js';
-import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
+import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, scoreOf, scoresBefore, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
+import { bankClaims } from './harness.player-complaints.js';
 
 // The Question Checker: the question bank, a few hundred questions every night, the whole of it again and again.
 // The same two agents and the same rules as Kick Off's daily check (harness.content-care.ts): both answer without
@@ -148,7 +149,7 @@ async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boo
       SELECT q.id, w.doubts, w.asked_at, ${changed} AS updated_at, q.created_at, t.id IS NOT NULL AS tried,
              CASE WHEN w.doubts BETWEEN 1 AND ${DOUBTS - 1} THEN CASE WHEN w.asked_at = ${REPORTED} AND t.id IS NULL THEN -1 ELSE 0 END WHEN q.id = ANY(${again}::uuid[]) THEN 0.5 WHEN w.question_id IS NULL THEN 1 WHEN ${changed} > w.seen_at THEN 2 ELSE 3 END AS turn
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN harness.question_watch w ON w.question_id = q.id LEFT JOIN tried t ON t.id = q.id::text
-       WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'
+       WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility IN ('public', 'local')
     ), ranked AS (
       SELECT *, row_number() OVER (PARTITION BY turn ORDER BY tried, CASE WHEN turn = 1 THEN -extract(epoch FROM created_at) ELSE extract(epoch FROM asked_at) END, id) AS place FROM pick
     ), chosen AS (SELECT * FROM ranked WHERE place <= CASE turn WHEN -1 THEN ${REPORTED_PER_ROUND} WHEN 0 THEN ${DOUBTED_PER_ROUND} ELSE place END ORDER BY turn, place LIMIT ${limit})
@@ -201,7 +202,8 @@ async function startRound(now: Date): Promise<boolean> {
     const at = (id: string) => optionOrder(id, `${salt}place`).join('') + id;
     asked.sort((a, b) => (at(a.id) < at(b.id) ? -1 : 1));
     const by = new Map([...all, ...repairs].map((a) => [a.id, a]));
-    const questions = asked.map((a) => shown(a, by.get(a.id)!.q, by.get(a.id)!.category));
+    const claims = await bankClaims(tx, rows.filter((r) => r.reported).map((r) => r.id));
+    const questions = asked.map((a) => ({ ...shown(a, by.get(a.id)!.q, by.get(a.id)!.category), ...(claims.has(a.id) ? { playersSay: claims.get(a.id) } : {}) }));
     const [round] = await tx<Array<{ id: string; number: number }>>`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${sql.json(asked as never)}) RETURNING id, number`;
     for (const c of CHECKERS) {
       await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, input)
@@ -237,6 +239,7 @@ async function takeOff(tx: Db, id: string, reason: string, /** A person's name: 
     await say(tx, 'warn', `A question on the quiz page ${pages.map((p) => p.slug).join(', ')} is wrong (${id}): ${reason}${byHand.length ? ` (the agent may not change ${byHand.join(', ')}: a person has to)` : ''}`);
     return 'page';
   }
+  await ownCopies(tx);
   const [off] = await tx<Array<{ category_id: string; prompt: Text; options: Row['options'] }>>`UPDATE questions q SET status = 'archived' FROM question_payloads p
     WHERE q.id = ${id}::uuid AND p.question_id = q.id AND q.status = 'published' RETURNING q.category_id, q.prompt, p.payload->'options' AS options`;
   if (!off) return 'gone';
@@ -255,6 +258,7 @@ async function takeOff(tx: Db, id: string, reason: string, /** A person's name: 
   // A copy keeps the version it first went off with: whatever a person did to it since then still shows.
   const newly = pool.filter((p) => !before?.off_with?.pool.includes(p.item_id));
   const offWith: OffWith = { pool: [...new Set([...(before?.off_with?.pool ?? []), ...pool.map((p) => p.item_id)])], partner: [...games.values()],
+    stopped: (before?.off_with?.stopped ?? []).filter((p) => !pool.some((x) => x.item_id === p)),
     copies: { ...before?.off_with?.copies, ...Object.fromEntries(newly.map((p) => [p.item_id, p.version])) }, category: first?.category ?? off.category_id,
     text: first?.text ?? (read ? { prompt: read.prompt, options: read.options, correctIndex: read.correctIndex } : undefined) };
   // A repair still open from then is about the text before it: this time it gets a new one.
@@ -302,7 +306,7 @@ async function ofCopy(copy: string): Promise<string> {
 /** What a person sees of a question before taking it out, and after. */
 async function byHand(db: Db, id: string, copy: string | null = null): Promise<ByHand> {
   const [q] = await db<Array<{ status: string; plays: boolean; off_by: string | null; off_at: Date | null; same: boolean | null; version: string; copy: { prompt?: Text; options?: Text[]; correctIndex?: number } | null; copy_on: boolean | null; daily: boolean; pages: string[] }>>`
-    SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility = 'public' AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
+    SELECT q.status, q.type IN ('mcq_single', 'true_false') AND q.visibility IN ('public', 'local') AND qp.question_id IS NOT NULL AS plays, w.off_by, w.off_at,
            q.xmin::text = w.off_with->'rows'->>'question' AND qp.xmin::text = w.off_with->'rows'->>'payload' AS same,
            q.xmin::text || '/' || coalesce(qp.xmin::text, '') || coalesce((SELECT string_agg('/' || c.xmin::text, '' ORDER BY c.item_id) FROM room_pool c
               WHERE c.game = 'zone_match' AND c.item_id IN (${kickOffPoolId(db`${id}::uuid`)}, ${kickOffStatPoolId(db`${id}::uuid`)})), '') AS version,
@@ -354,7 +358,7 @@ async function settle(round: Round): Promise<void> {
     const live = round.asked.filter((a) => !a.test && !a.repair);
     const rows = await tx<Row[]>`
       SELECT q.id, q.category_id, NULL AS category, q.prompt, qp.payload->'options' AS options, q.updated_at, 0 AS doubts
-        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${live.map((a) => a.id)}::uuid[]) AND q.status = 'published' AND q.visibility = 'public'
+        FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${live.map((a) => a.id)}::uuid[]) AND q.status = 'published' AND q.visibility IN ('public', 'local')
        ORDER BY q.id FOR NO KEY UPDATE OF q FOR SHARE OF qp`;
     const now = new Map(rows.map((r) => [r.id, r]));
     const kept = new Set((await tx<Array<{ key: string }>>`SELECT item_id || content_hash AS key FROM content_checks WHERE game = ${GAME} AND checker = 'person' AND verdict = 'ok' AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key));
@@ -376,14 +380,17 @@ async function settle(round: Round): Promise<void> {
       const j = judged(asked);
       return [{ asked, judged: j, outcome: decide(j, { candidate: false }) as Outcome }];
     });
-    const bad = trouble(results.filter((r) => !r.asked.doubted), skipped);
+    const ordinary = results.filter((r) => !r.asked.doubted);
+    const score = standsIn(answers) ? undefined : scoreOf(ordinary);
+    const bad = trouble(ordinary, skipped, score ? await scoresBefore(tx, GAME) : []);
+    const careful = bad?.careful ? bad.why : null;
     const count = (o: Outcome) => results.filter((r) => r.outcome === o).length;
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), tests });
     const hold = async (why: string) => {
       await tx`UPDATE harness.policies SET value = 'false'::jsonb, updated_at = now() WHERE key = ${`content_check.${GAME}.on`}`;
       return giveUp(tx, round, `${why}. The check was switched off: look at the checkers first`, 'held', tally());
     };
-    if (bad) return bad.hold ? hold(bad.why) : giveUp(tx, round, bad.why, 'failed', tally());
+    if (bad && !careful) return bad.hold ? hold(bad.why) : giveUp(tx, round, bad.why, 'failed', tally());
     // (Only since it was last switched on: a person looked at the checkers then, and an old bad score must not end every new start.)
     const past = await tx<Array<{ tests: Record<string, number> | null }>>`
       SELECT result->'tests' AS tests FROM harness.content_rounds WHERE game = ${GAME} AND status = 'done'
@@ -410,7 +417,7 @@ async function settle(round: Round): Promise<void> {
     const against = new Set(standing ? (await tx<Array<{ key: string }>>`SELECT item_id || content_hash AS key FROM content_checks
       WHERE game = ${GAME} AND checker = 'codex' AND verdict NOT IN ('ok', 'unsure') AND item_id = ANY(${live.map((a) => a.id)}::text[])`).map((r) => r.key) : []);
     // Too few ordinary questions to tell a checker gone wrong from wrong questions: nothing goes off this round.
-    const enough = results.filter((r) => !r.asked.doubted).length >= ENOUGH_TO_JUDGE;
+    const enough = !careful && ordinary.length >= ENOUGH_TO_JUDGE;
     const fine = await calledFine(tx, results.flatMap((r) => (r.outcome === 'switchedOff' ? [r.asked.id] : [])));
     for (const a of live) {
       const r = results.find((x) => x.asked === a);
@@ -438,7 +445,7 @@ async function settle(round: Round): Promise<void> {
     // The repaired ones: back when both agree with the new text. One a checker left out is asked again, and so is every
     // one a second Claude answered: a Claude wrote the new text.
     let repaired = 0, stayOff = 0;
-    for (const a of standing ? [] : round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
+    for (const a of standing || careful ? [] : round.asked.filter((x) => x.repair && by.every((b) => b.of.has(x.id)))) {
       const j = judged(a);
       let now: Awaited<ReturnType<typeof decideRepair>> = 'gone';
       try { now = await t.savepoint((s) => decideRepair(s as unknown as Db, a.repair!, a.hash, j, round.id)); } catch (err) {
@@ -448,7 +455,7 @@ async function settle(round: Round): Promise<void> {
       }
       if (now === 'back') { repaired += 1; await keep(a, j); } else if (now === 'failed') stayOff += 1;
     }
-    const result = { ...tally(), pages, repaired, stayOff };
+    const result = { ...tally(), pages, repaired, stayOff, ...(score ? { score } : {}), ...(careful ? { careful } : {}) };
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await say(tx, result.switchedOff ? 'warn' : 'info', `Question Checker round ${round.number}: ${result.confirmed} right, ${result.switchedOff} taken off, ${result.secondLook} to look at again${pages ? `, ${pages} on a quiz page` : ''}${repaired ? `, ${repaired} repaired and back` : ''}${stayOff ? `, ${stayOff} repairs turned down` : ''}; noticed ${tests.caught} of ${tests.planted} planted`);
   });
@@ -547,10 +554,12 @@ export const questionChecker = {
         AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)}) RETURNING item_id, to_jsonb(p) AS row`;
       // A copy that was off already leaves no line in the table's own log, and the next load of the pool would let it wait, or go in, again.
       // (No version is named: that would say it had been live as it reads, and a person could switch it on unchecked.)
+      // (Nor does one whose last line is that it went off with its question before: without this it would come back with it.)
       const logged = await tx<Array<{ id: string }>>`INSERT INTO content_changes (game, item_id, action, actor, reason)
         SELECT game, item_id, 'switched_off', ${name}, ${`Taken out by ${name}`} FROM room_pool p WHERE game = 'zone_match' AND NOT enabled
           AND item_id IN (${kickOffPoolId(tx`${id}::uuid`)}, ${kickOffStatPoolId(tx`${id}::uuid`)})
-          AND NOT EXISTS (SELECT 1 FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action = 'switched_off' AND c.actor IS NOT NULL AND c.actor <> 'content load') RETURNING id::text`;
+          AND (NOT EXISTS (SELECT 1 FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action = 'switched_off' AND c.actor IS NOT NULL AND c.actor <> 'content load')
+            OR (SELECT starts_with(c.reason, ${WENT_OFF}) FROM content_changes c WHERE c.game = 'zone_match' AND c.item_id = p.item_id AND c.action <> 'rewritten' ORDER BY c.id DESC LIMIT 1)) RETURNING id::text`;
       await tx`UPDATE harness.question_watch w SET off_with = w.off_with || jsonb_build_object('pending', ${sql.json([...pending] as never)}::jsonb, 'logged', ${sql.json(logged.map((l) => l.id))}::jsonb, 'rows', jsonb_build_object(
           'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
           'waiting', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pending.map((p) => p.item_id)}::text[])),
@@ -576,6 +585,7 @@ export const questionChecker = {
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ${id}::uuid FOR UPDATE OF q, qp`;
       if (!q?.same) throw new ConflictError(CHANGED);
       await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after a person took it out', true)`;
+      await ownCopies(tx);
       await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid`;
       // (The table itself keeps a copy off while another live one asks the same words.)
       const copies = (await tx<Array<{ enabled: boolean }>>`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])
@@ -595,8 +605,8 @@ export const questionChecker = {
     this.forget();
     return { id, left };
   },
-  /** The same in a transaction of the caller, who calls `forget` once it is in. Says what stayed off, if anything. */
-  async putBackIn(tx: Db, id: string, by: string): Promise<string | null> {
+  /** The same in a transaction of the caller, who calls `forget` once it is in. Says what stayed off, if anything. `undo`: only what went off then comes back, not a copy that was off already. */
+  async putBackIn(tx: Db, id: string, by: string, undo = false): Promise<string | null> {
     await tx`SELECT pg_advisory_xact_lock(hashtext(${ZONE_PUBLISH_LOCK}))`;
     // Taken out by hand and published again on its own page: that removal is over.
     await tx`UPDATE harness.question_watch w SET off_at = NULL, off_reason = NULL, off_with = NULL, off_by = NULL FROM questions q WHERE w.question_id = ${id}::uuid AND q.id = w.question_id AND w.off_by IS NOT NULL AND q.status = 'published'`;
@@ -615,14 +625,20 @@ export const questionChecker = {
     const [{ n: agreed }] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM content_checks WHERE game = ${GAME} AND item_id = ${id} AND verdict = 'ok' AND content_hash = ${contentHash(q)} AND checker = ANY(${CHECKERS.map((c) => c.checker)}::text[])`;
     const behind = changed && agreed < CHECKERS.length ? oldLanguages(before, q) : [];
     const moved = isMoved(w.off_with, row.category_id);
-    const pool = w.off_with?.pool ?? [];
+    const stopped = w.off_with?.stopped ?? [];
+    const pool = undo ? w.off_with?.pool ?? [] : waitingCopies(w.off_with);
     const kept = (game: string, item: string, hash: string) => tx`INSERT INTO content_checks (game, item_id, checker, content_hash, verdict, how, note) VALUES (${game}, ${item}, 'person', ${hash}, 'ok', 'known', ${`Kept by ${by}`.slice(0, 300)})
       ON CONFLICT (game, item_id, checker) DO UPDATE SET content_hash = EXCLUDED.content_hash, verdict = 'ok', note = EXCLUDED.note, checked_at = now()`;
+    let apart: string[] = [];
     if (w.off_at) {
       await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Question Checker took it off', true)`;
+      await ownCopies(tx);
       await tx`UPDATE questions SET status = 'published' WHERE id = ${id}::uuid AND status = 'archived'`;
       if (changed && behind.length === 0 && !moved) await renewCopies(tx, pool, before, q, (item, hash) => kept('zone_match', item, hash));
-      if (!changed && !moved) await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool}::text[])`;
+      // A copy Kick Off's own check had stopped comes back on their word only when it reads as the question they read.
+      apart = changed || moved || stopped.length === 0 ? [] : (await tx<Array<{ item_id: string; payload: Record<string, unknown> }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND item_id = ANY(${stopped}::text[]) FOR UPDATE`)
+        .filter((c) => !readsAs(c.payload, q)).map((c) => c.item_id);
+      if (!changed && !moved) await tx`UPDATE room_pool SET enabled = true, updated_at = now() WHERE game = 'zone_match' AND NOT enabled AND item_id = ANY(${pool.filter((item) => !apart.includes(item))}::text[])`;
       for (const [partner, game] of w.off_with?.partner ?? []) await tx`UPDATE partner_content_pool SET active = true WHERE question_id = ${id}::uuid AND partner_slug = ${partner} AND game_id = ${game}`;
       await closeRepair(tx, id, `${by} put the question back`);
     }
@@ -636,7 +652,7 @@ export const questionChecker = {
     const off = pool.filter((item) => copies.some((c) => c.item_id === item && !c.enabled));
     const languages = behind.map((l) => new Intl.DisplayNames(['en'], { type: 'language' }).of(l) ?? l).join(', ');
     const again = canFollow(off, moved, changed);
-    const stays = off.length > 0 ? `it stays off in Kick Off: ${whyOff(off, moved, changed)}` : null;
+    const stays = off.length > 0 ? `it stays off in Kick Off: ${off.some((item) => apart.includes(item)) ? 'its own check stopped it there, and it reads differently' : whyOff(off, moved, changed)}` : null;
     const why = behind.length === 0 ? stays : `the old text is still there in ${languages}. The checkers read it again${again ? '; put it back once more after that and Kick Off plays it too' : stays ? `; ${stays}` : ''}`;
     if (why) await say(tx, 'warn', `${by} put question ${id} back, but ${why}${off.length > 0 ? ` (${off.join(', ')})` : ''}`);
     await noteLeft(tx, id, w.off_with, again ? off : []);
@@ -658,7 +674,7 @@ export const questionChecker = {
     // objection again and again, or it is on a quiz page; one corrected since is read again by the checkers first.
     const waiting = sql`harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id LEFT JOIN categories c ON c.id = q.category_id
       CROSS JOIN LATERAL (SELECT w.off_at IS NOT NULL
-        AND w.off_by IS NULL AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text(w.off_with->'pool')))
+        AND w.off_by IS NULL AND (EXISTS (SELECT 1 FROM room_pool r WHERE r.game = 'zone_match' AND NOT r.enabled AND r.item_id IN (SELECT jsonb_array_elements_text((w.off_with->'pool') || coalesce(w.off_with->'stopped', '[]'))))
           OR EXISTS (SELECT 1 FROM partner_content_pool g WHERE g.question_id = q.id AND NOT g.active AND w.off_with->'partner' @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))) AS partly) o
      WHERE q.status = 'published' AND (o.partly OR (w.doubts >= ${DOUBTS} AND ${changedAt()} <= w.seen_at))`;
     const [perNight, [run], [bank], [counts], rounds, tested, off, doubts, repaired] = await Promise.all([
@@ -671,7 +687,7 @@ export const questionChecker = {
           FROM (SELECT 1) one LEFT JOIN harness.policies p ON p.key = ${`content_check.${GAME}.on`}
           LEFT JOIN LATERAL (SELECT status, error, finished_at FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' ORDER BY number DESC LIMIT 1) l ON true`,
       sql<Array<{ total: number; asked: number }>>`SELECT count(*)::int AS total, count(w.question_id)::int AS asked FROM questions q LEFT JOIN harness.question_watch w ON w.question_id = q.id
-        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility = 'public'`,
+        WHERE q.type IN ('mcq_single', 'true_false') AND q.status = 'published' AND q.visibility IN ('public', 'local')`,
       sql<Array<{ off: number; person: number; doubts: number; repaired: number }>>`
         SELECT (SELECT count(*)::int FROM ${gone}) AS off, (SELECT count(*)::int FROM ${gone} AND s.repair IN ('failed', 'person')) AS person,
                (SELECT count(*)::int FROM ${waiting}) AS doubts, (SELECT count(*)::int FROM harness.question_repairs WHERE state = 'back') AS repaired`,

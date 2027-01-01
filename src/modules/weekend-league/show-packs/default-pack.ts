@@ -3,9 +3,10 @@
  * show night (by hand or from HQ), one is built here from the Sky Shot question library and stored like any other
  * pack, so the host's Start always plays Sky Shot. A pack stored later replaces it, until the host presses Start.
  *
- * The show reveals answers, so a default pack takes first the questions whose daily is already over, then the ones no
- * daily holds, and only when those run out the ones waiting in the furthest daily (the last to be played, so HQ has
- * the longest time to swap it there). A question is used by one show only.
+ * A show never asks what a daily or an earlier show asked, also not in other words (sky-shot.repeats.ts). Only when
+ * fewer than ten such questions are left does it fill up, so that there is a show at all: with questions whose daily is
+ * over (the oldest first), then with the ones waiting in the furthest daily. HQ warns days before (harness.output.ts).
+ * A question is used by one show only.
  */
 
 import { logger } from '../../../core/logger.js';
@@ -13,7 +14,9 @@ import { sql } from '../../../db/index.js';
 import { releaseDay } from '../../daily/daily.calendar.js';
 import { inKickOffPool } from '../../room/content-checks.js';
 import { isPeople, type AnswerKind } from '../../sky-shot/sky-shot.rules.js';
-import { isPlayable, reviewedEnough } from '../../sky-shot/sky-shot.seed.js';
+import { loadIndex } from '../../../core/index-build.js';
+import { askedBefore, printFor, repeatsAmong } from '../../sky-shot/sky-shot.repeats.js';
+import { lockContent, playableSteps, reviewedEnough } from '../../sky-shot/sky-shot.seed.js';
 import { lockShowNight } from './index.js';
 import { showPackSchema, type ShowPack } from './show-pack.js';
 
@@ -90,6 +93,8 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
   const [has] = await sql`SELECT 1 FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date`;
   if (has) return remember('stored');
   try {
+    // Read before the locks are taken, so that no day waits for it.
+    await askedBefore(sql as never);
     const outcome = await sql.begin(async (transaction) => {
       const tx = transaction as unknown as Db;
       // Every show pack's draw lock first, as the pack loader and the HQ builder take it: Kick Off publishes only under
@@ -99,6 +104,8 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
       await lockShowNight(tx, slug, eventDate);
       const [stored] = await tx`SELECT 1 FROM wl_show_packs WHERE slug = ${slug} AND event_date = ${eventDate}::date`;
       if (stored) return 'stored' as const;
+      // The days are built and changed under this one: a day and this show never take the same question at once.
+      await lockContent(tx as never);
       const asked = new Set<string>();
       const earlier = await tx<Array<{ prompts: unknown; ids: unknown }>>`
         SELECT jsonb_path_query_array(pack, '$.rounds[*].questions[*].prompt.*') AS prompts,
@@ -108,22 +115,35 @@ export async function ensureDefaultShowPack(slug: string, eventDate: string, now
         for (const text of Array.isArray(row.prompts) ? row.prompts : []) asked.add(promptKey(text));
         for (const id of Array.isArray(row.ids) ? row.ids : []) if (typeof id === 'string') asked.add(libraryKey(id));
       }
-      // Ready questions, never one Kick Off holds (a show reveals answers): daily over (earliest day first), then in no
-      // daily, then waiting in a daily (furthest day first).
+      // Ready questions, never one Kick Off holds (a show reveals answers): in no daily, then daily over (earliest day
+      // first), then waiting in a daily (furthest day first).
       const today = releaseDay(now);
-      const rows = await tx<Array<DefaultPackSource & { source: string; origin: unknown }>>`
-        SELECT q.id, q.content, q.source, CASE WHEN q.source = 'agent' THEN q.origin END AS origin
+      const rows = await tx<Array<DefaultPackSource & { source: string; origin: unknown; hash: string; day: string | null }>>`
+        SELECT q.id, q.content, md5(q.content::text) AS hash, daily.day::text AS day, q.source, CASE WHEN q.source = 'agent' THEN q.origin END AS origin
         FROM sky_shot_questions q
         LEFT JOIN LATERAL (
           SELECT min(d.day) AS day FROM sky_shot_days d, jsonb_array_elements(d.prompts->'prompts') AS p WHERE p->>'id' = q.id
         ) daily ON true
         WHERE q.status = 'ready'
           AND NOT ${inKickOffPool(sql`q.id`, sql`q.content->'question'`)}
-        ORDER BY CASE WHEN daily.day < ${today}::date THEN 0 WHEN daily.day IS NULL THEN 1 ELSE 2 END,
+        ORDER BY CASE WHEN daily.day IS NULL THEN 0 WHEN daily.day < ${today}::date THEN 1 ELSE 2 END,
                  CASE WHEN daily.day < ${today}::date THEN daily.day END,
                  daily.day DESC NULLS LAST, q.seq`;
-      const pack = defaultShowPack(slug, eventDate, rows.filter((row) => isPlayable(row) && reviewedEnough(row)), asked);
+      const sources = [];
+      // One an earlier show asked is out first: it must not stand for another one below.
+      const askedAlready = (row: DefaultPackSource) => { const q = skyShowQuestion(row.content, row.id); return !q || [libraryKey(row.id), promptKey(q.prompt.ka), promptKey(q.prompt.en)].some((key) => asked.has(key)); };
+      for (const row of rows) if (!askedAlready(row) && reviewedEnough(row) && (await loadIndex(playableSteps(row)))) sources.push({ ...row, print: await printFor(`${row.id}:${row.hash}`, row.id, () => row.content) });
+      const before = await askedBefore(tx as never);
+      const free = sources.filter((s) => s.day === null);
+      const old = await repeatsAmong(free.map((s) => s.print), before);
+      const fresh = free.filter((s) => !old.has(s.id));
+      const rest = sources.filter((s) => s.day !== null);
+      const twice = await repeatsAmong([...fresh, ...rest].map((s) => s.print), before.filter((a) => a.show !== null));
+      const pack = defaultShowPack(slug, eventDate, [...fresh, ...rest].filter((s) => !twice.has(s.id)), asked);
       if (!pack) return 'short' as const;
+      const again = new Set(rest.map((s) => s.id));
+      const repeated = pack.rounds.flatMap((r) => r.questions).filter((q) => again.has(q.sky?.library_id ?? '')).length;
+      if (repeated) logger.warn({ slug, eventDate, repeated }, 'WL show: too few new questions, the default pack repeats questions of the daily');
       await tx`
         INSERT INTO wl_show_packs (slug, event_date, pack) VALUES (${slug}, ${eventDate}::date, ${sql.json(pack as never)})
         ON CONFLICT (slug, event_date) DO NOTHING`;

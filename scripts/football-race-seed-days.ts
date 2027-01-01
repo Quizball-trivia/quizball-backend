@@ -17,6 +17,7 @@ import { z } from 'zod';
 import { dayRaceSchema } from '../src/modules/football-race/football-race.types.js';
 import { CONTENT_START, LAST_DAY } from '../src/modules/football-race/football-race.days.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
+import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
 
 const FOOTBALL_RACE_CONTENT_LOCK = 'football_race_content';
 const fileSchema = z.object({
@@ -48,6 +49,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const target = resolvePistasSeedTarget(process.env.DATABASE_URL, args.target);
   if (!args.file) throw new Error('--file <days.json> is required');
+  await stopOnBrokenWords(target, args.file);
   const file = fileSchema.parse(JSON.parse(readFileSync(resolve(args.file), 'utf8')));
   const days = file.days.map((d) => {
     const race = dayRaceSchema.safeParse(d.race);

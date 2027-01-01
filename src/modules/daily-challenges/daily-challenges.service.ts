@@ -60,6 +60,7 @@ import type {
   QuestionContentRow,
 } from './daily-challenges.types.js';
 import { buildFifaFaceUrl } from './fifa-face-url.js';
+import { drawLocal, localQuestionsOn, withLocal, type LocalRow } from './local-questions.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
@@ -254,6 +255,8 @@ interface PickOptions<T> {
   recentlyServedIds?: Set<string>;
   recentlyServedAnswerKeys?: Set<string>;
   answerKeysOf?: (item: T) => string[];
+  /** What this player got from the draw for their country: again only when nothing else is left, of whatever difficulty. */
+  hadLocallyIds?: ReadonlySet<string>;
   // Per-difficulty quota (e.g. 4 easy / 3 medium / 3 hard). Soft: when a
   // tier runs dry the remaining slots are filled from whatever is left.
   difficultyQuota?: Record<string, number>;
@@ -267,11 +270,19 @@ interface PickOptions<T> {
 // counts as seen — and (b) avoids serving two questions with the same answer in
 // one session. All soft preferences: when the pool is too small the pick falls
 // back to duplicates/recently-served rather than failing availability.
-function pickChallengeQuestions<T>(
+export function pickChallengeQuestions<T>(
   items: T[],
   count: number,
   options: PickOptions<T>
 ): T[] {
+  const { hadLocallyIds, ...others } = options;
+  if (hadLocallyIds?.size) {
+    // Taken out before a difficulty is looked at: the only hard one of the sample would come back every time.
+    const picked = pickChallengeQuestions(items.filter((item) => !hadLocallyIds.has(options.idOf(item))), count, others);
+    if (picked.length >= count) return picked;
+    const { difficultyQuota: _quota, ...rest } = others;
+    return shuffle([...picked, ...pickChallengeQuestions(items.filter((item) => hadLocallyIds.has(options.idOf(item))), count - picked.length, rest)]);
+  }
   const { weightOf } = options;
   const shuffled = weightOf ? weightedOrder(items, weightOf, Math.random) : shuffle(items);
   // tier 0: fresh question, fresh answer; tier 1: fresh question, recently
@@ -337,6 +348,8 @@ function pickChallengeQuestions<T>(
 interface RecentlyServed {
   ids: Set<string>;
   answerKeys: Set<string>;
+  /** From the draw for the player's country, however long ago. */
+  local: Set<string>;
 }
 
 /**
@@ -359,12 +372,13 @@ const personalBestField = (personalBest: number | null | undefined) =>
 async function loadRecentlyServed(userId: string): Promise<RecentlyServed> {
   try {
     const rows = await dailyChallengesRepo.listRecentlyServedQuestions(userId, RECENTLY_SERVED_WINDOW_DAYS);
-    const ids = new Set(rows.map((row) => row.question_id));
+    const ids = new Set(rows.filter((row) => !row.by_country).map((row) => row.question_id));
+    const local = new Set(rows.filter((row) => row.by_country).map((row) => row.question_id));
     const answerKeys = new Set(rows.flatMap((row) => row.answer_keys ?? []));
-    return { ids, answerKeys };
+    return { ids, answerKeys, local };
   } catch (error) {
     logger.warn({ err: error, userId }, 'Failed to load recently served daily challenge questions');
-    return { ids: new Set(), answerKeys: new Set() };
+    return { ids: new Set(), answerKeys: new Set(), local: new Set() };
   }
 }
 
@@ -1097,6 +1111,8 @@ function toListItem(
   };
 }
 
+type DailyItem<TType extends QuestionPayloadType> = { row: QuestionContentRow; payload: PayloadOfType<TType> };
+
 async function listTypedQuestionRows<TType extends QuestionPayloadType>(
   categoryIds: string[],
   questionType: TType,
@@ -1466,7 +1482,7 @@ export const dailyChallengesService = {
    * rules and real content but no completion gate and no served-history: they
    * have no users row, and their play must not consume a member's history.
    */
-  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null } = {}) {
+  async getChallengeSession(userId: string, challengeType: DailyChallengeType, locale?: string, options: { guest?: boolean; /** The words of the cards, when the caller has asked for them already. */ words?: CardWords | null; /** For an attempt that stays on the server and opens its items one by one: it is told which are the local desk's, and what stands in for them. */ kept?: boolean } = {}) {
     const day = getDailyChallengeDay();
     const config = await dailyChallengesRepo.getConfig(challengeType);
     if (!config || !config.is_active) {
@@ -1485,7 +1501,7 @@ export const dailyChallengesService = {
     const ownSet = !options.guest && !SAME_FOR_ALL.has(challengeType);
     const history = ownSet
       ? loadRecentlyServed(userId)
-      : Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>() });
+      : Promise.resolve({ ids: new Set<string>(), answerKeys: new Set<string>(), local: new Set<string>() });
     // What HQ set for the player's country. Without any levels nothing below differs from a plain draw.
     const mix = ownSet ? await marketMixService.forMatch('daily_challenges', [userId]) : null;
     const levelOf = mix?.leveled.length ? ({ row }: { row: QuestionContentRow }) => mix.category(row.category_id) : undefined;
@@ -1497,6 +1513,36 @@ export const dailyChallengesService = {
     const markQuestionsServed = options.guest
       ? async () => undefined
       : (id: string, served: Array<{ id: string; answerKeys: string[] }>) => markQuestionsServedForUser(id, served);
+
+    /**
+     * The country's own questions in a chosen set. `playable`: the game's own rule for what it
+     * can deal. `keep` marks them for an attempt that opens its items one by one, with the version it was made of.
+     */
+    const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<DailyItem<TType>>, { hardForHard = false, among = chosen.length, playable = () => true, keysOf }: { hardForHard?: boolean; among?: number; playable?: (item: DailyItem<TType>) => boolean; keysOf?: (item: DailyItem<TType>) => string[] } = {}) => {
+      type Item = DailyItem<TType>;
+      const from = new Map<Item, LocalRow>();
+      const local = ownSet && localQuestionsOn(challengeType) ? await drawLocal(userId, challengeType, {
+        have: chosen.map(({ row }) => row.id), hard: hardForHard && chosen.slice(0, among).some(({ row }) => row.difficulty === 'hard'),
+      }, (found, places) => {
+        const can = found.flatMap((f): Item[] => {
+          const payload = parsePayloadOfType(f.row, type);
+          const item = payload && { row: f.row, payload };
+          if (!item || !playable(item)) return [];
+          from.set(item, f);
+          return [item];
+        });
+        const set = withLocal(chosen, can, { places: Math.min(places, among), among, ...(keysOf && { keysOf }) });
+        return { set, took: [...set.spares.keys()].map(({ row }) => row.id) };
+      }) : null;
+      const { dealt, spares } = local ?? { dealt: chosen, spares: new Map<Item, Item>() };
+      return {
+        dealt, spares, any: local !== null,
+        keep: <S extends object>(item: Item, shown: (x: Item) => S): S | (S & { desk: true; version: string; spare: S }) => {
+          const spare = options.kept ? spares.get(item) : undefined;
+          return spare ? { ...shown(item), desk: true, version: from.get(item)!.version, spare: shown(spare) } : shown(item);
+        },
+      };
+    };
 
     if (challengeType === 'moneyDrop') {
       const settings = moneyDropSettingsSchema.parse(config.settings);
@@ -1518,11 +1564,8 @@ export const dailyChallengesService = {
         { limit: settings.questionCount * 8, excludeImagePayloads: true }
       );
       const recentlyServed = await history;
-      const validQuestions = validRows.filter(
-        ({ row, payload }) =>
-          getOptionalQuestionPrompt(row, locale) !== null &&
-          (payload as { image?: unknown }).image == null
-      );
+      const playable = ({ row, payload }: DailyItem<'mcq_single'>) => getOptionalQuestionPrompt(row, locale) !== null && (payload as { image?: unknown }).image == null;
+      const validQuestions = validRows.filter(playable);
       // A deliberate difficulty curve: a mix of tiers, played easy → hard, so the
       // run opens with a warm-up and the bank is tested hardest at the end.
       const selected = orderByDifficultyAscending(
@@ -1532,15 +1575,27 @@ export const dailyChallengesService = {
           {
             idOf: ({ row }) => row.id,
             recentlyServedIds: recentlyServed.ids,
+            hadLocallyIds: recentlyServed.local,
             difficultyQuota: moneyDropDifficultyQuota(settings.questionCount),
             difficultyOf: ({ row }) => row.difficulty,
           }
         ),
         ({ row }) => row.difficulty
       );
-      await markQuestionsServed(userId, servedEntriesOf(selected));
+      const country = await withCountry('mcq_single', selected, { playable, keysOf: ({ payload }) => answerKeysOf(payload.options.find((o) => o.is_correct)?.text as Json) });
+      const dealt = country.any ? orderByDifficultyAscending(country.dealt, ({ row }) => row.difficulty) : selected;
+      await markQuestionsServed(userId, servedEntriesOf(country.dealt));
       const personalBest = await personalBestPromise;
 
+      const shown = ({ row, payload }: (typeof selected)[number]) => ({
+        id: row.id,
+        category: getQuestionCategory(row, locale),
+        difficulty: row.difficulty,
+        prompt: getQuestionPrompt(row, locale),
+        options: payload.options.map((option) => getLocalizedText(option.text as Json, 'Option', locale)),
+        correctAnswerIndex: payload.options.findIndex((option) => option.is_correct),
+        clue: getQuestionClue(row.explanation, locale),
+      });
       return {
         challengeType,
         title: getDefinitionTitle(challengeType, locale),
@@ -1549,15 +1604,7 @@ export const dailyChallengesService = {
         secondsPerQuestion: settings.secondsPerQuestion,
         startingMoney: settings.startingMoney,
         ...personalBestField(personalBest),
-        questions: selected.map(({ row, payload }) => ({
-          id: row.id,
-          category: getQuestionCategory(row, locale),
-          difficulty: row.difficulty,
-          prompt: getQuestionPrompt(row, locale),
-          options: payload.options.map((option) => getLocalizedText(option.text as Json, 'Option', locale)),
-          correctAnswerIndex: payload.options.findIndex((option) => option.is_correct),
-          clue: getQuestionClue(row.explanation, locale),
-        })),
+        questions: dealt.map((item) => country.keep(item, shown)),
       };
     }
 
@@ -1637,9 +1684,10 @@ export const dailyChallengesService = {
     if (challengeType === 'missingXi') {
       const settings = missingXiSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
+      // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
+      const playable = ({ payload }: DailyItem<'missing_xi'>) => Boolean(payload.verified);
       const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
-        // Only line-ups confirmed by a second source (UEFA / Wikipedia) reach players.
-        .filter(({ payload }) => Boolean(payload.verified));
+        .filter(playable);
       markGameplay('poolLoaded');
       const recentlyServed = await history;
       const selected = pick(
@@ -1649,21 +1697,23 @@ export const dailyChallengesService = {
           idOf: ({ row }) => row.id,
           recentlyServedIds: recentlyServed.ids,
           recentlyServedAnswerKeys: recentlyServed.answerKeys,
+          hadLocallyIds: recentlyServed.local,
           answerKeysOf: ({ payload }) => answerKeysOf(payload.team as Json),
           // Two famous squads and one harder one per day; soft, like Football Logic.
           difficultyQuota: { easy: Math.max(1, settings.squadCount - 1), medium: 1, hard: 0 },
           difficultyOf: ({ row }) => row.difficulty,
         }
       );
+      const country = await withCountry('missing_xi', selected, { playable, keysOf: ({ payload }) => answerKeysOf(payload.team as Json) });
       const [faceUrls] = await Promise.all([
         dailyChallengesRepo.listPlayerImagesByTransfermarktIds(
           Array.from(new Set(
-            selected.flatMap(({ payload }) => payload.slots.map((slot) => slot.tm_id))
+            [...country.dealt, ...(options.kept ? country.spares.values() : [])].flatMap(({ payload }) => payload.slots.map((slot) => slot.tm_id))
               .filter((id): id is number => typeof id === 'number')
               .map(String)
           ))
         ),
-        markQuestionsServed(userId, servedEntriesOf(selected, ({ payload }) => answerKeysOf(payload.team as Json))),
+        markQuestionsServed(userId, servedEntriesOf(country.dealt, ({ payload }) => answerKeysOf(payload.team as Json))),
       ]);
       markGameplay('facesLoaded');
 
@@ -1673,7 +1723,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         squadCount: settings.squadCount,
         secondsPerSquad: settings.secondsPerSquad,
-        squads: selected.map(({ row, payload }) => ({
+        squads: country.dealt.map((item) => country.keep(item, ({ row, payload }) => ({
           id: row.id,
           difficulty: row.difficulty,
           team: getLocalizedText(payload.team as Json, 'Team', locale),
@@ -1692,7 +1742,7 @@ export const dailyChallengesService = {
             acceptedAnswers: mergeLocalizedAcceptedAnswers(slot.accepted_answers, slot.name as Json),
             imageUrl: (typeof slot.tm_id === 'number' && faceUrls.get(String(slot.tm_id))) || null,
           })),
-        })),
+        }))),
       };
     }
 
@@ -1711,9 +1761,10 @@ export const dailyChallengesService = {
       const selected = pick(
         ensureEnough(validRows, settings.roundCount, challengeType, { categoryIds: settings.categoryIds }),
         settings.roundCount,
-        { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids }
+        { idOf: ({ row }) => row.id, recentlyServedIds: recentlyServed.ids, hadLocallyIds: recentlyServed.local }
       );
-      await markQuestionsServed(userId, servedEntriesOf(selected));
+      const country = await withCountry('countdown_list', selected, { among: COUNTDOWN_PLAYED_ROUNDS, hardForHard: true });
+      await markQuestionsServed(userId, servedEntriesOf(country.dealt));
       const personalBest = await personalBestPromise;
 
       return {
@@ -1723,7 +1774,7 @@ export const dailyChallengesService = {
         roundCount: settings.roundCount,
         secondsPerRound: settings.secondsPerRound,
         ...personalBestField(personalBest),
-        rounds: selected.map(({ row, payload }) => ({
+        rounds: country.dealt.map((item) => country.keep(item, ({ row, payload }) => ({
           id: row.id,
           category: getQuestionCategory(row, locale),
           prompt: getLocalizedText(payload.prompt as Json, 'Countdown', locale),
@@ -1732,7 +1783,7 @@ export const dailyChallengesService = {
             display: getLocalizedText(group.display as Json, 'Answer', locale),
             acceptedAnswers: mergeLocalizedAcceptedAnswers(group.accepted_answers, group.display as Json),
           })),
-        })),
+        }))),
       };
     }
 
@@ -1873,11 +1924,13 @@ export const dailyChallengesService = {
         {
           idOf: ({ row }) => row.id,
           recentlyServedIds: recentlyServed.ids,
+          hadLocallyIds: recentlyServed.local,
           recentlyServedAnswerKeys: recentlyServed.answerKeys,
           answerKeysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json),
         }
       );
-      await markQuestionsServed(userId, servedEntriesOf(selected));
+      const country = await withCountry('career_path', selected, { keysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json), hardForHard: true });
+      await markQuestionsServed(userId, servedEntriesOf(country.dealt));
 
       return {
         challengeType,
@@ -1885,7 +1938,7 @@ export const dailyChallengesService = {
         description: getDefinitionDescription(challengeType, locale),
         questionCount: settings.questionCount,
         secondsPerQuestion: settings.secondsPerQuestion,
-        questions: selected.map(({ row, payload }) => {
+        questions: country.dealt.map((item) => country.keep(item, ({ row, payload }) => {
           const clubs = payload.clubs.map((club) => getLocalizedText(club as Json, 'Club', locale));
           const clubMatchNames = payload.clubs.map((club) => getLocalizedText(club as Json, 'Club', 'en'));
           return {
@@ -1898,7 +1951,7 @@ export const dailyChallengesService = {
             displayAnswer: getLocalizedText(payload.display_answer as Json, 'Answer', locale),
             acceptedAnswers: mergeLocalizedAcceptedAnswers(payload.accepted_answers, payload.display_answer as Json),
           };
-        }),
+        })),
       };
     }
 

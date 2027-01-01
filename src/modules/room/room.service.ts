@@ -141,9 +141,25 @@ const hydrated = async (engine: AnyRoomEngine, content: unknown, state: unknown,
 
 /** A schema error can quote the content (an answer): callers and logs only ever get a code. */
 function parseContent(engine: AnyRoomEngine, raw: unknown): unknown {
-  const content = engine.parseContent(raw);
+  return checked(engine.parseContent(raw));
+}
+const checked = (content: unknown): unknown => {
   if (content === null) throw new RoomError('room_content_invalid', 500);
   return content;
+};
+/** The same with pauses for other players' work: never under a lock, which would then be held through that work too. */
+const parseContentInSlices = async (engine: AnyRoomEngine, raw: unknown): Promise<unknown> =>
+  (engine.parseContentInSlices ? checked(await engine.parseContentInSlices(raw)) : parseContent(engine, raw));
+
+/** Packs being parsed in slices, by match: whoever asks meanwhile shares the work. */
+const parsing = new Map<string, Promise<unknown>>();
+function parseOnce(id: string, engine: AnyRoomEngine, raw: unknown): Promise<unknown> {
+  let work = parsing.get(id);
+  if (!work) {
+    work = parseContentInSlices(engine, raw).finally(() => { parsing.delete(id); });
+    parsing.set(id, work);
+  }
+  return work;
 }
 
 /** Parsed content of the live matches this replica is serving, most recently used last. */
@@ -171,7 +187,10 @@ async function contentOf(tx: TransactionSql | undefined, row: Pick<RoomMatchRow,
   }
   const raw = await roomRepo.getContent(tx, row.id);
   if (raw === null) return null;
-  const content = parseContent(engine, raw);
+  // Somebody else may have read and parsed it meanwhile.
+  const meanwhile = live ? contentCache.get(row.id) : undefined;
+  if (meanwhile !== undefined) return meanwhile;
+  const content = tx ? parseContent(engine, raw) : await parseOnce(row.id, engine, raw);
   if (live) {
     contentCache.set(row.id, content);
     if (contentCache.size > CONTENT_CACHE_MAX) contentCache.delete(contentCache.keys().next().value!);
@@ -710,7 +729,7 @@ export const roomService = {
     );
     if (!dealt) throw new RoomError('room_pool_short', 503);
     // Checked before the room is claimed; what is stored is the pack as dealt (an engine may parse it into more).
-    const parsedContent = parseContent(engine, dealt.content);
+    const parsedContent = await parseContentInSlices(engine, dealt.content);
     const engineVersion = engine.versionForContent?.(parsedContent) ?? engine.versionFor?.(options) ?? engine.version;
     const created = await roomRepo.withTx(async (tx) => {
       // The room must still hold the options this content was dealt for (the host may have changed them meanwhile).

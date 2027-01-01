@@ -22,6 +22,7 @@ import { buildTimings } from '../../src/modules/guess-the-goal/guess-the-goal.ti
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contentDir } from './content-dir.js';
+import { stopOnBrokenWords } from '../../src/modules/questions/check-words.js';
 
 const dir = contentDir();
 const GOALS = JSON.parse(readFileSync(join(dir, 'goals.json'), 'utf8')) as ChoreographyContent[];
@@ -76,6 +77,9 @@ for (const goal of ALL_GOALS) {
     `✓ ${goal.slug} — ${timings.mainStarts.length} moves, ${timings.duration.toFixed(1)}s, ${goal.difficulty}`
   );
 }
+
+const url = process.env.DATABASE_URL;
+await stopOnBrokenWords(url ? { kind: ['localhost', '127.0.0.1'].includes(new URL(url).hostname) ? 'local' : 'remote' } : null, join(dir, 'goals.json'));
 
 const slugs = new Set(ALL_GOALS.map((g) => g.slug));
 if (slugs.size !== ALL_GOALS.length) {

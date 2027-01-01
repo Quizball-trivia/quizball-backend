@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolvePassChainPlayer } from '../../src/modules/daily-challenges/pass-chain.resolve.js';
-import { isPartOfName, listedSpelling } from '../../src/modules/name-reader/listed-spelling.js';
+import { isPartOfName, listedInPlace, listedSpelling } from '../../src/modules/name-reader/listed-spelling.js';
 import { compact, normalizeAnswer } from '../../src/modules/name-reader/name-text.js';
-import { fuzzyMatchesAnswer } from '../../src/modules/daily-challenges/verified/answer-matching.js';
+import { fuzzyMatchesAnswer, matchesName, matchesUnseenName } from '../../src/modules/daily-challenges/verified/answer-matching.js';
+import { readCountdown } from '../../src/modules/daily-challenges/verified/countdown.read.js';
+import { namesFootballer } from '../../src/modules/name-reader/accepted-answer.js';
+import { idxOf } from '../../src/modules/room/games/football-treble/football-treble.room.js';
+import { readGuess } from '../../src/modules/room/games/football-treble/engine/board.rules.js';
+import { countdownMatchV2, matchAnswerV2 } from '../../src/realtime/possession-answer-matching.js';
 import { isAcceptedGuess } from '../../src/modules/pistas/pistas.normalize.js';
 import { judge as chain } from '../../src/modules/room/games/name-chain/name-chain.core.js';
 import { resolveSquadSpinAnswer } from '../../src/modules/squad-spin/squad-spin.resolver.js';
@@ -11,7 +16,7 @@ import { nameList, readName } from '../../src/modules/name-reader/name-reader.js
 import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
 import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { spellingsOf } from '../../src/modules/footballers/footballers.spellings.js';
-import { buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
+import { buildRussianIndex, buildUniverse, type UniversePlayer } from '../../src/modules/footballers/footballers.universe.js';
 import { entriesOf, readDart, type Board } from '../../src/modules/darts501/darts501.rules.js';
 import { buildDirectory, judge, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 import { footballGridNameUniverse, normalizeFootballGridAnswer, resolveFootballGridAnswer } from '../../src/modules/football-grid/football-grid.answer-resolver.js';
@@ -44,8 +49,70 @@ describe('a text that means a footballer only in his own question', () => {
     expect(readName(listOf('mine', 'dov'), 'olik', names).kind).toBe('unknown');
   });
 
-  it('is never read where the reader says anything at all: the surname is missing, several, somebody else', () => {
-    for (const list of [listOf('mine', 'dov'), listOf('mine', 'star'), listOf('mine', 'other')]) expect(whole(list, 'Olo')).toEqual(readName(list, 'Olo', plain));
+  it('is him whoever off the list is called so: by first name, by surname, or by all of his name', () => {
+    expect(readName(listOf('mine', 'dov'), 'Olo', plain).kind).not.toBe('one');
+    expect(whole(listOf('mine', 'dov'), 'Olo')).toMatchObject({ kind: 'one', index: 0 });
+    // Also when it is listed as another man's everywhere.
+    const his = listed([{ pid: 'mine', spellings: [], in_place: ['xyzo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
+    expect(whole(listOf('mine', 'star'), 'xyzo', his)).toMatchObject({ kind: 'one', index: 0 });
+  });
+
+  it('is nobody new when another man of the list is called so, by first name, surname or all of his name, or has it everywhere', () => {
+    for (const other of ['star', 'other', 'alone']) {
+      for (const list of [listOf('mine', other), listOf(other, 'mine', 'dov')]) expect(whole(list, 'Olo'), other).toEqual(readName(list, 'Olo', plain));
+    }
+    const his = listed([{ pid: 'mine', spellings: [], in_place: ['xyzo', 'zyxo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: ['zyxo'] }]);
+    for (const text of ['xyzo', 'zyxo']) expect(whole(listOf('mine', 'dov'), text, his), text).not.toMatchObject({ kind: 'one', index: 0 });
+  });
+
+  it('is nobody new when the other man is called so only in the release, or only by the sound of his Latin name', () => {
+    const more = buildUniverse('rel', [...ROWS, { ...man('nick', 'Saro Velmar', 60), aliases: ['Quillo'] }]);
+    const by = footballerNamesOf(more, null, { spellings: spellingsOf('v5', [{ pid: 'mine', spellings: [], in_place: ['quillo'] }]) });
+    const two = nameList([{ names: ['Olo Varnik'] }, { names: ['Saro Velmar'] }], { people: true });
+    expect(whole(two, 'quillo', by)).not.toMatchObject({ index: 0 });
+    expect(whole(nameList([{ names: ['Olo Varnik'] }, { names: ['Pim Dovarel'] }], { people: true }), 'quillo', by)).toMatchObject({ kind: 'one', index: 0 });
+  });
+
+  it('is nobody new when the release alone says so: in a middle word of an alias, in his Russian name, or in the spelling list beside a star of that name', () => {
+    const rows = [...ROWS, { ...man('quarno', 'Saro Velmar', 60), aliases: ['Saro Quarno Velmar'] }, man('star2', 'Wuxo', 99)];
+    const world = buildUniverse('rel', rows);
+    const russian = buildRussianIndex('ru', [man('quarno', 'Саро Жужело', 60)]);
+    const by = footballerNamesOf(world, null, { russian: () => russian, spellings: spellingsOf('v8', [{ pid: 'mine', spellings: [], in_place: ['quarno', 'жужело', 'wuxo'] }, { pid: 'quarno', spellings: ['wuxo'], in_place: [] }]) });
+    const two = (pid: string) => nameList([{ pid: 'mine', names: ['Olo Varnik'] }, { pid, names: [world.player(pid)!.name] }], { people: true });
+    for (const text of ['quarno', 'Жужело', 'wuxo']) {
+      expect(whole(two('dov'), text, by), text).toMatchObject({ kind: 'one', index: 0 });
+      expect(whole(two('quarno'), text, by), text).not.toMatchObject({ kind: 'one', index: 0 });
+    }
+  });
+
+  // "Olo" and "Tavik" as they are written by ear.
+  const SCRIPTS = { Georgian: ['ოლო', 'ტავიკი'], Russian: ['оло', 'тавик'], Greek: ['ολο', 'ταβικ'], Arabic: ['اولو', 'تافيك'] } as const;
+  it.each(Object.entries(SCRIPTS))('%s: his where nobody else of the list is called so, though they are written in Latin letters only', (_, texts) => {
+    const by = { ...listed([{ pid: 'mine', spellings: [], in_place: [...texts] }]), arabic: () => true, russian: () => true };
+    const read = (list: ReturnType<typeof nameList>, text: string) => whole(list, text, by);
+    // The same after a text that mixes two alphabets, whichever a server reads first.
+    const mixed = { ...listed([{ pid: 'mine', spellings: [], in_place: [...texts, `o${texts[0]}`] }]), arabic: () => true, russian: () => true };
+    const list = listOf('mine', 'star');
+    whole(list, `o${texts[0]}`, mixed);
+    expect(whole(list, texts[0], mixed)).toEqual(whole(listOf('mine', 'star'), texts[0], mixed));
+    const tavik = nameList([{ pid: 'mine', names: ['Olo Varnik'] }, { names: ['Zevo Tavik'] }], { people: true });
+    expect(read(listOf('mine', 'dov'), texts[0])).toMatchObject({ kind: 'one', index: 0 });
+    expect(read(listOf('mine', 'dov'), texts[1])).toMatchObject({ kind: 'one', index: 0 });
+    for (const other of ['star', 'other', 'alone']) expect(read(listOf('mine', other), texts[0]), other).not.toMatchObject({ index: 0 });
+    expect(read(tavik, texts[1])).not.toMatchObject({ index: 0 });
+  });
+
+  it('waits for the names of its script and for the clubs, so that every server says the same', () => {
+    const texts = { arabic: SCRIPTS.Arabic[0], russian: SCRIPTS.Russian[0], greek: SCRIPTS.Greek[0] };
+    const by = listed([{ pid: 'mine', spellings: [], in_place: [...Object.values(texts), 'olik'] }]);
+    const said = (names: Partial<typeof by>, text: string) => whole(listOf('mine', 'dov'), text, { ...by, arabic: () => true, russian: () => true, ...names });
+    for (const text of Object.values(texts)) expect(said({}, text), text).toMatchObject({ kind: 'one', index: 0 });
+    expect(said({ arabic: () => false }, texts.arabic)).not.toHaveProperty('how');
+    expect(said({ russian: () => false }, texts.russian)).not.toHaveProperty('how');
+    expect(said({ pending: (text) => text === texts.greek }, texts.greek)).not.toHaveProperty('how');
+    expect(said({ russian: () => false, arabic: () => false }, 'olik')).toMatchObject({ kind: 'one', index: 0 });
+    installTeamNames('club', null);
+    expect(said({}, 'olik')).not.toHaveProperty('how');
   });
 
   it('is only the text as it stands: a slip of it is nothing, nor two letters, nor while it is being typed', () => {
@@ -62,41 +129,99 @@ describe('a text that means a footballer only in his own question', () => {
     expect(universe.understood('dovinho')).toEqual(['dov']);
   });
 
+  it('Played for Both and Squad Spin take it though another right answer is called so: whoever is meant, it is right', () => {
+    installFootballerNames(plain);
+    const [bare, spin] = [universe.pickAmong('Olo', ['mine', 'star']), (by: typeof names) => resolveSquadSpinAnswer('Olo', [], [{ id: 'mine', name_en: 'Olo Varnik' }, { id: 'other', name_en: 'Teo Olo' }], by).playerId];
+    installFootballerNames(names);
+    // Only a first name, or one the surname of which is missing.
+    expect(bare).toBeNull();
+    expect(universe.pickAmong('Olo', ['mine', 'dov'])).toBe('mine');
+    expect(universe.pickAmong('Olo', ['star', 'mine'])).toBe('mine');
+    expect(universe.pickAmong('Olo', ['dov'])).toBeNull();
+    expect(spin(names)).toBe(spin(plain));
+    const star = (by: typeof names) => resolveSquadSpinAnswer('Olo', [], [{ id: 'star', name_en: 'Olo Brandvik' }, { id: 'mine', name_en: 'Olo Varnik' }], by).playerId;
+    expect([star(plain), star(names)]).toEqual([null, 'mine']);
+    const two = listed([{ pid: 'mine', spellings: [], in_place: ['xyzo'] }, { pid: 'dov', spellings: ['zzz'], in_place: ['xyzo'] }]);
+    installFootballerNames(two);
+    expect(universe.pickAmong('xyzo', ['mine', 'dov'])).toBe('dov');
+  });
+
   it('Darts scores him in the category, and reads the text as before where he is not in it', () => {
     const directory = people('player', ROWS.map((r) => [r.pid, r.name, r.fame]));
     const board = (eid: string, covered = ROWS.map((r) => r.pid)): Board => ({ directory, coverage: new Set(covered), entries: entriesOf({ entries: [{ eid, value: 20 }] }) });
     const read = (b: Board, used: string[] = [], text = 'olik') => readDart(b, new Set(used), 501, text, null);
     installFootballerNames(plain);
-    const before = read(board('mine'), [], 'Olo');
+    expect(read(board('mine'), [], 'Olo')).toMatchObject({ free: false, value: null });
+    const both = { ...board('mine'), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }, { eid: 'other', value: 30 }] }) };
+    const before = [read(both, [], 'Olo'), read(both, ['other'], 'Olo'), read(board('star'), [], 'Olo')];
     expect(read(board('mine'))).toMatchObject({ free: true });
     installFootballerNames(names);
     expect(read(board('mine'))).toMatchObject({ free: false, eid: 'mine', value: 20 });
     expect(read(board('dov'))).toMatchObject({ free: true });
-    expect(read(board('mine'), ['mine'])).toMatchObject({ free: true });
+    // A bad slip of another man of the category, which a room does not know by itself: it may be him.
+    installFootballerNames(listed([{ pid: 'mine', spellings: [], in_place: ['dofarell'] }]));
+    expect(read(board('mine'), [], 'dofarell')).toMatchObject({ eid: 'mine' });
+    expect(read({ ...board('mine'), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }, { eid: 'dov', value: 30 }] }) }, [], 'dofarell')).not.toMatchObject({ eid: 'mine' });
+    installFootballerNames(names);
+    // Said again it is nobody else, and free.
+    expect(read(board('mine'), ['mine'])).toEqual({ free: true, verdict: 'repeat', eid: 'mine' });
     expect(read(board('mine', ['dov']))).toMatchObject({ free: true });
-    expect(read(board('mine'), [], 'Olo')).toEqual(before);
+    // It would have cost the dart as somebody who is not in the category; a man in it who is called so stops it, thrown or not.
+    expect(read(board('mine'), [], 'Olo')).toMatchObject({ free: false, eid: 'mine', value: 20 });
+    expect([read(both, [], 'Olo'), read(both, ['other'], 'Olo'), read(board('star'), [], 'Olo')]).toEqual(before);
+    // Somebody outside the category thrown before does not take the text from him.
+    expect(read(board('mine'), ['alone'], 'Olo')).toMatchObject({ free: false, eid: 'mine', value: 20 });
   });
 
-  it('is nobody when it is another man\'s everywhere, or a club\'s or a country\'s own name; Darts waits for the clubs', () => {
+  it('Darts waits where the text may mean a known man whose numbers we lack, and counts him as if his name were typed', () => {
+    const rows = [...ROWS, man('known', 'Xyzo', 60), man('hardly', 'Quazo', 5)];
+    const directory = people('player', rows.map((r) => [r.pid, r.name, r.fame]));
+    const by = footballerNamesOf(buildUniverse('rel', rows), null, { spellings: spellingsOf('v6', [{ pid: 'mine', spellings: [], in_place: ['xyzo', 'quazo', 'olik'] }]) });
+    installFootballerNames(by);
+    const read = (text: string, value: number, coverage = ['mine'], remaining = 501) =>
+      readDart({ directory, coverage: new Set(coverage), entries: entriesOf({ entries: [{ eid: 'mine', value }] }) }, new Set(), remaining, text, null);
+    expect(read('Xyzo', 20)).toEqual({ free: true, verdict: 'uncovered', eid: 'known' });
+    for (const text of ['X-yzo', 'x y z o']) expect(read(text, 20), text).not.toMatchObject({ eid: 'mine' });
+    expect(read('Quazo', 20)).toMatchObject({ free: false, eid: 'mine', value: 20 });
+    // As typed it is a man outside the category whose numbers we have, in one word the one whose we lack.
+    const apart = [...rows, man('apart', 'Xy Zo', 60)];
+    const there: Board = { directory: people('player', apart.map((r) => [r.pid, r.name, r.fame])), coverage: new Set(['mine', 'apart']), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };
+    installFootballerNames(footballerNamesOf(buildUniverse('rel', apart), null, { spellings: spellingsOf('v6', [{ pid: 'mine', spellings: [], in_place: ['xyzo', 'quazo', 'olik'] }]) }));
+    expect(readDart(there, new Set(), 20, 'Xy-zo', null)).not.toMatchObject({ eid: 'mine' });
+    // The other way round: the one written apart is the one whose numbers we lack.
+    for (const text of ['Xyzo', 'Xy-zo']) expect(readDart({ ...there, coverage: new Set(['mine', 'known']) }, new Set(), 20, text, null), text).not.toMatchObject({ eid: 'mine' });
+    // The better known man of a surname makes it a miss; the other, whose numbers we lack, may have been meant.
+    const two = [...ROWS, man('big', 'Pim Zavaro', 90), man('small', 'Teo Zavaro', 30)];
+    const surname: Board = { directory: people('player', two.map((r) => [r.pid, r.name, r.fame])), coverage: new Set(['mine', 'big']), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };
+    installFootballerNames(footballerNamesOf(buildUniverse('rel', two), null, { spellings: spellingsOf('v9', [{ pid: 'mine', spellings: [], in_place: ['zavaro'] }]) }));
+    for (const text of ['Zavaro', 'Za-varo']) expect(readDart(surname, new Set(), 20, text, null), text).not.toMatchObject({ eid: 'mine' });
+    installFootballerNames(by);
+    // With his numbers he is known not to be in the category.
+    expect(read('Xyzo', 20, ['mine', 'known'])).toMatchObject({ free: false, eid: 'mine', value: 20 });
+    // Too much for a dart, and more than is left.
+    for (const [value, remaining] of [[200, 501], [60, 20]] as const) expect(read('olik', value, ['mine'], remaining)).toEqual(read('Olo Varnik', value, ['mine'], remaining));
+  });
+
+  it('is nobody when it is a club\'s or a country\'s own name, or for two men of the question; Darts waits for the clubs', () => {
     const directory = people('player', ROWS.map((r) => [r.pid, r.name, r.fame]));
-    const board: Board = { directory, coverage: new Set(ROWS.map((r) => r.pid)), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }] }) };
+    const board: Board = { directory, coverage: new Set(ROWS.map((r) => r.pid)), entries: entriesOf({ entries: [{ eid: 'mine', value: 20 }, { eid: 'dov', value: 30 }] }) };
     const read = (text: string) => readDart(board, new Set(), 501, text, null);
     const list = listed([{ pid: 'mine', spellings: [], in_place: ['olik', 'xyzo', 'peru', 'oddmere', 'fc oddmere', 'oddmere fc'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
     installFootballerNames(list);
     for (const text of ['xyzo', 'peru', 'Oddmere']) {
       expect(whole(listOf('mine', 'dov'), text, list), text).not.toMatchObject({ kind: 'one', index: 0 });
       expect(read(text), text).not.toMatchObject({ eid: 'mine' });
-      expect(judge(directory, ['mine'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
+      expect(judge(directory, ['mine', 'dov'], new Set(), text), text).not.toMatchObject({ eid: 'mine' });
     }
-    // His only here for two men, one of whom has it everywhere: it is that one's.
+    // His only here for two men of the question, one of whom has it everywhere: it is that one's.
     const two = listed([{ pid: 'mine', spellings: [], in_place: ['olik', 'xyzo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: ['xyzo'] }]);
     installFootballerNames(two);
-    expect(judge(directory, ['mine'], new Set(), 'xyzo')).not.toMatchObject({ kind: 'right' });
+    expect(judge(directory, ['mine', 'dov'], new Set(), 'xyzo')).not.toMatchObject({ eid: 'mine' });
     installFootballerNames(list);
     // Spaces say no more than the plain text.
     for (const text of ['pe ru', 'odd mere', 'p e r u', 'fcoddmere', 'OddmereFC', 'FC Oddmere']) {
       expect(read(text), text).not.toMatchObject({ eid: 'mine' });
-      expect(judge(directory, ['mine'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
+      expect(judge(directory, ['mine', 'dov'], new Set(), text), text).not.toMatchObject({ eid: 'mine' });
     }
     expect(read('olik')).toMatchObject({ eid: 'mine', value: 20 });
     installTeamNames('club', null);
@@ -107,7 +232,16 @@ describe('a text that means a footballer only in his own question', () => {
     installFootballerNames(names);
     const players = people('player', ROWS.map((r) => [r.pid, r.name, r.fame]));
     expect(judge(players, ['dov', 'mine'], new Set(), 'olik')).toMatchObject({ kind: 'right', eid: 'mine' });
-    expect(judge(players, ['dov', 'mine'], new Set([1]), 'olik').kind).toBe('unknown');
+    expect(judge(players, ['dov', 'mine'], new Set([1]), 'olik')).toEqual({ kind: 'repeat', slot: 1, eid: 'mine' });
+    // It would cost a life as somebody off the list; a man on the list who is called so stops it, found or not.
+    expect(judge(players, ['dov', 'mine'], new Set(), 'Olo')).toMatchObject({ kind: 'right', eid: 'mine' });
+    expect(judge(players, ['dov', 'mine'], new Set(), 'Olo', null, new Set(['alone']))).toMatchObject({ kind: 'right', eid: 'mine' });
+    expect(judge(players, ['dov', 'mine'], new Set(), 'Olo', 'alone')).toEqual({ kind: 'wrong', eid: 'alone' });
+    installFootballerNames(plain);
+    expect(judge(players, ['dov', 'mine'], new Set(), 'Olo')).toEqual({ kind: 'wrong', eid: 'alone' });
+    const before = [new Set<number>(), new Set([0]), new Set([1])].map((found) => judge(players, ['other', 'mine'], found, 'Olo'));
+    installFootballerNames(names);
+    expect([new Set<number>(), new Set([0]), new Set([1])].map((found) => judge(players, ['other', 'mine'], found, 'Olo'))).toEqual(before);
     const coaches = people('manager', [['m1', 'Olo Varnik', 60], ['m2', 'Pim Dovarel', 50]]);
     expect(judge(coaches, ['m1', 'm2'], new Set(), 'olik')).toMatchObject({ kind: 'right', eid: 'm1' });
     // Known to the list by an alias alone, that two footballers have: nobody.
@@ -119,11 +253,15 @@ describe('a text that means a footballer only in his own question', () => {
     for (const text of ['olik', 'varnolo']) expect(judge(coaches, ['m1', 'm2'], new Set(), text), text).not.toMatchObject({ kind: 'right' });
   });
 
-  it('is never another man\'s whole name, however many words it has', () => {
+  it('is not him where a man of that whole name is an answer too, however many words it has', () => {
     const long = buildUniverse('rel', [...ROWS, man('long', 'Pim Jo De La Dovarel', 20)]);
     const by = footballerNamesOf(long, null, { spellings: spellingsOf('v4', [{ pid: 'mine', spellings: [], in_place: ['pim jo de la dovarel'] }]) });
     installFootballerNames(by);
-    expect(resolveSquadSpinAnswer('Pim Jo De La Dovarel', [], [{ id: 'mine', name_en: 'Olo Varnik' }], by).playerId ?? null).toBeNull();
+    const at = (...men: Array<[string, string]>) => { const read = whole(nameList(men.map(([pid, name]) => ({ pid, names: [name] })), { people: true }), 'Pim Jo De La Dovarel', by); return read.kind === 'one' ? men[read.index]![0] : null; };
+    expect(at(['mine', 'Olo Varnik'], ['long', 'Pim Jo De La Dovarel'])).toBe('long');
+    // Listed by a shorter name.
+    expect(at(['mine', 'Olo Varnik'], ['long', 'Pim Dovarel'])).not.toBe('mine');
+    expect(at(['mine', 'Olo Varnik'], ['star', 'Olo Brandvik'])).toBe('mine');
   });
 
   it('Tic Tac Toe takes it for a right answer, and changes nothing about a text that names somebody', () => {
@@ -132,7 +270,96 @@ describe('a text that means a footballer only in his own question', () => {
     expect(say(['g-mine', 'g-dov'], 'olik')).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
     expect(say(['g-mine', 'g-dov'], 'olik', names, ['g-mine']).outcome).toBe('already_used');
     expect(say(['g-dov'], 'olik').outcome).toBe('wrong');
-    expect(say(['g-mine', 'g-star'], 'Olo')).toEqual(say(['g-mine', 'g-star'], 'Olo', plain));
+    // Known outside the square: it was refused as his.
+    expect(say(['g-mine', 'g-dov'], 'Olo', plain).outcome).toBe('wrong');
+    expect(say(['g-mine', 'g-dov'], 'Olo')).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    expect(say(['g-mine', 'g-alone'], 'Olo')).toEqual(say(['g-mine', 'g-alone'], 'Olo', plain));
+    // One who has it everywhere is played already: he may be meant again, so more is asked for.
+    const shared = listed([{ pid: 'mine', spellings: [], in_place: ['xyzo'] }, { pid: 'dov', spellings: ['xyzo'], in_place: [] }]);
+    expect(say(['g-mine', 'g-star'], 'xyzo', shared)).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    expect(say(['g-mine', 'g-dov'], 'xyzo', shared, ['g-dov']).outcome).not.toBe('correct');
+    // Also when a famous man outside the square has the name.
+    const famous = listed([{ pid: 'mine', spellings: [], in_place: ['olo'] }, { pid: 'dov', spellings: ['olo'], in_place: [] }]);
+    expect(say(['g-mine', 'g-dov'], 'Olo', famous, ['g-dov']).outcome).not.toBe('correct');
+  });
+
+  it('Tic Tac Toe: another right answer of that name does not stop it, one who is played already asks for more', () => {
+    const { say } = square();
+    expect(say(['g-star', 'g-mine'], 'Olo')).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    expect(say(['g-star', 'g-mine'], 'Olo', names, ['g-star']).outcome).toBe('ambiguous');
+    expect(say(['g-star', 'g-mine'], 'Olo', names, ['g-star', 'g-mine']).outcome).toBe('already_used');
+    // Played, but not right for this square: he cannot be meant.
+    expect(say(['g-mine'], 'Olo', names, ['g-star'])).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    const georgian = listed([{ pid: 'mine', spellings: [], in_place: ['ოლო'] }]);
+    expect(say(['g-star', 'g-mine'], 'ოლო', georgian, ['g-star']).outcome).toBe('ambiguous');
+  });
+
+  it('Tic Tac Toe knows him by the id the release has for him, whoever has the same name', () => {
+    const rows = [...ROWS, man('twin', 'Olo Varnik', 20)];
+    const ids = { ...names, inPlace: (text: string) => names.inPlace!(text).map((pid) => `g-${pid}`), player: (pid: string) => { const his = names.player!(pid.replace(/^g-/, '')); return his && { ...his, pid }; } };
+    expect(square(rows).say(['g-mine'], 'olik', ids)).toMatchObject({ outcome: 'correct', playerId: 'g-mine' });
+    expect(square(rows).say(['g-twin'], 'olik', ids).outcome).toBe('wrong');
+  });
+
+  it('a game with one right answer takes it for him alone, and says nothing else of it than without the list', () => {
+    const [him, another] = [['Olo Varnik'], ['Pim Dovarel']];
+    const right: Record<string, (accepted: string[], text: string, by: typeof names) => boolean> = {
+      'Football Clues': (accepted, text, by) => isAcceptedGuess(accepted, text, by),
+      'Career Path': (accepted, text, by) => fuzzyMatchesAnswer(text, accepted, { names: by }),
+      'Card Detective': (accepted, text, by) => matchesName(text, accepted, by),
+      'Kick Off': (accepted, text, by) => matchAnswerV2(text, accepted, by) !== null,
+    };
+    for (const [game, read] of Object.entries(right)) for (const text of game === 'Kick Off' ? ['olik'] : ['olik', 'Olo']) {
+      expect(read(him, text, plain), `${game} "${text}"`).toBe(false);
+      expect(read(him, text, names), `${game} "${text}"`).toBe(true);
+      expect(read(another, text, names), `${game} "${text}"`).toBe(false);
+    }
+    // One of several answers is not the only man it can mean.
+    expect(namesFootballer('olik', him, names)).toBe(true);
+    expect(namesFootballer('olik', him, names, { only: false })).toBe(false);
+    installFootballerNames(listed([{ pid: 'mine', spellings: [], in_place: ['junior'] }]));
+    const list = { kind: 'countdown', answerGroups: [him, ['Zevo Quillon Junior']].map((acceptedAnswers, i) => ({ id: `k${i}`, display: {}, acceptedAnswers })) };
+    expect(countdownMatchV2(list as never, 'Junior', new Set())?.id).not.toBe('k0');
+  });
+
+  it('of two men with the same whole name a hidden answer takes neither\'s text', () => {
+    const by = footballerNamesOf(buildUniverse('rel', [...ROWS.map((r) => (r.pid === 'mine' ? { ...r, aliases: ['Olo', 'Varnik', 'Varnik Olo'] } : r)), { ...man('twin', 'Olo Varnik', 44), aliases: ['Olo Varnik Junior'] }]), null, { spellings: spellingsOf('v8', [{ pid: 'mine', spellings: [], in_place: ['olik'] }, { pid: 'twin', spellings: [], in_place: ['zuk'] }]) });
+    for (const text of ['zuk', 'olik']) for (const more of [[], ['Olo Varnik Junior'], ['Varnik Olo'], ['Olo'], ['Оло Варник Джуниор']]) expect([namesFootballer(text, ['Olo Varnik', ...more], by), isAcceptedGuess(['Olo Varnik', ...more], text, by)], `${text} ${more.join()}`).toEqual([false, false]);
+    expect([namesFootballer('olik', ['Olo Varnik'], names), isAcceptedGuess(['Olo Varnik'], 'olik', names)]).toEqual([true, true]);
+  });
+
+  it('Who Am I never takes it: a clue may have said it, in more ways than can be compared', () => {
+    const by = listed([{ pid: 'mine', spellings: [], in_place: ['zuk', 'olik', 'theheron'] }]);
+    for (const text of ['Zuk', 'olik', 'O-lik', 'TheHeron']) for (const clue of ['He won three cups', 'They call him Heron', 'They call him Olik']) expect(matchesUnseenName(text, ['Olo Varnik'], 'Olo Varnik', [clue], { names: by }), text).toBe(false);
+    expect(matchesUnseenName('Varnik', ['Olo Varnik'], 'Olo Varnik', ['He won three cups'], { names: by })).toBe(true);
+  });
+
+  it('Countdown takes it, but not while it starts another answer, and never for one that is found', () => {
+    const groups = [['Olo Varnik'], ['Pim Dovarel'], ['Zevo Quillon']].map((acceptedAnswers, i) => ({ id: `a${i}`, acceptedAnswers }));
+    const by = footballerNamesOf(buildUniverse('rel', [...ROWS, man('q', 'Zevo Quillon', 40)]), null, { spellings: spellingsOf('v7', [{ pid: 'mine', spellings: [], in_place: ['olik', 'quill', 'qui'] }]) });
+    expect(readCountdown('olik', groups, [], plain)).toBeNull();
+    expect(readCountdown('olik', groups, [], by)).toBe('a0');
+    expect(readCountdown('olik', groups, ['a0'], by)).toBeNull();
+    expect(readCountdown('oli', groups, [], by)).toBeNull();
+    expect(readCountdown('quill', groups, [], by)).toBe('a2');
+    expect(readCountdown('quill', groups, ['a2'], by)).toBeNull();
+    // Two answers start so: which one is not said yet.
+    const two = [...groups, { id: 'a3', acceptedAnswers: ['Saro Quillan'] }];
+    for (const text of ['qui', 'quill']) expect(readCountdown(text, two, [], by), text).toBeNull();
+    // A list of clubs has no footballer in it.
+    expect(readCountdown('olik', ['Oddmere Rovers', 'Real Vellmora'].map((name, i) => ({ id: `c${i}`, acceptedAnswers: [name] })), [], by)).toBeNull();
+  });
+
+  it('Football Treble takes it on a card of footballers, where nobody else on the card is called so', () => {
+    installFootballerNames(names);
+    const card = (id: string, ...men: string[]) => ({ id, kind: 'list' as const, prompt: {} as never, need: 1, accepted: men.map((name) => [name]) });
+    const cards = [card('one', 'Pim Dovarel', 'Olo Varnik'), card('two', 'Olo Brandvik', 'Olo Varnik'), card('none', 'Pim Dovarel', 'Teo Olo')];
+    const idx = idxOf({ leagues: [], players: [], scouting: [], challenges: cards });
+    expect(cards.map((c) => readGuess(idx, c, 'olik'))).toEqual([1, 1, null]);
+    const first = cards.map((c) => readGuess(idx, c, 'Olo'));
+    expect(first[0]).toBe(1);
+    installFootballerNames(plain);
+    expect(cards.slice(1).map((c) => readGuess(idx, c, 'Olo'))).toEqual(first.slice(1));
   });
 
   it('Tic Tac Toe credits only who is called so: not a nickname, not one of two of that name, not while a script is still loading', () => {
@@ -167,8 +394,9 @@ function square(rows = ROWS, nicknames: Record<string, string[]> = {}, beyond: {
 describe('the one rule for a listed spelling', () => {
   beforeEach(() => installTeamNames('club', CLUBS));
   afterEach(() => installTeamNames('club', null));
-  const ask = (given: string, said: Record<string, boolean> = {}, called: string[] = [], mine = ['him']) => listedSpelling(names, given, { from: 'inPlace', unread: (text) => said[text] ?? true, mine: () => mine, called: (key) => (key === 'olik' ? called : ['nobody asked for this form'])});
-  it('asks for one form only, and the game must make nothing of the text nor of that form', () => {
+  it('everywhere: asks for one form only, and the game must make nothing of the text nor of that form', () => {
+    const everywhere = listed([{ pid: 'mine', spellings: ['olo', 'olik', 'zu'], in_place: [] }]);
+    const ask = (given: string, said: Record<string, boolean> = {}, called: string[] = [], mine = ['him']) => listedSpelling(everywhere, given, { unread: (text) => said[text] ?? true, mine: () => mine, called: (key) => (key === 'olik' ? called : ['nobody asked for this form']) });
     for (const text of ['olik', 'O. LIK', 'ol-ik', ' o l i k ']) expect(ask(text), text).toBe('him');
     expect(ask('ol ik', { 'ol ik': false })).toBeNull();
     expect(ask('ol ik', { olik: false })).toBeNull();
@@ -178,6 +406,20 @@ describe('the one rule for a listed spelling', () => {
     expect(ask('olik', {}, [], [])).toBeNull();
     // Two letters, and all of another footballer's name.
     for (const text of ['zu', 'z u', 'olo', 'o lo']) expect(ask(text), text).toBeNull();
+    // What is his only in his own question is nobody's here.
+    expect(listedSpelling(names, 'olik', { unread: () => true, mine: () => ['him'], called: () => [] })).toBeNull();
+  });
+  it('in place: asks for one form only, and only another man of the question stops it', () => {
+    const ask = (given: string, others: string[] | null = [], mine = ['him']) => listedInPlace(names, given, { mine: () => mine, ...(others ? { others: (key: string) => (['olik', 'olo'].includes(key) ? others : ['nobody asked for this form']) } : {}) });
+    for (const text of ['olik', 'O. LIK', 'ol-ik', ' o l i k ', 'olo', 'O lo']) {
+      expect(ask(text), text).toEqual(['him']);
+      expect(ask(text, ['him']), text).toEqual(['him']);
+      expect(ask(text, ['him', 'another']), text).toEqual([]);
+      expect(ask(text, [], ['him', 'another']), text).toEqual([]);
+      expect(ask(text, null, ['him', 'another']), text).toEqual(['him', 'another']);
+      expect(ask(text, [], []), text).toEqual([]);
+    }
+    for (const text of ['zu', 'z u', 'olikk', 'dovinho']) expect(ask(text), text).toEqual([]);
   });
 });
 
@@ -237,6 +479,9 @@ describe('a listed spelling, in every game', () => {
   it.each(Object.keys(games))('%s: signs and spaces say no more than the plain text, and the list never overrules what the game reads', (game) => {
     const read = games[game]!;
     const ask = (text: string, by: By) => { installFootballerNames(by); return read(text, by); };
+    const right = /Clues|Career/.test(game) ? [men[0]!.pid] : /Name Chain/.test(game) ? men.map((m) => m.pid) : pids;
+    // Whoever is meant is right: only one played already stops it.
+    const anyone = /Tic Tac Toe|Both|Spin/.test(game);
     let helped = 0;
     // (What is his everywhere is read by the shared reader itself, as before this rule; Name Chain has it from here.)
     const [column, by] = lists[game.startsWith('Name Chain') ? 0 : 1]!;
@@ -252,20 +497,22 @@ describe('a listed spelling, in every game', () => {
         // Only the list can have said it: then for the plain text too, with nobody else it could be, and of three letters.
         expect(before, at).toBeNull();
         expect(said, at).toBe(plainOf);
-        expect(ask(key, without), at).toBeNull();
+        // (Or the game knows the plain text by itself.)
+        expect([null, said], at).toContain(ask(key, without));
         expect(holders.map((m) => m.pid), at).toContain(said);
         expect(key.length, at).toBeGreaterThanOrEqual(3);
-        expect(men.filter((m) => m.pid !== said && pids.includes(m.pid) && isPartOfName(m.name, key)), at).toEqual([]);
-        if (column === 'in_place') expect(holders.filter((m) => pids.includes(m.pid)), at).toHaveLength(1);
+        expect(right, at).toContain(said);
+        if (!anyone) expect(men.filter((m) => m.pid !== said && right.includes(m.pid) && isPartOfName(m.name, key)), at).toEqual([]);
+        if (column === 'in_place' && !anyone) expect(holders.filter((m) => right.includes(m.pid)), at).toHaveLength(1);
         helped += 1;
       }
     }
-    // One hidden footballer, a pool of all: no list of right answers, so nothing is his only there.
-    if (/Clues|Career|Pass Chain/.test(game)) expect(helped).toBe(0);
+    // A pool of all: no list of right answers, so nothing is his only there.
+    if (/Pass Chain/.test(game)) expect(helped).toBe(0);
     else expect(helped).toBeGreaterThan(0);
   });
 
-  it('what a game says without a list it says with one: which one, the surname, somebody else, already used', () => {
+  it('what a game says without a list it says with one, unless the text is listed for one man of the question and no other of it is called so', () => {
     const verdicts: Record<string, (text: string, by: By) => unknown> = {
       'Pass Chain': (text, by) => resolvePassChainPlayer(pool, text, { links: (row) => pids.includes(row.id) }, by),
       'Top 10': (text) => judge(directory, pids, new Set([1]), text),
@@ -273,14 +520,23 @@ describe('a listed spelling, in every game', () => {
       'Name Chain': (text) => chain(world, new Set([pids[1]!]), 'O', text),
       'a list': (text, by) => readName(nameList(some.map((i) => ({ pid: men[i]!.pid, names: [men[i]!.name] })), { people: true }), text, by, { whole: true }),
     };
-    const nothing = (said: unknown): boolean => { const v = said as Record<string, unknown>; return v.verdict === 'unknown' || v.kind === 'unknown' || (v.row === null && v.why === null); };
     const [, inPlace] = lists[1]!;
+    let changed = 0;
     for (const [game, read] of Object.entries(verdicts)) for (const m of men) for (const plainText of [...m.name.split(' '), m.name]) for (const text of [plainText, ...spaced(plainText)]) {
+      const at = `${game} "${text}"`;
       installFootballerNames(without);
       const before = read(text, without);
       installFootballerNames(inPlace);
-      if (!nothing(before)) expect(read(text, inPlace), `${game} "${text}"`).toEqual(before);
+      const said = read(text, inPlace) as { eid?: string; index?: number };
+      if (JSON.stringify(said) === JSON.stringify(before)) continue;
+      changed += 1;
+      expect(game, at).not.toMatch(/Chain/);
+      const key = compact(normalizeAnswer(text));
+      const listedFor = men.filter((o, i) => pids.includes(o.pid) && texts(o, i).some((t) => compact(normalizeAnswer(t)) === key));
+      expect(listedFor.map((o) => o.pid), at).toEqual([said.eid ?? pids[said.index!]]);
+      expect(men.filter((o) => o !== listedFor[0] && pids.includes(o.pid) && isPartOfName(o.name, key)), at).toEqual([]);
     }
+    expect(changed).toBeGreaterThan(0);
   });
 
   it('Pass Chain asks for the surname though one of the two is used, and Name Chain keeps whom it read', () => {

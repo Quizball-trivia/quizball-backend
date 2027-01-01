@@ -149,7 +149,7 @@ const respacedCache = new WeakMap<FootballerNames, Map<string, readonly string[]
  * decide an answer, so they must not hide somebody else's name from the veto either. Every spacing (addedSpaces) of a
  * text of up to MAX_RESPACED_LETTERS letters, read together.
  */
-function respacedHolders(names: FootballerNames, text: string): readonly string[] {
+export function respacedHolders(names: FootballerNames, text: string): readonly string[] {
   const letters = [...text.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}]+/gu, '')];
   if (letters.length < 2 || letters.length > MAX_RESPACED_LETTERS) return [];
   const key = letters.join('');

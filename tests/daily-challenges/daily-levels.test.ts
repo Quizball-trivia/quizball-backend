@@ -49,6 +49,19 @@ describe('levels in the daily challenges', () => {
     expect(repo.listPublishedQuestionsByTypeAndCategories).toHaveBeenCalledWith('mcq_single', [], expect.objectContaining({ limit: 48 }));
   });
 
+  it('the switches of the countries\' own questions cost a player nothing: not a question to the database, not a random number', async () => {
+    const { forgetLocalSwitch, localQuestionsOn } = await import('../../src/modules/daily-challenges/local-questions.js');
+    forgetLocalSwitch();
+    await set(1);
+    readLevels.mockClear();
+    const random = vi.mocked(Math.random);
+    const drawn = async (guest: boolean) => { random.mockClear(); await set(7, guest); return random.mock.calls.length; };
+    // A guest's draw has no such step in it at all.
+    expect(await drawn(false)).toBe(await drawn(true));
+    expect(readLevels).not.toHaveBeenCalled();
+    expect(localQuestionsOn('moneyDrop')).toBe(false);
+  });
+
   it('gives a member more of what their country is set to more of, out of a wider sample, and keeps the difficulties', async () => {
     const usual = await cups();
     marketMixService.forget();

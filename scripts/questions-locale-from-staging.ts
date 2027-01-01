@@ -91,6 +91,8 @@ async function main() {
     snapshot(`questions-${LOCALE}`, before);
     try {
       const done = await writeTx(prod, async (tx) => {
+        // Before any question: Kick Off's copies change with their questions under this lock, and every checker takes it first.
+        await tx`SELECT pg_advisory_xact_lock(hashtext('zone_match:publish'))`;
         // Both rows of each question are locked first and checked under the lock, so an edit that commits while this
         // chunk waits is never overwritten (an UPDATE that only re-checks its own WHERE would not see it).
         const locked = await tx<Array<{ id: string; updated_at: string; payload_h: string }>>`

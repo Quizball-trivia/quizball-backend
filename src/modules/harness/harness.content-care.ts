@@ -5,7 +5,7 @@ import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { gptSample } from './harness.gpt-sample.js';
 import { hasShowDrafts } from '../practice-questions/practice-questions.js';
-import { CHECKER_FAMILY, kickOffPoolId, kickOffStatPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
+import { CHECKER_FAMILY, isBankCopy, kickOffPoolId, kickOffStatPoolId, contentHash, englishHash, evidenceUrl, heldElsewhere, loadable, modelFamily, type CheckVerdict, ZONE_OFF_PER_DAY, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 export { modelFamily };
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -90,7 +90,7 @@ const VERDICTS = new Set(['ok', 'wrong', 'ambiguous', 'stale', 'off_category', '
 const LETTERS = 'ABCD';
 
 /** `value`: our number, for a number question; the checkers are not shown it and work out their own. */
-export interface Asked { id: string; hash: string; doubted?: boolean; /** Read by a second Claude last time, asked again because GPT has room. */ again?: boolean; order: number[] | null; correctIndex: number | null; value?: number | null; precision?: number | null; candidate?: { difficulty: string; fingerprint: string; payload: Record<string, unknown>; tag?: 'mcq' | 'stat'; written?: boolean; bankId?: string; pooled?: boolean } }
+export interface Asked { id: string; hash: string; doubted?: boolean; /** Read by a second Claude last time, asked again because GPT has room. */ again?: boolean; /** Asked before others because it reads differently from its question in the bank (harness.kick-off-copies.ts). */ listed?: boolean; order: number[] | null; correctIndex: number | null; value?: number | null; precision?: number | null; candidate?: { difficulty: string; fingerprint: string; payload: Record<string, unknown>; tag?: 'mcq' | 'stat'; written?: boolean; bankId?: string; pooled?: boolean } }
 export interface Answer { id: string; answer: string | null; value?: number | null; verdict: string; how: string; note: string | null; url: string | null; translations?: Array<{ lang: string; problem: string }> | null }
 export interface Judged { verdict: CheckVerdict; how: 'known' | 'web' | 'unsure'; note: string | null; url: string | null }
 
@@ -173,24 +173,63 @@ export function decide(judged: ReadonlyArray<{ checker: string; verdict: CheckVe
   return new Set(now).size >= 2 ? 'switchedOff' : 'secondLook';
 }
 
-export interface Trouble { hold: boolean; why: string }
+/** Pure: drawn as they come, so the answers to it say something about the checkers. */
+const drawn = (a: Asked): boolean => !a.candidate && !a.doubted && !a.listed;
+/** `hold`: the check switches itself off until a person has looked. `careful`: the round counts, but nothing goes off in it. Neither: the round does not count. */
+export interface Trouble { hold: boolean; careful?: boolean; why: string }
+type Settled = ReadonlyArray<{ outcome: Outcome; judged: ReadonlyArray<{ checker: string } & Judged> }>;
+/** What a round's ordinary questions said about its checkers, kept with the round. */
+export interface Score { of: number; off: number; against: Record<string, number> }
+export const scoreOf = (live: Settled): Score => ({
+  of: live.length, off: live.filter((r) => r.outcome === 'switchedOff').length,
+  against: Object.fromEntries((live[0]?.judged ?? []).map(({ checker }) => [checker, live.filter((r) => r.judged.some((j) => j.checker === checker && objects(j.verdict))).length])),
+});
+/** This share of one round is a broken checker without looking at others. */
+const PLAINLY_BROKEN = 0.6;
+/** From so many questions on a share above TOO_MANY is the checker, not a few bad questions that came together (questions of one batch share their faults). */
+const ENOUGH_TO_HOLD = 16;
+/** So many earlier rounds are counted with this one. */
+export const ROUNDS_BEFORE = 2;
 /**
- * Pure: whether a round's answers look like a broken checker rather than bad questions; then nothing is changed.
- * `hold`: the check also switches itself off until a person has looked. Otherwise the round just does not count.
+ * Pure: whether a round's answers look like a broken checker rather than bad questions. `before`: the scores of the last
+ * rounds, since the check was switched on; they only weigh in when this round is over TOO_MANY itself (a good round ends it).
  */
-export function trouble(live: ReadonlyArray<{ outcome: Outcome; judged: ReadonlyArray<{ checker: string } & Judged> }>, skipped: number): Trouble | null {
+export function trouble(live: Settled, skipped: number, before: readonly Score[] = []): Trouble | null {
   const size = live.length + skipped;
   if (skipped > 0 && skipped / size > TOO_MANY) return { hold: false, why: `${skipped} of ${size} questions were left unanswered by a checker` };
-  if (live.length < ENOUGH_TO_JUDGE) return null;
-  const off = live.filter((r) => r.outcome === 'switchedOff').length;
-  if (off / live.length > TOO_MANY) return { hold: true, why: `${off} of ${live.length} live questions would have been switched off at once` };
-  for (const { checker } of live[0]!.judged) {
-    const of = live.map((r) => r.judged.find((j) => j.checker === checker)!.verdict);
-    const against = of.filter(objects).length; const unsure = of.filter((v) => v === 'unsure').length;
-    if (against / live.length > TOO_MANY) return { hold: true, why: `one checker (${checker}) objected to ${against} of ${live.length} live questions` };
-    if (unsure / live.length > 0.5) return { hold: false, why: `one checker (${checker}) could not confirm ${unsure} of ${live.length} questions` };
+  const now = scoreOf(live);
+  if (live.length < ENOUGH_TO_JUDGE) {
+    // Too few to call anybody broken, but a checker that objects to most of them does not decide about new questions either.
+    const [checker, n] = Object.entries(now.against).sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+    if (n < 2 || n / now.of <= TOO_MANY) return null;
+    const all = [now, ...before]; const of = all.reduce((m, s) => m + s.of, 0); const sum = all.reduce((m, s) => m + (s.against[checker] ?? 0), 0);
+    return of >= ENOUGH_TO_HOLD && sum / of > TOO_MANY ? { hold: true, why: `one checker (${checker}) objected to ${sum} of ${of} live questions` }
+      : { hold: false, careful: true, why: `one checker (${checker}) objected to ${n} of only ${now.of} live questions` };
   }
-  return null;
+  const all = [now, ...before];
+  const of = all.reduce((n, s) => n + s.of, 0);
+  const found: Trouble[] = [];
+  const weigh = (count: (s: Score) => number, say: (n: number, of: number) => string) => {
+    const here = count(now); const sum = all.reduce((n, s) => n + count(s), 0);
+    if (here / now.of <= TOO_MANY) return;
+    if (here / now.of >= PLAINLY_BROKEN) found.push({ hold: true, why: say(here, now.of) });
+    else if (of >= ENOUGH_TO_HOLD && sum / of > TOO_MANY) found.push({ hold: true, why: say(sum, of) });
+    else found.push({ hold: false, careful: true, why: say(here, now.of) });
+  };
+  weigh((s) => s.off, (n, m) => `${n} of ${m} live questions would have been switched off`);
+  for (const { checker } of live[0]!.judged) {
+    weigh((s) => s.against[checker] ?? 0, (n, m) => `one checker (${checker}) objected to ${n} of ${m} live questions`);
+    const unsure = live.filter((r) => r.judged.find((j) => j.checker === checker)!.verdict === 'unsure').length;
+    if (unsure / live.length > 0.5) found.push({ hold: false, why: `one checker (${checker}) could not confirm ${unsure} of ${live.length} questions` });
+  }
+  return found.find((t) => t.hold) ?? found.find((t) => !t.careful) ?? found[0] ?? null;
+}
+/** The scores of the last rounds that counted, since the check was last switched on. */
+export async function scoresBefore(tx: Db, game: string): Promise<Score[]> {
+  const rows = await tx<Array<{ score: Score }>>`
+    SELECT result->'score' AS score FROM harness.content_rounds WHERE game = ${game} AND status = 'done' AND result ? 'score'
+       AND created_at >= (SELECT updated_at FROM harness.policies WHERE key = ${`content_check.${game}.on`}) ORDER BY number DESC LIMIT ${ROUNDS_BEFORE}`;
+  return rows.map((r) => r.score);
 }
 
 /**
@@ -575,7 +614,7 @@ async function stillInBank(db: Db, bankId: string, category: Record<string, unkn
 }
 
 const DAILY = CHECKERS.map((c) => c.checker);
-interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?: boolean; again?: boolean }
+interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?: boolean; again?: boolean; listed?: boolean }
 
 /** Each live question's review hash, by the md5 of its stored payload: only a changed row is read again. */
 const hashCache = new Map<string, { md5: string; hash: string }>();
@@ -597,6 +636,24 @@ export async function kickOffChecked(db: Db): Promise<Map<string, Date>> {
   const rows = await db<Array<{ item_id: string; content_hash: string; at: Date }>>`
     SELECT item_id, content_hash, max(checked_at) AS at FROM content_checks WHERE game = ${GAME} AND checker = ANY(${DAILY}::text[]) GROUP BY 1, 2`;
   return new Map(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).sort((a, b) => a.at.getTime() - b.at.getTime()).map((r) => [r.item_id, r.at]));
+}
+
+/**
+ * Copies that read differently from their question in the bank, not read by both checkers since that was found: so many a day
+ * are asked before others: a right answer that reads differently first, then the other English ones. Nobody corrects them here: the checkers read the copy as it is.
+ */
+async function listedCopies(db: Db, hashes: ReadonlyMap<string, string>): Promise<Set<string>> {
+  const settings = new Map((await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('copies.mode', 'copies.checks_per_day')`).map((p) => [p.key, p.value]));
+  if (settings.get('copies.mode') !== 'on') return new Set();
+  const [{ n }] = await db<[{ n: number }]>`SELECT count(*)::int AS n FROM harness.content_rounds r, jsonb_array_elements(r.asked) a WHERE r.game = ${GAME} AND a->'listed' = 'true'::jsonb
+    AND r.created_at > now() - interval '2 days' AND (r.created_at AT TIME ZONE 'Asia/Tbilisi')::date = (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
+  const left = Number(settings.get('copies.checks_per_day') ?? 0) - n;
+  if (left <= 0) return new Set();
+  const rows = await db<Array<{ item_id: string; content_hash: string }>>`
+    SELECT c.item_id, c.content_hash FROM harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled
+     WHERE (c.found IN ('wording', 'texts', 'unclear') OR c.ask) AND (SELECT count(*) FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = c.item_id AND k.checker = ANY(${DAILY}::text[]) AND k.content_hash = c.content_hash AND k.checked_at >= c.found_at) < ${CHECKERS.length}
+     ORDER BY c.ask DESC, c.found = 'wording' DESC, 'en' = ANY(c.languages) DESC, c.found_at, c.item_id LIMIT ${left}`;
+  return new Set(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).map((r) => r.item_id));
 }
 
 /**
@@ -632,14 +689,18 @@ async function liveQuestions(db: Db, wanted: number): Promise<LiveRow[]> {
   // RECHECKS_PER_ROUND always (the round kept those places for them), more only while enough others are left.
   const most = Math.max(Math.min(RECHECKS_PER_ROUND, wanted), wanted - ENOUGH_TO_JUDGE);
   const doubted = ranked.filter((r) => r.objected).slice(0, most);
-  const picked = [...doubted, ...ranked.filter((r) => !r.objected)];
+  // Those on the list are picked too, not drawn: they share the places of the doubted ones.
+  const onList = await listedCopies(db, hashes);
+  const listed = ranked.filter((r) => !r.objected && onList.has(r.id)).slice(0, most - doubted.length);
+  const isListed = new Set(listed.map((r) => r.id));
+  const picked = [...doubted, ...listed, ...ranked.filter((r) => !r.objected && !isListed.has(r.id))];
   const isDoubted = new Set(doubted.map((r) => r.id));
   // Read again as they are now: one switched off or changed since the hashes were taken is left for another day.
   const ids = picked.slice(0, wanted * 2).map((r) => r.id);
   const rows = (await db<Array<LiveRow & { enabled: boolean }>>`SELECT item_id, payload, enabled FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${ids}::text[])`)
     .filter((r) => r.enabled && contentHash(r.payload) === hashes.get(r.item_id));
   const order = new Map(ids.map((id, i) => [id, i]));
-  return rows.sort((a, b) => order.get(a.item_id)! - order.get(b.item_id)!).slice(0, wanted).map(({ item_id, payload }) => ({ item_id, payload, doubted: isDoubted.has(item_id), again: again.has(item_id) }));
+  return rows.sort((a, b) => order.get(a.item_id)! - order.get(b.item_id)!).slice(0, wanted).map(({ item_id, payload }) => ({ item_id, payload, doubted: isDoubted.has(item_id), again: again.has(item_id), listed: isListed.has(item_id) }));
 }
 
 // ── a round ────────────────────────────────────────────────────────────────
@@ -700,7 +761,7 @@ async function startRound(): Promise<boolean> {
     const asked: Asked[] = [
       ...live.map((r) => {
         const mcq = Array.isArray(r.payload.options);
-        return { id: r.item_id, hash: contentHash(r.payload), doubted: r.doubted ?? false, ...(r.again ? { again: true } : {}), order: mcq ? optionOrder(r.item_id, salt) : null, correctIndex: mcq ? Number(r.payload.correctIndex) : null, value: mcq ? null : Number(r.payload.value), precision: mcq ? null : Number(r.payload.precision ?? 0) };
+        return { id: r.item_id, hash: contentHash(r.payload), doubted: r.doubted ?? false, ...(r.again ? { again: true } : {}), ...(r.listed ? { listed: true } : {}), order: mcq ? optionOrder(r.item_id, salt) : null, correctIndex: mcq ? Number(r.payload.correctIndex) : null, value: mcq ? null : Number(r.payload.value), precision: mcq ? null : Number(r.payload.precision ?? 0) };
       }),
       ...fresh.map((a) => ({ ...a, order: a.candidate!.tag === 'stat' ? null : optionOrder(a.id, salt) })),
     ];
@@ -764,6 +825,13 @@ export async function warnThin(tx: Db, off: readonly string[]): Promise<void> {
   }
 }
 
+/** Those of these Kick Off copies whose question is not in the games now, or not in the bank any more. (A copy's id is made from its question's: the ids of the bank are read once, for all of them.) */
+async function questionsOff(tx: Db, copies: ReadonlyArray<{ id: string; payload: Record<string, unknown> }>): Promise<Set<string>> {
+  const rows = await tx<Array<{ item_id: string; status: string }>>`SELECT m.item_id, m.status FROM (SELECT status, unnest(ARRAY[${kickOffPoolId(sql`id`)}, ${kickOffStatPoolId(sql`id`)}]) AS item_id FROM questions) m WHERE m.item_id = ANY(${copies.map((c) => c.id)}::text[])`;
+  const status = new Map(rows.map((r) => [r.item_id, r.status]));
+  return new Set(copies.filter((c) => (status.get(c.id) ?? (isBankCopy(c.id, c.payload) ? 'deleted' : 'published')) !== 'published').map((c) => c.id));
+}
+
 /** Compares both checkers' answers with ours and carries out what follows, all of it or none. */
 async function settle(round: Round): Promise<void> {
   await sql.begin(async (t) => {
@@ -798,7 +866,7 @@ async function settle(round: Round): Promise<void> {
     const now = new Map(round.asked.map((a) => [a.id, before.filter((b) => b.item_id === a.id && b.content_hash === a.hash)]));
     const by = answers.map((a) => ({ checker: a.checker, model: a.model, of: new Map(a.items.map((i) => [i.id, i])) }));
     let skipped = 0;
-    const results = round.asked.flatMap((asked) => {
+    let results = round.asked.flatMap((asked) => {
       const row = pool.get(asked.id);
       // Switched off, rewritten or added by someone while it was being checked: the answers are about something else.
       // Switched on by a person meanwhile: theirs is the last word.
@@ -806,15 +874,20 @@ async function settle(round: Round): Promise<void> {
       if (asked.candidate?.pooled ? !row || row.enabled || contentHash(row.payload) !== asked.hash || now.get(asked.id)!.some((b) => b.checker === 'person')
         : asked.candidate ? row : !row?.enabled || contentHash(row.payload) !== asked.hash || now.get(asked.id)!.some((b) => b.checker === 'person')) return [];
       // Left out by a checker: not an opinion. It comes up again.
-      if (by.some((b) => !b.of.has(asked.id))) { if (!asked.candidate && !asked.doubted) skipped += 1; return []; }
+      if (by.some((b) => !b.of.has(asked.id))) { if (drawn(asked)) skipped += 1; return []; }
       const judged = by.map((b) => ({ checker: b.checker, model: b.model, ...judgeWithEvidence(asked, b.of.get(asked.id)) }));
       return [{ asked, judged, outcome: decide(judged, { candidate: Boolean(asked.candidate) }), turnedDownWhy: undefined as string | undefined }];
     });
     const count = (o: Outcome) => results.filter((r) => r.outcome === o).length;
     const tally = () => ({ confirmed: count('confirmed'), switchedOff: count('switchedOff'), secondLook: count('secondLook'), added: count('added'), turnedDown: count('turnedDown') });
     // Judged by the live questions drawn as they come, not the doubted ones asked again on purpose.
-    const bad = trouble(results.filter((r) => !r.asked.candidate && !r.asked.doubted), skipped);
-    if (bad) {
+    const ordinary = results.filter((r) => drawn(r.asked));
+    // A second Claude in Codex's place says nothing about Codex: such a round is judged alone and not kept for later ones.
+    const score = standsIn(answers) ? undefined : scoreOf(ordinary);
+    const bad = trouble(ordinary, skipped, score ? await scoresBefore(tx, GAME) : []);
+    // Many objections, too few to say whose fault: nothing goes off, and no new question is decided by it. Those come up again.
+    if (bad?.careful) results = results.filter((r) => !r.asked.candidate);
+    else if (bad) {
       if (bad.hold) await tx`UPDATE harness.policies SET value = 'false'::jsonb, updated_at = now() WHERE key = ${`content_check.${GAME}.on`}`;
       return giveUp(tx, round, bad.hold ? `${bad.why}. Nothing was changed and the daily check was switched off: look at the checkers first` : bad.why, bad.hold ? 'held' : 'failed', tally());
     }
@@ -823,7 +896,7 @@ async function settle(round: Round): Promise<void> {
          AND (at AT TIME ZONE 'Asia/Tbilisi')::date = (now() AT TIME ZONE 'Asia/Tbilisi')::date`;
     for (const r of results.filter((x) => x.outcome === 'switchedOff').slice(Math.max(0, OFF_PER_DAY - offToday))) r.outcome = 'secondLook';
     // Too few questions drawn as they come to tell a checker gone wrong from bad questions: nothing goes off this round.
-    if (results.filter((r) => !r.asked.candidate && !r.asked.doubted).length < ENOUGH_TO_JUDGE) {
+    if (bad?.careful || ordinary.length < ENOUGH_TO_JUDGE) {
       for (const r of results) if (r.outcome === 'switchedOff') r.outcome = 'secondLook';
     }
     // A second Claude neither takes a live question off nor takes back what Codex said against it.
@@ -852,6 +925,7 @@ async function settle(round: Round): Promise<void> {
     };
     const POOR = 'The quality judge does not call it good as it reads now';
     let writerLeft: boolean | undefined;
+    let offInBank: Set<string> | undefined;
     for (const r of results) {
       // Turned down for its quality alone: no check is kept, so a better judgement later brings it back.
       const poor = r.outcome === 'added' && !goodEnough(r.asked);
@@ -881,9 +955,8 @@ async function settle(round: Round): Promise<void> {
           AND (checker = 'person' OR verdict NOT IN ('ok', 'unsure')) AND NOT (checker = ANY(${[...DAILY]}::text[]))`;
         const [twin] = await tx`SELECT 1 FROM room_pool WHERE game = ${GAME} AND enabled AND item_id <> ${r.asked.id}
           AND zone_prompt_key(payload->'prompt'->>'en') = zone_prompt_key(${String((r.asked.candidate.payload.prompt as Record<string, unknown> | undefined)?.en ?? '')})`;
-        // Its question was taken off meanwhile, by a person or the Question Checker: a load of the pool may have put the copy on the list again.
-        const [off] = await tx`SELECT 1 FROM harness.question_watch w JOIN questions q ON q.id = w.question_id WHERE w.off_at IS NOT NULL AND q.status = 'archived' AND ${r.asked.id} IN (${kickOffPoolId(sql`w.question_id`)}, ${kickOffStatPoolId(sql`w.question_id`)})`;
-        if (off) r.turnedDownWhy = 'Its question was taken out of the games';
+        // Its question is off, whoever took it off: a load of the pool may have put the copy on the list again.
+        if ((offInBank ??= await questionsOff(tx, results.flatMap((x) => (x.asked.candidate?.pooled ? [{ id: x.asked.id, payload: x.asked.candidate.payload }] : [])))).has(r.asked.id)) r.turnedDownWhy = 'Its question was taken out of the games';
         else if (!waiting) r.turnedDownWhy = 'No longer waiting for the daily check (taken out of the pool load, or decided by a person)';
         else if (held.has(r.asked.id)) r.turnedDownWhy = HELD;
         else if (objected) r.turnedDownWhy = 'A reviewer objected to it meanwhile';
@@ -914,7 +987,7 @@ async function settle(round: Round): Promise<void> {
       // Asked once per version: decided either way, it is off the list (its checks say why).
       if (r.asked.candidate?.pooled) await tx`DELETE FROM content_pending WHERE game = ${GAME} AND item_id = ${r.asked.id} AND content_hash = ${r.asked.hash}`;
     }
-    const result = tally();
+    const result = { ...tally(), ...(score ? { score } : {}), ...(bad ? { careful: bad.why } : {}) };
     await warnThin(tx, results.filter((r) => r.outcome === 'switchedOff').map((r) => r.asked.id));
     await tx`UPDATE harness.content_rounds SET status = 'done', result = ${sql.json(result as never)}, finished_at = now() WHERE id = ${round.id}`;
     await releaseWritten(tx, round);

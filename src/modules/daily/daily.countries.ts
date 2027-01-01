@@ -27,7 +27,8 @@ export const countryScope = (game: string, market: string): DailyScopes => ({ ru
 export const WORLD_SCOPE: DailyScopes = { runs: { market: WORLD } };
 
 interface StoredDay { day: string; market: string; number: number; contentVersion: number; content: unknown; out: boolean }
-interface CountryDays<Day> { all: Map<string, Day>; open: Set<string> }
+/** `apart`: the dates on which a country's day and the world's, as this server knows the two, do not belong together. */
+interface CountryDays<Day> { all: Map<string, Day>; open: Set<string>; apart: Set<string> }
 export type CountryIndex<Day> = ReadonlyMap<string, CountryDays<Day>>;
 
 export interface Chooser {
@@ -37,6 +38,8 @@ export interface Chooser {
   home: () => string | null;
   /** The country a shared link names (WORLD_NAME: the world's day). */
   asked?: string;
+  /** What is chosen is written in a run and holds for the whole day. */
+  forRun?: true;
 }
 
 /** A country's day as it is played. `open`: somebody may start it; else only who has begun it goes on. */
@@ -50,6 +53,8 @@ export interface CountryDailyConfig<Stored, World, Day, Service> {
   index: (row: { day: string; number: number; contentVersion: number; content: unknown }) => Stored | null;
   /** The world's days: a country has one of its own only beside the world's of the same date. */
   worldDays: () => Promise<ReadonlyMap<string, World>>;
+  /** The next `worldDays` asks the database. For a game whose countries' days hang on the world's (`compose`). */
+  worldStale?: () => void;
   /**
    * The country's day beside the world's of that date (undefined: there is none). Null: it cannot be played as the two are known here;
    * the countries' days are then read once more, for this server's copy may be older than its copy of the world's.
@@ -108,6 +113,9 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
     return day && { market: row.market, date, out: row.out, day };
   }, { refreshMs: config.refreshMs, now: () => Date.now(), log: logger, label: config.label });
 
+  /** The next question reads both copies again, for either of the two can be the older one. */
+  const reread = (): void => { store.invalidate(); config.worldStale?.(); };
+
   let sorted: { from: unknown; beside: unknown; index: CountryIndex<Day> } | null = null;
   /** The days by country. What a run needs, so days that were taken out are in it. */
   async function strictIndex(again = false): Promise<CountryIndex<Day>> {
@@ -117,11 +125,11 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
     for (const { market, date, out, day } of rows.values()) {
       const made = config.compose(day, world.get(date));
       if (!made && !again) { store.invalidate(); return strictIndex(true); }
-      if (!made) continue;
       let own = index.get(market);
-      if (!own) index.set(market, own = { all: new Map(), open: new Set() });
-      own.all.set(date, made.day);
-      if (!out && made.open && world.has(date)) own.open.add(date);
+      if (!own) index.set(market, own = { all: new Map(), open: new Set(), apart: new Set() });
+      if (made) own.all.set(date, made.day);
+      if (out || !world.has(date)) continue;
+      (made?.open ? own.open : own.apart).add(date);
     }
     sorted = { from: rows, beside: world, index };
     return index;
@@ -139,7 +147,7 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
     if (!service) {
       services.set(market, service = config.service(market, {
         get: async () => (await strictIndex()).get(market)?.all ?? NO_DAYS,
-        stale: () => store.invalidate(),
+        stale: reread,
       }));
     }
     return service;
@@ -191,10 +199,15 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
     const has = who.player && await begun(who.player, who.day);
     return has !== null ? { market: has, looked: true, begun: true } : { market: await among(markets, who), looked: true, begun: false };
   }
-  async function among(markets: ReadonlySet<string>, { player, day, home: homeOf, asked }: Chooser): Promise<string> {
+  async function among(markets: ReadonlySet<string>, { player, day, home: homeOf, asked, forRun }: Chooser): Promise<string> {
     if (asked === WORLD_NAME) return WORLD;
     const home = homeOf();
-    const days = await index();
+    let days = await index();
+    // One of the two copies can be older than the other. Nobody gets the world's day for a whole day because of that: both are read again first.
+    if (forRun && [asked, home].some((m) => m && markets.has(m) && days.get(m)?.apart.has(day))) {
+      reread();
+      days = await index();
+    }
     const open = (market: string | null | undefined): market is string => !!market && markets.has(market) && days.get(market)?.open.has(day) === true;
     const market = open(asked) ? asked : open(home) ? home : null;
     if (!market) return WORLD;
@@ -256,7 +269,7 @@ export function createCountryDaily<Stored, World, Day, Service>(config: CountryD
       if (markets.size === 0) return [];
       return [...await index()].flatMap(([market, own]) => (markets.has(market) ? dates.filter((d) => own.open.has(d)).map((d) => own.all.get(d)!) : []));
     },
-    refresh: () => store.invalidate(),
+    refresh: reread,
     /** The countries with a run whose clock is open: what a sweep looks after. Read from the runs, whatever is switched on and whoever started them. */
     async swept(): Promise<string[]> {
       if (!(await everHad())) return [];
@@ -302,7 +315,7 @@ export function countryFront<Run extends { run: { id: string } }, Table extends 
         if (!(await madeAnew(market, error))) throw error;
         return once(market);
       });
-      const chosen = await days.decide({ player, day, home, asked: country });
+      const chosen = await days.decide({ player, day, home, asked: country, forRun: true });
       const market = chosen.market === WORLD || chosen.begun || await days.mayBegin() ? chosen.market : WORLD;
       try {
         return await go(market);

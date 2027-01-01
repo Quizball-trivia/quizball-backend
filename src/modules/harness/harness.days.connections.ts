@@ -7,8 +7,9 @@ import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxTier } from
 import { careerOver, careers, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, refName } from './harness.days.places.js';
 import {
-  answerSet, clues, daysApart, footballers, foldText, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, seeded, standing, text12, type Clue, type DayMaker, type Held, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
+  answerSet, clues, daysApart, footballers, foldText, isPlayerId, LANGS, mergeClubs, newestRelease, pacer, restClash, seeded, standing, text12, type Clue, type DayMaker, type Held, type Footballer, type JudgedItem, type Lang, type MadeDay, type Text12,
 } from './harness.days.facts.js';
+import type { Unfit } from './harness.wishes.days.js';
 import { TROPHIES } from './harness.days.oddone.js';
 
 // Connections days, made by HQ. A board is sixteen footballers in four groups: national teams, clubs, a trophy or a
@@ -401,7 +402,18 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   return { wrong: out, unseen };
 }
 
+/** The footballers of the stored boards, by id and by name, and each under his link, as the maker looks at them. */
+async function unfit(tx: Db): Promise<Unfit> {
+  const rows = await tx<Array<{ day: string; pid: string; name: string; link: string }>>`SELECT DISTINCT day::text AS day, player_id AS pid, player_name AS name, link_key AS link FROM conexiones_ledger WHERE side = 'daily' AND day IS NOT NULL`;
+  const [least, best] = [RESTS.at(-1)!, RESTS[0]!];
+  // Under the same link only the least rest is asked for: the best of it, 240 days, would outweigh everything else.
+  return restClash(rows.flatMap((r) => [`id:${r.pid}`, `name:${r.name}`].flatMap((who) => [{ day: r.day, key: who, never: least.player, rest: best.player }, { day: r.day, key: `${who}|${r.link}`, never: least.sameLink, rest: least.sameLink }])));
+}
+
 export const CONEXIONES: DayMaker = {
-  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems, wrongNow,
+  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems, wrongNow, unfit,
   stored: (tx, row) => writeConexionesLedger(tx as never, 'daily', [{ board: (row.content as DayBoard).board, day: row.day }]),
+  moved: async (tx, from, to) => {
+    await tx`UPDATE conexiones_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'daily' AND day IN (${from}::date, ${to}::date)`;
+  },
 };

@@ -27,6 +27,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
   countdown: { type: 'countdown_list', prompt: said(`Clubs of ${mark}`), answer_groups: [{ id: 'a', display: said('Orvel'), accepted_answers: ['orvel'] }, { id: 'b', display: said('Tarnwick'), accepted_answers: ['tarnwick'] }] },
 }[game]);
 const DAY = 86_400_000;
+const PICTURE = { image: { url: 'https://example.invalid/tarnwick.png', width: 640, height: 480 } };
 
 (TEST_DB ? describe : describe.skip)('players without an account in the solo games of their country', () => {
   let sql: typeof import('../../src/db/index.js').sql;
@@ -65,13 +66,15 @@ const DAY = 86_400_000;
   /** As if it had been written down two days ago, for today. */
   const madeInTime = async () => { maker.forgetTried(); await maker.makeGuestDays(new Date(Date.now() - 2 * DAY)); await read(); };
   const row = async (game: Game, country: string, add = 0) => (await sql<Array<{ questions: string[] }>>`SELECT questions FROM harness.guest_days WHERE game = ${game} AND country = ${country} AND day = ${days.utcDay(new Date(), add)}`)[0]?.questions;
-  type Kept = { id: string; desk?: boolean; country?: string; spare?: { id: string } };
+  type Kept = { id: string; correctAnswerIndex?: number; desk?: boolean; country?: string; spare?: { id: string } };
   type View = { id: string; version: number; state: string; items: Array<Record<string, unknown> | null>; result: unknown; itemCount: number };
   const kept = async (id: string) => (await sql<Array<{ items: Kept[] }>>`SELECT items FROM daily_challenge_attempts WHERE id = ${id}`)[0]!.items;
   const start = async (game: Game, guestId: string, code: string | null = 'GE', locale = 'ka') => {
     const country = days.guestCountryFor(game, code);
     return ((await attempts.start({ kind: 'guest', guestId, ...(country && { country }) }, game, locale)) as { attempt: View }).attempt;
   };
+  /** Gets past a question. In Money Drop a question without a bet ends the run: there everything goes on the right answer. */
+  const pass = (game: Game, item: Kept) => (game === 'moneyDrop' ? { type: 'bet', auto: false, allocations: [0, 1, 2, 3].map((i) => (i === item.correctAnswerIndex ? GAMES.moneyDrop.settings.startingMoney : 0)) } : { type: 'timeout' });
   const idsOf = async (view: View) => (await kept(view.id)).map((x) => x.id);
 
   beforeAll(async () => {
@@ -86,6 +89,18 @@ const DAY = 86_400_000;
     await sql`INSERT INTO categories (id, slug, name, is_active) VALUES (${category}, 'tarnwick-guests', '{"en": "Tarnwick"}', true)`;
     for (const g of ALL) await sql`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES (${g}, true, ${sql.json(GAMES[g].settings as never)}) ON CONFLICT (challenge_type) DO UPDATE SET is_active = true, settings = EXCLUDED.settings`;
   });
+  // The sets are of days, and the day ends at midnight UTC (04:00 Georgia), here and in the database: no test may begin right before it.
+  const NEEDS = 45_000;
+  beforeEach(async () => {
+    const left = DAY - (Date.now() % DAY);
+    if (left < NEEDS) await new Promise((done) => setTimeout(done, left + 500));
+  }, NEEDS + 10_000);
+  /** Does `work` as if it were `ms` ago; the day of everything after it stays today's. */
+  const ago = async (ms: number, work: () => unknown) => {
+    const real = Date.now.bind(Date);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => real() - ms);
+    try { await work(); } finally { clock.mockRestore(); }
+  };
   beforeEach(async () => {
     await sql`DELETE FROM harness.guest_days`; await sql`DELETE FROM daily_challenge_attempts`; await sql`DELETE FROM daily_home_items`; await sql`DELETE FROM daily_challenge_served_questions`; await sql`DELETE FROM question_payloads`; await sql`DELETE FROM questions`;
     await wipe(sql); await open(sql);
@@ -139,6 +154,25 @@ const DAY = 86_400_000;
       expect(reserve.reservedNow(game).size).toBe(0);
     }, 30_000);
 
+    it('a set that is written down keeps its own number of questions, whether the game is set to more or to fewer since', async () => {
+      await home(game);
+      await allOn(1, [game]); await madeInTime();
+      const written = (await row(game, 'ge'))!;
+      const key = { moneyDrop: 'questionCount', careerPath: 'questionCount', missingXi: 'squadCount', countdown: 'roundCount' }[game];
+      try {
+        for (const by of [1, -1]) {
+          await sql`UPDATE daily_challenge_configs SET settings = ${sql.json({ ...GAMES[game].settings, [key]: GAMES[game].count + by } as never)} WHERE challenge_type = ${game}`;
+          daily.forgetGuestCountrySets();
+          const view = await start(game, await guest());
+          expect([view.itemCount, await idsOf(view)], String(by)).toEqual([GAMES[game].count, written]);
+          expect(((await daily.getGuestCountrySession('ge', game, 'ka')) as unknown as Record<string, unknown>)[key]).toBe(GAMES[game].count);
+        }
+        // Nor does a country's set that is written later: it has as many as the world's part it is made of.
+        await sql`DELETE FROM harness.guest_days WHERE country = 'ge'`; await read(); await madeInTime();
+        expect(await row(game, 'ge')).toHaveLength(GAMES[game].count);
+      } finally { await sql`UPDATE daily_challenge_configs SET settings = ${sql.json(GAMES[game].settings as never)} WHERE challenge_type = ${game}`; }
+    });
+
     it('is played to its end without coins, a rank, a streak or a record of a member', async () => {
       await home(game);
       rewards.setRewardsEnabledForTests(true);
@@ -168,17 +202,19 @@ const DAY = 86_400_000;
       ['of a country that is switched off', false, () => set('local-content.market.ge.on', false)],
       ['of a day after guests were switched off', false, () => set('local-content.guests', false)],
     ] as Array<[string, boolean, (id: string) => Promise<unknown>]>)('begun, and then its question is %s: another one comes %s', async (_what, gives, change) => {
-      const own = await home(game);
+      // Not the first one: Money Drop goes from easy to hard.
+      const own = await home(game, 'ge', 'medium');
       await allOn(1, [game]); await madeInTime();
       const me = await guest();
       const { id } = await start(game, me);
       const items = await kept(id);
       const at = items.findIndex((x) => x.desk);
+      if (game === 'moneyDrop') expect(at).toBeGreaterThan(0);
       await change(own);
       let view: View | undefined;
       for (let i = 0; i <= at; i += 1) {
         view = (await attempts.open({ kind: 'guest', guestId: me }, id, i)).attempt as unknown as View;
-        if (i < at) await attempts.act({ kind: 'guest', guestId: me }, id, { index: i, version: view.version, action: { type: 'timeout' } });
+        if (i < at) expect((await attempts.act({ kind: 'guest', guestId: me }, id, { index: i, version: view.version, action: pass(game, items[i]!) })).attempt).toMatchObject({ state: 'playing' });
       }
       expect((await kept(id))[at]!.id).toBe(gives ? items[at]!.spare!.id : own);
       expect(JSON.stringify(view)).not.toMatch(/"desk"|"spare"|"country"/);
@@ -211,7 +247,10 @@ const DAY = 86_400_000;
     await word(own, 'moneyDrop', 'good'); await read();
     expect(days.guestCountryFor('moneyDrop', 'GE')).toBe('ge');
     // A server that could not read it for a while closes it too.
-    expect(days.guestCountryFor('moneyDrop', 'GE', new Date(Date.now() + 2 * 60_000))).toBeUndefined();
+    await ago(2 * 60_000, read);
+    expect(days.guestCountryFor('moneyDrop', 'GE')).toBeUndefined();
+    await read();
+    expect(days.guestCountryFor('moneyDrop', 'GE')).toBe('ge');
   });
 
   it('what guests have never comes back to a member, however little is left to choose from', async () => {
@@ -223,13 +262,30 @@ const DAY = 86_400_000;
     await read(); await deals();
     // Before the first reading, and when the last one is more than ten minutes ago.
     switches.forgetLocalSwitch(); await deals();
-    await read(); reserve.keepGuestDays(null);
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 11 * 60_000);
-    try { await deals(); } finally { clock.mockRestore(); }
-    // When that cannot be read either, the member plays all the same.
-    switches.forgetLocalSwitch();
+    await ago(11 * 60_000, () => reserve.keepGuestDays(null));
+    expect(reserve.knowsReserve()).toBe(false);
+    await deals();
     await sql`ALTER FUNCTION harness.guest_held(text) RENAME TO guest_held_gone`;
-    try { expect(((await daily.getChallengeSession(await player(), 'moneyDrop', 'ka')) as unknown as { questions: unknown[] }).questions).toHaveLength(5); } finally { await sql`ALTER FUNCTION harness.guest_held_gone(text) RENAME TO guest_held`; }
+    try {
+      // When that cannot be read either, the last list this server had holds, and the member's own history does too.
+      await ago(11 * 60_000, read);
+      expect(reserve.knowsReserve()).toBe(false);
+      await deals();
+      const had = all.slice(54, 55);
+      // Enough of every level: for the mix of easy and hard the game rather asks one again.
+      await world('moneyDrop', 20);
+      const user = await player();
+      await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, x FROM unnest(${sql.array(had)}::uuid[]) x`;
+      for (let i = 0; i < 8; i += 1) {
+        const ids = ((await daily.getChallengeSession(user, 'moneyDrop', 'ka')) as unknown as { questions: Array<{ id: string }> }).questions.map((q) => q.id);
+        expect(ids.filter((id) => had.includes(id) || held.includes(id))).toEqual([]);
+        await sql`DELETE FROM daily_challenge_served_questions WHERE user_id = ${user} AND question_id <> ALL(${sql.array(had)}::uuid[])`;
+      }
+      await sql`DELETE FROM questions WHERE id <> ALL(${sql.array(all)}::uuid[])`;
+      // One that has just started and has none: the member plays all the same.
+      switches.forgetLocalSwitch();
+      expect(((await daily.getChallengeSession(await player(), 'moneyDrop', 'ka')) as unknown as { questions: unknown[] }).questions).toHaveLength(5);
+    } finally { await sql`ALTER FUNCTION harness.guest_held_gone(text) RENAME TO guest_held`; }
     // One who has had all others gets one of those again, and none of these.
     const user = await player();
     await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, x FROM unnest(${sql.array(all.slice(54))}::uuid[]) x`;
@@ -241,7 +297,7 @@ const DAY = 86_400_000;
   it('no set is made that would leave the members too little', async () => {
     await home('moneyDrop'); await world('moneyDrop', 29);
     // With a picture, the game does not deal it.
-    await sql`UPDATE question_payloads SET payload = payload || '{"image": {"url": "x"}}' WHERE question_id = ${await ask('moneyDrop', 'a picture')}`;
+    await sql`UPDATE question_payloads SET payload = payload || ${sql.json(PICTURE)} WHERE question_id = ${await ask('moneyDrop', 'a picture')}`;
     await allOn(1, ['moneyDrop']);
     const made = async () => { maker.forgetTried(); await maker.makeGuestDays(); return (await sql`SELECT 1 FROM harness.guest_days`).length > 0; };
     expect(await made()).toBe(false);
@@ -297,6 +353,29 @@ const DAY = 86_400_000;
     // None is left to come: the game is closed rather than short.
     await sql`UPDATE questions SET status = 'archived' WHERE id = ANY(${sql.array([other!, ...set!.spares])}::uuid[])`; daily.forgetGuestCountrySets();
     await expect(start('careerPath', await guest())).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it.each([
+    ['moneyDrop', 'gets a picture', (id: string) => sql`UPDATE question_payloads SET payload = payload || ${sql.json(PICTURE)} WHERE question_id = ${id}`],
+    ['missingXi', 'loses its second source', (id: string) => sql`UPDATE question_payloads SET payload = payload - 'verified' WHERE question_id = ${id}`],
+  ] as Array<[Game, string, (id: string) => Promise<unknown>]>)('%s: one of the world\'s %s: a spare comes, in a set that is played and in one that is written only now', async (game, _what, spoil) => {
+    await home(game); await world(game);
+    await allOn(1, [game]); await madeInTime();
+    const of = async (country: string) => (await sql<Array<{ questions: string[]; own: string[]; spares: string[] }>>`SELECT questions, own, spares FROM harness.guest_days WHERE country = ${country}`)[0]!;
+    const set = await of('ge');
+    const gone = set.questions.find((id) => !set.own.includes(id))!;
+    await spoil(gone); await spoil(set.spares[0]!);
+    const ids = await idsOf(await start(game, await guest()));
+    expect([...ids].sort()).toEqual(set.questions.map((id) => (id === gone ? set.spares[1]! : id)).sort());
+    await sql`DELETE FROM harness.guest_days WHERE country = 'ge'`; await read(); await madeInTime();
+    const later = await of('ge');
+    expect(later.questions).toHaveLength(GAMES[game].count);
+    expect(later.questions).not.toContain(gone);
+    daily.forgetGuestCountrySets();
+    expect((await idsOf(await start(game, await guest()))).length).toBe(GAMES[game].count);
+    // The country's own question too: what stands in for it comes, and without another one of its own the game is closed.
+    await spoil(later.own[0]!); daily.forgetGuestCountrySets();
+    await expect(start(game, await guest())).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('the home page promises a member none of what is kept for guests', async () => {

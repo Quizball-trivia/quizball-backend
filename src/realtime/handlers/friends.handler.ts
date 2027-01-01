@@ -4,7 +4,7 @@ import { trackFriendMessageSent } from '../../core/analytics/game-events.js';
 import { logger } from '../../core/logger.js';
 import { isPartnerOrStaff } from '../../modules/users/account-kind.js';
 import { friendPresets, type FriendActivity, type FriendsResult } from '../friend-chat.types.js';
-import { forgetIdle, friendActivities, lastSeen, recordIdle } from '../friend-presence.js';
+import { forgetIdle, friendActivities, lastSeen, ONLINE_USERS_KEY, recordIdle } from '../friend-presence.js';
 import { getRedisClient } from '../redis.js';
 import { allowDuelOperation } from '../services/duel-rate-limit.service.js';
 import type { QuizballServer, QuizballSocket } from '../socket-server.js';
@@ -87,7 +87,7 @@ async function run(io: QuizballServer, socket: QuizballSocket, cmd: z.infer<type
     const ids = links.map((link) => link.friend_id);
     // node-redis pipelines concurrent HGETs in the same tick. Skip loading entire histories.
     const [[active, seen], summaries] = await Promise.all([
-      redis.smIsMember('presence:online_users', ids).then(async (flags): Promise<[Map<string, FriendActivity>, Map<string, number>]> => {
+      redis.smIsMember(ONLINE_USERS_KEY, ids).then(async (flags): Promise<[Map<string, FriendActivity>, Map<string, number>]> => {
         const online = ids.filter((_, i) => Number(flags[i]) === 1);
         return Promise.all([
           friendActivities(online, socket),

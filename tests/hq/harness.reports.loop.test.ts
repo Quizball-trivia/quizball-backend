@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
 const looked = vi.hoisted(() => vi.fn(async () => null));
-vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []), withStatementTimeout: vi.fn() }));
+vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []), withStatementTimeout: vi.fn(async () => undefined) }));
 vi.mock('../../src/modules/harness/harness.home-checks.js', () => ({ homeChecks: { runDue: looked } }));
 // What goes before it in the round fails: it is reached all the same.
 const fails = vi.hoisted(() => async () => { throw new Error('away'); });

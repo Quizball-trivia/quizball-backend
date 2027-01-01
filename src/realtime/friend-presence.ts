@@ -1,5 +1,5 @@
 import { logger } from '../core/logger.js';
-import { sql } from '../db/index.js';
+import { sql, withStatementTimeout } from '../db/index.js';
 import { lobbyCapacityForGameMode } from '../modules/lobbies/lobby-capacity.js';
 import type { FriendActivity } from './friend-chat.types.js';
 import { declares, declaresRoomOptions } from './client-games.js';
@@ -10,6 +10,8 @@ import type { LobbyGameMode } from './socket.types.js';
 type Stage = NonNullable<FriendActivity['stage']>;
 type Mode = NonNullable<FriendActivity['mode']>;
 
+/** Everyone with a live socket: members and guests, never partner players. */
+export const ONLINE_USERS_KEY = 'presence:online_users';
 /** Last seen is kept a month; older than that a friend is just "offline". */
 const SEEN_TTL_S = 30 * 24 * 3600;
 /** A tab repeats its idle state every 4 minutes; a report older than this is from a tab that stopped saying. */
@@ -73,6 +75,9 @@ type Row = {
   occupied: number | null;
 };
 
+const queueTablesExist = (db: typeof sql) =>
+  db`to_regclass('public.room_searches') IS NOT NULL AND to_regclass('public.room_online_tables') IS NOT NULL`;
+
 let queueTables: Promise<boolean> | null = null;
 let queueTablesCheckedAt = 0;
 /** The Season 3 online-queue tables; a database without them still answers from matches and rooms. */
@@ -80,7 +85,7 @@ function hasQueueTables(): Promise<boolean> {
   if (!queueTables || Date.now() - queueTablesCheckedAt > 60_000) {
     queueTablesCheckedAt = Date.now();
     const check = sql<Array<{ ok: boolean }>>`
-      SELECT to_regclass('public.room_searches') IS NOT NULL AND to_regclass('public.room_online_tables') IS NOT NULL AS ok`
+      SELECT ${queueTablesExist(sql)} AS ok`
       .then(([row]) => row?.ok === true)
       .catch(() => false);
     queueTables = check;
@@ -96,10 +101,9 @@ function hasQueueTables(): Promise<boolean> {
  * lobby-less online tables), an open room-queue search, or a seat in a room. Lower priority wins; then the
  * most recently changed lobby.
  */
-async function queryDatabase(ids: string[]): Promise<Row[]> {
-  const queue = await hasQueueTables();
-  const users = sql.array(ids);
-  return sql<Row[]>`
+async function queryDatabase(ids: string[], queue: boolean, db: typeof sql = sql): Promise<Row[]> {
+  const users = db.array(ids);
+  return db<Row[]>`
     WITH busy AS (
       SELECT mp.user_id, 'playing' AS stage, 0 AS priority,
         CASE WHEN m.mode = 'ranked' OR g.origin = 'random' THEN 'ranked' ELSE 'friends' END AS mode,
@@ -115,19 +119,19 @@ async function queryDatabase(ids: string[]): Promise<Row[]> {
       UNION ALL
       SELECT rs.user_id, 'playing', 0,
         CASE WHEN l.mode = 'friendly' THEN 'friends'
-          ${queue ? sql`WHEN rm.lobby_id IS NULL AND EXISTS (SELECT 1 FROM room_online_tables ot WHERE ot.match_id = rm.id) THEN 'online'` : sql``}
+          ${queue ? db`WHEN rm.lobby_id IS NULL AND EXISTS (SELECT 1 FROM room_online_tables ot WHERE ot.match_id = rm.id) THEN 'online'` : db``}
           ELSE 'ranked' END,
         rm.game, rm.lobby_id
       FROM room_seats rs
       JOIN room_matches rm ON rm.id = rs.match_id AND rm.status IN ('ready', 'active')
       LEFT JOIN lobbies l ON l.id = rm.lobby_id
       WHERE rs.user_id = ANY(${users}::uuid[]) AND rs.active
-      ${queue ? sql`
+      ${queue ? db`
       UNION ALL
       SELECT s.user_id, 'searching', 2, CASE WHEN s.queue = 'table' THEN 'online' ELSE 'ranked' END, s.game, NULL
       FROM room_searches s
       WHERE s.user_id = ANY(${users}::uuid[]) AND s.status = 'searching'
-        AND s.expires_at > clock_timestamp() - interval '30 seconds'` : sql``}
+        AND s.expires_at > clock_timestamp() - interval '30 seconds'` : db``}
       UNION ALL
       -- A waiting ranked lobby is the hand-off into a ranked match. A friend sitting out a running room game
       -- (no live seat) is still in the lobby, not playing.
@@ -205,7 +209,7 @@ function softly<T>(what: string, work: Promise<T>, fallback: T): Promise<T> {
 export async function friendActivities(ids: string[], socket: QuizballSocket): Promise<Map<string, FriendActivity>> {
   const result = new Map<string, FriendActivity>();
   if (!ids.length) return result;
-  for (const row of await softly('database', queryDatabase(ids), [])) {
+  for (const row of await softly('database', hasQueueTables().then((queue) => queryDatabase(ids, queue)), [])) {
     const base = { friendId: row.user_id, stage: row.stage, mode: row.mode, ...(row.game ? { game: row.game } : {}) };
     if (row.stage === 'playing') {
       result.set(row.user_id, { ...base, status: 'playing' });
@@ -242,6 +246,58 @@ export async function friendActivities(ids: string[], socket: QuizballSocket): P
     : [];
   free.forEach((id, i) => result.set(id, { friendId: id, status: 'online', ...(flags[i] === '1' ? { idle: true as const } : {}) }));
   return result;
+}
+
+export interface ActivityCounts {
+  playing: number;
+  searching: number;
+  /** In a room that has not started, or sitting a running room game out. */
+  waiting: number;
+  /** How many of those playing are in each game, by its internal key ('' when the row names none). */
+  games: Record<string, number>;
+}
+
+const COUNT_BATCH = 500;
+/** No new batch starts after this long: a count this slow is given up, not left running behind the next one. */
+const COUNT_DEADLINE_MS = 10_000;
+
+/**
+ * The same answer as the friends list, counted over everybody given. Unlike there, a lookup that fails throws: a
+ * count must never read "nobody is playing" when it could not look.
+ */
+export async function countActivities(ids: string[]): Promise<ActivityCounts> {
+  const needRedis = () => {
+    if (!getRedisClient()?.isReady) throw new Error('Redis is not ready');
+  };
+  needRedis();
+  const counts: ActivityCounts = { playing: 0, searching: 0, waiting: 0, games: {} };
+  const startedAt = Date.now();
+  for (let i = 0; i < ids.length; i += COUNT_BATCH) {
+    if (Date.now() - startedAt > COUNT_DEADLINE_MS) throw new Error('Counting what players do took too long');
+    const batch = ids.slice(i, i + COUNT_BATCH);
+    const found = new Map<string, { stage: Stage; game: string | null }>();
+    const rows = await withStatementTimeout(async (t) => {
+      const tx = t as unknown as typeof sql;
+      // Asked on this connection, not through hasQueueTables(): that one wants a second connection, and reads a
+      // failure as "no such tables", which would leave every search out without a word.
+      const [tables] = await tx<Array<{ ok: boolean }>>`SELECT ${queueTablesExist(tx)} AS ok`;
+      return queryDatabase(batch, tables.ok, tx);
+    }, 5_000);
+    for (const row of rows) found.set(row.user_id, row);
+    const open = batch.filter((id) => !found.has(id) || found.get(id)!.stage === 'lobby');
+    // Again, as it may have dropped during the database read: fromRedis() then answers "nobody" instead of failing.
+    needRedis();
+    for (const [id, state] of await fromRedis(open)) found.set(id, state);
+    for (const { stage, game } of found.values()) {
+      if (stage === 'searching') counts.searching += 1;
+      else if (stage === 'lobby') counts.waiting += 1;
+      else {
+        counts.playing += 1;
+        counts.games[game ?? ''] = (counts.games[game ?? ''] ?? 0) + 1;
+      }
+    }
+  }
+  return counts;
 }
 
 export async function lastSeen(ids: string[]): Promise<Map<string, number>> {

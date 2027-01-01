@@ -212,7 +212,7 @@ async function build(market: string, by: string, now: Date, seedOf: () => number
     // What was turned down for the world's days is no better in a country's.
     const avoid = async (more: Iterable<string> = []) => new Set([...more, ...await turnedDown(tx, SHARED_PLAYER_GAME, SHARED_PLAYER), ...await calledWrong(tx)]);
     if (!s.judge) return { added: [], make: { days: missing, avoid: await avoid(), kept: new Map(), seen: '', ...rest } };
-    const next = await nextStep(tx, key, maker, missing, today, (rows) => put(tx, market, rows, today, by));
+    const next = await nextStep(tx, key, maker, missing, today, { put: (rows) => put(tx, market, rows, today, by) });
     return { added: next.store.map((r) => r.day), make: next.make && { ...next.make, avoid: await avoid(next.make.avoid), ...rest } };
   }) as { added: string[]; make: (NonNullable<NextStep['make']> & { world: WorldDay[]; count: number }) | null };
   if (!plan.make || (by === SCHEDULE && now.getTime() < (restsUntil.get(market) ?? 0))) return plan.added;

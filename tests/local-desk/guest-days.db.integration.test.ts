@@ -272,6 +272,8 @@ const PICTURE = { image: { url: 'https://example.invalid/tarnwick.png', width: 6
       expect(reserve.knowsReserve()).toBe(false);
       await deals();
       const had = all.slice(54, 55);
+      // Enough of every level: for the mix of easy and hard the game rather asks one again.
+      await world('moneyDrop', 20);
       const user = await player();
       await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, x FROM unnest(${sql.array(had)}::uuid[]) x`;
       for (let i = 0; i < 8; i += 1) {
@@ -279,6 +281,7 @@ const PICTURE = { image: { url: 'https://example.invalid/tarnwick.png', width: 6
         expect(ids.filter((id) => had.includes(id) || held.includes(id))).toEqual([]);
         await sql`DELETE FROM daily_challenge_served_questions WHERE user_id = ${user} AND question_id <> ALL(${sql.array(had)}::uuid[])`;
       }
+      await sql`DELETE FROM questions WHERE id <> ALL(${sql.array(all)}::uuid[])`;
       // One that has just started and has none: the member plays all the same.
       switches.forgetLocalSwitch();
       expect(((await daily.getChallengeSession(await player(), 'moneyDrop', 'ka')) as unknown as { questions: unknown[] }).questions).toHaveLength(5);

@@ -69,7 +69,7 @@ export async function loadSeatCards(userIds: readonly string[], before: string |
       JOIN room_matches m ON m.id = s.match_id
       LEFT JOIN lobbies l ON l.id = m.lobby_id
       WHERE s.user_id = u.user_id AND s.admitted AND s.place IS NOT NULL
-        AND m.game = 'zone_match' AND m.status = 'completed'
+        AND m.game = 'zone_match' AND m.status = 'completed' AND m.partner_pool IS NULL
         -- A queue match: marked so since matches carry their origin; older ones by their (unpurged) ranked lobby.
         AND (m.origin = 'queue' OR (m.origin IS NULL AND l.mode = 'ranked'))
         -- Between seasons (none open), or before the season tables exist, nobody has form.

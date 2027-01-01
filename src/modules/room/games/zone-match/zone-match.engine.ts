@@ -309,7 +309,7 @@ function tallied(s: ZoneMatchState, before: MatchState, after: MatchState): Zone
  * would have counted it (on the open question only locked answers; at its reveal a spent Second Ball miss is wrong).
  * Runs once: the match is over afterwards, and an ended match takes no more steps.
  */
-function settleOpenQuestion(s: ZoneMatchState): ZoneMatchState {
+export function settleOpenQuestion(s: ZoneMatchState): ZoneMatchState {
   const m = s.match;
   const mcq = m.mcq;
   if (!mcq || (m.battleStep !== 'mcq' && m.battleStep !== 'mcqReveal')) return s;

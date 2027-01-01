@@ -2,7 +2,7 @@ import 'express-async-errors';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import { ADMIN_DATABASE, ISOLATED_DATABASE, testDbOptions } from '../../test-db.js';
 import { DEFAULT_RANKED_POINTS } from '../../../../src/modules/partners/games/ranked/ranked-points.js';
@@ -78,12 +78,21 @@ const MIGRATIONS = [
   '20261006150001_partner_ranked_points_entries.sql',
   '20261006150002_partner_ranked_points_validate.sql',
   '20261006180000_partner_ranked_opponent_shown.sql',
+  '20270102110000_partner_ranked_engine.sql',
+  '20270102110100_room_matches_partner_pool.sql',
+  '20270102110200_partner_ranked_entries_kick_off.sql',
+  '20270102110300_partner_ranked_entries_room_match_idx.sql',
+  '20270102110400_partner_ranked_entries_room_match_fk.sql',
+  '20270102110500_validate_chk_partner_config_versions_ranked_engine.sql',
+  '20270102110510_validate_chk_room_matches_partner_pool.sql',
+  '20270102110520_validate_chk_partner_ranked_entries_match.sql',
+  '20270102110530_validate_fk_partner_ranked_entries_room_match.sql',
 ].map((f) => join(__dirname, '../../../../supabase/migrations', f));
 
 const FIXTURE = `
-  DROP TABLE IF EXISTS partner_ranked_entries, partner_ranked_points, partner_score_event_attempts, partner_score_events, partner_plays,
+  DROP TABLE IF EXISTS room_seats, partner_ranked_entries, partner_ranked_points, partner_score_event_attempts, partner_score_events, partner_plays,
     partner_quota_days, partner_audit, partner_limit_overrides, partner_games, partner_config_versions,
-    partner_sessions, partner_players, partner_operator_memberships, match_players, matches, ranked_profiles,
+    partner_sessions, partner_players, partner_operator_memberships, match_players, room_matches, matches, ranked_profiles,
     audit_logs, users CASCADE;
   DROP FUNCTION IF EXISTS refill_tickets_global();
   CREATE TABLE users (
@@ -100,6 +109,12 @@ const FIXTURE = `
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid REFERENCES users(id) ON DELETE SET NULL,
     action text NOT NULL, entity_type text NOT NULL, entity_id uuid, metadata jsonb,
     created_at timestamptz NOT NULL DEFAULT now());
+  CREATE TABLE room_matches (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(), game text NOT NULL DEFAULT 'zone_match', status text NOT NULL DEFAULT 'ready',
+    state jsonb, created_at timestamptz NOT NULL DEFAULT now(), started_at timestamptz, ended_at timestamptz);
+  CREATE TABLE room_seats (
+    match_id uuid NOT NULL REFERENCES room_matches(id), user_id uuid NOT NULL REFERENCES users(id), slot smallint NOT NULL,
+    seat smallint, active boolean NOT NULL DEFAULT true, PRIMARY KEY (match_id, user_id));
   CREATE TABLE matches (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(), mode text NOT NULL DEFAULT 'ranked',
     status text NOT NULL DEFAULT 'active', winner_user_id uuid, ended_at timestamptz, state_payload jsonb
@@ -220,11 +235,197 @@ describe.skipIf(!isolated && !adminTarget)('partner ranked plays on real Postgre
     });
   }
 
+  /** The same of Kick Off: a room match whose seats are the players, in order. */
+  async function kickOff(players: string[], partnerUserIds: string[], searchIds?: string[]) {
+    const [m] = await db.sql<{ id: string }[]>`INSERT INTO room_matches (partner_pool) VALUES ('freecroco-test') RETURNING id`;
+    for (const [slot, userId] of players.entries()) await db.sql`INSERT INTO room_seats (match_id, user_id, slot, seat) VALUES (${m.id}, ${userId}, ${slot}, ${slot})`;
+    await db.sql.begin((tx) => entries.attachPartnerRankedEntriesInTx(tx, { matchId: m.id, lobbyId: randomUUID(), userIds: partnerUserIds, engine: 'kick_off', ...(searchIds ? { searchIds } : {}) }));
+    return m.id;
+  }
+  const finalState = (score: [number, number], end: { reason: string; loser: number | null } = { reason: 'score', loser: null }, windows = 9) => ({
+    phase: 'over', end, status: ['in', 'in'], tally: {}, feats: { windows }, match: { score: { player: score[0], opponent: score[1] }, shootout: null },
+  });
+  async function endKickOff(matchId: string, state: unknown, cause?: Parameters<typeof entries.settlePartnerKickOffSafely>[3]) {
+    await db.sql.begin(async (tx) => {
+      await tx`UPDATE room_matches SET status = ${state ? 'completed' : 'cancelled'}, state = ${tx.json((state ?? null) as never)}, ended_at = now() WHERE id = ${matchId}`;
+      await entries.settlePartnerKickOffSafely(tx, matchId, state, cause);
+    });
+  }
+
   const events = (playId: string) => db.sql<{ score: number }[]>`SELECT score FROM partner_score_events WHERE play_id = ${playId}`;
   const play = async (playId: string) => (await db.sql<{ state: string; score: number | null; refunded: boolean }[]>`
     SELECT state, score, refunded FROM partner_plays WHERE id = ${playId}`)[0];
   const used = async (playerId: string) => (await db.sql<{ n: number }[]>`
     SELECT COALESCE(sum(plays_used), 0)::int AS n FROM partner_quota_days WHERE player_id = ${playerId} AND game_id = 'ranked'`)[0].n;
+
+  describe('Kick Off', () => {
+    const play_ = (on: boolean) => db.sql`UPDATE partner_config_versions SET ranked_engine = ${on ? 'kick_off' : 'quiz'} WHERE partner_slug = 'freecroco' AND environment = 'test'`;
+    beforeEach(() => play_(true));
+    afterEach(() => play_(false));
+    const forKickOff = async (p: Awaited<ReturnType<typeof launch>>) =>
+      (await entries.reservePartnerRankedPlay(p, { engine: 'kick_off', searchId: randomUUID() })).entry;
+
+    it('only the search that holds a play returns it, and the old quiz cannot', async () => {
+      const p = await launch();
+      const [first, second] = [randomUUID(), randomUUID()];
+      const { entry } = await entries.reservePartnerRankedPlay(p, { engine: 'kick_off', searchId: first });
+      expect(await entries.reservePartnerRankedPlay(p, { engine: 'kick_off', searchId: second })).toMatchObject({ reused: true, entry: { playId: entry.playId } });
+      // A late clean-up of the first search, and an old page's "leave queue".
+      expect(await entries.releasePartnerRankedSearch(p.userId, 'late', entry.playId, { engine: 'kick_off', searchId: first })).toBe(false);
+      expect(await entries.releasePartnerRankedSearch(p.userId, 'queue_leave', undefined, { left: true })).toBe(false);
+      await expect(kickOff([p.userId, await bot()], [p.userId], [first])).rejects.toMatchObject({ code: 'play_not_active' });
+      expect(await entries.releasePartnerRankedSearch(p.userId, 'cancelled', entry.playId, { engine: 'kick_off', searchId: second })).toBe(true);
+      expect(await play(entry.playId)).toMatchObject({ state: 'cancelled', refunded: true });
+    });
+
+    it('a block that comes while a match is being settled waits for it: both are paid by the same result', async () => {
+      const [a, b] = [await launch(), await launch()];
+      const [ea, eb] = [await forKickOff(a), await forKickOff(b)];
+      const matchId = await kickOff([a.userId, b.userId], [a.userId, b.userId]);
+      const order: string[] = [];
+      let block: Promise<unknown> | undefined;
+      await db.sql.begin(async (tx) => {
+        await tx`UPDATE room_matches SET status = 'completed', state = ${tx.json(finalState([2, 0]) as never)}, ended_at = now() WHERE id = ${matchId}`;
+        await entries.settlePartnerKickOffSafely(tx, matchId, finalState([2, 0]));
+        block = db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${ea.playId} AND state = 'started'`.then((r) => { order.push(`block:${r.count}`); });
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        order.push('settled');
+      });
+      await block;
+      expect(order).toEqual(['settled', 'block:0']);
+      expect([await events(ea.playId), await events(eb.playId)]).toEqual([[{ score: 150 }], [{ score: 40 }]]);
+    });
+
+    it('is off until the partner is switched', async () => {
+      expect(await entries.partnerRankedEngine({ slug: 'freecroco', environment: 'test' })).toBe('kick_off');
+      expect(await entries.partnerRankedEngine({ slug: 'freecroco', environment: 'production' })).toBe('quiz');
+      // The game that is not on takes no new play; a play already waiting is not lost when the switch moves.
+      const p = await launch();
+      await expect(entries.reservePartnerRankedPlay(p)).rejects.toMatchObject({ code: 'game_not_available' });
+      expect(await used(p.playerId)).toBe(0);
+      const waiting = await forKickOff(p);
+      await play_(false);
+      await expect(forKickOff(await launch())).rejects.toMatchObject({ code: 'game_not_available' });
+      expect(await entries.reservePartnerRankedPlay(p)).toMatchObject({ reused: true, entry: { playId: waiting.playId, engine: 'quiz' } });
+    });
+
+    it('settles both Freecroco players once, by the margin', async () => {
+      const [a, b] = [await launch(), await launch()];
+      const [ea, eb] = [await forKickOff(a), await forKickOff(b)];
+      const matchId = await kickOff([a.userId, b.userId], [a.userId, b.userId]);
+      expect(await entries.getOpenPartnerRankedEntry(a.userId)).toMatchObject({ state: 'playing', matchId: null, roomMatchId: matchId });
+      await endKickOff(matchId, finalState([1, 4]));
+      await endKickOff(matchId, finalState([1, 4]));
+      expect(await events(ea.playId)).toEqual([{ score: 30 }]);
+      expect(await events(eb.playId)).toEqual([{ score: 200 }]);
+      expect(await entries.getPartnerRankedResult(b.userId, matchId)).toMatchObject({ matchId, state: 'settled', score: 200, outcome: 'win' });
+      expect(await entries.countPartnerMatchesBetweenToday(a.userId, b.userId)).toBe(1);
+      expect(await entries.countPartnerMatchesBetweenToday(b.userId, a.userId)).toBe(1);
+    });
+
+    it('a no-show at the ready gate keeps the play used and gives the other one back; an abort of ours gives it back', async () => {
+      const [a, b, c] = [await launch(), await launch(), await launch()];
+      const [ea, eb, ec] = [await forKickOff(a), await forKickOff(b), await forKickOff(c)];
+      await endKickOff(await kickOff([a.userId, b.userId], [a.userId, b.userId]), null, { kind: 'early_leave', leaverUserId: a.userId });
+      expect(await play(ea.playId)).toMatchObject({ state: 'cancelled', refunded: false });
+      expect(await play(eb.playId)).toMatchObject({ state: 'cancelled', refunded: true });
+      await endKickOff(await kickOff([c.userId, await bot()], [c.userId]), null, { kind: 'server_failure' });
+      expect(await play(ec.playId)).toMatchObject({ state: 'cancelled', refunded: true });
+    });
+
+    it('endings nobody is blamed for return the play twice a day, counted over both games', async () => {
+      const p = await launch();
+      const ends = [
+        async () => endKickOff(await kickOff([p.userId, await bot()], [p.userId]), null, { kind: 'server_failure' }),
+        async () => end(await match([{ userId: p.userId }, { userId: await bot() }], [p.userId]), { kind: 'no_contest' }),
+        async () => endKickOff(await kickOff([p.userId, await bot()], [p.userId]), null, { kind: 'pre_match_abort' }),
+        async () => endKickOff(await kickOff([p.userId, await bot()], [p.userId]), null, { kind: 'pre_match_abort' }),
+      ];
+      const refunded = [];
+      for (const [i, finish] of ends.entries()) {
+        await play_(i !== 1);
+        const entry = i === 1 ? (await entries.reservePartnerRankedPlay(p)).entry : await forKickOff(p);
+        await finish();
+        refunded.push((await play(entry.playId)).refunded);
+      }
+      // (Our own failure, first, is not one of them.)
+      expect(refunded).toEqual([true, true, true, false]);
+    });
+
+    it('a blocked player gets no event and has left; the opponent is paid', async () => {
+      const [a, b] = [await launch(), await launch()];
+      const [ea, eb] = [await forKickOff(a), await forKickOff(b)];
+      const matchId = await kickOff([a.userId, b.userId], [a.userId, b.userId]);
+      await db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${ea.playId}`;
+      const work = await entries.listPartnerRankedReconcileWork(30);
+      expect(work.blockedInActiveMatch).toContainEqual({ userId: a.userId, playId: ea.playId });
+      await endKickOff(matchId, finalState([3, 0]));
+      expect(await events(ea.playId)).toEqual([]);
+      expect(await events(eb.playId)).toEqual([{ score: 100 }]);
+    });
+
+    it('whoever leaves a player already blocked is paid by the score, not as the one who left', async () => {
+      const [a, b] = [await launch(), await launch()];
+      const [ea, eb] = [await forKickOff(a), await forKickOff(b)];
+      const matchId = await kickOff([a.userId, b.userId], [a.userId, b.userId]);
+      await db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${eb.playId}`;
+      await endKickOff(matchId, finalState([2, 0], { reason: 'left', loser: 0 }));
+      expect(await events(ea.playId)).toEqual([{ score: 150 }]);
+      expect(await events(eb.playId)).toEqual([]);
+    });
+
+    it('no match begins once the partner is back on its old game', async () => {
+      const p = await launch();
+      const entry = await forKickOff(p);
+      await play_(false);
+      await expect(kickOff([p.userId, await bot()], [p.userId])).rejects.toMatchObject({ code: 'game_not_available' });
+      expect(await entries.getOpenPartnerRankedEntry(p.userId)).toMatchObject({ playId: entry.playId, state: 'searching' });
+    });
+
+    it('a player blocked and let back before the settlement does not change what the opponent gets', async () => {
+      const [a, b] = [await launch(), await launch()];
+      const [ea, eb] = [await forKickOff(a), await forKickOff(b)];
+      const matchId = await kickOff([a.userId, b.userId], [a.userId, b.userId]);
+      await db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${ea.playId}`;
+      // Searching again does not close the play the settlement still needs.
+      expect(await forKickOff(a)).toMatchObject({ state: 'playing', roomMatchId: matchId });
+      await endKickOff(matchId, finalState([3, 0]));
+      expect(await events(eb.playId)).toEqual([{ score: 100 }]);
+    });
+
+    it('the cap on meeting the same player holds over midnight, by the day either play waits with', async () => {
+      const [a, b] = [await launch(), await launch()];
+      const [ea, eb] = [await forKickOff(a), await forKickOff(b)];
+      await endKickOff(await kickOff([a.userId, b.userId], [a.userId, b.userId]), finalState([1, 0]));
+      await db.sql`UPDATE partner_plays SET partner_day = partner_day - 1 WHERE id = ANY(${[ea.playId, eb.playId]}::uuid[])`;
+      expect(await entries.countPartnerMatchesBetweenToday(a.userId, b.userId)).toBe(0);
+      const late = await forKickOff(a);
+      await db.sql`UPDATE partner_plays SET partner_day = partner_day - 1 WHERE id = ${late.playId}`;
+      expect(await entries.countPartnerMatchesBetweenToday(a.userId, b.userId)).toBe(1);
+      expect(await entries.countPartnerMatchesBetweenToday(b.userId, a.userId)).toBe(1);
+    });
+
+    it('the reconciler settles a match that ended without its settlement', async () => {
+      const p = await launch();
+      const entry = await forKickOff(p);
+      const matchId = await kickOff([p.userId, await bot()], [p.userId]);
+      await db.sql`UPDATE room_matches SET status = 'active' WHERE id = ${matchId}`;
+      expect(await entries.reconcilePartnerRankedMatch(matchId, 'kick_off')).toBe(false);
+      await db.sql`UPDATE room_matches SET status = 'completed', ended_at = now(), state = ${db.sql.json(finalState([0, 0], { reason: 'left', loser: 0 }) as never)} WHERE id = ${matchId}`;
+      expect((await entries.listPartnerRankedReconcileWork(30)).endedRoomMatchIds).toContain(matchId);
+      expect(await entries.reconcilePartnerRankedMatch(matchId, 'kick_off')).toBe(true);
+      expect(await events(entry.playId)).toEqual([{ score: 0 }]);
+      expect(await entries.reconcilePartnerRankedMatch(matchId, 'kick_off')).toBe(false);
+    });
+
+    it('a play is never on two matches at once', async () => {
+      const p = await launch();
+      const entry = await forKickOff(p);
+      await kickOff([p.userId, await bot()], [p.userId]);
+      const [old] = await db.sql<{ id: string }[]>`INSERT INTO matches (partner_pool) VALUES ('freecroco-test') RETURNING id`;
+      await expect(db.sql`UPDATE partner_ranked_entries SET match_id = ${old.id} WHERE id = ${entry.id}`).rejects.toMatchObject({ code: '23514' });
+    });
+  });
 
   it('a queue join reserves one play and a repeated join reuses it', async () => {
     const p = await launch();

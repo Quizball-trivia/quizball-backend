@@ -64,7 +64,7 @@ const busy = { state: 'IN_LOBBY', activeMatchId: null };
 describe('partner ranked reconciler', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    workMock.mockResolvedValue({ endedMatchIds: [], blockedInActiveMatch: [], staleSearches: [] });
+    workMock.mockResolvedValue({ endedMatchIds: [], endedRoomMatchIds: [], blockedInActiveMatch: [], staleSearches: [] });
     reconcileMatchMock.mockResolvedValue(true);
     releaseSearchMock.mockResolvedValue(true);
     resolveStateMock.mockResolvedValue(idle);
@@ -75,7 +75,7 @@ describe('partner ranked reconciler', () => {
   });
 
   it('claims nothing more once told to stop', async () => {
-    workMock.mockResolvedValue({ endedMatchIds: ['m1', 'm2', 'm3'], blockedInActiveMatch: [], staleSearches: [{ userId: 'u1', playId: 'p1', staleSeconds: 40 }] });
+    workMock.mockResolvedValue({ endedMatchIds: ['m1', 'm2', 'm3'], endedRoomMatchIds: [], blockedInActiveMatch: [], staleSearches: [{ userId: 'u1', playId: 'p1', staleSeconds: 40 }] });
     let calls = 0;
     const result = await reconcilePartnerRanked(io, () => (calls += 1) <= 2);
     expect(reconcileMatchMock).toHaveBeenCalledTimes(1);
@@ -86,7 +86,7 @@ describe('partner ranked reconciler', () => {
 
   it('reads the stale searchers\' states in one batch and re-checks only a player it releases', async () => {
     workMock.mockResolvedValue({
-      endedMatchIds: [],
+      endedMatchIds: [], endedRoomMatchIds: [],
       blockedInActiveMatch: [],
       staleSearches: [{ userId: 'idle', playId: 'p-idle', staleSeconds: 40 }, { userId: 'busy', playId: 'p-busy', staleSeconds: 40 }],
     });
@@ -95,12 +95,12 @@ describe('partner ranked reconciler', () => {
     expect(resolveStatesMock).toHaveBeenCalledOnce();
     expect(resolveStatesMock).toHaveBeenCalledWith(['idle', 'busy']);
     expect(resolveStateMock.mock.calls).toEqual([['idle']]);
-    expect(releaseSearchMock).toHaveBeenCalledWith('idle', 'reconciler_idle_search', 'p-idle');
+    expect(releaseSearchMock).toHaveBeenCalledWith('idle', 'reconciler_idle_search', 'p-idle', { engine: 'any' });
     expect(result).toEqual({ matches: 0, searches: 1 });
   });
 
   it('a player busy in the batch but idle on the fresh re-check is not released from the batch alone', async () => {
-    workMock.mockResolvedValue({ endedMatchIds: [], blockedInActiveMatch: [], staleSearches: [{ userId: 'u', playId: 'p', staleSeconds: 40 }] });
+    workMock.mockResolvedValue({ endedMatchIds: [], endedRoomMatchIds: [], blockedInActiveMatch: [], staleSearches: [{ userId: 'u', playId: 'p', staleSeconds: 40 }] });
     resolveStatesMock.mockResolvedValue(new Map([['u', idle]]));
     resolveStateMock.mockResolvedValue(busy);
     expect(await reconcilePartnerRanked(io)).toEqual({ matches: 0, searches: 0 });
@@ -115,7 +115,7 @@ describe('partner ranked reconciler', () => {
     reconcileMatchMock.mockImplementationOnce(() => new Promise((resolve) => {
       finishFirst = () => resolve(true);
     }));
-    workMock.mockResolvedValue({ endedMatchIds: ['m1', 'm2'], blockedInActiveMatch: [], staleSearches: [] });
+    workMock.mockResolvedValue({ endedMatchIds: ['m1', 'm2'], endedRoomMatchIds: [], blockedInActiveMatch: [], staleSearches: [] });
 
     startPartnerRankedReconciler(io);
     await vi.advanceTimersByTimeAsync(15_000);
@@ -138,7 +138,7 @@ describe('partner ranked reconciler', () => {
     reconcileMatchMock.mockImplementationOnce(() => new Promise((resolve) => {
       finishFirst = () => resolve(true);
     }));
-    workMock.mockResolvedValue({ endedMatchIds: ['m1', 'm2'], blockedInActiveMatch: [], staleSearches: [] });
+    workMock.mockResolvedValue({ endedMatchIds: ['m1', 'm2'], endedRoomMatchIds: [], blockedInActiveMatch: [], staleSearches: [] });
 
     startPartnerRankedReconciler(io);
     await vi.advanceTimersByTimeAsync(15_000);

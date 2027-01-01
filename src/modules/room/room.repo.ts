@@ -1,5 +1,6 @@
 import { hasShowDrafts, showPacksSql } from '../practice-questions/practice-questions.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { partnerBegin } from '../partners/partner-analytics.js';
 import { parseStoredAvatarCustomization, type AvatarCustomization } from '../users/avatar-customization.js';
 import { isOnlineOnlyRoomGame, LIVE_ROOM_STATUSES, QUESTION_ROOM_GAMES, type RoomGameId, type RoomLocale, type RoomResult, type RoomStatus } from './room.types.js';
 
@@ -23,6 +24,8 @@ export interface RoomMatchRow {
   clockAskedAt?: number;
   /** The match still has its content row (a replica keeps live content in memory and must notice when the row is gone). */
   has_content: boolean;
+  /** Set when a partner's queue started the match (`freecroco-production`); null on every Quizball match. */
+  partner_pool: string | null;
 }
 
 export interface RoomSeatRow {
@@ -56,7 +59,7 @@ export interface PresenceFence { matchId: string; gen: number }
 /** `seen_at`: when these players last met the item (null when none of them has, or without history). */
 export interface RoomPoolItem { item_id: string; difficulty: string; payload: unknown; seen_at?: Date | null }
 
-const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_version, phase_token, phase_deadline_at, result, clock_timestamp() AS now,
+const MATCH_COLUMNS = `id, game, engine_version, lobby_id, status, state, state_version, phase_token, phase_deadline_at, result, partner_pool, clock_timestamp() AS now,
   EXISTS (SELECT 1 FROM room_match_content c WHERE c.match_id = room_matches.id) AS has_content`;
 
 /**
@@ -192,7 +195,8 @@ const recentItemsSql = (game: RoomGameId, userIds: string[]) => sql`recent_match
 
 export const roomRepo = {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T> {
-    return sql.begin((tx) => fn(tx)) as Promise<T>;
+    // (Also sends the partner analytics recorded on the transaction, once it has committed.)
+    return partnerBegin(fn);
   },
 
   /**
@@ -265,6 +269,8 @@ export const roomRepo = {
       id?: string;
       /** 'queue': started by a matchmaking queue (kept on the match: its synthetic lobby is purged after 30 days). */
       origin?: 'queue' | null;
+      /** The partner whose queue started it: its players' plays are settled when it ends. */
+      partnerPool?: string | null;
     },
   ): Promise<{ id: string; phase_token: number; phase_deadline_at: Date }> {
     const q = exec(tx);
@@ -280,6 +286,7 @@ export const roomRepo = {
           VALUES (${data.game}, ${data.engineVersion}, ${data.lobbyId}, 'ready', 1, clock_timestamp() + make_interval(secs => ${data.readyMs / 1000}))
           RETURNING id, phase_token, phase_deadline_at
         `;
+    if (data.partnerPool) await q`UPDATE room_matches SET partner_pool = ${data.partnerPool} WHERE id = ${match.id}`;
     await q`INSERT INTO room_match_content (match_id, item_ids, content) VALUES (${match.id}, ${data.itemIds}, ${q.json(data.content as never)})`;
     const seats = data.seats.map((player, slot) => ({ match_id: match.id, user_id: player.userId, slot, is_guest: player.isGuest }));
     await q`INSERT INTO room_seats ${q(seats, 'match_id', 'user_id', 'slot', 'is_guest')}`;

@@ -271,7 +271,7 @@ async function endBlockedRankedPlay(io: QuizballServer, userId: string, playId: 
   }
   if (entry.roomMatchId) {
     // Their seat leaves the Kick Off match (contract §5.5); the settlement sees the cancelled play.
-    await roomRealtimeService.deliver(io, await roomService.leave(entry.roomMatchId, userId));
+    await roomRealtimeService.deliver(io, await roomService.leave(entry.roomMatchId, userId, { blocked: true }));
     return;
   }
   if (!entry.matchId) return;

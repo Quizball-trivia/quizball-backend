@@ -166,6 +166,39 @@ describe.skipIf(!url)("Freecroco's Kick Off through the room runtime", () => {
     expect(await outcome(r.plays[1]!)).toMatchObject({ state: 'settled', cause: 'left', score: 100, events: 1 });
   });
 
+  it('blocked while the opponent is away: the score decides at once, and coming back does not win it', async () => {
+    const [a, b] = [await partnerPlayer('a'), await partnerPlayer('b')];
+    const r = await match(lastStep((s) => questionOpen(s) && s.match.score.player > s.match.score.opponent), [a, b]);
+    await roomService.absent(b.userId);
+    await db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${r.plays[0]!}`;
+    await roomService.leave(r.matchId, a.userId, { blocked: true });
+    const lost = await outcome(r.plays[1]!);
+    expect(lost).toMatchObject({ state: 'settled', cause: 'both_dropped', events: 1 });
+    expect(lost!.score!).toBeLessThan(100);
+    expect(await outcome(r.plays[0]!)).toMatchObject({ state: 'cancelled', cause: 'blocked', score: null, events: 0 });
+    await roomService.present(b.userId, ['zone_match', `zone_match@${ZONE_MATCH_PAID_VERSION}`]);
+    expect(await outcome(r.plays[1]!)).toEqual(lost);
+  });
+
+  it('blocked in the last celebration while the opponent is away: still by the score', async () => {
+    const [a, b] = [await partnerPlayer('a'), await partnerPlayer('b')];
+    const r = await match(lastStep(), [a, b]);
+    await roomService.absent(b.userId);
+    await db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${r.plays[0]!}`;
+    await roomService.leave(r.matchId, a.userId, { blocked: true });
+    const lost = await outcome(r.plays[1]!);
+    expect(lost).toMatchObject({ state: 'settled', cause: 'both_dropped', events: 1 });
+    expect(lost!.score!).toBeLessThan(100);
+  });
+
+  it('blocked while the opponent is here: the opponent wins', async () => {
+    const [a, b] = [await partnerPlayer('a'), await partnerPlayer('b')];
+    const r = await match(lastStep((s) => questionOpen(s) && (s.feats?.windows ?? 0) >= 3), [a, b]);
+    await db.sql`UPDATE partner_plays SET state = 'cancelled', cancelled_at = now() WHERE id = ${r.plays[0]!}`;
+    await roomService.leave(r.matchId, a.userId, { blocked: true });
+    expect(await outcome(r.plays[1]!)).toMatchObject({ state: 'settled', cause: 'left', score: 100, events: 1 });
+  });
+
   it('a player who drops out has 20 seconds to come back', async () => {
     const [a, b] = [await partnerPlayer('a'), await partnerPlayer('b')];
     const r = await match(lastStep((s) => questionOpen(s) && (s.feats?.windows ?? 0) >= 3), [a, b]);

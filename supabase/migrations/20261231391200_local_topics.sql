@@ -128,6 +128,8 @@ CREATE TRIGGER country_topic_row BEFORE INSERT OR UPDATE OR DELETE ON harness.lo
 CREATE FUNCTION harness.country_topic_question() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
 BEGIN
+  -- Both held before the look below: a yes takes its category FOR UPDATE, so one of the two waits and then sees what the other did.
+  PERFORM 1 FROM public.categories c WHERE c.id IN (OLD.category_id, NEW.category_id) ORDER BY c.id FOR KEY SHARE;
   IF EXISTS (SELECT 1 FROM harness.local_topics t WHERE t.category_id IN (OLD.category_id, NEW.category_id) AND t.state <> 'ready') THEN
     RAISE EXCEPTION 'This question is only for the players of one country. It cannot be moved into or out of a Kick Off topic.' USING ERRCODE = '23514', CONSTRAINT = 'country_topic';
   END IF;

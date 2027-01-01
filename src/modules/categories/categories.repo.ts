@@ -220,10 +220,15 @@ export const categoriesRepo = {
     return category ?? null;
   },
 
-  /** Whether it is a Kick Off topic of one country, which cannot be deleted: asked before its questions go. (The database refuses the category itself.) */
-  async isCountryTopic(id: string): Promise<boolean> {
+  /**
+   * Whether it is a Kick Off topic of one country (`begun`), or on the list of those that may become one (`listed`): asked before its questions
+   * go. The database refuses only the category itself, and only once the topic has begun.
+   */
+  async countryTopic(id: string): Promise<'begun' | 'listed' | null> {
     const [there] = await sql<Array<{ ok: boolean }>>`SELECT to_regclass('harness.local_topics') IS NOT NULL AS ok`;
-    return there!.ok && (await sql`SELECT 1 FROM harness.local_topics WHERE category_id = ${id} AND state <> 'ready'`).length > 0;
+    if (!there!.ok) return null;
+    const [topic] = await sql<Array<{ state: string }>>`SELECT state FROM harness.local_topics WHERE category_id = ${id} OR slug = (SELECT slug FROM categories WHERE id = ${id})`;
+    return !topic ? null : topic.state === 'ready' ? 'listed' : 'begun';
   },
 
   async delete(id: string): Promise<boolean> {

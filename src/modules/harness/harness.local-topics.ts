@@ -208,6 +208,8 @@ export async function placeTopic(db: Db, actor: Actor, ideaId: string, plan: Top
   const busy = await db<Array<{ country: string }>>`SELECT country FROM harness.local_topics WHERE state = 'filling'`;
   if (busy.some((b) => b.country === t.country)) throw new ConflictError('Another topic of this country is being filled. This one can come after it.');
   if (busy.length >= await numberOf(db, 'local_topics.at_once', 2)) throw new ConflictError('Other topics are being filled now. Try again when one of them is open.');
+  // First, and as a statement of its own: a hidden question on its way in or out of the category (country_topic_question) is there, or waits.
+  await db`SELECT 1 FROM categories WHERE slug = ${t.slug} FOR UPDATE`;
   const [category] = t.new_category
     ? await db<Array<{ id: string }>>`
         INSERT INTO categories (id, slug, name, image_url, is_active, market, market_only) VALUES (${t.new_category}::uuid, ${t.slug}, ${db.json(t.names)}, ${t.image_url}, false, ${t.country}, true) ON CONFLICT DO NOTHING RETURNING id`

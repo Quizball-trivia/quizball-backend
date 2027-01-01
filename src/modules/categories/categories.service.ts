@@ -264,7 +264,10 @@ export const categoriesService = {
       throw new ConflictError('Cannot delete category with child categories');
     }
 
-    if (await categoriesRepo.isCountryTopic(id)) throw new ConflictError('This category is a Kick Off topic for one country and cannot be deleted. Switch it off instead.');
+    const topic = await categoriesRepo.countryTopic(id);
+    if (topic === 'begun') throw new ConflictError('This category is a Kick Off topic for one country and cannot be deleted. Switch it off instead.');
+    // Its questions go in a step of their own: a yes to the topic between that and the category would keep the category and lose them.
+    if (topic === 'listed' && options?.cascade) throw new ConflictError('This category is on the list of Kick Off topics for one country. Take it off that list before you delete it with its questions.');
 
     // Handle cascade delete of questions
     let deletedQuestionCount = 0;

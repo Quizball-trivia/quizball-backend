@@ -23,7 +23,7 @@ vi.mock('../../src/modules/categories/categories.repo.js', () => ({
     hasQuestions: vi.fn(),
     exists: vi.fn(),
     getChildren: vi.fn(),
-    isCountryTopic: vi.fn().mockResolvedValue(false),
+    countryTopic: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -183,9 +183,9 @@ describe('Categories API', () => {
       expect(response.body.message).toBe('Who sees it cannot be changed');
     });
 
-    it('does not delete the questions of a Kick Off topic on the way to a refusal', async () => {
+    it.each(['begun', 'listed'])('does not delete the questions of a Kick Off topic on the way to a refusal (%s)', async (state) => {
       (categoriesRepo.getById as Mock).mockResolvedValue(mockCategory);
-      (categoriesRepo.isCountryTopic as Mock).mockResolvedValueOnce(true);
+      (categoriesRepo.countryTopic as Mock).mockResolvedValueOnce(state);
       (questionsRepo.deleteByCategoryId as Mock).mockClear();
 
       const response = await request(app).delete(`/api/v1/categories/${mockCategory.id}?cascade=true`);

@@ -296,6 +296,73 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
     for (const over of [{ market: 'tr' }, { isActive: true }]) await expect(categoriesService.update(id, { name: L('Cups'), ...over } as never)).rejects.toMatchObject({ statusCode: 409 });
   });
 
+  it('a yes and a hidden question on its way into the category: whoever comes second sees the first', async () => {
+    await oldOne('orvel-cups'); await oldOne('orvel-free'); await load(file(topic('orvel-cups'))); await topics.runDue();
+    const { id } = (await category('orvel-cups'))!; const free = (await category('orvel-free'))!.id; const [i] = await ideas();
+    const [q] = await sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, status, prompt, visibility, ranked_eligible) VALUES (${free}, 'mcq_single', 'easy', 'published', '{"en": "x"}', 'local', false) RETURNING id`;
+    const own = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+    const waits = () => expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)[0]!.n).toBeGreaterThan(0);
+    try {
+      // The move first: the yes waits for it, and finds the question.
+      let taken: Promise<unknown>;
+      await own.begin(async (tx) => {
+        await tx`UPDATE questions SET category_id = ${id} WHERE id = ${q!.id}`;
+        taken = desk.confirmIdea(i!.id, {}, TATO).catch((e: unknown) => e);
+        await waits();
+      });
+      expect(await taken!).toMatchObject({ message: expect.stringMatching(/changed meanwhile/) });
+      await sql`UPDATE questions SET category_id = ${free} WHERE id = ${q!.id}`;
+      // The yes first, held up at its last steps: the move waits, and is refused.
+      let move: Promise<unknown>; let said: Promise<unknown>;
+      await own.begin(async (tx) => {
+        await tx`SELECT 1 FROM harness.policies WHERE key = 'classic.kick_off.next' FOR UPDATE`;
+        said = desk.confirmIdea(i!.id, {}, TATO).then(() => 'yes', (e: unknown) => e);
+        await waits();
+        move = sql`UPDATE questions SET category_id = ${id} WHERE id = ${q!.id}`.then(() => 'moved', (e: unknown) => e);
+        await expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)[0]!.n).toBeGreaterThan(1);
+      });
+      expect(await said!).toBe('yes');
+      expect(await move!).toMatchObject({ constraint_name: 'country_topic', message: expect.stringMatching(/cannot be moved/) });
+      expect(await sql`SELECT category_id FROM questions WHERE id = ${q!.id}`).toEqual([{ category_id: free }]);
+    } finally { await own.end(); }
+  });
+
+  it('a category on the list of topics is not deleted with its questions; off the list it is', async () => {
+    const { categoriesService } = await import('../../src/modules/categories/index.js');
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups')));
+    const { id } = (await category('orvel-cups'))!;
+    await sql`INSERT INTO questions (category_id, type, difficulty, status, prompt) VALUES (${id}, 'mcq_single', 'easy', 'published', '{"en": "x"}')`;
+    await expect(categoriesService.delete(id, { cascade: true })).rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/Take it off that list/) });
+    expect(await sql`SELECT status FROM questions WHERE category_id = ${id}`).toEqual([{ status: 'published' }]);
+    await sql.begin((tx) => removeTopic(tx as never, 'orvel-cups'));
+    await categoriesService.delete(id, { cascade: true });
+    expect([await category('orvel-cups'), (await sql`SELECT 1 FROM questions WHERE category_id = ${id}`).length]).toEqual([undefined, 0]);
+  });
+
+  it('an order of HQ waits for a stop and is refused; one that was first is taken back by it; ids that are no UUID work as before', async () => {
+    const { harnessRepo, placeBrief } = await import('../../src/modules/harness/harness.repo.js');
+    const { rankedRunway } = await import('../../src/modules/harness/harness.ranked-runway.js');
+    await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await yes();
+    const { id } = (await category('orvel-cups'))!; const [t] = (await desk.read(TATO)).topics;
+    const order = { categoryId: id, difficulty: 'easy', count: 10, topic: 'Cups of Orvel', deadline: null, by: 'x' };
+    const own = postgres(TEST_DB!, { max: 1, onnotice: () => undefined });
+    const waits = () => expect.poll(async () => (await sql`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`)[0]!.n).toBeGreaterThan(0);
+    try {
+      let stop: Promise<unknown>;
+      await own.begin(async (tx) => { await placeBrief(tx as never, order); stop = desk.stopTopic(t!.id, TATO); await waits(); });
+      await stop!;
+      expect(await sql`SELECT status FROM harness.briefs`).toEqual([{ status: 'cancelled' }]);
+      await sql`UPDATE harness.local_topics SET state = 'filling'`;
+      let late: Promise<unknown>;
+      await own.begin(async (tx) => { await tx`UPDATE harness.local_topics SET state = 'stopped'`; late = harnessRepo.createRequest(order).catch((e: unknown) => e); await waits(); });
+      expect(await late!).toMatchObject({ statusCode: 409, message: expect.stringMatching(/Nothing more is written/) });
+    } finally { await own.end(); }
+    await expect(harnessRepo.createEvent({ title: 'Cups day', happensOn: new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10), notes: '', categoryIds: [id], perCategory: 10, difficulty: 'mixed', by: 'x' })).rejects.toThrow(/Nothing more is written/);
+    expect(await sql`SELECT 1 FROM harness.briefs WHERE status = 'open'`).toHaveLength(0);
+    await live('orvel-finals', 1);
+    expect(await rankedRunway.ask({ categoryId: 'orvel-finals', kind: 'mcq', wanted: 10 } as never, 'x')).toMatchObject({ status: 'waiting' });
+  });
+
   it('Kick Off deals as today without the table of the topics', async () => {
     await oldOne('orvel-cups'); await load(file(topic('orvel-cups'))); await yes();
     await full((await category('orvel-cups'))!.id); await topics.runDue();
@@ -449,6 +516,15 @@ const file = (...topics: unknown[]): TopicsFile => topicsFileSchema.parse({ topi
       await sql`INSERT INTO harness.content_write_requests (game, category_id, kind, wanted, requested_by) VALUES ('zone_match', ${id}, 'mcq', 5, 'x')`;
       await topics.runDue();
       expect((await sql`SELECT DISTINCT status FROM harness.content_write_requests`).map((r) => r.status)).toEqual(['cancelled']);
+      // Nor the one place for copies that read differently, though it waits longer there.
+      const { contentHash } = await import('../../src/modules/room/content-checks.js');
+      const inPool = await sql<Array<{ item_id: string; payload: never }>>`SELECT item_id, payload FROM room_pool WHERE game = 'zone_match' AND enabled ORDER BY payload->'category'->>'id' = ${id} DESC, item_id LIMIT 2`;
+      for (const [n, p] of inPool.entries()) await sql`INSERT INTO harness.kick_off_copies (item_id, of_bank, found, languages, content_hash, found_at) VALUES (${p.item_id}, true, 'wording', '{en}', ${contentHash(p.payload)}, now() - ${`${2 - n} hours`}::interval)`;
+      await set('copies.mode', 'on'); await set('copies.checks_per_day', 1);
+      await sql`DELETE FROM harness.content_rounds`; await care.runDue();
+      expect(inPool[0]!.item_id).toContain(id);
+      expect((await sql`SELECT a->>'id' AS id FROM harness.content_rounds r, jsonb_array_elements(r.asked) a WHERE a->'listed' = 'true'`).map((r) => r.id)).toEqual([inPool[1]!.item_id]);
+      await set('copies.mode', 'off'); await sql`DELETE FROM harness.kick_off_copies`;
       // It would be asked, were its topic still filled.
       await sql`UPDATE harness.local_topics SET state = 'filling'`; await sql`DELETE FROM harness.content_rounds`; await care.runDue();
       expect(await asked()).toEqual([last.id]);

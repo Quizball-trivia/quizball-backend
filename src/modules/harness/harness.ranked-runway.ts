@@ -10,6 +10,7 @@ import { auction2ContentService } from '../auction/v2/auction2-content.service.j
 import { kickOffHq } from '../room/games/zone-match/zone-match.hq.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { checkReady } from './harness.content-care.js';
+import { refuseEndedTopic } from './harness.repo.js';
 import { DAILY_WRITER, MAX_OPEN_REQUESTS, REQUESTS_LOCK, writerRunsHere } from './harness.content-writer.js';
 
 // The ranked games' Runway: they draw from a pool, not a calendar, so their runway is how much is in the pool, where
@@ -355,8 +356,7 @@ export const rankedRunway = {
           return had;
         }
       }
-      const ended = body.categoryId === null ? [] : await tx`SELECT 1 FROM harness.local_topics WHERE category_id = ${body.categoryId}::uuid AND state IN ('stopped', 'short') FOR SHARE`;
-      if (ended.length) throw new ConflictError('This Kick Off topic for one country was stopped. Nothing more is written for it.');
+      if (body.categoryId !== null) await refuseEndedTopic(tx, body.categoryId);
       const [open] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.content_write_requests WHERE game = 'zone_match' AND status = ANY(${[...OPEN]}) AND requested_by <> ${DAILY_WRITER}`;
       if ((open?.n ?? 0) >= MAX_OPEN_REQUESTS) throw new ConflictError(`${MAX_OPEN_REQUESTS} requests are already waiting. Let the writer finish some first.`);
       const [same] = await tx<Array<{ id: string }>>`

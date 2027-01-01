@@ -113,11 +113,25 @@ const valid = (game: DuelGameId, item: unknown): PoolRow | null => {
 };
 
 interface Day { day: string; content: unknown; answers: unknown }
+
+/** The lists of accepted spellings of a round, each by whose it is. */
+const spellings = (game: DuelGameId, payload: unknown): Array<[string, string[]]> => {
+  const p = payload as { answers?: Array<{ id: string; aliases: string[] }>; answer?: { accepted: string[] } };
+  if (game === 'ultimo') return (p.answers ?? []).map((a) => [a.id, a.aliases]);
+  return game === 'pistas' && p.answer ? [['', p.answer.accepted]] : [];
+};
+/** The round with the spellings that were added to it here (harness.answer-adds.ts): no day knows them. As the day has it when they do not fit. */
+function withAdded(game: DuelGameId, row: PoolRow, here: unknown): PoolRow {
+  const had = new Map(spellings(game, here));
+  const payload = structuredClone(row.payload);
+  for (const [whose, list] of spellings(game, payload)) list.push(...(had.get(whose) ?? []).filter((text) => !list.includes(text)));
+  return valid(game, payload) ?? row;
+}
 /** A round duels have. */
 export interface There extends Asked { itemId: string }
 
 /** The rounds of these days, each with those that ask the same: of them, and of the ones that are there already. */
-export async function pastRounds(game: DuelGameId, days: readonly Day[], there: readonly There[]): Promise<PastRound[]> {
+export async function pastRounds(game: DuelGameId, days: readonly Day[], there: readonly There[], here: ReadonlyMap<string, unknown> = new Map()): Promise<PastRound[]> {
   const pace = pacer();
   const known = new KnownRounds(game);
   for (const row of there) {
@@ -129,9 +143,12 @@ export async function pastRounds(game: DuelGameId, days: readonly Day[], there: 
   for (const { day, content, answers } of days) {
     for (const [i, raw] of roundsOfDay(game, day, content, answers).entries()) {
       await pace();
-      const row = valid(game, raw);
-      if (!row || ids.has(row.itemId)) continue;
-      out.push({ ...row, dayPart: `${day}:${i}`, lacks: !inEveryLanguage(row.payload), twins: known.like(row) });
+      const fresh = valid(game, raw);
+      if (!fresh || ids.has(fresh.itemId)) continue;
+      const dayPart = `${day}:${i}`;
+      const was = here.get(`${dayPart}|${fresh.itemId}`);
+      const row = was ? withAdded(game, fresh, was) : fresh;
+      out.push({ ...row, dayPart, lacks: !inEveryLanguage(row.payload), twins: known.like(row) });
       ids.add(row.itemId);
       known.add(row.itemId, row);
     }
@@ -156,10 +173,10 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
      WHERE p.game = '${game}' AND (p.day_part IS NULL OR NOT (split_part(p.day_part, ':', 1) = ANY($1::text[])))`, [taken]);
   const had = await tx<StoredRow[]>`
     SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[])`;
-  // A round of a day that is as it was stays as it is here: a spelling added to it, or a word corrected, is in no day.
+  // A day that is as it was says nothing against a spelling added here since; a corrected one is taken as it is now.
   const same = days.filter((d) => d.same).map((d) => d.day);
-  const here = new Map(had.map((r) => [r.item_id, r.payload]));
-  const rounds = (await pastRounds(game, days, there)).map((r) => (same.includes(r.dayPart.split(':')[0]!) && here.has(r.itemId) ? { ...r, payload: here.get(r.itemId) as typeof r.payload } : r));
+  const here = await tx<Array<{ at: string; payload: unknown }>>`SELECT day_part || '|' || item_id AS at, payload FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${same}::text[])`;
+  const rounds = await pastRounds(game, days, there, new Map(here.map((r) => [r.at, r.payload])));
   const [before, after] = [await wordsOf(had), await wordsOf(rounds.map((r) => asStored(game, r)))];
   // A change nobody reads, as one more accepted spelling, leaves a round where it is. With other words it is a new one.
   const gone = had.filter((r) => !after.has(r.item_id)).map((r) => r.item_id);
@@ -174,8 +191,7 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
     SELECT ${game}, s.item_id, s.difficulty, s.fingerprint, s.payload, false, s.day_part, CASE WHEN s.lacks THEN 'language' END, ARRAY(SELECT jsonb_array_elements_text(s.twins))
       FROM jsonb_to_recordset(${tx.json(rounds.map((r) => ({ item_id: r.itemId, difficulty: r.difficulty, fingerprint: r.fingerprint, payload: r.payload, day_part: r.dayPart, lacks: r.lacks, twins: r.twins })) as never)}::jsonb)
         AS s(item_id text, difficulty text, fingerprint text, payload jsonb, day_part text, lacks boolean, twins jsonb)
-    ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, day_part = excluded.day_part,
-        payload = CASE WHEN p.day_part = excluded.day_part AND split_part(excluded.day_part, ':', 1) = ANY(${same}::text[]) THEN p.payload ELSE excluded.payload END, held = excluded.held, twins = excluded.twins,
+    ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, payload = excluded.payload, day_part = excluded.day_part, held = excluded.held, twins = excluded.twins,
         enabled = p.enabled AND excluded.held IS NULL AND NOT (p.item_id = ANY(${other}::text[])), updated_at = now()
       WHERE p.day_part IS NOT NULL
     RETURNING p.item_id`;

@@ -37,6 +37,21 @@ describe('rounds of past days for friend duels', () => {
     ]);
   });
 
+  it('keeps the spellings added here, each with its own answer, and sees a repeat by them', async () => {
+    const list = (extra: Record<number, string[]> = {}) => ({ id: 'quill-cups', difficulty: 'easy', title: all('Quill cups'), hint: all('hint'),
+      answers: Array.from({ length: 8 }, (_, i) => ({ id: `a${i}`, display: name(`Vesper ${'abcdefgh'[i]}`), aliases: [`v${i}`, ...(extra[i] ?? [])] })) });
+    const ask = (stored?: unknown) => pastRounds('ultimo', [day('2026-10-04', [list()])], [], new Map(stored ? [['2026-10-04:0|quill-cups', stored]] : []));
+    const aliases = (rows: Awaited<ReturnType<typeof ask>>) => (rows[0]!.payload as { answers: Array<{ aliases: string[] }> }).answers.map((a) => a.aliases);
+    expect(aliases(await ask())[2]).toEqual(['v2']);
+    expect(aliases(await ask({ ...list({ 2: ['vespr c'] }), title: all('Other words') }))).toEqual(list({ 2: ['vespr c'] }).answers.map((a) => a.aliases));
+    expect((await ask({ ...list(), title: all('Other words') }))[0]!.payload).toMatchObject({ title: all('Quill cups') });
+    // A spelling that by now is another answer's name does not fit any more: the round is taken as its day has it.
+    expect(aliases(await ask(list({ 2: ['Vesper d'] })))[2]).toEqual(['v2']);
+    const pistas = await pastRounds('pistas', [day('2026-10-04', [who('Berko Tarn')])], parsePoolFile('pistas', { game: 'pistas', items: [who('Berco Tarn', { id: 'pool-1' })] }),
+      new Map([['2026-10-04:0|d20261004-1', who('Berko Tarn', { answer: { display: name('Berko Tarn'), accepted: ['berko tarn', 'berco tarn'] } })]]));
+    expect(pistas.map((r) => r.twins)).toEqual([['pool-1']]);
+  });
+
   it('a day with a hole in it still gives its other rounds', async () => {
     expect((await pastRounds('buscaminas', [day('2026-10-04', { rounds: [null, mines('Alpha')] }, { r1: twelve })], [])).map((r) => r.itemId)).toEqual(['d20261004-2']);
   });

@@ -10,6 +10,10 @@ export interface I18nText {
 
 export type ChoreographyStepKind = 'pass' | 'carry' | 'run' | 'shot';
 
+/** How the ball was struck at goal. `foot`: with the foot, in no way that has a name of its own. */
+export const STRIKES = ['foot', 'volley', 'header', 'bicycle', 'freekick', 'chip'] as const;
+export type ChoreographyStrike = (typeof STRIKES)[number];
+
 export interface ChoreographyPlayer {
   id: string;
   team: 'attack' | 'defense' | 'keeper';
@@ -22,6 +26,8 @@ export interface ChoreographyStep {
   to: [number, number];
   via?: [number, number];
   loft?: number;
+  /** Of the shot alone, and only when it is known. */
+  strike?: ChoreographyStrike;
   withPrev?: boolean;
   duration: number;
 }

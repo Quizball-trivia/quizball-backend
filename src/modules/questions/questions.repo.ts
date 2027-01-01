@@ -340,7 +340,7 @@ export const questionsRepo = {
         difficulty = CASE WHEN ${data.difficulty !== undefined} THEN ${data.difficulty ?? ''} ELSE difficulty END,
         status = CASE WHEN ${data.status !== undefined} THEN ${data.status ?? ''} ELSE status END,
         visibility = CASE WHEN ${data.visibility !== undefined} THEN ${data.visibility ?? ''} ELSE visibility END,
-        prompt = CASE WHEN ${data.prompt !== undefined} THEN ${sql.json(data.prompt as unknown as Json)}::jsonb ELSE prompt END,
+        prompt = CASE WHEN ${data.prompt !== undefined} THEN ${data.prompt ? sql.json(data.prompt as unknown as Json) : null}::jsonb ELSE prompt END,
         explanation = CASE WHEN ${data.explanation !== undefined} THEN ${data.explanation ? sql.json(data.explanation as unknown as Json) : null}::jsonb ELSE explanation END,
         updated_at = NOW()
       WHERE id = ${id}

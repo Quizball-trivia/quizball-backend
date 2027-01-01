@@ -63,10 +63,10 @@ export const HOME_PICK_MS = 6000;
 export const MCQ_READ_MS = 2_000;
 export const MCQ_MS = 7_000;
 /**
- * The answers stay open this long after the clock: a tap at zero needs time to arrive. (It was 1.5 s while a screen's
- * clock ran behind the server's by its connection's delay; both screens now run on the server's own time.)
+ * The answers stay open this long after the clock: a tap at zero needs time to arrive, and a page opened before screens
+ * ran on the server's own time still shows a clock that is behind it.
  */
-export const LATE_ANSWER_MS = 800;
+export const LATE_ANSWER_MS = 1_500;
 /** Penalty shootout: the countdown, the points' bar battle, the kick (the 3D shot plays it), the final result. */
 export const SHOOTOUT_INTRO_MS = 3600;
 export const SHOOTOUT_BATTLE_MS = 1800;

@@ -899,7 +899,6 @@ interface PassChainUniverse {
   records: (id: string) => readonly string[];
 }
 let passChainUniverseCache: PassChainUniverse | null = null;
-let passChainUniverseLoading: Promise<PassChainUniverse> | null = null;
 
 const PASS_CHAIN_GAP_DEDUPE_MS = 2 * 60_000;
 const passChainGapSeen = new Map<string, number>();
@@ -940,9 +939,7 @@ function notePassChainMiss(universe: { players: PassChainPlayerRow[] }, puzzleId
 
 async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Promise<PassChainUniverse> {
   if (passChainUniverseCache && Date.now() - passChainUniverseCache.loadedAt < maxAgeMs) return passChainUniverseCache;
-  // One read for everybody who finds it too old at the same moment.
-  passChainUniverseLoading ??= readPassChainUniverse().finally(() => { passChainUniverseLoading = null; });
-  return passChainUniverseLoading;
+  return readPassChainUniverse();
 }
 
 async function readPassChainUniverse(): Promise<PassChainUniverse> {

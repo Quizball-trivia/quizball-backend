@@ -2,9 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const club = (key: string) => ({ key, kind: 'club', en: `Club ${key}` });
 const man = (id: string, tm: number, name: string, clubs: string[]) => ({ id, tm_id: tm, name: { en: name }, aliases: [name], normalized_aliases: [name.toLowerCase()], clubs: clubs.map(club), managers: [], image_url: null });
-const rows = vi.hoisted(() => ({ reads: 0, players: [] as unknown[], puzzle: null as unknown }));
+const rows = vi.hoisted(() => ({ players: [] as unknown[], puzzle: null as unknown }));
 const record = vi.hoisted(() => vi.fn());
-vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({ dailyChallengesRepo: { listAllPassChainPlayers: async () => { rows.reads += 1; return rows.players; }, getQuestionPayload: async () => rows.puzzle } }));
+vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({ dailyChallengesRepo: { listAllPassChainPlayers: async () => rows.players, getQuestionPayload: async () => rows.puzzle } }));
 const map = vi.hoisted(() => ({ records: [] as string[][], late: null as null | (() => unknown) }));
 vi.mock('../../src/modules/footballers/footballers.same-man.js', async (original) => ({ ...(await original<object>()), recordsOfOneMan: async (_what: string, loadAgain: () => unknown) => { map.late = loadAgain; return map.records; } }));
 vi.mock('../../src/modules/content-gaps/content-gaps.recorder.js', async (original) => ({ ...(await original<object>()), contentGaps: { record } }));
@@ -151,15 +151,13 @@ describe('the pool, read again every ten minutes', () => {
   beforeEach(() => { map.records = []; vi.useFakeTimers({ now: (now += 60 * 60_000), toFake: ['Date'] }); });
   afterEach(() => { vi.useRealTimers(); rows.players = players; });
 
-  it('is waited for before the attempt is locked: a corrected club counts from there on, and one read does for everybody', async () => {
+  it('is waited for before the attempt is locked: a corrected club counts from there on', async () => {
     await dailyChallengesService.warmPassChainUniverse();
     expect((await judge('Eli Farr')).status).toBe('linked');
     rows.players = players.map((row) => ((row as { id: string }).id === 'c' ? man('c', 3, 'Eli Farr', ['y']) : row));
     vi.setSystemTime(now += 11 * 60_000);
-    const { reads } = rows;
-    await Promise.all(Array.from({ length: 5 }, () => dailyChallengesService.warmPassChainUniverse()));
+    await dailyChallengesService.warmPassChainUniverse();
     expect((await judge('Eli Farr')).status).toBe('noLink');
-    expect(rows.reads).toBe(reads + 1);
   });
 
   it('is a minute old at most for the check of a new puzzle', async () => {

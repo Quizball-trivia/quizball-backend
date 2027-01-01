@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
 import { z } from 'zod';
 import { addDays } from '../daily/daily.calendar.js';
+import { ofCountryDays } from '../daily/daily.countries.table.js';
 import { canonical } from '../pistas/pistas.seed.js';
 import { CONTENT_START as NAME_CHAIN_START } from '../name-chain-daily/name-chain-daily.days.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
@@ -152,12 +153,12 @@ export async function seedDays(sql: Sql, input: { game: WordgameDaily; days: rea
     if (input.game === 'shared_player') {
       // Nor soon before or after it was a country's: the answers of that day are public once it is over.
       const written = input.days.filter((d) => stored.get(d.day) !== d.contentVersion).flatMap((d) => (d.content as z.infer<typeof sharedPlayerPackSchema>).pairs.map((p) => ({ day: d.day, pair: clubPairKey(p.a.key, p.b.key) })));
-      const [{ n: inCountries }] = await tx<Array<{ n: number }>>`
+      const [found] = await ofCountryDays(tx, () => tx<Array<{ n: number }>>`
         SELECT count(*)::int AS n FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p
           JOIN jsonb_to_recordset(${tx.json(written)}::jsonb) AS w (day date, pair text)
             ON w.pair = least(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') || '|' || greatest(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') AND w.day <> d.day AND abs(w.day - d.day) < ${COUNTRY_REST_DAYS}::int
-         WHERE d.game = 'shared-player'`;
-      if (inCountries > 0) throw new Error(`${inCountries} pair(s) are on a country's day less than ${COUNTRY_REST_DAYS} days away; refused`);
+         WHERE d.game = 'shared-player'`);
+      if (found && found.n > 0) throw new Error(`${found.n} pair(s) are on a country's day less than ${COUNTRY_REST_DAYS} days away; refused`);
     }
     if (blocked.length > 0 && !opts.allowCorrection) throw new Error(`Refusing to change days that already have runs (${blocked.join(', ')}); pass --allow-correction to correct them (their ranked runs are unranked)`);
     const outcome: SeedOutcome = { fresh: 0, unchanged: 0, corrected: 0, unranked: 0 };

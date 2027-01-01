@@ -35,5 +35,5 @@ const filler = createWeekFiller({
   },
 });
 export const buildCountryTop10 = filler.build;
-export const holdCountryTop10 = filler.hold;
+export const HELD_TOP10 = filler.held;
 export const forgetTop10Rests = filler.forgetRests;

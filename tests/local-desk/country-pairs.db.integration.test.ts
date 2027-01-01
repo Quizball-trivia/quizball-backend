@@ -1,6 +1,10 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import 'express-async-errors';
 import express from 'express';
 import postgres from 'postgres';
@@ -43,7 +47,10 @@ const { errorHandler } = await import('../../src/http/middleware/error-handler.j
 const { composePairs, homePairsSchema, sharedPlayerCountries, sweepSharedPlayerDaily } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
 const { indexDay, sharedPlayerDailyContent } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
 const { countryDailySwitches, cupRuleIn, switchesOf } = await import('../../src/modules/daily/daily.countries.settings.js');
-const { buildCountryPairs, forgetRests, holdCountryPairs, homePlaces, readingOf } = await import('../../src/modules/harness/harness.days.pairs.countries.js');
+const { correctCountryDays, lookAtCountryDays, takeOutCountryDay } = await import('../../src/modules/harness/harness.days.out.js');
+const { hurtDays } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { seedDays } = await import('../../src/modules/wordgame-daily/wordgame-daily.seed.js');
+const { buildCountryPairs, forgetRests, HELD_PAIRS, homePlaces, readingOf } = await import('../../src/modules/harness/harness.days.pairs.countries.js');
 const { sharedPlayerRows } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
@@ -226,38 +233,95 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       expect((await homes()).map((h) => h.day)).toEqual(['2027-03-02']);
     });
 
-    it('a pair the facts of today call wrong: a coming day is made anew by itself, an opened one is taken out, and too many at once change nothing', async () => {
-      await build();
-      const [a] = await homes();
-      const pair = a!.content.pairs[0]!.pair;
+    /** A footballer shown in the first pair of the first day turns out never to have been at one of its clubs. Returns the days that show it. */
+    const mistake = async (own: ReturnType<typeof postgres>) => {
+      const pair = (await homes())[0]!.content.pairs[0]!.pair;
       const club = u.clubs.find((c) => [pair.a.key, pair.b.key].includes(c.key))!;
       const man = pair.accepted[0]!;
-      const holding = (list: Awaited<ReturnType<typeof homes>>) => list.filter((h) => h.content.pairs.some(({ pair: p }) => [p.a.key, p.b.key].includes(club.key) && p.accepted.slice(0, p.examples).includes(man))).map((h) => h.day);
+      const shows = (list: Awaited<ReturnType<typeof homes>>) => list.filter((h) => h.content.pairs.some(({ pair: p }) => [p.a.key, p.b.key].includes(club.key) && p.accepted.slice(0, p.examples).includes(man))).map((h) => h.day);
+      await neverPlayedFor(own, man, club);
+      return shows;
+    };
+    const facts = () => postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+    const heal = async (own: ReturnType<typeof postgres>) => { await storeUniverse(own, u); await storeCareers(own, u, []); await own.end(); };
+
+    it('the facts of today call a pair wrong: a coming day is made anew by itself, an opened one is taken out; the world\'s wrong days of that night count against the same limit', async () => {
+      await build();
       // The same pairs on a day that has opened by the real clock.
       const today = releaseDay(new Date());
-      await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('shared-player', 'es', ${today}, 1, 77, ${sql.json(a!.content as never)})`;
-      expect(await holdCountryPairs(25)).toMatchObject({ days: 5, wrong: 0 });
-      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+      await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('shared-player', 'es', ${today}, 1, 77, ${sql.json((await homes())[0]!.content as never)})`;
+      expect(await lookAtCountryDays(HELD_PAIRS)).toEqual({ days: 5, wrong: [] });
+      // Half past five in the morning in Georgia, and every game was looked at this night.
+      const night = new Date(`${new Date().toISOString().slice(0, 10)}T01:30:00Z`);
+      const looked = () => policy('hurt.looks', Object.fromEntries(['shared-player', 'conexiones', 'buscaminas', 'dato-falso', 'football-race', 'pistas', 'darts501', 'tenable', 'minuto'].map((g) => [g, { at: night.toISOString(), days: 1 }])));
+      const asked = async () => (await sql<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.hurt_days WHERE state = 'asked'`)[0]!.n;
+      const own = facts();
       try {
-        await neverPlayedFor(own, man, club);
-        const wrong = holding(await homes());
-        expect(wrong.length).toBeGreaterThanOrEqual(2);
+        const shows = await mistake(own);
         const before = await homes();
-        expect(await holdCountryPairs(1)).toMatchObject({ wrong: wrong.length, stopped: true });
+        const wrong = shows(before);
+        expect(wrong.length).toBeGreaterThanOrEqual(2);
+        await sql`DELETE FROM harness.hurt_days`;
+        for (const d of ['2027-03-07', '2027-03-08']) await sql`INSERT INTO harness.hurt_days (game, day, version, what) VALUES ('conexiones', ${d}, 1, '{zorq}')`;
+        await policy('hurt.auto', true); await policy('days.conexiones.store', true);
+        // Each alone is under the limit, together they are not: neither side is touched.
+        await policy('hurt.most', wrong.length + 1); await looked();
+        await hurtDays.runDue(night);
+        expect(await homes()).toEqual(before); expect(await asked()).toBe(0);
+        expect((await hurtDays.board(night)).stopped).toEqual({ days: wrong.length + 2, most: wrong.length + 1 });
+        // Found, and the switch goes off before anything is written.
+        const found = (await lookAtCountryDays(HELD_PAIRS))!;
+        expect(found.wrong.map((w) => w.day).sort()).toEqual([...wrong].sort());
+        for (const key of ['hurt.auto', 'days.shared-player.store']) { await policy(key, false); expect(await correctCountryDays(HELD_PAIRS, found)).toBe(0); await policy(key, true); }
         expect(await homes()).toEqual(before);
-        await switches({ ...ON, 'game.shared-player.on': false });
-        expect(await holdCountryPairs(25)).toBeNull();
-        await switches(ON);
-        expect(await holdCountryPairs(25)).toEqual({ days: 5, wrong: wrong.length, stopped: false });
-        const after = await homes();
-        expect(after.map((h) => h.day)).toEqual(before.map((h) => h.day).filter((d) => d === today || !wrong.includes(d)));
+        // One more is allowed: now they are corrected, and the world's are asked for.
+        await policy('hurt.most', wrong.length + 2); await looked();
+        await hurtDays.runDue(night);
+        expect(await asked()).toBeGreaterThan(0);
+        expect((await homes()).map((h) => h.day)).toEqual(before.map((h) => h.day).filter((d) => d === today || !wrong.includes(d)));
         expect((await sql`SELECT day::text AS day FROM daily_country_days WHERE out_at IS NOT NULL`).map((r) => r.day)).toEqual([today]);
         expect(await build()).toEqual({ es: wrong.filter((d) => d !== today) });
-        expect(holding((await homes()).filter((h) => h.day !== today))).toEqual([]);
+        expect(shows((await homes()).filter((h) => h.day !== today))).toEqual([]);
       } finally {
-        await storeUniverse(own, u); await storeCareers(own, u, []);
-        await own.end();
+        await sql`DELETE FROM harness.hurt_days`; await sql`DELETE FROM harness.policies WHERE key IN ('hurt.most', 'hurt.looks', 'days.conexiones.store')`; await policy('hurt.auto', false);
+        await heal(own);
       }
+    });
+
+    it('a correction of two of the world\'s days and a batch that takes the same two out in the other order do not hold each other up', async () => {
+      await build();
+      const [a, b] = await homes();
+      const own = postgres(process.env.DATABASE_URL!, { max: 3, onnotice: () => undefined });
+      const batch = await own.reserve();
+      const days = (await world()).filter((d) => [a!.day, b!.day].includes(d.day)).map((d) => {
+        const content = { ...d.pairs, pairs: [...d.pairs.pairs].reverse() };
+        return { day: d.day, number: Math.round((Date.parse(d.day) - Date.parse('2026-10-05')) / 86_400_000), contentVersion: contentHash(content), content: content as Record<string, unknown> };
+      });
+      try {
+        await batch`BEGIN`;
+        expect(await takeOutCountryDay(batch as never, { game: 'shared-player', market: 'es', day: b!.day }, 'zorq')).toBe('again');
+        const correction = seedDays(own as never, { game: 'shared_player', days }, { dryRun: false, allowCorrection: true });
+        void correction.catch(() => undefined);
+        await vi.waitFor(async () => expect((await own`SELECT 1 FROM pg_locks l JOIN pg_stat_activity x USING (pid) WHERE NOT l.granted AND x.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 5_000 });
+        expect(await takeOutCountryDay(batch as never, { game: 'shared-player', market: 'es', day: a!.day }, 'zorq')).toBe('again');
+        await batch`COMMIT`;
+        expect(await correction).toMatchObject({ corrected: 2, unranked: 0 });
+      } finally { batch.release(); await own.end(); }
+    });
+
+    it('the seed command keeps a country\'s pair away from the world\'s days around it', async () => {
+      await build();
+      const [home] = await homes();
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+      const later = (await world()).find((d) => d.day === '2027-03-04')!;
+      // Without the clubs it would share with the rest of that day.
+      const pack = (n: number) => ({ release: RELEASE, pairs: [home!.content.pairs[0]!.pair, ...Array.from({ length: 9 }, (_, i) => ({ ...later.pairs.pairs[i]!, id: `far-${n}-${i}`, a: { ...later.pairs.pairs[i]!.a, key: `far-${n}-${i}-a` }, b: { ...later.pairs.pairs[i]!.b, key: `far-${n}-${i}-b` } }))] });
+      const seed = (day: string, n: number) => { const content = pack(n); return seedDays(own as never, { game: 'shared_player', days: [{ day, number: 300 + n, contentVersion: contentHash(content), content: content as Record<string, unknown> }] }, { dryRun: true, allowCorrection: false }); };
+      try {
+        expect(home!.day).toBe('2027-03-02');
+        await expect(seed('2027-04-30', 1)).rejects.toThrow(/on a country's day less than 60 days away/);
+        expect(await seed('2027-05-01', 2)).toMatchObject({ fresh: 1 });
+      } finally { await own.end(); }
     });
 
     it('a pair whose best answers are not all in the older list of footballers the world\'s day was made from is not taken', async () => {
@@ -435,6 +499,77 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
         const gia = await playOut(await member('GE'), corrected(), 10);
         expect([gia.seen[4], gia.body.state.score]).toEqual([corrected().pairs[4]!.a.key, 10]);
       } finally { await uncorrect(); }
+    });
+
+    it('corrected by the seed command itself: who has the country\'s day keeps its pairs, place and rewards; the world\'s runs of that day no longer count', async () => {
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined, connection: { session_replication_role: 'replica' } as never });
+      const folder = await mkdtemp(join(tmpdir(), 'zorq-days-'));
+      // As the private builder writes it: every day since the first, one pack each. The two stored ones are in it, today's corrected.
+      const START = '2026-10-06', all: string[] = [];
+      for (let d = START; d <= TODAY; d = new Date(Date.parse(`${d}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10)) all.push(d);
+      const command = async (todays: Pack, ...more: string[]) => {
+        const days = all.map((d, i) => ({ day: d, number: i + 1, content: d === TODAY ? todays : d === day(-1) ? before : pack(`filler-${i}`, 400) }));
+        await writeFile(join(folder, 'days.json'), JSON.stringify({ game: 'shared_player', days }));
+        return promisify(execFile)('npx', ['tsx', 'scripts/wordgames-seed-days.ts', '--file', join(folder, 'days.json'), '--target', 'local', '--write', ...more], { env: { ...process.env, DATABASE_URL: process.env.DATABASE_URL! } }).then((r) => r.stdout, (e: { stderr: string }) => { throw new Error(e.stderr); });
+      };
+      const mine = spanish(today, home);
+      const { setRewardsEnabledForTests } = await import('../../src/modules/rewards/rewards.service.js');
+      setRewardsEnabledForTests(true);
+      try {
+        // The stored days as that command would have stored them.
+        for (const [d, p] of [[day(-1), before], [TODAY, today]] as const) {
+          await own`UPDATE daily_country_days SET content = jsonb_set(content, '{world}', to_jsonb(${contentHash(p)}::bigint)) WHERE day = ${d}`;
+          await own`UPDATE shared_player_days SET content_version = ${contentHash(p)}, number = ${all.indexOf(d) + 1} WHERE day = ${d}`;
+        }
+        forget();
+        const [ana, bea] = [await member('ES'), await member('ES')];
+        await playOut(ana, mine, 9);
+        let { body } = await start(bea);
+        for (let i = 0; i < 4; i += 1) { ({ body } = await move(bea, 'next', { runId: body.run.id, version: body.run.version })); ({ body } = await move(bea, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(mine.pairs[i]!.accepted[0]!) })); }
+        // Only runs of the country's day: to the command nobody has played the world's.
+        expect(await command(corrected())).toMatch(/1 corrected/);
+        forget();
+        const gia = await member('GE');
+        await playOut(gia, corrected(), 5);
+        const again = { ...corrected(), pairs: corrected().pairs.map((p, i) => (i === 7 ? { ...pairOf('fixed', 7, 430), release: 'zorq-newer' } : p)) };
+        await expect(command(again)).rejects.toThrow(/already have runs/);
+        expect(await command(again, '--allow-correction')).toMatch(/1 corrected/);
+        forget();
+        for (let i = 4; i < 10; i += 1) { ({ body } = await move(bea, 'next', { runId: body.run.id, version: body.run.version })); ({ body } = await move(bea, 'answer', { runId: body.run.id, version: body.run.version, answer: nameOf(mine.pairs[i]!.accepted[0]!) })); }
+        expect(body).toMatchObject({ country: 'es', state: { done: true, score: 10, ranked: true, rank: 1 } });
+        expect((await get(ana, 'leaderboard', { day: TODAY })).body).toMatchObject({ country: 'es', players: 2, me: { rank: 2, score: 9 } });
+        expect(await sql`SELECT market, ranked, count(*)::int AS n FROM shared_player_runs GROUP BY 1, 2 ORDER BY 1`).toEqual([{ market: '', ranked: false, n: 1 }, { market: 'es', ranked: true, n: 2 }]);
+        // The finish counted for the rewards like any other.
+        expect((await sql`SELECT count(DISTINCT user_id)::int AS n FROM reward_finishes WHERE game_key = 'shared_player' AND user_id = ANY(${[ana['x-test-user']!, bea['x-test-user']!]}::uuid[])`)[0]!.n).toBe(2);
+      } finally {
+        setRewardsEnabledForTests(null);
+        await rm(folder, { recursive: true });
+        await own`DELETE FROM shared_player_runs`;
+        await own`DELETE FROM shared_player_days WHERE day < ${day(-1)}`;
+        for (const [d, v, p] of [[day(-1), 100, before], [TODAY, 101, today]] as const) {
+          await own`UPDATE shared_player_days SET content_version = ${v}, pairs = ${own.json(p as never)}, updated_at = clock_timestamp() WHERE day = ${d}`;
+          await own`UPDATE daily_country_days SET content = jsonb_set(content - 'beside', '{world}', to_jsonb(${v}::int)), updated_at = clock_timestamp() WHERE day = ${d}`;
+        }
+        await own.end(); forget();
+      }
+    });
+
+    it('the owner takes the word for the cup away while a start waits for the day: it gets the world\'s', async () => {
+      const other = postgres(process.env.DATABASE_URL!, { max: 4, onnotice: () => undefined });
+      const hold = await other.reserve();
+      try {
+        const ana = await member('ES');
+        await start(ana);
+        await hold`BEGIN`;
+        await hold`SELECT 1 FROM shared_player_days WHERE day = ${TODAY} FOR UPDATE`;
+        const late = Promise.resolve(start(await member('ES')));
+        await vi.waitFor(async () => expect((await other`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 5_000 });
+        await other`DELETE FROM harness.policies WHERE key = 'local-content.game.shared-player.cup'`;
+        await hold`COMMIT`;
+        expect((await late).body).toMatchObject({ country: 'world' });
+        // Who has begun goes on.
+        expect((await start(ana)).body.country).toBe('es');
+      } finally { hold.release(); await other.end(); await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.game.shared-player.cup.until'`; }
     });
 
     it('a start and a correction of the world\'s day at the same moment wait for each other', async () => {

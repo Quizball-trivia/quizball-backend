@@ -35,7 +35,9 @@ const { tenableCountries } = await import('../../src/modules/tenable-daily/tenab
 const { tenableDailyContent } = await import('../../src/modules/tenable-daily/tenable-daily.service.js');
 const { tenableListSchema } = await import('../../src/modules/tenable/tenable.content.js');
 const { countryDailySwitches } = await import('../../src/modules/daily/daily.countries.settings.js');
-const { buildCountryTop10, forgetTop10Rests, holdCountryTop10, LEAST_WEEKS, seeds } = await import('../../src/modules/harness/harness.days.top10.countries.js');
+const { buildCountryTop10, forgetTop10Rests, HELD_TOP10, LEAST_WEEKS, seeds } = await import('../../src/modules/harness/harness.days.top10.countries.js');
+const { correctCountryDays, lookAtCountryDays } = await import('../../src/modules/harness/harness.days.out.js');
+const { seedDays } = await import('../../src/modules/tenable/tenable.seed.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { weekReadingOf } = await import('../../src/modules/harness/harness.days.week.js');
 const { homeStock } = await import('../../src/modules/harness/harness.home-stock.js');
@@ -174,9 +176,13 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
       await sql`INSERT INTO harness.top_lists (topic_key, family, about, list, off_at) VALUES ('tr-open', 'tr-open', '{league:tr1}', ${sql.json({ ...ten('medium'), slots: opened.slots } as never)}, now())`;
       await sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('tenable', 'tr', ${today}, 1, 77, ${sql.json(opened as never)})`;
       await sql`UPDATE harness.top_lists SET off_at = now() WHERE topic_key = ${first!.topic}`;
-      expect(await holdCountryTop10(1)).toMatchObject({ wrong: 2, stopped: true });
+      const found = (await lookAtCountryDays(HELD_TOP10))!;
+      expect([found.days, found.wrong.map((w) => w.day)]).toEqual([4, [today, first!.day]]);
+      await policy('hurt.auto', false);
+      expect(await correctCountryDays(HELD_TOP10, found)).toBe(0);
       expect(await stored()).toHaveLength(4);
-      expect(await holdCountryTop10(25)).toEqual({ days: 4, wrong: 2, stopped: false });
+      await policy('hurt.auto', true);
+      expect(await correctCountryDays(HELD_TOP10, found)).toBe(2);
       expect((await sql`SELECT day::text AS day FROM daily_country_days WHERE out_at IS NOT NULL`).map((r) => r.day)).toEqual([today]);
       expect(await build()).toEqual({ tr: [first!.day] });
       expect((await stored()).find((d) => d.day === first!.day)!.topic).not.toBe(first!.topic);
@@ -258,6 +264,41 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
       expect((await get(ana, 'leaderboard', { day: TODAY, country: 'tr' })).body).toMatchObject({ country: 'tr', me: { rank: 1 } });
       const late = await start(await member('TR'));
       expect(late.status).toBe(200); expect(late.body).not.toHaveProperty('country');
+    });
+
+    it('the world\'s list corrected by its seed command: only the world\'s runs lose their rank, and only they are counted as played', async () => {
+      const { TENABLE_MATCHER_VERSION } = await import('../../src/modules/tenable/tenable.identify.js');
+      const own_ = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+      const number = Math.round((Date.parse(TODAY) - Date.parse('2026-10-16')) / 86_400_000) + 1;
+      const correct = (key: string, allowCorrection: boolean) => seedDays(own_ as never, [{ day: TODAY, number, list: { ...asDay(key, ten('medium')), matcher: TENABLE_MATCHER_VERSION } as never }], { dryRun: false, allowCorrection });
+      const [ana, gia] = [await member('TR'), await member('GE')];
+      try {
+        await playOut(ana, own!, 6);
+        expect(await correct('zorq-fixed', false)).toMatchObject({ corrected: 1, unranked: 0 });
+        forget();
+        await start(gia); await move(gia, 'pass', { runId: (await start(gia)).body.run.id, version: 0 });
+        await expect(correct('zorq-fixed-2', false)).rejects.toThrow(/already have runs/);
+        expect(await correct('zorq-fixed-2', true)).toMatchObject({ corrected: 1, unranked: 1 });
+        expect(await sql`SELECT market, ranked FROM tenable_runs ORDER BY market`).toEqual([{ market: '', ranked: false }, { market: 'tr', ranked: true }]);
+        expect((await get(ana, 'leaderboard', { day: TODAY, country: 'tr' })).body).toMatchObject({ players: 1, me: { rank: 1, score: 6 } });
+      } finally {
+        await sql`UPDATE tenable_days SET list = ${sql.json(world as never)}, content_version = 101, number = 2, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
+        await sql`DELETE FROM tenable_content_ledger`; await own_.end(); forget();
+      }
+    });
+
+    it('taken away while a start waits for the day: it gets the world\'s', async () => {
+      const other = postgres(process.env.DATABASE_URL!, { max: 4, onnotice: () => undefined });
+      const hold = await other.reserve();
+      try {
+        await hold`BEGIN`;
+        await hold`SELECT 1 FROM daily_country_days WHERE game = 'tenable' AND day = ${TODAY} FOR UPDATE`;
+        const late = Promise.resolve(start(await member('TR')));
+        await vi.waitFor(async () => expect((await other`SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE NOT l.granted AND a.datname = current_database()`).length).toBeGreaterThan(0), { timeout: 5_000 });
+        await other`DELETE FROM harness.policies WHERE key = 'local-content.game.tenable.cup'`;
+        await hold`COMMIT`;
+        expect((await late).body).toMatchObject({ country: 'world' });
+      } finally { hold.release(); await other.end(); }
     });
 
     it('the word for the cup taken away: nobody starts a country\'s list, whatever this server remembers', async () => {

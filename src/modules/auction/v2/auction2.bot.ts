@@ -199,12 +199,16 @@ function skillOf(seat: AuctionPlayer): number {
 const ratingHere = (state: Pick<Auction2MatchState, 'packLevel'>, footballer: AuctionFootballer) =>
   ratingInPack(footballer.rating ?? AUCTION2_DEFAULT_RATING, state.packLevel);
 
+/** How far off a bot can be about a player's hidden rating, in points, by its skill. */
+const ESTIMATE_MISS = { weakest: 4.2, strongest: 1.5 };
+
 /** The rating this bot believes the player has, as it counts in this pack. */
 export function botEstimatedRating(matchId: string, seat: AuctionPlayer, lot: Auction2LotState, level?: Auction2MatchState['packLevel']): number {
   const rating = ratingHere({ packLevel: level }, lot.footballer);
-  // ±3 points for the weakest bot, ±1 for the strongest, and mostly much less: two draws, so a big miss is rare.
+  // ±4 points for the weakest bot, ±1.5 for the strongest, and mostly much less: two draws, so a big miss is rare.
+  // (Jan 2027: ±3 and ±1 before. The owner wanted bots to win a little less often; a person only sees a name and a face too.)
   // Nobody misjudges a superstar by much: everyone knows who he is.
-  const error = (3 - 2 * skillOf(seat)) * (rating >= 92 ? 0.5 : 1);
+  const error = (ESTIMATE_MISS.weakest - (ESTIMATE_MISS.weakest - ESTIMATE_MISS.strongest) * skillOf(seat)) * (rating >= 92 ? 0.5 : 1);
   const draw = botUnit(matchId, seat.seatId, lot.footballer.id, 'estimate') + botUnit(matchId, seat.seatId, lot.footballer.id, 'estimate-2') - 1;
   return rating + draw * error;
 }
@@ -536,14 +540,17 @@ type OrdinaryTactic = (typeof AUCTION2_TACTICS)[number];
 /** What beats what: aggressive over balanced, balanced over counter, counter over aggressive. */
 const ANSWER_TO: Record<OrdinaryTactic, OrdinaryTactic> = { balanced: 'aggressive', counter: 'balanced', aggressive: 'counter' };
 
+/** How often a bot with a manager opens with his style. That style beats nothing and loses to nothing: too often, and no match has a tactical edge. */
+const OWN_STYLE_SHARE = 0.5;
+
 /**
- * The tactic a bot sends its squad out with. A manager it paid for mostly plays his way; otherwise the squad
+ * The tactic a bot sends its squad out with. A manager it paid for plays his way half the time; otherwise the squad
  * decides: one that is better going forward attacks, one built from the back sits and counters, and a manager's
  * own leaning tips a close call.
  */
 export function botOpeningTactic(matchId: string, seat: AuctionPlayer): AuctionTactic {
   const roll = (salt: string) => botUnit(matchId, seat.seatId, 'tactic', salt);
-  if (seat.manager && roll('style') < 0.8) return 'manager';
+  if (seat.manager && roll('style') < OWN_STYLE_SHARE) return 'manager';
   const line = (position: PositionGroup) => {
     const ratings = seat.team.slots[position].map((footballer) => footballer.rating ?? AUCTION2_DEFAULT_RATING);
     return ratings.length > 0 ? ratings.reduce((sum, rating) => sum + rating, 0) / ratings.length : AUCTION2_DEFAULT_RATING;

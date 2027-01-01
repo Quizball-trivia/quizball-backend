@@ -52,7 +52,7 @@ describe('auction 2.0 bot bidding', () => {
     const state = openLot(84);
     const lot = state.currentLot!;
     const estimates = botsOf(state).map((seat) => botEstimatedRating(state.matchId, seat, lot));
-    for (const estimate of estimates) expect(Math.abs(estimate - 84)).toBeLessThanOrEqual(3);
+    for (const estimate of estimates) expect(Math.abs(estimate - 84)).toBeLessThanOrEqual(4.2);
     expect(new Set(estimates.map((value) => value.toFixed(3))).size).toBeGreaterThan(1);
   });
 
@@ -145,6 +145,7 @@ describe('auction 2.0 bot bidding', () => {
   });
 
   it('bids less for the same player once it has spent big, and takes players it would have passed on', () => {
+    const modest: boolean[] = [];
     for (let seed = 0; seed < 20; seed++) {
       const rich = openLot(88, 'bot-match', seed);
       const poor = { ...rich, seats: rich.seats.map((seat) => ({ ...seat, budget: 70 * M })) };
@@ -154,8 +155,10 @@ describe('auction 2.0 bot bidding', () => {
       // A modest player: not worth a slot to a manager with a full wallet, good enough for one who has spent it.
       const modestRich = openLot(79, 'bot-match', seed);
       const modestPoor = { ...modestRich, seats: modestRich.seats.map((seat) => ({ ...seat, budget: 45 * M })) };
-      for (const seat of botsOf(modestPoor)) expect(botView(modestPoor, seat, modestPoor.currentLot!).wanted).toBe(true);
+      for (const seat of botsOf(modestPoor)) modest.push(botView(modestPoor, seat, modestPoor.currentLot!).wanted);
     }
+    // (Nearly all: now and then one thinks he is worse than he is.)
+    expect(modest.filter(Boolean).length / modest.length).toBeGreaterThan(0.9);
   });
 
   it('ends a fight between bots without bidding all night', () => {
@@ -254,8 +257,9 @@ describe('auction 2.0 bot characters', () => {
 
     const withManager = strangers.map((seat) => botOpeningTactic('tactic-match', { ...seat, manager: { id: 'm', name: 'Manager', style: 'tiki_taka' } }));
     const share = withManager.filter((tactic) => tactic === 'manager').length / withManager.length;
-    expect(share).toBeGreaterThan(0.7);
-    expect(share).toBeLessThan(0.9);
+    // (Half the time: the rest play one of the three that beat each other, so matches have a tactical edge.)
+    expect(share).toBeGreaterThan(0.4);
+    expect(share).toBeLessThan(0.6);
 
     // Without a manager the squad decides: forwards far better than the defence go forward, and the other way round.
     const player = (line: PositionGroup, rating: number, index: number): AuctionFootballer => ({ id: `${line}-${index}`, name: `${line} ${index}`, positionGroup: line, rating, trueValue: 0, startingPrice: 0 });

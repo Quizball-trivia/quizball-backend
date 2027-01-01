@@ -7,7 +7,7 @@ import { partnerPlayer } from '../../modules/partners/games/kit.js';
 import {
   getOpenPartnerRankedEntry,
   getPartnerRankedResult,
-  partnerRankedEngine,
+  partnerRankedEngineFor,
 } from '../../modules/partners/games/ranked/ranked-entries.js';
 
 /** The realtime handshake token lives this long at most (and never past the partner session). */
@@ -34,10 +34,11 @@ partnerGameRankedRoutes.post('/socket-token', async (req, res) => {
 
 partnerGameRankedRoutes.get('/state', async (req, res) => {
   const partner = partnerPlayer(req);
-  const [entry, engine] = await Promise.all([getOpenPartnerRankedEntry(partner.userId), partnerRankedEngine(partner)]);
+  const entry = await getOpenPartnerRankedEntry(partner.userId);
+  const engine = await partnerRankedEngineFor(partner, entry);
   res.json({
     userId: partner.userId,
-    // What the next play is played as; a page from before Kick Off does not look and plays the old quiz.
+    // What the open or next play is played as; a page from before Kick Off does not look and plays the old quiz.
     engine,
     activePlay: entry ? { playId: entry.playId, state: entry.state, matchId: entry.matchId, roomMatchId: entry.roomMatchId } : null,
   });

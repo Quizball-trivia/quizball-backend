@@ -122,6 +122,14 @@ describe("Freecroco's Kick Off queue", () => {
     expect(timers.schedule).toHaveBeenCalledWith('partner_kick_off_fallback', searchOf('u1'), expect.any(Date), expect.objectContaining({ kind: 'partner_kick_off_fallback' }));
   });
 
+  it('a computer player comes after about 10 seconds, as Freecroco was told', async () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999);
+    await start(player('u1').socket);
+    const search = JSON.parse([...strings.values()][0]!) as { queuedAt: number; fallbackAt: number };
+    expect(search.fallbackAt - search.queuedAt).toBeGreaterThanOrEqual(10_000);
+    expect(search.fallbackAt - search.queuedAt).toBeLessThanOrEqual(12_000);
+  });
+
   it('a Freecroco player and a Quizball player never meet, whoever searches first', async () => {
     await start(player('q1', false).socket);
     await start(player('u1').socket);

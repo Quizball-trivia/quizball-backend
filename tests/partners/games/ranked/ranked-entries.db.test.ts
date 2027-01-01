@@ -309,6 +309,16 @@ describe.skipIf(!isolated && !adminTarget)('partner ranked plays on real Postgre
       expect(await entries.reservePartnerRankedPlay(p)).toMatchObject({ reused: true, entry: { playId: waiting.playId, engine: 'quiz' } });
     });
 
+    it('a search of the old quiz is finished as the old quiz after the switch; the next play is Kick Off', async () => {
+      const p = await launch();
+      await play_(false);
+      const open = (await entries.reservePartnerRankedPlay(p)).entry;
+      await play_(true);
+      expect(await entries.partnerRankedEngineFor(p, open)).toBe('quiz');
+      expect(await entries.partnerRankedEngineFor(p, null)).toBe('kick_off');
+      await entries.releasePartnerRankedSearch(p.userId, 'test', open.playId);
+    });
+
     it('settles both Freecroco players once, by the margin', async () => {
       const [a, b] = [await launch(), await launch()];
       const [ea, eb] = [await forKickOff(a), await forKickOff(b)];

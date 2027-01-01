@@ -426,7 +426,7 @@ async function load(tx: TransactionSql, matchId: string): Promise<Loaded | null>
  * transaction. Non-critical post-match projections (category stats, item crowd, badge facts) are scheduled on
  * `afterCommit` so they run in isolated transactions AFTER the `room_matches` row lock is released.
  */
-async function persist(tx: TransactionSql, l: Loaded, state: EngineState, started = false, afterCommit?: AfterCommit): Promise<RoomEffects> {
+async function persist(tx: TransactionSql, l: Loaded, state: EngineState, started = false, afterCommit?: AfterCommit, partnerCause?: PartnerRankedCause): Promise<RoomEffects> {
   const seats = await roomRepo.seats(tx, l.row.id);
   const status = l.engine.terminal(state);
   if (status) {
@@ -435,7 +435,7 @@ async function persist(tx: TransactionSql, l: Loaded, state: EngineState, starte
     const matchId = l.row.id;
     const game = l.row.game;
     contentCache.delete(matchId);
-    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(engine, state, seats) : cancelledResult() }, engine.forfeited?.(state) ?? null, engine.rewarded?.(state) ?? true);
+    await finishMatch(tx, l.row, { status, state, result: status === 'completed' ? resultOf(engine, state, seats) : cancelledResult() }, engine.forfeited?.(state) ?? null, engine.rewarded?.(state) ?? true, partnerCause);
     if (status === 'completed') {
       if (afterCommit) {
         if (engine.categoryStats) {
@@ -915,8 +915,12 @@ export const roomService = {
     return out;
   },
 
-  /** Leave the match on purpose: at the gate the seat simply drops out; from then on it is withdrawn (final). */
-  async leave(matchId: string, userId: string, options?: { deferPostCommit?: boolean }): Promise<RoomEffects | null> {
+  /**
+   * Leave the match on purpose: at the gate the seat simply drops out; from then on it is withdrawn (final).
+   * `blocked`: a partner blocked this player. If nobody else is here at that moment both have dropped out, and the match
+   * ends now by its score; an opponent who comes back later does not win it.
+   */
+  async leave(matchId: string, userId: string, options?: { deferPostCommit?: boolean; blocked?: boolean }): Promise<RoomEffects | null> {
     await prepare(matchId);
     return withRoomTx(async (tx, afterCommit) => {
       const loaded = await load(tx, matchId);
@@ -938,6 +942,11 @@ export const roomService = {
       }
       if (l.row.status !== 'active' || !me.admitted) return gate.effects;
       const advanced = await advance(tx, l);
+      const others = l.seats.filter((s) => s.admitted && s.seat !== me.seat && advanced.state.status[s.seat!] !== 'withdrawn');
+      if (options?.blocked && others.length > 0 && others.every((s) => advanced.state.status[s.seat!] === 'away')) {
+        const gone = [me, ...others].map((s) => ({ seat: s.seat!, change: 'leave' as const }));
+        return persist(tx, l, l.engine.seatsChanged(advanced.state, gone, l.row.now.getTime()), false, afterCommit, { kind: 'both_dropped' });
+      }
       // The seat that left may have been the last one the open question was waiting for.
       return persist(tx, l, runClock(l, l.engine.seatsChanged(advanced.state, [{ seat: me.seat!, change: 'leave' }], l.row.now.getTime()), l.row.now.getTime()), false, afterCommit);
     }, options);

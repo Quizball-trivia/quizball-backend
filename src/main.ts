@@ -20,6 +20,7 @@ import { startLocalQuestionsTimer, stopLocalQuestionsTimer } from './modules/dai
 import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
+import { startAdsSettlementWorker, stopAdsSettlementWorker } from './modules/ads/index.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
 import { startQuizBoardSweeper, stopQuizBoardSweeper } from './modules/partners/games/quiz-board/index.js';
 import { startPartnerRtgMinesSweeper, stopPartnerRtgMinesSweeper } from './modules/partners/games/road-to-goal/partner-rtg-mines.sweeper.js';
@@ -162,6 +163,7 @@ startLocalQuestionsTimer();
 startGuestDaysTimer();
 startGameBuildLoop();
 startPartnerJanitor();
+startAdsSettlementWorker();
 startPartnerDailiesSweeper();
 startQuizBoardSweeper();
 startPartnerRtgMinesSweeper();
@@ -351,6 +353,7 @@ const shutdown = async (signal: string) => {
     stopTableDerbyStatsSync(),
     stopHqLinkedGuestWorker(),
     stopPartnerJanitor(),
+    stopAdsSettlementWorker(),
     stopPartnerDailiesSweeper(),
     stopQuizBoardSweeper(),
     stopPartnerRtgMinesSweeper(),

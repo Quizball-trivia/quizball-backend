@@ -6,16 +6,27 @@ const h = vi.hoisted(() => {
   return {
     store,
     count: vi.fn(),
+    lockedElsewhere: false,
+    locked: false,
     redis: {
       isReady: true,
       sCard: vi.fn(async () => 5),
       sMembers: vi.fn(async () => ['a', 'b', 'c', 'd', 'e']),
       get: vi.fn(async (k: string) => store.get(k) ?? null),
-      set: vi.fn(async (k: string, v: string) => void store.set(k, v)),
+      // The publish script: only the holder of the lock writes.
+      eval: vi.fn(async (_script: string, o: { keys: string[]; arguments: string[] }) => {
+        if (!h.locked) return 0;
+        store.set(o.keys[1], o.arguments[1]);
+        return 1;
+      }),
     },
   };
 });
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => h.redis }));
+vi.mock('../../src/realtime/locks.js', () => ({
+  acquireLock: async () => (h.lockedElsewhere || h.locked ? { acquired: false } : ((h.locked = true), { acquired: true, token: 't' })),
+  releaseLock: async () => { h.locked = false; },
+}));
 vi.mock('../../src/realtime/friend-presence.js', () => ({ ONLINE_USERS_KEY: 'presence:online_users', countActivities: h.count }));
 
 const load = async () => {
@@ -30,6 +41,8 @@ describe('online now', () => {
     vi.clearAllMocks();
     h.store.clear();
     h.redis.isReady = true;
+    h.locked = false;
+    h.lockedElsewhere = false;
     h.count.mockResolvedValue(counts);
   });
 
@@ -58,6 +71,35 @@ describe('online now', () => {
     expect(await onlineNow.read()).toMatchObject({ online: 5, activity: null });
     await onlineNow.read();
     expect(h.count).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves the count to the server that is already on it and keeps the last split', async () => {
+    const { onlineNow } = await load();
+    await onlineNow.read();
+    vi.useFakeTimers({ now: Date.now() + 31_000, toFake: ['Date'] });
+    h.lockedElsewhere = true;
+    expect(await onlineNow.read()).toMatchObject({ online: 5, activity: { playing: 3 } });
+    expect(h.count).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not hold the total back for a slow split', async () => {
+    const { onlineNow } = await load();
+    let done = (_: typeof counts) => {};
+    h.count.mockReturnValue(new Promise((resolve) => { done = resolve; }));
+    expect(await onlineNow.read()).toMatchObject({ online: 5, activity: null });
+    done(counts);
+    await vi.waitFor(async () => expect((await onlineNow.read()).activity).toMatchObject({ playing: 3 }));
+    expect(h.count).toHaveBeenCalledTimes(1);
+  });
+
+  it('never publishes a count that outlived its lock', async () => {
+    const { onlineNow } = await load();
+    h.count.mockImplementation(async () => {
+      h.locked = false;
+      return counts;
+    });
+    expect(await onlineNow.read()).toMatchObject({ online: 5, activity: null });
+    expect(h.store.size).toBe(0);
   });
 
   it('never reports zero when it cannot count', async () => {

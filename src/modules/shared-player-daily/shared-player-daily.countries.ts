@@ -98,7 +98,7 @@ export async function homePairOf(player: DailyPlayer, day: string, place: number
   if (!market) return null;
   let theirs = await days.day(market, day);
   // This server can hold the day as it was before it was made anew: another pair may have stood there.
-  if (String(theirs?.contentVersion) !== version) { days.refresh(); theirs = await days.day(market, day); }
+  if (theirs && String(theirs.contentVersion) !== version) { days.refresh(); theirs = await days.day(market, day); }
   if (!theirs || String(theirs.contentVersion) !== version) return { market, clubs: null, own: false };
   const own = theirs.home.includes(place);
   const pair = own || theirs.alone ? theirs.pairs[place] : undefined;

@@ -109,7 +109,7 @@ async function read(): Promise<CountryDailySwitches> {
     keep(rows, asked);
   } catch (error) {
     if (cached && cached.asked > begun) return cached.switches;
-    const known = cached && Date.now() - cached.readAt < KEEP_MS ? cached : { switches: OFF, readAt: 0, asked: begun };
+    const known = cached && Date.now() - cached.readAt < KEEP_MS ? cached : { switches: OFF, readAt: 0, asked: begun + 1 };
     logger.warn({ err: error, on: known.switches.markets.size }, 'Switches of the country days could not be read; the last ones stay for ten minutes, then the world has one day');
     cached = { ...known, until: Date.now() + AGAIN_MS };
   }

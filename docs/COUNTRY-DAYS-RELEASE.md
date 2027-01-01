@@ -87,7 +87,7 @@ player's country if there is one, else the world's. The run keeps it to the end,
 - **Accepted:** an insert begun a moment before midnight may commit a moment after it. Days are stored about 30 days ahead, so it can only meet a day that was missing until the last minute.
 - The world's seed commands and makers keep away from what the countries have. Where the table `daily_country_days` does not exist they work as before; where it is there and cannot be read they
   stop and write nothing.
-- While everything is off, and the server has neither seen the game on nor a country's day of it, no country's day is read, no request asks the database for more than before, and every answer looks as it did. After that an empty start page and a member's table cost one more look at the player's run, also when the game is off again.
+- While everything is off, and the server has read the days and seen neither the game on nor a country's day of it, no country's day is read, no request asks the database for more than before, and every answer looks as it did. After that an empty start page and a member's table cost one more look at the player's run, also when the game is off again.
 
 ## Order
 

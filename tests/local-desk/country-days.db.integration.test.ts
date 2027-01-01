@@ -483,6 +483,13 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
         countryDailySwitches.learn(again.rows, again.asked);
         countryDailySwitches.learn(first!.rows, first!.asked);
         expect([tries, countryDailySwitches.known().games.size]).toEqual([2, 0]);
+        // Nothing read for ten minutes, and the next read fails: off. One from before that, answering now, does not switch it on.
+        countryDailySwitches.forget();
+        const old = await withGamesThatHadDays(async () => on);
+        await db.sql`ALTER TABLE harness.policies RENAME TO policies_away`;
+        try { await countryDailySwitches.get(); } finally { await db.sql`ALTER TABLE harness.policies_away RENAME TO policies`; }
+        countryDailySwitches.learn(old.rows, old.asked);
+        expect(countryDailySwitches.known().games.size).toBe(0);
         // Seen on without a word about the days, and then off: who began one is still looked for.
         countryDailySwitches.forget();
         countryDailySwitches.learn([{ key: 'country-days.had', value: [] }]);

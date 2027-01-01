@@ -91,7 +91,8 @@ them. **A world's day that has opened is never deleted, only corrected**: the we
 The day opens and closes with the world's, by the same clock: without an account nobody gets a pair or an answer of the open day,
 neither of the two nor of the eight. The promise is about the **open day itself**. A pair may come back after its rest (60 or 120 days), as
 in the world's game today, and the answers of its old, closed day are public then as they are now. Within that rest neither HQ, when it makes or swaps days, nor the
-seed command puts a pair of a country into the world's days or the other way round.
+seed command puts a pair of a country into the world's days or the other way round. Swaps and the seed keep 60 days, also for a pair that would rest 120: the longer rest is about
+variety, and secrecy needs only closed days.
 
 **The season cup is the owner's decision, and without it the game cannot be switched on.**
 
@@ -132,7 +133,8 @@ seed command puts a pair of a country into the world's days or the other way rou
 **A mistake in a country's pairs corrects itself; nobody has to be there.** A day that has not opened is deleted and made anew, and an opened one is taken
 out: whoever starts from then on gets the world's day, and who has begun plays on. It happens when
 - the facts of today rule a shown answer out. Looked at every night with the world's days, under `hurt.auto`. The world's wrong days and the countries' of one night count together: with more than `hurt.most`
-  nothing is changed on either side, and HQ's log says that a person has to look at the facts;
+  nothing is changed on either side, and HQ's log says that a person has to look at the facts. It is a brake against bad data, not an exact count: a few days that a second
+  server finishes in the same minute can be missing in it, and a look at the countries that fails does not hold up the world's corrections;
 - players reported the pair and both checkers call it wrong, or somebody marks it Bad in HQ. That pair is not given to any country again.
 
 A refused answer that turns out right is still added by a person here.

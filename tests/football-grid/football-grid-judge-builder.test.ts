@@ -86,6 +86,10 @@ describe('fact routing', () => {
     const squad = routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award',
       evidence: [{ source: 'D', detail: 'in the squad that season' }] }, keys);
     expect(squad).toMatchObject({ kind: 'squad-rule', definition: { subtype: 'winning-squad', predicate: 'in-winning-squad-that-season' } });
+    const person = { source: 'person', detail: 'a person in HQ said it is right, noted on 2030-01-02' };
+    expect(routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [person] }, keys)).toEqual({ kind: 'definition', definitionKey: keys.get('trophy:vesper-cup') });
+    // What a report says against it still counts.
+    expect(routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award', evidence: [person, { source: 'EU', detail: 'no appearances' }] }, keys)).toMatchObject({ kind: 'squad-rule' });
     // A stated absence is not an appearance, whatever else the evidence mentions.
     const unused = routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award',
       evidence: [{ source: 'EU', detail: 'unused substitute; no appearances in the winning campaign' }] }, keys);
@@ -207,6 +211,14 @@ describe('teammate facts', () => {
     'shared summer on 2011-08-04 for club Vesper Athletic, https://news.example.com/a', 'never shared friendly on 2011-08-04 for club Vesper Athletic, https://news.example.com/a',
   ])('refuses years that only touch: %s', (detail) => {
     expect(teammateFactProblem(fact(detail))).toBe(needsSeason);
+  });
+  it('takes the word of a person in HQ, and of nobody else', () => {
+    const said = (source: string, detail: string) => ({ ...fact(detail), evidence: [{ source, detail }] });
+    const yes = 'a person in HQ said it is right, noted on 2030-01-02';
+    expect(teammateFactProblem(said('person', yes))).toBeNull();
+    expect(teammateFactProblem(said('career-db', yes))).toBe(needsSeason);
+    expect(teammateFactProblem(said('person', `${yes}, maybe`))).toBe(needsSeason);
+    expect(teammateFactProblem({ ...said('person', yes), player_id: 'b' })).toMatch(/his own teammate/);
   });
   it('refuses a fact without evidence', () => {
     expect(teammateFactProblem({ player_id: 'a', criterion_key: 'teammate:b', family: 'teammate' })).toBe(needsSeason);

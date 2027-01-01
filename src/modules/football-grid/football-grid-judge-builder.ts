@@ -124,6 +124,10 @@ export function factId(fact: Pick<FactRecord, 'player_id' | 'criterion_key'>): s
   return createHash('sha256').update(`${fact.player_id}|${fact.criterion_key}`).digest('hex').slice(0, 24);
 }
 
+/** One source is enough, and a person who said in HQ that the answer is right is one (owner rule). */
+export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean =>
+  (fact.evidence ?? []).some(({ source, detail }) => source === 'person' && /^a person in HQ said it is right, noted on \d{4}-\d{2}-\d{2}$/.test(detail ?? ''));
+
 /**
  * A trophy criterion on today's boards means an appearance in the winning campaign. A curated trophy fact counts for
  * it only when its evidence shows that (an appearance record, or a report checked against the appearance rule);
@@ -136,7 +140,7 @@ export function trophyFactMeetsAppearanceRule(fact: FactRecord, appearanceOrigin
   const eu = (fact.evidence ?? []).filter((item) => item.source === 'EU').map((item) => item.detail ?? '');
   // Conflicting evidence never routes to the appearance rule: one stated absence anywhere outweighs any positive item.
   if (eu.some(evidenceStatesAbsence)) return false;
-  return eu.some(evidenceShowsAppearance);
+  return saidByPerson(fact) || eu.some(evidenceShowsAppearance);
 }
 
 const TEAMMATE_KEY = /^teammate:[^:\s]+$/;
@@ -150,7 +154,7 @@ export function teammateFactProblem(fact: FactRecord, boundFamily = fact.family)
   if (!signs.includes(true) && !fact.criterion_key.startsWith('teammate')) return null;
   if (signs.includes(false)) return `family ${fact.family} does not fit ${fact.criterion_key}`;
   if (fact.criterion_key === `teammate:${fact.player_id}`) return `${fact.player_id} cannot be his own teammate`;
-  return (fact.evidence ?? []).some(({ detail }) => namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
+  return saidByPerson(fact) || (fact.evidence ?? []).some(({ detail }) => namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
 }
 
 /** Every record that is or was the footballer of a taken-back answer, by the identities of the answers in use (`before`)

@@ -640,6 +640,11 @@ export function buildRealtimeTimerHandlers(): RealtimeTimerHandlers {
       if (payload.kind !== 'zone_match_matchmaking_fallback') return;
       await zoneMatchMatchmakingService.handleFallbackTimer(server, payload.searchId, payload.userId);
     },
+    // (Its own kind: a server from before partners' Kick Off must never seat such a search in a Quizball match.)
+    partner_kick_off_fallback: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'partner_kick_off_fallback') return;
+      await zoneMatchMatchmakingService.handleFallbackTimer(server, payload.searchId, payload.userId, true);
+    },
     football_grid_bot_action: async (server, payload: RealtimeTimerPayload) => {
       if (payload.kind !== 'football_grid_bot_action') return;
       await footballGridRealtimeService.handleBotActionTimer(server, payload);

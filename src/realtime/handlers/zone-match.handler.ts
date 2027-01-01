@@ -47,7 +47,8 @@ export function registerZoneMatchHandlers(io: QuizballServer, socket: QuizballSo
     // 'start' per user plus the per-IP start budget: fresh guest identities share the IP bucket, so a join/leave
     // loop cannot mint bot users faster than an ordinary room start could.
     runLimited(socket, 'zone:search_start', 'start', async () => {
-      if (!(await allowDuelOperation(socketIpBucket(socket), 'start_ip', 'room'))) {
+      // (A partner's players are limited by their daily plays, and whole audiences of them share a carrier's address.)
+      if (!socket.data.partner && !(await allowDuelOperation(socketIpBucket(socket), 'start_ip', 'room'))) {
         socket.emit('error', { code: 'ZONE_RATE_LIMITED', message: 'Too many requests. Please slow down.' });
         return;
       }

@@ -162,7 +162,7 @@ export const playHistoryRepo = {
             WHERE rs.user_id = ANY(${self}::uuid[]) AND rs.admitted AND rm.game = ANY(${[...g.rooms]}::text[]) AND ${origin}
               AND (rs.user_id = ${userId} OR ro.match_id IS NOT NULL)
               AND NOT EXISTS (SELECT 1 FROM room_seats o WHERE o.match_id = rm.id AND o.admitted AND o.seat <> rs.seat AND o.user_id = ANY(${self}::uuid[]))
-              AND rm.ended_at IS NOT NULL
+              AND rm.ended_at IS NOT NULL AND rm.partner_pool IS NULL
               -- A cancelled room counts only when the rank settled it (a forfeit after the start); a no-contest is no play.
               AND (rm.status = 'completed' OR (rm.status = 'cancelled' AND ro.match_id IS NOT NULL))
               AND (ro.match_id IS NULL OR ro.outcome->>'kind' = 'result')

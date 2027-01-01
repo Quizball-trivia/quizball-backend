@@ -57,6 +57,8 @@ import {
 import { PARTNER_SAME_OPPONENT_DAILY_CAP } from '../../modules/partners/games/ranked/ranked-policy.js';
 import {
   countPartnerMatchesBetweenToday,
+  getOpenPartnerRankedEntry,
+  partnerRankedEngine,
   partnerDisplayNames,
   markPartnerRankedOpponentShown,
   releasePartnerRankedSearch,
@@ -1169,6 +1171,11 @@ export const rankedMatchmakingService = {
     const reservePartnerPlay = async (): Promise<boolean> => {
       if (!partner) return true;
       try {
+        // Once the partner plays Kick Off, a page from before only finishes the search it already has: the two games must
+        // not be a choice (they pay by the same table).
+        if ((await partnerRankedEngine(partner)) === 'kick_off' && (await getOpenPartnerRankedEntry(userId))?.engine !== 'quiz') {
+          throw new PartnerError('game_not_available', 'Open the game again to play');
+        }
         const { entry, reused } = await reservePartnerRankedPlay(partner);
         if (entry.state !== 'searching') {
           await userSessionGuardService.emitState(io, userId);

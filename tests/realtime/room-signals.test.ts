@@ -48,13 +48,15 @@ describe('what the rival is doing right now', () => {
     expect(sent).toEqual([]);
   });
 
-  it('an answer that was taken is told without the answer', async () => {
-    roomSignalsService.taken(io, MATCH, 'b', { type: 'answer', key: 7, index: 2 });
+  it('an answer that was taken is told as right or wrong, never which one', async () => {
+    roomSignalsService.taken(io, MATCH, 'b', { type: 'answer', key: 7, index: 2 }, { right: false, ms: 2300 });
+    roomSignalsService.taken(io, MATCH, 'b', { type: 'answer', key: 8, index: 2 }, null);
     roomSignalsService.taken(io, MATCH, 'b', { type: 'guess', key: 3, value: 120 });
     roomSignalsService.taken(io, MATCH, 'b', { type: 'ban', categoryId: 'cat1' });
     await settle();
     expect(sent).toEqual([
-      ['user:a', 'room:signal', { matchId: MATCH, signal: { kind: 'answered', key: 7 } }],
+      ['user:a', 'room:signal', { matchId: MATCH, signal: { kind: 'answered', key: 7, right: false, ms: 2300 } }],
+      ['user:a', 'room:signal', { matchId: MATCH, signal: { kind: 'answered', key: 8 } }],
       ['user:a', 'room:signal', { matchId: MATCH, signal: { kind: 'guessed', key: 3 } }],
     ]);
   });

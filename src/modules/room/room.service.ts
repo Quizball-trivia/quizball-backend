@@ -55,6 +55,9 @@ export interface RoomEffects {
   engineVersion?: number;
 }
 
+/** An answer just taken, as the other player may hear it: right or wrong and how long it took. */
+export type RoomAnswerTold = { right: boolean; ms: number };
+
 export type RoomCommandResult = { ok: true } | { ok: false; code: string };
 
 const stableHash = (value: unknown): string => {
@@ -796,7 +799,7 @@ export const roomService = {
    * status, the clock catch-up (a command after a deadline meets the state that followed it), then the rules.
    * `receivedAt`: this process's `performance.now()` when it arrived, for the commands a game judges by that.
    */
-  async command(matchId: string, userId: string, commandId: string, raw: unknown, receivedAt?: number, options?: { deferPostCommit?: boolean }): Promise<{ result: RoomCommandResult; effects: RoomEffects | null }> {
+  async command(matchId: string, userId: string, commandId: string, raw: unknown, receivedAt?: number, options?: { deferPostCommit?: boolean }): Promise<{ result: RoomCommandResult; effects: RoomEffects | null; told?: RoomAnswerTold | null }> {
     await prepare(matchId);
     const hash = stableHash(raw);
     // Content gaps the command revealed, recorded only once it has committed (a retried transaction starts over).
@@ -840,6 +843,7 @@ export const roomService = {
       const advanced = await advance(tx, l, atMs);
       let state = advanced.state;
       let result: RoomCommandResult = { ok: true };
+      let told: RoomAnswerTold | null = null;
       if (!parsed.success) result = { ok: false, code: 'invalid_command' };
       else {
         const applied = l.engine.apply(state, l.content, me.seat!, parsed.data, nowMs, atMs);
@@ -851,13 +855,14 @@ export const roomService = {
           seen.gaps = gapsFrom(() => l.engine.refusedGaps?.(state, l.content, parsed.data, code));
         } else {
           seen.gaps = gapsFrom(() => l.engine.gaps?.(state, applied.state, l.content, me.seat!, parsed.data));
+          told = l.engine.told?.(applied.state, me.seat!, parsed.data) ?? null;
           state = l.engine.tick(applied.state, l.content, nowMs); // early close when everyone is in
         }
       }
       if (atMs < nowMs) state = await settleTo(tx, l, state, nowMs);
       await record(result);
       if (state === l.row.state && !advanced.changed) return { result, effects: carried };
-      return { result, effects: await persist(tx, l, state, false, afterCommit) };
+      return { result, effects: await persist(tx, l, state, false, afterCommit), told };
     }, options);
     if (seen.gaps.length > 0) contentGaps.recordAll(seen.gaps.map((g) => ({ ...g, game: g.game || seen.game || 'room', mode: 'room', locale: seen.locale })));
     return out;

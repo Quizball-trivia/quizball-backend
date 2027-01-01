@@ -149,6 +149,8 @@ export interface Mcq {
    * before the reveal while the right answer itself stays hidden.
    */
   mine?: 'correct' | 'wrong';
+  /** Nobody was right about the question before it: one more from the same category, the ball where it was. */
+  extra?: true;
 }
 
 /** What a firing card did: an id the screen words in the seat's language (zoneMatch.copy). */
@@ -506,7 +508,7 @@ export interface DuelStakes {
   win: BattleOutcome;
   /** You wrong and they right — or, in a tiebreak, their guess closer. */
   lose: BattleOutcome;
-  /** Both wrong; null in a tiebreak (both were right). */
+  /** Both wrong, the extra question included; null in a tiebreak (both were right). */
   bothWrong: BattleOutcome | null;
   /** The defender's Goalkeeper Gloves will stop this shot before it is asked. */
   glovesWillSave: boolean;
@@ -812,6 +814,18 @@ function resolveNumeric(duel: NumericDuel): NumericDuel {
 }
 
 // ── Duels ────────────────────────────────────────────────────────────────────
+
+/**
+ * Nobody was right, but somebody tried: one more question from the same category before the ball changes hands (owner
+ * 2027-01-01). Once a duel, never in penalties, and not once the category has run out. Null: the duel is settled.
+ */
+function oneMore(s: MatchState, content: Content, now: number): Pick<MatchState, 'mcq' | 'usedQuestionIds'> | null {
+  const mcq = s.mcq;
+  const tried = (side: DuelSide) => mcq !== null && (mcq.answers[side] !== null || mcq.firstMiss[side] !== null);
+  if (!mcq || mcq.extra || (!tried('player') && !tried('opponent'))) return null;
+  const next = newMcq(s, content, now);
+  return next.mcq && !next.mcq.offCategory ? { ...next, mcq: { ...next.mcq, extra: true } } : null;
+}
 
 function newMcq(s: MatchState, content: Content, now: number): Pick<MatchState, 'mcq' | 'usedQuestionIds'> {
   const home = s.homeCategoryId ? [...s.categories.player, ...s.categories.opponent].find((c) => c.id === s.homeCategoryId) : undefined;
@@ -1242,6 +1256,8 @@ function advance(s: MatchState, content: Content, now: number): MatchState {
               : s.cardEvents;
             return schedule(logged, { battleStep: 'numeric', ...numeric, cardEvents }, numeric.numeric!.deadline);
           }
+          const again = decision.winner === null ? oneMore(logged, content, now) : null;
+          if (again) return schedule(logged, { battleStep: 'mcq', ...again }, again.mcq!.deadline + LATE_ANSWER_MS);
           return applyBattle(logged, decision.winner, correct, now, decision.note);
         }
         case 'numeric':
@@ -1433,9 +1449,10 @@ export function reducer(s: MatchState, action: Action): MatchState {
       if (action.card === 'substitution') {
         // The new question starts both sides fresh (newMcq resets firstMiss): any Second Ball miss on the old
         // question is void — it is never asked again, so there is nothing to reveal and nothing to leak.
+        // In place of the extra question it is the extra question still: there is one per duel (oneMore).
         const swapped = newMcq(paid, action.content, action.now);
         const deadline = Math.max(action.now, mcq.startedAt) + MCQ_MS;
-        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline } }, deadline + LATE_ANSWER_MS);
+        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline, ...(mcq.extra ? { extra: true as const } : {}) } }, deadline + LATE_ANSWER_MS);
       }
       return paid;
     }

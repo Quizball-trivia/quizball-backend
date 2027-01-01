@@ -8,6 +8,8 @@ import { ROOM_LOCALES, type RoomLocale } from '../room/room.types.js';
 import { PRACTICE_SET_GAMES, PRACTICE_SETS, practiceSetsFileSchema, type PracticeSetGame } from './practice-sets.schemas.js';
 
 const FRESH_MS = 10 * 60_000;
+/** That there is none is asked again soon: a seed follows the first start. */
+const NONE_MS = 5_000;
 export interface PracticeSet { game: PracticeSetGame; locale: string; version: string; set: unknown }
 interface Kept { at: number; row: PracticeSet | null }
 
@@ -19,7 +21,7 @@ export function createPracticeSets(read: (game: PracticeSetGame, locale: RoomLoc
     const key = `${game}:${locale}`;
     const had = kept.get(key);
     let row = had?.row ?? null;
-    if (!had || now() - had.at > FRESH_MS) {
+    if (!had || now() - had.at > (had.row ? FRESH_MS : NONE_MS)) {
       let look = reading.get(key);
       if (!look) reading.set(key, look = read(game, locale).finally(() => reading.delete(key)));
       try {

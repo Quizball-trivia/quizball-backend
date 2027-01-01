@@ -7,10 +7,11 @@ import { practiceSetOf } from '../../modules/practice-sets/practice-sets.service
 import { resolveTrustedClientIp } from '../client-ip.js';
 import { validate } from '../middleware/validate.js';
 
-// A round asks once; everything comes out of memory, so this only stops somebody who hammers it.
+// A round asks once and is answered out of memory. Schools and phone networks share one address, so the limit is a crowd's;
+// app.ts leaves these out of the general one.
 const burst = rateLimit({
   windowMs: 60_000,
-  max: 60,
+  max: 1_200,
   keyGenerator: (req) => bucketIp(resolveTrustedClientIp(req)),
   standardHeaders: true,
   legacyHeaders: false,
@@ -19,10 +20,12 @@ const burst = rateLimit({
 
 /** GET /api/v1/practice-sets/:game?locale=en: what a public practice round plays, with its answers. No account, the same for everybody. */
 export const practiceSetsRoutes = Router();
+practiceSetsRoutes.use((_req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 practiceSetsRoutes.get('/:game', burst, validate({ params: practiceSetParamsSchema, query: practiceSetQuerySchema }), async (req: Request, res: Response): Promise<void> => {
   const { game } = req.validated.params as z.infer<typeof practiceSetParamsSchema>;
   const { locale } = req.validated.query as z.infer<typeof practiceSetQuerySchema>;
   const set = await practiceSetOf(game, locale);
-  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=3600, stale-while-revalidate=86400');
+  // No longer: with the ten minutes a server keeps a set, a corrected question is everywhere a quarter of an hour after the seed.
+  res.setHeader('Cache-Control', 'public, max-age=300');
   res.json(set);
 });

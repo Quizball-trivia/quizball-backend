@@ -1,6 +1,6 @@
 import { draftFree } from '../../modules/draft/draft-play.service.js';
 import { karmaService } from '../../modules/karma/karma.service.js';
-import { recoverZoneMatchBots } from '../../modules/room/games/zone-match/zone-match.bot.js';
+import { recoverZoneMatchBots, wakeZoneMatchBot } from '../../modules/room/games/zone-match/zone-match.bot.js';
 import { declaresMatch, toCapable } from '../client-games.js';
 import { gameplayDbTaskLimiter, SocketDbTaskOverloadedError } from '../socket-db-task-limiter.js';
 import { config } from '../../core/config.js';
@@ -14,6 +14,8 @@ import { waitingAnswers } from '../../modules/room/room.waiting-answers.js';
 import type { PresenceFence } from '../../modules/room/room.repo.js';
 import { asRoomLocale, RoomError, type RoomGameId, type RoomLocale } from '../../modules/room/room.types.js';
 import { wordgameReportsService } from '../../modules/wordgame-reports/wordgame-reports.service.js';
+import { roomSignalsService } from './room-signals.service.js';
+import { travelMs } from '../socket-travel.js';
 import { emitLobbyState } from '../lobby-utils.js';
 import { scheduleRealtimeTimer, type RealtimeTimerPayload } from '../realtime-timer-scheduler.js';
 import { getRedisClient } from '../redis.js';
@@ -177,20 +179,22 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
 }
 
 /**
- * Arms the next deadline, then broadcasts the new state. `detach`: return once the timer is armed and broadcast in the
- * background, for callers on the shared timer workers (a slow snapshot read must not hold up other games' timers).
+ * Broadcasts the new state and arms the next deadline, neither waiting for the other: what one player did reaches the
+ * other's screen first. `detach`: return once the timer is armed and broadcast in the background, for callers on the
+ * shared timer workers (a slow snapshot read must not hold up other games' timers).
  */
 async function deliver(io: QuizballServer, effects: RoomEffects | null, { detach = false }: { detach?: boolean } = {}): Promise<void> {
   if (!effects) return;
   bumpUsers(effects.userIds);
+  roomSignalsService.remember(effects.matchId, effects.userIds);
+  // Nobody to tell: a delivery to no one would take the place of this match's one still waiting its turn.
+  const broadcast = effects.userIds.length > 0 ? broadcastState(io, effects) : null;
   if (effects.timer) {
     await withTimeout(scheduleRealtimeTimer('room_phase', effects.matchId, effects.timer.dueAt, {
       kind: 'room_phase', matchId: effects.matchId, phaseToken: effects.timer.token,
     }), TIMER_ARM_TIMEOUT_MS).catch((error) => logger.warn({ error, matchId: effects.matchId }, 'Room timer arm failed; the recovery poll covers it'));
   }
-  // Nobody to tell: a delivery to no one would take the place of this match's one still waiting its turn.
-  if (effects.userIds.length === 0) return;
-  const broadcast = broadcastState(io, effects);
+  if (!broadcast) return;
   // A rated table that just ended is settled now (nothing to do for any other match; the reconciler is the safety net).
   if (effects.finished) void rankSettleService.settle('room', effects.matchId);
   if (!detach) await broadcast;
@@ -287,9 +291,13 @@ export const roomRealtimeService = {
     const type = (data.command as { type?: unknown } | null)?.type;
     const answers = type === 'answer' || type === 'guess';
     if (answers) waitingAnswers.add(data.matchId, data.commandId);
-    const { result, effects } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt, { deferPostCommit: true }))
+    // Judged by when it was tapped, not by how far away the player lives (the game decides what that changes).
+    if (answers && receivedAt !== undefined) receivedAt -= travelMs(socket);
+    const { result, effects, told } = await gameplayDbTaskLimiter.run(() => roomService.command(data.matchId, socket.data.user.id, data.commandId, data.command, receivedAt, { deferPostCommit: true }))
       .finally(() => { if (answers) waitingAnswers.done(data.matchId, data.commandId); });
     socket.emit('room:command_result', { matchId: data.matchId, commandId: data.commandId, ...result });
+    if (answers && result.ok) roomSignalsService.taken(io, data.matchId, socket.data.user.id, data.command, told);
+    if (type === 'skip' && result.ok) wakeZoneMatchBot(data.matchId);
     if (effects) await deliver(io, effects);
     else if (!result.ok) await emitSnapshot(io, data.matchId, socket.data.user.id);
   },

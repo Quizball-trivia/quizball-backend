@@ -4,6 +4,7 @@ import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
 import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.service.js';
+import { measureTravel } from './socket-travel.js';
 import { LATE_ANSWER_MS } from '../modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { onZoneCategoriesChanged, zoneCategoryCatalog } from '../modules/room/games/zone-match/zone-match.categories.js';
 import { releaseZoneMatchBots, takeOverZoneMatchBots } from '../modules/room/games/zone-match/zone-match.bot.js';
@@ -946,6 +947,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     registerDevHandlers(io, socket);
     registerWlHandlers(io, socket);
 
+    measureTravel(socket);
     socket.on('connection:ping', (payload, ack) => {
       ack?.({
         sentAt: Number(payload?.sentAt ?? Date.now()),

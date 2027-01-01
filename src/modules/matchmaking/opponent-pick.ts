@@ -60,6 +60,8 @@ const COST = { country: 2, recent: 1000, offDuty: 1, overCap: 1 } as const;
 
 export interface Opponent { userId: string; country: string | null; /** Its Elo in this game now. */ elo: number; /** The Elo it plays at. */ strength: number; baseSkill: number; consistency: number; seed: number }
 
+const isThrottled = (tuning: Pick<ResolvedBotTuning, 'activityScale' | 'maxDailyCap'>) => tuning.activityScale < 1 || tuning.maxDailyCap < MAX_DAILY_CAP;
+
 export async function opponentCandidates(q: Q | undefined, input: {
   gameKey: string;
   seasonId: number;
@@ -73,7 +75,7 @@ export async function opponentCandidates(q: Q | undefined, input: {
 }): Promise<Opponent[]> {
   const tuning = input.tuning ?? DEFAULT_RESOLVED_TUNING;
   // The operator's cap is hard only once the roster is actually throttled.
-  const throttled = tuning.activityScale < 1 || tuning.maxDailyCap < MAX_DAILY_CAP;
+  const throttled = isThrottled(tuning);
   const seated = (input.seated ?? []).map((s) => s.userId);
   const seatedCountries = (input.seated ?? []).flatMap((s) => (s.country ? [s.country] : []));
   const pick = (window: number) => db(q)<Array<{ user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }>>`
@@ -139,10 +141,33 @@ export async function opponentCandidates(q: Q | undefined, input: {
   let rows = await pick(400);
   // A hard cap can leave the closest few hundred all spent for the day: then everyone is looked at.
   if (rows.length === 0 && throttled) rows = await pick(100_000);
-  return rows.map((r) => ({
-    userId: r.user_id, country: r.country, elo: Math.round(Number(r.elo)), strength: Math.round(Number(r.strength)),
-    baseSkill: Number(r.base_skill), consistency: Number(r.consistency), seed: Number(BigInt(r.seed) & 0xffff_ffffn),
-  }));
+  return rows.map(opponentOf);
+}
+
+const opponentOf = (r: { user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }): Opponent => ({
+  userId: r.user_id, country: r.country, elo: Math.round(Number(r.elo)), strength: Math.round(Number(r.strength)),
+  baseSkill: Number(r.base_skill), consistency: Number(r.consistency), seed: Number(BigInt(r.seed) & 0xffff_ffffn),
+});
+
+/** One computer player met a moment ago, at their Elo now, if they are free to play again (under the same daily cap as a new one). */
+export async function opponentAgain(q: Q | undefined, input: {
+  gameKey: string; seasonId: number; userId: string; tuning?: Pick<ResolvedBotTuning, 'activityScale' | 'maxDailyCap'>;
+}): Promise<Opponent | null> {
+  const tuning = input.tuning ?? DEFAULT_RESOLVED_TUNING;
+  const throttled = isThrottled(tuning);
+  const [row] = await db(q)<Array<{ user_id: string; country: string | null; elo: number; strength: number; base_skill: number; consistency: number; seed: string }>>`
+    SELECT p.user_id, upper(u.country) AS country, COALESCE(g.mmr::float8, ${strengthSql(input.gameKey)}) AS elo, ${strengthSql(input.gameKey)} AS strength,
+      p.base_skill::float8 AS base_skill, p.consistency::float8 AS consistency, p.personality_seed::text AS seed
+    FROM synthetic_player_profiles p
+    JOIN users u ON u.id = p.user_id
+    LEFT JOIN game_ratings g ON g.subject_id = p.user_id AND g.game_key = ${input.gameKey} AND g.season_id = ${input.seasonId}
+    WHERE p.user_id = ${input.userId} AND p.status = 'active' AND NOT p.selection_frozen AND u.is_ai AND u.ai_kind = 'persistent' AND NOT u.is_deleted
+      AND NOT EXISTS (SELECT 1 FROM synthetic_bot_reservations r WHERE r.bot_user_id = p.user_id)
+      AND NOT EXISTS (SELECT 1 FROM room_seats s WHERE s.user_id = p.user_id AND s.active)
+      AND (NOT ${throttled}::boolean
+        OR CASE WHEN p.matches_day = (now() AT TIME ZONE synthetic_bot_zone(p.schedule) - interval '7 hours')::date THEN p.matches_today ELSE 0 END
+          < LEAST(floor(p.daily_cap * ${tuning.activityScale}::float8), ${tuning.maxDailyCap}::int))`;
+  return row ? opponentOf(row) : null;
 }
 
 /** A player's Elo in a game, for matchmaking (no match yet: the season's start); `placed` once placement is behind them. */

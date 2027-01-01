@@ -202,15 +202,19 @@ async function failureOf(gh: Github, slug: string, runId: number, conclusion: st
   return step ? `The build stopped at "${String(step.name).slice(0, 80)}".` : 'The build failed.';
 }
 
-/** The preview deployment of a commit, when its host (Vercel) reports one to GitHub. Null until there is one. */
-async function previewOf(gh: Github, slug: string, sha: string): Promise<string | null> {
+/**
+ * The preview of a pull request's commit, when one is reported to GitHub: its own copy on Railway, or Vercel's while both
+ * build. Other reports (Railway links to its dashboard) are not previews. Null until there is one.
+ */
+async function previewOf(gh: Github, slug: string, sha: string, prNumber: number | undefined): Promise<string | null> {
   const deployments = await gh('GET', `/repos/${slug}/deployments?sha=${sha}&per_page=10`);
   if (!ok(deployments) || !Array.isArray(deployments.data)) return null;
+  const isPreview = (url: string | undefined) => url === `https://web-web-pr-${prNumber}.up.railway.app` || /^https:\/\/[a-z0-9-]+\.vercel\.app\/?$/.test(url ?? '');
   for (const d of deployments.data as Array<{ id: number; environment?: string }>) {
     if (/prod/i.test(d.environment ?? '')) continue;
     const statuses = await gh('GET', `/repos/${slug}/deployments/${d.id}/statuses?per_page=5`);
-    const done = ok(statuses) && Array.isArray(statuses.data) ? statuses.data.find((s: { state: string; environment_url?: string }) => s.state === 'success' && s.environment_url) : null;
-    if (done && /^https:\/\//.test(done.environment_url)) return done.environment_url as string;
+    const done = ok(statuses) && Array.isArray(statuses.data) ? statuses.data.find((s: { state: string; environment_url?: string }) => s.state === 'success' && isPreview(s.environment_url)) : null;
+    if (done) return done.environment_url as string;
   }
   return null;
 }
@@ -283,7 +287,7 @@ export async function advance(gh: Github, build: GameBuild, ctx: StepContext): P
 
   // Ready: the website's preview appears a few minutes after the branch is pushed.
   if (build.state === 'ready' && repo === 'web' && !build.previewUrl && build.headSha) {
-    const previewUrl = await previewOf(gh, slug, build.headSha);
+    const previewUrl = await previewOf(gh, slug, build.headSha, build.prNumber);
     if (previewUrl) return { ...build, previewUrl };
   }
   return build;

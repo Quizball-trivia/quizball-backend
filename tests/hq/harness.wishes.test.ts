@@ -7,6 +7,7 @@ const { countryOf } = await import('../../src/modules/harness/harness.days.place
 const { bestDay, codeOf, earlierDays, giveDays, PLACES } = await import('../../src/modules/harness/harness.wishes.days.js');
 const { offerFor, stillTakes, wishStatus } = await import('../../src/modules/harness/harness.wishes.js');
 const { wantOf } = await import('../../src/modules/harness/harness.days.js');
+const { restClash } = await import('../../src/modules/harness/harness.days.facts.js');
 const { forPlace, swapClash } = await import('../../src/modules/harness/harness.days.top10.js');
 const { pairClubs, pairOptions, pickPairs, swapClash: swapPairs } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { categoryFor } = await import('../../src/modules/harness/harness.country-orders.js');
@@ -49,6 +50,16 @@ describe('Days the team asked for', () => {
     const lists = [list(d0, 'a', []), list(d1, 'b', ['league:tr1']), list(d2, 'c', []), list(d3, 'd', []), list(d4, 'e', ['league:tr1'])];
     // Beside the other one about Turkey, or two days from it.
     expect(swapClash(lists)(d4, d2)).toBeGreaterThan(swapClash(lists)(d4, d3) + 15);
+    // Whoever is shown again too near breaks the rule; a little later he is only worse than somebody else.
+    const seen = (day: string, key: string) => ({ day, key, never: 2, rest: 4 });
+    const rest = restClash([seen(d0, 'x'), seen(d3, 'x'), seen(d4, 'y'), seen(d2, 'z')]);
+    expect([rest(d3, d1), rest(d3, d2), rest(d4, d1)]).toEqual([1_000, 2, 0]);
+    // What moves away frees its old neighbours, and the one it changes places with is looked at too.
+    expect(restClash([seen(d1, 'x'), seen(d2, 'x'), seen(d4, 'y'), seen(d3, 'y')])(d2, d4)).toBe(1_001);
+    // However much of it is only shown again too soon, that alone never breaks the rule.
+    expect(restClash(Array.from({ length: 60 }, (_, i) => [{ day: d1, key: `k${i}`, never: 0, rest: 40 }, { day: d4, key: `k${i}`, never: 0, rest: 40 }]).flat())(d4, d2)).toBe(999);
+    // To a day that has no list at all.
+    expect(swapClash(lists.filter((l) => l.day !== d2))(d4, d2)).toBeGreaterThanOrEqual(0);
     const pair = (day: string, a: string, b: string) => ({ day, a, b, stars: [] });
     expect(swapPairs([pair(d0, 'x', 'y'), pair(d1, 'm', 'n'), pair(d2, 'o', 'p'), pair(d3, 'x', 'z')])(d3, d1)).toBe(6);
     expect(swapPairs([pair(d0, 'x', 'y'), pair(d2, 'o', 'p'), pair(d3, 'x', 'z')])(d3, d2)).toBe(0);

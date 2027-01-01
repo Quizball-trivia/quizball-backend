@@ -67,6 +67,7 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload) VALUES (${GAME}, 'cx-r1', 'easy', 'cx-r1', ${db.sql.json({ groups: linkTexts(w).map((l) => ({ key: l.key, link: l.text })) } as never)})`;
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'day_judge'`;
     await db.sql`DELETE FROM harness.policies WHERE key = 'hurt.looks'`;
+    await db.sql`DELETE FROM harness.policies WHERE key = 'days.hurt.tomorrow'`;
     await switchTo('hurt.auto', false);
     await switchTo('days.conexiones.ahead', 4);
     await switchTo('days.conexiones.store', true);
@@ -122,6 +123,50 @@ describe.skipIf(!url)('stored days with an old mistake, on real Postgres', { tim
     expect(await everything()).toBe(all);
     expect(await only()).toMatchObject({ state: 'found', note: 'Put back as it was by Test', canRemake: true });
     await expect(hurtDays.undo({ ...(await only()), plan: '' }, 'Test', NOW)).rejects.toThrow('nothing to undo');
+  });
+
+  it('puts tomorrow right too once that is switched on, until three hours before it opens, and never today', async () => {
+    await switchTo('hurt.auto', true);
+    const tomorrow = (on: boolean) => switchTo('days.hurt.tomorrow', on);
+    // Off, as it is until somebody switches it on: tomorrow is not looked at, and a day asked for stays as it is.
+    expect(await look(GAME, NOW)).toEqual({ days: 3, wrong: 0 });
+    await tomorrow(true);
+    expect(await look(GAME, NOW)).toEqual({ days: 4, wrong: 0 });
+    // 1 March, 19:00 in Georgia: the 2nd opens in twelve hours.
+    await correct('2027-03-02');
+    await look(GAME, NOW);
+    expect(await only()).toMatchObject({ day: '2027-03-02', state: 'found', canRemake: true });
+    const before = await versions();
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'asked', note: expect.stringContaining('got 1 days') });
+    await answer('good');
+    // Switched off while the judge read: not even in the last step.
+    const planned = await db.sql<Array<Record<string, unknown>>>`SELECT plan::text AS plan, hash FROM harness.hurt_days`;
+    await tomorrow(false);
+    await work(NOW);
+    expect(await versions()).toEqual(before);
+    expect((await db.sql`SELECT state, note FROM harness.hurt_days`)[0]).toMatchObject({ state: 'person', note: expect.stringContaining('Too near') });
+    await tomorrow(true);
+    await db.sql`UPDATE harness.hurt_days SET state = 'asked', busy_until = NULL, hash = ${planned[0]!.hash as string}, plan = ${planned[0]!.plan as string}::text::jsonb`;
+    // Three and a half hours before it opens there is time.
+    await work(new Date('2027-03-01T23:30:00Z'));
+    expect((await db.sql`SELECT state FROM harness.hurt_days`)[0]).toMatchObject({ state: 'done' });
+    expect([...await versions()].filter(([day, v]) => before.get(day) !== v).map(([day]) => day)).toEqual(['2027-03-02']);
+    await hurtDays.undo(await seen(), 'Test', NOW);
+    expect(await versions()).toEqual(before);
+    // An hour later there is none: the judge's word came too late, and a person is told.
+    await db.sql`DELETE FROM harness.day_readings`;
+    await hurtDays.ask(await only(), 'Test', NOW);
+    await work(NOW);
+    await answer('good');
+    await work(new Date('2027-03-02T00:30:00Z'));
+    expect(await versions()).toEqual(before);
+    expect((await db.sql`SELECT state, note FROM harness.hurt_days`)[0]).toMatchObject({ state: 'person', note: expect.stringContaining('Too near') });
+    // Today is not even looked at, however wrong it is.
+    await correct('2027-03-01');
+    await look(GAME, NOW);
+    expect((await hurtDays.board(NOW)).days.map((d) => d.day)).not.toContain('2027-03-01');
   });
 
   it('gives a day to a person when the judge likes none of three, and leaves a day alone that is held, too near or changed', async () => {

@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import type { PoolRow } from './harness.game-shelves.js';
+import { gaveWay } from './harness.rounds.js';
 
 // Friends' games take rounds of daily games that were played long ago, each game its own way (harness.duel-days.ts,
 // harness.room-days.ts). The same for all of them: which days to look at, who of what came in is asked, and that no
@@ -19,6 +20,7 @@ export async function alone<T>(game: string, work: (tx: Db) => Promise<T>): Prom
   return (await sql.begin(async (t) => {
     const tx = t as unknown as Db;
     const [lock] = await tx<Array<{ mine: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext(${`harness_past_days:${game}`})) AS mine`;
+    if (!lock!.mine) gaveWay();
     return lock!.mine ? work(tx) : null;
   })) as T | null;
 }

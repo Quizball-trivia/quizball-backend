@@ -892,6 +892,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       // Turned down by the second reader of translations: HQ offers "Use it" for such a one.
       const down = await made.write((await made.briefsOf(o.id))[0]!, 'rejected');
       await sql`UPDATE harness.items SET last_issues = '[{"code": "second-reader", "path": "ka", "message": "x"}]' WHERE id = ${down.id}`;
+      await db.unsafe(await file('rollbacks/20261231391200_local_topics_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390900_local_campaigns_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390500_local_today_rollback.sql'));
       await db.unsafe(await file('rollbacks/20261231390400_open_by_the_checks_rollback.sql'));
@@ -911,7 +912,7 @@ const OTHER = { id: '00000000-0000-4000-8000-00000000d002', name: 'Orvel Editor'
       expect((await db`SELECT prompt ->> 'en' AS en FROM questions WHERE id = ${shelf[1]!}`)[0]!.en).toBe('Corrected by a person?');
       expect((await db`SELECT question_id, out_at IS NULL AS stands FROM harness.local_desk_cards WHERE question_id = ANY(${shelf}::uuid[]) ORDER BY out_at NULLS FIRST`)).toEqual([{ question_id: shelf[0], stands: true }, { question_id: shelf[1], stands: false }]);
       expect(live).toBeTruthy();
-      for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text', '20261231390300_local_questions_in_four_dailies', '20261231390400_open_by_the_checks', '20261231390500_local_today', '20261231390900_local_campaigns']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
+      for (const name of ['20261231390000_questions_of_one_country', '20261231390100_questions_of_one_country_validate', '20261231390200_local_questions_by_the_line', '20261231390250_local_cards_follow_the_text', '20261231390300_local_questions_in_four_dailies', '20261231390400_open_by_the_checks', '20261231390500_local_today', '20261231390900_local_campaigns', '20261231391200_local_topics']) await db.begin(async (tx) => { await tx.unsafe(await file(`migrations/${name}.sql`)); });
       expect(await shape()).toBe(before);
     } finally { await db.end(); }
   });

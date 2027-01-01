@@ -172,6 +172,24 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     expect(await duelDays.unread('pistas', 10)).toEqual(['pistas:d20261120-2']);
   });
 
+  it('a spelling added to a round stays when only the loaded rounds change, and goes when its day is corrected', async () => {
+    await pistasDay('2026-11-20', 1, ['Berko Tarn', 'Kelvo Umbrio']);
+    await duelDays.bringIn(TODAY);
+    const accepted = async () => (await db.sql<Array<{ a: string[] }>>`SELECT payload->'answer'->'accepted' AS a FROM duel_pool WHERE item_id = 'd20261120-1'`)[0]!.a;
+    await db.sql`UPDATE duel_pool SET payload = jsonb_set(payload, '{answer,accepted}', '["berko tarn", "berco tarn"]') WHERE item_id = 'd20261120-1'`;
+    await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('pistas', 'loaded-1', 'easy', 'loaded', ${db.sql.json(who('Mirko Vane') as never)}, true)`;
+    expect(await duelDays.bringIn(TODAY)).toBe(0);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn']);
+    // The days were looked at: who asks the same as the loaded one is told anew.
+    await db.sql`UPDATE duel_pool SET payload = ${db.sql.json(who('Kelvo Umbrio') as never)}, fingerprint = (SELECT fingerprint FROM duel_pool WHERE item_id = 'd20261120-2') WHERE item_id = 'loaded-1'`;
+    await duelDays.bringIn(TODAY);
+    expect((await db.sql`SELECT twins FROM duel_pool WHERE item_id = 'd20261120-2'`)[0]!.twins).toEqual(['loaded-1']);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn']);
+    await db.sql`UPDATE pistas_days SET rounds = ${db.sql.json(['Berko Tarn', 'Kelvo Umbrio'].map(who) as never)} WHERE day = '2026-11-20'`;
+    await duelDays.bringIn(TODAY);
+    expect(await accepted()).toEqual(['berko tarn']);
+  });
+
   it('a corrected round is told apart from the others again, from both sides', async () => {
     await pistasDay('2026-11-21', 2, ['Berko Tarn']);
     await putDay([who('Berko Tarn')]);

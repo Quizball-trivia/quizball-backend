@@ -29,14 +29,16 @@ export async function alone<T>(game: string, work: (tx: Db) => Promise<T>): Prom
  * The days that are old enough and were not looked at as they are now, the newest first. Whatever changes a day gives its
  * row a new xmin, whoever wrote it and however long that took. `loaded` is the table with what a person loaded, and which
  * rows those are: with other ones another round may be a repeat. (The names and pieces of SQL are the callers' own.)
+ * `same`: the day itself is as it was when it was last looked at; only what else there is has changed.
  */
-export async function daysToLookAt<T>(tx: Db, from: { game: string; table: string; columns: string; loaded: { table: string; where: string } }, today: string, most: number): Promise<Array<T & { day: string; version: string }>> {
-  return tx.unsafe<Array<T & { day: string; version: string }>>(`
+export async function daysToLookAt<T>(tx: Db, from: { game: string; table: string; columns: string; loaded: { table: string; where: string } }, today: string, most: number): Promise<Array<T & { day: string; version: string; same: boolean }>> {
+  return tx.unsafe<Array<T & { day: string; version: string; same: boolean }>>(`
     WITH l AS MATERIALIZED (SELECT concat_ws(':', ${RULES}, (SELECT concat_ws('.', count(*), sum(xmin::text::numeric)) FROM public.${from.loaded.table} WHERE game = $1 AND ${from.loaded.where})) AS loaded)
-    SELECT d.day::text AS day, l.loaded || ':' || d.xmin AS version, ${from.columns} FROM public.${from.table} d CROSS JOIN l
+    SELECT d.day::text AS day, l.loaded || ':' || d.xmin AS version,
+           coalesce(split_part(p.version, ':', 1) = '${RULES}' AND split_part(p.version, ':', 3) = d.xmin::text, false) AS same, ${from.columns} FROM public.${from.table} d CROSS JOIN l
       LEFT JOIN harness.past_days p ON p.game = $1 AND p.day = d.day
      WHERE d.day < $2::date - ${DAYS_AGO} AND p.version IS DISTINCT FROM l.loaded || ':' || d.xmin
-     ORDER BY d.day DESC LIMIT ${most}`, [from.game, today]) as unknown as Promise<Array<T & { day: string; version: string }>>;
+     ORDER BY d.day DESC LIMIT ${most}`, [from.game, today]) as unknown as Promise<Array<T & { day: string; version: string; same: boolean }>>;
 }
 
 export async function lookedAt(tx: Db, game: string, days: ReadonlyArray<{ day: string; version: string }>): Promise<void> {

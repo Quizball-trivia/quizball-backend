@@ -156,7 +156,10 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
      WHERE p.game = '${game}' AND (p.day_part IS NULL OR NOT (split_part(p.day_part, ':', 1) = ANY($1::text[])))`, [taken]);
   const had = await tx<StoredRow[]>`
     SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[])`;
-  const rounds = await pastRounds(game, days, there);
+  // A round of a day that is as it was stays as it is here: a spelling added to it, or a word corrected, is in no day.
+  const same = days.filter((d) => d.same).map((d) => d.day);
+  const here = new Map(had.map((r) => [r.item_id, r.payload]));
+  const rounds = (await pastRounds(game, days, there)).map((r) => (same.includes(r.dayPart.split(':')[0]!) && here.has(r.itemId) ? { ...r, payload: here.get(r.itemId) as typeof r.payload } : r));
   const [before, after] = [await wordsOf(had), await wordsOf(rounds.map((r) => asStored(game, r)))];
   // A change nobody reads, as one more accepted spelling, leaves a round where it is. With other words it is a new one.
   const gone = had.filter((r) => !after.has(r.item_id)).map((r) => r.item_id);
@@ -171,7 +174,8 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
     SELECT ${game}, s.item_id, s.difficulty, s.fingerprint, s.payload, false, s.day_part, CASE WHEN s.lacks THEN 'language' END, ARRAY(SELECT jsonb_array_elements_text(s.twins))
       FROM jsonb_to_recordset(${tx.json(rounds.map((r) => ({ item_id: r.itemId, difficulty: r.difficulty, fingerprint: r.fingerprint, payload: r.payload, day_part: r.dayPart, lacks: r.lacks, twins: r.twins })) as never)}::jsonb)
         AS s(item_id text, difficulty text, fingerprint text, payload jsonb, day_part text, lacks boolean, twins jsonb)
-    ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, payload = excluded.payload, day_part = excluded.day_part, held = excluded.held, twins = excluded.twins,
+    ON CONFLICT (game, item_id) DO UPDATE SET difficulty = excluded.difficulty, fingerprint = excluded.fingerprint, day_part = excluded.day_part,
+        payload = CASE WHEN p.day_part = excluded.day_part AND split_part(excluded.day_part, ':', 1) = ANY(${same}::text[]) THEN p.payload ELSE excluded.payload END, held = excluded.held, twins = excluded.twins,
         enabled = p.enabled AND excluded.held IS NULL AND NOT (p.item_id = ANY(${other}::text[])), updated_at = now()
       WHERE p.day_part IS NOT NULL
     RETURNING p.item_id`;

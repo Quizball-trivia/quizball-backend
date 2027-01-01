@@ -204,7 +204,7 @@ come back empty before this release; if it does not, stop and undo them with the
 0. When guests were switched on: `local-content.guests` = `false` first. The backend that knows it keeps what they have seen from the members until the last set is OLDER than three days (four days past its date, UTC; the last set is for two days after the switch-off): wait for that, or accept that a member may meet such a question.
 1. `local-content.on` = `false`, every `local_desk.gate.<country>` = `"wait_for_good"`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
-3. The rollback files, the newest first, `20261231390700` before all others. **Never while a backend that knows it still runs**: it reads the guests' table in
+3. The rollback files, the newest first: `20261231390800` (the morning's ideas, its own part below; only `20261231390300` and older need it gone first), then `20261231390700`, then the others. **Never while a backend that knows it still runs**: it reads the guests' table in
    the statement that reads the switches, and without the table it reads neither. **To take back only the gate and the home page: `20261231390500`, then `20261231390400`, and
    STOP.** The backend then goes to the release that ended with `390300`. Going on takes the whole line and the draw away: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 

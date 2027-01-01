@@ -847,7 +847,7 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       for (const t of ['harness.report_complaints', 'harness.report_items', 'game_reports']) await sql.unsafe(`DELETE FROM ${t}`);
       await sql`UPDATE harness.settings SET paused = false`;
       await sql`UPDATE harness.makers SET last_ok_at = NULL, finished_at = NULL WHERE id = 'report-reader'`;
-      const file = (who: string) => gameReportsService.file({ game: 'shared-player', place: 'daily', context: TODAY, round: 1, kind: 'question_wrong', locale: 'en' } as never, { kind: 'member', userId: who }, 'web');
+      const file = (who: string, round = 1) => gameReportsService.file({ game: 'shared-player', place: 'daily', context: TODAY, round, kind: 'question_wrong', locale: 'en' } as never, { kind: 'member', userId: who }, 'web');
       const reach = async (who: string, land: string, content: Pack) => {
         let { body } = await start(as(who, land));
         ({ body } = await move(as(who, land), 'next', { runId: body.run.id, version: body.run.version }));
@@ -858,15 +858,19 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
         await reach(id, 'ES', spanish(today, home));
         expect(await file(id)).toBe(true);
         expect(await sql`SELECT shelf, item_id FROM game_reports`).toMatchObject([{ shelf: 'days', item_id: `${TODAY}:1` }]);
-        await correct(sql, { release: 'zorq-newer', pairs: today.pairs.map((p, i) => (i === 1 ? pairOf('fixed', 1, 400) : p)).map((p) => ({ ...p, release: 'zorq-newer' })) });
+        expect(await file(id, 0)).toBe(true);
+        await correct(sql, { release: 'zorq-newer', pairs: today.pairs.map((p, i) => (i < 2 ? pairOf('fixed', i, 400) : p)).map((p) => ({ ...p, release: 'zorq-newer' })) });
         forget();
         await playerReports.runDue(night);
-        expect(await sql`SELECT state, title, said FROM harness.report_items`).toMatchObject([{ state: 'person', title: names(today.pairs[1]!), said: expect.stringContaining(`It was about ${names(today.pairs[1]!)}`) }]);
-        expect(await sql`SELECT 1 FROM harness.content_rounds WHERE game = 'player_reports' AND status = 'checking'`).toHaveLength(0);
+        expect(await sql`SELECT state, title, said FROM harness.report_items WHERE item_id = ${`${TODAY}:1`}`).toMatchObject([{ state: 'person', title: names(today.pairs[1]!), said: expect.stringContaining(`It was about ${names(today.pairs[1]!)}`) }]);
+        // The country's own pair, reported too, goes the usual way although the world has another one in that place as well.
+        const [round] = await sql<Array<{ asked: Array<{ id: string }> }>>`SELECT asked FROM harness.content_rounds WHERE game = 'player_reports' AND status = 'checking'`;
+        expect(round!.asked.map((a) => a.id)).toEqual([`shared-player|days|${TODAY}:es:0`]);
         // "Bad" there would be about the new pair.
-        expect((await playerReports.list({ page: 0 })).items).toMatchObject([{ itemId: `${TODAY}:1`, canMark: false }]);
+        expect((await playerReports.list({ page: 0 })).items.map((i) => [i.itemId, i.canMark])).toEqual([[`${TODAY}:1`, false], [`${TODAY}:es:0`, true]]);
       } finally {
         await uncorrect();
+        await sql`DELETE FROM harness.jobs WHERE content_round_id IS NOT NULL`; await sql`DELETE FROM harness.content_rounds WHERE game = 'player_reports'`;
         for (const t of ['harness.report_complaints', 'harness.report_items', 'game_reports']) await sql.unsafe(`DELETE FROM ${t}`);
       }
       try {

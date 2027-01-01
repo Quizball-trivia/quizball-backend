@@ -426,26 +426,36 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect((await both('tr')).map(([status]) => status)).toEqual([200, 200]);
     });
 
-    it('a game that never had a switch asks the database nothing about countries; one that had keeps looking for a player\'s run, however slow that is', async () => {
-      const anew = () => createCountryDaily({ game: 'grid-daily', runs: 'grid_daily_runs', label: 'Zorq', index: () => ({}), worldDays: async () => new Map(), compose: () => null, world: {}, service: () => ({}), refreshMs: 1_000 });
-      const key = 'local-content.game.grid-daily.on';
-      const running = anew();
-      expect(running.on()).toBe(true);
+    it('a game without a country\'s day asks and waits for nothing, whatever its switch says; one that had goes on looking for a player\'s run, however slow the database is', async () => {
+      const anew = (game = 'grid-daily', runs = 'grid_daily_runs') => createCountryDaily({ game, runs, label: 'Zorq', index: () => ({}), worldDays: async () => new Map(), compose: () => null, world: {}, service: () => ({}), refreshMs: 1_000 });
+      const ana = { kind: 'member' as const, userId: await user('TR') };
+      await request(app).post('/g/start').set(as(ana.userId, 'TR')).send({ day: TODAY });
+      const quick = async <T>(ask: Promise<T>) => { const from = performance.now(); const said = await ask; return [said, performance.now() - from < 200]; };
       const held = await db.sql.reserve();
-      const timed = async (server: ReturnType<typeof anew>) => { const from = performance.now(); const yes = await server.everHad(); return [yes, performance.now() - from < 200]; };
+      // As the migrations leave them: a switch that is there, and off.
+      await switches({ 'game.grid-daily.on': false, 'game.football-race.on': false });
       try {
-        await held`BEGIN`; await held`LOCK TABLE daily_country_days IN ACCESS EXCLUSIVE MODE`;
-        await switches({ 'game.grid-daily.on': false });
-        // A server that knew the days goes on looking, without a word from the database; a new one waits a moment for it, and then looks too.
-        expect(await timed(running)).toEqual([true, true]);
-        expect(await timed(anew())).toEqual([true, false]);
-        await db.sql`DELETE FROM harness.policies WHERE key = ${key}`;
+        await held`BEGIN`; await held`LOCK TABLE daily_country_days, football_race_runs IN ACCESS EXCLUSIVE MODE`;
+        const race = anew('football-race', 'football_race_runs');
+        expect(await quick(race.everHad())).toEqual([false, true]);
+        expect(await quick(race.begun(ana, TODAY))).toEqual([null, true]);
+        expect(await quick(race.swept())).toEqual([[], true]);
+        expect(await quick(anew().everHad())).toEqual([true, true]);
+        expect(await quick(anew().begun(ana, TODAY))).toEqual(['tr', true]);
+        // A server let in before it could read anything: a moment, and as if there were none.
         countryDailySwitches.forget();
-        expect(await timed(anew())).toEqual([false, true]);
-        // Nor does one that could not read the switches yet ask each player\'s run.
+        expect(await quick(anew().everHad())).toEqual([false, false]);
+      } finally { await held`ROLLBACK`; held.release(); }
+      try {
+        // Switched on and off again between two looks: what is on may have a day from then on.
+        countryDailySwitches.forget();
+        countryDailySwitches.learn([{ key: 'country-days.had', value: [] }, { key: 'local-content.on', value: true }, { key: 'local-content.game.football-race.on', value: true }, { key: 'local-content.game.football-race.cup', value: 'apart' }]);
+        countryDailySwitches.learn([{ key: 'country-days.had', value: [] }, { key: 'local-content.game.football-race.on', value: false }]);
+        expect(countryDailySwitches.ever('football-race')).toBe(true);
         await db.sql`ALTER TABLE harness.policies RENAME TO policies_away`;
-        try { countryDailySwitches.forget(); expect(await timed(anew())).toEqual([false, true]); } finally { await db.sql`ALTER TABLE harness.policies_away RENAME TO policies`; }
-      } finally { await held`ROLLBACK`; held.release(); await switches(ON); forget(); }
+        try { countryDailySwitches.forget(); expect(await countryDailySwitches.loaded()).toBe(false); } finally { await db.sql`ALTER TABLE harness.policies_away RENAME TO policies`; }
+        countryDailySwitches.forget(); expect(await countryDailySwitches.loaded()).toBe(true);
+      } finally { await db.sql`DELETE FROM harness.policies WHERE key = 'local-content.game.football-race.on'`; await switches(ON); forget(); }
     });
 
     it('a table found by the visitor\'s place stays theirs, also when the switch goes off while it is read', async () => {

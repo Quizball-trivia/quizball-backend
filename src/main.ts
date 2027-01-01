@@ -66,7 +66,8 @@ import { warmFootballGridNamesakes } from './modules/football-grid/football-grid
 import { footballGridJudge, footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
 import { warmGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
 import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
-import { registerReadinessGate, registerWarmup } from './core/readiness.js';
+import { registerReadinessGate, registerWarmup, untilLoaded } from './core/readiness.js';
+import { countryDailySwitches } from './modules/daily/daily.countries.settings.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
 import { startRewards, stopRewards } from './modules/rewards/rewards.ranked.js';
@@ -161,6 +162,7 @@ startCountryPlaysLoop();
 // Questions whose check broke off go through it again.
 startTryAgainLoop();
 startLocalQuestionsTimer();
+registerWarmup('country-days', untilLoaded(countryDailySwitches.loaded));
 startGuestDaysTimer();
 startGameBuildLoop();
 startPartnerJanitor();

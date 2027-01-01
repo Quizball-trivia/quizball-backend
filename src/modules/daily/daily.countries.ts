@@ -90,8 +90,7 @@ export interface CountryDailyConfig<Stored, World, Day, Service> {
 }
 
 const REMEMBERED_RUNS = 5_000;
-const NEVER_FOR_MS = 5 * 60_000;
-/** As long as anybody waits for a server's first look at the switches, or whether a country ever had a day. */
+/** As long as anybody waits for a server's first look at the switches. */
 const FIRST_LOOK_MS = 300;
 /** The day stands in the database in another version than this server knew; the copy is out of date from that moment on, and the next question reads it again. */
 const changedMeanwhile = (error: unknown): boolean => error instanceof AppError && error.message === 'content_changed';
@@ -103,17 +102,10 @@ const NO_DAYS: ReadonlyMap<string, never> = new Map<string, never>();
 export function createCountryDaily<Stored, World, Day extends { contentVersion: number }, Service>(config: CountryDailyConfig<Stored, World, Day, Service>) {
   if (!/^[a-z][a-z0-9_]*$/.test(config.runs)) throw new Error(`Bad run table: ${config.runs}`);
 
-  /** Until when it is known that no country ever had a day (`everHad`); and that one had. */
-  let never = 0;
-  let had = false;
-  let looking: Promise<boolean> | null = null;
   /** The countries that are on for this game, as this server knows it. */
   const marketsOn = (): ReadonlySet<string> => {
     const { games, markets } = countryDailySwitches.known();
-    if (!games.has(config.game)) return NOWHERE;
-    // From now on somebody may have a run of one, also when it is switched off again.
-    if (markets.size > 0) had = true;
-    return markets;
+    return games.has(config.game) ? markets : NOWHERE;
   };
   const on = (): boolean => marketsOn().size > 0;
 
@@ -176,26 +168,18 @@ export function createCountryDaily<Stored, World, Day extends { contentVersion: 
     return service;
   }
 
-  /** Nobody waits longer than this for what hangs on the countries; ordinary players come by here too. */
-  const within = <T>(ask: Promise<T>, otherwise: T): Promise<T> => {
-    let timer: NodeJS.Timeout | undefined;
-    return Promise.race([ask, new Promise<T>((done) => { timer = setTimeout(() => done(otherwise), FIRST_LOOK_MS); timer.unref(); })]).finally(() => clearTimeout(timer));
-  };
-  /** Whether a country ever had a day of this game here. Until then nobody can have a run of one, and nothing is looked up. */
+  /**
+   * Whether a country ever had a day of this game. Until then nobody can have a run of one, and nothing is looked up. Every server knows it before it takes
+   * players; should one be let in without (readiness.ts), nobody waits long, and it is as if there were none.
+   */
   async function everHad(): Promise<boolean> {
-    if (on() || had) return true;
-    // The switches are in every server's memory: while the game has none, this costs nobody a question to the database. Not read yet: as if it had none.
-    const switched = countryDailySwitches.ever(config.game) ?? await within(countryDailySwitches.get().then(() => countryDailySwitches.ever(config.game)), null);
-    if (!switched) return false;
-    if (never > Date.now()) return false;
-    // One look for everybody who asks. Unreadable: then it is not known, and what hangs on it is looked up.
-    looking ??= sql<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM daily_country_days WHERE game = ${config.game}) AS yes`.then(([row]) => {
-      had = row!.yes;
-      if (!had) never = Date.now() + NEVER_FOR_MS;
-      return had;
-    }).catch(() => { never = 0; return true; }).finally(() => { looking = null; });
-    // It was no a moment ago: nobody waits for the next look. And for the first one not long: then it is not known, and their own run is looked for.
-    return never > 0 ? false : within(looking, true);
+    const knownNow = on() || countryDailySwitches.ever(config.game);
+    if (knownNow !== null) return knownNow;
+    let timer: NodeJS.Timeout | undefined;
+    return Promise.race([
+      countryDailySwitches.get().then(() => countryDailySwitches.ever(config.game) ?? false),
+      new Promise<boolean>((done) => { timer = setTimeout(() => done(false), FIRST_LOOK_MS); timer.unref(); }),
+    ]).finally(() => clearTimeout(timer));
   }
 
   /** A run's country never changes, so it is read once. */
@@ -208,13 +192,15 @@ export function createCountryDaily<Stored, World, Day extends { contentVersion: 
   async function marketOf(runId: string): Promise<string> {
     const seen = known.get(runId);
     if (seen !== undefined) return seen;
+    if (!(await everHad())) return WORLD;
     const [row] = await sql<Array<{ market: string }>>`SELECT market FROM ${sql.unsafe(config.runs)} WHERE id = ${runId}`;
     if (row) remember(runId, row.market);
     return row?.market ?? WORLD;
   }
 
-  /** Whose day the player has begun, null when none. */
+  /** Whose day the player has begun, null when none, and while no country ever had one. */
   async function begun(player: DailyPlayer, day: string): Promise<string | null> {
+    if (!(await everHad())) return null;
     const [row] = await sql<Array<{ market: string }>>`
       SELECT market FROM ${sql.unsafe(config.runs)}
        WHERE ${player.kind === 'member' ? sql`user_id = ${player.userId}` : sql`guest_id = ${player.guestId}`} AND day = ${day}`;

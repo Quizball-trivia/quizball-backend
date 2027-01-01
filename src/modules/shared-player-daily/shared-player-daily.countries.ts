@@ -103,24 +103,25 @@ export async function homePairOf(player: DailyPlayer, day: string, place: number
 
 const SETTLE_EVERY_MS = 30_000;
 let settleTimer: NodeJS.Timeout | null = null;
-let settling = false;
 
+const settleWorld = () => days.of(WORLD).settleOverdue();
+async function settleCountries(): Promise<void> { for (const market of await days.swept()) await days.of(market).settleOverdue(); }
 /** One pass: the world's runs, and those of every country that has one with an open clock, also one that was switched off since. */
 export async function sweepSharedPlayerDaily(): Promise<void> {
-  // The world's first: they wait for nothing that is asked about the countries.
-  await days.of(WORLD).settleOverdue();
-  for (const market of await days.swept()) await days.of(market).settleOverdue();
+  await Promise.all([settleWorld(), settleCountries()]);
 }
 
 /** Every replica sweeps (row locks make it safe to overlap): a run left with an expired clock is settled even if the player never returns. */
 export function startSharedPlayerDailySweep(): void {
   if (settleTimer) return;
+  // Each goes on by itself: the world's runs never wait for what is asked about the countries.
+  const loops = [settleWorld, settleCountries].map((settle) => ({ settle, busy: false }));
   settleTimer = setInterval(() => {
-    if (settling) return;
-    settling = true;
-    void sweepSharedPlayerDaily()
-      .catch((error: unknown) => logger.warn({ err: error }, 'Played for both settle sweep failed'))
-      .finally(() => { settling = false; });
+    for (const loop of loops) {
+      if (loop.busy) continue;
+      loop.busy = true;
+      void loop.settle().catch((error: unknown) => logger.warn({ err: error }, 'Played for both settle sweep failed')).finally(() => { loop.busy = false; });
+    }
   }, SETTLE_EVERY_MS);
   settleTimer.unref?.();
 }

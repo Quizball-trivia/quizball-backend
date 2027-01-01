@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
-import { countryDailySwitches } from '../daily/daily.countries.settings.js';
+import { countryDailySwitches, gamesWithDays } from '../daily/daily.countries.settings.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import { forgetGuestDays, keepGuestDays, reservedNow, reserveVersion, type GuestDays } from './guest-reserve.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
@@ -52,7 +52,7 @@ export const forgetLocalSwitch = (): void => { known = null; forgetGuestDays(); 
 export async function readLocalSwitch(): Promise<void> {
   try {
     // With the guests' sets in one statement: whoever knows the one knows the other. While there are none it is a look into an empty table.
-    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now()`;
+    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now() UNION ALL ${gamesWithDays()}`;
     const value = new Map(rows.map((r) => [r.key, r.value]));
     keepGuestDays(value.get(GUEST_DAYS) as GuestDays | null);
     const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));

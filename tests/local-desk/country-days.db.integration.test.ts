@@ -708,11 +708,11 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
     const own = connect(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
     try {
       const run = async (path: string) => { const text = await file(path); await own.begin((tx) => tx.unsafe(text)); };
-      await run('rollbacks/20261231391000_daily_boards_of_a_country_rollback.sql');
+      await run('rollbacks/20270102100000_daily_boards_of_a_country_rollback.sql');
       expect(await own`SELECT 1 FROM information_schema.columns WHERE table_name = 'grid_daily_runs' AND column_name = 'market'`).toHaveLength(0);
-      await run('migrations/20261231391000_daily_boards_of_a_country.sql');
+      await run('migrations/20270102100000_daily_boards_of_a_country.sql');
       expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_grid_daily_runs_market'`)[0]!.v).toBe(false);
-      await run('migrations/20261231391100_daily_boards_of_a_country_validate.sql');
+      await run('migrations/20270102100100_daily_boards_of_a_country_validate.sql');
       expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_grid_daily_runs_market'`)[0]!.v).toBe(true);
     } finally { await own.end(); }
     expect(await shape()).toBe(before);

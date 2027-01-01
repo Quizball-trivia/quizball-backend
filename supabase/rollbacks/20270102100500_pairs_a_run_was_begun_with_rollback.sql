@@ -1,5 +1,5 @@
--- Undo of 20261231391500, only for a release that was never switched on: without it a run of a country's day loses its pairs when the
--- world's day is changed. The function that keeps opened days goes back to 20261231391000.
+-- Undo of 20270102100500, only for a release that was never switched on: without it a run of a country's day loses its pairs when the
+-- world's day is changed. The function that keeps opened days goes back to 20270102100000.
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 DO $$

@@ -57,7 +57,7 @@ const runsRepo = (market: string) => createDailyRunsRepo<rules.RunState, SharedP
 type SharedPlayerRepo = ReturnType<typeof runsRepo>;
 /**
  * A country's day is started only beside the very world's day it was made beside. That one is held first, as whoever changes it does:
- * the change writes into the country's day (migration 20261231391500), so the other way round the two would wait for each other.
+ * the change writes into the country's day (migration 20270102100500), so the other way round the two would wait for each other.
  */
 export function createSharedPlayerRepo(market: string = WORLD): SharedPlayerRepo {
   const repo = runsRepo(market);

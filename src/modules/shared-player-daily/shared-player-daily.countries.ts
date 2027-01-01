@@ -28,7 +28,7 @@ export const homePairsSchema = z.object({
   world: z.number().int().min(1).max(2 ** 32),
   /** `at`: the place of the day, from 0. */
   pairs: z.array(z.object({ at: z.number().int().min(0).max(PACK_PAIRS - 1), pair: sharedPlayerItemSchema }).strict()).min(1).max(5),
-  /** The world's day they stand in, once that one was changed. Written by the database alone (migration 20261231391500). */
+  /** The world's day they stand in, once that one was changed. Written by the database alone (migration 20270102100500). */
   beside: sharedPlayerPackSchema.optional(),
 }).strict().refine((c) => new Set(c.pairs.map((p) => p.at)).size === c.pairs.length && c.pairs.every((p) => p.pair.release === c.release), 'one place a pair, one release');
 export type HomePairs = z.infer<typeof homePairsSchema>;

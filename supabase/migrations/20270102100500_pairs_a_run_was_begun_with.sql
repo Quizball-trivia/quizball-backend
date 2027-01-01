@@ -6,7 +6,7 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 
--- As in 20261231391000; but the world's day may be written beside a country's once, also when it has opened.
+-- As in 20270102100000; but the world's day may be written beside a country's once, also when it has opened.
 CREATE OR REPLACE FUNCTION public.daily_country_day_stays() RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
   begun boolean := OLD.day <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date;

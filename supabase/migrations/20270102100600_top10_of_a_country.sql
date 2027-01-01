@@ -1,7 +1,7 @@
 -- Football Top 10 can have a list of a player's own country once a week: whose day a run is. The days stand in public.daily_country_days
 -- like those of the daily Tic Tac Toe. Nothing is switched on and no day is stored here.
 -- Locks: public.tenable_runs ACCESS EXCLUSIVE, for the moment it takes to write the column and the rule down: no row is read or
--- rewritten. The rows are held against the rule by 20261231391700, which holds nobody up.
+-- rewritten. The rows are held against the rule by 20270102100700, which holds nobody up.
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 

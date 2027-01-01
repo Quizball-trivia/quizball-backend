@@ -442,10 +442,10 @@ describe.skipIf(!url)('Top 10 with a list of the player\'s country once a week',
     const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text_)); };
     try {
       await own`UPDATE tenable_runs SET market = 'tr' WHERE id = (SELECT id FROM tenable_runs LIMIT 1)`;
-      await expect(run('rollbacks/20261231391600_top10_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);
+      await expect(run('rollbacks/20270102100600_top10_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);
       await own`DELETE FROM tenable_runs`;
-      await run('rollbacks/20261231391600_top10_of_a_country_rollback.sql');
-      await run('migrations/20261231391600_top10_of_a_country.sql'); await run('migrations/20261231391700_top10_of_a_country_validate.sql');
+      await run('rollbacks/20270102100600_top10_of_a_country_rollback.sql');
+      await run('migrations/20270102100600_top10_of_a_country.sql'); await run('migrations/20270102100700_top10_of_a_country_validate.sql');
       expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_tenable_runs_market'`)[0]!.v).toBe(true);
     } finally { await own.end(); }
   });

@@ -413,10 +413,10 @@ describe.skipIf(!url)('Horserace with the player\'s own country once a week', { 
     const run = async (path: string) => { const text = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text)); };
     try {
       await own`UPDATE football_race_runs SET market = 'tr' WHERE id = (SELECT id FROM football_race_runs LIMIT 1)`;
-      await expect(run('rollbacks/20261231391800_race_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);
+      await expect(run('rollbacks/20270102100800_race_of_a_country_rollback.sql')).rejects.toThrow(/keep this column/);
       await own`DELETE FROM football_race_runs`;
-      await run('rollbacks/20261231391800_race_of_a_country_rollback.sql');
-      await run('migrations/20261231391800_race_of_a_country.sql'); await run('migrations/20261231391900_race_of_a_country_validate.sql');
+      await run('rollbacks/20270102100800_race_of_a_country_rollback.sql');
+      await run('migrations/20270102100800_race_of_a_country.sql'); await run('migrations/20270102100900_race_of_a_country_validate.sql');
       expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_football_race_runs_market'`)[0]!.v).toBe(true);
     } finally { await own.end(); }
   });

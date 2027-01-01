@@ -889,11 +889,11 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
     const run = async (path: string) => { const text_ = await readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8'); await own.begin((tx) => tx.unsafe(text_)); };
     try {
       await own`UPDATE shared_player_runs SET market = 'es' WHERE id = (SELECT id FROM shared_player_runs LIMIT 1)`;
-      for (const f of ['20261231391500_pairs_a_run_was_begun_with', '20261231391200_pairs_of_a_country']) await expect(run(`rollbacks/${f}_rollback.sql`)).rejects.toThrow(/keep this/);
+      for (const f of ['20270102100500_pairs_a_run_was_begun_with', '20270102100200_pairs_of_a_country']) await expect(run(`rollbacks/${f}_rollback.sql`)).rejects.toThrow(/keep this/);
       await own`DELETE FROM shared_player_runs`;
-      for (const f of ['20261231391500_pairs_a_run_was_begun_with', '20261231391400_cup_word_of_a_season', '20261231391200_pairs_of_a_country']) await run(`rollbacks/${f}_rollback.sql`);
-      await run('migrations/20261231391200_pairs_of_a_country.sql'); await run('migrations/20261231391300_pairs_of_a_country_validate.sql');
-      await run('migrations/20261231391400_cup_word_of_a_season.sql'); await run('migrations/20261231391500_pairs_a_run_was_begun_with.sql');
+      for (const f of ['20270102100500_pairs_a_run_was_begun_with', '20270102100400_cup_word_of_a_season', '20270102100200_pairs_of_a_country']) await run(`rollbacks/${f}_rollback.sql`);
+      await run('migrations/20270102100200_pairs_of_a_country.sql'); await run('migrations/20270102100300_pairs_of_a_country_validate.sql');
+      await run('migrations/20270102100400_cup_word_of_a_season.sql'); await run('migrations/20270102100500_pairs_a_run_was_begun_with.sql');
       expect((await own`SELECT convalidated AS v FROM pg_constraint WHERE conname = 'chk_shared_player_runs_market'`)[0]!.v).toBe(true);
     } finally { await own.end(); }
   });

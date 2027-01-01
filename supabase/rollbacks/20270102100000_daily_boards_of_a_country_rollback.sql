@@ -1,4 +1,4 @@
--- Undo of 20261231391000. First local-content.game.grid-daily.on = false, then the backend to the release before (this one asks for
+-- Undo of 20270102100000. First local-content.game.grid-daily.on = false, then the backend to the release before (this one asks for
 -- the column and the view with every run and every match), and only then this file. It refuses while a country's day was played:
 -- without the column such a run would count as one on the world's board.
 SET LOCAL lock_timeout = '2s';

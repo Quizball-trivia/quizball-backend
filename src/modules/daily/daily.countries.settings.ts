@@ -35,7 +35,7 @@ export function whileDecided<Repo extends { takenOut?(tx: TransactionSql, day: s
       (await repo.takenOut!(tx, day)) || !(await (tx.savepoint((s) => cupDecided(game, s as unknown as typeof sql)) as Promise<boolean>).catch(() => false)),
   };
 }
-/** The words of seasons that were played before the word was changed: by the number of the last season each held for. Written by the database (migration 20261231391400). */
+/** The words of seasons that were played before the word was changed: by the number of the last season each held for. Written by the database (migration 20270102100400). */
 export const cupUntilKey = (game: string): string => `${cupKey(game)}.until`;
 /** Pure: the word a season was played under. */
 export function cupRuleIn(season: number, now: unknown, until: unknown): CupRule | null {

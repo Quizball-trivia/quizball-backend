@@ -90,10 +90,10 @@ player's country if there is one, else the world's. The run keeps it to the end,
 ## Order
 
 1. After `feat/local-guests` (this branch stands on it). Two migrations, nothing switched on:
-   - `20261231391000`: one column and one rule on `grid_daily_runs`, one view, one trigger function. It takes ACCESS EXCLUSIVE on
+   - `20270102100000`: one column and one rule on `grid_daily_runs`, one view, one trigger function. It takes ACCESS EXCLUSIVE on
      `grid_daily_runs`: nobody can start or move a run until it commits. No row is read. Measured on a local table of 2,000 runs
      (production has 1,826): about 9 ms. It gives up after two seconds of waiting for the lock and is run again.
-   - `20261231391100`: holds the old rows against the rule, in a transaction of its own, while players go on. Measured: 1 ms.
+   - `20270102100100`: holds the old rows against the rule, in a transaction of its own, while players go on. Measured: 1 ms.
 2. Backend. Everything behaves as before while the switches are off.
 3. Wait until every old server is gone (30 minutes). The same servers fill the days, so the old filler, which could give a country's
    board to the world, is gone with them. Nor may anybody run `scripts/grid-daily-seed-days.ts` from an older checkout after that.
@@ -175,9 +175,9 @@ variety, and secrecy needs only closed days.
 - With `"apart"` only the points stay out. The day is a finished daily all the same (Daily Hero, the days shown beside the cup). What is made
   of cup points (All-Rounder, Team of the Season) follows the points.
 
-1. Migrations `20261231391200` (one column and one rule on `shared_player_runs`, about 22,000 runs; no row is read under the lock) and
-   `20261231391300` (holds the old rows against the rule while players go on). `20261231391400` (one trigger on HQ's settings, for the cup word)
-   and `20261231391500` (one trigger on `shared_player_days`, for what a run was begun with): a moment each, no row is read. Then the
+1. Migrations `20270102100200` (one column and one rule on `shared_player_runs`, about 22,000 runs; no row is read under the lock) and
+   `20270102100300` (holds the old rows against the rule while players go on). `20270102100400` (one trigger on HQ's settings, for the cup word)
+   and `20270102100500` (one trigger on `shared_player_days`, for what a run was begun with): a moment each, no row is read. Then the
    backend, then wait until the old servers are gone. Then the website: an old one shows the wrong table after a switch-off and
    shares links without the country.
 2. The owner's word: `local-content.game.shared-player.cup`. Then `local-content.game.shared-player.on` = true.
@@ -234,7 +234,7 @@ Tic Tac Toe holds here (one run a day, whole day the country's, guests only the 
   against the same `hurt.most` of a night.
 - The Day Judge reads each list before it is stored (its reading is called `tenable:tr`).
 
-1. Migrations `20261231391600` (one column and one rule on `tenable_runs`; no row is read under the lock) and `20261231391700` (holds the old rows against the rule).
+1. Migrations `20270102100600` (one column and one rule on `tenable_runs`; no row is read under the lock) and `20270102100700` (holds the old rows against the rule).
    Then the backend, then wait until the old servers are gone, then the website.
 2. The owner's word, then `local-content.game.tenable.on` = true. `days.tenable.store`, `.ahead` and `.judge` as for the world's days.
 3. Way back: the switch off. Never a backend from before this one once it was on. The rollback file is only for a release that was never switched on.
@@ -262,7 +262,7 @@ is over, begun runs stay, as in Top 10.
   seed command leaves a country's runs alone.
 - HQ keeps no race as an item, so a report says whose race of which day it is about, and a person looks.
 
-1. Migrations `20261231391800` (one column and one rule on `football_race_runs`; no row is read under the lock) and `20261231391900`. Then the backend, then wait until the old servers are gone, then the website.
+1. Migrations `20270102100800` (one column and one rule on `football_race_runs`; no row is read under the lock) and `20270102100900`. Then the backend, then wait until the old servers are gone, then the website.
 2. The owner's word, then `local-content.game.football-race.on` = true.
 3. Way back: the switch off. Never a backend from before this one once it was on.
 

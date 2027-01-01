@@ -1,4 +1,4 @@
--- Undo of 20261231391200 and 20261231391300, only for a release that was never switched on: the backend first goes to one that does not
+-- Undo of 20270102100200 and 20270102100300, only for a release that was never switched on: the backend first goes to one that does not
 -- ask for the column. It refuses while a country's day was played: such a run would count as one of the world's day.
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';

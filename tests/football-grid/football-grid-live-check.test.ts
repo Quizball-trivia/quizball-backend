@@ -653,7 +653,10 @@ describe('Tic Tac Toe live check: one move', () => {
       });
 
       it('nobody knows when both have settled it and do not agree', async () => {
-        expect(await run(after(7_400, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('unsure'), 8]);
+        expect(await run(after(7_400, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 7]);
+        expect(decided).toBe('unsure');
+        // A moment apart is as good as at once.
+        expect(await run(after(7_500, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 8]);
       });
 
       it('a page read in time decides alone', async () => {

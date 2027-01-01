@@ -119,7 +119,7 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   if (race) return { ...ofCountry(game, race, day, round), subject: `The race of ${race.toUpperCase()} of ${day}` };
   // Nor a board of Tic Tac Toe.
   const board = game === 'grid-daily' && kind !== 'answer_right' ? await gridDailyCountries.begun(player, day) : null;
-  if (board) return { ...ofCountry(game, board, day, round), subject: (round !== undefined && await countrySquare(board, day, round).catch(() => null)) || `The board of ${board.toUpperCase()} of ${day}` };
+  if (board) return { ...ofCountry(game, board, day, round), subject: (round !== undefined && await countrySquare(board, day, round, run.version).catch(() => null)) || `The board of ${board.toUpperCase()} of ${day}` };
   // A country's own list is an item of its own too.
   const market = game === 'tenable' ? await tenableCountries.begun(player, day) : null;
   if (market) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market, day }, 0), run.version)), subject: claim?.refusal.subject ?? `The list of ${market.toUpperCase()} of ${day}`, checked: claim !== undefined };

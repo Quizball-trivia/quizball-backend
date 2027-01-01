@@ -186,11 +186,11 @@ export function createCountryDaily<Stored, World, Day extends { contentVersion: 
       if (!had) never = Date.now() + NEVER_FOR_MS;
       return had;
     }).catch(() => { never = 0; return true; }).finally(() => { looking = null; });
-    // It was no a moment ago: nobody waits for the next look. And for the first one not long, for ordinary players ask here too: whoever has
-    // a country's run is found by their next request.
+    // It was no a moment ago: nobody waits for the next look. And for the first one not long, for ordinary players ask here too:
+    // then it is not known, and their own run is looked for.
     if (never > 0) return false;
     let timer: NodeJS.Timeout | undefined;
-    return Promise.race([looking, new Promise<boolean>((done) => { timer = setTimeout(() => done(false), FIRST_LOOK_MS); timer.unref(); })]).finally(() => clearTimeout(timer));
+    return Promise.race([looking, new Promise<boolean>((done) => { timer = setTimeout(() => done(true), FIRST_LOOK_MS); timer.unref(); })]).finally(() => clearTimeout(timer));
   }
 
   /** A run's country never changes, so it is read once. */

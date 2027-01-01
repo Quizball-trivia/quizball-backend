@@ -59,11 +59,13 @@ export const gridDailyService = {
   ownBoard: async (userId: string | null, home: string | null, now = new Date()): Promise<boolean> => (await front.own(userId, home, addDays(releaseDay(now), -1))) !== null,
 };
 
-/** What a square of a country's board asks, as its two clue keys ("row|column"), for a report about it; null when the day is not known here. */
-export async function countrySquare(market: string, day: string, cellIndex: number): Promise<string | null> {
-  const own = await days.day(market, day);
-  const board = own && await gridDailyPlay.board(own.boardId);
-  const [row, column] = [board?.rows[Math.floor(cellIndex / 3)], board?.columns[cellIndex % 3]];
+/** What a square of a country's board asks, as its two clue keys ("row|column"), for a report about it; null when that very board (`version`, of the run) is not known here. */
+export async function countrySquare(market: string, day: string, cellIndex: number, version: string | null): Promise<string | null> {
+  let own = await days.day(market, day);
+  if (own && String(own.contentVersion) !== version) { days.refresh(); own = await days.day(market, day); }
+  if (!own || String(own.contentVersion) !== version) return null;
+  const board = await gridDailyPlay.board(own.boardId);
+  const [row, column] = [board.rows[Math.floor(cellIndex / 3)], board.columns[cellIndex % 3]];
   return row && column ? `${row.key}|${column.key}` : null;
 }
 

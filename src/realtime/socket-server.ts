@@ -40,7 +40,8 @@ import {
   stopPartnerRankedReconciler,
 } from '../modules/partners/games/ranked/ranked-realtime.js';
 import { registerFriendsHandlers } from './handlers/friends.handler.js';
-import { recordLastSeen } from './friend-presence.js';
+import { ONLINE_USERS_KEY, recordLastSeen } from './friend-presence.js';
+import { ONLINE_SWEEP_MS, sweepOnlineUsers } from './online-users-sweep.js';
 import { registerLobbyHandlers } from './handlers/lobby.handler.js';
 import { registerDraftHandlers } from './handlers/draft.handler.js';
 import { registerMatchHandlers } from './handlers/match.handler.js';
@@ -144,7 +145,6 @@ export type QuizballServer = Server<
   SocketAuthData
 >;
 
-const ONLINE_COUNT_KEY = 'presence:online_users';
 const PRESENCE_LOCK_TTL_MS = 3000;
 const ONLINE_COUNT_DEBOUNCE_MS = 250;
 const ONLINE_COUNT_REFRESH_MS = 10000;
@@ -216,6 +216,7 @@ export const SOCKET_COMPRESSION_CONFIG = {
 
 let onlineCountDebounceTimer: NodeJS.Timeout | null = null;
 let onlineCountRefreshTimer: NodeJS.Timeout | null = null;
+let onlineSweepTimer: NodeJS.Timeout | null = null;
 let onlineCountInFlight = false;
 let lastBroadcastOnlineCount: number | null = null;
 const connectStateBatcher = new ConnectStateBatcher(
@@ -254,7 +255,7 @@ async function trackUserOnline(userId: string): Promise<void> {
   const redis = getRedisClient();
   if (!redis) return;
   try {
-    await redis.sAdd(ONLINE_COUNT_KEY, userId);
+    await redis.sAdd(ONLINE_USERS_KEY, userId);
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user online in Redis');
   }
@@ -288,7 +289,7 @@ export async function trackUserOffline(io: Pick<QuizballServer, 'in'>, userId: s
     // Only remove if user has no other connected sockets
     const userSockets = await io.in(`user:${userId}`).fetchSockets();
     if (userSockets.length === 0) {
-      await Promise.all([redis.sRem(ONLINE_COUNT_KEY, userId), member ? recordLastSeen(userId) : undefined]);
+      await Promise.all([redis.sRem(ONLINE_USERS_KEY, userId), member ? recordLastSeen(userId) : undefined]);
     }
   } catch (error) {
     logger.warn({ error, userId }, 'Failed to track user offline in Redis');
@@ -301,7 +302,7 @@ async function getOnlineUserCount(): Promise<number> {
   const redis = getRedisClient();
   if (!redis) return 0;
   try {
-    return await redis.sCard(ONLINE_COUNT_KEY);
+    return await redis.sCard(ONLINE_USERS_KEY);
   } catch (error) {
     logger.warn({ error }, 'Failed to get online user count from Redis');
     return 0;
@@ -750,6 +751,7 @@ export async function stopSharedWork(): Promise<void> {
 /** Stops every realtime loop this server still runs, once its players are gone. */
 export async function stopRealtimeLoops(): Promise<void> {
   if (onlineCountRefreshTimer) clearInterval(onlineCountRefreshTimer);
+  if (onlineSweepTimer) clearInterval(onlineSweepTimer);
   if (onlineCountDebounceTimer) clearTimeout(onlineCountDebounceTimer);
   footballGridSettlementService.stop();
   footballGridMaintenanceService.stop();
@@ -896,6 +898,13 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     void emitOnlineCount(io);
   }, ONLINE_COUNT_REFRESH_MS);
   onlineCountRefreshTimer.unref();
+  if (onlineSweepTimer) clearInterval(onlineSweepTimer);
+  onlineSweepTimer = setInterval(() => {
+    void sweepOnlineUsers(io, (userId) => trackUserOffline(io, userId, false)).catch((error) => {
+      logger.warn({ error }, 'Online users sweep failed');
+    });
+  }, ONLINE_SWEEP_MS);
+  onlineSweepTimer.unref();
 
   io.use(socketAuthMiddleware);
 

@@ -1,5 +1,6 @@
 import type { Auction2ManagerCard } from './auction2.managers.js';
 import type {
+  AuctionTactic,
   AuctionFootballer,
   AuctionPlayer,
   FormationName,
@@ -113,10 +114,12 @@ export interface Auction2Goal {
   ownGoal?: boolean;
   deflected?: boolean;
   style?: Auction2GoalStyle;
+  /** Chance engine only: his side's tactic had the better of the other's, and this goal is what it is played for. */
+  tactic?: Exclude<AuctionTactic, 'manager'>;
 }
 
-/** What made a goal special, or scrappy. Spectacular ones need a good player. */
-export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'header' | 'keeper_error' | 'scramble';
+/** What made a goal special, or scrappy. Spectacular ones need a good midfielder or forward. */
+export type Auction2GoalStyle = 'bicycle' | 'solo' | 'chip' | 'screamer' | 'volley' | 'curler' | 'panenka' | 'top_corner' | 'header' | 'keeper_error' | 'scramble';
 
 /** A sending-off: decided before the score, which it weakens. */
 export interface Auction2RedCard {
@@ -149,6 +152,11 @@ export interface Auction2MatchEvent {
   keeperUp?: boolean;
   /** Where a goal or a chance came from. */
   how?: 'open_play' | 'penalty' | 'free_kick' | 'corner' | 'long_shot';
+  /** Chance engine only: what kind of open-play chance it was, and the flank it came down (none: the middle). */
+  kind?: 'through_ball' | 'box' | 'cutback' | 'cross';
+  channel?: 'left' | 'right';
+  /** A goal the side's tactic made: see Auction2Goal. */
+  tactic?: Exclude<AuctionTactic, 'manager'>;
   playerId: string | null;
   playerName: string;
   /** The assist for a goal; the goalkeeper for a save. */
@@ -240,6 +248,8 @@ export interface Auction2Fixture {
   /** Shootout score, knockout games only (semi-finals and the final), when the 90 minutes ended level. */
   penalties: { home: number; away: number } | null;
   winnerSeatId: string | null;
+  /** What each side played in this match. Only on a match that is told in full. */
+  tactics?: { home: AuctionTactic; away: AuctionTactic };
   /** The match as it unfolded: chances, corners, cards and the goals, in order. */
   events?: Auction2MatchEvent[];
   stats?: { home: Auction2MatchStats; away: Auction2MatchStats };
@@ -252,6 +262,14 @@ export interface Auction2Fixture {
   manOfTheMatchId?: string | null;
   /** Final only, when it went to penalties: every kick in order. */
   shootout?: Auction2ShootoutKick[];
+  /** A match with a half-time break: the score and the numbers when it was reached. */
+  atBreak?: { home: number; away: number; stats: { home: Auction2MatchStats; away: Auction2MatchStats } };
+  /** What each side played after the break, once the managers have chosen and the second half has been played. */
+  secondHalfTactics?: { home: AuctionTactic; away: AuctionTactic };
+  /** Sent out while the second half has still to be decided: only the first is told here. */
+  firstHalfOnly?: true;
+  /** What its first half was played from. Never leaves the server. */
+  seed?: string;
 }
 
 export interface Auction2TableRow {
@@ -391,6 +409,8 @@ export interface Auction2MatchState {
   silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
   /** The last manager of a line chooses between two cards. Absent (matches from before it): he is handed whoever comes up. */
   lastDeal?: true;
+  /** The league and the final are played chance by chance (auction2.match-engine.ts). Absent: by the score model of the line averages. */
+  chanceEngine?: true;
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
   tournament: Auction2Tournament | null;

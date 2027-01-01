@@ -9,7 +9,7 @@ import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js'
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
-import { abandon, handToJudge, nextStep, turnedDown, type NextStep } from './harness.days.judge.js';
+import { abandon, handToJudge, nextStep, sayBrought, turnedDown, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { CARD_DETECTIVE } from './harness.days.cards.js';
@@ -25,6 +25,7 @@ import { codenamesWordsCalendar, WORDS_START as CODENAMES_WORDS_START } from '..
 import { addLanguages, boardsVersion, dealBoards, loadDecks, wordBoardsSchema } from '../codenames/codenames.word-days.js';
 import { WORDS_BOARD } from '../room/games/codenames/codenames.rules.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
+import { bringSpares } from './harness.days.spare.js';
 import { bringForward, codeOf, markPlain, withWishes, type Leans } from './harness.wishes.days.js';
 
 // Drawn days: daily games whose day is a draw from data the game already has, with nothing to write or check.
@@ -208,9 +209,25 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     const missing = await missingNow(tx, game, now);
     if (missing === null) await abandon(tx, game);
     if (!missing?.days.length) return { added: [] as string[], make: null };
+    const today = todayOf(game, now);
+    // A day somebody asked for says so when it gets one that is not about their country.
+    const spare = async (days: readonly string[], empty: boolean) => {
+      const came = await bringSpares(tx, game, maker, days, today, (first) => playedDays(tx, game, first), empty);
+      await markPlain(tx, game, came.map((x) => x.day));
+      return came;
+    };
     if (!(await judging(tx))) return { added: [], make: { ...missing, avoid: await turnedDown(tx, game, maker), kept: new Map(), seen: '' } };
-    const next = await nextStep(tx, game, maker, missing.days, todayOf(game, now));
-    return { added: await store(tx, game, maker.column, next.store, by, now), make: next.make && { ...missing, ...next.make } };
+    let early: string[] = [];
+    const next = await nextStep(tx, game, maker, missing.days, today, spare, async (rows) => { early = await store(tx, game, maker.column, rows, by, now); });
+    const added = [...early, ...await store(tx, game, maker.column, next.store, by, now)].sort();
+    // Players are there tomorrow: whatever holds the judge or the maker up, a day that waits further away comes now.
+    const near = missing.days.filter((d) => d <= addDays(today, 1));
+    const had = near.length ? new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${maker.table} WHERE day = ANY($1::date[])`, [near as never])).map((r) => r.day)) : new Set<string>();
+    const came = await spare(near.filter((d) => !had.has(d)).sort(), true);
+    for (const x of came) await sayBrought(tx, maker, x);
+    const brought = came.map((x) => x.day);
+    // What is missing now is another list than the one just read: the next round makes it.
+    return { added: [...added, ...brought], make: brought.length ? null : next.make && { ...missing, ...next.make } };
   }) as { added: string[]; make: ({ days: string[]; leans: Leans } & NonNullable<NextStep['make']>) | null };
   if (!plan.make || making.has(game) || (by === SCHEDULE && now.getTime() < (restsUntil.get(game) ?? 0))) return plan.added;
 

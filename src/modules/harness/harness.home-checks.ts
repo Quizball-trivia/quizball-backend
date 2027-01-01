@@ -4,6 +4,7 @@ import { contentHash } from '../room/content-checks.js';
 import { CHECKERS, pairTrouble } from './harness.content-care.js';
 import { HOME_GAMES, NEEDS_SEARCH, isHomeGame, lettersTrouble, linesOf, seenOf, statesOf, shownOf, typedTrouble, type CheckRow, type HomeGame, type HomeQuestion, type Point, type State, type ReadLine, type ReadPart } from './harness.home-checks.rules.js';
 import { closedQuestion } from './harness.question-repairs.js';
+import { gaveWay } from './harness.rounds.js';
 
 // The checks of the home items (daily_home_items), kept a point at a time (harness.home_item_checks). Whoever checks
 // something, an agent, a script or a person, hands it in here; the letters and the typed answers are checked here. An
@@ -309,7 +310,7 @@ const round = <T>(end: number, work: (db: Db, late: () => undefined) => Promise<
   const db = tx as unknown as Db;
   const [lock] = await db<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('home-checks.round')) AS got`;
   const late = () => { if (Date.now() > end) throw new Error('The look at the countries’ questions took too long'); return undefined; };
-  if (!lock!.got) return null;
+  if (!lock!.got) { gaveWay(); return null; }
   const done = await work(db, late);
   // The last writes count too: later than that nothing of it is kept.
   late();

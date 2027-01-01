@@ -125,6 +125,25 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     expect(await db.sql.begin((tx) => answerAdds.write(tx as never, { ...change, at: 'sp-nowhere' }, 'remove'))).toBeNull();
   });
 
+  it('leaves a day that was put right and can be undone where it is, whichever of the two it would be', async () => {
+    const [wish] = await db.sql<[{ id: string }]>`INSERT INTO harness.day_wishes (game, market, amount, requested_by) VALUES ('shared-player', 'tr', 1, 'Ann') RETURNING id`;
+    for (let i = 0; i < 6; i += 1) await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES (${day(i)}, ${50 + i}, ${i + 1}, '{"pairs":[]}')`;
+    await db.sql`INSERT INTO harness.day_wish_days (game, day, wish_id) VALUES ('shared-player', ${day(5)}, ${wish.id})`;
+    const right = (n: number) => db.sql`INSERT INTO harness.replaced_days (game, day, number, content_version, content, kept, new_version, plan) VALUES ('shared-player', ${day(n)}, ${50 + n}, 99, '{}', '{}', ${n + 1}, 'invented')`;
+    const go = async () => {
+      await db.sql.begin((tx) => bringForward(tx as never, 'shared-player', 'shared_player_days', TODAY, [day(5)]));
+      return (await db.sql<Array<{ v: number }>>`SELECT content_version::int AS v FROM shared_player_days ORDER BY day`).map((r) => r.v);
+    };
+    try {
+      // The new day itself has such a record: nothing moves.
+      await right(5);
+      expect(await go()).toEqual([1, 2, 3, 4, 5, 6]);
+      // The day it would have taken has one: the next takes its place.
+      await db.sql`UPDATE harness.replaced_days SET day = ${day(3)}, new_version = 4`;
+      expect(await go()).toEqual([1, 2, 3, 4, 6, 5]);
+    } finally { await db.sql`DELETE FROM harness.replaced_days WHERE plan = 'invented'`; }
+  });
+
   it('leaves the made day of a cancelled wish alone, and moves what the Answer Tester keeps of a Tic Tac Toe day', async () => {
     for (let i = 0; i < 8; i += 1) await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES (${day(i)}, ${10 + i}, ${i + 1}, ${db.sql.json({ boardId: randomUUID(), checksum: `sum-${i}` })})`;
     const wish = async (state: string, on: string) => {

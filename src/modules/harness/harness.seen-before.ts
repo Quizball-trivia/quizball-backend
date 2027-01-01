@@ -1,6 +1,7 @@
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { listedGames } from './harness.content-map.js';
+import { gaveWay } from './harness.rounds.js';
 
 // How often players get something they already had. A game with few questions looks fine in every list, but its regular
 // players meet the same ones again and again, and in one language more than in another: what is made for one country is
@@ -127,7 +128,7 @@ export const seenBefore = {
         const tx = t as unknown as Db;
         await tx`SET LOCAL statement_timeout = '20s'`;
         const [mine] = await tx<Array<{ ok: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('harness.seen_before')) AND NOT EXISTS (SELECT 1 FROM harness.seen_before WHERE day = ${day}::date AND game = ${game}) AS ok`;
-        if (!mine!.ok) return false;
+        if (!mine!.ok) { gaveWay(); return false; }
         const rows = await measure(tx, game);
         // A game with nothing to count is written down too, so nobody looks at it again today.
         for (const r of rows.length ? rows : [{ lang: '', players: 0, shown: 0, again: 0 }]) {

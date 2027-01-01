@@ -60,7 +60,7 @@ SELECT game, market, count(*) AS runs, count(*) FILTER (WHERE done) AS finished 
 
 **The way back, smallest step first**
 
-1. One game: statement D with `false`. Each server knows it within a minute; one that cannot read the switches within ten. New starts get the world's day, who has begun plays on, tables and links stay. Days
+1. One game: statement D with `false`. (Never delete a switch: a game without one counts as one that never had countries' days, and who has begun one would not find it.) Each server knows it within a minute; one that cannot read the switches within ten. New starts get the world's day, who has begun plays on, tables and links stay. Days
    that are ready stay stored and open again when the switch is on again.
 2. One country in everything: `local-content.market.<code>.on` = `false`. It switches its question games off too.
 3. One wrong day: see "Take one day out".

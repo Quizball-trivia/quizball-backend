@@ -107,7 +107,9 @@ let settling = false;
 
 /** One pass: the world's runs, and those of every country that has one with an open clock, also one that was switched off since. */
 export async function sweepSharedPlayerDaily(): Promise<void> {
-  for (const market of [WORLD, ...await days.swept()]) await days.of(market).settleOverdue();
+  // The world's first: they wait for nothing that is asked about the countries.
+  await days.of(WORLD).settleOverdue();
+  for (const market of await days.swept()) await days.of(market).settleOverdue();
 }
 
 /** Every replica sweeps (row locks make it safe to overlap): a run left with an expired clock is settled even if the player never returns. */

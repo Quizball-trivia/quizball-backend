@@ -61,12 +61,19 @@ export function switchesOf(rows: ReadonlyArray<{ key: string; value: unknown }>)
   return { games: new Set([...on(KEYS.game)].filter(decided)), markets: on(KEYS.market), places };
 }
 
+/** Pure: the games with a switch of their own, on or off. A switch is turned off and never deleted, so a game without one has never had a country's day. */
+const switchedEver = (rows: ReadonlyArray<{ key: string }>): ReadonlySet<string> => new Set(rows.flatMap((r) => KEYS.game.exec(r.key)?.[1] ?? []));
+/** Of the last time the switches could be read. */
+let ever: ReadonlySet<string> | null = null;
+
 let cached: { switches: CountryDailySwitches; until: number; readAt: number } | null = null;
 let inflight: Promise<CountryDailySwitches> | null = null;
 
 async function read(): Promise<CountryDailySwitches> {
   try {
-    const switches = switchesOf(await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%'`);
+    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%'`;
+    const switches = switchesOf(rows);
+    ever = switchedEver(rows);
     cached = { switches, until: Date.now() + TTL_MS, readAt: Date.now() };
   } catch (error) {
     const known = cached && Date.now() - cached.readAt < KEEP_MS ? cached : { switches: OFF, readAt: 0 };
@@ -83,10 +90,15 @@ export const countryDailySwitches = {
     return inflight;
   },
   /** Somebody read the settings for something else (local-questions.ts, every minute): they are known here too. */
-  learn(rows: ReadonlyArray<{ key: string; value: unknown }>): void { cached = { switches: switchesOf(rows), until: Date.now() + TTL_MS, readAt: Date.now() }; },
+  learn(rows: ReadonlyArray<{ key: string; value: unknown }>): void {
+    cached = { switches: switchesOf(rows), until: Date.now() + TTL_MS, readAt: Date.now() };
+    ever = switchedEver(rows);
+  },
   /** What stands in memory, for a request that waits for nobody and asks nobody. */
   known(): CountryDailySwitches {
     return cached && Date.now() - cached.readAt < KEEP_MS ? cached.switches : OFF;
   },
-  forget(): void { cached = null; },
+  /** Whether the game was ever given a switch, out of memory. Null: this server could not read them yet. */
+  ever: (game: string): boolean | null => ever && ever.has(game),
+  forget(): void { cached = null; ever = null; },
 };

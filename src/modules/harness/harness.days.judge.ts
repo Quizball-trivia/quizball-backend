@@ -251,12 +251,14 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   // was good, against what is there now.
   const changed = open.seen !== (await seenNow(tx, maker));
   const spoilt = changed ? new Set<string>() : (await maker.spoilt?.(tx, said.store.map((s) => s.row))) ?? new Set<string>();
-  const sound = changed ? [] : said.store.filter((s) => !spoilt.has(s.day));
-  const there = new Set(put && sound.length ? await put(sound.map((s) => s.row)) : sound.map((s) => s.day));
-  const refused = sound.length - there.size;
-  const good = { ...said, store: sound.filter((s) => there.has(s.day)), let: said.let.filter((f) => there.has(f.day)) };
-  const { store, let: kept, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] } : good;
-  await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again, ...(changed && { changed }) }, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
+  const good = { ...said, store: said.store.filter((s) => !spoilt.has(s.day)), let: said.let.filter((f) => !spoilt.has(f.day)) };
+  const { store: passed, let: let_, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] } : good;
+  const result = { stored: passed.map((s) => s.day), kept: let_, again, ...(changed && { changed }) };
+  await close(tx, open, 'done', result, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
+  // After it is closed: whether a country has enough left is counted without what this very reading turned down.
+  const there = new Set(put && passed.length ? await put(passed.map((s) => s.row)) : result.stored);
+  const [store, kept, refused] = [passed.filter((s) => there.has(s.day)), let_.filter((f) => there.has(f.day)), passed.length - there.size];
+  if (refused) await tx`UPDATE harness.day_readings SET result = ${tx.json({ ...result, stored: store.map((s) => s.day), kept } as never)} WHERE id = ${open.id}`;
   const back = new Set(again.map((a) => a.day)).size;
   if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
   if (refused) await event(tx, 'info', `${maker.label}: ${count(refused, 'day')} the Day Judge let through could not be stored any more`);

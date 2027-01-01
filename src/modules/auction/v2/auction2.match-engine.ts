@@ -616,13 +616,15 @@ function valued(home: Auction2Side, away: Auction2Side): Pair {
 
 /** How likely every score is, eleven against eleven: the minutes of the match worked through once, no luck involved. */
 function scoreGrid(pair: Pair): Float64Array {
-  let grid = new Float64Array(GRID * GRID);
+  // Two grids taken in turns. A new one every minute is native memory, and a server short of that memory marks its whole
+  // heap inside this loop: 100 ms of work became stops of a second.
+  let grid = new Float64Array(GRID * GRID), next = new Float64Array(GRID * GRID);
   grid[0] = 1;
   // Three to nine minutes are added over the two halves: six on average.
   for (let clock = 1; clock <= 96; clock++) {
     const minute = Math.min(clock, 90);
     const chance = [-2, -1, 0, 1, 2].map((lead) => [rateAt(pair, 0, lead, minute) * pair.worth![0], rateAt(pair, 1, -lead, minute) * pair.worth![1]]);
-    const next = new Float64Array(GRID * GRID);
+    next.fill(0);
     for (let h = 0; h < GRID; h++) {
       for (let a = 0; a < GRID; a++) {
         const here = grid[h * GRID + a];
@@ -634,7 +636,7 @@ function scoreGrid(pair: Pair): Float64Array {
         if (across > 0) next[h * GRID + a + 1] += here * across;
       }
     }
-    grid = next;
+    [grid, next] = [next, grid];
   }
   return grid;
 }

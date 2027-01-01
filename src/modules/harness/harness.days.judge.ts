@@ -216,8 +216,11 @@ export async function abandon(tx: Db, game: string): Promise<void> {
 /** The next step of a game whose days are read first: days that passed (`store`), or which to `make` (without the puzzles turned down, and with those that stay), or neither while the judge reads. */
 export interface NextStep { store: MadeDay[]; make: { days: string[]; avoid: Set<string>; kept: Map<string, StayedDay>; seen: string } | null }
 
-/** Closes the reading that has its answer, or that never got one. Runs under the game's own lock. */
-export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string): Promise<NextStep> {
+/**
+ * Closes the reading that has its answer, or that never got one. Runs under the game's own lock.
+ * `put` stores the days that passed and says which it stored: a maker that can still refuse one brings it, so that the reading notes no day that is not there.
+ */
+export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string, put?: (rows: MadeDay[]) => Promise<string[]>): Promise<NextStep> {
   const open = await openReading(tx, game);
   if (!open) {
     const [lately] = await tx<Array<{ n: number; rests: boolean }>>`
@@ -249,10 +252,16 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   const changed = open.seen !== (await seenNow(tx, maker));
   const spoilt = changed ? new Set<string>() : (await maker.spoilt?.(tx, said.store.map((s) => s.row))) ?? new Set<string>();
   const good = { ...said, store: said.store.filter((s) => !spoilt.has(s.day)), let: said.let.filter((f) => !spoilt.has(f.day)) };
-  const { store, let: kept, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] } : good;
-  await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again, ...(changed && { changed }) }, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
+  const { store: passed, let: let_, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] } : good;
+  const result = { stored: passed.map((s) => s.day), kept: let_, again, ...(changed && { changed }) };
+  await close(tx, open, 'done', result, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
+  // After it is closed: whether a country has enough left is counted without what this very reading turned down.
+  const there = new Set(put && passed.length ? await put(passed.map((s) => s.row)) : result.stored);
+  const [store, kept, refused] = [passed.filter((s) => there.has(s.day)), let_.filter((f) => there.has(f.day)), passed.length - there.size];
+  if (refused) await tx`UPDATE harness.day_readings SET result = ${tx.json({ ...result, stored: store.map((s) => s.day), kept } as never)} WHERE id = ${open.id}`;
   const back = new Set(again.map((a) => a.day)).size;
   if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
+  if (refused) await event(tx, 'info', `${maker.label}: ${count(refused, 'day')} the Day Judge let through could not be stored any more`);
   if (changed && wanted.length) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
   for (const f of kept) await event(tx, 'warn', `${maker.label}: ${f.day} is stored with one weak puzzle, because it was sent back ${PATIENCE - 1} times or more and would have been empty. HQ shows it at the day`);

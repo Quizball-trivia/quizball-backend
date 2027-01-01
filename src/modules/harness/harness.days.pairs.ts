@@ -1,6 +1,7 @@
 import { createHash, randomInt } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerItem, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
+import { ofCountryDays } from '../daily/daily.countries.table.js';
 import { sharedPlayerCalendar } from '../shared-player-daily/shared-player-daily.days.js';
 import { clubPairKey, contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { careers, clubPages, mentions, rulesOut, withoutNamesakes, type Spell } from './harness.days.careers.js';
@@ -261,11 +262,13 @@ const playedPairs = (tx: Db, today: string): Promise<PlayedPair[]> => tx<PlayedP
 
 /** Every pair the rooms and the stored days use, without their long answer lists. */
 async function used(tx: Db): Promise<{ shown: ShownPair[]; rooms: Set<string>; clubs: StoredClub[]; release: string | null }> {
-  const shown = await tx<ShownPair[]>`
+  const worlds = await tx<ShownPair[]>`
     SELECT d.day::text AS day, p->'a'->>'key' AS a, p->'b'->>'key' AS b, ARRAY[p->'accepted'->>0, p->'accepted'->>1] AS stars, false AS home
-      FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p
-    UNION ALL SELECT d.day::text, p->'pair'->'a'->>'key', p->'pair'->'b'->>'key', ARRAY[p->'pair'->'accepted'->>0, p->'pair'->'accepted'->>1], true
-      FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player'`;
+      FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p`;
+  const countries = await ofCountryDays(tx, () => tx<ShownPair[]>`
+    SELECT d.day::text AS day, p->'pair'->'a'->>'key' AS a, p->'pair'->'b'->>'key' AS b, ARRAY[p->'pair'->'accepted'->>0, p->'pair'->'accepted'->>1] AS stars, true AS home
+      FROM daily_country_days d CROSS JOIN LATERAL jsonb_array_elements(d.content->'pairs') AS p WHERE d.game = 'shared-player'`);
+  const shown = [...worlds, ...countries];
   const rooms = await tx<Array<{ a: string; b: string }>>`SELECT payload->'a'->>'key' AS a, payload->'b'->>'key' AS b FROM room_pool WHERE game = 'shared_player'`;
   const clubs = await tx<StoredClub[]>`
     SELECT DISTINCT ON (key) key, label, crest FROM (

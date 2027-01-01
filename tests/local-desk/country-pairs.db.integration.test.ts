@@ -55,6 +55,7 @@ const { sharedPlayerRows } = await import('../../src/modules/harness/harness.day
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { countryOf } = await import('../../src/modules/harness/harness.days.places.js');
 const { contentHash, clubPairKey } = await import('../../src/modules/wordgame-daily/wordgame-daily.seed.js');
+const { CONTENT_REFRESH_MS } = await import('../../src/modules/wordgame-daily/wordgame-daily.shared.js');
 const { releaseDay } = await import('../../src/modules/daily/daily.calendar.js');
 const { readSeason } = await import('../../src/modules/season-awards/season-awards.sources.js');
 
@@ -351,6 +352,42 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       } finally { await own.end(); }
     });
 
+    it('without the table of the countries\' days the world\'s seed and the world\'s maker work as before there were any; when it is there and cannot be read they write nothing', async () => {
+      const own = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => undefined });
+      const [d] = (await world()).slice(-1);
+      const content = { ...d!.pairs, pairs: d!.pairs.pairs.map((p, i) => ({ ...p, id: `cold-${i}`, a: { ...p.a, key: `cold-${i}-a` }, b: { ...p.b, key: `cold-${i}-b` } })) };
+      const seed = () => seedDays(own as never, { game: 'shared_player', days: [{ day: '2027-05-01', number: 300, contentVersion: contentHash(content), content: content as Record<string, unknown> }] }, { dryRun: true, allowCorrection: false });
+      const make = () => sharedPlayerRows(sql, ['2027-03-06'], '2027-03-01', () => SEED);
+      try {
+        await sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+        try {
+          expect(await seed()).toMatchObject({ fresh: 1 });
+          expect(await make()).toHaveLength(1);
+        } finally { await sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+        await sql`ALTER TABLE daily_country_days RENAME COLUMN content TO content_away`;
+        try {
+          for (const ask of [seed, make]) await expect(ask()).rejects.toThrow(/days of the countries cannot be read.*nothing was written/);
+        } finally { await sql`ALTER TABLE daily_country_days RENAME COLUMN content_away TO content`; }
+      } finally { await own.end(); }
+    });
+
+    it('a day the judge let through that has begun by the time it is stored is not noted as stored', async () => {
+      const today = releaseDay(new Date());
+      const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+      await sql`DELETE FROM shared_player_days WHERE day IN ('2027-03-01', '2027-03-04', '2027-03-05')`;
+      for (const [from, to] of [['2027-03-02', today], ['2027-03-03', tomorrow]] as const) await sql`UPDATE shared_player_days SET day = ${to} WHERE day = ${from}`;
+      await policy('days.shared-player.judge', true);
+      const evening = new Date(`${today}T02:59:30Z`);
+      const fill = () => buildCountryPairs('test', evening, () => 11);
+      expect(await fill()).toEqual({});
+      const [job] = await sql<Array<{ input: { reading: string; items: Array<{ id: string }> } }>>`SELECT input FROM harness.jobs WHERE kind = 'day_judge' AND status = 'queued'`;
+      expect(new Set(job!.input.items.map((i) => i.id.slice(0, 10)))).toEqual(new Set([today, tomorrow]));
+      await sql`UPDATE harness.day_readings SET answer = ${sql.json(job!.input.items.map((i) => ({ id: i.id, verdict: 'good', reasons: [], right: 50, doubt: '', why: '' })) as never)} WHERE id = ${job!.input.reading}`;
+      expect(await fill()).toEqual({ es: [tomorrow] });
+      const [reading] = await sql`SELECT status, result->'stored' AS stored FROM harness.day_readings WHERE id = ${job!.input.reading}`;
+      expect(reading).toEqual({ status: 'done', stored: [tomorrow] });
+    });
+
     it('began the evening before and got its lock after midnight: the day that has begun by the database\'s clock gets no pairs any more', async () => {
       const today = releaseDay(new Date());
       const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
@@ -516,6 +553,37 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
     beforeAll(async () => {
       await sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) SELECT 'zorq-newer', 'zorq-newer', matcher_version, players FROM wordgame_releases WHERE id = ${RELEASE} ON CONFLICT DO NOTHING`;
       await sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) SELECT 'zorq-newer', pid, name, game_name, fame, aliases FROM wordgame_players WHERE release_id = ${RELEASE} ON CONFLICT DO NOTHING`;
+    });
+
+    it('the world\'s day and the country\'s were both made anew before the day opened, and this server knows one of them or neither: who starts gets the country\'s', async () => {
+      // As it was written the evening before; an opened day is changed by nobody.
+      const made = (pack_: Pack, version: number, own: HomePairs, ownVersion: number) => sql.begin(async (tx) => {
+        await tx`SET LOCAL session_replication_role = replica`;
+        await tx`UPDATE shared_player_days SET pairs = ${tx.json(pack_ as never)}, content_version = ${version}, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
+        await tx`UPDATE daily_country_days SET content = ${tx.json(own as never)}, content_version = ${ownVersion}, updated_at = clock_timestamp() WHERE day = ${TODAY}`;
+      });
+      const clock = Date.now.bind(Date);
+      let ahead = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock() + ahead);
+      try {
+        for (const known of ['the new country day, the old world\'s', 'neither']) {
+          ahead = 0;
+          await made(today, 101, home, 201);
+          forget();
+          expect((await start(await member('ES'))).body.country, 'before').toBe('es');
+          // Its copy of the world's days is half as old as the one of the countries'.
+          ahead = CONTENT_REFRESH_MS / 2;
+          sharedPlayerDailyContent.invalidate(); await sharedPlayerDailyContent.get();
+          await made({ ...today, pairs: today.pairs.map((p, i) => (i === 4 ? pairOf('fixed', 4, 400) : p)) }, 102, { ...home, world: 102 }, 202);
+          if (known !== 'neither') ahead = CONTENT_REFRESH_MS + 1_000;
+          const late = await start(await member('ES'));
+          expect([late.status, late.body.country], known).toEqual([200, 'es']);
+        }
+      } finally {
+        vi.mocked(Date.now).mockRestore();
+        await made(today, 101, home, 201);
+        forget();
+      }
     });
 
     it('the world\'s day is corrected while a server still has the old one in memory: nobody starts the country\'s any more, and who has begun plays all ten pairs they began with', async () => {

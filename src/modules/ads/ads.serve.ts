@@ -267,6 +267,8 @@ function cellsIn(cells: ActiveLine[], card: RateCard, market: string, now: Date,
   return out;
 }
 
+let warnedNoKey = false;
+
 async function serveMarket(country: string | null, now: Date, random: () => number): Promise<Served> {
   const card = await getRateCard();
   const market = marketFor(country, card.markets);
@@ -274,6 +276,12 @@ async function serveMarket(country: string | null, now: Date, random: () => numb
   const token = market ? signServeToken(market, now) : '';
   const empty = { market, loop, boards: Array.from({ length: loop.slots }, () => null as ServedSlot | null), queue: null, result: null, home: null, daily: null, tifo: null, token };
   if (!market) return empty;
+  // Without a signing key nothing shown could be reported, so nobody would pay for it: then nothing paid is shown.
+  if (!token) {
+    if (!warnedNoKey) logger.error('Ads: no signing key (ADS_VIEWER_SALT or SUPABASE_JWT_SECRET), so no campaign is served');
+    warnedNoKey = true;
+    return empty;
+  }
   const placements = (await activeLines(now)).byMarket.get(market);
   if (!placements) return empty;
   const inAnswer = (id: string) => cellsIn(placements.get(id) ?? [], card, market, now, random);

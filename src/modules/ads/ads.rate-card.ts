@@ -141,9 +141,14 @@ export async function refreshInventory(read: () => Promise<Parameters<typeof der
       logger.warn({ computedAt: overview.computedAt }, 'Ads inventory: snapshot has no usable traffic; keeping the last good value');
       return null;
     }
-    await sql`
-      INSERT INTO ads.settings (key, value, updated_at) VALUES ('inventory', ${sql.json(next as unknown as Json)}, now())
-      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
+    // Checked again in the write itself: another replica may have stored a newer one since the read above.
+    const stored = await sql`
+      INSERT INTO ads.settings AS s (key, value, updated_at) VALUES ('inventory', ${sql.json(next as unknown as Json)}, now())
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+        WHERE CASE WHEN s.value->>'source' = 'snapshot'
+                   THEN (s.value->>'asOf')::timestamptz < (EXCLUDED.value->>'asOf')::timestamptz ELSE true END
+      RETURNING key`;
+    if (stored.length === 0) return null;
     cached = undefined;
     return next;
   } catch (error) {

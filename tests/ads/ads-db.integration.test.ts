@@ -509,6 +509,20 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(shown(await adsServe.serve('TR', at(END, 1), () => 0))).toEqual(Array(8).fill(null));
     });
 
+    it('shows nothing paid when the server has no key to sign reports with', async () => {
+      await running();
+      const { config } = await import('../../src/core/config.js');
+      const before = { env: config.NODE_ENV, secret: config.SUPABASE_JWT_SECRET };
+      try {
+        Object.assign(config, { NODE_ENV: 'prod', SUPABASE_JWT_SECRET: undefined });
+        const served = await adsServe.serve('TR', NOW, () => 0);
+        expect([shown(served), served.queue, served.result, served.token]).toEqual([Array(8).fill(null), null, null, '']);
+      } finally {
+        Object.assign(config, { NODE_ENV: before.env, SUPABASE_JWT_SECRET: before.secret });
+      }
+      expect((await adsServe.serve('TR', NOW, () => 0)).queue).not.toBeNull();
+    });
+
     it('paces: a cell that is ahead is shown rarely, one that has spent its budget never, and what is counted after that is not charged', async () => {
       const { a, c, lineId } = await running();
       const boards = (await adsCampaigns.get(a.owner.id, c.id)).cells.find((x) => x.placementId === 'boards')!;
@@ -1329,6 +1343,22 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 20000, creditCents: 30000 });
     });
 
+    it('never takes credit given after a refund when Stripe repeats the event or the payment', async () => {
+      const a = await advertiser();
+      const t = await cardTopup(a);
+      await t.paid(noReversals);
+      const c = await live(a, { budgetCents: 30000 }); // the $100 pilot and the $200 match, all held
+      await t.refund(refunded(10000)); // $100 of the match is owed, none of it can be taken now
+      await adsAdmin.credit(staffId, a.id, 7000, 'test');
+      await t.refund(refunded(10000));
+      await t.paid(refunded(10000));
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 7000 });
+      expect(await refundRows(a.id)).toEqual([[-10000, 0]]);
+      // What was held is still collected, from the campaign that held it.
+      await adsCampaigns.cancel(a.owner.id, c.id);
+      expect(await balanceOf(db.sql, a.id)).toEqual({ cashCents: 10000, creditCents: 7000 + 20000 });
+    });
+
     it('takes back only the matched part of what a settled campaign did not spend, and leaves credit given later alone', async () => {
       const a = await advertiser();
       const t = await cardTopup(a);
@@ -1686,6 +1716,11 @@ describe.skipIf(!url)('QuizBall Ads on real Postgres', () => {
       expect(await refreshInventory(async () => overview('2027-01-11T08:00:00.000Z', 0))).toBeNull();
       expect(await refreshInventory(async () => { throw new Error('Snapshot unavailable'); })).toBeNull();
       clearRateCardCache();
+      expect((await adsCatalogue.get()).traffic.visitors7).toBe(80000);
+      // Many servers at once, in any order: the newest snapshot is the one that stays.
+      await Promise.all(Array.from({ length: 12 }, (_, i) => refreshInventory(async () => overview(`2027-01-10T${String(20 - i)}:00:00.000Z`, i === 0 ? 80000 : 99999))));
+      clearRateCardCache();
+      expect((await adsCatalogue.get()).traffic).toMatchObject({ asOf: '2027-01-10T20:00:00.000Z' });
       expect((await adsCatalogue.get()).traffic.visitors7).toBe(80000);
       await db.sql`UPDATE ads.settings SET value = 'null' WHERE key = 'inventory'`;
     });

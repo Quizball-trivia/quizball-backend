@@ -170,7 +170,12 @@ async function reverseTopupInTx(tx: Db, topup: TopupRow, reversedCents: number, 
   const [match] = await tx<Array<{ cents: number }>>`
     SELECT coalesce(sum(credit_cents), 0)::float8 AS cents FROM ads.ledger WHERE topup_id = ${topup.id} AND kind = 'match_credit'`;
   const cashDelta = reversed - done.cash;
-  let creditDelta = Math.round((match.cents * reversed) / topup.amount_cents) - done.credit;
+  const matchOwed = (returnedCents: number) => Math.round((match.cents * returnedCents) / topup.amount_cents);
+  let creditDelta = matchOwed(reversed) - done.credit;
+  // Only the part this return adds is taken from the balance. What an earlier one could not take was held by a campaign
+  // and is collected when that gives it back (`releaseHold`): the balance may hold credit given since then, and a
+  // repeated Stripe event must not take that.
+  if (creditDelta > 0) creditDelta = Math.max(0, Math.min(creditDelta, matchOwed(reversed) - matchOwed(done.cash)));
   // Credit past its end date goes first: it can neither pay for the reversal nor come back to life with a restored part.
   if (creditDelta !== 0) await sweepExpiredCredit(tx, advertiser.id, today);
   if (creditDelta > 0) creditDelta = Math.min(creditDelta, Math.max(0, (await balanceOf(tx, advertiser.id)).creditCents));

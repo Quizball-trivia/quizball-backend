@@ -402,11 +402,12 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   return { wrong: out, unseen };
 }
 
-/** The footballers of the stored boards, by id and by name, as the maker looks at them. */
+/** The footballers of the stored boards, by id and by name, and each under his link, as the maker looks at them. */
 async function unfit(tx: Db): Promise<Unfit> {
-  const rows = await tx<Array<{ day: string; pid: string; name: string }>>`SELECT DISTINCT day::text AS day, player_id AS pid, player_name AS name FROM conexiones_ledger WHERE side = 'daily' AND day IS NOT NULL`;
-  const [never, rest] = [RESTS.at(-1)!.player, RESTS[0]!.player];
-  return restClash(rows.flatMap((r) => [`id:${r.pid}`, `name:${r.name}`].map((key) => ({ day: r.day, key, never, rest }))));
+  const rows = await tx<Array<{ day: string; pid: string; name: string; link: string }>>`SELECT DISTINCT day::text AS day, player_id AS pid, player_name AS name, link_key AS link FROM conexiones_ledger WHERE side = 'daily' AND day IS NOT NULL`;
+  const [least, best] = [RESTS.at(-1)!, RESTS[0]!];
+  // Under the same link only the least rest is asked for: the best of it, 240 days, would outweigh everything else.
+  return restClash(rows.flatMap((r) => [`id:${r.pid}`, `name:${r.name}`].flatMap((who) => [{ day: r.day, key: who, never: least.player, rest: best.player }, { day: r.day, key: `${who}|${r.link}`, never: least.sameLink, rest: least.sameLink }])));
 }
 
 export const CONEXIONES: DayMaker = {

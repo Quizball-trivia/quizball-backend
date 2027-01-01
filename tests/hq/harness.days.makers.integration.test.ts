@@ -49,6 +49,15 @@ const goesWithItsLedger = async (game: 'conexiones' | 'dato-falso', maker: typeo
   await db.sql.unsafe(`UPDATE ${col} SET player_name = $1 WHERE side = 'daily' AND day = '2027-03-01' AND player_id = $2`, [him!.name, other!.id]);
   expect(await bring()).toEqual([]);
   await db.sql.unsafe(`UPDATE ${col} SET player_name = $1 WHERE side = 'daily' AND day = '2027-03-01' AND player_id = $2`, [other!.name, other!.id]);
+  // From 28 March to 14 April is rest enough for a footballer, but not with the same kind of card, or under the same link: nearer than the game's least rest for it is a repeat.
+  const bad = async () => (await maker.unfit!(db.sql as never, '2027-03-01'))('2027-03-12', '2027-03-28');
+  const good = await bad();
+  const put = (day: string) => (game === 'conexiones'
+    ? db.sql`INSERT INTO conexiones_ledger (side, board_id, group_id, link_key, player_id, player_name, day) SELECT side, 'zorq', group_id, link_key, player_id, player_name, ${day}::date FROM conexiones_ledger WHERE side = 'daily' AND day = '2027-03-12'`
+    : db.sql`INSERT INTO dato_falso_days (day, number, content_version, cards) SELECT ${day}::date, 999, 999, cards FROM dato_falso_days WHERE day = '2027-03-12'`);
+  await put('2027-04-14');
+  expect([good < 1_000, (await bad()) >= 1_000]).toEqual([true, true]);
+  await (game === 'conexiones' ? db.sql`DELETE FROM conexiones_ledger WHERE board_id = 'zorq'` : db.sql`DELETE FROM dato_falso_days WHERE number = 999`);
   const kept = await lines('2027-03-12');
   expect(kept.length).toBeGreaterThan(0);
   expect(await bring()).toEqual([{ day: '2027-03-02', from: '2027-03-12' }]);

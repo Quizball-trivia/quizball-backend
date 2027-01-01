@@ -290,12 +290,15 @@ const wordings = (tx: Db) => tx<Array<{ kind: string; label: unknown; art: DfArt
         CROSS JOIN LATERAL jsonb_array_elements(c->'options') AS o WHERE c->>'category' IN ('clubs', 'leagues', 'trophies')) options
      ORDER BY kind, label->>'en', (SELECT count(*) FROM jsonb_object_keys(label)) DESC`;
 
-export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
-  const shown = (await tx<Array<{ day: string; kind: DfCard['category']; id: string; name: DfCard['player']['name']; fake: string; art: DfArt }>>`
+/** Every card of the stored days: of whom, of which kind, and its false claim. */
+const shownCards = async (tx: Db) => (await tx<Array<{ day: string; kind: DfCard['category']; id: string; name: DfCard['player']['name']; fake: string; art: DfArt }>>`
     SELECT d.day::text AS day, c->>'category' AS kind, c->'player'->>'id' AS id, c->'player'->'name' AS name,
            c->'options'->(c->>'fake')::int->'label'->>'en' AS fake, c->'options'->(c->>'fake')::int->'art' AS art
       FROM dato_falso_days d CROSS JOIN LATERAL jsonb_array_elements(d.cards->'cards') AS c`)
-    .map((r) => shownOf(r.day, { category: r.kind, player: { id: r.id, name: r.name, portrait: null }, options: [{ label: { en: r.fake }, art: r.art }], fake: 0 } as never));
+  .map((r) => shownOf(r.day, { category: r.kind, player: { id: r.id, name: r.name, portrait: null }, options: [{ label: { en: r.fake }, art: r.art }], fake: 0 } as never));
+
+export async function datoFalsoRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map()): Promise<MadeDay[]> {
+  const shown = await shownCards(tx);
   const rooms = await tx<Array<{ id: string; name: string }>>`SELECT DISTINCT player_id AS id, player_name AS name FROM dato_falso_ledger WHERE side = 'room'`;
   const inRooms = new Set(rooms.flatMap((r) => [`id:${r.id}`, `name:${r.name}`]));
   const version = await answerSet(tx);
@@ -397,10 +400,13 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   return { wrong: found, unseen: unseen.size };
 }
 
-/** The footballers of the stored days, by id and by name, as the maker looks at them. */
+/** The footballers of the stored days, by id and by name, and each with the kind of his card, as the maker looks at them. */
 async function unfit(tx: Db): Promise<Unfit> {
   const rows = await tx<Array<{ day: string; pid: string; name: string }>>`SELECT DISTINCT day::text AS day, player_id AS pid, player_name AS name FROM dato_falso_ledger WHERE side = 'daily' AND day IS NOT NULL`;
-  return restClash(rows.flatMap((r) => [`id:${r.pid}`, `name:${r.name}`].map((key) => ({ day: r.day, key, never: LOOSER.player, rest: STRICT.player }))));
+  return restClash([
+    ...rows.flatMap((r) => [`id:${r.pid}`, `name:${r.name}`].map((key) => ({ day: r.day, key, never: LOOSER.player, rest: STRICT.player }))),
+    ...(await shownCards(tx)).flatMap((c) => [`id:${c.pid}|${c.kind}`, `name:${c.name}|${c.kind}`].map((key) => ({ day: c.day, key, never: LOOSER.kind, rest: STRICT.kind }))),
+  ]);
 }
 
 export const DATO_FALSO: DayMaker = {

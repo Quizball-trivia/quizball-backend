@@ -1,5 +1,5 @@
 import { config } from '../../core/config.js';
-import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { AppError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { hqAnalyticsService } from '../hq/hq.analytics.service.js';
@@ -297,6 +297,7 @@ export const reports = {
     const today = tbilisiDay(now);
     const started: string[] = [];
     let s: Sources | undefined;
+    let broken: unknown;
     for (const agent of REPORT_AGENTS) {
       if (!agent.every) continue;
       const since = periodStart(today, agent.every);
@@ -308,8 +309,11 @@ export const reports = {
       } catch (err) {
         // Paused, already writing, or the numbers could not be read: the next round tries again.
         logger.warn({ err, agent: agent.slug }, 'Report not started');
+        if (!(err instanceof AppError)) broken ??= err;
       }
     }
+    // The others had their turn. Somebody paused, or one that is being written, is no failure; this is, and HQ says so when it lasts.
+    if (broken) throw broken;
     return started;
   },
 };

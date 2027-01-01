@@ -164,14 +164,17 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
   if (since(m.lastRun) > QUIET_MS && !kinds.some((k) => k.words?.length) && found.some((f) => f.cause === 'stands')) return all('stands', 'No agent has started a job for an hour. Start the worker again on the HQ server');
 
   const lines = new Map<string, StuckLine>();
+  /** Since when that waits which a line gives as its reason: not always the oldest of the line. */
+  const told = new Map<string, Date>();
   for (const { k, cause, back, why } of found) {
     const line = lineOf(k.kind);
     // An account is said for all lines together, so it never hides what else is wrong with one.
     const at = `${line.key}|${cause === 'accounts' ? 'accounts' : ''}`;
     const had = lines.get(at);
-    if (!had) { lines.set(at, { key: line.key, name: line.name, kinds: [k.kind], waiting: k.waiting, since: k.oldest, cause, backAt: back, why }); continue; }
+    if (!had) { told.set(at, k.oldest); lines.set(at, { key: line.key, name: line.name, kinds: [k.kind], waiting: k.waiting, since: k.oldest, cause, backAt: back, why }); continue; }
     // What is broken is said before what only waits its turn, and of two alike the older.
-    const first = k.oldest < had.since, says = URGENT.indexOf(cause) - URGENT.indexOf(had.cause) || (first ? -1 : 1);
+    const first = k.oldest < had.since, says = URGENT.indexOf(cause) - URGENT.indexOf(had.cause) || (k.oldest < told.get(at)! ? -1 : 1);
+    if (says < 0) told.set(at, k.oldest);
     lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(says < 0 && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
   }
   return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime());

@@ -474,6 +474,16 @@ describe('work that waits and does not get done', () => {
   const kind = (k: Partial<K> = {}): K => ({ kind: 'refusal_read', waiting: 3, oldest: ago(5), words: null, plain: k.words ? null : k.oldest ?? ago(5), done: ago(3), running: 0, failed: 0, ...k });
   const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), ...m });
   const lines = (kinds: K[], m = machine(), rows = seats) => stuckLines(kinds, m, rows, now);
+
+  it('of two alike gives the reason of the older, also when a third that only waits its turn is the oldest of the line', () => {
+    const three = [
+      kind({ kind: 'fact_check', oldest: ago(30), done: ago(30), words: ['waiting for an account (busy): gpt-1: busy (1/1)'] }),
+      kind({ kind: 'locale_check', oldest: ago(2), done: ago(40) }), kind({ kind: 'localize', oldest: ago(5), done: ago(40) }),
+    ];
+    for (const order of [three, [three[0]!, three[2]!, three[1]!], [...three].reverse()]) {
+      expect(lines(order)).toMatchObject([{ key: 'new-questions', cause: 'stands', since: ago(30), why: expect.stringContaining('for 5 hours') }]);
+    }
+  });
   const put = (...parts: string[]) => [`waiting for an account: ${parts.join('; ')}`];
   const [gptUsed, claudeUsed] = ['gpt-1: its share of the week is used (75% of 74%)', 'cl-1: its share of the week is used (61% of 58%)'];
   const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds });

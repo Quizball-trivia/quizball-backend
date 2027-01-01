@@ -640,7 +640,12 @@ describe('Tic Tac Toe live check: one move', () => {
       });
 
       it('the web decides when it is first, and when the page leaves the square open', async () => {
-        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 8]);
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 7]);
+        expect(db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!.values).not.toContain('career');
+        // The page agrees a moment later: it was the web that decided.
+        db.queries.length = 0;
+        expect(await run(after(7_200, ['yes', 'yes']), after(3_000, web))).toEqual([true, 7]);
+        expect(db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!.values).not.toContain('career');
         expect(await run(after(6_000, ['yes', 'unsure']), after(8_000, web))).toEqual([true, 12]);
         expect(await run(after(6_000, null), after(8_000, { ...no, source: page }))).toEqual([false, 12]);
       });
@@ -653,10 +658,40 @@ describe('Tic Tac Toe live check: one move', () => {
       });
 
       it('nobody knows when both have settled it and do not agree', async () => {
-        expect(await run(after(7_400, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 7]);
+        expect(await run(after(7_000, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 7]);
         expect(decided).toBe('unsure');
         // A moment apart is as good as at once.
-        expect(await run(after(7_500, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 8]);
+        expect(await run(after(7_150, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 7]);
+      });
+
+      it('memory does not go before a page that came while it was asked', async () => {
+        model.recall.mockImplementation(after(4_600, no) as never);
+        expect(await run(after(4_300, ['yes', 'yes']), after(3_000, web), 'unranked')).toEqual([true, 5]);
+        expect(model.search).not.toHaveBeenCalled();
+        db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });
+        expect(await run(after(4_300, ['no', 'yes']), after(3_000, web), 'unranked')).toEqual([true, 8]);
+      });
+
+      it('an allowance that cannot be asked, or slowly, takes nothing from the page', async () => {
+        const asked = (search: () => Promise<boolean>) => model.takeCheck.mockImplementation((_pool: string, step: string) => (step === 'search' ? search() : Promise.resolve(true)));
+        asked(async () => { throw new Error('down'); });
+        expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        asked(() => new Promise(() => {}));
+        expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        asked(after(3_000, true));
+        expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('the paid key keeps the old order: the page is stopped, then the web is asked', async () => {
+        Object.assign(config, { ANSWER_CHECKER_URL: undefined });
+        hold(own);
+        model.readEvidence.mockImplementation(((_t: string, _e: string, ms: number) => new Promise((done) => { setTimeout(() => done(ms >= 4_000 ? ['yes', 'yes'] : null), 3_900); })) as never);
+        const began = Date.now();
+        const check = runFootballGridLiveCheck(input('ranked')).then((ok) => [ok, Math.round((Date.now() - began) / 1_000)]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(await check).toEqual([true, 4]);
+        expect(model.search).not.toHaveBeenCalled();
       });
 
       it('a page read in time decides alone', async () => {

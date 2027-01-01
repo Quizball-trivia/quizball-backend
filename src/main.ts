@@ -162,7 +162,8 @@ startCountryPlaysLoop();
 // Questions whose check broke off go through it again.
 startTryAgainLoop();
 startLocalQuestionsTimer();
-registerWarmup('country-days', untilLoaded(countryDailySwitches.loaded));
+registerReadinessGate('country-days', countryDailySwitches.loaded);
+void untilLoaded(async () => { await countryDailySwitches.get(); return countryDailySwitches.loaded(); });
 startGuestDaysTimer();
 startGameBuildLoop();
 startPartnerJanitor();

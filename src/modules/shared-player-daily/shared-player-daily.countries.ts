@@ -92,13 +92,15 @@ export const sharedPlayerDailyService = {
   },
 };
 
-/** The clubs of a pair that stands only in the day of the player's own country ('a|b'), and null for one of the world's. `own`: it is one of the country's pairs, not one of a world's day that was changed since. */
-export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<{ market: string; clubs: string; own: boolean } | null> {
+/** The clubs of a pair that stands only in the day of the player's own country ('a|b'), and null for one of the world's. `clubs` null: the country's day cannot be read, so nobody knows which it was. `own`: it is one of the country's pairs, not one of a world's day that was changed since. */
+export async function homePairOf(player: DailyPlayer, day: string, place: number): Promise<{ market: string; clubs: string | null; own: boolean } | null> {
   const market = await days.begun(player, day);
   const theirs = market ? await days.day(market, day) : undefined;
-  const own = theirs?.home.includes(place) === true;
-  const pair = own || theirs?.alone ? theirs!.pairs[place] : undefined;
-  return market && pair ? { market, clubs: [pair.a.key, pair.b.key].sort().join('|'), own } : null;
+  if (!market) return null;
+  if (!theirs) return { market, clubs: null, own: false };
+  const own = theirs.home.includes(place);
+  const pair = own || theirs.alone ? theirs.pairs[place] : undefined;
+  return pair ? { market, clubs: [pair.a.key, pair.b.key].sort().join('|'), own } : null;
 }
 
 const SETTLE_EVERY_MS = 30_000;

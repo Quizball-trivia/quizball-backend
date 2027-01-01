@@ -66,9 +66,20 @@ export function switchesOf(rows: ReadonlyArray<{ key: string; value: unknown }>)
  * asks or waits for it. A day somebody played is never deleted, so a game stays in it.
  */
 const HAD = 'country-days.had';
-export const gamesWithDays = () => sql`
-  SELECT ${HAD}::text AS key, coalesce(jsonb_agg(g.game), '[]'::jsonb) AS value FROM unnest(ARRAY['grid-daily', 'shared-player', 'tenable', 'football-race']) AS g(game)
+const gamesWithDays = () => sql`
+  UNION ALL SELECT ${HAD}::text AS key, coalesce(jsonb_agg(g.game), '[]'::jsonb) AS value FROM unnest(ARRAY['grid-daily', 'shared-player', 'tenable', 'football-race']) AS g(game)
    WHERE EXISTS (SELECT 1 FROM daily_country_days d WHERE d.game = g.game)`;
+/** Reads the settings with that beside them. Should the database refuse the days alone, the settings are read without: whoever needs them does not go without for it. */
+export async function withGamesThatHadDays<T>(read: (beside: ReturnType<typeof gamesWithDays>) => Promise<T>): Promise<T> {
+  try {
+    return await read(gamesWithDays());
+  } catch (error) {
+    // (An answer of the database has a code of five characters; when it is away nobody asks it twice.)
+    if (!/^[0-9A-Z]{5}$/.test(String((error as { code?: unknown }).code))) throw error;
+    logger.warn({ err: error }, 'Which games had days of a country could not be read; what was known stays');
+    return await read(sql``);
+  }
+}
 let ever: ReadonlySet<string> | null = null;
 /** What is on may have a day from now on, and stays in it when it is switched off. */
 function keepEver(rows: ReadonlyArray<{ key: string; value: unknown }>): void {
@@ -77,21 +88,28 @@ function keepEver(rows: ReadonlyArray<{ key: string; value: unknown }>): void {
   ever = new Set([...ever ?? [], ...games as string[], ...switchesOf(rows).games]);
 }
 
-let cached: { switches: CountryDailySwitches; until: number; readAt: number } | null = null;
+/** `asked`: the how manieth read it came from. One that was begun earlier and answers later says nothing new: it may be from before a switch-off. */
+let cached: { switches: CountryDailySwitches; until: number; readAt: number; asked: number } | null = null;
+let reads = 0;
 let inflight: Promise<CountryDailySwitches> | null = null;
 
+function keep(rows: ReadonlyArray<{ key: string; value: unknown }>, asked: number): void {
+  keepEver(rows);
+  if (cached && cached.asked > asked) return;
+  cached = { switches: switchesOf(rows), until: Date.now() + TTL_MS, readAt: Date.now(), asked };
+}
+
 async function read(): Promise<CountryDailySwitches> {
+  const asked = ++reads;
   try {
-    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL ${gamesWithDays()}`;
-    const switches = switchesOf(rows);
-    keepEver(rows);
-    cached = { switches, until: Date.now() + TTL_MS, readAt: Date.now() };
+    keep(await withGamesThatHadDays((beside) => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' ${beside}`), asked);
   } catch (error) {
-    const known = cached && Date.now() - cached.readAt < KEEP_MS ? cached : { switches: OFF, readAt: 0 };
+    if (cached && cached.asked > asked) return cached.switches;
+    const known = cached && Date.now() - cached.readAt < KEEP_MS ? cached : { switches: OFF, readAt: 0, asked };
     logger.warn({ err: error, on: known.switches.markets.size }, 'Switches of the country days could not be read; the last ones stay for ten minutes, then the world has one day');
     cached = { ...known, until: Date.now() + AGAIN_MS };
   }
-  return cached.switches;
+  return cached!.switches;
 }
 
 export const countryDailySwitches = {
@@ -100,18 +118,17 @@ export const countryDailySwitches = {
     inflight ??= read().finally(() => { inflight = null; });
     return inflight;
   },
+  /** Called before a read whose rows go to `learn`. */
+  asking: (): number => ++reads,
   /** Somebody read the settings for something else (local-questions.ts, every minute): they are known here too. */
-  learn(rows: ReadonlyArray<{ key: string; value: unknown }>): void {
-    cached = { switches: switchesOf(rows), until: Date.now() + TTL_MS, readAt: Date.now() };
-    keepEver(rows);
-  },
+  learn(rows: ReadonlyArray<{ key: string; value: unknown }>, asked: number = ++reads): void { keep(rows, asked); },
   /** What stands in memory, for a request that waits for nobody and asks nobody. */
   known(): CountryDailySwitches {
     return cached && Date.now() - cached.readAt < KEEP_MS ? cached.switches : OFF;
   },
   /** Whether a country ever had a day of this game, out of memory. Null: this server could not read it yet; it takes no players before it could (main.ts). */
   ever: (game: string): boolean | null => ever && ever.has(game),
-  /** For the start of a server. */
-  loaded: async (): Promise<boolean> => { await countryDailySwitches.get(); return ever !== null; },
+  /** For the start of a server: whoever read it. */
+  loaded: (): boolean => ever !== null,
   forget(): void { cached = null; ever = null; },
 };

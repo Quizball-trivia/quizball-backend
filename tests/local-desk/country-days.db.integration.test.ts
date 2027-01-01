@@ -453,8 +453,25 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
         countryDailySwitches.learn([{ key: 'country-days.had', value: [] }, { key: 'local-content.game.football-race.on', value: false }]);
         expect(countryDailySwitches.ever('football-race')).toBe(true);
         await db.sql`ALTER TABLE harness.policies RENAME TO policies_away`;
-        try { countryDailySwitches.forget(); expect(await countryDailySwitches.loaded()).toBe(false); } finally { await db.sql`ALTER TABLE harness.policies_away RENAME TO policies`; }
-        countryDailySwitches.forget(); expect(await countryDailySwitches.loaded()).toBe(true);
+        const loaded = async () => { countryDailySwitches.forget(); await countryDailySwitches.get(); return countryDailySwitches.loaded(); };
+        try { expect(await loaded()).toBe(false); } finally { await db.sql`ALTER TABLE harness.policies_away RENAME TO policies`; }
+        expect(await loaded()).toBe(true);
+        // The table of the days alone cannot be read: the switches are, and what was known of the days stays.
+        await switches(ON);
+        await db.sql`ALTER TABLE daily_country_days RENAME TO daily_country_days_away`;
+        try {
+          const { readLocalSwitch } = await import('../../src/modules/daily-challenges/local-questions.js');
+          await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'local-content.market.ge.on'`;
+          await readLocalSwitch();
+          expect([...countryDailySwitches.known().markets]).not.toContain('ge');
+          expect([countryDailySwitches.known().games.has('grid-daily'), countryDailySwitches.ever('grid-daily')]).toEqual([true, true]);
+        } finally { await db.sql`ALTER TABLE daily_country_days_away RENAME TO daily_country_days`; }
+        // Two reads at once: the one that was begun before the switch-off comes back last, and changes nothing.
+        const on = [{ key: 'local-content.on', value: true }, { key: 'local-content.game.grid-daily.on', value: true }, { key: 'local-content.market.tr.on', value: true }];
+        const [before, after] = [countryDailySwitches.asking(), countryDailySwitches.asking()];
+        countryDailySwitches.learn(on.map((r) => ({ ...r, value: false })), after);
+        countryDailySwitches.learn(on, before);
+        expect(countryDailySwitches.known().games.size).toBe(0);
       } finally { await db.sql`DELETE FROM harness.policies WHERE key = 'local-content.game.football-race.on'`; await switches(ON); forget(); }
     });
 

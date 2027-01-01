@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
-import { countryDailySwitches, gamesWithDays } from '../daily/daily.countries.settings.js';
+import { countryDailySwitches, withGamesThatHadDays } from '../daily/daily.countries.settings.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import { forgetGuestDays, keepGuestDays, reservedNow, reserveVersion, type GuestDays } from './guest-reserve.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
@@ -50,14 +50,15 @@ export const forgetLocalSwitch = (): void => { known = null; forgetGuestDays(); 
 
 /** What the timer does. Never called on a player's way. */
 export async function readLocalSwitch(): Promise<void> {
+  const asked = countryDailySwitches.asking();
   try {
     // With the guests' sets in one statement: whoever knows the one knows the other. While there are none it is a look into an empty table.
-    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now() UNION ALL ${gamesWithDays()}`;
+    const rows = await withGamesThatHadDays((beside) => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now() ${beside}`);
     const value = new Map(rows.map((r) => [r.key, r.value]));
     keepGuestDays(value.get(GUEST_DAYS) as GuestDays | null);
     const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));
     known = { countries, guests: value.get('local-content.guests') === true, games: new Set(value.get('local-content.on') === true && countries.size > 0 ? (Object.keys(LOCAL_DAILIES) as LocalDaily[]).filter((g) => { const n = value.get(`local-content.places.${LOCAL_DAILIES[g]}`); return typeof n === 'number' && n > 0; }) : []), at: Date.now() };
-    countryDailySwitches.learn(rows);
+    countryDailySwitches.learn(rows, asked);
   } catch (error) {
     // What was known holds for a few minutes more, then it is off.
     logger.warn({ err: error }, 'Whether local questions are switched on could not be read');

@@ -825,6 +825,11 @@ describe.skipIf(!url)('Played for Both with pairs of the player\'s country', { t
       const pairKey = (p: Pack['pairs'][number]) => [p.a.key, p.b.key].sort().join('|');
       expect(await homePairOf(player, TODAY, 0)).toEqual({ market: 'es', clubs: pairKey(home.pairs[0]!.pair), own: true });
       expect(await homePairOf(player, TODAY, 1)).toBeNull();
+      // Its day cannot be read just now: still a report about the country's day, never about the world's pair in that place.
+      const { resolveReported } = await import('../../src/modules/game-reports/game-reports.resolver.js');
+      await move(as(id, 'ES'), 'next', { runId: (await start(as(id, 'ES'))).body.run.id, version: (await start(as(id, 'ES'))).body.run.version });
+      const away = vi.spyOn(sharedPlayerCountries, 'day').mockResolvedValue(undefined);
+      try { expect(await resolveReported({ game: 'shared-player', place: 'daily', context: TODAY, round: 0, kind: 'question_wrong' } as never, player)).toMatchObject({ item: { shelf: 'none', itemId: `daily:${TODAY}:es:0` }, subject: null }); } finally { away.mockRestore(); }
       const gap = async (key: string, typed: string) => {
         const [g] = await sql<Array<{ id: string }>>`INSERT INTO content_gaps (game, mode, board_key, context_fp, norm, verdict) VALUES ('shared_player', 'daily', ${key}, 'x', ${typed}, 'miss') RETURNING id`;
         await sql`INSERT INTO content_gap_days (gap_id, day, count) VALUES (${g!.id}, (now() AT TIME ZONE 'Asia/Tbilisi')::date, 1)`;

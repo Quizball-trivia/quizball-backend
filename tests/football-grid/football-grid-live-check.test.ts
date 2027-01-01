@@ -672,6 +672,14 @@ describe('Tic Tac Toe live check: one move', () => {
         expect(await run(after(4_300, ['no', 'yes']), after(3_000, web), 'unranked')).toEqual([true, 8]);
       });
 
+      it('a page answered in time is in time, also while our own records are still asked', async () => {
+        const records = (rows: unknown[]) => db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => new Promise((done) => { setTimeout(() => done(rows), 4_050); }) as never });
+        model.recall.mockResolvedValue(yes);
+        records([]);
+        expect(await run(after(3_850, ['no', 'yes']), after(3_000, web), 'unranked')).toEqual([false, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
       it('an allowance that cannot be asked, or slowly, takes nothing from the page', async () => {
         const asked = (search: () => Promise<boolean>) => model.takeCheck.mockImplementation((_pool: string, step: string) => (step === 'search' ? search() : Promise.resolve(true)));
         asked(async () => { throw new Error('down'); });

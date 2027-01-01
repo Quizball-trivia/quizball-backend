@@ -529,16 +529,17 @@ export async function runFootballGridLiveCheck(input: {
     // On the subscription it may take longer than the time it has alone: then the web search runs beside it.
     const alone = Math.min(left() - searchMs, SHEET_ALONE_MS);
     const timeout = onSeat() ? left() - 300 : alone;
-    if (onSeat()) setTimeout(lateNow, Math.max(0, alone)).unref();
+    let isLate = false;
+    const timer = onSeat() ? setTimeout(() => { isLate = true; lateNow(); }, Math.max(0, alone)) : undefined;
     const asked = (clue: FootballGridCriterionView): PageClue => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family, key: clue.key });
     const clues: [PageClue, PageClue] = [asked(row), asked(column)];
     const pages = pageQuestion(input.playerName, sheets, clues);
-    const said = await readEvidence(pages ? PAGE_TASK : SHEET_TASK, pages ?? sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet'));
+    const said = await readEvidence(pages ? PAGE_TASK : SHEET_TASK, pages ?? sheetQuestion(input.playerName, sheets, clues), timeout, meter('sheet')).finally(() => clearTimeout(timer));
     unread = !said;
     const read = said && provableVerdicts(said, [row, column], sheets,
       pages === null ? undefined : (i) => pagesCanProve(clues[i]!, i as 0 | 1, input.playerName, sheets));
     // Only a refusal needs it, and it may not eat into the time kept for the search.
-    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - (onSeat() ? 100 : searchMs)))) ?? [row.key, column.key] : [];
+    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - (isLate ? 100 : searchMs)))) ?? [row.key, column.key] : [];
     const open = (clue: FootballGridCriterionView) => held.includes(clue.key) || mayHoldPassport(clue, sheets);
     const verdict = sheetVerdict(read, [open(row), open(column)]);
     // Nor can memory settle a nationality the page cannot.

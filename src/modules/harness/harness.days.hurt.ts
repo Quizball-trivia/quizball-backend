@@ -99,15 +99,19 @@ export interface TooMany { days: number; most: number; games: Array<{ label: str
 /** The games with countries' days. Their looks stand in the same record as the games' own, each under its label. */
 const COUNTRIES: readonly HeldGame[] = [HELD_PAIRS, HELD_TOP10];
 const lookOf = (g: HeldGame): string => `${g.game}.countries`;
-/** The days still to come that the facts call wrong and nobody has decided on, the countries' of this night with them, when there are too many of them to be true; else null. */
-export async function tooMany(db: Db, now?: Date): Promise<TooMany | null> {
+/** The days still to come that the facts call wrong and nobody has decided on, the countries' of this night with them, when there are too many of them to be true; else null. `found`: what a look at the countries has just counted and not yet written down. */
+export async function tooMany(db: Db, now?: Date, found: ReadonlyMap<string, number> = new Map()): Promise<TooMany | null> {
   const said = await setting(db, 'hurt.most');
   const most = typeof said === 'number' ? said : MOST_AT_ONCE;
   const rows = await db<Array<{ game: string; n: number }>>`
     SELECT game, count(DISTINCT day)::int AS n FROM harness.hurt_days
      WHERE (state = 'asked' OR (state = 'found' AND asked_at IS NULL)) AND day >= ${firstOpenDay(now ?? new Date())}::date GROUP BY game ORDER BY n DESC, game`;
   const seen = await looks(db);
-  const own = COUNTRIES.flatMap((g) => { const last = seen[lookOf(g)]; return last?.wrong && inNight(last.at, now ?? new Date()) ? [{ label: g.label, days: last.wrong }] : []; });
+  const own = COUNTRIES.flatMap((g) => {
+    const last = seen[lookOf(g)];
+    const wrong = found.get(lookOf(g)) ?? (inNight(last?.at, now ?? new Date()) ? last?.wrong : 0);
+    return wrong ? [{ label: g.label, days: wrong }] : [];
+  });
   const games = [...rows.map((r) => ({ label: checkOf(r.game)?.label ?? r.game, days: r.n })), ...own];
   const days = games.reduce((n, r) => n + r.days, 0);
   return days > most ? { days, most, games } : null;
@@ -408,35 +412,42 @@ export const hurtDays = {
 async function countriesTonight(at: Date, now?: Date): Promise<void> {
   const seen = await looks(sql);
   if (lacking(seen, at)) return;
+  const failed = async (g: HeldGame, err: unknown, what: string) => {
+    // It is looked at again later this night.
+    await noteLook(sql, lookOf(g), { at: '', failed: at.toISOString() });
+    logger.warn({ err, game: g.label }, `Days of the countries could not be ${what}`);
+  };
   const found: Array<{ g: HeldGame; of: FoundDays }> = [];
   for (const g of COUNTRIES) {
     const last = seen[lookOf(g)];
     if (inNight(last?.at, at) || failedLately(last?.failed, at)) continue;
     try {
       const of = await lookAtCountryDays(g, now);
-      if (!of) continue;
-      await noteLook(sql, lookOf(g), { at: at.toISOString(), days: of.days, wrong: of.wrong.length, failed: '' });
-      logger.info({ game: g.label, days: of.days, wrong: of.wrong.length }, 'Days of the countries held against the facts of today');
-      found.push({ g, of });
+      if (of) found.push({ g, of });
     } catch (err) {
-      await noteLook(sql, lookOf(g), { failed: at.toISOString() });
-      logger.warn({ err, game: g.label }, 'Days of the countries could not be held against the facts');
+      await failed(g, err, 'held against the facts');
     }
+  }
+  if (found.length === 0) return;
+  let many: TooMany | null;
+  try {
+    many = await tooMany(sql, now ?? at, new Map(found.map(({ g, of }) => [lookOf(g), of.wrong.length])));
+  } catch (err) {
+    // Without the count nothing may be corrected, so none of these looks is done.
+    for (const { g } of found) await failed(g, err, 'counted beside the world\'s');
+    return;
+  }
+  for (const { g, of } of found) {
+    await noteLook(sql, lookOf(g), { at: at.toISOString(), days: of.days, wrong: of.wrong.length, failed: '' });
+    logger.info({ game: g.label, days: of.days, wrong: of.wrong.length }, 'Days of the countries held against the facts of today');
   }
   const wrong = found.filter(({ of }) => of.wrong.length > 0);
   if (wrong.length === 0) return;
-  const many = await tooMany(sql, now ?? at);
   if (many) {
     await sql`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'warn', ${`The facts call ${many.days} stored days wrong at once, the world's and the countries' together, more than ${many.most}. None was changed: a person has to look at the facts first`})`;
     return;
   }
-  for (const { g, of } of wrong) {
-    await correctCountryDays(g, of).catch(async (err: unknown) => {
-      // Not done: it is looked at again later this night.
-      await noteLook(sql, lookOf(g), { at: '', failed: at.toISOString() });
-      logger.warn({ err, game: g.label }, 'Days of the countries could not be corrected');
-    });
-  }
+  for (const { g, of } of wrong) await correctCountryDays(g, of).catch((err: unknown) => failed(g, err, 'corrected'));
 }
 
 /** Games whose days HQ may change by itself while hurt.auto is on. */

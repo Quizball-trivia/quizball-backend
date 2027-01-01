@@ -943,13 +943,11 @@ async function loadPassChainUniverse(maxAgeMs = PASS_CHAIN_UNIVERSE_TTL_MS): Pro
 }
 
 async function readPassChainUniverse(): Promise<PassChainUniverse> {
-  const readAt = Date.now();
   const players = await dailyChallengesRepo.listAllPassChainPlayers();
   // Read here, not from the shared names: those may still be loading, and a server without them would link him to himself.
   const twice = new Map((await recordsOfOneMan('Pass Chain', readPassChainUniverse)).flatMap((ids) => ids.map((id) => [id, ids] as const)));
+  const readAt = Date.now();
   await preparePassChainNames(players);
-  // A read that ends late never replaces a newer one.
-  if (passChainUniverseCache && passChainUniverseCache.loadedAt > readAt) return passChainUniverseCache;
   passChainUniverseCache = {
     loadedAt: readAt,
     players,

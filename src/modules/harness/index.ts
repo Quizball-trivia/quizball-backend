@@ -28,12 +28,14 @@ export {
   localDeskCreateOrderBodySchema,
   localDeskDecisionParamSchema,
   localDeskDeclineIdeaBodySchema,
+  localDeskCampaignParamSchema,
   localDeskIdeaParamSchema,
   localDeskOrderParamSchema,
   localDeskPressParamSchema,
   localDeskReadQuerySchema,
   localDeskReviewBodySchema,
   localDeskReviewParamSchema,
+  localDeskTopicParamSchema,
 } from './harness.local-desk.pure.js';
 export {
   localDeskEditorAddBodySchema,

@@ -120,6 +120,12 @@ describe('/api/v1/guest Season 3 routes', () => {
       expect(guestAuth.n).toBe(0);
     });
 
+    it('says nothing of what only one country sees, neither what is open nor what still fills up', async () => {
+      categories.mockResolvedValue({ ...catalog, own: [{ ...catalog.categories[0]!, id: 'zz-krill', market: 'tr' }], ownFilling: [{ id: 'zz-crab', questions: 3, numbers: 1 }] });
+      const res = await request(app).get('/api/v1/guest/zone-match/categories');
+      expect(res.body).toEqual(catalog);
+    });
+
     it('is not behind the guest-play switch (members use it too)', async () => {
       config.GUEST_HTTP_ENABLED = false;
       categories.mockResolvedValue(catalog);

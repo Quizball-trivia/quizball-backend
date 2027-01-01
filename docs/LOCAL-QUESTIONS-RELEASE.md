@@ -135,7 +135,8 @@ SELECT h.market, h.challenge_type, count(*) AS items, count(*) FILTER (WHERE h.r
 
 `GET /api/v1/local-content/me` gives `{ "country": "tr", "games": { "moneyDrop": 1, "careerPath": 0, "missingXi": 0, "countdown": 0 } }`: of
 how many places today's set has questions of this player's own country, never more than the game plays (a Countdown is two
-rounds). Everything is 0 and `country` is null for a guest, for a player of a country that is off, and while the switches are off
+rounds). Everything is 0 and `country` is null for a player of a country that is off, for a visitor without an account while
+guests are off (see below), and while the switches are off
 (then nobody is even looked up). It is kept for ten minutes per player and day, so a tile can say it for that long after a
 question was taken out or a country was switched off; a game's places are followed within a minute, and a player's own set as
 soon as it is made. What stands open in a country is worked out once a minute for all its players, by one server for all. A Redis
@@ -146,6 +147,52 @@ the half-hour round 3 ms with nothing changed and 2.4 s with all 1,000 changed; 
 a minute, and then 1 to 2 ms a player, also when nearly all are closed; a draw when nearly all are closed 0.23 s. A round
 that takes over 60 seconds is stopped and leaves nothing behind, and only one server does it at a time.
 
+## Players without an account (migration `20261231390700`)
+
+`local-content.guests` = `true` opens the four games to guests, in the countries that are switched on and nowhere else. It is
+`false` after the release, and then nothing of this runs. Everywhere else a guest gets the answer of today: 404. The old way of
+these four games, without the server's own record of a play, is closed to guests in every case.
+
+**All guests of a country get one set a day and game**: the same questions in the same order in every language and from every server.
+A guest costs nothing to make, so whatever guests get is known to everybody. That is why these games were closed to them. So
+a set is written down two days before (`harness.guest_days`), once and never changed, with what stands in for a question that is taken
+out, and no member is dealt a question of it from then until three days after its day, neither from the bank nor as one of their country.
+The home page promises members none of them either. The list comes with the switches, in one statement, once a minute; a
+server whose list is older than ten minutes reads it with the player's history. When that fails too, the daily does not fail for the member: the
+server goes by the last list it had. A set is written two days ahead, so a list of yesterday still holds the sets of today. Only a server that
+could not read it once since it started has none; then a member can meet a question that a guest had, and the log says so.
+
+A set keeps its own number of questions, also when the game's settings change after it was written. What the game cannot deal any more (a picture in
+Money Drop, a line-up without its second source) counts as taken out, and the spare comes.
+
+**SWITCH IT ON ONLY WHEN EVERY SERVER RUNS A BACKEND THAT KNOWS THIS MIGRATION AND THE LAST OLD ONE IS GONE.** An older server deals
+members what guests get.
+
+- **Switched on, it begins two days later**, at 04:00 Georgia time, and so does a country that is switched on later.
+- A game is open only while a question of the country in today's set may be played. When the last one is taken out, or nothing is left to
+  stand in for one of the world's, it closes.
+- A guest who has begun can finish. A question that was taken out or changed gives way when it is opened. A country or the guests
+  switched off: what was begun stays as it is. `local-content.on` off: the world's question comes.
+- With a small stock: each set keeps its questions of the country from the members for six days. With 40 questions and one place, 34 are
+  left. Guests get a question again after 30 days, or sooner when there are no others. A set that would leave the members less than four
+  times what a day needs is not made.
+- No coins, no rank, no streak, no board. What waits for a sign-up is what Stat Sniper gives: the first game that is really finished puts
+  the welcome coins, the first Matchday and Debut on the guest's tray, once. What a guest had is not written into the account.
+- Not covered: Kick Off, ranked games and rooms draw from the same bank. A Money Drop question of a guests' set can be asked there.
+
+**What we keep of an address.** The country is looked up in the server's own list, in memory; for that nothing is stored, logged or sent
+anywhere. What guests already had before this stays: the limits for guests count calls per address in Redis, with the address itself
+in the key (IPv6 only its first half), for an hour; and a new guest session stores a keyed hash of the address, for as long as the
+session is kept (45 days after its last use).
+
+Measured on 31 December on a laptop, with 1,000 questions in each of three countries: writing down a day 1.8 s, once a day; the
+switches with five days of sets 18 ms, with none 1 ms; the numbers of the home page nothing at all; a guest's start 1 to 5 ms, against 14 ms of
+a member's; 500 guests in ten seconds, 95 of 100 under 10 ms.
+
+**To open:** `UPDATE harness.policies SET value = 'true', updated_at = now() WHERE key = 'local-content.guests'`. The next day look at `SELECT day, game,
+country, cardinality(questions), cardinality(own) FROM harness.guest_days ORDER BY 1 DESC, 2, 3`: for each game a line with an empty country and one
+for each country. **To close:** `false`; new starts end within a minute, within two on a server that cannot read the switches again; who has begun goes on, and what guests have seen stays away from the members.
+
 ## If a database already has another version of `20261231390400` or `20261231390500`
 
 Both were changed before their first release, up to the evening of 31 December. No server ever had them, only databases of tests:
@@ -154,9 +201,11 @@ come back empty before this release; if it does not, stop and undo them with the
 
 ## Rollback
 
+0. When guests were switched on: `local-content.guests` = `false` first. The backend that knows it keeps what they have seen from the members until the last set is OLDER than three days (four days past its date, UTC; the last set is for two days after the switch-off): wait for that, or accept that a member may meet such a question.
 1. `local-content.on` = `false`, every `local_desk.gate.<country>` = `"wait_for_good"`, `local_desk.orders_on` = `"off"`, and wait until no old question is being written.
 2. CMS, then agents, then the backend, each to the release before. Wait until the new servers are gone.
-3. The rollback files, the newest first. **To take back only the gate and the home page: `20261231390500`, then `20261231390400`, and
+3. The rollback files, the newest first: `20261231390800` (the morning's ideas, its own part below; only `20261231390300` and older need it gone first), then `20261231390700`, then the others. **Never while a backend that knows it still runs**: it reads the guests' table in
+   the statement that reads the switches, and without the table it reads neither. **To take back only the gate and the home page: `20261231390500`, then `20261231390400`, and
    STOP.** The backend then goes to the release that ended with `390300`. Going on takes the whole line and the draw away: `20261231390300`, `20261231390250`, `20261231390200`, `20261231390000` (this one also undoes `390100`).
 
 What was under way for a country, or was turned down, is closed for good, so it cannot come out for everybody. Questions that
@@ -195,3 +244,106 @@ everything is switched off. Without them the Local page does not open.
 2. The backend from before, and wait until every newer deployment is "Removed" (up to 30 minutes).
 3. Only then `supabase/rollbacks/20261231390800_local_ideas_by_country_rollback.sql`. The file cannot check step 2. It takes away the
    jobs of single countries, the mornings, what was thrown away, and the reasons "one club" and "wrong date" of declined ideas.
+
+## Campaigns (migration `20261231390900`)
+
+An idea can be a campaign: questions on 2 to 6 days around a day in the country's calendar. A yes makes one order for each day and
+game. A question with a day is never dealt before that day and comes first on it; after it, it is a question like any other. The
+migration replaces `harness.local_draw` and `harness.local_open_now` (now with a day, today when none is given). It needs nothing of the
+guests' migration `20261231390700`, nor that one of this: either may come first.
+
+1. Backend, then CMS, then agents, all of it switched off. Wait until every older deployment is "Removed" and the old worker is gone
+   (`SELECT skill, seen_at FROM harness.worker_skills WHERE skill LIKE 'local_%'` has only fresh rows of the new one). A match that an old
+   worker still hands in has one page: it is left out without a word, and the other ideas of that morning come.
+2. `local_desk.ideas.by_country` has to be `true` already. Then `local_desk.ideas.campaigns` = `true`.
+3. The next morning `SELECT * FROM harness.local_big_days ORDER BY day` has days with the page that says each. Look at two of them. A match
+   needs two pages of two websites, so with 8 pages a country and morning at most four matches are found; the card in HQ links both pages.
+
+A campaign takes its questions from the night's limit (`local_desk.per_night`), all at once, and not from the limit of its country.
+In a country whose gate is `wait_for_good` its questions need a Good before their day, like all others there.
+
+Off again: `local_desk.ideas.campaigns` = `false`. No new ones are suggested or taken; those that run go on. "Stop all of it" on the
+Local page ends one: its questions have no day any more, and what is not written yet is not made.
+
+A campaign's day is the day of the daily games: from 04:00 to 04:00 in Georgia. It can be stopped until its last day is over.
+
+**BACK: FIRST THE SERVER, THEN THE SQL**, `20261231390900_local_campaigns_rollback.sql` before that of `390800`. The file refuses while a
+question waits for a day that is still to come: without its day it would be dealt at once. Either stop those campaigns on the Local
+page (their questions may then come on any day), or wait until the last of these days has begun:
+
+```sql
+SELECT k.id, k.country, k.title ->> 'en' AS title, max(o.play_day) AS last_day FROM harness.local_campaigns k JOIN harness.local_desk_orders o ON o.campaign_id = k.id
+ WHERE k.stopped_at IS NULL GROUP BY k.id HAVING max(o.play_day) > (now() AT TIME ZONE 'UTC')::date;
+```
+
+## Kick Off categories of one country
+
+A category with `market` and `market_only` is offered in Kick Off only when every person in the match is from that country. A computer
+player has no say; with a guest, or somebody whose country is not known within 0.8 seconds, it does not come. While no such category is
+open nobody is asked where the players are from. The draw itself asks the table
+who sees a category, in the same statement that reads the questions, so an old list in a server's memory gives it to nobody else. A
+change in HQ or the CMS is told to all servers at once. It needs what every other category needs
+(30 questions, 12 number questions) and `is_active`: that is its switch. No migration.
+
+**NO SUCH CATEGORY GOES ON BEFORE EVERY OLD SERVER IS GONE (RAILWAY: EVERY OLDER DEPLOYMENT IS "REMOVED"). AN OLD SERVER OFFERS IT TO THE
+WHOLE WORLD. THE SAME BEFORE A ROLLBACK: FIRST `is_active` = false FOR ALL OF THEM AND THEIR QUESTIONS IN `room_pool` OFF, THEN THE OLD
+SERVER: IT DOES NOT ASK `is_active` EITHER.** Which ones there are:
+
+```sql
+SELECT c.slug, c.market, c.is_active, (SELECT count(*) FROM room_pool p WHERE p.game = 'zone_match' AND p.enabled AND p.payload->'category'->>'id' = c.id::text) AS in_kick_off
+  FROM categories c WHERE c.market_only AND c.slug NOT LIKE 'local-football-%';
+
+```
+
+## Kick Off topics as ideas (migration `20261231391200`)
+
+Tato can be offered a Kick Off topic for one country: one that was switched off (its old questions come back through today's checks) or a
+new one. The list is prepared by hand and lies in `harness.local_topics`, its number questions in `harness.local_topic_numbers`; both are
+loaded from a private file, never from this repository. A topic is suggested only with a picture, its name in every language and 12
+number questions at least. A yes makes its category the country's own and still closed (`market_only`, `is_active` = false) and puts its slug
+into `classic.kick_off.next`, so the ordinary line writes its four-option questions. The backend hands its number questions to the daily check
+by itself; nobody writes them, and the checkers never see our number. With 30 questions and 20 number questions (or all it can get, 12 at
+least) it opens by itself.
+
+**Who gets its questions.** What the line writes for a topic goes into the bank hidden (`visibility` = `local`, never ranked), from the yes on and
+also after a stop. No other game reads those; only Kick Off's daily check does, and only while the topic is filled or open. The number questions
+are in no bank at all, only in Kick Off's pool. Old questions of a revived topic were public before and stay so. Kick Off and every
+other game go by the category alone (`market`, `market_only`, `is_active`), and the database itself keeps those three right from the yes on, for
+good: triggers on `categories`, `harness.local_topics` and `questions` refuse whoever writes something else, HQ and the CMS with a sentence. An
+open topic can only be switched off and on again; its category cannot be deleted, and a hidden question cannot move into or out of it.
+A category on the list, also one nobody said yes to yet, is not deleted together with its questions: take the topic off the list first
+(`--remove`). One gap is known and accepted: a topic that is loaded, suggested and said yes to, all while one such deletion is running.
+
+**A topic belongs to a market, not to a state on the map:** `de` is Germany and Austria, and the page says so.
+
+**States** (`harness.local_topics.state`): `ready`, `filling`, `open`, `stopped` (by a person), `short` (fewer than 12 number questions passed or are left:
+it makes room for another by itself). Stop cancels what waits and turns down what is not in the bank yet; what an agent is writing at that moment
+is finished, and taken out by the next step a few minutes later or stays hidden. Stop works while orders are switched off, too.
+
+1. Everything of "Kick Off categories of one country" above first: every older server is "Removed".
+2. **Migration first, then the backend, then the CMS.** All of it is switched off. Kick Off deals without the new tables; the daily check, the
+   writer's list and the players' complaints read them.
+3. `npx tsx scripts/local-topics-load.ts --target production --file <private file>`: read what it would do, then the same with `--write`. Twice
+   changes nothing; a topic somebody was shown already stays as they saw it. `--remove <slug>` takes one topic out again.
+4. **One hour after the new CMS is out**, so that no tab with the old page is open (that page breaks on a topic): `local_desk.ideas.by_country` has
+   to be `true`, then `local_desk.ideas.topics` = `true`. The first ideas come within a few minutes.
+
+Settings (`harness.policies`): `local_topics.at_once` (2 topics filled at a time, one a country), `local_topics.numbers` (20 a topic),
+`local_topics.numbers_per_day` (40 in all), `content_check.zone_match.written_per_round` (10 of the 20 places of a round at most, for all written
+questions; the daily writer counts with the same; the other half always stays for questions that are live). Set far below 10, the daily writer
+still writes as many four-option questions as before, and they wait longer for their check. What the checkers refused, and why:
+
+```sql
+SELECT w.item_id, w.note, w.decided_at FROM harness.content_write_items w JOIN harness.content_write_requests r ON r.id = w.request_id
+ WHERE r.requested_by = 'country topics' AND w.status = 'turned_down' ORDER BY w.decided_at DESC;
+```
+
+Off: `local_desk.ideas.topics` = `false`. Nothing is suggested, handed in or opened any more. The line still writes for a topic that is on its
+list: "Stop" at the topic on the Local page takes it off. To close one that is open: `is_active` = false in the CMS.
+
+**BACK, ONCE SOMEBODY SAID YES TO A TOPIC: THE SWITCH, NOT SQL.** `local_desk.ideas.topics` = `false`, "Stop" at each topic that is being filled, and
+`is_active` = false for each that is open. The tables stay: the topic's row is what keeps its questions hidden and its category the country's
+own. The rollbacks of the migrations before this one are closed with it, too, and the backend does not go back behind this release.
+
+Only while every topic is still `ready`: first the server, then `20261231391200_local_topics_rollback.sql`, before all others here. It refuses as soon
+as one topic was ever begun, also a stopped one.

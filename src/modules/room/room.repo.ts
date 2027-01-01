@@ -83,10 +83,13 @@ function poolOf(game: RoomGameId) {
  * only published, public, rated single-answer questions; never the quarter of the bank the practice games send to
  * browsers with their answers (md5 first digit 0–3, see practice-questions), the Weekend League's questions, a question
  * a show holds (by id, or by its prompt in any language), or one with a picture. `held` goes into the query's WITH.
+ * `kickOff`: also the hidden questions of a country's own Kick Off topic (harness.local_topics), which no other game may have.
  */
-export function rankedBankSql(showDrafts: boolean) {
+export function rankedBankSql(showDrafts: boolean, kickOff = false) {
   // Everything but what the shows and the league hold (content-checks heldElsewhere tells that for many at once).
-  const open = sql`q.type = 'mcq_single' AND q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
+  const free = sql`q.visibility = 'public' AND q.ranked_eligible = true`;
+  const open = sql`q.type = 'mcq_single' AND q.status = 'published'
+      AND ${kickOff ? sql`(${free} OR q.visibility = 'local' AND q.category_id IN (SELECT t.category_id FROM harness.local_topics t WHERE t.state IN ('filling', 'open')))` : free}
       AND NOT (qp.payload ? 'image')
       AND left(md5(q.id::text), 1) NOT IN ('0', '1', '2', '3')`;
   return {
@@ -207,8 +210,9 @@ export const roomRepo = {
    * match's items back first).
    * `pastDays`: also items of daily games played long ago (tag "day:…"). Anybody can open such a day with its answers, so
    * they are for friends only, never for a match that counts.
+   * `market`: the one everybody in the match is from, when it is known.
    */
-  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool', pastDays = false): Promise<RoomPoolItem[]> {
+  async pickPool(game: RoomGameId, userIds: string[], wanted: Record<string, number>, tag: string | null = null, audience: string[] | null = null, categories: string[] | null = null, source: 'pool' | 'questions' = 'pool', pastDays = false, market: string | null = null): Promise<RoomPoolItem[]> {
     if (source === 'questions') return pickBank(game, userIds, wanted);
     const difficulties = Object.keys(wanted);
     const counts = difficulties.map((d) => wanted[d]);
@@ -251,6 +255,9 @@ export const roomRepo = {
           AND (${tag}::text IS NULL OR p.tags @> ARRAY[${tag}]::text[])
           AND (${pastDays} OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS d(t) WHERE d.t LIKE 'day:%'))
           AND (${categories}::text[] IS NULL OR p.payload->'category'->>'id' = ANY(${categories}::text[]))
+          -- Asked here, with the questions themselves: whatever a server remembers of the categories, one that only one country sees goes
+          -- to nobody else. Read once for the statement, and no read of its own.
+          ${game === 'zone_match' ? sql`AND (p.payload->'category'->>'id' = ANY(ARRAY(SELECT c.id::text FROM categories c WHERE c.market_only AND NOT coalesce(c.is_active AND c.market = ${market}::text, false)))) IS NOT TRUE` : sql``}
           -- For everyone (aud:all, or no audience tag at all), or for every audience in the room.
           AND (${audience}::text[] IS NULL OR 'aud:all' = ANY(p.tags) OR p.tags @> ${audience}::text[]
                OR NOT EXISTS (SELECT 1 FROM unnest(p.tags) AS a(t) WHERE a.t LIKE 'aud:%'))

@@ -13,6 +13,9 @@ import { bucketIp } from '../../core/ip-bucket.js';
 import { guestCountry } from './guest-country.js';
 import type { DailyChallengeType } from '../daily-challenges/daily-challenges.types.js';
 import type { CompleteDailyChallengeBody, DailyChallengeParam } from '../daily-challenges/daily-challenges.schemas.js';
+import { inGuestSets } from '../daily-challenges/guest-reserve.js';
+import { guestCountryFor, utcDay } from '../daily-challenges/guest-days.js';
+import { guestsOn, isLocalDaily } from '../daily-challenges/local-questions.js';
 import { assertVerifiable, attemptRequired, verifiedDailies } from '../daily-challenges/daily-challenges.controller.js';
 import { dailyChallengeAttempts, type AttemptAction } from '../daily-challenges/verified/attempt.service.js';
 
@@ -47,6 +50,18 @@ export function publicStatSniperBoard(now = Date.now(), clock: () => number = Da
   // Counted from the failure: a load that took longer than the pause must still hold retries off.
   value.catch(() => { if (publicBoard === entry) entry.until = clock() + PUBLIC_BOARD_FAILURE_TTL_MS; });
   return value;
+}
+
+/**
+ * The country whose set this guest gets; none for one who goes on with a set they have begun. The address is looked up in this
+ * server's own list and goes no further. Without a set of today nothing is looked up at all, and with one, switched off since, only whether this guest has begun it.
+ */
+async function openForGuest(req: Request, type: DailyChallengeType): Promise<string | undefined> {
+  if (isLocalDaily(type) && (guestsOn() || inGuestSets(type, [utcDay(new Date())]).length > 0)) {
+    const country = guestsOn() ? guestCountryFor(type, guestCountry(resolveTrustedClientIp(req) ?? undefined)) : undefined;
+    if (country || await dailyChallengeAttempts.underWay(req.guest!.id, type)) return country;
+  }
+  throw new NotFoundError('Daily challenge not available');
 }
 
 export const guestController = {
@@ -94,12 +109,15 @@ export const guestController = {
   async createDailySession(req: Request, res: Response): Promise<void> {
     const { challengeType } = req.validated.params as DailyChallengeParam;
     const { locale } = (req.validated.query ?? {}) as { locale?: string };
+    // Never the old way, without the server's own record of the play: whether these are open is for the country and its switch to say.
+    if (isLocalDaily(challengeType) && !verifiedDailies()) throw new NotFoundError('Daily challenge not available');
     if (verifiedDailies()) {
       // Guests play only Stat Sniper for real (its own guest paper); the other guest sets share the members' pools
-      // (Card Detective the members' very cards), so they are not served while the dailies are verified.
-      if (challengeType !== 'statSniper') throw new NotFoundError('Daily challenge not available');
+      // (Card Detective the members' very cards), so they are not served while the dailies are verified. Beside it the games
+      // with questions of the guest's own country, where that is switched on: a set no member is dealt (guest-days.ts).
+      const country = challengeType === 'statSniper' ? undefined : await openForGuest(req, challengeType as DailyChallengeType);
       assertVerifiable(challengeType);
-      res.json(await dailyChallengeAttempts.start({ kind: 'guest', guestId: req.guest!.id }, challengeType as DailyChallengeType, locale));
+      res.json(await dailyChallengeAttempts.start({ kind: 'guest', guestId: req.guest!.id, ...(country && { country }) }, challengeType as DailyChallengeType, locale));
       return;
     }
     res.json(await dailyChallengesService.getGuestChallengeSession(challengeType as DailyChallengeType, locale));
@@ -129,6 +147,7 @@ export const guestController = {
   async completeDaily(req: Request, res: Response): Promise<void> {
     if (verifiedDailies()) attemptRequired();
     const { challengeType } = req.validated.params as DailyChallengeParam;
+    if (isLocalDaily(challengeType)) throw new NotFoundError('Daily challenge not available');
     const body = req.validated.body as CompleteDailyChallengeBody;
     res.json(await dailyChallengesService.completeChallengeForGuest(req.guest!.id, challengeType as DailyChallengeType, body.score));
   },

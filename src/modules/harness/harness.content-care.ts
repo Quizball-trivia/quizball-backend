@@ -38,7 +38,7 @@ type Text = Record<string, string>;
 const GAME = 'zone_match';
 const PER_ROUND = 20;
 const NEW_PER_ROUND = 5;
-/** Written questions one round asks about at most: they wait for nothing else. */
+/** Written questions one round asks about at most, unless content_check.zone_match.written_per_round says less: they wait for nothing else. */
 const WRITTEN_PER_ROUND = 10;
 /** A category with this many questions gets no new ones (the editors, 23 December 2026: a category grows to 300). */
 export const ENOUGH = 300;
@@ -80,9 +80,14 @@ const RECHECKS_PER_ROUND = 2;
 /** Places for new questions in a round of `size`: enough live ones stay to judge by, and the recheck places are kept. */
 const roomForNew = (size: number) => Math.max(0, (size >= ENOUGH_TO_JUDGE * 2 ? size - ENOUGH_TO_JUDGE : Math.floor(size / 2)) - RECHECKS_PER_ROUND);
 /** Written questions a day's check budget can take at most, round by round as the daily check deals them. */
-export const writtenPerDay = (budget: number) => {
+export const writtenPerDay = (budget: number, perRound = WRITTEN_PER_ROUND) => {
   const b = Math.max(0, Math.floor(budget));
-  return Math.floor(b / PER_ROUND) * Math.min(WRITTEN_PER_ROUND, roomForNew(PER_ROUND)) + Math.min(WRITTEN_PER_ROUND, roomForNew(b % PER_ROUND));
+  return Math.floor(b / PER_ROUND) * Math.min(perRound, roomForNew(PER_ROUND)) + Math.min(perRound, roomForNew(b % PER_ROUND));
+};
+/** Places for written questions in a round, by the setting. The daily writer counts with the same. */
+export const writtenPerRound = async (db: Reader = sql as unknown as Reader): Promise<number> => {
+  const [row] = await db<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = ${`content_check.${GAME}.written_per_round`}`;
+  return typeof row?.value === 'number' ? Math.min(WRITTEN_PER_ROUND, Math.max(0, Math.floor(row.value))) : WRITTEN_PER_ROUND;
 };
 /** The most one day switches off; what is over waits for the next. */
 const OFF_PER_DAY = ZONE_OFF_PER_DAY;
@@ -480,7 +485,7 @@ export async function whyNotInKickOff(bankIds: readonly string[]): Promise<Map<s
   const poolIds = bankIds.map(poolIdOf);
   const [rows, pool, pending, asked, judged, made, categories] = await boundedAll([
     () => db<Array<BankRow & { open: boolean }>>`
-      SELECT q.id::text AS id, q.category_id::text AS category_id, q.difficulty, q.prompt, qp.payload, (${rankedBankSql(false).open}) IS TRUE AS open
+      SELECT q.id::text AS id, q.category_id::text AS category_id, q.difficulty, q.prompt, qp.payload, (${rankedBankSql(false, true).open}) IS TRUE AS open
         FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${bankIds as string[]}::uuid[])`,
     () => db<Array<{ item_id: string; enabled: boolean }>>`SELECT item_id, enabled FROM room_pool WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[])`,
     () => db<Array<{ item_id: string }>>`SELECT item_id FROM content_pending WHERE game = ${GAME} AND item_id = ANY(${poolIds}::text[])`,
@@ -507,7 +512,7 @@ export async function whyNotInKickOff(bankIds: readonly string[]): Promise<Map<s
   // What a show or the league holds is slow to read, so only for those nothing else keeps out.
   const waits = [...out].flatMap(([id, why]) => (why === 'waits' && !soon.has(poolIdOf(id)) ? [id] : []));
   if (waits.length) {
-    const bank = rankedBankSql(await hasShowDrafts());
+    const bank = rankedBankSql(await hasShowDrafts(), true);
     const free = new Set((await db<Array<{ id: string }>>`
       WITH ${bank.held}
       SELECT q.id::text AS id FROM questions q JOIN question_payloads qp ON qp.question_id = q.id WHERE q.id = ANY(${waits}::uuid[]) AND ${bank.allowed}`).map((r) => r.id));
@@ -526,6 +531,8 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
   const thin = await db<Array<{ id: string; category: Record<string, unknown>; prompts: string[] }>>`
     SELECT payload->'category'->>'id' AS id, (array_agg(payload->'category'))[1] AS category, array_agg(payload->'prompt'->>'en') AS prompts
       FROM room_pool WHERE game = ${GAME} AND enabled AND tags @> ARRAY['mcq']::text[] AND payload->'category'->>'id' ~ '^[0-9a-f-]{36}$'
+       -- None for a topic of one country that was stopped.
+       AND payload->'category'->>'id' NOT IN (SELECT category_id::text FROM harness.local_topics WHERE state IN ('stopped', 'short'))
      GROUP BY 1 HAVING count(*) < ${ENOUGH} ORDER BY count(*) < ${ZONE_PICKABLE_MIN + 10} DESC, random()`;
   // One being prepared (classic.kick_off.next) opens here once it has a name in every language and a picture. A draft
   // offers it from ZONE_PICKABLE_MIN questions and ZONE_PICKABLE_STATS_MIN number questions on.
@@ -555,7 +562,7 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
     .sort((a, b) => Number(made.has(b.id)) - Number(made.has(a.id)) || place.get(a.category_id)! - place.get(b.category_id)!);
 
   const inCategory = new Map(thin.map((c) => [c.id, { category: c.category, asked: [...c.prompts, ...alsoAsked].map(words), taken: 0 }]));
-  const bank = rankedBankSql(await hasShowDrafts());
+  const bank = rankedBankSql(await hasShowDrafts(), true);
   // Twice as many as asked for: some may turn out to be held by a show or the league.
   const found: { made: Asked[]; bank: Asked[] } = { made: [], bank: [] };
   const most = { made: wanted * 2, bank: Math.min(wanted, NEW_PER_ROUND) * 2 };
@@ -601,7 +608,7 @@ async function newQuestions(db: Db, wanted: number, alsoAsked: readonly string[]
 
 /** Whether a bank question is still allowed in ranked play and reads exactly as it did when it was checked. */
 async function stillInBank(db: Db, bankId: string, category: Record<string, unknown>, hash: string): Promise<boolean> {
-  const bank = rankedBankSql(await hasShowDrafts());
+  const bank = rankedBankSql(await hasShowDrafts(), true);
   const [row] = await db<BankRow[]>`
     WITH ${bank.held}
     SELECT q.id, q.category_id, q.difficulty, q.prompt, qp.payload
@@ -618,9 +625,12 @@ interface LiveRow { item_id: string; payload: Record<string, unknown>; doubted?:
 
 /** Each live question's review hash, by the md5 of its stored payload: only a changed row is read again. */
 const hashCache = new Map<string, { md5: string; hash: string }>();
+/** Nobody is dealt the questions of a topic that was stopped: no check is spent on them. */
+const notEnded = (payload: ReturnType<Db>) => sql`${payload}->'category'->>'id' <> ALL(ARRAY(SELECT category_id::text FROM harness.local_topics WHERE state IN ('stopped', 'short')))`;
 async function currentHashes(db: Db): Promise<Map<string, string>> {
   const rows = await db<Array<{ item_id: string; m: string }>>`
-    SELECT item_id, md5(payload::text) AS m FROM room_pool WHERE game = ${GAME} AND enabled AND payload->'category'->>'id' IS NOT NULL`;
+    SELECT item_id, md5(payload::text) AS m FROM room_pool WHERE game = ${GAME} AND enabled AND payload->'category'->>'id' IS NOT NULL
+       AND ${notEnded(db`payload`)}`;
   const stale = rows.filter((r) => hashCache.get(r.item_id)?.md5 !== r.m).map((r) => r.item_id);
   for (let i = 0; i < stale.length; i += 500) {
     const got = await db<Array<{ item_id: string; m: string; payload: Record<string, unknown> }>>`
@@ -650,7 +660,7 @@ async function listedCopies(db: Db, hashes: ReadonlyMap<string, string>): Promis
   const left = Number(settings.get('copies.checks_per_day') ?? 0) - n;
   if (left <= 0) return new Set();
   const rows = await db<Array<{ item_id: string; content_hash: string }>>`
-    SELECT c.item_id, c.content_hash FROM harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled
+    SELECT c.item_id, c.content_hash FROM harness.kick_off_copies c JOIN room_pool p ON p.game = ${GAME} AND p.item_id = c.item_id AND p.enabled AND ${notEnded(db`p.payload`)}
      WHERE (c.found IN ('wording', 'texts', 'unclear') OR c.ask) AND (SELECT count(*) FROM content_checks k WHERE k.game = ${GAME} AND k.item_id = c.item_id AND k.checker = ANY(${DAILY}::text[]) AND k.content_hash = c.content_hash AND k.checked_at >= c.found_at) < ${CHECKERS.length}
      ORDER BY c.ask DESC, c.found = 'wording' DESC, 'en' = ANY(c.languages) DESC, c.found_at, c.item_id LIMIT ${left}`;
   return new Set(rows.filter((r) => hashes.get(r.item_id) === r.content_hash).map((r) => r.item_id));
@@ -743,7 +753,7 @@ async function startRound(): Promise<boolean> {
     // New questions never take the places kept for rechecks (liveQuestions fills them, or live ones when none wait).
     const room = roomForNew(size);
     const written = (await writerTables(tx))
-      ? await writtenQuestions(tx, Math.min(WRITTEN_PER_ROUND, room)) : [];
+      ? await writtenQuestions(tx, Math.min(room, await writtenPerRound(tx as never))) : [];
     const free = room - written.length;
     const waiting = await pendingQuestions(tx, Math.min(NEW_PER_ROUND, free));
     const found = await newQuestions(tx, free, [...written, ...waiting].map((a) => String((a.candidate!.payload.prompt as Record<string, string> | undefined)?.en ?? '')));

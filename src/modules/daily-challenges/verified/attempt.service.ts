@@ -16,7 +16,8 @@ import { recordFinishSafely, type FinishRewards } from '../../rewards/rewards.se
 import { recordGuestFinishSafely } from '../../rewards/rewards.guest.js';
 import { dailyChallengesRepo } from '../daily-challenges.repo.js';
 import { dailyChallengesService } from '../daily-challenges.service.js';
-import { isDeskItem, mayStillPlay } from '../local-questions.js';
+import { guestMayStillPlay } from '../guest-days.js';
+import { isDeskItem, isLocalDaily, mayStillPlay } from '../local-questions.js';
 import type { DailyChallengeType } from '../daily-challenges.types.js';
 import { verifiedDailies } from './flag.js';
 import { contentGaps } from '../../content-gaps/content-gaps.recorder.js';
@@ -31,7 +32,8 @@ export const MIN_PLAY_MS = 5_000;
 export const REWARD_SOURCE = 'daily_challenge';
 export const rewardGameOf = (type: DailyChallengeType) => `dc:${type}`;
 
-export type AttemptPlayer = { kind: 'member'; userId: string } | { kind: 'guest'; guestId: string };
+/** `country`: of a guest, in a game with questions of their country (guest-days.ts), whose set they get. */
+export type AttemptPlayer = { kind: 'member'; userId: string } | { kind: 'guest'; guestId: string; country?: string };
 
 interface AttemptRow {
   id: string;
@@ -174,8 +176,8 @@ async function save(tx: TransactionSql, row: AttemptRow, bump = true): Promise<v
 async function standIn(tx: TransactionSql, row: AttemptRow, index: number): Promise<void> {
   const item = row.items[index];
   if (!isDeskItem(item)) return;
-  const { desk: _desk, version: _version, spare, ...own } = item;
-  const stays = row.user_id !== null && await mayStillPlay(tx, row.user_id, row.challenge_type, item);
+  const { desk: _desk, version: _version, country: _country, spare, ...own } = item;
+  const stays = row.user_id !== null ? await mayStillPlay(tx, row.user_id, row.challenge_type, item) : await guestMayStillPlay(tx, row.challenge_type, item);
   row.items = row.items.map((x, k) => (k === index ? (stays ? own : spare) : x));
   const q = db(tx);
   await q`UPDATE daily_challenge_attempts SET items = ${q.json(row.items as never)} WHERE id = ${row.id}`;
@@ -495,7 +497,8 @@ export const dailyChallengeAttempts = {
       }
       const session = (player.kind === 'member'
         ? await dailyChallengesService.getChallengeSession(player.userId, type, locale, { kept: true })
-        : await dailyChallengesService.getGuestChallengeSession(type, locale)) as Record<string, unknown>;
+        : isLocalDaily(type) ? await dailyChallengesService.getGuestCountrySession(player.country, type, locale)
+          : await dailyChallengesService.getGuestChallengeSession(type, locale)) as Record<string, unknown>;
       // A concurrent start (another tab) may have won the insert: that attempt is the day's.
       row = (await insertAttempt(player, type, day, String(locale ?? 'en'), session)) ?? (await openAttemptOf(player, type, day));
       if (!row) throw new NotFoundError('Attempt not found');
@@ -506,6 +509,11 @@ export const dailyChallengeAttempts = {
     // mount a game with an unopened item that the server can no longer serve.
     if (view.attempt.state === 'finished') throw new DailyChallengeAlreadyCompletedError({ challengeType: type });
     return { ...row.header, attempt: view.attempt };
+  },
+
+  /** Whether this guest is in the middle of today's set: it may be finished, whatever was switched off since. */
+  async underWay(guestId: string, type: DailyChallengeType): Promise<boolean> {
+    return (await openAttemptOf({ kind: 'guest', guestId }, type, utcDay(new Date()))) !== null;
   },
 
   /** The attempt as it stands (a reload resumes here); a deadline that passed is applied first. */

@@ -53,7 +53,7 @@ export function registerDailyChallengesOpenApi(registry: OpenAPIRegistry): void 
   registerEndpoint(registry, {
     method: 'get',
     path: '/api/v1/local-content/me',
-    summary: 'How many places of today\'s solo games are the player\'s country\'s own (0 for guests and while switched off)',
+    summary: 'How many places of today\'s solo games are the player\'s country\'s own (0 while switched off). Without an account: of the country of the address, and a game above 0 is open for guests',
     tags: ['Daily Challenges'],
     responses: {
       200: { description: 'The country, only while it is switched on for this player, and the number of places per game', schema: localContentTodayResponseSchema },

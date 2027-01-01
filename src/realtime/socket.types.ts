@@ -1878,6 +1878,8 @@ export interface InterServerEvents {
   'lobby:sockets_left': (
     payload: import('./services/lobby-membership.helpers.js').LobbySocketsLeftPayload,
   ) => void;
+  /** Who sees a Kick Off category, or whether it is on, was changed: the catalog in memory is old. */
+  'zone:categories_changed': () => void;
   /** Kick Off bot seats a stopping server let go of: the others take them over at once. */
   'zone:bots_released': (
     seats: Array<{ matchId: string; botUserId: string }>,

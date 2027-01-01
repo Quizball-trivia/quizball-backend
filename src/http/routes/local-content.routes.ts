@@ -1,6 +1,9 @@
 import { Router, type RequestHandler } from 'express';
+import { localCountry } from '../../core/local-country.js';
+import { resolveTrustedClientIp } from '../client-ip.js';
 import { optionalAuthMiddleware } from '../middleware/auth.js';
-import { anyLocalQuestions, localToday, NO_LOCAL_TODAY } from '../../modules/daily-challenges/local-questions.js';
+import { guestToday } from '../../modules/daily-challenges/guest-days.js';
+import { anyLocalQuestions, guestsOn, localToday, NO_LOCAL_TODAY } from '../../modules/daily-challenges/local-questions.js';
 
 const router = Router();
 
@@ -16,9 +19,10 @@ const offIsNobody: RequestHandler = (_req, res, next) => {
   next();
 };
 
-/** GET /api/v1/local-content/me: how many places of today's solo games are the player's country's own. A guest gets the world's set. */
+/** GET /api/v1/local-content/me: how many places of today's solo games are the player's country's own. Without an account the
+ * country is the one of the address, looked up here and forgotten at once, and a game with a number is open for them. */
 router.get('/me', offIsNobody, optionalAuthMiddleware, async (req, res) => {
-  const today = await localToday(req.user);
+  const today = req.user ? await localToday(req.user) : guestsOn() ? guestToday(localCountry(resolveTrustedClientIp(req))) : NO_LOCAL_TODAY;
   if (!res.headersSent) res.json(today);
 });
 

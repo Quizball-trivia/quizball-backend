@@ -381,8 +381,15 @@ export const dailyChallengesRepo = {
 
   async listRecentlyServedQuestions(
     userId: string,
-    windowDays: number
-  ): Promise<Array<{ question_id: string; answer_keys: string[]; /** From the draw for the player's country: this one counts for good. */ by_country?: boolean }>> {
+    windowDays: number,
+    /** Also what the guests' sets hold in this game, for a server that has not read it yet: `reserved`. */
+    reservedOf?: string
+  ): Promise<Array<{ question_id: string; answer_keys: string[]; /** From the draw for the player's country: this one counts for good. */ by_country?: boolean; reserved?: boolean }>> {
+    if (reservedOf) return sql<Array<{ question_id: string; answer_keys: string[]; by_country: boolean; reserved: boolean }>>`
+      SELECT question_id, answer_keys, false AS by_country, false AS reserved FROM daily_challenge_served_questions WHERE user_id = ${userId} AND served_at >= NOW() - make_interval(days => ${windowDays})
+      UNION ALL SELECT question_id, '{}'::text[], true, false FROM harness.local_desk_served WHERE user_id = ${userId}
+      UNION ALL SELECT id, '{}'::text[], false, true FROM harness.guest_held(${reservedOf}) AS id
+    `;
     return sql<Array<{ question_id: string; answer_keys: string[]; by_country: boolean }>>`
       SELECT question_id, answer_keys, false AS by_country
       FROM daily_challenge_served_questions
@@ -531,8 +538,9 @@ export const dailyChallengesRepo = {
   async listPublishedQuestionsByTypeAndCategories(
     questionType: string,
     categoryIds: string[],
-    options?: { limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean; questionIds?: string[] }
+    options?: { limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean; questionIds?: string[]; /** None of these. */ notIds?: string[] }
   ): Promise<QuestionContentRow[]> {
+    const notFilter = options?.notIds?.length ? sql`AND q.id <> ALL(${sql.array(options.notIds)}::uuid[])` : sql``;
     const categoryFilter = categoryIds.length > 0
       ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`
       : sql``;
@@ -561,7 +569,7 @@ export const dailyChallengesRepo = {
           WHERE q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
             AND q.type = ${questionType} AND c.is_active = true AND c.market_only = false
             AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = q.category_id)
-            ${categoryFilter}
+            ${categoryFilter} ${notFilter}
           ORDER BY ord
         ) candidate
         CROSS JOIN LATERAL (
@@ -603,7 +611,7 @@ export const dailyChallengesRepo = {
         AND c.market_only = false
         AND NOT EXISTS (SELECT 1 FROM featured_categories fc WHERE fc.category_id = c.id)
         ${categoryFilter}
-        ${idFilter}
+        ${idFilter} ${notFilter}
         ${imageFilter}
         ${answerFilter}
       ${limitClause}

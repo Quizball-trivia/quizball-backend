@@ -613,6 +613,61 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(String(model.readEvidence.mock.calls[0]![1])).toContain('2003-2005 Lumen FC');
     });
 
+    describe('on the subscription, when his page is read slowly', () => {
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      const after = <T,>(ms: number, value: T) => () => new Promise<T>((done) => { setTimeout(() => done(value), ms); });
+      const web = { ...yes, source: page };
+      /** The verdict, or why there is none, and after how many seconds. */
+      const run = async (sheet: () => Promise<unknown>, search: () => Promise<unknown>, policy: 'ranked' | 'unranked' = 'ranked') => {
+        hold(own);
+        model.readEvidence.mockImplementation(sheet as never);
+        model.search.mockImplementation(search as never);
+        const began = Date.now();
+        const check = runFootballGridLiveCheck(input(policy)).then((ok) => ok, (e: Error) => e.message).then((said) => [said, Math.round((Date.now() - began) / 1_000)]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        return check;
+      };
+      beforeEach(() => { vi.useFakeTimers(); Object.assign(config, { ANSWER_CHECKER_URL: 'http://checker.test', FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: 15_000 }); });
+      afterEach(() => { vi.useRealTimers(); Object.assign(config, { ANSWER_CHECKER_URL: undefined, FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: wait }); });
+
+      it('the web search starts beside it, and the page decides when it is first', async () => {
+        expect(await run(after(6_000, ['yes', 'yes']), after(11_000, web))).toEqual([true, 6]);
+        expect(model.search).toHaveBeenCalledOnce();
+        expect(model.search.mock.calls[0]![2]).toBeGreaterThan(10_000);
+        const update = db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!;
+        expect(update.values).toEqual(expect.arrayContaining(['accepted', 'career', expect.stringContaining('"decidedBy":"sheet"')]));
+        expect(await run(after(6_000, ['yes', 'no']), after(11_000, web))).toEqual([false, 6]);
+      });
+
+      it('the web decides when it is first, and when the page leaves the square open', async () => {
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 8]);
+        expect(await run(after(6_000, ['yes', 'unsure']), after(8_000, web))).toEqual([true, 12]);
+        expect(await run(after(6_000, null), after(8_000, { ...no, source: page }))).toEqual([false, 12]);
+      });
+
+      it('a web search that settles nothing or fails leaves it to the page', async () => {
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, { ...yes, source: null }))).toEqual([true, 9]);
+        expect(await run(after(9_000, ['yes', 'yes']), async () => { throw new Error('down'); })).toEqual([true, 9]);
+        model.takeCheck.mockImplementation(async (_pool: string, step: string) => step !== 'search');
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 9]);
+      });
+
+      it('nobody knows when both have settled it and do not agree', async () => {
+        expect(await run(after(7_400, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('unsure'), 8]);
+      });
+
+      it('a page read in time decides alone', async () => {
+        expect(await run(after(3_500, ['yes', 'yes']), after(3_000, web))).toEqual([true, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('other games: what the model remembers still spares the search', async () => {
+        model.recall.mockResolvedValue(no);
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web), 'unranked')).toEqual([false, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+    });
+
     it('on the subscription: time for a web search stays free, and a sheet that has too little left is not read', async () => {
       const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
       Object.assign(config, { ANSWER_CHECKER_URL: 'http://checker.test', FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: 15_000 });
@@ -622,7 +677,6 @@ describe('Tic Tac Toe live check: one move', () => {
       try {
         await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
         expect(model.readEvidence.mock.calls[0]![2]).toBeGreaterThanOrEqual(2_000);
-        expect(model.readEvidence.mock.calls[0]![2]).toBeLessThanOrEqual(4_000);
         expect(model.search.mock.calls[0]![2]).toBeGreaterThan(10_000);
         model.readEvidence.mockClear();
         await expect(runFootballGridLiveCheck({ ...input('ranked'), until: Date.now() + 12_400 })).resolves.toBe(true);

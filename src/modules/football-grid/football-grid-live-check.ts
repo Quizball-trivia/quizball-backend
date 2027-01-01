@@ -68,6 +68,10 @@ export const LIVE_CHECKS_PER_DAY = 300;
 const SEARCH_MS = 5_750;
 /** On an HQ subscription a search takes about 8 seconds, 10 at worst (set FOOTBALL_GRID_LIVE_CHECK_WAIT_MS to 15000); what comes before it keeps 4 seconds of the wait. */
 const SEAT_SEARCH_MS = 10_000;
+/** So long his stored page is read before the web search starts beside it. */
+const SHEET_ALONE_MS = 4_000;
+const OTHER_MS = 250;
+type SheetVerdict = { verdict: 'yes' | 'no'; source: string };
 
 /** The footballer a refused typed answer named, when it is worth a check: exactly one known footballer, not used yet. */
 export function liveCheckCandidate(resolution: FootballGridResolvedAnswer, usedPlayerIds: readonly string[], canonicalOf?: ReadonlyMap<string, string>): string | null {
@@ -505,7 +509,7 @@ export async function runFootballGridLiveCheck(input: {
   // remembered "no" settles nothing in ranked. A sheet known to be missing, or a spent allowance, is not unread.
   let unread = false;
   // Null: a sheet is missing or leaves the square open. A web search takes up to six seconds, and that time stays free.
-  const readSheets = async (): Promise<{ verdict: 'yes' | 'no'; source: string } | null> => {
+  const readSheets = async (): Promise<SheetVerdict | null> => {
     unread = true;
     if (left() < searchMs + askMs) return null;
     const sheets = await within(careerSheets(sql, input.footballPlayerId, row, column), undefined, READ_MS);
@@ -520,7 +524,8 @@ export async function runFootballGridLiveCheck(input: {
     const allowed = await within(takeCheck('football_grid_sheets', 'recall', 0.5, 500), undefined, 500);
     if (allowed === false) unread = false;
     if (!allowed) return null;
-    const timeout = Math.min(left() - searchMs, 4_000);
+    // It may take longer than the time it has alone (SHEET_ALONE_MS): then the web search runs beside it.
+    const timeout = onSeat() ? Math.max(left() - 300, askMs) : Math.min(left() - searchMs, SHEET_ALONE_MS);
     const asked = (clue: FootballGridCriterionView): PageClue => ({ label: clue.labelEn, rule: clueRule(clue)!, family: clue.family, key: clue.key });
     const clues: [PageClue, PageClue] = [asked(row), asked(column)];
     const pages = pageQuestion(input.playerName, sheets, clues);
@@ -529,7 +534,7 @@ export async function runFootballGridLiveCheck(input: {
     const read = said && provableVerdicts(said, [row, column], sheets,
       pages === null ? undefined : (i) => pagesCanProve(clues[i]!, i as 0 | 1, input.playerName, sheets));
     // Only a refusal needs it, and it may not eat into the time kept for the search.
-    const held = read?.includes('no') ? (await within(supported, null, Math.min(READ_MS, left() - searchMs))) ?? [row.key, column.key] : [];
+    const held = read?.includes('no') ? (await within(supported, null, Math.max(0, Math.min(READ_MS, left() - 100)))) ?? [row.key, column.key] : [];
     const open = (clue: FootballGridCriterionView) => held.includes(clue.key) || mayHoldPassport(clue, sheets);
     const verdict = sheetVerdict(read, [open(row), open(column)]);
     // Nor can memory settle a nationality the page cannot.
@@ -551,19 +556,38 @@ export async function runFootballGridLiveCheck(input: {
     logger.warn({ err }, 'Football Grid memory check failed');
     return null;
   }) : null;
+  let late: Promise<SheetVerdict | null> | null = null;
+  const bySheet = (verdict: SheetVerdict): void => {
+    searched = { ...verdict, name: input.playerName, rarity: 0 };
+    // Stored like a match sheet's decision, which no version of this code ever reuses.
+    usage.decidedBy = 'sheet';
+  };
+  /** The page and the web side by side: the first that settles the square counts. When both have and do not agree, nobody knows. */
+  const firstSafe = async (web: Promise<Reading | null>, page: Promise<SheetVerdict | null>): Promise<void> => {
+    let fromWeb: Reading | null | undefined;
+    let fromPage: SheetVerdict | null | undefined;
+    const settles = (r: Reading | null | undefined): boolean => Boolean(r) && liveCheckOutcome(policy, null, r!) !== 'unsure';
+    const both = [web.then((r) => { fromWeb = r; }, (err: unknown) => { fromWeb = null; logger.warn({ err }, 'Football Grid web check failed'); }), page.then((v) => { fromPage = v; })];
+    await within(Promise.race(both), undefined);
+    // The other one is waited for while nothing is settled, else only a moment: it may be there as good as at once.
+    await within(Promise.all(both), undefined, fromPage || settles(fromWeb) ? Math.min(OTHER_MS, left() - 500) : left());
+    if (fromPage && settles(fromWeb) && fromWeb!.verdict !== fromPage.verdict) {
+      logger.info({ commandInboxId: input.commandInboxId, page: fromPage.verdict, web: fromWeb!.verdict }, 'Football Grid page and web disagree');
+      searched = { ...fromWeb!, verdict: 'unsure', source: null };
+    } else if (fromPage) bySheet(fromPage);
+    else searched = fromWeb ?? null;
+  };
   // Every step asks only for the time that is left; one that starts too late is skipped.
   try {
     // A positive match sheet that needs verifying goes to the web: a career page may lag behind it.
     if (config.FOOTBALL_GRID_SHEETS === 'on' && !verifyCareer) {
-      const verdict = await readSheets().catch((err: unknown) => {
+      const reading = readSheets().catch((err: unknown) => {
         logger.warn({ err }, 'Football Grid career sheets unavailable');
         return null;
       });
-      if (verdict) {
-        searched = { ...verdict, name: input.playerName, rarity: 0 };
-        // Stored like a match sheet's decision, which no version of this code ever reuses.
-        usage.decidedBy = 'sheet';
-      }
+      const verdict = await within<SheetVerdict | null, 'late'>(reading, 'late', Math.min(SHEET_ALONE_MS + 400, left() - searchMs));
+      if (verdict === 'late') late = reading;
+      else if (verdict) bySheet(verdict);
     }
     if (!searched && memory && !disputed && !(unread && policy === 'ranked')) {
       const answer = await memory;
@@ -574,7 +598,16 @@ export async function runFootballGridLiveCheck(input: {
     const needsSearch = !searched && recalled?.verdict !== 'no' && (policy === 'ranked' || (!unavailable && recalled?.verdict !== 'yes'));
     if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
-      else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
+      else if (left() > 1_500) {
+        const web = search(question, input.playerName, left(), meter('search')).then((said) => forFootballer(isSame, said));
+        if (late) await firstSafe(web, late);
+        else searched = await web;
+      }
+    }
+    // Nothing else settled it, and his page is still being read.
+    if (late && !searched && recalled?.verdict !== 'no' && liveCheckOutcome(policy, recalled, null) === 'unsure') {
+      const verdict = await within(late, null);
+      if (verdict) bySheet(verdict);
     }
   } catch (error) {
     logger.warn({ err: error, matchId: input.state.matchId }, 'Football Grid live check failed');

@@ -266,7 +266,10 @@ const COUNT_DEADLINE_MS = 10_000;
  * count must never read "nobody is playing" when it could not look.
  */
 export async function countActivities(ids: string[]): Promise<ActivityCounts> {
-  if (!getRedisClient()?.isReady) throw new Error('Redis is not ready');
+  const needRedis = () => {
+    if (!getRedisClient()?.isReady) throw new Error('Redis is not ready');
+  };
+  needRedis();
   const counts: ActivityCounts = { playing: 0, searching: 0, waiting: 0, games: {} };
   const startedAt = Date.now();
   for (let i = 0; i < ids.length; i += COUNT_BATCH) {
@@ -282,6 +285,8 @@ export async function countActivities(ids: string[]): Promise<ActivityCounts> {
     }, 5_000);
     for (const row of rows) found.set(row.user_id, row);
     const open = batch.filter((id) => !found.has(id) || found.get(id)!.stage === 'lobby');
+    // Again, as it may have dropped during the database read: fromRedis() then answers "nobody" instead of failing.
+    needRedis();
     for (const [id, state] of await fromRedis(open)) found.set(id, state);
     for (const { stage, game } of found.values()) {
       if (stage === 'searching') counts.searching += 1;

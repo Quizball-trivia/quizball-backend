@@ -299,6 +299,7 @@ describe('the gate of a drawn goal', () => {
     expect(other((g) => { delete g.steps[2].withPrev; })).toBe(false);
     expect(other((g) => { g.steps[0].via = [5, 70]; })).toBe(false);
     expect(other((g) => { g.steps[0].loft = 0.8; })).toBe(false);
+    expect(other((g) => { g.steps.find((s: J) => s.kind === 'shot').strike = 'header'; })).toBe(false);
     expect(other((g) => { g.goal = 6; })).toBe(false);
     expect(samePlay(board((b) => { b.steps[2].delay = 1; }), DRAWN)).toBe(false);
     expect(samePlay(behind, { ...DRAWN, players: DRAWN.players.map((p, i) => (i ? p : { ...p, at: [21, 60] })) })).toBe(false);

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { STRIKES } from './guess-the-goal.types.js';
 
 const clientNonceSchema = z.string().min(1).max(64).optional();
 
@@ -69,6 +70,7 @@ const stepSchema = z.object({
   to: coordSchema,
   via: coordSchema.optional(),
   loft: z.number().min(0).max(1).optional(),
+  strike: z.enum(STRIKES).optional(),
   withPrev: z.boolean().optional(),
   duration: z.number().min(0.3).max(5),
 });
@@ -154,6 +156,9 @@ export const choreographyContentSchema = z
           code: z.ZodIssueCode.custom,
           message: `step ${i} references unknown player '${step.player}'`,
         });
+      }
+      if (step.strike && step.kind !== 'shot') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: `step ${i}: only a shot is struck at goal` });
       }
     }
     if (goal.steps[0]?.withPrev) {

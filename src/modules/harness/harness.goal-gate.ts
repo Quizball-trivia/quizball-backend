@@ -315,7 +315,7 @@ export function againstFacts(goal: GoalSeen, b: Measured, r: BlindRead, facts: G
 }
 
 /** What the game shows of a drawing: the same men and steps, only slower. */
-const stepsSchema = z.array(z.object({ kind: z.string(), player: z.string(), to: spot, via: spot.nullish(), loft: z.number().nullish(), withPrev: z.boolean().nullish(), delay: z.number().nullish(), duration: z.number() }));
+const stepsSchema = z.array(z.object({ kind: z.string(), player: z.string(), to: spot, via: spot.nullish(), loft: z.number().nullish(), strike: z.string().nullish(), withPrev: z.boolean().nullish(), delay: z.number().nullish(), duration: z.number() }));
 const playersSchema = z.array(z.object({ id: z.string(), team: z.string(), at: spot }));
 const drawingSchema = z.object({ players: playersSchema, steps: stepsSchema, build_start_s: z.number(), goal_s: z.number() });
 const playedSchema = z.object({ players: playersSchema, steps: stepsSchema, start: z.number(), goal: z.number(), pace: z.number().min(1) });
@@ -330,7 +330,7 @@ export function samePlay(board: unknown, game: unknown): boolean {
   const player = (p: z.infer<typeof playersSchema>[number], q: z.infer<typeof playersSchema>[number]) => p.id === q.id && p.team === q.team && near(p.at, q.at);
   return b.data.players.every((p, i) => player(p, g.data.players[i]!)) && b.data.steps.every((s, i) => {
     const t = g.data.steps[i]!;
-    return s.kind === t.kind && s.player === t.player && near(s.to, t.to) && (s.via && t.via ? near(s.via, t.via) : !s.via && !t.via) && (s.loft ?? null) === (t.loft ?? null)
+    return s.kind === t.kind && s.player === t.player && near(s.to, t.to) && (s.via && t.via ? near(s.via, t.via) : !s.via && !t.via) && (s.loft ?? null) === (t.loft ?? null) && (s.strike ?? null) === (t.strike ?? null)
       // The game knows no pause before a step.
       && Boolean(s.withPrev) === Boolean(t.withPrev) && !s.delay && !t.delay && Math.abs(Math.max(0.3, s.duration * g.data.pace) - t.duration) <= 0.03;
   });

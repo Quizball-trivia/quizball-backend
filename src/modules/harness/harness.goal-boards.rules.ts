@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { choreographyContentSchema } from '../guess-the-goal/guess-the-goal.schemas.js';
+import { STRIKES } from '../guess-the-goal/guess-the-goal.types.js';
 import { brokenNote, brokenTexts } from '../questions/broken-words.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 import type { ShelfItem } from './harness.game-shelves.js';
@@ -49,7 +50,7 @@ export const withClipOf = (goal: Goal, row: OnClip): Goal => (sameClip(goal, row
 
 const point = z.tuple([z.number(), z.number()]);
 const player = z.object({ id: z.string().min(1).max(32), team: z.enum(['attack', 'defense', 'keeper']), at: point });
-const step = z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string().min(1).max(32), to: point, via: point.optional(), loft: z.number().optional(), withPrev: z.boolean().optional(), duration: z.number().positive() });
+const step = z.object({ kind: z.enum(['pass', 'carry', 'run', 'shot']), player: z.string().min(1).max(32), to: point, via: point.optional(), loft: z.number().optional(), strike: z.enum(STRIKES).optional(), withPrev: z.boolean().optional(), duration: z.number().positive() });
 /** The board at the pace of the game, and where in the clip it begins and ends. The worker makes both from one drawing. */
 export const drawnSchema = z.object({
   players: z.array(player).min(2).max(22), steps: z.array(step).min(2).max(60),

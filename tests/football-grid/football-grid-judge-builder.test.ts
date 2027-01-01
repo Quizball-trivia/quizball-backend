@@ -97,6 +97,7 @@ describe('fact routing', () => {
     }
     expect(lineProblem({ evidence: [person], op: 'ignore' })).toMatch(/unknown op/);
     expect(lineProblem({ evidence: [null] as never })).toMatch(/not a list of sources/);
+    expect([{}, [null], null].map((evidence) => saidByPerson({ evidence: evidence as never }))).toEqual([false, false, false]);
     expect([lineProblem({ evidence: [person] }), lineProblem({}), lineProblem({ op: 'retract' })]).toEqual([null, null, null]);
     // A stated absence is not an appearance, whatever else the evidence mentions.
     const unused = routeFact({ player_id: 'p', criterion_key: 'trophy:vesper-cup', family: 'trophy_award',

@@ -132,7 +132,8 @@ const isPersonsYes = (detail: unknown): boolean => {
 
 /** One source is enough, and a person who said in HQ that the answer is right is one (owner rule). */
 export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean =>
-  (fact.evidence ?? []).some(({ source, detail }) => source === 'person' && isPersonsYes(detail));
+  // Asked before the line is checked: a broken one says nothing here and is named by lineProblem.
+  Array.isArray(fact.evidence) && fact.evidence.some((item) => item?.source === 'person' && isPersonsYes(item.detail));
 /** What is wrong with a line of the facts file, whatever its clue; null for a good one. A person's word counts in its
  *  fixed words only: anything else under that name is somebody's note. */
 export function lineProblem(fact: Pick<FactRecord, 'evidence'> & { op?: unknown }): string | null {

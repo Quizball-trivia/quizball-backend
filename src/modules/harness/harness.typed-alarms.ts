@@ -11,17 +11,24 @@ const HOUR = 3_600_000;
 const AT_WORK = ['spelling list', 'tic tac toe facts'];
 const WAITS_MS = 24 * HOUR;
 
-export interface NoStep { waiting: number; oldest: Date | null }
+/** What was found before this day is the old pile: it is worked off and told beside the new ones, but it raises no alarm by itself. */
+const PILE_UNTIL = new Date('2026-12-31T20:00:00Z');
+
+export interface NoStep { fresh: number; oldest: Date | null; pile: number }
 /** Answers refused by mistake, found longer ago than a day, with no job and no person for them. */
 export const readNoStep = async (tx: Db, now: Date): Promise<NoStep> => (await tx<[NoStep]>`
-  SELECT count(*)::int AS waiting, min(a.state_at) AS oldest FROM harness.refused_answers a
+  SELECT count(*) FILTER (WHERE a.state_at >= ${PILE_UNTIL})::int AS fresh, min(a.state_at) FILTER (WHERE a.state_at >= ${PILE_UNTIL}) AS oldest,
+         count(*) FILTER (WHERE a.state_at < ${PILE_UNTIL})::int AS pile
+    FROM harness.refused_answers a
    WHERE a.verdict = 'right' AND a.state = 'found' AND a.state_at < ${new Date(now.getTime() - WAITS_MS)}
      AND NOT (${forPerson()}) AND NOT (a.action <> '' AND lower(btrim(a.owner)) = ANY(${AT_WORK}::text[]))`)[0];
 
 /** Pure. */
-export function noStepAlarm({ waiting, oldest }: NoStep, ge: (at: Date | string) => string): Alarm[] {
-  if (!waiting || !oldest) return [];
-  const text = `Answers players typed: ${waiting.toLocaleString('en-US')} right ${waiting === 1 ? 'answer is' : 'answers are'} still refused and nobody works on ${waiting === 1 ? 'it' : 'them'}, the oldest since ${ge(oldest)}`;
+export function noStepAlarm({ fresh, oldest, pile }: NoStep, ge: (at: Date | string) => string): Alarm[] {
+  if (!fresh || !oldest) return [];
+  const one = fresh === 1;
+  const text = `Answers players typed: ${fresh.toLocaleString('en-US')} new right ${one ? 'answer is' : 'answers are'} still refused and nobody works on ${one ? 'it' : 'them'}, the oldest since ${ge(oldest)}`
+    + (pile ? `. Besides, ${pile.toLocaleString('en-US')} old ${pile === 1 ? 'one' : 'ones'} from before 1 January 2027 ${pile === 1 ? 'is' : 'are'} left` : '');
   return [{ key: 'no-step:refused-answers', name: 'Answers players typed', level: 'orange', text, plain: text }];
 }
 

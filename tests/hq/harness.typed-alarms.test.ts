@@ -8,9 +8,12 @@ const windows = (five: number | null, week: number, resets = '2030-01-02T12:00:0
 
 describe('alarms about what players type', () => {
   it('says how many refused right answers nobody works on, and since when', () => {
-    expect(noStepAlarm({ waiting: 0, oldest: null }, ge)).toEqual([]);
-    expect(noStepAlarm({ waiting: 1, oldest: new Date('2030-01-01T00:00:00Z') }, ge)[0]!.text).toBe('Answers players typed: 1 right answer is still refused and nobody works on it, the oldest since 2030-01-01T00:00');
-    expect(noStepAlarm({ waiting: 1200, oldest: new Date('2030-01-01T00:00:00Z') }, ge)).toMatchObject([{ key: 'no-step:refused-answers', level: 'orange', text: expect.stringContaining('1,200 right answers are') }]);
+    const since = new Date('2030-01-01T00:00:00Z');
+    // The old pile alone raises nothing.
+    expect(noStepAlarm({ fresh: 0, oldest: null, pile: 1200 }, ge)).toEqual([]);
+    expect(noStepAlarm({ fresh: 1, oldest: since, pile: 0 }, ge)[0]!.text).toBe('Answers players typed: 1 new right answer is still refused and nobody works on it, the oldest since 2030-01-01T00:00');
+    expect(noStepAlarm({ fresh: 12, oldest: since, pile: 1200 }, ge)).toMatchObject([{ key: 'no-step:refused-answers', level: 'orange',
+      text: 'Answers players typed: 12 new right answers are still refused and nobody works on them, the oldest since 2030-01-01T00:00. Besides, 1,200 old ones from before 1 January 2027 are left' }]);
   });
 
   it('warns before the account of the live check is full, without its name', () => {

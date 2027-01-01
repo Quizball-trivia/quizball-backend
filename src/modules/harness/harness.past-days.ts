@@ -25,26 +25,32 @@ export async function alone<T>(game: string, work: (tx: Db) => Promise<T>): Prom
   })) as T | null;
 }
 
+/** Of a day: for each round, by its place in the day and then by whose they are, the accepted spellings the day itself has. */
+export type Spellings = Record<string, Record<string, string[]>>;
+interface LookAt { day: string; version: string; same: boolean; spellings: Spellings | null }
+
 /**
  * The days that are old enough and were not looked at as they are now, the newest first. Whatever changes a day gives its
  * row a new xmin, whoever wrote it and however long that took. `loaded` is the table with what a person loaded, and which
  * rows those are: with other ones another round may be a repeat. (The names and pieces of SQL are the callers' own.)
- * `same`: the day itself is as it was when it was last looked at; only what else there is has changed.
+ * `same`: the day itself is as it was when it was last looked at; only what else there is has changed. `spellings`: what
+ * lookedAt was given then. A day without them is looked at once more, so that they are known before somebody corrects it.
  */
-export async function daysToLookAt<T>(tx: Db, from: { game: string; table: string; columns: string; loaded: { table: string; where: string } }, today: string, most: number): Promise<Array<T & { day: string; version: string; same: boolean }>> {
-  return tx.unsafe<Array<T & { day: string; version: string; same: boolean }>>(`
+export async function daysToLookAt<T>(tx: Db, from: { game: string; table: string; columns: string; loaded: { table: string; where: string } }, today: string, most: number): Promise<Array<T & LookAt>> {
+  return tx.unsafe<Array<T & LookAt>>(`
     WITH l AS MATERIALIZED (SELECT concat_ws(':', ${RULES}, (SELECT concat_ws('.', count(*), sum(xmin::text::numeric)) FROM public.${from.loaded.table} WHERE game = $1 AND ${from.loaded.where})) AS loaded)
     SELECT d.day::text AS day, l.loaded || ':' || d.xmin AS version,
-           coalesce(split_part(p.version, ':', 1) = '${RULES}' AND split_part(p.version, ':', 3) = d.xmin::text, false) AS same, ${from.columns} FROM public.${from.table} d CROSS JOIN l
+           coalesce(split_part(p.version, ':', 3) = d.xmin::text, false) AS same, p.spellings, ${from.columns} FROM public.${from.table} d CROSS JOIN l
       LEFT JOIN harness.past_days p ON p.game = $1 AND p.day = d.day
-     WHERE d.day < $2::date - ${DAYS_AGO} AND p.version IS DISTINCT FROM l.loaded || ':' || d.xmin
-     ORDER BY d.day DESC LIMIT ${most}`, [from.game, today]) as unknown as Promise<Array<T & { day: string; version: string; same: boolean }>>;
+     WHERE d.day < $2::date - ${DAYS_AGO} AND (p.version IS DISTINCT FROM l.loaded || ':' || d.xmin OR p.spellings IS NULL)
+     ORDER BY d.day DESC LIMIT ${most}`, [from.game, today]) as unknown as Promise<Array<T & LookAt>>;
 }
 
-export async function lookedAt(tx: Db, game: string, days: ReadonlyArray<{ day: string; version: string }>): Promise<void> {
+export async function lookedAt(tx: Db, game: string, days: ReadonlyArray<{ day: string; version: string }>, spellings: Readonly<Record<string, Spellings>> = {}): Promise<void> {
   await tx`
-    INSERT INTO harness.past_days (game, day, version) SELECT ${game}, * FROM unnest(${days.map((d) => d.day)}::text[]::date[], ${days.map((d) => d.version)}::text[])
-    ON CONFLICT (game, day) DO UPDATE SET version = excluded.version, looked_at = now()`;
+    INSERT INTO harness.past_days (game, day, version, spellings)
+    SELECT ${game}, d.day::date, d.version, d.spellings FROM jsonb_to_recordset(${tx.json(days.map(({ day, version }) => ({ day, version, spellings: spellings[day] ?? {} })))}::jsonb) AS d(day text, version text, spellings jsonb)
+    ON CONFLICT (game, day) DO UPDATE SET version = excluded.version, spellings = excluded.spellings, looked_at = now()`;
 }
 
 /** What came in from a past day. `good`: read and called good, without a doubt, and nothing else speaks against it. `marks`: the titles of what was called bad in its place. */

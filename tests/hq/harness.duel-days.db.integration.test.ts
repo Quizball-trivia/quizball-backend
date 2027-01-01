@@ -8,6 +8,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.DUEL_DAYS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { duelDays } = await import('../../src/modules/harness/harness.duel-days.js');
+const { answerAdds } = await import('../../src/modules/harness/harness.answer-adds.js');
 const { duelPoolOverlap } = await import('../../src/modules/buscaminas/buscaminas.seed.js');
 const { duelRepo } = await import('../../src/modules/duel/duel.repo.js');
 const { roomRepo } = await import('../../src/modules/room/room.repo.js');
@@ -172,7 +173,7 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     expect(await duelDays.unread('pistas', 10)).toEqual(['pistas:d20261120-2']);
   });
 
-  it('a spelling added to a round stays when only the loaded rounds change, and goes when its day is corrected', async () => {
+  it('a spelling added to a round stays when only the loaded rounds change, and when its day is corrected', async () => {
     await pistasDay('2026-11-20', 1, ['Berko Tarn', 'Kelvo Umbrio']);
     await duelDays.bringIn(TODAY);
     const accepted = async () => (await db.sql<Array<{ a: string[] }>>`SELECT payload->'answer'->'accepted' AS a FROM duel_pool WHERE item_id = 'd20261120-1'`)[0]!.a;
@@ -206,7 +207,41 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
     await db.sql`UPDATE pistas_days SET rounds = ${db.sql.json(['Berko Tarn', 'Kelvo Umbrio'].map(who) as never)} WHERE day = '2026-11-20'`;
     await duelDays.bringIn(TODAY);
-    expect(await accepted()).toEqual(['berko tarn']);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
+    // Another footballer in his place takes none of them over.
+    await db.sql`UPDATE pistas_days SET rounds = ${db.sql.json(['Dorvo Lent', 'Kelvo Umbrio'].map(who) as never)} WHERE day = '2026-11-20'`;
+    await duelDays.bringIn(TODAY);
+    expect(await accepted()).toEqual(['dorvo lent']);
+  });
+
+  it('a list: what the Answer Tester added stays, what somebody took out of the day goes from the copy too', async () => {
+    const list = (aliases: Record<number, string[]>, left = 9) => ({ id: 'quill-cups', difficulty: 'easy', title: all('Quill cups'), hint: all('hint'),
+      answers: Array.from({ length: left }, (_, i) => ({ id: `a${i}`, display: name(`Vesper ${'abcdefghi'[i]}`), aliases: aliases[i] ?? [] })) });
+    const setDay = (content: unknown) => db.sql`INSERT INTO ultimo_days (day, number, content_version, categories) VALUES ('2026-11-20', 1, 1, ${db.sql.json([content] as never)}) ON CONFLICT (day) DO UPDATE SET categories = excluded.categories`;
+    const copy = async () => (await db.sql<Array<{ answers: Array<{ id: string; aliases: string[] }> }>>`SELECT payload->'answers' AS answers FROM duel_pool WHERE game = 'ultimo'`)[0]!.answers;
+    const of = async (id: string) => (await copy()).find((a) => a.id === id)?.aliases;
+    const add = (at: string, text: string) => answerAdds.write(db.sql as never, { table: 'duel_pool', key: 'quill-cups', at, added: [text] }, 'add');
+    try {
+      await setDay(list({ 1: ['vesp b', 'wrong one'] }));
+      expect(await duelDays.bringIn(TODAY)).toBe(1);
+      expect(await add('a1', 'vespr b')).toEqual(['vespr b']);
+      expect(await add('a8', 'vespr i')).toEqual(['vespr i']);
+      // A wrong spelling is taken out of the day: it goes, the added one stays.
+      await setDay(list({ 1: ['vesp b'] }));
+      await duelDays.bringIn(TODAY);
+      expect([await of('a1'), await of('a8')]).toEqual([['vesp b', 'vespr b'], ['vespr i']]);
+      // A wrong answer is taken out of the day: its added spelling goes with it.
+      await setDay(list({ 1: ['vesp b'] }, 8));
+      await duelDays.bringIn(TODAY);
+      expect([await of('a1'), await of('a8'), (await copy()).length]).toEqual([['vesp b', 'vespr b'], undefined, 8]);
+      // A day looked at before its spellings were written down is looked at once more, and then it is known what was added.
+      await db.sql`UPDATE harness.past_days SET spellings = NULL WHERE game = 'ultimo'`;
+      await duelDays.bringIn(TODAY);
+      expect((await db.sql`SELECT spellings->'0'->'a1' AS own FROM harness.past_days WHERE game = 'ultimo'`)[0]!.own).toEqual(['vesp b']);
+      expect(await of('a1')).toEqual(['vesp b', 'vespr b']);
+    } finally {
+      await db.sql`DELETE FROM ultimo_days WHERE day = '2026-11-20'`;
+    }
   });
 
   it('a corrected round is told apart from the others again, from both sides', async () => {

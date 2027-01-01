@@ -113,11 +113,6 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
   loop.enable();
   let majorCollections = 0, gcMs = 0;
   let heapAfterMajorGcMiB: number | null = null;
-  // Why a full clean-up began. V8 starts one when the heap has grown enough, or, however much room the heap has, when native
-  // memory (buffers, typed arrays) stands 64 MB above its lowest point since the last one. Both levels when marking began and
-  // after the clean-up tell which; the flag says that native memory asked before it ended.
-  const levels = () => { const now = getHeapStatistics(); return { heapMiB: Math.round(now.used_heap_size / 1048576), nativeMiB: Math.round(now.external_memory / 1048576) }; };
-  let majorGc: { began?: ReturnType<typeof levels>; ended?: ReturnType<typeof levels>; nativeAsked?: boolean } | null = null;
   let gc = 0,
     startup = 0,
     lastTimeouts = 0,
@@ -127,11 +122,8 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
     for (const entry of list.getEntries()) {
       gc = Math.max(gc, Math.round(entry.duration));
       gcMs += entry.duration;
-      const detail = (entry as { detail?: { kind: number; flags?: number } }).detail;
-      if (detail?.kind === constants.NODE_PERFORMANCE_GC_INCREMENTAL) majorGc = { ...majorGc, began: levels() };
-      if (detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) {
+      if ((entry as { detail?: { kind: number } }).detail?.kind === constants.NODE_PERFORMANCE_GC_MAJOR) {
         majorCollections++;
-        majorGc = { ...majorGc, ended: levels(), nativeAsked: Boolean((detail.flags ?? 0) & constants.NODE_PERFORMANCE_GC_FLAGS_ALL_EXTERNAL_MEMORY) };
         heapAfterMajorGcMiB = Math.round(getHeapStatistics().used_heap_size / 1048576);
       }
     }
@@ -195,7 +187,9 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
         httpP99Ms: sample.http, requests: sample.n, loopMaxMs: max, steal,
         thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
         heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
-        heapAfterMajorGcMiB, majorGc,
+        heapAfterMajorGcMiB,
+        // Buffers and typed arrays live outside the heap: 64 MB more of them than at their lowest since the last full
+        // clean-up and V8 starts the next one, however much room the heap has.
         nativeMiB: Math.round(heap.external_memory / 1048576),
         arrayBuffersMiB: Math.round(process.memoryUsage().arrayBuffers / 1048576),
         heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
@@ -204,7 +198,6 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
       lastSample = now;
       gcMs = majorCollections = 0;
       heapAfterMajorGcMiB = null;
-      majorGc = null;
       lastTimeouts = p.timeouts;
       loop.reset();
       http.reset();

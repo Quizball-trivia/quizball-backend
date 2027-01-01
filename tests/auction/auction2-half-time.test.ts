@@ -222,7 +222,7 @@ describe('auction 2.0 half-time in the knockouts', () => {
 });
 
 describe('auction 2.0 player types on file', () => {
-  const sql = readFileSync(new URL('../../supabase/migrations/20261231190000_auction_player_types.sql', import.meta.url), 'utf8');
+  const sql = readFileSync(new URL('../../supabase/migrations/20270101100000_auction_player_types.sql', import.meta.url), 'utf8');
 
   it('drafts only types that exist, each for a position it fits, once a player', () => {
     const rows = [...sql.matchAll(/^ {2}\('((?:[^']|'')+)', '([A-Z]+)', '([a-z_]+)'\)/gm)].map(([, name, position, type]) => ({ name, position: position as Auction2Position, type }));

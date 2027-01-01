@@ -185,12 +185,25 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     await duelDays.bringIn(TODAY);
     expect((await db.sql`SELECT twins FROM duel_pool WHERE item_id = 'd20261120-2'`)[0]!.twins).toEqual(['loaded-1']);
     expect(await accepted()).toEqual(['berko tarn', 'berco tarn']);
+    // Somebody adds one while the days are looked at: nothing is written over, and the next look takes it along.
+    await db.sql`UPDATE duel_pool SET updated_at = now() WHERE item_id = 'loaded-1'`;
+    const other = postgres(url!, { max: 1 });
+    await other.begin(async (tx) => {
+      await tx`UPDATE duel_pool SET payload = jsonb_set(payload, '{answer,accepted}', '["berko tarn", "berco tarn", "berko tam"]') WHERE item_id = 'd20261120-1'`;
+      const look = duelDays.bringIn(TODAY);
+      await vi.waitFor(async () => expect(await db.sql`SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).toHaveLength(1), { timeout: 5_000 });
+      return { look };
+    }).then(({ look }) => look);
+    await other.end();
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
+    await duelDays.bringIn(TODAY);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
     // Only spellings stay: every other word is the day's.
     await db.sql`UPDATE duel_pool SET payload = jsonb_set(payload, '{clues,0,text,en}', '"another clue"') WHERE item_id = 'd20261120-1'`;
     await db.sql`UPDATE duel_pool SET updated_at = now() WHERE item_id = 'loaded-1'`;
     await duelDays.bringIn(TODAY);
     expect((await db.sql`SELECT payload#>>'{clues,0,text,en}' AS clue FROM duel_pool WHERE item_id = 'd20261120-1'`)[0]!.clue).toBe('clue 0 en');
-    expect(await accepted()).toEqual(['berko tarn', 'berco tarn']);
+    expect(await accepted()).toEqual(['berko tarn', 'berco tarn', 'berko tam']);
     await db.sql`UPDATE pistas_days SET rounds = ${db.sql.json(['Berko Tarn', 'Kelvo Umbrio'].map(who) as never)} WHERE day = '2026-11-20'`;
     await duelDays.bringIn(TODAY);
     expect(await accepted()).toEqual(['berko tarn']);

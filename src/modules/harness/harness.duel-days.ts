@@ -175,12 +175,17 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
     SELECT game, item_id, difficulty, enabled, payload, '{}'::text[] AS tags, created_at, 1 AS total FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[])`;
   // A day that is as it was says nothing against a spelling added here since; a corrected one is taken as it is now.
   const same = days.filter((d) => d.same).map((d) => d.day);
-  const here = await tx<Array<{ at: string; payload: unknown }>>`SELECT day_part || '|' || item_id AS at, payload FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${same}::text[])`;
+  const stored = (lock: boolean) => tx<Array<{ at: string; payload: unknown }>>`
+    SELECT day_part || '|' || item_id AS at, payload FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${same}::text[]) ORDER BY item_id ${lock ? tx`FOR UPDATE` : tx``}`;
+  const added = (rows: Array<{ at: string; payload: unknown }>) => JSON.stringify(rows.map((r) => [r.at, spellings(game, r.payload)]));
+  const here = await stored(false);
   const rounds = await pastRounds(game, days, there, new Map(here.map((r) => [r.at, r.payload])));
   const [before, after] = [await wordsOf(had), await wordsOf(rounds.map((r) => asStored(game, r)))];
   // A change nobody reads, as one more accepted spelling, leaves a round where it is. With other words it is a new one.
   const gone = had.filter((r) => !after.has(r.item_id)).map((r) => r.item_id);
   const other = had.filter((r) => after.has(r.item_id) && after.get(r.item_id) !== before.get(r.item_id)).map((r) => r.item_id);
+  // Locked only now, because the look above takes long: what somebody added or took out meanwhile must not be written over.
+  if (added(await stored(true)) !== added(here)) throw new Error('a spelling was changed meanwhile: next time');
   await forget(tx, PLACE, [...gone, ...other].map((item_id) => id({ game, item_id })));
   if (gone.length > 0) await tx`DELETE FROM duel_pool WHERE game = ${game} AND day_part IS NOT NULL AND item_id = ANY(${gone}::text[])`;
   // Who asks the same as these is told anew, from their side.

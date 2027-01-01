@@ -89,6 +89,8 @@ export interface AuctionFootballer {
    * Unset: his line is laid out for him, as many players at home as possible.
    */
   placed?: { slotIndex: number; slot: import('./v2/auction2.positions.js').Auction2Position; penalty: number };
+  /** Auction 2.0: what kind of player he is (auction2.player-types.ts). Unset: all-round. */
+  playerType?: import('./v2/auction2.player-types.js').Auction2PlayerType | null;
   /** Auction 2.0: which version of the player this card is: at his peak, or as he is today. */
   version?: 'prime' | 'today' | null;
   /** Auction 2.0, for the last deal's clues; neither leaves the server. */

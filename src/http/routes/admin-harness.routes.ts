@@ -89,6 +89,7 @@ const router = Router();
 router.use(authMiddleware, requireRole('admin'));
 
 router.get('/overview', harnessController.overview);
+router.get('/online-now', harnessController.onlineNow);
 router.get('/games', harnessController.games);
 router.get('/games/changes', harnessController.gameChanges);
 router.post('/games/changes', validate({ body: createGameChangeBodySchema }), harnessController.createGameChange);

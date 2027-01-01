@@ -156,6 +156,23 @@ export async function changePlaces(tx: Db, game: string, table: string, a: strin
   await moved?.(a, b);
 }
 
+/** One stored day nobody has played goes where there is none, with all that is kept under its name. Runs under the same locks. */
+export async function moveDay(tx: Db, game: string, table: string, from: string, to: string, number: number, moved?: Moving['moved']): Promise<void> {
+  await tx.unsafe(`UPDATE public.${table} SET day = $2::date, number = $3 WHERE day = $1::date`, [from, to, number]);
+  await moveNotes(tx, game, from, to);
+  await moved?.(from, to);
+}
+
+/** Those of these stored days that were put right or made again and can still be undone: what they were before is written down under the day (harness.days.remake.ts), so they stay where they are. */
+export const canBeUndone = async (tx: Db, game: string, days: readonly string[]): Promise<string[]> =>
+  (await tx<Array<{ day: string }>>`SELECT DISTINCT day::text AS day FROM harness.replaced_days WHERE game = ${game} AND day = ANY(${tx.array([...days])}::date[]) AND undone_at IS NULL`).map((r) => r.day);
+
+/** What people did with these stored days: given to a wish, marked, or answers were tried there. `finds`: the game's name where its answers are kept. */
+export const heldBy = (tx: Db, game: string, days: readonly string[], finds: string = game) => tx<Array<{ day: string; why: string; item: string | null }>>`
+  SELECT day::text AS day, 'given to a wish' AS why, NULL AS item FROM harness.day_wish_days WHERE game = ${game} AND day = ANY(${tx.array([...days])}::date[])
+  UNION ALL SELECT left(item_id, 10), 'marked by the team', item_id FROM harness.content_marks WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ANY(${tx.array([...days])}::text[])
+  UNION ALL SELECT left(question_id, 10), 'answers were added to it', question_id FROM harness.answer_finds WHERE game = ${finds} AND state IN ('waiting', 'added') AND left(question_id, 10) = ANY(${tx.array([...days])}::text[])`;
+
 export interface Moving {
   /** Read again for each move: how the days stand now. */
   unfit?: () => Promise<Unfit>;
@@ -179,7 +196,9 @@ export async function bringForward(tx: Db, game: string, table: string, today: s
   await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
   // The days players open now are not locked.
   const stored = new Set((await tx.unsafe<Array<{ day: string }>>(`SELECT day::text AS day FROM public.${table} WHERE day >= $1::date ORDER BY day FOR UPDATE`, [addDays(today, FIRST_MOVE)])).map((r) => r.day));
-  for (const day of late) {
+  const fixed = new Set(await canBeUndone(tx, game, [...stored, ...late]));
+  for (const day of fixed) stored.delete(day);
+  for (const day of late.filter((d) => !fixed.has(d))) {
     const options = earlierDays(day, today, stored, new Set([...wished].filter((d) => d !== day)));
     const to = options.length ? bestDay(day, options, await unfit?.()) : undefined;
     if (!to) continue;

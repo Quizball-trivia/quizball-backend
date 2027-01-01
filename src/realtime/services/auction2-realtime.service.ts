@@ -55,6 +55,8 @@ import {
   markLeftReplay,
   reviseTournament,
   nextChangeMatchday,
+  nextHalfTime,
+  nextTalkMs,
   applyClockExpiry,
   applyDeal,
   applyForfeit,
@@ -264,10 +266,10 @@ function emitError(socket: QuizballSocket, error: unknown, context?: { action?: 
 }
 
 /** A team talk is still to close: the matches after it have to be played again when it does. */
-const revisionDue = (state: Auction2MatchState): boolean => nextChangeMatchday(state) !== null;
+const revisionDue = (state: Auction2MatchState): boolean => nextTalkMs(state) !== null;
 /** When the next talk closes, after the replay started. In the harness the talks close a few milliseconds apart, all inside the replay. */
 const changeWindowEndMs = (state: Auction2MatchState): number => (
-  FAST ? 20 * ((state.tournamentRevisions ?? 0) + 1) : auction2ChangeWindowMs(nextChangeMatchday(state) ?? auction2TimelineOf(state).changeAfterMatchday, state.transferWindow?.matchday ?? null, auction2TimelineOf(state)).closesMs
+  FAST ? 15 * ((state.tournamentRevisions ?? 0) + 1) : nextTalkMs(state)?.closesMs ?? 0
 );
 
 /** What the table should be told after a transition, read off the state it produced. */
@@ -511,7 +513,7 @@ function planLeagueEmotes(io: QuizballServer, state: Auction2MatchState): void {
     if (dueInMs < -LEAGUE_WORD_LATE_MS) return;
     const speak = async () => {
       const now = await auction2StateStore.load(matchId);
-      if (now?.phase !== 'tournament' || !leagueSeen(now, matchday, nextChangeMatchday(now)) || !(await claimBotMoment(matchId, `league-${matchday ?? 'final'}`))) return;
+      if (now?.phase !== 'tournament' || !leagueSeen(now, matchday, nextChangeMatchday(now)) || (matchday === null && nextHalfTime(now) === 'semi') || !(await claimBotMoment(matchId, `league-${matchday ?? 'final'}`))) return;
       await sayAsBot(io, now, (emotes) => botLeagueEmote(now, matchday, emotes));
     };
     setTimeout(() => void speak().catch((error: unknown) => botSilent(matchId, error)), Math.max(0, dueInMs)).unref?.();
@@ -932,6 +934,7 @@ export async function startAuction2MatchForHumans(
       seatCount,
       silentAuction: friendly ? friendly.silentAuction : true,
       lastDeal: config.AUCTION_LAST_DEAL_ENABLED,
+      chanceEngine: config.AUCTION_CHANCE_ENGINE_ENABLED,
       ...(friendly ? { hostUserId: friendly.hostUserId } : {}),
       // The harness plays on its own fast clock; a host's clock would slow it to real time.
       // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.

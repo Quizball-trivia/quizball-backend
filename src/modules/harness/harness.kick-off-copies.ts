@@ -7,6 +7,7 @@ import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categor
 import { ROOM_LOCALES } from '../room/room.types.js';
 import { sameNumber, warnThin } from './harness.content-care.js';
 import { holdMarks } from './harness.marks.js';
+import { gaveWay } from './harness.rounds.js';
 
 // Kick Off plays copies of the bank's questions. Every few minutes this round holds the live copies whose question or
 // whose own text moved against the bank, and once a night all of them, a page at a time. One server does a whole round.
@@ -201,7 +202,7 @@ async function page(now: Date, turn: string, swept: boolean): Promise<{ looked: 
     const tx = t as unknown as Db;
     await tx`SELECT set_config('lock_timeout', '5s', true), set_config('statement_timeout', '20s', true)`;
     const [lock] = await tx<Array<{ got: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtext('kick_off.copies')) AS got`;
-    if (!lock?.got) return null;
+    if (!lock?.got) { gaveWay(); return null; }
     // Held to the end: whoever switches it off waits for this page, and after that nothing moves.
     const mode = (await tx<Array<{ value: unknown }>>`SELECT value FROM harness.policies WHERE key = 'copies.mode' FOR UPDATE`)[0]?.value;
     if (mode !== 'dry' && mode !== 'on') return null;

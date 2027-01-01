@@ -145,6 +145,7 @@ async function seedTwinStub(): Promise<void> {
 
 async function buildVersions(): Promise<void> {
   const stamp = `${Date.now()}`;
+  Object.assign(m.builder.COPY_REST_MS, { least: 0, most: 0 });
   compatVersion = await m.builder.build(db, { label: `it-compat-${stamp}`, compatOnly: true, wordgameKa: false, allowProduction: false });
   const facts = mkdtempSync(join(tmpdir(), 'grid-judge-facts-'));
   writeFileSync(join(facts, 'facts.jsonl'), [

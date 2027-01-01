@@ -792,6 +792,9 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
   return versionId;
 }
 
+/** How long the copy of a version rests after each part, so that the live game gets the disk. The tests, with no game beside them, set both to 0. */
+export const COPY_REST_MS = { least: 1_000, most: 30_000 };
+
 /** Every table a version's answers are written in. */
 export const VERSION_TABLES = [
   'football_grid_criterion_bindings', 'football_grid_criterion_players', 'football_grid_judge_players', 'football_grid_judge_aliases',
@@ -1060,7 +1063,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
         return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} base WHERE judge_version_id = $2::uuid${range}${kept(3)}`, [version.id, base.id, ...values])).count;
       });
       // The live game reads from the same disk: a third of the time for the copy, the rest for the players.
-      if (parts) await new Promise((done) => { setTimeout(done, Math.min(30_000, Math.max(1_000, 2 * (Date.now() - began)))); });
+      if (parts) await new Promise((done) => { setTimeout(done, Math.min(COPY_REST_MS.most, Math.max(COPY_REST_MS.least, 2 * (Date.now() - began)))); });
     }
     const [there] = await sql.unsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${table} base WHERE judge_version_id = $1::uuid${kept(2)}`, [base.id, ...values]);
     if (copied !== there!.n) throw new Error(`${table}: ${copied} rows copied, ${there!.n} expected`);

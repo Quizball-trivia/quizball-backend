@@ -34,6 +34,8 @@ import {
   orderCell,
   factId,
   routeFact,
+  personProblem,
+  saidByPerson,
   takenBackRecords,
   teammateFactProblem,
   trophyFactMeetsAppearanceRule,
@@ -1000,7 +1002,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const takenBack = new Set(seconds.takenBack);
   if (!args.allowRetract) {
     // Only a person puts back what a person took away.
-    const kept = facts.filter((fact) => !takenBack.has(entry(fact)));
+    const kept = facts.filter((fact) => !takenBack.has(entry(fact)) || saidByPerson(fact));
     if (kept.length < facts.length) console.log(`Taken back before, left out: ${facts.length - kept.length} facts`);
     facts = kept;
   }
@@ -1014,7 +1016,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     if ((fact.family === 'trophy_award' || fact.criterion_key.startsWith('trophy:')) && !trophyFactMeetsAppearanceRule({ ...fact, family: 'trophy_award' }, new Set(args.appearanceOrigins ?? []))) throw new Error(`${factId(fact)}: a trophy fact needs evidence of an appearance in the winning campaign`);
     const teammateOf = fact.criterion_key.startsWith('teammate:') ? fact.criterion_key.slice('teammate:'.length) : null;
     if (teammateOf && canonical(teammateOf) === canonical(fact.player_id)) throw new Error(`${fact.player_id} cannot be his own teammate`);
-    const problem = teammateFactProblem(fact, familyOf.get(fact.criterion_key));
+    const problem = personProblem(fact) ?? teammateFactProblem(fact, familyOf.get(fact.criterion_key));
     if (problem) throw new Error(`${factId(fact)}: ${problem}`);
     if (!definitionOf.has(fact.criterion_key)) throw new Error(`${fact.criterion_key} is not bound in ${args.extend}`);
     if (!known.has(fact.player_id)) throw new Error(`${fact.player_id} is not a footballer of ${args.extend}`);

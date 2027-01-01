@@ -124,9 +124,14 @@ export function factId(fact: Pick<FactRecord, 'player_id' | 'criterion_key'>): s
   return createHash('sha256').update(`${fact.player_id}|${fact.criterion_key}`).digest('hex').slice(0, 24);
 }
 
+const PERSON_SAYS = /^a person in HQ said it is right, noted on \d{4}-\d{2}-\d{2}$/;
+const ofPerson = (fact: Pick<FactRecord, 'evidence'>) => (fact.evidence ?? []).filter(({ source }) => source === 'person');
+
 /** One source is enough, and a person who said in HQ that the answer is right is one (owner rule). */
-export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean =>
-  (fact.evidence ?? []).some(({ source, detail }) => source === 'person' && /^a person in HQ said it is right, noted on \d{4}-\d{2}-\d{2}$/.test(detail ?? ''));
+export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean => ofPerson(fact).some(({ detail }) => PERSON_SAYS.test(detail ?? ''));
+/** A person's word counts in its fixed words only: anything else under that name is somebody's note. Null when nothing is wrong. */
+export const personProblem = (fact: Pick<FactRecord, 'evidence'>): string | null =>
+  (ofPerson(fact).every(({ detail }) => PERSON_SAYS.test(detail ?? '')) ? null : "a person's word is taken in its fixed words only");
 
 /**
  * A trophy criterion on today's boards means an appearance in the winning campaign. A curated trophy fact counts for
@@ -154,7 +159,7 @@ export function teammateFactProblem(fact: FactRecord, boundFamily = fact.family)
   if (!signs.includes(true) && !fact.criterion_key.startsWith('teammate')) return null;
   if (signs.includes(false)) return `family ${fact.family} does not fit ${fact.criterion_key}`;
   if (fact.criterion_key === `teammate:${fact.player_id}`) return `${fact.player_id} cannot be his own teammate`;
-  return saidByPerson(fact) || (fact.evidence ?? []).some(({ detail }) => namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
+  return saidByPerson(fact) || (fact.evidence ?? []).some(({ source, detail }) => source !== 'person' && namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
 }
 
 /** Every record that is or was the footballer of a taken-back answer, by the identities of the answers in use (`before`)
@@ -207,7 +212,7 @@ export function routeFact(
 ): FactRouting {
   const definitionKey = definitionKeyByCriterionKey.get(fact.criterion_key);
   if (!definitionKey) return { kind: 'unknown-criterion' };
-  const problem = fact.op === 'retract' ? null : teammateFactProblem(fact, definitionKey.split('|')[0]);
+  const problem = fact.op === 'retract' ? null : personProblem(fact) ?? teammateFactProblem(fact, definitionKey.split('|')[0]);
   if (problem) return { kind: 'refused', reason: problem };
   if (fact.family === 'trophy_award' && !trophyFactMeetsAppearanceRule(fact, appearanceOrigins)) {
     return { kind: 'squad-rule', definition: definitionSpec('trophy_award', 'winning-squad', fact.criterion_key, 'in-winning-squad-that-season') };

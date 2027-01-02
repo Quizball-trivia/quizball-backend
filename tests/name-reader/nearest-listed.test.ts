@@ -1,0 +1,55 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { config } from '../../src/core/config.js';
+import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
+import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
+import { buildDirectory, judge, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
+
+// Invented clubs only: the repository is public.
+const club = (eid: string, name: string, fame: number, aliases: string[] = []): TenableEntity => ({ eid, name, known: name, fame, aliases, qualifier: null });
+const clubs = buildDirectory('club', 'rel', [
+  club('ma', 'Marvenalia', 80), club('do', 'Dostrova', 60), club('qu', 'Quellhaven FC', 60), club('tr', 'Trobizonpark', 70),
+  club('mi', 'Marvenilla', 50), club('sm', 'Trobizandarp', 5), club('br', 'Brundaveld', 90),
+]);
+const list = nameList(['Marvenalia', 'Dostrova', 'Quellhaven', 'Trobizonpark'].map((name) => ({ names: [name] })));
+const read = (text: string) => { const r = readName(list, text, null); return r.kind === 'one' ? r.index : null; };
+
+describe('the one club of a question a badly misspelt name is nearest to', () => {
+  const before = config.NAME_NEAREST_LISTED;
+  beforeEach(() => { config.NAME_NEAREST_LISTED = 'on'; installTeamNames('club', teamNamesOf(clubs)[0]!); });
+  afterEach(() => { config.NAME_NEAREST_LISTED = before; installTeamNames('club', null); });
+
+  it('is that club', () => {
+    expect(read('Trbizompork')).toBe(3);
+    expect(read('Dostorvaa')).toBe(1);
+  });
+  it('is nobody when switched off, and a slip the reader forgave before still counts', () => {
+    config.NAME_NEAREST_LISTED = 'off';
+    expect(read('Trbizompork')).toBeNull();
+    expect(read('Dostorva')).toBe(1);
+  });
+  it('is never another club, spelt right or nearer to it', () => {
+    expect(read('Marvenilla')).toBeNull();
+    expect(read('Trbizandarp')).toBeNull();
+    expect(read('Brundavedl')).toBeNull();
+  });
+  it('is not hidden by a little-known club as far off, and is not guessed from a short text or a country', () => {
+    expect(read('Trobizonparp')).toBe(3);
+    expect(read('Dos')).toBeNull();
+    expect(read('Norway')).toBeNull();
+  });
+  it('is not meant by a name with a word of another team in it', () => {
+    expect(read('Dostrovva Women')).toBeNull();
+    expect(read('Brunda Dostorvaa')).toBeNull();
+    const south = nameList(['South Vellmoria', 'Marvenalia', 'Dostrova'].map((name) => ({ names: [name] })));
+    installTeamNames('club', teamNamesOf(buildDirectory('club', 'rel2', [club('so', 'South Vellmoria', 80), club('ma', 'Marvenalia', 80), club('do', 'Dostrova', 60)]))[0]!);
+    const said = (text: string) => { const r = readName(south, text, null); return r.kind === 'one' ? r.index : null; };
+    expect(said('North Vellmoria')).toBeNull();
+    expect(said('Souht Velmorria')).toBe(0);
+  });
+  it('is read in Top 10 too, and never for a place that is found already', () => {
+    const slots = ['ma', 'do', 'qu', 'tr'];
+    expect(judge(clubs, slots, new Set(), 'Trbizompork')).toEqual({ kind: 'right', slot: 3, eid: 'tr' });
+    expect(judge(clubs, slots, new Set([3]), 'Trbizompork').kind).not.toBe('right');
+    expect(judge(clubs, slots, new Set(), 'Trbizandarp').kind).not.toBe('right');
+  });
+});

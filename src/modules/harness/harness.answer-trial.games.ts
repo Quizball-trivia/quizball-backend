@@ -1,3 +1,4 @@
+import { config } from '../../core/config.js';
 import { sql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { mergeLocalizedAcceptedAnswers } from '../../lib/localization.js';
@@ -160,7 +161,9 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
       kind: 'many', total: category.entries.length, answers: best.slice(0, 200).map((e) => `${nameOf(e.eid) ?? e.eid} (${e.value})`),
       ask: [category.title.en, category.note?.en, `The number is in ${UNIT[category.unit] ?? category.unit}, counted up to ${category.asOf}. A right answer is a footballer whose number is 1 or more.`].filter(Boolean).join('\n'),
       async judge(typed) {
-        const said = readDart(board, new Set(), D501.start, typed, null);
+        // A room reads the category's names ahead and then asks them too.
+        if (config.NAME_NEAREST_LISTED === 'on') await prepareBoard(directory, board.entries, () => [...board.entries.keys()]);
+        const said = readDart(config.NAME_NEAREST_LISTED === 'on' ? { ...board, solo: true } : board, new Set(), D501.start, typed, null);
         if (!said.free) return plain(said.value !== null, nameOf(said.eid), said.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${said.value}.`);
         if (said.verdict === 'uncovered') return { verdict: 'no_data', means: nameOf(said.eid), note: 'We have no complete numbers for him, so the game says it has no data. No dart is lost.' };
         await prepareBoard(directory, board.entries, () => [...board.entries.keys()]);

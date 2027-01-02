@@ -1,3 +1,4 @@
+import { config } from '../../core/config.js';
 import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
@@ -68,14 +69,14 @@ export interface Board {
   /** Footballers our source has complete numbers for: only they can be a miss. */
   coverage: ReadonlySet<string>;
   entries: Entries;
-  /** One player against the board. A room never says so: `knownInCategory` needs names that only this process may have loaded, and two servers must judge a dart alike. */
+  /** Its names are read, so a text nobody knows is read against the category too (`knownInCategory`). A room says so only then: a dart never waits for them. */
   solo?: true;
   /** Called when a text needs the category's names and they are not read yet: that takes a while, so a caller may want it done elsewhere. */
   unread?: () => never;
 }
 
 /** Bumped with Darts' own reading of shared names (on top of the shared judge version): gap contexts carry it. */
-export const DARTS_JUDGE_REVISION = 8;
+export const DARTS_JUDGE_REVISION = 9;
 
 /** A footballer the release holds twice is read by the record the category has, else by one with numbers. */
 const heldRecord = (board: Board, eid: string): string => {
@@ -327,7 +328,7 @@ function oneSurname(directory: Directory, text: string, holders: readonly string
  * The one footballer in the category a name in another script means, when that spelling is shared by footballers with
  * different Latin surnames ("Reina" and "Reyna" are spelt alike in Georgian). Owner call (2026-11-18), as for an exact
  * Latin name: exactly one holder is in the category, covered and not thrown yet, and the text (no Latin letter in it) is
- * the end of one of his own names of several words in that script, never only a lone alias tag. The others holding it are
+ * the end of one of his own names of several words in that script or the only name he has, never only a lone alias tag. The others holding it are
  * other readings of the spelling, outside the category; no other entry in it may be meant.
  */
 function homographInCategory(board: Board, used: ReadonlySet<string>, text: string): string | null {
@@ -340,7 +341,8 @@ function homographInCategory(board: Board, used: ReadonlySet<string>, text: stri
   const key = normalize(text);
   const own = script.entity(there[0]);
   if (!key || !own) return null;
-  const his = [own.name, own.known, ...own.aliases].map(normalize).some((name) => name.includes(' ') && endsWithWords(name, key));
+  // (Or the whole of the one name he has: "Sandero".)
+  const his = (config.NAME_NEAREST_LISTED === 'on' && normalize(own.name) === key) || [own.name, own.known, ...own.aliases].map(normalize).some((name) => name.includes(' ') && endsWithWords(name, key));
   return his && !meansAnotherEntry(board, text, there[0]) ? there[0] : null;
 }
 
@@ -454,8 +456,10 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
   const own = new Set([...words, ...words.map((_, i) => words.slice(i).join('')), compact(man.known)]);
   let distance = 1;
   while (distance < BOARD_MAX_SLIPS && ![...own].some((form) => withinEdits(key, form, distance))) distance += 1;
+  // As in the shared reader: he is in the category, so somebody as near is meant only when everybody knows him and far better.
+  const rival = config.NAME_NEAREST_LISTED === 'on' ? Math.max(NAME_RULES.household, man.fame * 2) : man.fame * DOMINANT_RATIO;
   return names.rivals(text, distance).some((other) => !own.has(other.form)
-    && (other.distance < distance || key.length < SLIP_MIN_LETTERS - 1 || (names.player?.(other.pid)?.fame ?? 0) >= man.fame * DOMINANT_RATIO));
+    && (other.distance < distance || key.length < SLIP_MIN_LETTERS - 1 || (names.player?.(other.pid)?.fame ?? 0) >= rival));
 }
 
 /**

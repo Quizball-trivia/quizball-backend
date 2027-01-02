@@ -4,9 +4,9 @@ import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../.
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { namedInPlace, nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
-import { normalizeAnswer } from '../name-reader/name-text.js';
+import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -16,7 +16,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 9;
+export const TENABLE_JUDGE_VERSION = 10;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -966,6 +966,20 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
 /** What a word is worth beside the team that goes by it: nearly as well known ("Dalvia" is Real or Atlético Dalvia). */
 const AS_KNOWN_RATIO = 0.95;
 const NAMES_A_STEP = 256;
+/** Every key once, by its length. */
+type Key = { key: string; letters: ReturnType<typeof lettersOf> };
+function* keysByLength(maps: ReadonlyArray<ReadonlyMap<string, unknown>>): Generator<void, Map<number, Key[]>> {
+  const out = new Map<number, Key[]>();
+  let read = 0;
+  for (const key of new Set(maps.flatMap((map) => [...map.keys()]))) {
+    if (++read % NAMES_A_STEP === 0) yield;
+    const same = out.get(key.length);
+    const made = { key, letters: lettersOf(key) };
+    if (same) same.push(made);
+    else out.set(key.length, [made]);
+  }
+  return out;
+}
 
 function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const names = new Map<string, string[]>();
@@ -1000,11 +1014,26 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     const exact = held.filter((eid) => called(eid, text));
     return exact.length > 0 ? exact : held;
   };
+  const byLength = yield* keysByLength([names, aliases]);
   return {
     holds: (text) => directory.namesakes(text).length > 0,
     all: (text) => [...(names.get(nameKey(text)) ?? []), ...(aliases.get(aliasKey(text)) ?? []), ...(aliases.get(nameKey(text)) ?? [])],
     of: (text) => { const held = named(text); return held.length > 0 ? held : known(text); },
     named,
+    fame,
+    near: (key, limit) => {
+      const letters = lettersOf(key);
+      const found = new Map<string, number>();
+      for (let n = key.length - limit; n <= key.length + limit; n += 1) {
+        for (const { key: other, letters: theirs } of byLength.get(n) ?? []) {
+          if (farApart(letters, theirs, limit * 2)) continue;
+          const distance = boundedTypoDistance(key, other, limit);
+          if (distance > limit) continue;
+          for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? [])]) if (distance < (found.get(eid) ?? Infinity)) found.set(eid, distance);
+        }
+      }
+      return [...found].map(([eid, distance]) => ({ eid, distance, fame: fame(eid) }));
+    },
     another: (text, own) => {
       const typed = teamWords(text);
       // Typed with the article of an alias ("La Dalvia") it is that team, not a word of any other.
@@ -1061,7 +1090,11 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
   }
   const teams = teamNamesOf(directory);
   // (A country is no word of a club's name either.)
-  return readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, [...teams, ...currentTeamNames()]);
+  const all = [...teams, ...currentTeamNames()];
+  const part = readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, all);
+  if (part !== null) return part;
+  const far = farTeam(held.list, text, teams, all);
+  return far !== null && !found.has(far) ? far : null;
 }
 
 /**

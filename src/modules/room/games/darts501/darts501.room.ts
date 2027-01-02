@@ -1,9 +1,12 @@
 import { randomInt } from 'node:crypto';
+import { config } from '../../../../core/config.js';
+import { logger } from '../../../../core/logger.js';
 import { dartsGap } from '../../../darts501/darts501.gaps.js';
 import { normalizeTyped } from '../../../footballers/footballers.text.js';
 import { asD501Locale, d501CategorySchema, internCategory } from '../../../darts501/darts501.content.js';
 import { darts501Coverage } from '../../../darts501/darts501.coverage.js';
 import { D501, entriesOf, readDart } from '../../../darts501/darts501.rules.js';
+import { prepareBoard } from '../../../tenable/tenable.identify.js';
 import { tenableDirectories } from '../../../tenable/tenable.directories.js';
 import { RoomContentUnavailable } from '../../../footballers/footballers.russian.js';
 import type { RoomEngine } from '../../room.engine.js';
@@ -11,6 +14,11 @@ import {
   afterOutage, applyCommand, darts501CommandSchema, darts501PackSchema, legRevealed, LEGS, seatsChanged, standings, startMatch, tick, viewOf,
   type Darts501Command, type Darts501Content, type Darts501State,
 } from './darts501.engine.js';
+
+/** In the background, in slices: nobody's dart waits for it. */
+const readNames = ({ directory, entries }: NonNullable<Darts501Content['boards']>[number]): void => {
+  if (config.NAME_NEAREST_LISTED === 'on') void prepareBoard(directory, entries, () => [...entries.keys()]).catch((err: unknown) => logger.warn({ err }, 'The names of a Darts category could not be read ahead'));
+};
 
 const TIERS = ['easy', 'medium', 'hard'] as const;
 
@@ -58,12 +66,15 @@ export const darts501RoomEngine: RoomEngine<Darts501Content, Darts501State, Dart
         return directory && coverage ? { directory, coverage, entries: entriesOf(category) } : null;
       });
       if (boards.some((b) => b === null)) throw new RoomContentUnavailable();
-      return { pack: content.pack, boards: boards as NonNullable<(typeof boards)[number]>[] };
+      const held = boards as NonNullable<(typeof boards)[number]>[];
+      held.forEach(readNames);
+      return { pack: content.pack, boards: held };
     }
     const boards = await Promise.all(content.pack.legs.map(async (category) => {
       const [directory, coverage] = await Promise.all([tenableDirectories.get('player', category.release), darts501Coverage.get(category.coverage)]);
       return { directory, coverage, entries: entriesOf(category) };
     }));
+    boards.forEach(readNames);
     return { pack: content.pack, boards };
   },
 

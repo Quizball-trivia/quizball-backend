@@ -12,6 +12,9 @@ export interface TeamNames {
   named(text: string): readonly string[];
   /** Whoever says it means another team than `own`: it is that one's whole name, or what a better known one goes by. */
   another(text: string, own: ReadonlySet<string>): boolean;
+  /** The teams with a name or alias at most `limit` slips from this key (no spaces), with how well known each is. */
+  near?(key: string, limit: number): Array<{ eid: string; distance: number; fame: number }>;
+  fame?(eid: string): number;
 }
 
 const words = (list: string): string[] => normalizeAnswer(list).split(' ');

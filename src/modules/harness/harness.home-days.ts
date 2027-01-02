@@ -31,7 +31,9 @@ const limitsOf = async (db: Db): Promise<{ floor: number; alarm: number; countri
   const rows = await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%'`;
   const value = new Map(rows.map((r) => [r.key, r.value]));
   const number = (key: 'floor' | 'alarm') => { const v = value.get(`local-content.${key}`); return typeof v === 'number' && v > 0 && v <= 120 ? Math.floor(v) : DEFAULTS[key]; };
-  return { floor: number('floor'), alarm: number('alarm'), countries: value.get('local-content.on') === true ? rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])) : [] };
+  // No more days than the floor are counted, so an alarm above it would ring for a full one too.
+  const floor = number('floor');
+  return { floor, alarm: Math.min(number('alarm'), floor), countries: value.get('local-content.on') === true ? rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])) : [] };
 };
 
 /** One game and country after another, so that no question of it is a long one. Writes nothing. */
@@ -56,7 +58,7 @@ async function count(now: Date, floor: number, countries: readonly string[]): Pr
         SELECT w.id, ARRAY(SELECT s.question_id::text FROM daily_challenge_served_questions s WHERE s.user_id = w.id AND s.question_id = ANY(${sql.array(ids)}::uuid[])
                      UNION SELECT s.question_id::text FROM harness.local_desk_served s WHERE s.user_id = w.id AND s.question_id = ANY(${sql.array(ids)}::uuid[])) AS had
           FROM unnest(${sql.array(who)}::uuid[]) AS w(id)` : [];
-      out.push({ game: stock.game, market, players: rows.length, days: fewestDays({ ...stock, market }, rows.map((r) => new Set(r.had)), floor, today) });
+      out.push({ game: stock.game, market, players: who.length, days: fewestDays({ ...stock, market }, rows.map((r) => new Set(r.had)), floor, today) });
     }
   }
   return out;

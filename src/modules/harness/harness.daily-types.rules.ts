@@ -466,14 +466,14 @@ const hex = (s: string) => createHash('sha256').update(s).digest('hex');
 /** Pure: the order things are shown in, its own for every question and try, so nobody learns from a place. */
 export const shuffled = (n: number, salt: string): number[] => Array.from({ length: n }, (_, i) => i).sort((a, b) => (hex(`${salt}:${a}`) < hex(`${salt}:${b}`) ? -1 : 1));
 
-/** Pure: the question without its answer. */
-export function blindAsk(d: TypeDraft, salt: string): J {
+/** Pure: the question without its answer. `mended`: its way was put right by another checker, so memory is not enough. */
+export function blindAsk(d: TypeDraft, salt: string, mended = false): J {
   const p = obj(d.payload);
   const texts = slotsOf(d);
   const game = TYPE_KINDS[d.kind].game;
   const lettered = (items: string[]) => Object.fromEntries(shuffled(items.length, salt).map((at, i) => [LETTERS[i], items[at]!]));
   switch (d.kind) {
-    case 'career_path': return { game, clubs: arr(p.clubs).map(en), question: 'Who is he? And is this every club of his senior career, loans included, in the order he played for them? It is "wrong" when one is missing, does not belong or stands in another place; still give his name then.' };
+    case 'career_path': return { game, clubs: arr(p.clubs).map(en), question: 'Who is he? And is this every club of his senior career, loans included, in the order he played for them? It is "wrong" when one is missing, does not belong or stands in another place; still give his name then.' + (mended ? ' Open a page with his whole career and hold every club against it, also when you know him well: here only "web" with that page counts.' : '') };
     case 'clue_chain': return { game, clues: arr(p.clues).map((c) => en(obj(c).content)) };
     case 'true_false': return { game, statement: texts[0]!.text.en };
     case 'put_in_order': return { game, task: texts[0]!.text.en, items: lettered(texts.slice(1).map((s) => s.text.en!)) };
@@ -694,8 +694,10 @@ export function claimsOf(d: TypeDraft, differs: Differs = NOTHING, mended = fals
   switch (d.kind) {
     case 'career_path': {
       const clubs = arr(p.clubs).map(en);
+      // He and every club, each once: a page that lacks one of them proves nothing.
+      const each = [...new Map(clubs.map((c) => [normalizeAnswer(c), [c, ...spelled(c)]])).values()];
       return { question: `Career path of ${who}: ${clubs.join(' → ')}`, claims: [
-        { about: 'order', ...(mended ? { must: [...him, ...clubs.map((c) => [c, ...spelled(c)])], need: clubs.length } : { must: him }), text: `${who} played senior football for these clubs in this order: ${clubs.join(' → ')}. (A return from a loan is a stay of its own only when he played for the club again. ${WHOLE_WAY})` },
+        { about: 'order', ...(mended ? { must: [...him, ...each], need: him.length + each.length } : { must: him }), text: `${who} played senior football for these clubs in this order: ${clubs.join(' → ')}. (A return from a loan is a stay of its own only when he played for the club again. ${WHOLE_WAY})` },
         { about: 'whole', must: him, text: `No other club of his senior career is missing there, loans included. (Youth teams, reserve teams, clubs he never played a match for and what he did after his last season do not count. ${WHOLE_WAY})` },
         ...called,
       ] };
@@ -867,14 +869,15 @@ export function readFacts(d: TypeDraft, differs: Differs, a: FactAnswer | null |
     const [order, whole] = [by('order')!, by('whole')!];
     const off = [order, whole].filter((c) => c.verdict === 'false');
     if (off.length && !mended) {
-      const ways = off.map((c) => (c.seen === true && c.url ? wayOf(c.is, arr(payload.clubs)) : null));
-      const way = ways.find((w) => w);
-      // Two ways that differ: nobody knows which is right.
+      const ways = off.map((c) => wayOf(c.is, arr(payload.clubs)));
+      const shown = off.filter((c) => c.seen === true && c.url);
+      const way = ways.find((w, i) => w && shown.includes(off[i]!));
+      // Two ways that differ: nobody knows which is right, whether their pages were seen or not.
       if (way && ways.every((w) => !w || w.map(en).join() === way.map(en).join())) {
         const next = { ...payload, clubs: way };
         const fault = shapeFaults({ ...d, payload: next })[0];
         if (fault) return { say: 'no', why: `Put right it does not fit the game: ${fault}` };
-        if (way.map(en).join() !== arr(payload.clubs).map(en).join()) return { say: 'go', with: { payload: next, mended: true, sources: off.map((c) => c.url!), changes: [`The way was ${arr(payload.clubs).map(en).join(' → ')}`] } };
+        if (way.map(en).join() !== arr(payload.clubs).map(en).join()) return { say: 'go', with: { payload: next, mended: true, sources: [...new Set(shown.map((c) => c.url!))], changes: [`The way was ${arr(payload.clubs).map(en).join(' → ')}`] } };
       }
     }
     if (!off.length && differs.path) return { say: 'no', why: `The checkers do not agree on his way: ${differs.path}` };
@@ -1104,7 +1107,7 @@ export function askFor(q: OnItsWay): J {
   const { draft, said } = q;
   switch (q.step) {
     case 'judge': return {};
-    case 'answer': return { ask: blindAsk(draft, saltOf(q)) };
+    case 'answer': return { ask: blindAsk(draft, saltOf(q), mendedBy(said) !== null) };
     case 'facts': {
       const { question, claims } = factsAsk(draft, differsOf(said), said.facts as FactAnswer | undefined, mendedBy(said) !== null);
       const doubts = [obj(said.judge).doubt, differsOf(said).path].filter((x) => typeof x === 'string' && x);

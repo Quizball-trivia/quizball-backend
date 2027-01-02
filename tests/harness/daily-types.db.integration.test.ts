@@ -209,6 +209,20 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       expect((await question(fresh.id)).status).toBe('published');
     });
 
+    it('one that came to nothing for no fault of its own is tried once more after a week, and not for ever', async () => {
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const mine = item(career()); await handIn(await orderOf(), [mine]);
+      const rows = async () => (await s()<J[]>`SELECT state FROM harness.type_drafts WHERE question_id = ${mine.id} ORDER BY created_at`).map((r) => r.state);
+      await dailyTypes.runDue(late());
+      const drop = (days: number) => s()`UPDATE harness.type_drafts SET state = 'dropped', job_id = NULL, updated_at = now() - make_interval(days => ${days}) WHERE question_id = ${mine.id}`;
+      await drop(6); await dailyTypes.runDue(late());
+      expect(await rows()).toEqual(['dropped']);
+      await drop(8); await dailyTypes.runDue(late());
+      expect(await rows()).toEqual(['dropped', 'judge']);
+      await drop(8); await dailyTypes.runDue(late());
+      expect(await rows()).toEqual(['dropped', 'dropped']);
+    });
+
     it('takes in only what was ordered, as drafts; with nothing to make it says why once, and is not asked again for a month', async () => {
       await lasts('careerPath', 'ge', 16); await refill.runDue(late());
       const order = await orderOf();
@@ -274,6 +288,10 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await question(id)).status).toBe('draft');
     const jobs = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`;
     expect(JSON.stringify(jobs)).toContain('ONLY FOR PLAYERS IN BRAZIL');
+    // No country after all: it is everybody's.
+    await s()`UPDATE harness.type_drafts SET said = said || '{"home": null}' WHERE question_id = ${id}`;
+    await dailyTypes.publish();
+    expect((await question(id)).status).toBe('published');
   });
 
   it('a kind switched off on its way waits where it stands, and the others in its call go on without it', async () => {

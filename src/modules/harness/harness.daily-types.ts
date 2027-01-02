@@ -212,7 +212,8 @@ async function takeOrdered(tx: Db): Promise<number> {
   const rows = await tx<Array<Stored & { id: string; kind: TypeKind; market: string; order: string }>>`
     SELECT q.id, q.type AS kind, q.prompt, q.explanation, q.category_id, q.difficulty, p.payload, o.market, o.id AS order
       FROM harness.refill_items i JOIN harness.refill_orders o ON o.id = i.order_id JOIN questions q ON q.id = i.question_id AND q.status = 'draft' AND q.visibility = 'local' JOIN question_payloads p ON p.question_id = q.id
-     WHERE q.type <> ALL(${off}::text[]) AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id) ORDER BY i.created_at, q.id LIMIT 40`;
+     WHERE q.type <> ALL(${off}::text[]) AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id
+             AND NOT (t.state = 'dropped' AND t.updated_at < now() - make_interval(days => ${REST_DAYS}) AND (SELECT count(*) FROM harness.type_drafts o WHERE o.question_id = q.id AND o.state = 'dropped') < ${MOST_DROPS})) ORDER BY i.created_at, q.id LIMIT 40`;
   if (rows.length === 0) return 0;
   const before = await beforeOf(tx, tx`(q.status = 'published' OR q.id IN (SELECT question_id FROM harness.type_drafts WHERE state = ANY(${OPEN}::text[]))) AND q.type = ANY(${[...new Set(rows.map((r) => r.kind))]}::text[])`);
   const pace = pacer(8);
@@ -482,7 +483,7 @@ export const dailyTypes = {
 
   /** Those that passed every step go into the game, each on its own. */
   async publish(): Promise<TypeKind[]> {
-    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND (NOT said ? 'home' OR (${await refillOn()} AND question_id IN (SELECT question_id FROM harness.refill_items))) AND kind = ANY(${await kindsOn()}::text[]) ORDER BY updated_at LIMIT 100`;
+    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND (coalesce(said ->> 'home', '') = '' OR (${await refillOn()} AND question_id IN (SELECT question_id FROM harness.refill_items))) AND kind = ANY(${await kindsOn()}::text[]) ORDER BY updated_at LIMIT 100`;
     const live: TypeKind[] = [];
     for (const { id } of ready) {
       // Two of them may ask the same, so they go in one after another, also with a second server at work.

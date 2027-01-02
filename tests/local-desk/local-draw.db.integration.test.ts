@@ -539,6 +539,10 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       await sql`UPDATE daily_home_items SET out_at = now() WHERE question_id = ${ids[19]!}`; await word(ids[18]!, 'careerPath', 'bad');
       await homeDays.runDue();
       expect((await counted())!.days_left).toBe(12);
+      // Nothing left at all: they played all the same.
+      await sql`UPDATE daily_home_items SET out_at = now()`;
+      await homeDays.runDue();
+      expect(await counted()).toMatchObject({ days_left: 0, days_players: 2 });
     });
 
     it('rings once for all that fell under the alarm together, in HQ alone, and again only after it was over it', async () => {
@@ -564,6 +568,14 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       await homeDays.runDue();
       expect(await says()).toHaveLength(3);
       expect(await sql`SELECT 1 FROM harness.events WHERE type = 'local_days' AND level <> 'info'`).toHaveLength(0);
+    });
+
+    it('with an alarm above the floor a full place is not under it', async () => {
+      await set('local-content.floor', 5); await set('local-content.alarm', 60);
+      for (let i = 0; i < 9; i += 1) await home('careerPath');
+      await allOn();
+      await homeDays.runDue();
+      expect(await counted()).toMatchObject({ days_left: 5, low: false });
     });
 
     it('a country that is switched off has no number', async () => {

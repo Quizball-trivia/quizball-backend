@@ -177,6 +177,43 @@ describe('auction 2.0 chance engine', () => {
 });
 
 describe('auction 2.0 tournament on the chance engine', () => {
+  it('gives the same results from squads it remembers as from squads read anew', () => {
+    // Red cards and managers who quit are worked out once a pairing and kept: what came before must not show in a later match.
+    const home = side('h', 88, '4-3-3'), away = side('a', 84, '4-4-2'), kept = quickMatches(home, away);
+    let sentOff = 0;
+    for (let index = 0; index < 1500; index++) {
+      const score = kept(rng(`kept-${index}`));
+      expect(score).toEqual(quickMatches(home, away)(rng(`kept-${index}`)));
+      sentOff += score[2].length;
+    }
+    expect(sentOff).toBeGreaterThan(100);
+
+    const seats = [squad('s1', 78), squad('s2', 92, '4-4-2', undefined, { forfeited: true }), squad('s3', 90, '3-5-2', undefined, { forfeited: true }), squad('s4', 85)];
+    const alone = new Map(seats.map((seat) => [seat.seatId, 0]));
+    for (let run = 0; run < 100; run++) {
+      const { championSeatId } = playTournament(seats, `kept|chances|${run}`, [], `kept|chances|${run}`, { computeOdds: false, computeStory: false, scoreOnly: true, chanceEngine: true });
+      alone.set(championSeatId, alone.get(championSeatId)! + 1);
+    }
+    expect(titleChances(seats, 'kept', 100, null, Infinity, true)).toEqual(Object.fromEntries(alone));
+  });
+
+  it('tells the replay that stands as fully as any other final', () => {
+    let replayed = 0;
+    for (let index = 0; index < 60; index++) {
+      // (Whoever quit plays as an academy eleven: only a side weaker than that has to replay.)
+      const seats = [squad('s1', 52), squad('s2', 94, '4-3-3', undefined, { forfeited: true }), squad('s3', 93, '4-4-2', undefined, { forfeited: true }), squad('s4', 92, '4-3-3', undefined, { forfeited: true })];
+      const played = playTournament(seats, `told-${index}`, [], `told-${index}`, { chanceEngine: true, halfTime: true });
+      const bare = playTournament(seats, `told-${index}`, [], `told-${index}`, { chanceEngine: true, halfTime: true, computeStory: false });
+      expect(played.final.winnerSeatId).toBe('s1');
+      expect([played.final.homeGoals, played.final.awayGoals, played.final.penalties]).toEqual([bare.final.homeGoals, bare.final.awayGoals, bare.final.penalties]);
+      expect(played.final.odds).toBeDefined();
+      expect(played.final.events?.length).toBeGreaterThan(0);
+      expect(played.final.goals).toHaveLength(played.final.homeGoals + played.final.awayGoals);
+      if (played.final.seed !== `told-${index}`) replayed++;
+    }
+    expect(replayed).toBeGreaterThan(0);
+  });
+
   const four = (ratings: number[]) => ratings.map((rating, index) => squad(`seat-${index + 1}`, rating));
   const seats = four([87, 85, 84, 82]);
   const all = (seed: string): Auction2Fixture[] => { const t = playTournament(seats, seed, [], seed, { computeOdds: false, chanceEngine: true }); return [...t.league, t.final]; };

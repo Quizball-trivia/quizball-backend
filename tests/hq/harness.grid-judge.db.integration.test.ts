@@ -20,7 +20,11 @@ const NIGHT = new Date('2099-02-01T22:00:00Z');
 describe.skipIf(!url)('whole Tic Tac Toe boards, read by two makers', { timeout: 60_000 }, () => {
   const release = randomUUID(), version = randomUUID();
   const clues = Array.from({ length: 6 }, (_, i) => ({ id: randomUUID(), definition: randomUUID(), label: `Moon Club ${i}` }));
-  const men = Array.from({ length: 5 }, (_, i) => ({ id: randomUUID(), name: `Invented Man ${i}`, rank: 50 - i }));
+  // By fame under either id, then by value, then by prime rating, then by name. The answer set's own rank says the opposite.
+  const men = [
+    { name: 'Abel Nobody' }, { name: 'Bo Nobody' }, { name: 'Cy Prime', prime: 90 }, { name: 'Di Dear', peak: 9_000_000 },
+    { name: 'Ed Known', wd: 'Q-moon-1', fame: 30, peak: 5 }, { name: 'Fay Known', fame: 30, peak: 70 }, { name: 'Zed Star', wd: 'Q-moon-2', fame: 80 },
+  ].map((m, i) => ({ wd: null, fame: null, peak: null, prime: null, ...m, id: randomUUID(), rank: -i }));
   let boards: string[] = [];
   const round = (now = NOON) => db.sql.begin((t) => judgeGrids(t as never, now));
   const turn = (key: string, on: boolean) => db.sql`UPDATE harness.policies SET value = ${db.sql.json(on)} WHERE key = ${key}`;
@@ -44,10 +48,15 @@ describe.skipIf(!url)('whole Tic Tac Toe boards, read by two makers', { timeout:
       await db.sql`INSERT INTO football_grid_criterion_bindings (judge_version_id, criterion_id, definition_id, status, reason) VALUES (${version}, ${c.id}, ${c.definition}, 'bound', 'test')`;
       for (const m of men) await db.sql`INSERT INTO football_grid_criterion_players (judge_version_id, definition_id, football_player_id, proof_ref) VALUES (${version}, ${c.definition}, ${m.id}, 'm:moon')`;
     }
+    await db.sql`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players) VALUES ('moon', ${'a'.repeat(64)}, 1, 3)`;
+    for (const m of men) {
+      await db.sql`INSERT INTO football_players (id, name, wikidata_id, transfermarkt_id, peak_value_eur, auction_prime_rating, data_quality_status) VALUES (${m.id}, ${m.name}, ${m.wd}, ${m.id.slice(0, 8)}, ${m.peak}, ${m.prime}, 'usable')`;
+      if (m.fame) await db.sql`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame, aliases) VALUES ('moon', ${m.wd ? `wd:${m.wd}` : m.id}, ${m.name}, ${m.name.toLowerCase()}, ${m.fame}, '{}')`;
+    }
     for (const m of men) await db.sql`INSERT INTO football_grid_judge_players (judge_version_id, football_player_id, name_en, name_ka, rank_score) VALUES (${version}, ${m.id}, ${m.name}, 'Moon', ${m.rank})`;
   });
   beforeEach(async () => {
-    for (const t of ['harness.jobs', 'harness.day_readings', 'harness.day_reads', 'harness.replaced_days', 'football_grid_content_quarantines', 'grid_daily_days', 'football_grid_board_certifications', 'football_grid_boards']) await db.sql.unsafe(`DELETE FROM ${t}`);
+    for (const t of ['harness.jobs', 'harness.day_readings', 'harness.day_reads', 'harness.replaced_days', 'football_grid_content_quarantines', 'grid_daily_days', 'football_grid_board_certifications', 'football_grid_board_difficulty', 'football_grid_boards']) await db.sql.unsafe(`DELETE FROM ${t}`);
     const ids = clues.map((c) => c.id);
     boards = (await db.sql<Array<{ id: string }>>`
       INSERT INTO football_grid_boards (release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
@@ -73,7 +82,32 @@ describe.skipIf(!url)('whole Tic Tac Toe boards, read by two makers', { timeout:
     expect(job!.input.items).toHaveLength(1);
     const squares = job!.input.items[0]!.text.split(' | ').slice(3);
     expect(squares).toHaveLength(9);
-    expect(squares[1]).toBe('Moon Club 0 × Moon Club 4: 5 count, best known Invented Man 0, Invented Man 1, Invented Man 2');
+    expect(squares[1]).toBe('Moon Club 0 × Moon Club 4: 7 count, best known Zed Star, Fay Known, Ed Known');
+  });
+
+  it('breaks ties by value, then by prime rating, then by name', async () => {
+    await day('2099-02-03', boards[0]!);
+    const stars = men.filter((m) => m.fame).map((m) => m.id);
+    const text = async () => { await db.sql`DELETE FROM harness.jobs`; await db.sql`DELETE FROM harness.day_readings`; await db.sql`DELETE FROM harness.day_reads`; await round(); return (await jobs())[0]!.input.items[0]!.text; };
+    await db.sql`DELETE FROM football_grid_criterion_players WHERE football_player_id = ANY(${stars}::uuid[])`;
+    try {
+      expect(await text()).toContain('4 count, best known Di Dear, Cy Prime, Abel Nobody');
+    } finally {
+      for (const c of clues) for (const id of stars) await db.sql`INSERT INTO football_grid_criterion_players (judge_version_id, definition_id, football_player_id, proof_ref) VALUES (${version}, ${c.definition}, ${id}, 'm:moon')`;
+    }
+  });
+
+  it('takes the share of a square by its number, and no board that is not bound to the answers in use', async () => {
+    await day('2099-02-03', boards[0]!);
+    const cells = [{ cell: 8, rate: 0.1 }, { cell: 1, rate: 0.82 }];
+    await db.sql`INSERT INTO football_grid_board_difficulty (board_id, answers, correct, predicted_rate, score, weakest_cell_index, weakest_cell_rate, basis, suggested, verdict, cells) VALUES (${boards[0]!}, 0, 0, 0.8, 0.8, 0, 0.5, 'predicted', 'easy', 'keep', ${db.sql.json(cells)})`;
+    await db.sql`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${version}`;
+    await round();
+    expect(await reads()).toEqual([]);
+    await db.sql`UPDATE football_grid_judge_versions SET status = 'active' WHERE id = ${version}`;
+    await round();
+    const squares = (await jobs())[0]!.input.items[0]!.text.split(' | ').slice(3);
+    expect([squares[0]!.includes('solved'), squares[1]!.endsWith('solved 82%'), squares[8]!.endsWith('solved 10%')]).toEqual([false, true, true]);
   });
 
   it('only looks: what both makers call bad is written down, and no day and no board changes', async () => {

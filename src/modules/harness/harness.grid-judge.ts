@@ -39,7 +39,7 @@ const bad = (v: Said) => v.verdict === 'weak' || !!v.doubt;
 
 /** What a reader gets: the nine squares, each with how many count and the best known of them. Nothing about another reader's word. */
 async function describe(tx: Db, id: string, edition: string): Promise<string | null> {
-  const [b] = await tx<Array<{ theme: string; difficulty: string; labels: string[]; cells: Array<{ rate?: number }> | null }>>`
+  const [b] = await tx<Array<{ theme: string; difficulty: string; labels: string[]; cells: Array<{ cell?: number; rate?: number }> | null }>>`
     SELECT b.theme, b.difficulty, d.cells,
            ARRAY(SELECT c.label_en FROM unnest(b.row_criteria || b.column_criteria) WITH ORDINALITY a(id, n) JOIN football_grid_criteria c ON c.id = a.id ORDER BY n) AS labels
       FROM football_grid_boards b LEFT JOIN football_grid_board_difficulty d ON d.board_id = b.id WHERE b.id = ${id}`;
@@ -52,15 +52,21 @@ async function describe(tx: Db, id: string, edition: string): Promise<string | n
         JOIN football_grid_criterion_bindings rb ON rb.judge_version_id = v.id AND rb.criterion_id = g.row_criteria[r.i + 1]
         JOIN football_grid_criterion_bindings cb ON cb.judge_version_id = v.id AND cb.criterion_id = g.column_criteria[c.i + 1]
        WHERE g.id = ${id})
-    SELECT cells.cell, count(*)::int AS n, (array_agg(p.name_en ORDER BY p.rank_score DESC, p.name_en))[1:${NAMES}::int] AS names
+    -- Known as in the word games: under his Wikidata id or his own record. The answer set's own rank_score tells nobody apart.
+    SELECT cells.cell, count(*)::int AS n,
+           (array_agg(p.name_en ORDER BY greatest(known.fame, 0) DESC, f.peak_value_eur DESC NULLS LAST, f.auction_prime_rating DESC NULLS LAST, p.name_en, p.football_player_id))[1:${NAMES}::int] AS names
       FROM cells CROSS JOIN v
       JOIN football_grid_criterion_players x ON x.judge_version_id = v.id AND x.definition_id = cells.a
       JOIN football_grid_criterion_players y ON y.judge_version_id = v.id AND y.definition_id = cells.b AND y.football_player_id = x.football_player_id
       JOIN football_grid_judge_players p ON p.judge_version_id = v.id AND p.football_player_id = x.football_player_id
+      JOIN football_players f ON f.id = x.football_player_id
+      LEFT JOIN LATERAL (SELECT max(w.fame) AS fame FROM wordgame_releases l JOIN wordgame_players w ON w.release_id = l.id AND w.pid IN ('wd:' || f.wikidata_id, f.id::text)) known ON true
      GROUP BY cells.cell`;
+  // Not bound to the answers in use: nobody could say anything of its squares.
+  if (squares.length === 0) return null;
   const held = new Map(squares.map((s) => [s.cell, s]));
   return [edition, b.theme, b.difficulty, ...Array.from({ length: 9 }, (_, i) => {
-    const [s, rate] = [held.get(i), b.cells?.[i]?.rate];
+    const [s, rate] = [held.get(i), b.cells?.find((c) => c.cell === i)?.rate];
     return `${b.labels[Math.floor(i / 3)]} × ${b.labels[3 + (i % 3)]}: ${s ? `${s.n} count, best known ${s.names.join(', ')}` : 'no names known'}${typeof rate === 'number' ? `, solved ${Math.round(rate * 100)}%` : ''}`;
   })].join(' | ');
 }
@@ -103,7 +109,7 @@ async function discover(tx: Db, now: Date): Promise<void> {
       SELECT day, '' AS market, board->>'boardId' AS id FROM grid_daily_days WHERE NOT jsonb_exists(board, 'reserved')
       UNION ALL SELECT day, market, content->>'boardId' FROM daily_country_days WHERE game = 'grid-daily' AND out_at IS NULL AND NOT jsonb_exists(content, 'reserved')) d
       JOIN football_grid_boards b ON b.id::text = d.id
-     WHERE d.day > ${releaseDay(now)}::date + 1 AND ${unread} ORDER BY d.day, d.market LIMIT ${2 * BATCH}`);
+     WHERE d.day > ${releaseDay(now)}::date + 1 AND ${unread} ORDER BY d.day, d.market LIMIT ${BATCH}`);
   if (local.getUTCHours() >= 6) return;
   if ((await tx`SELECT 1 FROM harness.day_reads WHERE starts_with(game, ${ROW}) AND day = ${night} AND parts->0->>'edition' = 'Online' LIMIT 1`).length) return;
   await add(await tx<Array<{ id: string; checksum: string; edition: string }>>`

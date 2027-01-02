@@ -142,10 +142,10 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
   });
 
   // What the ledger does after the readers judged a handed-over answer: it links the report to its verdict.
-  const verdictFor = async (attemptId: string, verdict: string, reason: string, state = 'found') => {
+  const verdictFor = async (attemptId: string, verdict: string, reason: string, state = 'found', owner = '', stateBy: string | null = null) => {
     const id = randomUUID().replace(/-/g, '').slice(0, 24);
-    await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state)
-      VALUES (${id}, current_date, 'tic-tac-toe', 'Moon League × Forward', 'Pim Dovarel', 1, ${verdict}, ${reason}, '', '', '', ${state})`;
+    await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state, state_by)
+      VALUES (${id}, current_date, 'tic-tac-toe', 'Moon League × Forward', 'Pim Dovarel', 1, ${verdict}, ${reason}, '', '', ${owner}, ${state}, ${stateBy})`;
     await db.sql`UPDATE game_reports SET refusal_pair_id = ${id} WHERE source_ref = ${`attempt:${attemptId}`}`;
   };
   const handed = async () => db.sql<Array<Record<string, any>>>`SELECT * FROM game_reports WHERE source_ref LIKE 'attempt:%'`;
@@ -194,6 +194,28 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await verdictFor(two, 'right', 'He played there in 2031.');
     await step();
     expect((await rowOf('football-grid', 'boards', `${board}:2`)).said).toMatch(/^You were right: He played there in 2031\./);
+  });
+
+  it('nobody can say which man was meant ends as unclear only by the readers\' fixed word, never by a person\'s rejection or a question back', async () => {
+    const [{ id }] = await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell', typed: 'Pim' });
+    await ttt(2); await step();
+    const unpair = () => db.sql`UPDATE game_reports SET refusal_pair_id = NULL WHERE source_ref LIKE 'attempt:%'`;
+    // The game asked which man; a person rejected it; a rejection with no fixed word: nothing closes.
+    await verdictFor(id, 'unsure', 'The game does not refuse it: it asks which man.', 'rejected', 'asks');
+    expect(await step()).toMatchObject({ closed: 0 });
+    await unpair(); await verdictFor(id, 'unsure', 'Nobody can say which man is meant.', 'rejected', 'unclear', 'Moon Tato');
+    expect(await step()).toMatchObject({ closed: 0 });
+    await unpair(); await verdictFor(id, 'unsure', 'Nobody can say which man is meant.', 'rejected');
+    expect(await step()).toMatchObject({ closed: 0 });
+    // Readers who disagree hold it for a person, whatever the word.
+    await unpair(); await verdictFor(id, 'unsure', 'The readers disagree.', 'held', 'unclear');
+    expect(await step()).toMatchObject({ closed: 0 });
+    await unpair(); await verdictFor(id, 'unsure', 'Nobody can say which man is meant: several share the name.', 'rejected', 'unclear');
+    expect(await step()).toMatchObject({ closed: 1 });
+    const row = await rowOf('football-grid', 'boards', `${board}:2`);
+    expect(row).toMatchObject({ state: 'fine', decided_by: 'rule:reader-unclear' });
+    expect(row.said).toBe('Nobody can say which player: only a first name, or too unclear: nobody can say which footballer was meant. Closed by rule reader-unclear');
+    expect(await openOf(`${board}:2`)).toBe(0);
   });
 
   it('the reporter\'s own "my answer was right" of the same answer stands for it: nothing is handed over twice, and its verdict ends the report', async () => {

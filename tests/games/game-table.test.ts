@@ -114,7 +114,8 @@ function idle(row: Row, key: DutyKey, id: string): string | null {
 const TAKES_FROM: Readonly<Record<string, string>> = { aproximado: 'zone-match', orshabatoba: 'party-quiz' };
 /** What the agents do in the makers that work for it. */
 const stepsFor = (row: Row) => [...routesOf(row), ...(ROUTES[TAKES_FROM[row.ids.hq ?? ''] ?? '']?.routes ?? [])]
-  .flatMap((r) => MAKERS.find((m) => m.key === r.maker)?.steps ?? []).filter((s) => !s.games || s.games.includes(row.ids.hq ?? ''));
+  .flatMap((r) => MAKERS.find((m) => m.key === r.maker)?.steps ?? []).filter((s) => !s.games || s.games.includes(row.ids.hq ?? ''))
+  .filter((s) => !s.kinds.includes('day_judge') || handedToJudge(row.ids.hq ?? ''));
 const worksFor = (row: Row, agent: string): boolean => stepsFor(row).some((s) => s.agent === agent || s.with?.includes(agent));
 const WRITES = ['make', 'content_write', 'round_write', 'goal_draw'];
 const writersOf = (row: Row): string[] => stepsFor(row).filter((s) => s.kinds.some((k) => WRITES.includes(k))).map((s) => s.agent);
@@ -134,19 +135,24 @@ const A_NAME = /^(?:export )?(?:async )?(?:function |const )?([A-Za-z_]\w*)\(?$/
 /** So short a piece of code says nothing. */
 const LEAST_CODE = 12;
 
-/** `file#text`: null when the file has, outside its comments, the function or constant that is named, or the piece of code that is quoted. */
+/**
+ * `file#text`: null when the file has, outside its comments, the function or constant that is named, or the piece of code that is quoted.
+ * What this does not prove: a quoted piece of code is only looked for, not understood (`return null;` with twelve letters would pass),
+ * and no check shows that what is named really does the duty.
+ */
 function notIn(at: string, read?: ReadFn): string | null {
   const hash = at.indexOf('#');
   const [file, text] = hash >= 0 ? [at.slice(0, hash), at.slice(hash + 1)] : [at, ''];
   if (!hasCodeText(file, text, read)) return `“${text}” is not in ${file}`;
   const name = A_NAME.exec(text)?.[1];
-  if (name) return namesThere(file, name, read) ? null : `${file} has nothing called “${name}” that is declared, taken in or called`;
+  if (name) return namesThere(file, name, read) ? null : `${file} declares and takes in no function or constant “${name}”`;
   return text.length >= LEAST_CODE ? null : `“${text}” is too little code to mean anything`;
 }
 
 /**
  * Duties nobody has to do, or a person does: no code can check that, so each is written down here as well. A new one fails until
- * somebody adds it, and its reason stands in its row of the table.
+ * somebody adds it, and its reason stands in its row of the table. Not the games of new-games.ts: theirs follow from what each
+ * declares about itself there (`typed`, `clocked`).
  */
 const EXCUSED = [
   'auction.sense', 'auction.typed', 'closest-wins.typed', 'codenames.typed', 'connections.typed', 'daily-tic-tac-toe.stuck', 'draft.languages', 'draft.sense', 'draft.typed',
@@ -155,7 +161,7 @@ const EXCUSED = [
   'tic-tac-toe.refill', 'what-minute.typed',
 ];
 const excused = (rows: readonly Row[]): string[] =>
-  rows.flatMap((r) => Object.entries(r.duties ?? {}).flatMap(([key, d]: [string, Duty]) => (d.by === 'nobody' || d.by === 'person' ? [`${r.key}.${key}`] : []))).sort();
+  rows.filter((r) => !(newGameKeys as readonly string[]).includes(r.key)).flatMap((r) => Object.entries(r.duties ?? {}).flatMap(([key, d]: [string, Duty]) => (d.by === 'nobody' || d.by === 'person' ? [`${r.key}.${key}`] : []))).sort();
 
 /** `file#title`: parses a test reference, or returns an error sentence if malformed. */
 function parseTestRef(ref: string): FactsTestRef | string {
@@ -316,12 +322,21 @@ describe('the table of games', () => {
 
   it('lets nobody, or a person, stand for a duty only where it is written down here', () => {
     expect(excused(gameRows())).toEqual(EXCUSED);
-    expect(excused([moonBall({ alarm: { by: 'nobody', because: 'it is small' } })])).toContain('moon-ball.alarm');
+    expect(excused([{ ...moonBall({ alarm: { by: 'nobody', because: 'it is small' } }), key: 'comet-ball' }])).toContain('comet-ball.alarm');
   });
 
   it('does not take a game’s name on HQ’s map for somebody reading it', () => {
     const map = [{ steps: [{ kinds: ['day_judge'], games: ['grid-daily', 'tenable', 'codenames'] }] }];
     expect(['grid-daily', 'tenable', 'codenames', 'buscaminas'].map((game) => readOnMap(map, game))).toEqual([false, true, true, false]);
+    // Nor by naming the Day Judge in the row.
+    const games = MAKERS.find((m) => m.key === 'draw')!.steps[0]!.games!;
+    const daily = gameRows().find((r) => r.key === 'daily-tic-tac-toe')!;
+    games.push('grid-daily');
+    try {
+      expect(troubles({ ...daily, duties: { ...daily.duties, sense: { by: 'agents', agents: ['day-judge'] } } as Row['duties'] }, OPEN, undefined, EXECUTED_FACTS).join()).toContain('“day-judge” does no work for it');
+    } finally {
+      games.pop();
+    }
   });
 
   it('counts everything that is played', () => {
@@ -392,9 +407,9 @@ describe('what it says about a game that was forgotten', () => {
     expect(fakePlace('// export function checkLanguages() {}')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('/* export function checkLanguages() {} */')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('export function checkLanguages() {}')).toBe('');
-    expect(fakePlace('export const a = 1; log("checkLanguages");')).toContain('has nothing called “checkLanguages”');
-    for (const text of ['export', 'const', 'a = 1']) {
-      expect(troubles(moonBall({ languages: { by: 'place', at: `src/fake.ts#${text}` } }), OPEN, readWith('src/fake.ts', 'export const a = 1;'), EXECUTED_FACTS), text).toHaveLength(1);
+    expect(fakePlace('export const a = 1; log("checkLanguages");')).toContain('no function or constant “checkLanguages”');
+    for (const text of ['export', 'const', 'a = 1', 'length']) {
+      expect(troubles(moonBall({ languages: { by: 'place', at: `src/fake.ts#${text}` } }), OPEN, readWith('src/fake.ts', 'export const a = [1].length;'), EXECUTED_FACTS), text).toHaveLength(1);
     }
 
     // Planted bypass tests executed live in Vitest with require-assertions.setup.ts

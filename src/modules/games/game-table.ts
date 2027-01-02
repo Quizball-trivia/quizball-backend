@@ -91,7 +91,7 @@ export interface GameRow {
   duties?: Duties;
 }
 
-const ROOM = place('src/realtime/services/room-realtime.service.ts#dueMatches');
+const ROOM = place('src/realtime/services/room-realtime.service.ts#startRecovery');
 const ALONE = notNeeded('it is played alone, so nobody waits');
 const ATTEMPT = place('src/modules/daily-challenges/verified/attempt.service.ts#startDailyAttemptSweeper');
 /** A bad stored day is made again, and its old self kept. */

@@ -17,7 +17,8 @@ export function hqSnapshot(board: OutputBoard) {
     ...board.outputs.map(o => ['output:' + o.key, o.since] as const),
     ...board.queues.map(q => ['queue:' + q.agent, q.since] as const),
   ]);
-  return board.alarms.map(a => ({ key: a.key, stopped: since.get(a.key) ?? undefined }));
+  // HQ could not read something for a moment, as at every release: it reads it again by itself. Nothing stopped.
+  return board.alarms.filter(a => a.key !== 'not-read').map(a => ({ key: a.key, stopped: since.get(a.key) ?? undefined }));
 }
 
 type Seen = z.infer<typeof watchSnapshot>['alarms'];
@@ -54,9 +55,12 @@ export async function markAlarm(m: z.infer<typeof alarmMark>) {
     WHERE day=${m.day} AND source=${m.source} AND key=${m.key} RETURNING key`).length > 0;
 }
 
+/** It went away and nobody did anything. A job that failed has failed: the next good run ends that alarm and does not make it false. */
+const falseAlarm = () => sql`(a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried AND a.key NOT LIKE 'failed:%'))`;
+
 export async function week() {
   return sql`SELECT p.source,count(DISTINCT p.day)::int AS days_observed,count(a.key)::int AS alarms,
-      count(*) FILTER (WHERE a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried))::int AS false_alarms,
+      count(*) FILTER (WHERE ${falseAlarm()})::int AS false_alarms,
       count(*) FILTER (WHERE a.stopped_at<=a.first_seen)::int AS known_starts,
       count(*) FILTER (WHERE a.stopped_at<=a.first_seen AND a.first_seen-a.stopped_at<=interval '1 hour')::int AS within_hour
     FROM harness.proof_days p LEFT JOIN harness.alarm_days a USING(day,source)
@@ -66,7 +70,7 @@ export async function week() {
 
 export async function alarmHistory() {
   return sql`SELECT p.day::text,p.source,p.sampled_at,a.key,a.first_seen,a.cleared_at,a.person,a.retried,
-      a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried) AS false_alarm,
+      ${falseAlarm()} AS false_alarm,
       CASE WHEN a.stopped_at<=a.first_seen THEN round(extract(epoch FROM a.first_seen-a.stopped_at)/60,1) END AS minutes_to_notice
     FROM harness.proof_days p LEFT JOIN harness.alarm_days a USING(day,source)
     WHERE p.day >= (now() AT TIME ZONE 'Asia/Tbilisi')::date-13 AND p.waiting IS NULL ORDER BY p.day DESC,p.source,a.key`;

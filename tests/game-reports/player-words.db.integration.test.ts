@@ -953,6 +953,49 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     }
   });
 
+  it('uses spare places oldest first, including a missed report, and still needs both readers', async () => {
+    await policy('reports.words.reports_per_day', 0);
+    await says('Unlucky again');
+    await night();
+    await db.sql`UPDATE game_reports SET created_at = now() - interval '26 hours', read_at = now() - interval '25 hours'`;
+    await day();
+    expect(await complaints()).toMatchObject([{ class: 'unread' }]);
+    await policy('reports.words.reports_per_day', 1);
+    await day();
+    expect(await readings()).toHaveLength(0);
+    await policy('reports.words.retry', true);
+    try {
+      await says('That was close', {}, 'rep-pw1');
+      await db.sql`UPDATE game_reports SET created_at = now() - interval '25 hours' WHERE read_at IS NULL`;
+      await day();
+      expect(await readings()).toMatchObject([{ item_id: dato.itemId }]);
+      await answer({ class: 'not_about_content' });
+      await day();
+      expect((await items())[0]!.state).not.toBe('fine');
+      await answer({ class: 'not_about_content' });
+      await day();
+      expect((await items())[0]!.state).toBe('fine');
+      expect(await readings()).toHaveLength(2);
+    } finally { await policy('reports.words.retry', false); }
+  });
+
+  it('does not keep retrying a failed reader or remove the human fallback', async () => {
+    await policy('reports.words.retry', true);
+    try {
+      await says('Bad luck');
+      await day();
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await db.sql`UPDATE harness.report_words SET status = 'cancelled', input = '{}', finished_at = now() WHERE status = 'queued'`;
+        await day();
+        expect(await readings()).toHaveLength(attempt);
+        await db.sql`UPDATE harness.report_words SET created_at = now() - interval '2 days'`;
+        await day();
+      }
+      expect(await readings()).toHaveLength(2);
+      expect(await complaints()).toMatchObject([{ class: 'unread', route: 'person' }]);
+    } finally { await policy('reports.words.retry', false); }
+  });
+
   it('with no worker that can read: it waits by day, goes to a person at night, and is read after all when there is one', async () => {
     await db.sql`UPDATE harness.worker_skills SET seen_at = now() - interval '2 hours' WHERE skill = 'report_words:2'`;
     await says('he was only lucky');

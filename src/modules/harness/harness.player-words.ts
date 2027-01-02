@@ -75,10 +75,15 @@ export function packetOf(texts: ReadonlyArray<{ report: string; text: string }>,
 
 interface Written extends WordItem { id: string; kind: ReportKind; comment: string; place: string; context: string }
 /** Written reports nobody has read, from the time on from which words are read: not what a person has answered. */
-const UNREAD = (tx: Db, since: Date | null) => tx`
+const UNREAD = (tx: Db, since: Date | null, retry = false) => tx`
   FROM harness.report_items i JOIN game_reports r ON r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, 'none') = i.shelf
  WHERE r.kind <> 'answer_right' AND r.comment IS NOT NULL AND r.read_at IS NOT NULL AND r.created_at >= ${since}::timestamptz AND ${uncovered(tx)}
-   AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)`;
+   AND (NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.n > 0)
+     ${retry ? tx`OR (i.state = 'person' AND i.decided_by IS NULL AND r.kind = 'other'
+       AND EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.class = 'unread' AND c.route = 'person' AND c.closed_at IS NULL)
+       AND NOT EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.report_id = r.id AND c.class <> 'unread')
+       AND (SELECT count(*) < 2 AND coalesce(max(w.created_at) < ${TODAY(tx)}, true)
+              FROM harness.report_words w WHERE w.reader = 'first' AND r.id = ANY(w.reports)))` : tx``})`;
 const ON_ITS_WAY = (tx: Db, reader: 'first' | 'second') => tx`SELECT 1 FROM harness.report_words w WHERE w.reader = ${reader} AND w.taken_at IS NULL AND r.id = ANY (w.reports)`;
 
 const TODAY = (tx: Db) => tx`date_trunc('day', now() AT TIME ZONE 'Asia/Tbilisi') AT TIME ZONE 'Asia/Tbilisi'`;
@@ -122,16 +127,23 @@ export async function askReaders(tx: Db, since: Date | null, itemOf: ItemOf): Pr
      WHERE c.route = 'second' AND c.closed_at IS NULL AND r.comment IS NOT NULL AND NOT EXISTS (${ON_ITS_WAY(tx, 'second')}) ORDER BY today DESC, c.created_at, c.id LIMIT ${room}`;
   let places = Math.max(0, now!.places);
   const seconds = await order(tx, alone.filter((w) => w.today || places-- > 0).map((w) => ({ maker: w.maker, texts: [w] })), itemOf);
-  const [rest] = await tx<Array<{ places: number }>>`SELECT (${numberOf(tx, 'reports_per_day')} - ${GIVEN(tx, 'any')})::int AS places`;
+  const [rest] = await tx<Array<{ places: number; retry: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.words.retry' AND value = 'true'::jsonb) AS retry, (${numberOf(tx, 'reports_per_day')} - ${GIVEN(tx, 'any')})::int AS places`;
   if (rest!.places <= 0 || seconds >= room) return seconds;
-  // Whatever is open first, then the rest.
+  // First protect reports still within their first day, oldest first. Use remaining places for the backlog.
+  const retry = rest!.retry;
   const fresh = await tx<Written[]>`
-    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx, since)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
+    SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx, since, retry)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
        AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.reader = 'first' AND w.taken_at IS NULL)
-     ORDER BY CASE i.state WHEN 'waiting' THEN 0 WHEN 'asked' THEN 1 WHEN 'person' THEN 2 ELSE 3 END, r.created_at DESC, r.id LIMIT ${Math.min(ASKED_AT_ONCE * TEXTS, rest!.places)}`;
+     ORDER BY ${retry ? tx`(r.created_at < now() - interval '24 hours'), r.created_at ASC` : tx`CASE i.state WHEN 'waiting' THEN 0 WHEN 'asked' THEN 1 WHEN 'person' THEN 2 ELSE 3 END, r.created_at DESC`}, r.id
+     LIMIT ${Math.min(ASKED_AT_ONCE * TEXTS, rest!.places)} ${retry ? tx`FOR UPDATE OF i SKIP LOCKED` : tx``}`;
   const packets = new Map<string, Written[]>();
   for (const w of fresh) { const key = `${w.game}|${w.shelf}|${w.item_id}`; packets.set(key, [...(packets.get(key) ?? []), w]); }
-  return seconds + await order(tx, [...packets.values()].slice(0, room - seconds).map((texts) => ({ maker: null, texts: texts.slice(0, TEXTS) })), itemOf);
+  const wanted = [...packets.values()].slice(0, room - seconds).map((texts) => ({ maker: null, texts: texts.slice(0, TEXTS) }));
+  // Only replace an unanswered placeholder when its reading is actually ordered, in the same transaction.
+  // A failed reading puts the placeholder back. A human decision holds the same item lock.
+  if (retry && wanted.length) await tx`DELETE FROM harness.report_complaints WHERE class = 'unread' AND route = 'person'
+    AND closed_at IS NULL AND report_id = ANY(${wanted.flatMap((w) => w.texts.map((r) => r.id))}::uuid[])`;
+  return seconds + await order(tx, wanted, itemOf);
 }
 
 // ── taking in what was read ────────────────────────────────────────────────

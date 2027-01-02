@@ -10,7 +10,7 @@ import { wordsOf, type Step, type TypeDraft } from '../../src/modules/harness/ha
  *   DAILY_TYPES_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/quizball_room_test_types
  */
 const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgres>, shown: [] as string[] }));
-vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
+vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (work: (tx: unknown) => Promise<unknown>) => db.sql.begin((tx) => work(tx)) }));
 vi.mock('../../src/modules/partners/games/dailies/content-pool.js', () => ({ publicDailyQuestionIds: async () => db.shown }));
 const url = process.env.DAILY_TYPES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
@@ -104,6 +104,217 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     db.shown = [];
   });
 
+  describe('what HQ orders for one country', () => {
+    const PLACE = 'local-football-ge';
+    let refill: typeof import('../../src/modules/harness/harness.refill.js').refill;
+    const on = (value: boolean) => s()`INSERT INTO harness.policies (key, value) VALUES ('local-content.refill.on', ${s().json(value)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    const lasts = (game: string, market: string, days: number | null, at = late()) => s()`
+      INSERT INTO harness.local_desk_summaries (market, game, days_left, days_players, days_counted_at) VALUES (${market}, ${game}, ${days}, 1, ${days === null ? null : at})
+      ON CONFLICT (market, game) DO UPDATE SET days_left = EXCLUDED.days_left, days_counted_at = EXCLUDED.days_counted_at`;
+    const orders = () => s()<J[]>`SELECT game, market, wanted, days_left, state, reason FROM harness.refill_orders ORDER BY created_at, days_left, game`;
+    const orderOf = async (market = 'ge') => (await s()<Array<{ id: string }>>`SELECT id FROM harness.refill_orders WHERE market = ${market} ORDER BY created_at DESC LIMIT 1`)[0]!.id;
+    const item = (d: TypeDraft, over: J = {}) => ({ id: crypto.randomUUID(), difficulty: d.difficulty, prompt: d.prompt, payload: d.payload, why: 'Is from Georgia', quote: 'Senior career: Crater City, Orbit Town', source_title: 'Moon records', source_url: 'https://records.moonleague.org/zed', ...over });
+    const handIn = (order: string, items: J[], reason = '') => s()`SELECT harness.refill_hand_in(${order}, ${s().json(items as never)}, ${reason}) AS n`;
+    beforeEach(async () => {
+      ({ refill } = await import('../../src/modules/harness/harness.refill.js'));
+      await s()`DELETE FROM harness.refill_orders`; await s()`DELETE FROM harness.local_desk_summaries`; await s()`DELETE FROM harness.local_desk_cards`; await s()`DELETE FROM daily_home_items`; await s()`DELETE FROM harness.events WHERE type = 'local_refill'`;
+      await s()`DELETE FROM questions WHERE visibility = 'local'`; await s()`DELETE FROM harness.policies WHERE key IN ('local-content.refill.day', 'local_desk.per_night', 'local_desk.per_country_night')`;
+      expect(await s()`SELECT 1 FROM categories WHERE slug = ${PLACE} AND market_only`).toHaveLength(1);
+      await on(true);
+    });
+    afterAll(async () => { if (url) { await on(false); await s()`DELETE FROM questions WHERE visibility = 'local'`; } });
+
+    it('comes switched off, and off it orders nothing, takes nothing in and publishes nothing', async () => {
+      expect(await (await import('node:fs/promises')).readFile('supabase/migrations/20270103181000_country_refill.sql', 'utf8')).toMatch(/\('local-content\.refill\.on', 'false'/);
+      await lasts('careerPath', 'ge', 3);
+      await on(false);
+      expect(await refill.runDue(late())).toBeNull();
+      await on(true); await refill.runDue(late());
+      const draft = item(career());
+      await on(false);
+      await expect(handIn(await orderOf(), [draft])).rejects.toThrow(/switched off/);
+      await on(true); await handIn(await orderOf(), [draft]);
+      await on(false);
+      expect(await through()).toEqual([]);
+      await on(true);
+      // Switched off while it is being read: it waits, ready, until somebody switches it on again.
+      const steps: Step[] = [];
+      while (!steps.includes('read')) { await dailyTypes.runDue(late()); steps.push(...await work()); }
+      // A hundred of them waiting like this must not stand in the way of the day's own.
+      const plain = await add(statement());
+      await s()`INSERT INTO questions (category_id, type, difficulty, status, prompt, visibility, ranked_eligible) SELECT id, 'career_path', 'easy', 'draft', '{"en":"x"}', 'local', false FROM categories, generate_series(1, 100) WHERE slug = ${PLACE}`;
+      await s()`INSERT INTO question_payloads (question_id, payload) SELECT id, '{}' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
+      await s()`INSERT INTO harness.type_drafts (question_id, kind, state, words, before, said, updated_at) SELECT id, 'career_path', 'ready', id::text, '{}', '{"home":"ge"}', now() - interval '1 day' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
+      await on(false); await set('types.per_day', perDay + 1); await through();
+      expect((await question(plain)).status).toBe('published');
+      await s()`DELETE FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
+      expect((await line(draft.id)).state).toBe('ready');
+      await on(true); await through();
+      expect((await question(draft.id)).status).toBe('published');
+    });
+
+    it('once an evening, after the editors, the emptiest places first, inside the night\'s limits, and never a second order while one is under way', async () => {
+      for (const [game, market, days] of [['missingXi', 'ge', 13], ['careerPath', 'ge', 16], ['careerPath', 'es', 29], ['careerPath', 'it', 30], ['missingXi', 'tr', null], ['moneyDrop', 'fr', 2]] as const) await lasts(game, market, days);
+      // Before nine in the evening in Georgia the day is the editors'.
+      expect(await refill.runDue(new Date(late().toISOString().replace('T19:30', 'T16:30')))).toBeNull();
+      expect(await orders()).toEqual([]);
+      await refill.runDue(late());
+      expect(await orders()).toMatchObject([{ game: 'missingXi', market: 'ge', wanted: 5, days_left: 13 }, { game: 'careerPath', market: 'ge', wanted: 5, days_left: 16 }, { game: 'careerPath', market: 'es', wanted: 1, days_left: 29 }]);
+      expect(await refill.runDue(late())).toBeNull();
+      // The next evening: what is ordered is on its way.
+      for (const g of ['missingXi', 'careerPath']) await lasts(g, 'ge', 13, late(1));
+      await lasts('careerPath', 'es', 28, late(1)); await lasts('careerPath', 'it', 12, late(1));
+      await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_night', '3')`;
+      expect(await refill.runDue(late(1))).toEqual([{ game: 'careerPath', market: 'it', wanted: 3, days: 12 }]);
+      // More than one order may hold, whatever the limits say.
+      await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_country_night', '200') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      await s()`UPDATE harness.policies SET value = '200' WHERE key = 'local_desk.per_night'`;
+      await lasts('careerPath', 'br', 0, late(2));
+      expect(await refill.runDue(late(2))).toContainEqual({ game: 'careerPath', market: 'br', wanted: 20, days: 0 });
+      // An old number orders nothing.
+      await s()`UPDATE harness.local_desk_summaries SET days_counted_at = ${late(2)}`;
+      expect(await refill.runDue(late(3))).toBeNull();
+    });
+
+    it('a draft goes through every check as one for that country, and comes out its own: with its place, its card, and nobody else\'s', async () => {
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const mine = item(career()); const world = await add(career('Orla Dust'), { category: HOME });
+      await handIn(await orderOf(), [mine]);
+      await through();
+      const judged = (await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`).map((j) => j.input);
+      const told = judged.flatMap((i) => i.items as Array<{ text: string }>).map((x) => x.text);
+      expect(told.filter((x) => /ONLY FOR PLAYERS IN GEORGIA/.test(x))).toEqual([expect.stringContaining('Vexo Lunardi')]);
+      expect(told.some((x) => x.includes('Orla Dust'))).toBe(true);
+      const [q] = await s()<J[]>`SELECT q.status, q.visibility, q.ranked_eligible, c.slug FROM questions q JOIN categories c ON c.id = q.category_id WHERE q.id = ${mine.id}`;
+      expect(q).toEqual({ status: 'published', visibility: 'local', ranked_eligible: false, slug: PLACE });
+      expect((await question(world)).status).toBe('published');
+      expect(await s()`SELECT market, why, ready_at IS NOT NULL AS ready, checked ->> 'v' = harness.local_whole(question_id) AS whole FROM daily_home_items`).toEqual([{ market: 'ge', why: 'Is from Georgia', ready: true, whole: true }]);
+      const [card] = await s()<J[]>`SELECT market, challenge_type, all_passed, by_hand, proof, checks, preview_en FROM harness.local_desk_cards`;
+      expect(card).toMatchObject({ market: 'ge', challenge_type: 'careerPath', all_passed: true, by_hand: false, proof: { sourceTitle: 'Moon records', sourceUrl: 'https://records.moonleague.org/zed' } });
+      expect(card!.checks.map((c: J) => c.key).join('')).toBe('abcdefg');
+      expect((await refill.shown()).lines).toMatchObject([{ game: 'careerPath', market: 'ge', ordered: 5, waiting: 0, short: 4, checking: 0, live: 1, refused: 0, ended: null, open: null }]);
+      // Taken out on the desk the question stays in the bank, and is not live for anybody.
+      await s()`UPDATE daily_home_items SET out_at = now()`;
+      expect((await refill.shown()).lines).toMatchObject([{ live: 0, refused: 1 }]);
+      await s()`UPDATE daily_home_items SET out_at = NULL`;
+      // Taken out by a person: no player gets it any more, and its card goes with it.
+      await dailyTypes.undo({ ids: [mine.id] }, 'Tarn');
+      expect(await s()`SELECT 1 FROM daily_home_items WHERE out_at IS NULL`).toHaveLength(0);
+      expect(await s()`SELECT 1 FROM harness.local_desk_cards WHERE out_at IS NULL`).toHaveLength(0);
+    });
+
+    it('takes nothing from the day\'s own share, and one the game has already costs no call', async () => {
+      await add(career(), { category: HOME, status: 'published' });
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const twin = item(career()); const fresh = item(career('Orla Dust'));
+      await handIn(await orderOf(), [twin, fresh]);
+      await set('types.per_day', 0);
+      await through();
+      expect(await line(twin.id)).toMatchObject({ state: 'refused', reason: expect.stringMatching(/has it already/) });
+      expect((await question(fresh.id)).status).toBe('published');
+    });
+
+    it('the editors and HQ have one limit, and HQ gets what the editors left', async () => {
+      const { usedOn } = await import('../../src/modules/harness/harness.refill.js');
+      const day = late().toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' });
+      await s()`DELETE FROM harness.local_desk_orders`;
+      await s()`INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, state, night_day, editor_id, editor_name, request_key) SELECT 'ge', 'moneyDrop', m, n, 'easy', '', 'line', ${day}::date, gen_random_uuid(), 'Tarn', gen_random_uuid() FROM (VALUES ('ge', 5), ('tr', 5), ('es', 5), ('it', 2)) AS x(m, n)`;
+      await lasts('careerPath', 'ge', 16); await lasts('missingXi', 'ge', 13);
+      expect(await refill.runDue(late())).toEqual([{ game: 'missingXi', market: 'ge', wanted: 3, days: 13 }]);
+      // And what HQ ordered is gone from the editors' share of that night.
+      expect((await usedOn(db.sql as never, day)).reduce((n, r) => n + r.total, 0)).toBe(20);
+      await refill.cancel(await orderOf(), 'Tarn');
+      expect((await usedOn(db.sql as never, day)).reduce((n, r) => n + r.total, 0)).toBe(17);
+      await s()`DELETE FROM harness.local_desk_orders`;
+    });
+
+    it('when no draft of an order passes, it is said once and the place rests: a week with more to choose from, a month without', async () => {
+      const refuse = (_s: Step, _i: J, r: J) => ({ ...r, verdict: 'bad', reasons: ['too obscure'] });
+      const ends = () => s()<J[]>`SELECT message FROM harness.events WHERE type = 'local_refill' ORDER BY id`;
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const handed = [item(career()), item(career('Orla Dust'))];
+      await s()`SELECT harness.refill_hand_in(${await orderOf()}, ${s().json(handed as never)}, '', 3)`;
+      await refill.runDue(late());
+      expect(await ends()).toEqual([]);
+      await through(refuse);
+      await refill.runDue(late()); await refill.runDue(late());
+      expect(await orders()).toMatchObject([{ state: 'refused', reason: 'None of the 2 drafts is in the game: the checks refused them, or somebody took them out' }]);
+      expect(await ends()).toEqual([{ message: 'Career Path in Georgia: None of the 2 drafts is in the game: the checks refused them, or somebody took them out. HQ orders none for it for 7 days.' }]);
+      expect((await refill.shown()).lines).toMatchObject([{ ordered: 5, short: 3, refused: 2, checking: 0, live: 0, waiting: 0, ended: { state: 'refused' } }]);
+      for (const [days, n] of [[1, 0], [6, 0], [8, 1]] as const) { await lasts('careerPath', 'ge', 16, late(days)); expect(await refill.runDue(late(days)), String(days)).toHaveLength(n); }
+      // This time there is nothing more to choose from.
+      await handIn(await orderOf(), [item(career('Nemo Flint'))]);
+      await through(refuse);
+      await refill.runDue(late(8));
+      for (const [days, n] of [[20, 0], [39, 1]] as const) { await lasts('careerPath', 'ge', 16, late(days)); expect(await refill.runDue(late(days)), String(days)).toHaveLength(n); }
+      expect(await ends()).toHaveLength(2);
+    });
+
+    it('an order nobody brings anything for ends by itself after three days, or a person takes it back; neither comes again the next evening', async () => {
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const id = await orderOf();
+      expect((await refill.shown()).lines).toMatchObject([{ waiting: 5, short: 0, open: id, ended: null }]);
+      await lasts('careerPath', 'ge', 16, late(2)); expect(await refill.runDue(late(2))).toEqual([]);
+      await lasts('careerPath', 'ge', 16, late(4)); expect(await refill.runDue(late(4))).toEqual([]);
+      expect(await orders()).toMatchObject([{ state: 'expired' }]);
+      await expect(handIn(id, [item(career())])).rejects.toThrow(/closed/);
+      await expect(refill.cancel(id, 'Tarn')).rejects.toThrow(/over already/);
+      await lasts('careerPath', 'ge', 16, late(12)); expect(await refill.runDue(late(12))).toHaveLength(1);
+      await refill.cancel(await orderOf(), 'Tarn', late(12));
+      await lasts('careerPath', 'ge', 16, late(13)); expect(await refill.runDue(late(13))).toEqual([]);
+      expect((await s()<J[]>`SELECT message FROM harness.events WHERE type = 'local_refill' ORDER BY id`).map((e) => e.message)).toEqual([
+        'Career Path in Georgia: Nobody brought any within 3 days. Does the football database’s server run? HQ orders none for it for 7 days.', 'Career Path in Georgia: Tarn took HQ’s order back. HQ orders none for it for 7 days.']);
+    });
+
+    it('switched off on their way its drafts cost no call any more, and the day\'s own beside them go on', async () => {
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const mine = item(career()); const plain = await add(career('Orla Dust'), { category: HOME });
+      await handIn(await orderOf(), [mine]);
+      // Both are in one call to the judge, which nobody has begun.
+      await dailyTypes.runDue(late());
+      await on(false);
+      await through();
+      expect((await question(plain)).status).toBe('published');
+      expect(await line(mine.id)).toMatchObject({ state: 'judge', job_id: null });
+      const asked = (await s()<J[]>`SELECT input FROM harness.jobs WHERE starts_with(kind, 'types_') AND status = 'done'`).flatMap((j) => j.input.items.map((x: J) => x.id));
+      expect(asked).not.toContain((await line(mine.id)).id);
+      await on(true); await through();
+      expect((await question(mine.id)).status).toBe('published');
+    });
+
+    it('one that came to nothing for no fault of its own is tried once more after a week, and not for ever', async () => {
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const mine = item(career()); await handIn(await orderOf(), [mine]);
+      const rows = async () => (await s()<J[]>`SELECT state FROM harness.type_drafts WHERE question_id = ${mine.id} ORDER BY created_at`).map((r) => r.state);
+      await dailyTypes.runDue(late());
+      const drop = (days: number) => s()`UPDATE harness.type_drafts SET state = 'dropped', job_id = NULL, updated_at = now() - make_interval(days => ${days}) WHERE question_id = ${mine.id}`;
+      await drop(6); await dailyTypes.runDue(late());
+      expect(await rows()).toEqual(['dropped']);
+      await drop(8); await dailyTypes.runDue(late());
+      expect(await rows()).toEqual(['dropped', 'judge']);
+      await drop(8); await dailyTypes.runDue(late());
+      expect(await rows()).toEqual(['dropped', 'dropped']);
+    });
+
+    it('takes in only what was ordered, as drafts; with nothing to make it says why once, and is not asked again for a month', async () => {
+      await lasts('careerPath', 'ge', 16); await refill.runDue(late());
+      const order = await orderOf();
+      await expect(handIn(order, [item(clues())])).rejects.toThrow(/Another kind/);
+      await expect(handIn(order, Array.from({ length: 6 }, () => item(career())))).rejects.toThrow(/Ordered were 5/);
+      await expect(handIn(order, [])).rejects.toThrow();
+      await handIn(order, [], 'No footballer is left whose path two sources agree on');
+      await expect(handIn(order, [item(career())])).rejects.toThrow(/closed/);
+      expect(await s()`SELECT level, message FROM harness.events WHERE type = 'local_refill'`).toEqual([{ level: 'info', message: 'Nothing new for Career Path in GE: No footballer is left whose path two sources agree on' }]);
+      await s()`UPDATE harness.refill_orders SET closed_at = ${late()}`;
+      expect((await refill.shown()).lines).toMatchObject([{ ordered: 5, waiting: 0, short: 5, checking: 0, live: 0, refused: 0, ended: { state: 'nothing' } }]);
+      await lasts('careerPath', 'ge', 15, late(20));
+      expect(await refill.runDue(late(20))).toEqual([]);
+      await lasts('careerPath', 'ge', 15, late(31));
+      expect(await refill.runDue(late(31))).toMatchObject([{ market: 'ge', wanted: 5 }]);
+      expect(await s()`SELECT 1 FROM harness.events WHERE type = 'local_refill'`).toHaveLength(1);
+    });
+  });
+
   it('does nothing while its switch is off, which is how it comes', async () => {
     const migration = await (await import('node:fs/promises')).readFile('supabase/migrations/20261226190000_harness_type_drafts.sql', 'utf8');
     expect(migration).toMatch(/\('types\.on', 'false'::jsonb/); expect(migration).toMatch(/\('types\.partner', 'false'::jsonb/);
@@ -144,6 +355,11 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await dailyTypes.runDue(late());
     await s()`UPDATE harness.type_drafts SET said = '{"home": "br"}', job_id = NULL WHERE question_id = ${id}`;
     await s()`DELETE FROM harness.jobs WHERE kind = 'types_judge'`;
+    const refillOn = (value: boolean) => s()`UPDATE harness.policies SET value = ${s().json(value)} WHERE key = 'local-content.refill.on'`;
+    // While nothing is made for countries, nobody is asked about it.
+    await refillOn(false);
+    expect(await through()).toEqual([]);
+    await refillOn(true);
     let asked = '';
     await through((step, _item) => { if (step === 'judge') asked = 'yes'; return undefined; });
     expect(asked).toBe('yes');
@@ -151,6 +367,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await question(id)).status).toBe('draft');
     const jobs = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`;
     expect(JSON.stringify(jobs)).toContain('ONLY FOR PLAYERS IN BRAZIL');
+    await refillOn(false);
     // No country after all: it is everybody's.
     await s()`UPDATE harness.type_drafts SET said = said || '{"home": null}' WHERE question_id = ${id}`;
     await dailyTypes.publish();

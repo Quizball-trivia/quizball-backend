@@ -231,6 +231,6 @@ const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', 
     const files = (await readdir('src', { recursive: true })).filter((f) => f.endsWith('.ts'));
     const knowing: string[] = [];
     for (const f of files) if (/local_desk_(questions|cards|briefs|jobs|orders)/.test(await readFile(join('src', f), 'utf8'))) knowing.push(f);
-    expect(knowing.sort()).toEqual(['modules/harness/harness.home-checks.ts', 'modules/harness/harness.local-desk-orders.ts', 'modules/harness/harness.local-desk.ts']);
+    expect(knowing.sort()).toEqual(['daily-types', 'home-checks', 'home-days', 'local-desk-orders', 'local-desk', 'refill'].map((f) => `modules/harness/harness.${f}.ts`));
   });
 });

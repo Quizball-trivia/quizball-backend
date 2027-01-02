@@ -256,6 +256,14 @@ function answerKeysOf(value: Json | null | undefined): string[] {
     .filter((key): key is string => key !== null);
 }
 
+/** Pure: the name one shows is a name the other takes: "Zed Morn" and "Zedrin Alvo Morn" are one man. */
+export function sameFootballer(a: { display_answer: unknown; accepted_answers: readonly string[] }, b: { display_answer: unknown; accepted_answers: readonly string[] }): boolean {
+  const shown = (x: typeof a) => answerKeysOf(x.display_answer as Json);
+  const names = (x: typeof a) => new Set([...shown(x), ...x.accepted_answers.flatMap((n) => normalizeAnswerString(n) ?? [])]);
+  const [ofA, ofB] = [names(a), names(b)];
+  return shown(a).some((n) => ofB.has(n)) || shown(b).some((n) => ofA.has(n));
+}
+
 interface PickOptions<T> {
   idOf: (item: T) => string;
   recentlyServedIds?: Set<string>;
@@ -1567,7 +1575,7 @@ export const dailyChallengesService = {
      * The country's own questions in a chosen set. `playable`: the game's own rule for what it
      * can deal. `keep` marks them for an attempt that opens its items one by one, with the version it was made of.
      */
-    const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<DailyItem<TType>>, { hardForHard = false, among = chosen.length, playable = () => true, keysOf }: { hardForHard?: boolean; among?: number; playable?: (item: DailyItem<TType>) => boolean; keysOf?: (item: DailyItem<TType>) => string[] } = {}) => {
+    const withCountry = async <TType extends QuestionPayloadType>(type: TType, chosen: Array<DailyItem<TType>>, { hardForHard = false, among = chosen.length, playable = () => true, keysOf, same }: { hardForHard?: boolean; among?: number; playable?: (item: DailyItem<TType>) => boolean; keysOf?: (item: DailyItem<TType>) => string[]; same?: (a: DailyItem<TType>, b: DailyItem<TType>) => boolean } = {}) => {
       type Item = DailyItem<TType>;
       const from = new Map<Item, LocalRow>();
       const choose = (found: LocalRow[], places: number) => {
@@ -1578,7 +1586,7 @@ export const dailyChallengesService = {
           from.set(item, f);
           return [item];
         });
-        const set = withLocal(chosen, can, { places: Math.min(places, among), among, ...(keysOf && { keysOf }) });
+        const set = withLocal(chosen, can, { places: Math.min(places, among), among, ...(keysOf && { keysOf }), ...(same && { same }) });
         return { set, took: [...set.spares.keys()].map(({ row }) => row.id) };
       };
       const { given } = options;
@@ -1991,7 +1999,7 @@ export const dailyChallengesService = {
           answerKeysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json),
         }
       );
-      const country = await withCountry('career_path', selected, { keysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json), hardForHard: true });
+      const country = await withCountry('career_path', selected, { keysOf: ({ payload }) => answerKeysOf(payload.display_answer as Json), same: (a, b) => sameFootballer(a.payload, b.payload), hardForHard: true });
       await markQuestionsServed(userId, servedEntriesOf(country.dealt));
 
       return {

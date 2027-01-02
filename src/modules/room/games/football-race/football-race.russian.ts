@@ -400,7 +400,7 @@ const own = (table: Readonly<Record<string, string>>, key: string): string | und
 
 type DictionaryLocale = 'es' | 'ka' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
 const DICTIONARIES: Record<DictionaryLocale, { text: Readonly<Record<string, string>>; keywords: Readonly<Record<string, string>>; versus: string }> = {
-  es: { text: opponents('es'), keywords: {}, versus: 'contra' },
+  es: { text: opponents('es'), keywords: {}, versus: 'vs' },
   ka: { text: opponents('ka'), keywords: {}, versus: '—' },
   tr: { text: opponents('tr'), keywords: {}, versus: '—' },
   ru: { ...RACE_RUSSIAN, versus: '—' },

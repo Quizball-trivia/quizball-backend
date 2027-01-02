@@ -2,7 +2,7 @@ import { NameHolders } from '../../core/name-holders.js';
 import { grownNumbers, PackedTexts } from '../../core/packed-texts.js';
 import { foldArabic } from '../../lib/arabic-fold.js';
 import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
-import { NAME_RULES, nameList, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
+import { NAME_RULES, nameList, nearestListed, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
 import { listedInPlace, mayBePartOfName } from '../name-reader/listed-spelling.js';
 import { boundedTypoDistance, compact, normalizeAnswer, PARTICLES } from '../name-reader/name-text.js';
 import type {
@@ -491,9 +491,11 @@ type Method = Exclude<FootballGridResolutionDiagnostics['method'], 'none'>;
 /** "Ph" for "f" is two letters apart. */
 const BORROWED_DISTANCE = 2;
 
+const shownNames = (player: FootballGridPlayerNameRecord): string[] =>
+  [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr].filter((name): name is string => !!name);
+
 const ownNames = (player: FootballGridPlayerNameRecord): string[] =>
-  [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr]
-    .flatMap((name) => (name ? [footballGridMatchKey(normalizeFootballGridAnswer(name))] : []));
+  shownNames(player).map((name) => footballGridMatchKey(normalizeFootballGridAnswer(name)));
 
 /**
  * A spelling can be one footballer's whole name and, as an extra accepted spelling, also stand for another whose own
@@ -659,8 +661,34 @@ interface Found {
  */
 export function resolveFootballGridAnswer(input: FootballGridAnswerInput): FootballGridResolvedAnswer {
   const names = input.names === undefined ? currentFootballerNames() : input.names;
-  const read = readAnywhere(input, names);
-  return names && isRefusal(read) ? readInPlace(input, read, names) : read;
+  const plain = readAnywhere(input, names);
+  const read = names && isRefusal(plain) ? readInPlace(input, plain, names) : plain;
+  return names && read.outcome === 'wrong' ? readAsNearest(input, read, names) : read;
+}
+
+/**
+ * Last, a text that is nobody's name: the one well-known footballer right for the square it is clearly nearest to
+ * (`nearestListed`, as in the games with a list of their own). Its list is built anew for each text: one kept for every
+ * square would fill the memory.
+ */
+function readAsNearest(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
+  const { renown, universe } = input;
+  if (!renown || !universe || input.exactOnly || universe.pending?.()) return read;
+  const known = (id: string): number => renown.get(id) ?? 0;
+  // Named elsewhere, or a slip near a well-known footballer who is not right here: it is his.
+  const { reason, candidatePlayerIds, candidatesTruncated } = read.diagnostics;
+  if (reason !== 'no_matching_alias' && !(reason === 'nearest_typo_not_in_cell' && !candidatesTruncated && candidatePlayerIds.every((id) => known(id) <= LITTLE_KNOWN))) return read;
+  const valid = new Set(input.validPlayerIds);
+  const men = (input.boardPlayerNames ?? input.validPlayerNames ?? [])
+    .filter((player) => valid.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN);
+  const entries = men.map((player): NameEntry => ({ names: shownNames(player) }));
+  const at = nearestListed(nameList(entries, { people: true }), input.submittedText.normalize('NFKC'), names);
+  if (at === null) return read;
+  return classifyCandidates({
+    candidates: [universeRecord({ playerId: men[at].playerId, raw: read.normalizedInput })],
+    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
+    method: 'safe_typo', players: men, renown,
+  });
 }
 
 function readAnywhere(input: FootballGridAnswerInput, names: FootballerNames | null): FootballGridResolvedAnswer {
@@ -764,7 +792,7 @@ function readAsWellKnown(input: FootballGridAnswerInput, read: FootballGridResol
     && ((called.length === 0 && owners.length === 0) || ownNames(player).some((name) => name.includes(' ') && calledKeys.has(name))));
   if (men.length === 0) return read;
   const entries = men.map((player): NameEntry => {
-    const own = [player.nameEn, player.nameKa, player.nameRu, player.nameEl, player.nameAr].filter((name): name is string => !!name);
+    const own = shownNames(player);
     return { pid: pidOf.get(player.playerId)!, names: own, aliases: withoutFirstNames(own, (universe.spellingsOf?.(player.playerId) ?? []).map((alias) => alias.alias)) };
   });
   const reading = readName(nameList(entries, { people: true }), text, names);

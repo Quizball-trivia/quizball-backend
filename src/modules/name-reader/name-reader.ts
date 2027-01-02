@@ -1138,6 +1138,11 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const nearer = heard.some((man) => !meant.has(man.pid) && !forms.has(man.form) && fameOf(names, [man.pid]) >= least
       && (man.distance < mineAt || (man.distance === mineAt && (careful || fameOf(names, [man.pid]) >= star))));
     if (nearer) return { kind: 'other' };
+    // A name without its first letter is a slip too, and `near` forgives none there: whoever is known and as near that way counts
+    // ("Aranbt" is "Taaranbt" without its T and with two letters swapped, as near as "Amranbat").
+    const known = Math.max(NAME_RULES.wellKnown, fameOf(names, meant) / 2);
+    if (careful && single && names.rivals?.(typed, mineAt).some((man) => !meant.has(man.pid) && !forms.has(man.form) && man.form[0] !== key[0]
+      && boundedTypoDistance(key, man.form.slice(1), mineAt - 1) < mineAt && fameOf(names, [man.pid]) >= known)) return { kind: 'other' };
     // Nor in other letters when it is just how somebody else's name sounds, and not his.
     const spoken = sound ? names.heard?.(typed).filter((man) => man.whole && man.cost === 0) ?? [] : [];
     if (spoken.some((man) => !meant.has(man.pid) && fameOf(names, [man.pid]) >= least) && !spoken.some((man) => meant.has(man.pid))) return { kind: 'other' };

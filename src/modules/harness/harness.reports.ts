@@ -376,6 +376,7 @@ async function tick(): Promise<void> {
       await round.run('Ideas round not started', async () => (await import('./harness.ideas.js')).ideas.runDue());
       // The Day Builder: stores the days that are ready and orders the rounds that are missing (it catches per game itself).
       await round.run('Day Builder round not started', async () => (await import('./harness.days.js')).dayBuilder.runDue());
+      await round.run('Connections rooms not refilled', async () => (await import('./harness.connections-rooms.js')).refillConnections());
       // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
       await round.run('Drawn days round not started', async () => (await import('./harness.days.drawn.js')).drawnDays.runDue());
       // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.

@@ -302,6 +302,35 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[0]!)).toBe('published');
   });
 
+  it('a person leaves out a question the checkers took off: nothing mends it, no list asks about it, and the undo of a removal brings it back with its copies', async () => {
+    const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[0]!}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
+    await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-lo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;
+    await db.sql`INSERT INTO partner_content_pool (partner_slug, game_id, question_id) VALUES ('moonbet', 'countdown', ${ids[0]!}::uuid)`;
+    const on = async () => [await statusOf(ids[0]!), ...(await db.sql`SELECT enabled FROM room_pool WHERE item_id = ${pool}`).map((r) => r.enabled), ...(await db.sql`SELECT active FROM partner_content_pool`).map((r) => r.active)];
+    // Nothing the checkers took off: nothing to leave out.
+    await expect(questionChecker.leaveOut(ids[0]!, 'Ada')).rejects.toThrow(/has not taken this question off/);
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((_c, q) => (q.id === ids[0] ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    expect(await on()).toEqual(['archived', false, false]);
+    expect((await questionChecker.status()).off.map((o) => o.id)).toEqual([ids[0]]);
+
+    const left = await questionChecker.leaveOut(ids[0]!, 'Ada');
+    expect(left).toMatchObject({ status: 'archived', taken: { by: 'Ada', at: expect.any(String) } });
+    await expect(questionChecker.leaveOut(ids[0]!, 'Bo')).rejects.toThrow(/decided on it already/);
+    await expect(questionChecker.putBack(ids[0]!, 'Bo')).rejects.toThrow(/Ada took it out/);
+    // The nights go on without it: it waits for nobody, and no repair is asked for.
+    const repairs = (await db.sql`SELECT 1 FROM harness.question_repairs WHERE question_id = ${ids[0]!}::uuid AND state NOT IN ('failed', 'back')`).length;
+    for (let i = 0; i < 2; i += 1) { await questionChecker.runDue(MIDNIGHT); await answer(); }
+    expect((await db.sql`SELECT 1 FROM harness.question_repairs WHERE question_id = ${ids[0]!}::uuid AND state NOT IN ('failed', 'back')`).length).toBe(repairs);
+    expect((await questionChecker.status()).off).toEqual([]);
+    expect((await questionChecker.status()).counts).toMatchObject({ off: 0, person: 0 });
+    expect(await on()).toEqual(['archived', false, false]);
+
+    expect(await questionChecker.takeBack(ids[0]!, left.taken!.at, 'Ada')).toEqual({ id: ids[0], left: null });
+    expect(await on()).toEqual(['published', true, true]);
+  });
+
   it('takes nothing off that a person marked Good, whenever they did, themselves or its Kick Off copy: a person decides', async () => {
     const [{ id: copy }] = await db.sql<[{ id: string }]>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[1]!}, 'UTF8')), 'hex'), 16) AS id`;
     const good = (game: string, shelf: string, item: string) => db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, reasons, note, title, lines, tags, made_by, member, member_id)

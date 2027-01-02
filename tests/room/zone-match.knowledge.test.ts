@@ -49,10 +49,23 @@ describe('what a computer player knows', () => {
     const median = (right: number, knows: boolean) => Array.from({ length: 1001 }, () => K.answerTimeMs(right, knows, 1)).sort((a, b) => a - b)[500];
     expect(median(0.95, true)).toBeLessThan(median(0.35, true));
     expect(median(0.35, true)).toBeLessThan(median(0.35, false));
-    for (let i = 0; i < 500; i += 1) expect(K.answerTimeMs(0.95, true, 0.7)).toBeGreaterThan(550);
     // From when the answers show, as people did in the old ranked quiz: 2.2 s when right (the faster right answer wins a penalty).
     expect(median(0.6, true)).toBeGreaterThan(2_000);
     expect(median(0.6, true)).toBeLessThan(2_800);
+  });
+
+  it('never answers sooner than a person can, however the dice fall', () => {
+    /** Random numbers in this order, again and again. The normal ones are made of two each. */
+    const dice = (...values: number[]) => { let i = 0; return () => values[i++ % values.length]!; };
+    // The quickest reading and almost no thinking: what fell below 550 ms now and then.
+    const wild = 1 - 1e-12;
+    const least = K.answerTimeMs(0.95, true, 0.7, dice(0, wild, 0.5, wild, 0.5));
+    expect(least).toBe(600);
+    expect(K.answerTimeMs(0.95, true, 0.7, dice(0.5, wild, 0.5, wild, 0.5))).toBeCloseTo(660);
+    for (const a of [0, 0.25, 0.5, 0.75, wild]) for (const b of [0, 0.25, 0.5, 0.75]) for (const c of [0, 0.5, 0.9, wild]) for (const pace of [0.3, 0.7, 1, 2])
+      expect(K.answerTimeMs(0.95, true, pace, dice(0.1, a, b, c, 0.5))).toBeGreaterThanOrEqual(600);
+    // An ordinary answer is not touched by it: both normal numbers in the middle.
+    expect(K.answerTimeMs(0.95, true, 1, dice(0.9, 0, 0, 0, 0))).toBeCloseTo(2200);
   });
 
   it('guesses a height within a few centimetres and an obscure fee far off, in numbers people type', () => {

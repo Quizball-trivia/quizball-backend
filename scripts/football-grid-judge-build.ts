@@ -29,6 +29,7 @@ import { ROOM_LOCALES } from '../src/modules/room/room.types.js';
 import {
   COPY_PARTS,
   certifyBoard,
+  semanticLabel,
   decideBindings,
   normalizedAliasOf,
   orderCell,
@@ -783,6 +784,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
     `)).count;
   }
   log(`Board hints copied: ${hintCount} (${dealable.length} boards)`);
+  log(`Known footballers with their fame: ${await rankByFame(sql, versionId)}`);
   if (pendingRetracts.length > 0) {
     const retracts = pendingRetracts.map((row) => ({ definition_id: definitionIds.get(row.definitionKey)!, player_id: twinCanonical.get(row.playerId) ?? row.playerId }));
     log(`Well-known answers replaced: ${await replaceHints(sql, versionId, retracts)}`);
@@ -817,6 +819,31 @@ async function refreshStatistics(sql: postgres.Sql): Promise<void> {
       await tx`ANALYZE ${tx(table)}`;
     }).catch((error: Error) => { throw new Error(`Row counts of ${table} not refreshed: ${error.message}`); });
   }
+}
+
+/**
+ * The rank of a version's known footballers: how famous they are (0 to 100), as the word games' newest list has them
+ * under either id. It says who comes first where several are right. A little-known one (below 0) stays below 0, a known
+ * one the list does not have gets 0. Returns how many got a fame; without such a list the ranks stay as they are.
+ */
+export async function rankByFame(sql: postgres.Sql, versionId: string): Promise<number> {
+  return sql.begin(async (transaction) => {
+    const tx = transaction as unknown as postgres.Sql;
+    await tx`SET LOCAL statement_timeout = '120s'`;
+    const ranked = await tx<Array<{ fame: number }>>`
+      WITH newest AS (SELECT id FROM wordgame_releases ORDER BY created_at DESC, id DESC LIMIT 1),
+      fames AS MATERIALIZED (SELECT pid, least(greatest(fame, 0), 100) AS fame FROM wordgame_players WHERE release_id = (SELECT id FROM newest))
+      UPDATE football_grid_judge_players p SET rank_score = f.fame
+        FROM (SELECT jp.football_player_id AS id, coalesce(greatest(own.fame, wiki.fame), 0) AS fame
+                FROM football_grid_judge_players jp
+                JOIN football_players fp ON fp.id = jp.football_player_id
+                LEFT JOIN fames own ON own.pid = fp.id::text
+                LEFT JOIN fames wiki ON wiki.pid = 'wd:' || fp.wikidata_id
+               WHERE jp.judge_version_id = ${versionId} AND jp.rank_score >= 0) f
+       WHERE EXISTS (SELECT 1 FROM newest) AND p.judge_version_id = ${versionId} AND p.football_player_id = f.id
+      RETURNING f.fame::int AS fame`;
+    return ranked.filter((row) => row.fame > 0).length;
+  }) as Promise<number>;
 }
 
 /** 8. Seal: checksums what the build wrote and marks the version ready (immutable from here on). */
@@ -898,15 +925,22 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const newPlayers = playerBytes ? parseJsonl<NewPlayerRecord>(playerBytes) : [];
   const identityPath = join(args.facts!, 'identity.jsonl');
   const identityBytes = existsSync(identityPath) ? readFileSync(identityPath) : null;
-  const [base] = await sql<Array<{ id: string; status: string; source: { releases?: Array<{ version: number }>; takenBack?: string[]; takenBackNames?: string[] } }>>`
+  const [base] = await sql<Array<{ id: string; status: string; source: { releases?: Array<{ version: number; manifest: string }>; takenBack?: string[]; takenBackNames?: string[] } }>>`
     SELECT id, status, source FROM football_grid_judge_versions WHERE label = ${args.extend!}
   `;
   if (!base) throw new Error(`No judge version ${args.extend}`);
   if (base.status !== 'ready' && base.status !== 'active') throw new Error(`Judge version ${args.extend} is ${base.status}; only a sealed version can be extended`);
-  const releaseIds = (await sql<Array<{ id: string }>>`
-    SELECT id FROM football_grid_content_releases WHERE version = ANY(${(base.source.releases ?? []).map((release) => release.version)}::bigint[])
-  `).map((row) => row.id);
+  const held = await sql<Array<{ id: string; version: number; status: string }>>`
+    SELECT id, version, status FROM football_grid_content_releases WHERE version = ANY(${(base.source.releases ?? []).map((release) => release.version)}::bigint[])`;
+  const releaseIds = held.filter((row) => row.status === 'published').map((row) => row.id);
+  // A release that was taken back is not carried on, except the boards that were a day: their answers stay to be read.
+  const gone = await leftBehind(sql, held.filter((row) => row.status !== 'published').map((row) => row.id));
+  const kept = (base.source.releases ?? []).filter((release) => held.some((row) => row.version === release.version && row.status === 'published'));
   if (releaseIds.length === 0) throw new Error(`Judge version ${args.extend} names no releases`);
+  const newBoards = await boardsOver(sql, base.source.releases ?? []);
+  releaseIds.push(...newBoards.map((release) => release.id));
+  const newClues: KnownClue[] = [];
+  for (const release of newBoards) newClues.push(...await knownClues(sql, base.id, release));
 
   const definitionOf = new Map<string, string>();
   const familyOf = new Map<string, string>();
@@ -1026,14 +1060,14 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     if (!normalizedAliasOf(alias.alias)) throw new Error(`An empty name for ${alias.player_id}`);
     if (!ALIAS_LOCALES.has(alias.locale)) throw new Error(`${alias.player_id}: ${alias.locale} is not a language of the names`);
   }
-  if (folds.size === 0 && retracts.length === 0 && wrongNames.length === 0 && !(await addsSomething(sql, base.id, { joining: joining.length, facts: facts.map((fact) => ({ definitionId: definitionOf.get(fact.criterion_key)!, playerId: fact.player_id })), aliases, names }))) {
+  if (newBoards.length === 0 && folds.size === 0 && retracts.length === 0 && wrongNames.length === 0 && !(await addsSomething(sql, base.id, { joining: joining.length, facts: facts.map((fact) => ({ definitionId: definitionOf.get(fact.criterion_key)!, playerId: fact.player_id })), aliases, names }))) {
     console.log(`Nothing new for ${args.extend}: every fact, name and footballer is in it already. No version built.`);
     return null;
   }
 
   const [version] = await sql<Array<{ id: string }>>`
     INSERT INTO football_grid_judge_versions (label, source)
-    VALUES (${args.label!}, ${sql.json({ ...base.source, takenBack: [...takenBack].sort(), ...(takenBackNames.size > 0 || base.source.takenBackNames ? { takenBackNames: [...takenBackNames].sort() } : {}), kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes), ...(aliasBytes ? { extensionAliases: sha256(aliasBytes) } : {}), ...(nameBytes ? { extensionNames: sha256(nameBytes) } : {}), ...(wrongBytes ? { extensionWrongNames: sha256(wrongBytes) } : {}), ...(playerBytes ? { extensionPlayers: sha256(playerBytes) } : {}), ...(folds.size > 0 ? { extensionIdentities: sha256(identityBytes!) } : {}) } as postgres.JSONValue)})
+    VALUES (${args.label!}, ${sql.json({ ...base.source, releases: [...kept, ...newBoards.map(({ version, manifest }) => ({ version, manifest }))], takenBack: [...takenBack].sort(), ...(takenBackNames.size > 0 || base.source.takenBackNames ? { takenBackNames: [...takenBackNames].sort() } : {}), kind: 'extension', extends: args.extend!, extensionFacts: sha256(bytes), ...(aliasBytes ? { extensionAliases: sha256(aliasBytes) } : {}), ...(nameBytes ? { extensionNames: sha256(nameBytes) } : {}), ...(wrongBytes ? { extensionWrongNames: sha256(wrongBytes) } : {}), ...(playerBytes ? { extensionPlayers: sha256(playerBytes) } : {}), ...(folds.size > 0 ? { extensionIdentities: sha256(identityBytes!) } : {}) } as postgres.JSONValue)})
     RETURNING id
   `;
   const log = (message: string) => console.log(message);
@@ -1051,8 +1085,12 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const withoutStubs = new Set(['football_grid_criterion_players', 'football_grid_judge_players', 'football_grid_judge_aliases', 'football_grid_judge_namesakes']);
   for (const { table, columns, parts } of tables) {
     // Left out of the copy, not deleted from it: a deletion checks every claim ever made for each name.
-    const [leftOut, ids] = table === 'football_grid_judge_aliases' && wrongAliasIds.length > 0 ? [' AND base.id <> ALL($2::uuid[])', [wrongAliasIds]] : ['', []];
-    const kept = (from: number) => leftOut.replace('$2', `$${from}`) + (withoutStubs.has(table) && stubs.length > 0 ? ` AND base.football_player_id <> ALL($${from + ids.length}::uuid[])` : '');
+    const out: Record<string, [string, string[]]> = {
+      football_grid_judge_aliases: ['id', wrongAliasIds], football_grid_criterion_bindings: ['criterion_id', gone.criteria], football_grid_judge_board_hints: ['board_id', gone.boards],
+    };
+    const [column, unwanted] = out[table] ?? ['id', []];
+    const [leftOut, ids] = unwanted.length > 0 ? [` AND base.${column} <> ALL($2::uuid[])`, [unwanted]] : ['', []];
+    const keep = (from: number) => leftOut.replace('$2', `$${from}`) + (withoutStubs.has(table) && stubs.length > 0 ? ` AND base.football_player_id <> ALL($${from + ids.length}::uuid[])` : '');
     const values = [...ids, ...(withoutStubs.has(table) && stubs.length > 0 ? [stubs] : [])];
     let copied = 0;
     // In parts, each its own transaction: a list of every footballer is too long for one statement on a small database.
@@ -1062,15 +1100,16 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
       copied += await sql.begin(async (transaction) => {
         const tx = transaction as unknown as postgres.Sql;
         await tx`SET LOCAL statement_timeout = '900s'`;
-        return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} base WHERE judge_version_id = $2::uuid${range}${kept(3)}`, [version.id, base.id, ...values])).count;
+        return (await tx.unsafe(`INSERT INTO ${table} (judge_version_id, ${columns}) SELECT $1::uuid, ${columns} FROM ${table} base WHERE judge_version_id = $2::uuid${range}${keep(3)}`, [version.id, base.id, ...values])).count;
       });
       // The live game reads from the same disk: a third of the time for the copy, the rest for the players.
       if (parts) await new Promise((done) => { setTimeout(done, Math.min(COPY_REST_MS.most, Math.max(COPY_REST_MS.least, 2 * (Date.now() - began)))); });
     }
-    const [there] = await sql.unsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${table} base WHERE judge_version_id = $1::uuid${kept(2)}`, [base.id, ...values]);
+    const [there] = await sql.unsafe<Array<{ n: number }>>(`SELECT count(*)::int AS n FROM ${table} base WHERE judge_version_id = $1::uuid${keep(2)}`, [base.id, ...values]);
     if (copied !== there!.n) throw new Error(`${table}: ${copied} rows copied, ${there!.n} expected`);
     log(`${table}: ${copied} copied`);
   }
+  for (let i = 0; i < newClues.length; i += 2000) await sql`INSERT INTO football_grid_criterion_bindings ${sql(newClues.slice(i, i + 2000).map((clue) => ({ ...clue, judge_version_id: version.id, status: 'bound', reason: 'the same clue of an earlier release' })))}`;
   for (let i = 0; i < joining.length; i += 500) {
     const chunk = joining.slice(i, i + 500);
     await sql.begin(async (transaction) => {
@@ -1099,7 +1138,10 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     added += (await sql`INSERT INTO football_grid_criterion_players ${sql(chunk)} ON CONFLICT DO NOTHING`).count;
   }
   log(`Facts: ${facts.length} read, ${added} memberships added`);
+  log(`Known footballers with their fame: ${await rankByFame(sql, version.id)}`);
   if (folds.size > 0) await foldInto(sql, version.id, base.id, folds, seconds, log);
+  // Only now: a well-known answer may be a footballer who joined tonight, or whose second record was folded tonight.
+  for (const release of newBoards) log(`Boards of release ${release.version}: ${await hintsOfRelease(sql, version.id, release.id)} well-known answers taken in`);
   // What a second record held alone was never copied (foldInto).
   const own = retracts.filter((row) => !folds.has(row.player_id));
   if (retracts.length > 0) {
@@ -1576,6 +1618,83 @@ export async function replaceHints(sql: postgres.Sql, versionId: string, retract
     if (count !== chunk.length) throw new Error(`${chunk.length} well-known answers to replace, ${count} replaced`);
   }
   return moves.length;
+}
+
+/**
+ * Releases that bring boards only, out of clues the answers in use already know: an extension takes in the published ones
+ * its base does not have. Any other new release needs a full build.
+ */
+async function boardsOver(sql: postgres.Sql, held: ReadonlyArray<{ version: number }>): Promise<Array<{ id: string; version: number; manifest: string }>> {
+  return sql<Array<{ id: string; version: number; manifest: string }>>`
+    SELECT id, version, manifest_checksum AS manifest FROM football_grid_content_releases
+     WHERE status = 'published' AND relationship_snapshot->>'kind' = 'boards-over' AND version <> ALL(${held.map((release) => release.version)}::bigint[])
+     ORDER BY version`;
+}
+
+/** What only the releases that were taken back have: their boards, but for those that were a day, and the clues no day uses. */
+async function leftBehind(sql: postgres.Sql, releaseIds: string[]): Promise<{ boards: string[]; criteria: string[] }> {
+  if (releaseIds.length === 0) return { boards: [], criteria: [] };
+  const boards = await sql<Array<{ id: string; day: boolean; criteria: string[] }>>`
+    SELECT b.id, b.id::text IN (SELECT g.board_id FROM grid_daily_boards g) AS day, b.row_criteria || b.column_criteria AS criteria FROM football_grid_boards b WHERE b.release_id = ANY(${releaseIds}::uuid[])`;
+  const used = new Set(boards.flatMap((board) => (board.day ? board.criteria : [])));
+  const criteria = await sql<Array<{ id: string }>>`SELECT id FROM football_grid_criteria WHERE release_id = ANY(${releaseIds}::uuid[])`;
+  return { boards: boards.filter((board) => !board.day).map((board) => board.id), criteria: criteria.map((row) => row.id).filter((id) => !used.has(id)) };
+}
+
+type KnownClue = { criterion_id: string; definition_id: string };
+/**
+ * A clue of such a release means what the same clue of an earlier one means in this version: the same key, kind and English
+ * label, and the same metadata but for the count in it. An empty or half-filled release, and a clue that means nothing or two
+ * things here, stop the build before anything is written: once taken in, a release is never read again.
+ */
+async function knownClues(sql: postgres.Sql, versionId: string, release: { id: string; version: number }): Promise<KnownClue[]> {
+  const [filled] = await sql<Array<{ boards: number; short: number }>>`
+    SELECT count(*)::int AS boards, count(*) FILTER (WHERE (
+             SELECT count(*) FROM (SELECT 1 FROM football_grid_board_answers a WHERE a.board_id = b.id AND a.recognizable_rank IS NOT NULL GROUP BY a.cell_index HAVING count(*) >= 2) cell
+           ) < 9)::int AS short
+      FROM football_grid_boards b WHERE b.release_id = ${release.id}`;
+  if (!filled || filled.boards === 0 || filled.short > 0) throw new Error(`Release ${release.version} is not complete: ${filled?.boards ?? 0} boards, ${filled?.short ?? 0} of them without two well-known answers in every square`);
+  const rows = await sql<Array<{ id: string; key: string; family: string; label: string; as_label: string | null; definition_id: string | null }>>`
+    SELECT DISTINCT c.id, c.criterion_key AS key, c.family, c.label_en AS label, o.label_en AS as_label, b.definition_id
+      FROM football_grid_criteria c
+      LEFT JOIN (football_grid_criteria o JOIN football_grid_criterion_bindings b ON b.criterion_id = o.id AND b.judge_version_id = ${versionId} AND b.status = 'bound')
+        ON o.criterion_key = c.criterion_key AND o.id <> c.id AND (o.family, o.subtype, o.metadata - 'memberCount') = (c.family, c.subtype, c.metadata - 'memberCount')
+     WHERE c.release_id = ${release.id}`;
+  const clues = new Map(rows.map((row) => [row.id, { key: row.key, definitions: new Set<string>() }]));
+  for (const row of rows) if (row.definition_id && row.as_label !== null && semanticLabel(row.family, row.as_label) === semanticLabel(row.family, row.label)) clues.get(row.id)!.definitions.add(row.definition_id);
+  const unclear = [...clues.values()].filter((clue) => clue.definitions.size !== 1);
+  if (unclear.length > 0) throw new Error(`Release ${release.version} brings boards only, but ${unclear.length} of its clues are not one known clue: ${unclear.slice(0, 5).map((clue) => clue.key).join(', ')}`);
+  return [...clues].map(([id, clue]) => ({ criterion_id: id, definition_id: [...clue.definitions][0]! }));
+}
+
+/**
+ * The well-known answers of a release's boards, as the version knows these footballers: one it does not list is left out.
+ * In steps, each by its key: the version's rows are minutes old and the database has no numbers on them to plan one join by.
+ */
+async function hintsOfRelease(sql: postgres.Sql, versionId: string, releaseId: string): Promise<number> {
+  const boards = (await sql<Array<{ id: string }>>`SELECT id FROM football_grid_boards WHERE release_id = ${releaseId} ORDER BY id`).map((row) => row.id);
+  let taken = 0;
+  for (let i = 0; i < boards.length; i += 200) {
+    const rows = await sql<Array<{ board_id: string; cell_index: number; player: string; sample: boolean; rank: number | null }>>`
+      SELECT board_id, cell_index, football_player_id AS player, is_sample AS sample, recognizable_rank AS rank FROM football_grid_board_answers
+       WHERE board_id = ANY(${boards.slice(i, i + 200)}::uuid[]) AND (is_sample OR recognizable_rank IS NOT NULL)`;
+    const named = [...new Set(rows.map((row) => row.player))];
+    const real = new Map((await sql<Array<{ stub: string; real: string }>>`
+      SELECT stub_player_id AS stub, canonical_player_id AS real FROM football_grid_judge_player_identities WHERE judge_version_id = ${versionId} AND stub_player_id = ANY(${named}::uuid[])`).map((row) => [row.stub, row.real]));
+    const listed = new Set((await sql<Array<{ id: string }>>`
+      SELECT football_player_id AS id FROM football_grid_judge_players WHERE judge_version_id = ${versionId} AND football_player_id = ANY(${named.map((id) => real.get(id) ?? id)}::uuid[])`).map((row) => row.id));
+    const hints = new Map<string, { judge_version_id: string; board_id: string; cell_index: number; football_player_id: string; is_sample: boolean; recognizable_rank: number | null }>();
+    for (const row of rows) {
+      const id = real.get(row.player) ?? row.player;
+      if (!listed.has(id)) continue;
+      const key = `${row.board_id}:${row.cell_index}:${id}`, twin = hints.get(key);
+      const ranks = [row.rank, twin?.recognizable_rank ?? null].filter((rank): rank is number => rank !== null);
+      hints.set(key, { judge_version_id: versionId, board_id: row.board_id, cell_index: row.cell_index, football_player_id: id, is_sample: row.sample || (twin?.is_sample ?? false), recognizable_rank: ranks.length > 0 ? Math.min(...ranks) : null });
+    }
+    const all = [...hints.values()];
+    for (let j = 0; j < all.length; j += 2000) taken += (await sql`INSERT INTO football_grid_judge_board_hints ${sql(all.slice(j, j + 2000))} ON CONFLICT DO NOTHING`).count;
+  }
+  return taken;
 }
 
 /** Whether an extension adds anything: a footballer, a fact, a spelling, or a name a footballer lacks in a language. */

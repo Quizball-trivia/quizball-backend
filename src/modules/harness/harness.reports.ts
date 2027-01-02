@@ -384,6 +384,7 @@ async function tick(): Promise<void> {
       await round.run('Connections rooms not refilled', async () => (await import('./harness.connections-rooms.js')).refillConnections());
       // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
       await round.run('Drawn days round not started', async () => (await import('./harness.days.drawn.js')).drawnDays.runDue());
+      await round.run('The countries’ Tic Tac Toe boards were not counted', async () => (await import('./harness.country-boards.js')).countryBoards.runDue());
       // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
       await round.run('Stored days not looked at for old mistakes', async () => (await import('./harness.days.hurt.js')).hurtDays.runDue());
       await round.run('Tic Tac Toe boards not read', async () => (await import('./harness.grid-judge.js')).gridJudgeRound());

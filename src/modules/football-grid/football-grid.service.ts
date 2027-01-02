@@ -53,6 +53,7 @@ import {
   buildFootballGridOptions,
   footballGridMatchOptionSeed,
   getFootballGridBoardPlayers,
+  shownOnes,
   type FootballGridOption,
 } from './football-grid-options.js';
 import { footballGridRepo, type FootballGridCommandInboxRow } from './football-grid.repo.js';
@@ -1019,15 +1020,15 @@ export const footballGridService = {
     const pin = await footballGridRepo.getMatchJudgePin(input.matchId);
     const judged = pin?.judgeVersionId ? await footballGridJudge.getBoardAnswers(pin.boardId, pin.judgeVersionId) : null;
     const players = (judged ?? await getFootballGridBoardPlayers(state.board.boardId)).get(input.cellIndex) ?? [];
-    const listed = players.map((player) => ({
+    const listed = shownOnes(players).map((player) => ({
       playerId: player.playerId, name: player.name, nameKa: player.nameKa, nameRu: player.nameRu, nameEl: player.nameEl, nameAr: player.nameAr, imageUrl: player.imageUrl,
     }));
     // Footballers the live check accepted are not in the board's list, even one whose square was later taken back.
     const accepted = await liveAcceptedPlayers(input.matchId, input.cellIndex).catch(() => []);
     const unlisted = accepted
-      .filter((player) => !listed.some((known) => known.playerId === player.playerId))
+      .filter((player) => !players.some((known) => known.playerId === player.playerId))
       .map((player) => ({ ...player, nameKa: null, nameRu: null, nameEl: null, nameAr: null }));
-    return { total: listed.length + unlisted.length, players: [...unlisted, ...listed].slice(0, FINISHED_CELL_ANSWERS_MAX) };
+    return { total: players.length + unlisted.length, players: [...unlisted, ...listed].slice(0, FINISHED_CELL_ANSWERS_MAX) };
   },
 
   /** The finished boards of a match's series up to and including this one, for the result's review. */

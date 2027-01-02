@@ -46,7 +46,7 @@ export const byHand = (mark: string, key: string, over: Record<string, unknown> 
     ], ...over,
   };
 };
-export const ALL_PASSED = { source: 'passed', blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: 'passed' };
+export const ALL_PASSED = { source: 'passed', blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: 'passed', repeat: { state: 'passed', by: 'gpt-test' } };
 
 const checks = (job: Job) => !['local_ideas', 'local_write', 'local_translate'].includes(job.kind);
 export function line(sql: typeof Sql, seats: { claude?: string; codex?: string } = {}) {

@@ -165,6 +165,33 @@ export function lacking(seen: Record<string, Looked>, at: Date): Tonight | null 
   return failed.length + left.length ? { failed, left } : null;
 }
 
+export interface Blind { game: string; label: string; unread: number; days: number }
+/**
+ * Pure: the games whose last look could hold most of their stored days against nothing, because the football database's machine
+ * said nothing about them (harness.fact-days.ts). No old mistake of theirs can be found then: quiet is not "all right". It stands
+ * until a newer look is better, so a night without a look does not clear it.
+ */
+export function blindLooks(seen: Record<string, Looked>): Blind[] {
+  return GAMES.flatMap((game) => {
+    const l = seen[game];
+    const days = l?.days ?? 0, unread = l?.unread ?? 0;
+    return l?.at && days > 0 && 2 * unread >= days ? [{ game, label: checkOf(game)?.label ?? game, unread, days }] : [];
+  });
+}
+export interface Unlooked { game: string; label: string; failed: boolean }
+/** Pure: after the quiet hours, the games whose look failed tonight or did not come at all. Before then nothing is late yet. */
+export function unlookedGames(seen: Record<string, Looked>, at: Date): Unlooked[] {
+  const hour = (at.getUTCHours() + 4) % 24;
+  if (hour < HOURS.to) return [];
+  const lacks = lacking(seen, at);
+  if (!lacks) return [];
+  return [...lacks.failed.map((game) => ({ game, failed: true })), ...lacks.left.map((game) => ({ game, failed: false }))].map((g) => ({ ...g, label: checkOf(g.game)?.label ?? g.game }));
+}
+export const blindGames = async (db: Db, now?: Date): Promise<{ blind: Blind[]; unlooked: Unlooked[] }> => {
+  const seen = await looks(db);
+  return { blind: blindLooks(seen), unlooked: unlookedGames(seen, now ?? new Date()) };
+};
+
 /** `why`: HQ may not make days of this game again by itself now. `waits`: only until every game was looked at. */
 interface Stop { why: string; waits?: true }
 /** Null: it may. In a transaction the switches and the looks stay as they were read until it ends. */

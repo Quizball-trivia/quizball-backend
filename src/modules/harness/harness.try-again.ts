@@ -1,6 +1,7 @@
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { jobCauses } from './harness.job-causes.js';
 
 // A question whose step broke off (the program crashed, took too long or gave no readable answer) was judged by nobody.
 // It goes through that step again: by itself up to three times, or when a person presses "Check again".
@@ -117,6 +118,7 @@ let running = false;
 async function tick(): Promise<void> {
   if (running) return;
   running = true;
+  await jobCauses.forgetOld().catch((err: unknown) => logger.warn({ err }, 'Old job logs were not thrown away'));
   try {
     const sent = await tryAgain.runDue();
     if (sent) logger.info({ sent }, 'Questions whose check broke off go through it again');

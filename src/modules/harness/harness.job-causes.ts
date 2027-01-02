@@ -2,13 +2,15 @@ import { z } from 'zod';
 import { sql, type TransactionSql } from '../../db/index.js';
 
 // A job of the data server broke, was tried again three times and gave up: one AI (job kind job_cause) reads the end of its
-// log and says in plain words what broke and how to mend it. The data server hands the log in, already without secrets, and
-// shows the answer as the job's own words in HQ. Nothing is changed by it.
+// log and says in plain words what broke and how to mend it. The data server hands the log in, already without secrets (it is
+// cleaned once more before it is stored), and shows the answer as the job's own words in HQ. Nothing is changed by it.
 
 const AGENT = 'job-doctor';
 /** Before the work that fills games: a broken job may be what keeps them from being filled. */
 const PRIORITY = 3;
 const KEEP_DAYS = 14;
+/** One job that breaks again and again does not take the day's reads from the others. */
+const PER_UNIT = 2;
 
 const id = z.string().regex(/^[a-f0-9]{16,40}$/);
 const caseSchema = z.object({
@@ -41,9 +43,12 @@ export const jobCauses = {
       for (const one of body.ask) {
         if (known.has(one.id)) { taken.push(one.id); continue; }
         if (left <= 0) continue;
+        const [{ read }] = await tx<[{ read: number }]>`SELECT count(*)::int AS read FROM harness.job_causes WHERE unit = ${one.unit} AND asked_at > now() - interval '24 hours'`;
+        if (read >= PER_UNIT) continue;
         const [job] = await tx<Array<{ id: string }>>`
           INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input)
-          VALUES ('job_cause', ${AGENT}, ${PRIORITY}, 2, ${tx.json({ unit: one.unit, about: one.about, ended: one.ended, log: one.log } as never)}) RETURNING id`;
+          VALUES ('job_cause', ${AGENT}, ${PRIORITY}, 2, jsonb_build_object('unit', ${one.unit}::text, 'about', harness.job_clean(${one.about}),
+            'ended', harness.job_clean(${one.ended}), 'log', harness.job_clean(${one.log}))) RETURNING id`;
         await tx`INSERT INTO harness.job_causes (id, unit, job_id) VALUES (${one.id}, ${one.unit}, ${job!.id})`;
         known.add(one.id);
         taken.push(one.id);
@@ -52,14 +57,16 @@ export const jobCauses = {
       const causes = await tx<JobCause[]>`
         SELECT c.id, c.cause, c.mend, CASE WHEN c.answered_at IS NOT NULL THEN 'answered' WHEN j.status IN ('queued', 'running') THEN 'waiting' ELSE 'lost' END AS state
           FROM harness.job_causes c LEFT JOIN harness.jobs j ON j.id = c.job_id WHERE c.id = ANY(${body.take})`;
-      // A log is not kept in the old jobs either.
-      await tx`
-        WITH old AS (
-          DELETE FROM harness.job_causes c WHERE asked_at < now() - make_interval(days => ${KEEP_DAYS})
-            AND NOT EXISTS (SELECT 1 FROM harness.jobs j WHERE j.id = c.job_id AND j.status IN ('queued', 'running')) RETURNING job_id)
-        UPDATE harness.jobs j SET input = '{"log": ""}'::jsonb FROM old WHERE j.id = old.job_id AND j.status NOT IN ('queued', 'running')`;
       return { on: rules!.on, taken, causes: causes.map((c) => ({ ...c })) };
     };
     return outer ? work(outer) : sql.begin((t: TransactionSql) => work(t as unknown as typeof sql));
+  },
+  /** Run by the hourly round, so that it happens even when the data server sends nothing. A log is not kept in the old jobs either. */
+  async forgetOld(db: typeof sql = sql): Promise<void> {
+    await db`
+      WITH old AS (
+        DELETE FROM harness.job_causes c WHERE asked_at < now() - make_interval(days => ${KEEP_DAYS})
+          AND NOT EXISTS (SELECT 1 FROM harness.jobs j WHERE j.id = c.job_id AND j.status IN ('queued', 'running')) RETURNING job_id)
+      UPDATE harness.jobs j SET input = '{"log": ""}'::jsonb FROM old WHERE j.id = old.job_id AND j.status NOT IN ('queued', 'running')`;
   },
 };

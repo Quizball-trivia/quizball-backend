@@ -1,4 +1,4 @@
--- Undoes 20270103220000_harness_job_causes.sql (and its validation). Roll the server and the agents back first.
+-- Undoes 20270104010000_harness_job_causes.sql (and its validation). Roll the server and the agents back first.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '2min';
@@ -9,6 +9,7 @@ BEGIN;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '15s';
 DROP FUNCTION IF EXISTS harness.job_cause_done(uuid, uuid, uuid, text, text);
+DROP FUNCTION IF EXISTS harness.job_clean(text);
 DROP TABLE IF EXISTS harness.job_causes;
 DO $$
 DECLARE
@@ -29,7 +30,7 @@ DELETE FROM harness.policies WHERE key IN ('causes.on', 'causes.per_day');
 UPDATE harness.agents SET status = 'paused' WHERE slug = 'job-doctor';
 DO $$ BEGIN
   IF to_regclass('supabase_migrations.schema_migrations') IS NOT NULL THEN
-    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270103220000', '20270103220100');
+    DELETE FROM supabase_migrations.schema_migrations WHERE version IN ('20270104010000', '20270104010100');
   END IF;
 END $$;
 COMMIT;

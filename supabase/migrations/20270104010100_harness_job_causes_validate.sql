@@ -1,4 +1,4 @@
--- The rules 20270103220000 added NOT VALID: checked here without blocking writes.
+-- The rules 20270104010000 added NOT VALID: checked here without blocking writes.
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '30s';
 

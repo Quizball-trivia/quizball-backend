@@ -15,7 +15,7 @@ const { jobCauses, jobCausesBodySchema } = await import('../../src/modules/harne
 
 type J = Record<string, any>;
 const ID = (n: number) => n.toString(16).padStart(32, '0');
-const one = (n: number, over = {}) => ({ id: ID(n), unit: 'pebble-count', about: 'Counts pebbles', ended: 'it ended with error 1', log: 'pebble 7 has no weight', ...over });
+const one = (n: number, over = {}) => ({ id: ID(n), unit: `pebble-count-${n}`, about: 'Counts pebbles', ended: 'it ended with error 1', log: 'pebble 7 has no weight', ...over });
 const go = (body: unknown) => jobCauses.exchange(jobCausesBodySchema.parse(body));
 
 it('takes only what the data server sends: a name of a job, a run, and a log that is not empty', () => {
@@ -50,7 +50,7 @@ describe.skipIf(!url)('the cause of a broken job on real Postgres', () => {
     await go({ ask: [one(1)] });
     const [job, more] = await jobs();
     expect(more).toBeUndefined();
-    expect(job).toMatchObject({ agent_slug: 'job-doctor', priority: 3, input: { unit: 'pebble-count', log: 'pebble 7 has no weight' } });
+    expect(job).toMatchObject({ agent_slug: 'job-doctor', priority: 3, input: { unit: 'pebble-count-1', log: 'pebble 7 has no weight' } });
     expect((await go({ take: [ID(1), ID(9)] })).causes).toEqual([{ id: ID(1), state: 'waiting', cause: null, mend: null }]);
     expect(await answer(job!, ` ${'A pebble has no weight. '.repeat(9)}`, 'Weigh pebble 7.')).toBe(true);
     const [said] = (await go({ take: [ID(1)] })).causes;
@@ -65,12 +65,33 @@ describe.skipIf(!url)('the cause of a broken job on real Postgres', () => {
     expect((await go({ take: [ID(2)] })).causes[0]!.state).toBe('lost');
   });
 
+  it('reads one job at most twice a day', async () => {
+    const same = (n: number) => one(n, { unit: 'pebble-count' });
+    expect((await go({ ask: [same(6), same(7), same(8), one(9)] })).taken).toEqual([ID(6), ID(7), ID(9)]);
+    await s()`UPDATE harness.job_causes SET asked_at = now() - interval '25 hours' WHERE id = ${ID(6)}`;
+    expect((await go({ ask: [same(8)] })).taken).toEqual([ID(8)]);
+  });
+
+  it('stores no key, address, email or long quotation, neither of the log nor of the answer', async () => {
+    const hidden = [
+      'postgres://pebble:not-a-real-one@db.pebble.invalid:5432/stones', 'https://pebble.invalid/a?x=1', 'quarry@pebble.invalid', '10.20.30.40', 'fe80:0:0:1::7',
+      'PEBBLE_API_KEY=abc123', 'password: "grey stone"', 'Bearer abc.def.ghi', 'sk-pebble0123456789', 'a1'.repeat(20), 'stones.rlwy.net:5432', `'${'grey stone '.repeat(9)}'`, `"${'flat stone '.repeat(9)}"`,
+    ];
+    const kept = "KeyError: 'weight' at 15:40:12, pebble 7 doesn't weigh anything in the quarry's book";
+    await go({ ask: [one(10, { log: `${kept}\n${hidden.join('\n')}`, about: 'Mails quarry@pebble.invalid', ended: 'at 10.20.30.40' })] });
+    const [job] = await jobs();
+    expect(job!.input).toMatchObject({ about: 'Mails ***', ended: 'at ***' });
+    expect(job!.input.log).toBe([kept, ...hidden.map(() => '***')].join('\n'));
+    expect(await answer(job!, 'quarry@pebble.invalid was refused by 10.20.30.40.', 'Set PEBBLE_TOKEN=abc123 again.')).toBe(true);
+    expect((await go({ take: [ID(10)] })).causes[0]).toMatchObject({ cause: '*** was refused by ***.', mend: 'Set *** again.' });
+  });
+
   it('reads no more than the day allows, and throws a log away after two weeks', async () => {
     await set('causes.per_day', 2);
     expect((await go({ ask: [one(3), one(4), one(5)] })).taken).toEqual([ID(3), ID(4)]);
     for (const j of await jobs()) await close(j.id);
     await s()`UPDATE harness.job_causes SET asked_at = now() - interval '15 days'`;
-    await go({});
+    await jobCauses.forgetOld();
     expect((await go({ take: [ID(3)] })).causes).toEqual([]);
     expect((await jobs()).map((j) => j.input)).toEqual([{ log: '' }, { log: '' }]);
   });

@@ -21,7 +21,8 @@ vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
   search: model.search,
   readEvidence: model.readEvidence,
 }));
-vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck, giveBackCheck: model.giveBackCheck }));
+vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck, giveBackCheck: model.giveBackCheck,
+  takeCheckOn: async (...args: unknown[]) => ((await model.takeCheck(...args)) ? '2030-01-02' : null) }));
 
 import {
   clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
@@ -692,7 +693,7 @@ describe('Tic Tac Toe live check: one move', () => {
         expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
         expect(model.search).not.toHaveBeenCalled();
         // Taken after the page had decided, and no search was asked for it: it goes back, once.
-        expect(model.giveBackCheck.mock.calls).toEqual([['football_grid_ranked', 'search']]);
+        expect(model.giveBackCheck.mock.calls).toEqual([['football_grid_ranked', 'search', '2030-01-02']]);
         // Taken when all the time was gone: the same. One that was used up is none to give back.
         asked(after(14_000, true));
         await run(after(18_000, ['yes', 'yes']), after(3_000, web));

@@ -8,7 +8,7 @@ import { careerSheets, ownTeammate, provableVerdicts, SHEET_TASK, sheetQuestion,
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { giveBackCheck, takeCheck } from '../open-answers/open-answers.budget.js';
+import { giveBackCheck, takeCheck, takeCheckOn } from '../open-answers/open-answers.budget.js';
 import { onSeat } from '../open-answers/open-answers.seat.js';
 import { checksEnabled, readEvidence, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import type { FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState } from './football-grid.types.js';
@@ -610,16 +610,17 @@ export async function runFootballGridLiveCheck(input: {
     const needsSearch = !searched && recalled?.verdict !== 'no' && (policy === 'ranked' || (!unavailable && recalled?.verdict !== 'yes'));
     if (needsSearch && late.page && left() > 1_500) {
       // The allowance is asked beside the page too, and not spent when the page was quicker.
-      const putBack = (): Promise<void> => giveBackCheck(pool, 'search').catch((err: unknown) => { logger.warn({ err }, 'Football Grid search allowance not put back'); });
+      const putBack = (day: string): Promise<void> => giveBackCheck(pool, 'search', day).catch((err: unknown) => { logger.warn({ err }, 'Football Grid search allowance not put back'); });
       const web = (async () => {
-        const taken = takeCheck(pool, 'search', 0.25);
-        if (!(await within(taken, false))) {
+        const taken = takeCheckOn(pool, 'search', 0.25);
+        const day = await within(taken, null);
+        if (day === null) {
           // Used up, or the lookup came too late: then it may still take one.
           unavailable = true;
-          void taken.then((ok) => (ok ? putBack() : undefined), () => undefined);
+          void taken.then((late) => (late === null ? undefined : putBack(late)), () => undefined);
           return null;
         }
-        if (late.said || left() <= 1_500) { await putBack(); return null; }
+        if (late.said || left() <= 1_500) { await putBack(day); return null; }
         return forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
       })();
       late.web = web.catch(() => null);

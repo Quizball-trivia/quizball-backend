@@ -24,11 +24,22 @@ describe.skipIf(!url)('nightly costs', () => {
       await db`INSERT INTO harness.runs (job_id,agent_slug,provider,model,prompt_version,worker,status,started_at,tokens_in,tokens_out,cost_cents)
         SELECT id,agent_slug,'codex','x','1','w','succeeded','2099-03-10T20:00Z',60,40,3 FROM harness.jobs WHERE kind='round_plan'`;
       await db`UPDATE harness.accounts SET status='disabled' WHERE provider='claude'`;
+      await db`WITH rounds AS (
+        INSERT INTO harness.content_rounds(game,asked,status,result,finished_at)
+        SELECT g,'[{},{}]','done','{"added":1,"turnedDown":0}','2099-03-10T21:00Z'
+        FROM unnest(ARRAY['bank','conexiones_rooms','zone_match']) g RETURNING id
+      ), jobs AS (
+        INSERT INTO harness.jobs(kind,agent_slug,status,content_round_id)
+        SELECT 'content_check',a,'done',id FROM rounds CROSS JOIN unnest(ARRAY['answer-checker-claude','answer-checker-codex']) a RETURNING id,agent_slug
+      ) INSERT INTO harness.runs(job_id,agent_slug,provider,model,prompt_version,worker,status,started_at,tokens_in)
+        SELECT id,agent_slug,'codex','x','1','w','succeeded','2099-03-10T21:00Z',10 FROM jobs`;
       await makerCosts.sample(now);
       await makerCosts.sample(now);
       await makerCosts.runDue(now);
       await makerCosts.runDue(now);
       const rows = await db`SELECT day::text, game, live, tokens_per_live::float, runs_per_live::float, refused_share::float, list_cents::float, hours_seen, hours_without_account FROM harness.maker_cost_days`;
+      const checks = await db`SELECT game,runs::int,live FROM harness.maker_cost_days WHERE runs=2 ORDER BY game`;
+      expect([...checks]).toEqual([{ game: 'conexiones_rooms', runs: 2, live: 1 }, { game: 'shared-bank', runs: 2, live: 0 }, { game: 'zone_match', runs: 2, live: 0 }]);
       expect(rows.filter(r => r.game === 'pistas')).toEqual([expect.objectContaining({ day: '2099-03-11', live: 1, tokens_per_live: 100, runs_per_live: 1, refused_share: 0.5, list_cents: 3 })]);
       expect(rows.filter(r => r.game === 'accounts-claude')).toHaveLength(15);
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-12')).toMatchObject({ hours_seen: 1, hours_without_account: 1 });

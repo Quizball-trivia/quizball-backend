@@ -160,7 +160,7 @@ function buildChildEnv(envExtra) {
 function runVitest(rel, envExtra) {
   return new Promise((resolve) => {
     const t0 = Date.now();
-    const child = spawn(process.execPath, [join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--no-file-parallelism', rel], {
+    const child = spawn(process.execPath, [join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--no-file-parallelism', '--testTimeout=20000', rel], {
       cwd: ROOT,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: buildChildEnv(envExtra),

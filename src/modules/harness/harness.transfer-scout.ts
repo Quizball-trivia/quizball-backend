@@ -163,18 +163,22 @@ export const transferScout = {
     return settled ? settled + (await transferScout.askPlayed(now)) : 0;
   },
 
-  /** For the football database, every morning: the confirmed moves of this season, and what the readers saw. */
-  async forDatabase(now: Date = new Date()): Promise<{ season: number; news: DatabaseMove[]; played: DatabasePlayed[] }> {
+  /**
+   * For the football database, every morning: the confirmed moves of this season, and what the readers saw. What only one
+   * site says is apart: no fact for a game, but the refusals of Tic Tac Toe stop being sure about that man.
+   */
+  async forDatabase(now: Date = new Date()): Promise<{ season: number; news: DatabaseMove[]; rumours: DatabaseRumour[]; played: DatabasePlayed[] }> {
     const season = seasonOf(now);
-    const [news, played] = await boundedAll([
+    const [news, rumours, played] = await boundedAll([
       () => sql<DatabaseMove[]>`SELECT id, name, born, from_club AS "from", from_country AS "fromIn", to_club AS "to", to_country AS "toIn", kind, coalesce(day, (first_seen AT TIME ZONE 'Asia/Tbilisi')::date)::text AS day FROM harness.transfer_news WHERE state = 'confirmed' AND season = ${season} ORDER BY first_seen, id`,
+      () => sql<DatabaseRumour[]>`SELECT name, born FROM harness.transfer_news WHERE state = 'one_site' AND season = ${season} ORDER BY first_seen, id`,
       () => sql<Array<{ id: string; reader: 'first' | 'second'; model: string; played: Said; league: Said; match: string; url: string; at: string }>>`
         SELECT transfer_id AS id, reader, model, played, league, match, url, (at AT TIME ZONE 'Asia/Tbilisi')::date::text AS at FROM harness.transfer_played WHERE season = ${season} ORDER BY transfer_id, reader`,
-    ], 2);
+    ], 3);
     const by = new Map<string, Array<(typeof played)[number]>>();
     for (const p of played) by.set(p.id, [...(by.get(p.id) ?? []), p]);
     return {
-      season, news,
+      season, news, rumours,
       played: [...by].map(([id, seen]) => {
         const yes = seen.length === 2 && seen.every((s) => s.played === 'yes');
         const first = seen.find((s) => s.reader === 'first');
@@ -224,6 +228,7 @@ export const transferScout = {
 };
 
 interface DatabaseMove { id: string; name: string; born: number | null; from: string; fromIn: string; to: string; toIn: string; kind: MoveKind; day: string }
+interface DatabaseRumour { name: string; born: number | null }
 interface DatabasePlayed { id: string; at: string; played: Said; league: Said; seen: Array<{ by: string; played: Said; in_league: Said; match: string; url: string }> }
 export interface ScoutMove {
   id: string; name: string; from: string; to: string; kind: MoveKind; day: string | null; sources: Source[]; state: 'one_site' | 'confirmed'; firstSeen: string;

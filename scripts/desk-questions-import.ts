@@ -3,7 +3,7 @@
  * the question bank, and to no player: that takes an editor's Good and the owner's switches, as for every desk question.
  * Needs the migrations up to 20261231290100. Both files are private and stay out of every repository.
  *
- *   npx tsx scripts/desk-questions-import.ts --file questions.json --checks checks.json                      only reads the files
+ *   npx tsx scripts/desk-questions-import.ts --file questions.json --checks checks.json                      only reads the files (checks: source, blind, language, repeat, and country if known)
  *   … --target local|staging|production                                                                      dry run on the database (production: PROD_READ_URL)
  *   … --target production --write --expect 102 [--undo undo.json]                                            writes (DATABASE_URL, port 5432)
  *   npx tsx scripts/desk-questions-import.ts --back --undo undo.json --target production [--write]            takes it back

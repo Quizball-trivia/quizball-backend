@@ -20,6 +20,7 @@ import {
   type OrderableGame,
 } from './harness.local-desk.pure.js';
 import { placeTopic, stopTopic, topicsFor } from './harness.local-topics.js';
+import { usedOn } from './harness.refill.js';
 import { cancelBriefs, notWritten, placeBrief } from './harness.repo.js';
 import { forPlayersIn, inSentence } from './harness.wishes.days.js';
 
@@ -59,13 +60,6 @@ async function makersRunning(db: Db = sql): Promise<OrderableGame[]> {
 
 const limitsNow = async (db: Db = sql): Promise<NightLimits> =>
   nightLimits(new Map((await db<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('local_desk.per_night', 'local_desk.per_country_night')`).map((r) => [r.key, r.value])));
-
-/** `own`: without campaigns, which only the limit of the whole night is for: a campaign is days of questions for one country. */
-interface UsedRow { game: string; market: string; total: number; own: number }
-/** What the night has used: every order that is not cancelled, and a cancelled one whose work had begun. */
-const usedOn = (db: Db, day: string) => db<UsedRow[]>`
-  SELECT game, market, sum(wanted)::int AS total, coalesce(sum(wanted) FILTER (WHERE campaign_id IS NULL), 0)::int AS own FROM harness.local_desk_orders
-   WHERE night_day = ${day}::date AND (state <> 'cancelled' OR started_at IS NOT NULL) GROUP BY game, market`;
 
 interface OrderRow {
   id: string; name: string; game: OrderableGame; market: string; wanted: number; difficulty: string; topic: string; note: string; state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';

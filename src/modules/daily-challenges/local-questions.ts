@@ -183,13 +183,13 @@ export async function drawLocal<T>(userId: string, game: string, { have = [], ha
  * one of its level, else of the last one. `among`: only so many of the first places are played. `spares`: which one it was. No
  * answer is there twice, neither in the set nor when a spare stands in for one of them.
  */
-export function withLocal<T extends { row: { difficulty: string } }>(set: readonly T[], found: readonly T[], { places, keysOf = () => [], among = set.length }: { places: number; keysOf?: (item: T) => readonly string[]; among?: number }): { dealt: T[]; spares: Map<T, T> } {
+export function withLocal<T extends { row: { difficulty: string } }>(set: readonly T[], found: readonly T[], { places, keysOf = () => [], same = () => false, among = set.length }: { places: number; keysOf?: (item: T) => readonly string[]; /** What the keys alone do not tell. */ same?: (a: T, b: T) => boolean; among?: number }): { dealt: T[]; spares: Map<T, T> } {
   const dealt = [...set];
   const spares = new Map<T, T>();
   for (const item of found) {
     if (spares.size >= places) break;
     const keys = new Set(keysOf(item));
-    const asksSame = (x: T) => keysOf(x).some((k) => keys.has(k));
+    const asksSame = (x: T) => keysOf(x).some((k) => keys.has(k)) || same(x, item);
     // With one of the country's own, or with what would stand in for it.
     if ([...spares].flat().some(asksSame)) continue;
     const free = dealt.map((x, i) => ({ x, i })).filter(({ x }) => !spares.has(x));

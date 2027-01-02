@@ -160,10 +160,11 @@ const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Arra
   SELECT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${id}
     AND (last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS}) OR finished_at > now() - make_interval(hours => ${RETRY_AFTER_HOURS}))) AS lately`)[0]!.lately;
 
-type DailyGame = 'statSniper' | 'missingXi';
-/** Each member gets one vote. A success means half the available points or at least half the shirts. A Missing XI set that was skipped or ran out of time counts too, also when nobody was named: solved with half the shirts, else not. */
+type DailyGame = 'statSniper' | 'missingXi' | 'careerPath';
+const BANK_TYPE: Record<DailyGame, string> = { statSniper: 'stat_sniper', missingXi: 'missing_xi', careerPath: 'career_path' };
+/** Each member gets one vote. A success means half the available points, at least half the shirts, or the footballer of a career named. A Missing XI set or a career that was skipped or ran out of time counts too, also when nobody was named: solved with half the shirts, or with the name, else not. */
 export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
-  const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi', key = `labels.${type}`;
+  const type = BANK_TYPE[game], key = `labels.${type}`;
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     const [lock] = await tx`SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS got`;
@@ -180,16 +181,16 @@ export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
          ORDER BY created_at DESC, id LIMIT 15000
       ), votes AS (
         SELECT DISTINCT ON (q.id, a.user_id) q.id, q.difficulty, q.xmin::text AS qv, qp.xmin::text AS pv, a.user_id,
-          CASE WHEN ${game} = 'statSniper' THEN (v.s->>'points')::numeric >= 50
+          CASE WHEN ${game} = 'statSniper' THEN (v.s->>'points')::numeric >= 50 WHEN ${game} = 'careerPath' THEN v.s @> '{"correct":true}'::jsonb
             ELSE 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
           FROM attempts a CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(a.items),jsonb_array_elements(a.item_states)) v(i,s)
           JOIN questions q ON q.id::text = v.i->>'id' JOIN question_payloads qp ON qp.question_id = q.id
          WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public'
            AND q.difficulty IN ('easy','medium','hard') AND greatest(q.updated_at, qp.updated_at) <= a.created_at
            AND v.s @> '{"resolved":true}'::jsonb
-           AND (v.s @> '{"answered":true}'::jsonb OR (${game} = 'missingXi' AND v.s->>'cause' IN ('skipped','timeout')))
+           AND (v.s @> '{"answered":true}'::jsonb OR (${game} <> 'statSniper' AND v.s->>'cause' IN ('skipped','timeout')))
            AND NOT ${onQuizPage(sql`q.id`)}
-           AND CASE WHEN ${game} = 'statSniper' THEN v.s->>'points' ~ '^(100|[0-9]{1,2})$'
+           AND CASE WHEN ${game} = 'statSniper' THEN v.s->>'points' ~ '^(100|[0-9]{1,2})$' WHEN ${game} = 'careerPath' THEN true
              ELSE jsonb_typeof(v.s->'claimed') = 'array' AND jsonb_array_length(v.i->'slots') > 0 END
          ORDER BY q.id, a.user_id, a.created_at
       ), counts AS (

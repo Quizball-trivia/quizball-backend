@@ -52,6 +52,18 @@ describe('countRepeats', () => {
     expect(syncRes.topPairs[0]).toMatchObject({ questionId: 'new-1', twinId: 'old-1', answer: 'Helmuth Duckadam' });
   });
 
+  it.each([
+    ['the same number of titles of another club', 'How many FA Cup titles had Dunmere Tide won by 7 December 2026?', 'How many FA Cup titles had Oxley Harbour won by 14 December 2026?', 'Three', 0],
+    ['the same number of the same club', 'How many FA Cup titles had Dunmere Tide won by 7 December 2026?', 'How many FA Cup titles did Dunmere Tide hold as of 14 December 2026?', 'Three', 1],
+    ['the same number, told with one name more', 'How many goals did Osric Vanterpool score in the 1987 calendar year, a record?', 'In the 1987 calendar year Osric Vanterpool of Dunmere Tide set a record. How many goals did he score?', '91', 1],
+    ['the winner of a semi-final and of the final', 'Which team knocked Dunmere Tide out of the 1987 FA Cup in the semi-final?', 'Which team knocked Oxley Harbour out of the 1987 FA Cup in the final?', 'Marlow Rovers', 0],
+    ['one stage under two names', 'Which team knocked Dunmere Tide out of the 1987 FA Cup in the round of 16?', 'Which team knocked Dunmere Tide out of the 1987 FA Cup in the last 16?', 'Marlow Rovers', 1],
+    ['a short year and a long one', 'Which team knocked Dunmere Tide out on penalties at Euro 96?', 'Which team knocked Dunmere Tide out on penalties at Euro 2024?', 'Marlow Rovers', 0],
+  ])('%s', (_, older, newer, answer, repeats) => {
+    const others = Array.from({ length: 60 }, (_x, i) => q(`o${i}`, `Which lamp number ${i} hung above pier ${i * 7}?`, `Lamp ${i}`, 40));
+    expect(countRepeats([...others, q('old', older, answer, 30), q('new', newer, answer, 1)], now, 7).likelyRepeats).toBe(repeats);
+  });
+
   it('handles empty banks cleanly', async () => {
     expect(countRepeats([], now, 7)).toEqual({ windowDays: 7, checked: 0, likelyRepeats: 0, ratePct: 0, topPairs: [] });
     expect(await countRepeatsAsync([], now, 7)).toEqual({ windowDays: 7, checked: 0, likelyRepeats: 0, ratePct: 0, topPairs: [] });

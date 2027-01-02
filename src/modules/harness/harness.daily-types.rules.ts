@@ -434,10 +434,12 @@ function asShown(d: TypeDraft): ReturnType<typeof asItem> {
 export const JUDGE_REASONS = { repeat: 'it asks the same thing as one listed under it as ALREADY IN THE GAME, only in other words; the same subject with another fact is no repeat' };
 /** A question of one country is never shown to anybody else, so whether the world knows the man does not matter. */
 const AT_HOME = 'An entry marked ONLY FOR PLAYERS IN a country is shown in that country and nowhere else. Read it as a football fan who grew up there: somebody every fan there remembers is known, also when nobody abroad has heard of him, and "right" is of 100 fans there. It has to mean something to them: one whom hardly any fan in that very country would know is "too obscure" as ever.';
+/** Markets that are more than one country: the standard has no name for them. */
+const WIDER: Readonly<Record<string, string>> = { latam: 'Latin America', arab: 'the Arab countries', nord: 'the Nordic countries' };
 /** "br" is Brazil; the game says "uk" where the standard says "gb". */
-const countryName = (market: string): string => new Intl.DisplayNames(['en'], { type: 'region' }).of(market === 'uk' ? 'GB' : market.toUpperCase()) ?? market;
+const countryName = (market: string): string => WIDER[market] ?? (market.length === 2 ? new Intl.DisplayNames(['en'], { type: 'region' }).of(market === 'uk' ? 'GB' : market.toUpperCase()) : undefined) ?? market;
 /** Pure: the country a question is made for, or null: it is for everybody. */
-export const homeOf = (said: J): string | null => (typeof said.home === 'string' && /^[a-z]{2}$/.test(said.home) ? said.home : null);
+export const homeOf = (said: J): string | null => (typeof said.home === 'string' && /^[a-z]{2,8}$/.test(said.home) ? said.home : null);
 
 /** Pure: the judge's job: the rules of each kind as the Quality Reader has them, and each question with the live ones closest to it. */
 export function judgeInput(rows: ReadonlyArray<{ id: string; draft: TypeDraft; near: readonly Before[]; home?: string | null }>): J {

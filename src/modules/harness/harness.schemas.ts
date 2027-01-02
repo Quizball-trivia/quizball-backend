@@ -19,6 +19,8 @@ export const EDITABLE_POLICIES = {
   'labels.career_path': z.boolean(),
   // HQ orders a country's careers and line-ups by itself when they last less than the floor (harness.refill.ts).
   'local-content.refill.on': z.boolean(),
+  // The games a job brings drafts for; no order is written for another.
+  'local-content.refill.games': z.array(z.enum(['careerPath', 'missingXi'])),
   // HQ orders a country's Tic Tac Toe boards by itself when they last less than the floor (harness.country-boards.ts).
   'local-content.boards.on': z.boolean(),
   // Kick Off copies held against the question bank (harness.kick-off-copies.ts): the switch, how many may go off in 24 hours, and how many that only read differently the daily check reads first.

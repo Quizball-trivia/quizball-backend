@@ -1,5 +1,6 @@
 import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
+import { missingFor } from './harness.home-stock.js';
 import { COUNTRY_META, GAME_META, nightLimits, type NightLimits } from './harness.local-desk.pure.js';
 import { gaveWay } from './harness.rounds.js';
 
@@ -13,10 +14,15 @@ type Db = typeof sql;
 export const REFILL_GAMES = ['careerPath', 'missingXi'] as const;
 export type RefillGame = (typeof REFILL_GAMES)[number];
 export const REFILL_KEY = 'local-content.refill.on';
+/** The games a job brings drafts for. An order for any other would wait for nobody and take the night's places. */
+const GAMES_KEY = 'local-content.refill.games';
+const GAMES_MADE: readonly RefillGame[] = ['careerPath'];
+/** Of the night's limit, what the refill leaves for the orders of people after it has written its own. */
+const KEPT_FOR_PEOPLE = 5;
 /** Georgia time. The night's limit is one number for the editors' orders and these, and the editors come first. */
 const FROM_HOUR = 21;
 /** What is asked from nobody any more when nobody has brought it in so many days. */
-const OPEN_DAYS = 3;
+const OPEN_DAYS = 3; // harness.refill_hand_in refuses after the same
 /** How long a game and country is left alone after an order that brought nothing: with more to choose from, and without. */
 const REST = { more: 7, none: 30 } as const;
 /** As harness.refill_orders has it. */
@@ -25,14 +31,14 @@ const WRITE_MS = 5_000;
 const DONE_ON = 'local-content.refill.day';
 const ORDER_LOCK = 'local-desk-orders';
 
-export interface RefillLine { game: RefillGame; market: string; days: number; /** A place a day takes so many. */ places: number }
+export interface RefillLine { game: RefillGame; market: string; days: number; /** A place a day takes so many. */ places: number; /** What the player with the fewest days has not had. */ softLeft: number; hardLeft: number }
 export interface RefillOrder { game: RefillGame; market: string; wanted: number; days: number }
 /**
  * Pure. What to order this evening: the emptiest first, as many as it lacks, inside the night's limits. `busy`: there is an order on
  * its way for it, or the last one brought nothing not long ago. `used`: what the night has had of the limits.
  */
 export function planRefill(lines: readonly RefillLine[], { floor, limits, used, busy }: { floor: number; limits: NightLimits; used: number; busy: ReadonlySet<string> }): RefillOrder[] {
-  let left = Math.max(0, limits.total - used);
+  let left = Math.max(0, limits.total - used - KEPT_FOR_PEOPLE);
   const out: RefillOrder[] = [];
   const short = lines.filter((l) => l.days < floor && !busy.has(`${l.game}|${l.market}`)).sort((a, b) => a.days - b.days || a.game.localeCompare(b.game) || a.market.localeCompare(b.market));
   for (const l of short) {
@@ -102,11 +108,14 @@ export const refill = {
       if (!(await refillOn(tx, true))) return null;
       await closeDead(tx, now);
       if (local.getUTCHours() < FROM_HOUR || (await tx`SELECT 1 FROM harness.policies WHERE key = ${DONE_ON} AND value = ${tx.json(day)}`).length) return null;
-      const policies = new Map((await tx<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('local-content.floor', 'local_desk.per_night', 'local_desk.per_country_night')`).map((r) => [r.key, r.value]));
+      const policies = new Map((await tx<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key IN ('local-content.floor', 'local_desk.per_night', 'local_desk.per_country_night', ${GAMES_KEY})`).map((r) => [r.key, r.value]));
+      const listed = policies.get(GAMES_KEY);
+      const games = Array.isArray(listed) ? REFILL_GAMES.filter((g) => listed.includes(g)) : GAMES_MADE;
       // Only what was counted lately: an old number orders for stock that came in since.
       const lines = await tx<RefillLine[]>`
-        SELECT s.game, s.market, s.days_left AS days, greatest(1, harness.local_places(s.game)) AS places FROM harness.local_desk_summaries s
-         WHERE s.game = ANY(${tx.array([...REFILL_GAMES])}::text[]) AND s.days_left IS NOT NULL AND s.days_counted_at > ${now}::timestamptz - interval '2 hours'`;
+        SELECT s.game, s.market, s.days_left AS days, greatest(1, harness.local_places(s.game)) AS places, coalesce(s.days_soft, 0) AS "softLeft", coalesce(s.days_hard, 0) AS "hardLeft"
+          FROM harness.local_desk_summaries s
+         WHERE s.game = ANY(${tx.array([...games])}::text[]) AND s.days_left IS NOT NULL AND s.days_counted_at > ${now}::timestamptz - interval '2 hours'`;
       // Not counted lately: it is looked at again in half an hour.
       if (lines.length === 0) return null;
       const busy = new Set((await tx<Array<{ key: string }>>`
@@ -114,8 +123,14 @@ export const refill = {
          WHERE o.state = 'open' OR (o.state = 'filled' AND i.checking > 0) OR (o.rest_days > 0 AND o.closed_at > ${now}::timestamptz - make_interval(days => o.rest_days))`).map((r) => r.key));
       const used = (await usedOn(tx, day)).reduce((n, r) => n + r.total, 0);
       const floor = policies.get('local-content.floor');
-      const orders = planRefill(lines, { floor: typeof floor === 'number' && floor > 0 ? Math.floor(floor) : 30, limits: nightLimits(policies), used, busy });
-      for (const o of orders) await tx`INSERT INTO harness.refill_orders (game, market, wanted, days_left, created_at) VALUES (${o.game}, ${o.market}, ${o.wanted}, ${o.days}, ${now})`;
+      const full = typeof floor === 'number' && floor > 0 ? Math.floor(floor) : 30;
+      const orders = planRefill(lines, { floor: full, limits: nightLimits(policies), used, busy });
+      for (const o of orders) {
+        const line = lines.find((l) => l.game === o.game && l.market === o.market)!;
+        // A hard one comes to a player every third day at most, so the job is told how many of each are lacking.
+        const lacking = missingFor(line.softLeft, line.hardLeft, line.places, full);
+        await tx`INSERT INTO harness.refill_orders (game, market, wanted, days_left, soft, hard, created_at) VALUES (${o.game}, ${o.market}, ${o.wanted}, ${o.days}, ${lacking.soft}, ${lacking.items - lacking.soft}, ${now})`;
+      }
       await tx`INSERT INTO harness.policies (key, value, note) VALUES (${DONE_ON}, ${tx.json(day)}, 'Written by HQ itself: the last evening the refill looked') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
       return orders;
     }, WRITE_MS);

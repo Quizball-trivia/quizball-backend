@@ -4,7 +4,7 @@ import type { TttAttempt } from '../../src/modules/harness/harness.report-rules.
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []) }));
 const {
-  closedDay, closedSaid, georgianDay, isSample, needsWords, onlyOf, sampleSaid, tiesLine, tiesOf, tttKind, tttVerdict,
+  closedDay, closedSaid, georgianDay, isSample, needsWords, onlyOf, sampleSaid, tttKind, tttVerdict,
   CLOSED_DAY_CLASSES, NEEDS_WORDS_CLASSES, TTT_CLASSES,
 } = await import('../../src/modules/harness/harness.report-rules.js');
 
@@ -12,7 +12,6 @@ const P1 = '00000000-0000-4000-8000-000000000001';
 const try_ = (over: Partial<TttAttempt>): TttAttempt => ({ outcome: 'wrong', reason: 'recognized_not_in_cell', count: 1, truncated: false, player: P1, claimedBefore: false, inList: false, live: null, ...over });
 const accepted = try_({ outcome: 'correct', reason: 'accepted' });
 const used = try_({ outcome: 'already_used', reason: 'player_already_used', claimedBefore: true, inList: null });
-const slot = (value: number, unit = 'goals', tie?: number) => ({ figure: { value, unit, ...(tie === undefined ? {} : { tie }) } });
 
 describe('Tic Tac Toe: one answer', () => {
   it('an accepted answer or a pass refuses nothing', () => {
@@ -102,30 +101,5 @@ describe('samples and words', () => {
     const v = { rule: 'closed-day' as const, reason: 'closed day, no change' };
     expect(closedSaid(v)).toBe('Closed by rule closed-day: closed day, no change');
     expect(sampleSaid(v)).toMatch(/^Sample of rule closed-day /);
-  });
-});
-
-describe('Top 10 ties', () => {
-  it('neighbours with the same figure tie when no tie-break figure is stored', () => {
-    expect(tiesOf([slot(20), slot(18), slot(18), slot(15), slot(15), slot(15)])).toEqual([[2, 3], [4, 5], [5, 6]]);
-  });
-  it('a tie-break figure that differs tells them apart; the same one does not', () => {
-    expect(tiesOf([slot(13, 'goals', 14), slot(13, 'goals', 15)])).toEqual([]);
-    expect(tiesOf([slot(13, 'goals', 14), slot(13, 'goals', 14)])).toEqual([[1, 2]]);
-  });
-  it('lists without figures are never ties, nor different units', () => {
-    expect(tiesOf([slot(0, 'none'), slot(0, 'none')])).toEqual([]);
-    expect(tiesOf([slot(3, 'goals'), slot(3, 'apps')])).toEqual([]);
-  });
-  it('the 10th and a stored 11th', () => {
-    const ten = Array.from({ length: 10 }, (_, i) => slot(100 - i * 5));
-    expect(tiesOf(ten, slot(55))).toEqual([[10, 11]]);
-    expect(tiesOf(ten)).toEqual([]);
-  });
-  it('one HQ line, or none', () => {
-    expect(tiesLine([{ where: 'day 2030-05-01', ties: [] }])).toBeNull();
-    const line = tiesLine([{ where: 'day 2030-05-01', ties: [[7, 8]] }, { where: 'room vantaria-scorers', ties: [[2, 3], [9, 10]] }, { where: 'day 2030-05-03', ties: [[1, 2]] }], 2)!;
-    expect(line).toContain('3 stored lists');
-    expect(line).toContain('day 2030-05-01 (places 7/8); room vantaria-scorers (places 2/3, 9/10); and 1 more');
   });
 });

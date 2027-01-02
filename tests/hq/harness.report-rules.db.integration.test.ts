@@ -14,7 +14,7 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { ruleStep, top10Ties, georgianDay, PARKED } = await import('../../src/modules/harness/harness.report-rules.js');
+const { ruleStep, georgianDay, PARKED } = await import('../../src/modules/harness/harness.report-rules.js');
 const { groupReports, playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
 
 const NOW = new Date();
@@ -100,7 +100,6 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await ttt(2);
     expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
     expect((await rowOf('tenable', 'days', `${dayFrom(-3)}:0`)).state).toBe('person');
-    expect(await db.sql.begin((tx) => top10Ties(tx as never, NOW, ago(60)))).toBeNull();
   });
 
   it('closes a closed Top 10 day whose list is used nowhere else, with its complaints, under the rule\'s name', async () => {
@@ -207,14 +206,5 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     expect(items.map((i) => i.parked)).toEqual([false, true, true]);
     expect(items[1]!.said.startsWith(PARKED)).toBe(true);
     expect(items[0]!.itemId).toBe('rules-test-card');
-  });
-
-  it('says once a night which stored Top 10 lists hold a tie', async () => {
-    await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${dayFrom(2)}, 9004, 1, ${db.sql.json(list('rules-test-d', [20, 18, 13, 13, 9, 8, 7, 6, 5, 4]))}), (${dayFrom(-2)}, 9005, 1, ${db.sql.json(list('rules-test-e', [5, 5, 4, 3, 2, 1, 0, 0, 0, 0]))})`;
-    const line = await db.sql.begin((tx) => top10Ties(tx as never, NOW, ago(60)));
-    expect(line).toContain(`day ${dayFrom(2)} (places 3/4)`);
-    expect(line).not.toContain(dayFrom(-2));
-    expect(await db.sql.begin((tx) => top10Ties(tx as never, NOW, ago(60)))).toBeNull();
-    expect(await db.sql`SELECT level FROM harness.events WHERE data->>'check' = 'top10-ties'`).toEqual([{ level: 'warn' }]);
   });
 });

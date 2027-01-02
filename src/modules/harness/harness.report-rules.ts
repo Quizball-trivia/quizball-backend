@@ -110,32 +110,6 @@ export function needsWords(item: WordItem, open: ReadonlyArray<ReadonlyArray<Com
   return onlyOf(open, NEEDS_WORDS_CLASSES);
 }
 
-/** One place of a Top 10 list: its figure, and the tie-break figure where one is stored. */
-export interface Slot { figure: { value: number; unit: string; tie?: number | null } }
-/**
- * Pure: neighbouring places that nothing tells apart: the same figure, and the same tie-break figure or none stored. `eleventh`:
- * the first place outside the ten, where it is stored. Places are counted from 1.
- */
-export function tiesOf(slots: readonly Slot[], eleventh: Slot | null = null): Array<[number, number]> {
-  const all = eleventh ? [...slots, eleventh] : slots;
-  const out: Array<[number, number]> = [];
-  for (let i = 0; i + 1 < all.length; i += 1) {
-    const a = all[i]!.figure, b = all[i + 1]!.figure;
-    if (a.unit === 'none' || a.unit !== b.unit || a.value !== b.value) continue;
-    if (a.tie != null && b.tie != null && a.tie !== b.tie) continue;
-    out.push([i + 1, i + 2]);
-  }
-  return out;
-}
-
-/** Pure: the HQ line of the lists that hold a tie, or null when none does. */
-export function tiesLine(found: ReadonlyArray<{ where: string; ties: ReadonlyArray<[number, number]> }>, most = 12): string | null {
-  const tied = found.filter((f) => f.ties.length > 0);
-  if (tied.length === 0) return null;
-  const shown = tied.slice(0, most).map((f) => `${f.where} (places ${f.ties.map(([a, b]) => `${a}/${b}`).join(', ')})`);
-  return `Top 10: ${tied.length} stored ${tied.length === 1 ? 'list has' : 'lists have'} two neighbouring places with the same figure, and no tie-break figure is stored, so their order may be arbitrary: ${shown.join('; ')}${tied.length > most ? `; and ${tied.length - most} more` : ''}. Check that the rule under the title tells them apart`;
-}
-
 // ── what the database says ─────────────────────────────────────────────────
 
 interface Shown { id: string; at: Date; classes: ComplaintClass[] }
@@ -262,28 +236,4 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
     if (got) done[got] += 1;
   }
   return done;
-}
-
-// ── Top 10 ties, once a night ──────────────────────────────────────────────
-
-const TIES = 'top10-ties';
-const slotsOf = (list: unknown): Slot[] | null => {
-  const slots = (list as { slots?: unknown } | null)?.slots;
-  return Array.isArray(slots) && slots.every((s) => typeof s?.figure?.value === 'number' && typeof s?.figure?.unit === 'string') ? slots as Slot[] : null;
-};
-
-/** Stored Top 10 days to come, the countries' too, and the rooms' lists, held against tiesOf; one HQ line a night when any ties. */
-export async function top10Ties(tx: Db, now: Date, since: Date): Promise<string | null> {
-  if (!(await rulesOn(tx))) return null;
-  const [told] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.events WHERE type = 'day_build' AND created_at >= ${since} AND data->>'check' = ${TIES}) AS yes`;
-  if (told!.yes) return null;
-  const today = georgianDay(now);
-  const lists = await tx<Array<{ where: string; list: unknown }>>`
-    SELECT 'day ' || day::text AS where, list FROM tenable_days WHERE day >= ${today}::date
-    UNION ALL SELECT 'day ' || day::text || ' of ' || upper(market), content FROM daily_country_days WHERE game = 'tenable' AND day >= ${today}::date AND out_at IS NULL
-    UNION ALL SELECT 'room ' || item_id, payload FROM room_pool WHERE game = 'tenable' AND enabled
-    ORDER BY 1`;
-  const line = tiesLine(lists.flatMap((l) => { const s = slotsOf(l.list); return s ? [{ where: l.where, ties: tiesOf(s) }] : []; }));
-  if (line) await tx`INSERT INTO harness.events (type, level, message, data) VALUES ('day_build', 'warn', ${line.slice(0, 1000)}, ${tx.json({ check: TIES } as never)})`;
-  return line;
 }

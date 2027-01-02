@@ -1,5 +1,6 @@
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
+import { countryBoards } from './harness.country-boards.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { LOCAL_DAILIES } from '../daily-challenges/local-questions.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
@@ -696,6 +697,8 @@ export const localDesk = {
       ...(actor.isAdmin ? { agent } : {}),
       countries,
       needs,
+      /** How long each country's own Tic Tac Toe boards last, and what became of the last set HQ ordered by itself. */
+      boardStock: await countryBoards.shown(),
       reviewQueue,
       madeSummary: {
         liveDays,

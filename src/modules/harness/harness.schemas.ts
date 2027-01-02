@@ -52,6 +52,7 @@ export const EDITABLE_POLICIES = {
   'days.football-race.ahead': z.number().int().min(0).max(90),
   'days.football-race.store': z.boolean(),
   'days.grid-daily.ahead': z.number().int().min(0).max(90),
+  'days.grid-daily.judge': z.boolean(),
   'days.grid-daily.store': z.boolean(),
   'days.grid-daily.min-score': z.number().gt(0).lt(1),
   'days.card-detective.ahead': z.number().int().min(0).max(90),

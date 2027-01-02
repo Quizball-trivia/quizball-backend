@@ -125,7 +125,7 @@ export const GAME_TABLE = {
   'tic-tac-toe': {
     name: 'Tic Tac Toe', ids: { hq: 'football-grid', cards: ['mini-football-grid'], reports: ['football-grid'], typed: ['tic-tac-toe'] },
     duties: {
-      writer: maker('hand-ttt'), facts: open('G70'), sense: open('G01'),
+      writer: maker('hand-ttt'), facts: open('G70'), sense: listed,
       languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: notNeeded('its boards are dealt again and again'), alarm: place("src/modules/harness/harness.output.ts#of('football-grid', ttt"), page: listed, reports: listed,
       typed: listed, undo: place('src/modules/football-grid/football-grid-hq.repo.ts#offBoards'), stuck: place('src/realtime/services/stale-match-sweeper.service.ts#footballGridService.cancelAdministratively'),
     },
@@ -170,7 +170,7 @@ export const GAME_TABLE = {
   'daily-tic-tac-toe': {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
-      writer: maker('draw'), facts: open('G71'), sense: open('G22'),
+      writer: maker('draw'), facts: open('G71'), sense: listed,
       languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G23'), stuck: ALONE,
     },
   },

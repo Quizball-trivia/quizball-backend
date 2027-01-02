@@ -14,7 +14,9 @@ const DEFAULTS = { floor: 30, alarm: 10 };
 const PLACES_BEFORE = 1;
 
 /** Games whose whole day can be a country's. */
-const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe' };
+const DAY_NAMES: Record<string, string> = { 'grid-daily': 'Daily Tic Tac Toe', 'shared-player': 'Played for Both', tenable: 'Top 10, once a week', 'football-race': 'Horserace, once a week' };
+/** Of these a country has one day a week: a stored day lasts seven. */
+const WEEKLY: ReadonlySet<string> = new Set(['tenable', 'football-race']);
 
 /** red: somebody has to order more. yellow: short, but nothing to order yet. grey: not switched on. */
 export type Light = 'green' | 'yellow' | 'red' | 'grey';
@@ -64,7 +66,7 @@ async function limits(): Promise<{ floor: number; alarm: number; countries: stri
 async function wholeDays(today: string): Promise<Array<{ game: string; market: string; days: number; stored: number }>> {
   const tomorrow = new Date(Date.parse(`${today}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
   const rows = await sql<Array<{ game: string; market: string; day: string }>>`
-    SELECT game, market, day::text AS day FROM daily_country_days WHERE out_at IS NULL AND day >= ${tomorrow}::date ORDER BY game, market, day`;
+    SELECT game, market, day::text AS day FROM daily_country_days WHERE out_at IS NULL AND NOT content ? 'reserved' AND day >= ${tomorrow}::date ORDER BY game, market, day`;
   const by = new Map<string, { game: string; market: string; days: number; stored: number }>();
   for (const { game, market, day } of rows) {
     const line = by.get(`${game}|${market}`) ?? { game, market, days: 0, stored: 0 };
@@ -96,12 +98,13 @@ export async function homeStock(today: string): Promise<{ floor: number; alarm: 
     };
   });
   const seen = new Set(whole.map((w) => `${w.game}|${w.market}`));
-  const wholeGames = new Set(['grid-daily', ...whole.map((w) => w.game)]);
+  const wholeGames = new Set(['grid-daily', ...switches.games, ...whole.map((w) => w.game)].filter((g) => Object.hasOwn(DAY_NAMES, g)));
   for (const game of wholeGames) for (const market of countries) if (!seen.has(`${game}|${market}`)) whole.push({ game, market, days: 0, stored: 0 });
   const days = whole.map((w): HomeStockLine => {
-    const n = Math.min(floor, w.days);
+    const lasts = WEEKLY.has(w.game) ? 7 : 1;
+    const n = Math.min(floor, lasts > 1 ? w.stored * lasts : w.days);
     const on = switches.games.has(w.game) && switches.markets.has(w.market);
-    const missingDays = { items: Math.max(0, floor - n), soft: 0 };
+    const missingDays = { items: Math.ceil(Math.max(0, floor - n) / lasts), soft: 0 };
     return {
       game: w.game, name: DAY_NAMES[w.game] ?? w.game, market: w.market, share: 'day', places: 1, on, days: n, daysIfOpenPass: n,
       ready: w.stored, open: 0, failed: 0, light: lightOf({ on, days: n, daysIfOpenPass: n }, floor, alarm),

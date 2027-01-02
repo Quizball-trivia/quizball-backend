@@ -13509,6 +13509,17 @@
               "missingXi",
               "countdown"
             ]
+          },
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pairs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
           }
         },
         "required": [
@@ -42032,6 +42043,17 @@
                         "missingXi",
                         "countdown"
                       ]
+                    },
+                    "days": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "pairs": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 3
                     }
                   },
                   "required": [

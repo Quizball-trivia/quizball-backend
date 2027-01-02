@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
 import { z } from 'zod';
 import { addDays } from '../daily/daily.calendar.js';
+import { ofCountryDays } from '../daily/daily.countries.table.js';
 import { canonical } from '../pistas/pistas.seed.js';
 import { CONTENT_START as NAME_CHAIN_START } from '../name-chain-daily/name-chain-daily.days.js';
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
@@ -18,10 +19,14 @@ export type WordgameDaily = (typeof WORDGAME_DAILIES)[number];
 /** Seeds of the dailies and of the room pool take the same lock, so the daily / room overlap check cannot be raced. */
 export const WORDGAMES_CONTENT_LOCK = 'wordgames-content';
 const MAX_CLUB_REPEATS = 2;
+/** So many days a pair of a country's day and one of the world's stay apart, as HQ keeps them (harness.days.pairs.ts). */
+const COUNTRY_REST_DAYS = 60;
 
 const GAMES = {
-  shared_player: { days: 'shared_player_days', runs: 'shared_player_runs', payload: 'pairs', contentStart: SHARED_PLAYER_START, schema: sharedPlayerPackSchema as z.ZodTypeAny },
-  name_chain: { days: 'name_chain_days', runs: 'name_chain_runs', payload: 'chain', contentStart: NAME_CHAIN_START, schema: nameChainPackSchema as z.ZodTypeAny },
+  shared_player: { days: 'shared_player_days', runs: 'shared_player_runs', payload: 'pairs', contentStart: SHARED_PLAYER_START, schema: sharedPlayerPackSchema as z.ZodTypeAny,
+    /** Its runs say whose day they are: those of a country's own day keep their ten pairs, their place and their rewards, whatever the world's day becomes. */
+    worldRuns: " AND market = ''" },
+  name_chain: { days: 'name_chain_days', runs: 'name_chain_runs', payload: 'chain', contentStart: NAME_CHAIN_START, schema: nameChainPackSchema as z.ZodTypeAny, worldRuns: '' },
 } as const;
 
 export interface SeedDay { day: string; number: number; contentVersion: number; content: Record<string, unknown> }
@@ -143,8 +148,19 @@ export async function seedDays(sql: Sql, input: { game: WordgameDaily; days: rea
     // those in flight and holds back new ones, so the run counts below are final.
     if (changed.length > 0) await tx`SELECT day FROM ${tx.unsafe(config.days)} WHERE day = ANY(${tx.array(changed)}::date[]) ORDER BY day FOR UPDATE`;
     const played = new Map((await tx<Array<{ day: string; runs: number }>>`
-      SELECT day::text AS day, count(*)::int AS runs FROM ${tx.unsafe(config.runs)} WHERE day = ANY(${tx.array(changed)}::date[]) GROUP BY day`).map((r) => [r.day, r.runs]));
+      SELECT day::text AS day, count(*)::int AS runs FROM ${tx.unsafe(config.runs)} WHERE day = ANY(${tx.array(changed)}::date[])${tx.unsafe(config.worldRuns)} GROUP BY day`).map((r) => [r.day, r.runs]));
     const blocked = changed.filter((day) => (played.get(day) ?? 0) > 0);
+    if (input.game === 'shared_player') {
+      // Nor soon before or after it was a country's: the answers of that day are public once it is over.
+      const written = input.days.filter((d) => stored.get(d.day) !== d.contentVersion).flatMap((d) => (d.content as z.infer<typeof sharedPlayerPackSchema>).pairs.map((p) => ({ day: d.day, pair: clubPairKey(p.a.key, p.b.key) })));
+      const [found] = await ofCountryDays(tx, () => tx<Array<{ n: number }>>`
+        SELECT count(*)::int AS n FROM daily_country_days d CROSS JOIN LATERAL (
+            SELECT p FROM jsonb_array_elements(d.content->'pairs') AS p UNION ALL SELECT jsonb_build_object('pair', q) FROM jsonb_array_elements(d.content->'beside'->'pairs') AS q) AS e(p)
+          JOIN jsonb_to_recordset(${tx.json(written)}::jsonb) AS w (day date, pair text)
+            ON w.pair = least(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') || '|' || greatest(p->'pair'->'a'->>'key', p->'pair'->'b'->>'key') AND w.day <> d.day AND abs(w.day - d.day) < ${COUNTRY_REST_DAYS}::int
+         WHERE d.game = 'shared-player'`);
+      if (found && found.n > 0) throw new Error(`${found.n} pair(s) are on a country's day less than ${COUNTRY_REST_DAYS} days away; refused`);
+    }
     if (blocked.length > 0 && !opts.allowCorrection) throw new Error(`Refusing to change days that already have runs (${blocked.join(', ')}); pass --allow-correction to correct them (their ranked runs are unranked)`);
     const outcome: SeedOutcome = { fresh: 0, unchanged: 0, corrected: 0, unranked: 0 };
     for (const d of input.days) {
@@ -157,7 +173,7 @@ export async function seedDays(sql: Sql, input: { game: WordgameDaily; days: rea
         VALUES (${d.day}, ${d.number}, ${d.contentVersion}, ${tx.json(d.content as never)})
         ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version, ${tx.unsafe(config.payload)} = EXCLUDED.${tx.unsafe(config.payload)}
       `;
-      if (stored.has(d.day) && (played.get(d.day) ?? 0) > 0) outcome.unranked += (await tx`UPDATE ${tx.unsafe(config.runs)} SET ranked = false WHERE day = ${d.day} AND ranked`).count;
+      if (stored.has(d.day) && (played.get(d.day) ?? 0) > 0) outcome.unranked += (await tx`UPDATE ${tx.unsafe(config.runs)} SET ranked = false WHERE day = ${d.day} AND ranked${tx.unsafe(config.worldRuns)}`).count;
     }
     return outcome;
   }) as Promise<SeedOutcome>;

@@ -159,6 +159,7 @@ export async function socketAuthMiddleware(
           identity: { provider: 'partner', subject: partnerAuth.partner.playerId, claims: {} },
           currentCountry: null,
           partner: partnerAuth.partner,
+          games: declaredGames(socket.handshake.auth?.games),
         };
         socket.data = { ...(socket.data ?? {}), ...data };
         next();

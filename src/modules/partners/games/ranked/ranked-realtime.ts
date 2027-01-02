@@ -40,6 +40,8 @@ import {
   buildFinalResultsPayload,
   emitFinalResultsToMatchParticipants,
 } from '../../../../realtime/services/match-final-results.service.js';
+import { roomService } from '../../../room/room.service.js';
+import { roomRealtimeService } from '../../../../realtime/services/room-realtime.service.js';
 import { onPartnerPlayerBlocked } from '../../partner-events.js';
 import { PartnerError } from '../../partner-errors.js';
 import { resolvePartnerPrincipal, type PartnerPrincipal } from '../../partner-player-auth.js';
@@ -60,8 +62,9 @@ export async function authenticatePartnerSocket(token: string): Promise<{ partne
 }
 
 /**
- * Everything a partner socket may send: the ranked queue, the draft, the possession match and connection controls.
- * Rematch (`match:play_again`) is excluded: every play starts with a queue join that reserves it.
+ * Everything a partner socket may send: the ranked queue, the draft, the possession match, Kick Off's queue and room, and
+ * connection controls. Rematches (`match:play_again`, `zone:rematch`) are excluded: every play starts with a queue join
+ * that reserves it. So is everything of Quizball's own: other games' queues, ranks, emotes, karma.
  */
 export const PARTNER_SOCKET_EVENTS: ReadonlySet<string> = new Set([
   'ranked:queue_join',
@@ -86,6 +89,16 @@ export const PARTNER_SOCKET_EVENTS: ReadonlySet<string> = new Set([
   'match:ready_for_next_question',
   'match:rejoin',
   'match:visibility_signal',
+  'zone:search_start',
+  'zone:search_cancel',
+  'zone:search_sync',
+  'zone:queue_info',
+  'room:ready',
+  'room:command',
+  'room:signal',
+  'room:resync',
+  'room:leave',
+  'room:pointer',
   'connection:ping',
   'connection:rtt',
 ]);
@@ -100,6 +113,11 @@ const ALWAYS_RECHECK: ReadonlySet<string> = new Set([
   'match:rejoin',
   'match:forfeit',
   'match:leave',
+  'zone:search_start',
+  'zone:search_cancel',
+  'room:ready',
+  'room:resync',
+  'room:leave',
 ]);
 const RECHECK_EVERY_MS = 5_000;
 
@@ -248,7 +266,12 @@ async function endBlockedRankedPlay(io: QuizballServer, userId: string, playId: 
       if ((await getOpenPartnerRankedEntryForPlay(playId))?.state !== 'searching') return;
       await userSessionGuardService.cleanupRankedQueueArtifacts(io, userId);
     });
-    await releasePartnerRankedSearch(userId, 'blocked', playId);
+    await releasePartnerRankedSearch(userId, 'blocked', playId, { engine: 'any' });
+    return;
+  }
+  if (entry.roomMatchId) {
+    // Their seat leaves the Kick Off match (contract §5.5); the settlement sees the cancelled play.
+    await roomRealtimeService.deliver(io, await roomService.leave(entry.roomMatchId, userId, { blocked: true }));
     return;
   }
   if (!entry.matchId) return;
@@ -351,11 +374,11 @@ async function endStaleSearch(io: QuizballServer, userId: string, playId: string
   const idle = await isRankedIdle(userId);
   // Read after the idle check, so a search enqueued in between is seen: a live search is never swept as idle.
   if (!await queuedSearchIsStuck(userId, playId)) return false;
-  if (idle) return releasePartnerRankedSearch(userId, 'reconciler_idle_search', playId);
+  if (idle) return releasePartnerRankedSearch(userId, 'reconciler_idle_search', playId, { engine: 'any' });
   if (age < STUCK_SEARCH_SECONDS) return false;
   if ((await userSessionGuardService.resolveState(userId)).activeMatchId) return false;
   await userSessionGuardService.cleanupRankedQueueArtifacts(io, userId);
-  return await isRankedIdle(userId) && releasePartnerRankedSearch(userId, 'reconciler_stuck_search', playId);
+  return await isRankedIdle(userId) && releasePartnerRankedSearch(userId, 'reconciler_stuck_search', playId, { engine: 'any' });
 }
 
 /** Whether the player's queued Redis search, if any, is this play's and itself as old as a stuck one (a retry enqueues
@@ -394,12 +417,16 @@ export async function reconcilePartnerRanked(
       logger.error({ err: error, userId, playId }, 'Partner ranked block reconcile failed');
     }
   }
-  for (const matchId of work.endedMatchIds) {
+  const ended = [
+    ...work.endedMatchIds.map((matchId) => ({ matchId, engine: 'quiz' as const })),
+    ...work.endedRoomMatchIds.map((matchId) => ({ matchId, engine: 'kick_off' as const })),
+  ];
+  for (const { matchId, engine } of ended) {
     if (!keepGoing()) return stopped(matches, searches);
     try {
-      if (await reconcilePartnerRankedMatch(matchId)) matches += 1;
+      if (await reconcilePartnerRankedMatch(matchId, engine)) matches += 1;
     } catch (error) {
-      logger.error({ err: error, matchId }, 'Partner ranked match reconcile failed');
+      logger.error({ err: error, matchId, engine }, 'Partner ranked match reconcile failed');
     }
   }
   if (work.staleSearches.length > 0 && !keepGoing()) return stopped(matches, searches);

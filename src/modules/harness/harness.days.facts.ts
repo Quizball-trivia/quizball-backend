@@ -33,6 +33,8 @@ export interface Held { wrong: ReadonlyMap<string, readonly string[]>; unseen: n
 
 /** A daily game whose days are made from the checked facts (harness.days.drawn.ts stores them). */
 export interface DayMaker {
+  /** The game, when countries can have days of it (daily_country_days): what they show is not to be shown again either. */
+  countries?: string;
   label: string;
   table: string;
   /** The column that holds the day. */

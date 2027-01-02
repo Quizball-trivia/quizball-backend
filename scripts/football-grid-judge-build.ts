@@ -34,6 +34,8 @@ import {
   orderCell,
   factId,
   routeFact,
+  lineProblem,
+  saidByPerson,
   takenBackRecords,
   teammateFactProblem,
   trophyFactMeetsAppearanceRule,
@@ -267,7 +269,7 @@ export async function activate(
         LEFT JOIN football_grid_board_certifications n ON n.judge_version_id = ${version.id} AND n.board_id = b.id
        WHERE NOT EXISTS (SELECT 1 FROM off WHERE off.action = 'disable' AND off.release_id = b.release_id AND (off.board_id IS NULL OR off.board_id = b.id))
          -- A daily day's board is never dealt in a match (the live picker leaves it out the same way).
-         AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum)
+         AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.board_id = b.id::text OR g.checksum = b.canonical_checksum)
        GROUP BY 1 ORDER BY 1`;
   }) as unknown as Array<PackCount & { active: string | null }>;
   console.log(`Boards passing the check (certified / dealable), now -> with ${label}: ${packs.map((pack) => `${pack.theme} ${pack.nowCertified}/${pack.now} -> ${pack.nextCertified}/${pack.next}`).join(', ')}`);
@@ -322,7 +324,7 @@ export async function languageProblems(sql: postgres.Sql, label: string): Promis
         JOIN football_grid_judge_versions v ON v.label = ${label}
         JOIN football_grid_board_certifications bc ON bc.judge_version_id = v.id AND bc.board_id = b.id AND bc.status = 'certified'
        WHERE b.release_id NOT IN (SELECT release_id FROM replaced)
-          OR b.id IN (SELECT (g.board->>'boardId')::uuid FROM grid_daily_days g WHERE g.day >= current_date)
+          OR b.id IN (SELECT g.board_id::uuid FROM grid_daily_boards g WHERE g.day >= current_date)
     )
     SELECT DISTINCT c.criterion_key, c.family, ${tx(ROOM_LOCALES.map((locale) => `label_${locale}`))}
       FROM football_grid_criteria c JOIN used ON used.id = c.id`);
@@ -386,7 +388,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
        WHERE r.id = ANY(${releaseIds}::uuid[])
           OR c.id IN (
             SELECT unnest(b.row_criteria || b.column_criteria) FROM football_grid_boards b
-             WHERE b.id::text IN (SELECT g.board->>'boardId' FROM grid_daily_days g)
+             WHERE b.id::text IN (SELECT g.board_id FROM grid_daily_boards g)
           )
     ),
     latest AS (
@@ -764,7 +766,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
   // statement over all of it would scan it whole.
   const dealable = (await heavy((tx) => tx<Array<{ id: string }>>`
     SELECT b.id FROM football_grid_boards b
-     WHERE b.release_id = ANY(${releaseIds}::uuid[]) OR b.id::text IN (SELECT g.board->>'boardId' FROM grid_daily_days g)
+     WHERE b.release_id = ANY(${releaseIds}::uuid[]) OR b.id::text IN (SELECT g.board_id FROM grid_daily_boards g)
      ORDER BY b.id
   `)).map((row) => row.id);
   let hintCount = 0;
@@ -1000,7 +1002,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
   const takenBack = new Set(seconds.takenBack);
   if (!args.allowRetract) {
     // Only a person puts back what a person took away.
-    const kept = facts.filter((fact) => !takenBack.has(entry(fact)));
+    const kept = facts.filter((fact) => !takenBack.has(entry(fact)) || saidByPerson(fact));
     if (kept.length < facts.length) console.log(`Taken back before, left out: ${facts.length - kept.length} facts`);
     facts = kept;
   }
@@ -1014,7 +1016,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     if ((fact.family === 'trophy_award' || fact.criterion_key.startsWith('trophy:')) && !trophyFactMeetsAppearanceRule({ ...fact, family: 'trophy_award' }, new Set(args.appearanceOrigins ?? []))) throw new Error(`${factId(fact)}: a trophy fact needs evidence of an appearance in the winning campaign`);
     const teammateOf = fact.criterion_key.startsWith('teammate:') ? fact.criterion_key.slice('teammate:'.length) : null;
     if (teammateOf && canonical(teammateOf) === canonical(fact.player_id)) throw new Error(`${fact.player_id} cannot be his own teammate`);
-    const problem = teammateFactProblem(fact, familyOf.get(fact.criterion_key));
+    const problem = lineProblem(fact) ?? teammateFactProblem(fact, familyOf.get(fact.criterion_key));
     if (problem) throw new Error(`${factId(fact)}: ${problem}`);
     if (!definitionOf.has(fact.criterion_key)) throw new Error(`${fact.criterion_key} is not bound in ${args.extend}`);
     if (!known.has(fact.player_id)) throw new Error(`${fact.player_id} is not a footballer of ${args.extend}`);
@@ -1646,7 +1648,7 @@ async function certifyBoards(sql: postgres.Sql, versionId: string, releaseIds: s
   const boards = await heavyRead(sql, (tx) => tx<Array<{ id: string; theme: string; canonical_checksum: string; row_criteria: string[]; column_criteria: string[] }>>`
     SELECT b.id, b.theme, b.canonical_checksum, b.row_criteria, b.column_criteria
       FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id
-     WHERE r.id = ANY(${releaseIds}::uuid[]) OR b.id::text IN (SELECT g.board->>'boardId' FROM grid_daily_days g)
+     WHERE r.id = ANY(${releaseIds}::uuid[]) OR b.id::text IN (SELECT g.board_id FROM grid_daily_boards g)
   `);
   const criteria = new Map((await heavyRead(sql, (tx) => tx<Array<{ id: string; criterion_key: string; family: string; difficulty: 'easy' | 'normal' | 'hard' }>>`
     SELECT id, criterion_key, family, difficulty FROM football_grid_criteria WHERE id = ANY(${[...bindings.keys()]}::uuid[])

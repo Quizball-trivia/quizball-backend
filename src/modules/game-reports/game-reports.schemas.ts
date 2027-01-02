@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { newGameKeys } from '../games/new-games.js';
 import { ROOM_LOCALES } from '../room/room.types.js';
 
+/** The shelf of a report that names no item: it is a row of its own in HQ (game_reports.about), for a person. */
+export const NO_ITEM = 'none';
+
 export const REPORT_KINDS = ['answer_right', 'question_wrong', 'translation_wrong', 'picture_or_name_wrong', 'other'] as const;
 export type ReportKind = (typeof REPORT_KINDS)[number];
 

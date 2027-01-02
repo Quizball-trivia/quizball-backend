@@ -4,14 +4,16 @@ import { NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { keptText } from '../game-reports/game-reports.service.js';
-import { COMMENT_MAX, TYPED_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
+import { COMMENT_MAX, NO_ITEM, TYPED_MAX, type ReportKind } from '../game-reports/game-reports.schemas.js';
 import { hqService } from '../hq/hq.service.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId } from '../room/content-checks.js';
 import { CHECKERS, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, standsIn, type Answer, type Asked, type Judged } from './harness.content-care.js';
-import { GAME_SHELVES, SHELVES, TYPE_NAMES, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
+import { countryItemOf, takeOutCountryDay } from './harness.days.out.js';
+import { GAME_SHELVES, poolItems, SHELVES, TYPE_NAMES, type ShelfItem, type ShelfKey } from './harness.game-shelves.js';
 import { GAME_CHECKS } from './harness.game-checks.js';
 import { SAME_AS } from './harness.games.js';
 import { makerIsOn, reportMaker } from './harness.maker-switches.js';
+import { pairsMovedOn } from './harness.player-refusals.js';
 import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutContent, notePressed, openAgain, outstandingOf, PASSED_ON, RIGHT, UNCHECKED, wordKey, type Complaint, type ReachOf, type WordClass, type WordItem } from './harness.player-complaints.js';
 import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
@@ -68,6 +70,8 @@ const CHECKER_DAYS = 2;
 const CHECKER_DAYS_WITH_READERS = 1;
 const tooLate = (days: number) => `The checkers did not get to it in ${days === 1 ? 'a day' : `${days} days`}`;
 const NO_PICTURES = 'It has a picture, and the checkers see only text';
+/** Nobody is asked about, or marks, the pair that stands there now. */
+const MOVED_ON = 'This place has another pair since the report';
 const OTHER_WORDS = 'Kick Off asks it in other words than the question bank, and the checkers read the bank';
 /** Handed to a person at once; the rest a minute later. */
 const LATE_AT_ONCE = 50;
@@ -127,7 +131,7 @@ const OLD = 'NOT EXISTS (SELECT 1 FROM game_reports g WHERE g.source_ref =';
 
 /** The games with an "I was right" button of their own: the runs of their daily, and whether HQ keeps a day as one item. */
 const WORD_GAMES = [
-  { game: 'shared_player', key: 'shared-player', item: "d.day || ':' || w.round" }, { game: 'tenable', key: 'tenable', item: "d.day || ':0'" }, { game: 'darts501', key: 'darts501', item: "d.day || ':0'" },
+  { game: 'shared_player', key: 'shared-player', item: "CASE WHEN d.market = '' THEN d.day || ':' || w.round END" }, { game: 'tenable', key: 'tenable', item: "CASE WHEN d.market = '' THEN d.day || ':0' END" }, { game: 'darts501', key: 'darts501', item: "d.day || ':0'" },
   { game: 'name_chain', key: 'name-chain', item: null }, { game: 'grid_daily', key: 'grid-daily', item: null },
 ] as const;
 
@@ -138,7 +142,7 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
   // (Names of tables and columns come from the list above.)
   const daily = WORD_GAMES.map((g) => `
     SELECT 'wordgame:' || w.id AS source_ref, '${g.key}' AS game, 'daily' AS place, coalesce(d.day::text, w.context_id::text) AS context, w.round::int AS round,
-           ${g.item ? `CASE WHEN d.day IS NOT NULL THEN 'days' END` : 'NULL'} AS shelf, ${g.item ?? 'NULL'} AS item_id, w.release_id AS content_version, w.typed, w.subject, w.user_id, w.guest_id, w.created_at
+           ${g.item ? `CASE WHEN (${g.item}) IS NOT NULL THEN 'days' END` : 'NULL'} AS shelf, ${g.item ?? 'NULL'} AS item_id, w.release_id AS content_version, w.typed, w.subject, w.user_id, w.guest_id, w.created_at
       FROM wordgame_reports w LEFT JOIN ${g.game}_runs d ON d.id = w.context_id WHERE w.game = '${g.game}' AND w.source = 'daily' AND ${OLD} 'wordgame:' || w.id)`);
   const played = `
     SELECT 'wordgame:' || w.id, replace(w.game, '_', '-'), 'room', w.context_id::text, w.round::int,
@@ -171,9 +175,6 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
 }
 
 // ── one row per item ───────────────────────────────────────────────────────
-
-/** The shelf of a report that names no item: it is a row of its own (game_reports.about), for a person. */
-const NO_ITEM = 'none';
 
 /** What a row is known by until HQ has read its item. `r`: its reports, `k`: the item. */
 const titleOf = (tx: Db) => tx`coalesce(max(r.subject), CASE WHEN k.shelf <> ${NO_ITEM} THEN '' WHEN min(r.context) = 'rating' THEN 'A comment left with few stars' ELSE
@@ -372,6 +373,14 @@ async function lateToPerson(tx: Db, days: number, withReaders: boolean): Promise
                                        ORDER BY coalesce(waiting_since, first_at) LIMIT ${LATE_AT_ONCE} FOR UPDATE SKIP LOCKED)`;
 }
 
+/** Of Played for Both: what was reported is not what stands there any more, so it is a person's, with the clubs it was about. */
+async function movedToPerson(tx: Db): Promise<void> {
+  const moved = await pairsMovedOn(tx);
+  if (moved.size === 0) return;
+  const rows = await tx<ItemRow[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at FROM harness.report_items WHERE game = 'shared-player' AND shelf = 'days' AND item_id = ANY(${[...moved.keys()]}::text[]) AND state = 'waiting' AND decided_at IS NULL FOR UPDATE SKIP LOCKED`;
+  for (const r of rows) await settleItem(tx, r, 'person', `${MOVED_ON}. It was about ${moved.get(r.item_id)!}, which players of a country's day still have`, moved.get(r.item_id)!);
+}
+
 type Handed = ItemRow & { late: boolean };
 /** What was handed to the Question Checker and waits for its word. */
 const handedOn = (tx: Db, days: number) => tx<Handed[]>`SELECT game, shelf, item_id, state, kinds, players, tries, asked_at, ${late(days)} AS late FROM harness.report_items WHERE state = 'asked' AND round_id IS NULL AND decided_at IS NULL ORDER BY item_id FOR UPDATE SKIP LOCKED`;
@@ -398,9 +407,21 @@ async function settleHanded(tx: Db, rows: readonly Handed[], banks: ReadonlyMap<
 const placeOf = (game: string, shelf: string, item: Pick<ShelfItem, 'id' | 'tags'>) =>
   READ_PLACES.find((p) => p.game === game && p.shelf === shelf && (!p.group || (shelf === 'types' ? item.tags.includes(TYPE_NAMES[p.group] ?? '') : item.id.startsWith(`${p.group}:`))));
 
+/** A pair or a list of a country's day, read like one of the friends' pool. Null: nobody can start that day any more. */
+async function readCountryItem(game: string, itemId: string, { day, market, part }: { day: string; market: string; part: number }): Promise<ShelfItem | null> {
+  if (game !== 'shared-player' && game !== 'tenable') return null;
+  const [r] = await sql<Array<{ payload: unknown; made: Date }>>`
+    SELECT ${game === 'tenable' ? sql`d.content` : sql`(SELECT p->'pair' FROM jsonb_array_elements(d.content->'pairs') AS p WHERE (p->>'at')::int = ${part})`} AS payload, d.created_at AS made
+      FROM daily_country_days d WHERE d.game = ${game} AND d.market = ${market} AND d.day = ${day}::date AND d.out_at IS NULL`;
+  const [item] = r?.payload ? await poolItems([{ game: game.replace('-', '_'), item_id: itemId, difficulty: '', enabled: true, payload: r.payload, tags: [], created_at: r.made, total: 1 }]) : [];
+  return item ? { ...item, id: itemId, tags: [`The day of ${market.toUpperCase()}`] } : null;
+}
+
 /** The item as HQ shows it now, or null when it is not in the game any more. */
 async function readItem(game: string, shelf: ShelfKey, itemId: string): Promise<ShelfItem | null> {
   if (!(GAME_SHELVES[game] ?? []).includes(shelf) || shelf === 'boards') return null;
+  const own = countryItemOf(shelf, itemId);
+  if (own) return readCountryItem(game, itemId, own);
   if (shelf !== 'days') return (await SHELVES[shelf].items(game, { page: 0, ids: [itemId] })).items.find((i) => i.id === itemId && i.live) ?? null;
   const { items } = await SHELVES.days.items(game, { page: 0, group: itemId.slice(0, 10) });
   return (READ_PLACES.some((p) => p.whole && p.game === game && p.shelf === shelf) ? asOne(items) : items).find((i) => i.id === itemId) ?? null;
@@ -553,7 +574,11 @@ async function settleRound(round: Round): Promise<void> {
       // Whoever marks it this very moment waits for this row, and then takes the Bad mark back (marked).
       const who = state === 'out' ? await calledFine(tx, r) : null;
       if (who) [state, said] = ['person', `${who} called it fine, and both checkers object. ${said}`];
-      if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
+      const own = countryItemOf(r.shelf, r.item_id);
+      if (state === 'out' && own) {
+        // Not a mark somebody has to act on: whoever starts from now on gets the world's day.
+        await takeOutCountryDay(tx, { game: r.game, ...own }, 'Players reported it, and both checkers call it wrong.');
+      } else if (state === 'out') await markBad(tx, a.game, a.shelf, item, r.kinds, `${r.players ? `Reported by ${r.players} ${r.players === 1 ? 'player' : 'players'}` : 'Players answered it as if it were wrong'}. ${said}`);
       await settleItem(tx, r, state, said);
       count[state] = (count[state] ?? 0) + 1;
     }
@@ -573,7 +598,10 @@ async function wordsStep(tx: Db): Promise<number> {
   await openAgain(tx);
   // Of what was opened just now too, before anything decides about it.
   await notePressed(tx, reach, since);
+  const moved = await pairsMovedOn(tx);
   return askReaders(tx, since, async (r) => {
+    const was = r.game === 'shared-player' && r.shelf === 'days' ? moved.get(r.item_id) : undefined;
+    if (was) return { title: was, item: null };
     const item = await readItem(r.game, r.shelf as ShelfKey, r.item_id).catch(() => null);
     const [row] = item?.title ? [] : await tx<Array<{ title: string }>>`SELECT title FROM harness.report_items WHERE ${same(r as ItemRow)}`;
     return { title: item?.title ?? row?.title ?? '', item };
@@ -607,7 +635,7 @@ export const playerReports = {
       SELECT (array_agg(id ORDER BY created_at))[1] AS id, game, min(place) AS place, min(context) AS context, min(round)::int AS round, max(CASE WHEN shelf = 'boards' THEN split_part(item_id, ':', 1) ELSE item_id END) AS "itemId", max(content_version) AS version, min(typed) AS typed, max(subject) AS subject,
              min(locale) AS locale, count(DISTINCT coalesce(user_id, guest_id))::int AS players, min(created_at) AS at, array_agg(id) AS ids
         FROM (SELECT * FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL ${only} ORDER BY created_at LIMIT ${BATCH}) r
-       GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL THEN round END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
+       GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL THEN round END, CASE WHEN item_id IS NULL THEN subject END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
   },
 
@@ -651,7 +679,7 @@ export const playerReports = {
     return {
       total, page, pageSize: REPORTS_PAGE,
       items: items.map((i) => ({ ...i, comments: i.comments.map((c) => forPeople(c.comment, names.get(c.context))!), complaints: i.complaints.map(({ place: _place, context, ...c }) => ({ ...c, name: context && forPeople(c.name, names.get(context)), english: context && forPeople(c.english, names.get(context)) })),
-        outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
+        outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && !i.said.startsWith(MOVED_ON) && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
     };
   },
 
@@ -709,6 +737,8 @@ export const playerReports = {
       if (left > 0 && ['waiting', 'asked', 'person'].includes(item.state)) await db`UPDATE harness.report_items SET out_why = ${mark === 'bad' ? said : null} WHERE ${same(item as ItemRow)}`;
       else await db`UPDATE harness.report_items SET state = ${mark === 'bad' ? 'out' : 'fine'}, out_why = NULL, said = ${said}, round_id = NULL, decided_at = now(), decided_by = ${by} WHERE ${same(item as ItemRow)}`;
     }
+    const own = mark === 'bad' ? countryItemOf(shelf, itemId) : null;
+    if (own) for (const game of new Set(items.map((i) => i.game))) await takeOutCountryDay(db, { game, ...own }, `${said}.`);
     // Any bad mark keeps an item out of a game: a person who calls it fine takes the reader's own back.
     if (mark === 'good') await db`DELETE FROM harness.content_marks WHERE member_id = ${REPORT_READER} AND shelf = ${shelf} AND item_id = ${itemId} AND game = ANY(${[...games]}::text[])`;
   },
@@ -738,6 +768,7 @@ export const playerReports = {
         const [wanted] = await tx<Array<{ on: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.strange' AND value = 'true'::jsonb) AS on`;
         const strange = first && wanted!.on ? await takeStrange(tx) : 0;
         const readings = withReaders ? await wordsStep(tx) : 0;
+        await movedToPerson(tx);
         await lateToPerson(tx, days, withReaders);
         const before = await handedOn(tx, days);
         const all = await waiting(tx, 200, days);

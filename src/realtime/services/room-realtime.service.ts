@@ -9,6 +9,7 @@ import { settledIn } from '../../core/sweep-interval.js';
 import { anyRoomGameEnabled } from '../../modules/room/room.config.js';
 import { rankSettleService } from '../../modules/rank/rank.settle.js';
 import { onlineQueueRepo } from '../../modules/online/online-queue.repo.js';
+import { afterPartnerSettle } from '../../modules/partners/games/kit.js';
 import { roomService, type RoomEffects } from '../../modules/room/room.service.js';
 import { waitingAnswers } from '../../modules/room/room.waiting-answers.js';
 import type { PresenceFence } from '../../modules/room/room.repo.js';
@@ -196,7 +197,8 @@ async function deliver(io: QuizballServer, effects: RoomEffects | null, { detach
   }
   if (!broadcast) return;
   // A rated table that just ended is settled now (nothing to do for any other match; the reconciler is the safety net).
-  if (effects.finished) void rankSettleService.settle('room', effects.matchId);
+  if (effects.finished && effects.partner) afterPartnerSettle();
+  else if (effects.finished) void rankSettleService.settle('room', effects.matchId);
   if (!detach) await broadcast;
 }
 
@@ -316,7 +318,7 @@ export const roomRealtimeService = {
   },
 
   async handleLeave(io: QuizballServer, socket: QuizballSocket, data: { matchId: string }): Promise<void> {
-    await karmaService.markQuit('room', data.matchId, socket.data.user.id);
+    if (!socket.data.partner) await karmaService.markQuit('room', data.matchId, socket.data.user.id);
     const effects = await gameplayDbTaskLimiter.run(() => roomService.leave(data.matchId, socket.data.user.id, { deferPostCommit: true }));
     await deliver(io, effects);
     // The leaver's own screen always learns the outcome, even when the seat was already gone.

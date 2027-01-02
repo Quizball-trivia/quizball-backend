@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { deleteJsonCacheKeys, getOrLoadJson, getOrLoadJsonOnce } from '../../core/json-cache.js';
 import { logger } from '../../core/logger.js';
+import { countryDailySwitches, withGamesThatHadDays } from '../daily/daily.countries.settings.js';
 import { sql, withStatementTimeout, type TransactionSql } from '../../db/index.js';
 import { forgetGuestDays, keepGuestDays, reservedNow, reserveVersion, type GuestDays } from './guest-reserve.js';
 import type { QuestionContentRow } from './daily-challenges.types.js';
@@ -35,6 +36,8 @@ let timer: NodeJS.Timeout | null = null;
 export const localQuestionsOn = (game: string, now = Date.now()): game is LocalDaily => known !== null && isLocalDaily(game) && known.games.has(game) && now - known.at < KEEP_MS;
 /** harness.local_desk_country: the desk's name of a player's country. */
 const DESK_COUNTRIES: Readonly<Record<string, string>> = { GE: 'ge', TR: 'tr', GB: 'uk', DE: 'de', ES: 'es', IT: 'it', FR: 'fr', BR: 'br', PT: 'pt', AR: 'ar', NL: 'nl' };
+/** The countries somebody can come from by it. */
+export const DESK_MARKETS: readonly string[] = Object.values(DESK_COUNTRIES);
 export const deskCountry = (code: string | null | undefined): string | undefined => DESK_COUNTRIES[code?.trim().toUpperCase() ?? ''];
 export const localCountryOn = (country: string): boolean => anyLocalQuestions() && known!.countries.has(country);
 /** Whether players without an account may have any of it. */
@@ -45,11 +48,16 @@ export const countriesOn = (): readonly string[] => (anyLocalQuestions() ? [...k
 export const anyLocalQuestions = (): boolean => Object.keys(LOCAL_DAILIES).some((game) => localQuestionsOn(game));
 export const forgetLocalSwitch = (): void => { known = null; forgetGuestDays(); here.clear(); openHere.clear(); };
 
+let newest = 0;
 /** What the timer does. Never called on a player's way. */
 export async function readLocalSwitch(): Promise<void> {
   try {
     // With the guests' sets in one statement: whoever knows the one knows the other. While there are none it is a look into an empty table.
-    const rows = await sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now()`;
+    const { rows, asked } = await withGamesThatHadDays((beside) => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now() ${beside}`);
+    // One that was begun before the last one that came back says nothing new: it may be from before a switch-off.
+    countryDailySwitches.learn(rows, asked);
+    if (asked < newest) return;
+    newest = asked;
     const value = new Map(rows.map((r) => [r.key, r.value]));
     keepGuestDays(value.get(GUEST_DAYS) as GuestDays | null);
     const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));

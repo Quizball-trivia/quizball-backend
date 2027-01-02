@@ -13,7 +13,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStat
 vi.mock('../../src/modules/hq/index.js', () => ({ hqService: { actingMember: member } }));
 const url = process.env.WISHES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
-const { contentWishes } = await import('../../src/modules/harness/harness.wishes.js');
+const { contentWishes, tooFewBoards } = await import('../../src/modules/harness/harness.wishes.js');
 const { drawnDays } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { bringForward } = await import('../../src/modules/harness/harness.wishes.days.js');
 const { answerAdds } = await import('../../src/modules/harness/harness.answer-adds.js');
@@ -364,5 +364,16 @@ describe.skipIf(!url)('asking for content, from the database', { timeout: 60_000
     await expect(contentWishes.create({ game: 'pistas', market: 'nowhere', amount: 5, about: 'Goalkeepers', difficulty: 'mixed' }, 'ann')).rejects.toThrow('Country not found');
     member.mockResolvedValue({ kind: 'agent', status: 'active', name: 'Bot' });
     await expect(contentWishes.create({ game: 'pistas', market: null, amount: 5, about: 'Goalkeepers', difficulty: 'mixed' }, 'bot')).rejects.toThrow('Only active team members');
+  });
+
+  it('no board of Tic Tac Toe left: as before while the countries have no days of their own, and then that they take them', async () => {
+    const wish = () => contentWishes.create({ game: 'grid-daily', market: 'tr', amount: 1, difficulty: 'mixed' }, 'ann');
+    const keys = ['local-content.on', 'local-content.game.grid-daily.on', 'local-content.market.tr.on'];
+    await expect(wish()).rejects.toThrow('There is nothing about Turkey in this game yet.');
+    try {
+      for (const key of keys) await set(key, true);
+      await expect(wish()).rejects.toThrow('Not enough boards for Turkey: none is left beside its own days.');
+    } finally { await db.sql`DELETE FROM harness.policies WHERE key = ANY(${keys}::text[])`; }
+    expect([tooFewBoards(1, 'Turkey'), tooFewBoards(4, 'Turkey')]).toEqual(['Not enough boards for Turkey: only 1 is left beside its own days.', 'Not enough boards for Turkey: only 4 are left beside its own days.']);
   });
 });

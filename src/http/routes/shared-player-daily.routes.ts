@@ -1,6 +1,7 @@
 import { guestSessionRequired } from '../../modules/daily/daily.errors.js';
 import { sharedPlayerDailyController } from '../../modules/shared-player-daily/shared-player-daily.controller.js';
-import { answerSchema, dayQuerySchema, moveSchema, pairReportSchema, reviewQuerySchema, startSchema } from '../../modules/wordgame-daily/wordgame-daily.shared.js';
+import { dayQuerySchema, reviewQuerySchema, startSchema } from '../../modules/wordgame-daily/wordgame-daily.countries.schemas.js';
+import { answerSchema, moveSchema, pairReportSchema } from '../../modules/wordgame-daily/wordgame-daily.shared.js';
 import { createDailyGameRouter } from './daily-game.router.js';
 
 /**

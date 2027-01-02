@@ -1138,7 +1138,8 @@ async function cleanupOpenLobbies(
 async function cleanupRankedWaitingLobbies(io: QuizballServer, userId: string): Promise<void> {
   const openLobbies = await lobbiesRepo.listOpenLobbiesForUser(userId);
   for (const lobby of openLobbies) {
-    if (lobby.mode !== 'ranked') continue;
+    // A room game's ranked lobby is its queue's anchor: its match is a room match, which this cannot see.
+    if (lobby.mode !== 'ranked' || lobby.game_mode === 'room_game') continue;
     if (lobby.status === 'waiting') {
       await removeUserFromLobby(io, lobby, userId, 'ranked_queue_leave');
       continue;

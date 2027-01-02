@@ -44,7 +44,7 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     const add = (who: string, on: typeof phone, props: Record<string, string | boolean>, user: string | null = null, daysAgo = 0) => sql`
       INSERT INTO analytics.events (ts, event, distinct_id, user_id, browser, os, device_type, props)
       VALUES (now() - make_interval(days => ${daysAgo}, secs => ${100 - (second += 1)}), 'graphics_view', ${who}, ${user}, ${on.browser}, ${on.os}, ${on.device},
-              ${sql.json({ phase: 'start', shown: '3d', reason: 'ok', drew: props.shown === undefined || props.shown === '3d', card: 'adreno', earlier: false, in_app: 'no', ...props })})`;
+              ${sql.json({ view: `${who}-${props.game}-${on.os}`, phase: 'start', shown: '3d', reason: 'ok', drew: props.shown === undefined || props.shown === '3d', card: 'adreno', earlier: false, in_app: 'no', ...props })})`;
     await add('fine', phone, { game: 'auction' });
     await add('fine', phone, { game: 'auction' });
     await add('fine', phone, { game: 'zone_match' });
@@ -60,6 +60,8 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     await add('late', phone, { game: 'sky_shot', phase: 'change', shown: '2d', reason: 'crash' });
     await add('both', phone, { game: 'pistas_daily', shown: '2d', reason: 'refused' });
     await add('both', laptop, { game: 'pistas_daily' });
+    // Left the first one before a picture came, then played another.
+    await add('fine', phone, { game: 'zone_match', view: 'left', shown: 'waiting', reason: 'left_early' });
     // Gave way on the phone without ever drawing, fine on the laptop: nobody saw 3D turn into 2D.
     await add('late', laptop, { game: 'sky_shot' });
     await add('insta', phone, { game: 'auction', shown: 'waiting', reason: 'slow_load', in_app: 'instagram' });
@@ -80,14 +82,14 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
 
   it('per game', async () => {
     expect(await tile('graphics-games')).toEqual([
-      { Game: 'Auction', ...row(4, 1, 2, 0, 1, 75) }, { Game: 'Kick Off', ...row(3, 2, 0, 1, 0, 33.3) },
-      { Game: 'Longshot', ...row(1, 0, 1, 0, 0, 100) }, { Game: 'Who Am I? (daily)', ...row(1, 0, 1, 0, 0, 100) },
+      { Game: 'Auction', ...row(4, 1, 2, 0, 1, 75) }, { Game: 'Kick Off', ...row(3, 1, 0, 1, 1, 66.7) },
+      { Game: 'Longshot', ...row(1, 0, 1, 0, 0, 100) }, { Game: 'Who Am I? (alone)', ...row(1, 0, 1, 0, 0, 100) },
     ]);
   });
 
   it('per device and browser', async () => {
     expect(await tile('graphics-devices')).toEqual([
-      { Device: 'Mobile', System: 'Android', Browser: 'Chrome', ...row(5, 2, 2, 1, 0, 60) },
+      { Device: 'Mobile', System: 'Android', Browser: 'Chrome', ...row(5, 1, 2, 1, 1, 80) },
       { Device: 'Desktop', System: 'Windows', Browser: 'Chrome', ...row(3, 2, 1, 0, 0, 33.3) },
       { Device: 'Mobile', System: 'Android', Browser: 'Chrome inside instagram', ...row(1, 0, 0, 0, 1, 100) },
     ]);
@@ -102,7 +104,7 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
 
   it('what went wrong during a game', async () => {
     expect((await tile('graphics-troubles')).map((r) => [r['What happened'], r.Game, r.Phones, r.Others])).toEqual([
-      ['No 3D picture after 15 seconds', 'Auction', 1, 0], ['No 3D picture after 15 seconds', 'Longshot', 1, 0],
+      ['Left before the first 3D picture', 'Kick Off', 1, 0], ['No 3D picture after 15 seconds', 'Auction', 1, 0], ['No 3D picture after 15 seconds', 'Longshot', 1, 0],
       ['Quality lowered in the middle of a game', 'Kick Off', 1, 0], ['The 3D broke', 'Longshot', 1, 0],
       ['Too slow: under 10 frames a second for 6 seconds', 'Kick Off', 1, 0],
     ]);
@@ -112,6 +114,6 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     const rows = await tile('graphics-days');
     const sum = (key: string) => rows.reduce((n, r) => n + Number(r[key]), 0);
     expect(rows.length).toBeGreaterThan(0);
-    if (rows.length === 1) expect([sum('flat'), sum('dropped'), sum('none')]).toEqual([42.9, 14.3, 14.3]);
+    if (rows.length === 1) expect([sum('flat'), sum('dropped'), sum('none')]).toEqual([42.9, 14.3, 28.6]);
   });
 });

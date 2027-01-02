@@ -1640,21 +1640,34 @@ async function knownClues(sql: postgres.Sql, versionId: string, release: { id: s
   return [...clues].map(([id, clue]) => ({ criterion_id: id, definition_id: [...clue.definitions][0]! }));
 }
 
-/** The well-known answers of a release's boards, as the version knows these footballers: one it does not list is left out. */
+/**
+ * The well-known answers of a release's boards, as the version knows these footballers: one it does not list is left out.
+ * In steps, each by its key: the version's rows are minutes old and the database has no numbers on them to plan one join by.
+ */
 async function hintsOfRelease(sql: postgres.Sql, versionId: string, releaseId: string): Promise<number> {
-  return sql.begin(async (transaction) => {
-    const tx = transaction as unknown as postgres.Sql;
-    await tx`SET LOCAL statement_timeout = '300s'`;
-    return (await tx`
-      INSERT INTO football_grid_judge_board_hints (judge_version_id, board_id, cell_index, football_player_id, is_sample, recognizable_rank)
-      SELECT ${versionId}::uuid, a.board_id, a.cell_index, jp.football_player_id, bool_or(a.is_sample), min(a.recognizable_rank)
-        FROM football_grid_board_answers a
-        LEFT JOIN football_grid_judge_player_identities i ON i.judge_version_id = ${versionId} AND i.stub_player_id = a.football_player_id
-        JOIN football_grid_judge_players jp ON jp.judge_version_id = ${versionId} AND jp.football_player_id = coalesce(i.canonical_player_id, a.football_player_id)
-       WHERE a.board_id IN (SELECT id FROM football_grid_boards WHERE release_id = ${releaseId}) AND (a.is_sample OR a.recognizable_rank IS NOT NULL)
-       GROUP BY 2, 3, 4
-      ON CONFLICT DO NOTHING`).count;
-  }) as Promise<number>;
+  const boards = (await sql<Array<{ id: string }>>`SELECT id FROM football_grid_boards WHERE release_id = ${releaseId} ORDER BY id`).map((row) => row.id);
+  let taken = 0;
+  for (let i = 0; i < boards.length; i += 200) {
+    const rows = await sql<Array<{ board_id: string; cell_index: number; player: string; sample: boolean; rank: number | null }>>`
+      SELECT board_id, cell_index, football_player_id AS player, is_sample AS sample, recognizable_rank AS rank FROM football_grid_board_answers
+       WHERE board_id = ANY(${boards.slice(i, i + 200)}::uuid[]) AND (is_sample OR recognizable_rank IS NOT NULL)`;
+    const named = [...new Set(rows.map((row) => row.player))];
+    const real = new Map((await sql<Array<{ stub: string; real: string }>>`
+      SELECT stub_player_id AS stub, canonical_player_id AS real FROM football_grid_judge_player_identities WHERE judge_version_id = ${versionId} AND stub_player_id = ANY(${named}::uuid[])`).map((row) => [row.stub, row.real]));
+    const listed = new Set((await sql<Array<{ id: string }>>`
+      SELECT football_player_id AS id FROM football_grid_judge_players WHERE judge_version_id = ${versionId} AND football_player_id = ANY(${named.map((id) => real.get(id) ?? id)}::uuid[])`).map((row) => row.id));
+    const hints = new Map<string, { judge_version_id: string; board_id: string; cell_index: number; football_player_id: string; is_sample: boolean; recognizable_rank: number | null }>();
+    for (const row of rows) {
+      const id = real.get(row.player) ?? row.player;
+      if (!listed.has(id)) continue;
+      const key = `${row.board_id}:${row.cell_index}:${id}`, twin = hints.get(key);
+      const ranks = [row.rank, twin?.recognizable_rank ?? null].filter((rank): rank is number => rank !== null);
+      hints.set(key, { judge_version_id: versionId, board_id: row.board_id, cell_index: row.cell_index, football_player_id: id, is_sample: row.sample || (twin?.is_sample ?? false), recognizable_rank: ranks.length > 0 ? Math.min(...ranks) : null });
+    }
+    const all = [...hints.values()];
+    for (let j = 0; j < all.length; j += 2000) taken += (await sql`INSERT INTO football_grid_judge_board_hints ${sql(all.slice(j, j + 2000))} ON CONFLICT DO NOTHING`).count;
+  }
+  return taken;
 }
 
 /** Whether an extension adds anything: a footballer, a fact, a spelling, or a name a footballer lacks in a language. */

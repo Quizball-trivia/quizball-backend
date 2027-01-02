@@ -5,7 +5,7 @@ import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../.
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { farApart, farTeam, lettersOf, namedInPlace, nameList, nearestListed, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { farApart, farTeam, lettersOf, NAME_RULES, namedInPlace, nameList, nearestListed, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, isOtherSide, isTeamName, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
@@ -985,6 +985,9 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   return player.every((name) => isOwnName(directory, eid, name)) ? eid : null;
 }
 
+/** The text is this man's name as typed, and people have heard of him: it means him, whoever of the board is near. */
+export const knownByThis = (directory: Directory, text: string, eid: string): boolean => (directory.entity(eid)?.fame ?? 0) >= NAME_RULES.heardOf && !isTypoReading(directory, text);
+
 /**
  * Last, for a text that is nobody's or was read as somebody off the board: the one of the board it is clearly nearest to
  * by how people mistype (`nearestListed`), unless it is somebody else people have heard of.
@@ -1183,7 +1186,7 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
   if (his) return his;
   const before = own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) : null;
   if (before) return before;
-  const near = nearestOnBoard(directory, list, () => slots, text);
+  const near = own.kind === 'wrong' && knownByThis(directory, text, own.eid) ? null : nearestOnBoard(directory, list, () => slots, text);
   const nearSlot = near === null ? -1 : slots.indexOf(slotReader(directory, list, found)(near));
   return nearSlot >= 0 && !found.has(nearSlot) ? { kind: 'right', slot: nearSlot, eid: slots[nearSlot]! } : own;
 }

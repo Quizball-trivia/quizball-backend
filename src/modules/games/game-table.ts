@@ -171,7 +171,7 @@ export const GAME_TABLE = {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
       writer: maker('draw'), facts: open('G71'), sense: open('G22'),
-      languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G23'), stuck: ALONE,
+      languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: place('scripts/grid-daily-seed-days.ts#if (args.write && blocked.length > 0)'), stuck: ALONE,
     },
   },
   'sky-shot': {
@@ -214,7 +214,7 @@ export const GAME_TABLE = {
     name: 'What Minute?', ids: { hq: 'minuto', room: 'minuto', duel: 'minuto', cards: ['minuto'], reports: ['minuto'], tables: ['minuto_days', 'minuto_runs'] },
     duties: {
       writer: maker('days'), facts: code("tests/hq/harness.days.minuto.test.ts#refuses a round whose checked goal or official minute is not the candidate's", 'the organisers’ own match records'), sense: listed, languages: place('src/modules/harness/harness.days.minuto.ts#ADDED_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed, reports: listed,
-      typed: notNeeded('a minute is typed, not a name'), undo: open('G30'), stuck: ROOM,
+      typed: notNeeded('a minute is typed, not a name'), undo: place('src/modules/minuto/minuto.seed.ts#ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version, goals = EXCLUDED.goals'), stuck: ROOM,
     },
   },
   'played-for-both': {
@@ -228,7 +228,7 @@ export const GAME_TABLE = {
     name: 'Name Chain', ids: { hq: 'name-chain', room: 'name_chain', cards: ['name-chain'], reports: ['name-chain'], typed: ['name-chain'], tables: ['name_chain_days', 'name_chain_runs'] },
     duties: {
       writer: maker('draw'), facts: open('G66'), sense: notNeeded('a day is a list of footballers and a draw: there is nothing to read'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
-      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G32'), stuck: ROOM,
+      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: place('src/modules/wordgame-daily/wordgame-daily.seed.ts#ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version'), stuck: ROOM,
     },
   },
   horserace: {
@@ -276,13 +276,13 @@ export const GAME_TABLE = {
   'card-detective': {
     name: 'Card Detective', ids: { hq: 'card-detective', daily: 'cardDetective', cards: ['daily-cardDetective'], reports: ['daily-challenges'], typed: ['card-detective'], tables: ['card_detective_days'] },
     duties: {
-      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: place('src/modules/harness/harness.days.cards.ts#rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length)'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: open('G48'), undo: listed, stuck: ATTEMPT,
+      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: place('src/modules/harness/harness.days.cards.ts#rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length)'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: listed, stuck: ATTEMPT,
     },
   },
   'missing-xi': {
     name: 'Missing XI', ids: { kind: 'missing_xi', daily: 'missingXi', cards: ['lab-missing-xi'], reports: ['daily-challenges'], typed: ['missing-xi'] },
     duties: {
-      writer: maker('missing-xi-prod'), facts: DRAFTS.facts, sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function missingXiLacks'), refill: maker('missing-xi-prod'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'missing-xi'"), page: listed, reports: listed, typed: open('G54'),
+      writer: maker('missing-xi-prod'), facts: DRAFTS.facts, sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function missingXiLacks'), refill: maker('missing-xi-prod'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'missing-xi'"), page: listed, reports: listed, typed: listed,
       undo: DRAFTS.undo, stuck: ATTEMPT,
     },
   },

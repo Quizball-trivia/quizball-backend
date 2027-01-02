@@ -7,7 +7,7 @@ import { buildUniverse } from '../../src/modules/footballers/footballers.univers
 
 // Invented footballers only: this repository is public.
 const MEN = [
-  { id: 'quist', name: 'Bastor Quistelweiger', renown: 60, fame: 90 },
+  { id: 'quist', name: 'Bastor Quistelweiger', ka: 'ბასტორ ქვისტელვეიგერი', renown: 60, fame: 90 },
   { id: 'dorv', name: 'Philo Dorvinhas', renown: 60, fame: 90 },
   { id: 'menk', name: 'Teskar Menkulov', renown: 60, fame: 90 },
   { id: 'unsung', name: 'Ferrik Jolmundsen', renown: 4, fame: 2 },
@@ -19,7 +19,7 @@ const aliasesByPlayer = new Map(MEN.map((man) => [man.id, [man.name, man.name.sp
 const universe = footballGridNameUniverse([aliasesByPlayer]);
 const renown = new Map(MEN.map((man) => [man.id, man.renown]));
 const NAMES = footballerNamesOf(buildUniverse('nearest-on-square', MEN.map((man) => (
-  { pid: `r-${man.id}`, name: man.name, game: man.name.split(' ').at(-1)!, fame: man.fame, aliases: [] }))));
+  { pid: `r-${man.id}`, name: man.name, game: man.name.split(' ').at(-1)!, fame: man.fame, aliases: man.ka ? [man.ka] : [] }))));
 const SQUARE = ['quist', 'dorv', 'menk', 'unsung'];
 
 const before = config.NAME_NEAREST_LISTED;
@@ -30,7 +30,7 @@ const type = (text: string, { valid = SQUARE, used = [] as string[], known = ren
   const men = MEN.filter((man) => valid.includes(man.id));
   return resolveFootballGridAnswer({
     submittedText: text, aliases: men.flatMap((man) => aliasesByPlayer.get(man.id)!), validPlayerIds: valid, boardPlayerIds: valid, usedPlayerIds: used,
-    boardPlayerNames: men.map((man) => ({ playerId: man.id, nameEn: man.name })), universe, renown: known, names: NAMES,
+    boardPlayerNames: men.map((man) => ({ playerId: man.id, nameEn: man.name, nameKa: man.ka ?? null })), universe, renown: known, names: NAMES,
   });
 };
 
@@ -42,6 +42,16 @@ describe('a text that is nobody\'s name, on a square', () => {
       expect(type(text).outcome, text).toBe('wrong');
       config.NAME_NEAREST_LISTED = 'on';
     }
+  });
+
+  it('reads the alphabet typed', () => {
+    expect(type('ქვისტელვეი')).toMatchObject({ outcome: 'correct', playerId: 'quist' });
+    config.NAME_NEAREST_LISTED = 'off';
+    expect(type('ქვისტელვეი').outcome).toBe('wrong');
+  });
+
+  it('says nothing in an alphabet whose names are not loaded', () => {
+    expect(type('квистельв').outcome).toBe('wrong');
   });
 
   it('is said to be used when he is', () => {

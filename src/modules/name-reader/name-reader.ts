@@ -726,6 +726,12 @@ const slipsWithin = (cost: number): number => Math.min(4, Math.ceil(cost * 2));
 /** What a text of so many letters may cost. */
 const mostFor = (letters: number, entries = 0): number => (letters <= NAME_RULES.minForm ? 1 : letters * (entries > LONG_LIST ? 0.25 : 0.33));
 
+/** Whether `nearestListed` can read the text at all: asked before a list is made only for it. */
+export function mayBeNearest(given: string, names: FootballerNames): boolean {
+  const { length } = compact(normalizeAnswer(given));
+  return config.NAME_NEAREST_LISTED === 'on' && length >= 4 && length <= 24 && !!names.reads?.(given);
+}
+
 /**
  * Last of all on a question's own list: the one entry there the text is clearly nearest to. Not when it is somebody
  * else's name as typed, nor when somebody off the list people have heard of is nearer, or as near and as well known.

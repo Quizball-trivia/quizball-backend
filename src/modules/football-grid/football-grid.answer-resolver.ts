@@ -1,8 +1,8 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { grownNumbers, PackedTexts } from '../../core/packed-texts.js';
 import { foldArabic } from '../../lib/arabic-fold.js';
-import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, type FootballerNames } from '../footballers/footballers.names.js';
-import { NAME_RULES, nameList, nearestListed, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
+import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
+import { NAME_RULES, nameList, mayBeNearest, nearestListed, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
 import { listedInPlace, mayBePartOfName } from '../name-reader/listed-spelling.js';
 import { boundedTypoDistance, compact, normalizeAnswer, PARTICLES } from '../name-reader/name-text.js';
 import type {
@@ -673,7 +673,8 @@ export function resolveFootballGridAnswer(input: FootballGridAnswerInput): Footb
  */
 function readAsNearest(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
   const { renown, universe } = input;
-  if (!renown || !universe || input.exactOnly || universe.pending?.()) return read;
+  const text = input.submittedText.normalize('NFKC');
+  if (!renown || !universe || input.exactOnly || universe.pending?.() || !mayBeNearest(text, names)) return read;
   const known = (id: string): number => renown.get(id) ?? 0;
   // Named elsewhere, or a slip near a well-known footballer who is not right here: it is his.
   const { reason, candidatePlayerIds, candidatesTruncated } = read.diagnostics;
@@ -681,8 +682,10 @@ function readAsNearest(input: FootballGridAnswerInput, read: FootballGridResolve
   const valid = new Set(input.validPlayerIds);
   const men = (input.boardPlayerNames ?? input.validPlayerNames ?? [])
     .filter((player) => valid.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN);
-  const entries = men.map((player): NameEntry => ({ names: shownNames(player) }));
-  const at = nearestListed(nameList(entries, { people: true }), input.submittedText.normalize('NFKC'), names);
+  // In the alphabet typed, and in Latin, which says who he is.
+  const script = scriptOf(text);
+  const entries = men.map((player): NameEntry => ({ names: shownNames(player).filter((name) => name === player.nameEn || scriptOf(name) === script) }));
+  const at = nearestListed(nameList(entries, { people: true }), text, names);
   if (at === null) return read;
   return classifyCandidates({
     candidates: [universeRecord({ playerId: men[at].playerId, raw: read.normalizedInput })],

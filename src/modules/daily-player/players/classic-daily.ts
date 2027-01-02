@@ -73,7 +73,12 @@ function classic(game: Classic): GamePlayer {
       // Guests of a country have one set a day, the same for all of them. Who are on is asked as the server asks it.
       if (isLocalDaily(game.type)) {
         // The reader of the switches says nothing when it fails; here that would look like "no guests anywhere".
-        const [guests] = await sql<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'local-content.guests'`;
+        const guests = await sql<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'local-content.guests'`.then(([row]) => row, (error: { code?: string }) => {
+          // A login that may not look into HQ's tables: said in the report, and the game itself is played.
+          if (error.code !== '42501') throw error;
+          units.push({ day: utcDay(new Date()), id: 'guests', play: async (sheet) => { sheet.note("guests' sets not looked at: this login may not read HQ's switches"); } });
+          return undefined;
+        });
         if (guests?.on) await readLocalSwitch();
         if (guests?.on && !guestsOn()) units.push({ day: utcDay(new Date()), id: 'guests', play: async (sheet) => { sheet.check(false, 'broken', "the guests' sets", 'guests are switched on, and their sets cannot be read with this login'); } });
         for (const country of guests?.on && guestsOn() ? countriesOn() : []) {

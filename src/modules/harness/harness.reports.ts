@@ -367,6 +367,7 @@ async function tick(): Promise<void> {
       await round.run('Easy, medium and hard not corrected', async () => (await import('./harness.labels.js')).labels.runDue());
       await round.run('Old players’ reports still say who wrote them', async () => (await import('./harness.player-reports.js')).playerReports.tidy());
       // The countries' own questions: texts change and questions go, so every night it is looked again which are ready.
+      await round.run('Editor inbox not counted', async () => (await import('./harness.evidence.js')).inbox());
       await round.run('Question costs not counted', async () => (await import('./harness.maker-costs.js')).makerCosts.runDue());
       await round.run('Which questions of the countries are ready was not looked at', async () => (await import('./harness.home-checks.js')).homeChecks.runDue());
       // Paused means the agents do nothing.
@@ -425,9 +426,25 @@ async function tick(): Promise<void> {
   }
 }
 
+// The reports tick is half-hourly. Use a UTC boundary for the bank edits, never catch up during play.
+let midnight: ReturnType<typeof setTimeout> | undefined;
+function scheduleDailyLabels(): void {
+  const day = 86_400_000;
+  midnight = setTimeout(async () => {
+    scheduleDailyLabels();
+    for (const game of ['statSniper', 'missingXi'] as const) {
+      if (Date.now() % day >= 60_000) return;
+      try { await (await import('./harness.labels.js')).learnDaily(game); }
+      catch (err) { logger.warn({ err, game }, 'Daily levels not updated'); }
+    }
+  }, day - Date.now() % day + 100);
+  midnight.unref();
+}
+
 /** Starts the reports that are due by themselves. Production only: staging has no real numbers to write about. */
 export function startReportsLoop(): void {
   if (timer || config.NODE_ENV !== 'prod') return;
+  scheduleDailyLabels();
   timer = setInterval(() => void tick(), TICK_MS);
   timer.unref();
   mover = setInterval(() => void moveOn(), MOVE_ON_MS);
@@ -439,5 +456,7 @@ export function startReportsLoop(): void {
 export function stopReportsLoop(): void {
   if (timer) clearInterval(timer);
   if (mover) clearInterval(mover);
+  if (midnight) clearTimeout(midnight);
+  midnight = undefined;
   timer = mover = undefined;
 }

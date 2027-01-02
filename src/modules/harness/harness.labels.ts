@@ -53,7 +53,7 @@ export function labelFrom(now: Label, right: number, answers: number): Label {
 
 interface Counted { item_id: string; difficulty: Label; right: number; answers: number }
 interface Change extends Counted { to: Label }
-export interface LabelRun { looked: number; changed: number; easier: number; harder: number; tooMany?: boolean }
+export interface LabelRun { looked: number; changed: number; easier: number; harder: number; tooMany?: boolean; /** Labels that should change and did not: more than one night takes, or somebody was changing the question. */ waits?: number }
 
 const ORDER: Record<Label, number> = { easy: 0, medium: 1, hard: 2 };
 
@@ -151,12 +151,80 @@ const many = (n: number, one: string, more: string) => `${n.toLocaleString('en-U
 export function sayRun(r: LabelRun): string {
   const looked = `${many(r.looked, 'question', 'questions')} with enough answers`;
   if (r.tooMany) return `${many(r.easier + r.harder, 'label', 'labels')} of ${looked} would change. That is too many for one night, so nothing was changed.`;
-  return r.changed === 0 ? `${looked}, every label fits.` : `${many(r.changed, 'label', 'labels')} corrected: ${r.easier} easier, ${r.harder} harder. Looked at ${looked}.`;
+  const waits = r.waits ? ` ${many(r.waits, 'label waits', 'labels wait')} for another night.` : '';
+  if (r.changed === 0) return waits ? `Nothing was changed.${waits} Looked at ${looked}.` : `${looked}, every label fits.`;
+  return `${many(r.changed, 'label', 'labels')} corrected: ${r.easier} easier, ${r.harder} harder. Looked at ${looked}.${waits}`;
 }
 
 const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Array<{ lately: boolean }>>`
   SELECT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${id}
     AND (last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS}) OR finished_at > now() - make_interval(hours => ${RETRY_AFTER_HOURS}))) AS lately`)[0]!.lately;
+
+type DailyGame = 'statSniper' | 'missingXi';
+/** Each member gets one vote. A success means half the available points or at least half the shirts. A Missing XI set that was skipped or ran out of time is not solved, also when nothing was typed. */
+export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
+  const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi', key = `labels.${type}`;
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    const [lock] = await tx`SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS got`;
+    if (!lock?.got) return null;
+    const [on] = await tx`SELECT 1 FROM harness.policies WHERE key = ${key} AND value = 'true'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM harness.policies WHERE key = ${key + '.day'} AND value = to_jsonb((now() AT TIME ZONE 'UTC')::date)) FOR SHARE`;
+    if (!on) return null;
+    await tx`SET LOCAL statement_timeout = '10s'`;
+    const rows = await tx<Array<Counted & { qv: string; pv: string }>>`
+      WITH attempts AS MATERIALIZED (
+        SELECT user_id, created_at, items, item_states FROM daily_challenge_attempts
+         WHERE challenge_type = ${game} AND state = 'finished' AND user_id IS NOT NULL
+           AND challenge_day >= (now() AT TIME ZONE 'UTC')::date - 60 AND challenge_day < (now() AT TIME ZONE 'UTC')::date
+         ORDER BY created_at DESC, id LIMIT 15000
+      ), votes AS (
+        SELECT DISTINCT ON (q.id, a.user_id) q.id, q.difficulty, q.xmin::text AS qv, qp.xmin::text AS pv, a.user_id,
+          CASE WHEN ${game} = 'statSniper' THEN (v.s->>'points')::numeric >= 50
+            ELSE coalesce(v.s->>'cause','') NOT IN ('skipped','timeout') AND 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
+          FROM attempts a CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(a.items),jsonb_array_elements(a.item_states)) v(i,s)
+          JOIN questions q ON q.id::text = v.i->>'id' JOIN question_payloads qp ON qp.question_id = q.id
+         WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public'
+           AND q.difficulty IN ('easy','medium','hard') AND greatest(q.updated_at, qp.updated_at) <= a.created_at
+           AND v.s @> '{"resolved":true}'::jsonb
+           AND (v.s @> '{"answered":true}'::jsonb OR (${game} = 'missingXi' AND v.s->>'cause' IN ('skipped','timeout')))
+           AND NOT ${onQuizPage(sql`q.id`)}
+           AND CASE WHEN ${game} = 'statSniper' THEN v.s->>'points' ~ '^(100|[0-9]{1,2})$'
+             ELSE jsonb_typeof(v.s->'claimed') = 'array' AND jsonb_array_length(v.i->'slots') > 0 END
+         ORDER BY q.id, a.user_id, a.created_at
+      ), counts AS (
+        SELECT id, difficulty, qv, pv, count(*)::int AS answers, count(*) FILTER (WHERE success)::int AS correct
+          FROM votes GROUP BY id, difficulty, qv, pv HAVING count(*) >= ${MIN_ANSWERS}
+      )
+      SELECT id::text AS item_id, difficulty, qv, pv, answers, correct AS "right" FROM counts ORDER BY answers DESC, id`;
+    const changes = rows.map((r) => ({ ...r, to: labelFrom(r.difficulty, r.right, r.answers) })).filter((r) => r.to !== r.difficulty);
+    const tooMany = changes.length > Math.max(MOST_AT_LEAST, rows.length * MOST);
+    const wanted = tooMany ? [] : changes.slice(0, 5);
+    // An editor may have started before us but committed after the count. Compare both row versions
+    // under lock, not their transaction timestamps. Never wait behind an editor.
+    const locked = wanted.length ? await tx<Array<{ id: string; original: string }>>`
+      SELECT q.id, coalesce((SELECT c.question_was FROM harness.label_changes c
+        WHERE c.game = ${game} AND c.question_id = q.id AND c.at = q.updated_at
+          AND c.now = q.difficulty AND qp.updated_at <= c.at ORDER BY c.id DESC LIMIT 1), q.difficulty) AS original
+      FROM questions q JOIN question_payloads qp ON qp.question_id = q.id
+      JOIN jsonb_to_recordset(${tx.json(wanted)}) x(item_id uuid, qv text, pv text) ON q.id = x.item_id
+      WHERE q.xmin::text = x.qv AND qp.xmin::text = x.pv AND NOT ${onQuizPage(sql`q.id`)}
+      ORDER BY q.id FOR NO KEY UPDATE OF q, qp SKIP LOCKED` : [];
+    const batch = locked.map(({ id, original }) => ({ ...wanted.find((x) => x.item_id === id)!, original }));
+    await relabelBank(tx, batch.map((x) => ({ id: x.item_id, label: x.to })));
+    if (batch.length) await tx`
+      INSERT INTO harness.label_changes (game,item_id,question_id,question_was,was,now,right_count,answers)
+      SELECT ${game}, item_id, item_id::uuid, original, difficulty, "to", "right", answers
+      FROM jsonb_to_recordset(${tx.json(batch)}) x(item_id text, original text, difficulty text, "to" text, "right" int, answers int)`;
+    const said = tooMany ? changes : batch;
+    const easier = said.filter((r) => ORDER[r.to] < ORDER[r.difficulty]).length;
+    const run = { looked: rows.length, changed: batch.length, easier, harder: said.length - easier, tooMany, waits: changes.length - batch.length };
+    await tx`INSERT INTO harness.policies (key,value,note) VALUES (${key + '.day'},to_jsonb((now() AT TIME ZONE 'UTC')::date), 'Last label count')
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+    await tx`INSERT INTO harness.events (type,level,message) VALUES ('content_check',${tooMany ? 'warn' : 'info'},${game + ' ' + sayRun(run)})`;
+    return run;
+  }) as Promise<LabelRun | null>;
+}
 
 export const labels = {
   /** Kick Off, now. Null: another server is at it, or it was done already. */

@@ -190,14 +190,16 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
       FROM harness.top_lists l WHERE topic_key = ANY(${tx.array(made.map((m) => m.list.topicKey))}::text[])`).map((r) => [r.key, r]));
   /** The ten and their numbers, in their order: a better wording is no mistake. */
   const ten = (list: Pick<TenableList, 'slots'>) => JSON.stringify(list.slots.map((s) => [s.eid, s.figure.value, s.figure.unit, [...(s.also ?? [])].sort()]));
+  const factKeys = new Map<string, string>();
   const wrong = new Map(made.flatMap(({ day, list }) => {
     const r = now.get(list.topicKey);
     if (!r) return [];
     const p = listRow.safeParse(r);
     const wrong = [...(r.off ? ['Its list was taken out'] : []), ...(r.bad ? ['Its list was called bad by the team'] : []), ...(!p.success ? ['Its list in HQ can no longer be read'] : ten(p.data.list) !== ten(list) ? ['Its list was corrected since: other names or numbers'] : [])];
+    if (p.success && wrong.length === 1 && !r.off && !r.bad) factKeys.set(day, JSON.stringify([list.topicKey, ten(list), ten(p.data.list)]));
     return wrong.length ? [[day, wrong] as const] : [];
   }));
-  return { wrong, unseen: made.filter((m) => !now.has(m.list.topicKey)).length };
+  return { wrong, factKeys, unseen: made.filter((m) => !now.has(m.list.topicKey)).length };
 }
 
 /** The stored lists from a month before one day to a month after another. */

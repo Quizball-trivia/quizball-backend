@@ -14,6 +14,8 @@ export type UpdateHarnessSettingsBody = z.infer<typeof updateHarnessSettingsBody
 
 /** The policies the CMS may change, with the values each accepts. */
 export const EDITABLE_POLICIES = {
+  'labels.stat_sniper': z.boolean(),
+  'labels.missing_xi': z.boolean(),
   // Kick Off copies held against the question bank (harness.kick-off-copies.ts): the switch, how many may go off in 24 hours, and how many that only read differently the daily check reads first.
   'copies.mode': z.enum(['off', 'dry', 'on']),
   'copies.most': z.number().int().min(0).max(500),
@@ -123,6 +125,7 @@ export const EDITABLE_POLICIES = {
   'words.allowed': z.array(z.string().trim().min(1).max(60)).max(500),
   // Stored days that today's facts call wrong (harness.days.hurt.ts): with more than this many at once HQ waits for a person;
   // and whether it puts Darts 501 boards right by what the football database's machine proves.
+  'hurt.same_fact': z.boolean(),
   'hurt.most': z.number().int().min(1).max(500),
   'hurt.darts501': z.boolean(),
   // How often in seven days Who Am I? footballers are ordered only because a stored day has to change one.

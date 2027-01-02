@@ -447,6 +447,13 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       await expect(told(board)).rejects.toThrow('Not everything that stands still could be read');
     });
 
+    it('shows the alarms also when their history cannot be written down', async () => {
+      await db.sql`DROP TABLE harness.proof_days`;
+      const { board } = await one('pistas');
+      expect(board.notRead).toEqual([]);
+      expect(await told(board)).toBe(board.at);
+    });
+
     it('shows HQ what it knew before, with its time, and tells the watch nothing: it may have changed since', async () => {
       await one('pistas');
       await gone('type_drafts');

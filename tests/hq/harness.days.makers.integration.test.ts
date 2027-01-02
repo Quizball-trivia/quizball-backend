@@ -341,7 +341,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       const wrong = await wrongIn(SHARED_PLAYER, rows);
       // Without his page nobody can say whether he was there: no mistake is found, and that is said.
       await db.sql`DELETE FROM football_grid_sheets WHERE key = ${`player:${man.id}`}`;
-      expect(await held(SHARED_PLAYER, rows)).toEqual({ wrong: new Map(), unseen: before + 1 });
+      expect(await held(SHARED_PLAYER, rows)).toEqual({ wrong: new Map(), factKeys: new Map(), unseen: before + 1 });
       await storeUniverse(db.sql, u);
       await storeCareers(db.sql, u, []);
       expect(wrong).toEqual([['2027-03-05', [expect.stringContaining(`${man.name} is shown for ${club.name}`)]]]);
@@ -1023,7 +1023,7 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
 
     it('sees whoever is under a link his career rules out', async () => {
       const rows = await CONEXIONES.rows(db.sql as never, ['2027-03-01', '2027-03-02'], '2027-03-01');
-      expect(await held(CONEXIONES, rows)).toEqual({ wrong: new Map(), unseen: 0 });
+      expect(await held(CONEXIONES, rows)).toEqual({ wrong: new Map(), factKeys: new Map(), unseen: 0 });
       const board = dayBoardSchema.parse(rows[1]!.content).board;
       const group = board.groups.find((g) => g.key.startsWith('club:'))!;
       const [tile, club] = [board.tiles.find((t) => t.id === group.members[0])!, w.clubs.find((c) => c.ref === group.key || c.key === group.key.slice(5))!];

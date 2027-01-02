@@ -43,13 +43,16 @@ export const makerCosts = {
                  sum(tokens_in::bigint + tokens_out) tokens, sum(cost_cents) cents
           FROM harness.runs, bounds WHERE started_at >= lo AND started_at < hi GROUP BY 1,2
         ), links AS (
-          SELECT s.*, coalesce(t.kind,d.game,planned.game,w.game,CASE WHEN j.kind LIKE 'goal_%' THEN 'guess-the-goal'
+          SELECT s.*, coalesce(CASE WHEN c.game='bank' THEN 'shared-bank' ELSE c.game END,t.kind,d.game,planned.game,w.game,CASE WHEN j.kind LIKE 'goal_%' THEN 'guess-the-goal'
             WHEN i.id IS NOT NULL OR b.id IS NOT NULL THEN coalesce(b.local_game,b.for_game,'shared-bank')
             ELSE j.input->>'game' END) game,
-            (i.stage='rejected' OR made.stage='rejected' OR d.status='dropped' OR planned.status='dropped' OR t.state IN ('refused','dropped')
-              OR g.state IN ('refused','dropped') OR w.status='turned_down') refused,
+            CASE WHEN c.game='conexiones_rooms' THEN (c.result->>'turnedDown')::numeric
+                 WHEN c.id IS NOT NULL THEN (c.result->>'turnedDown')::numeric / nullif(jsonb_array_length(c.asked),0)
+                 WHEN (i.stage='rejected' OR made.stage='rejected' OR d.status='dropped' OR planned.status='dropped' OR t.state IN ('refused','dropped')
+              OR g.state IN ('refused','dropped') OR w.status='turned_down') THEN 1 ELSE 0 END refused,
             count(*) OVER (PARTITION BY s.day,s.job_id)::numeric parts
           FROM spent s LEFT JOIN harness.jobs j ON j.id=s.job_id
+          LEFT JOIN harness.content_rounds c ON c.id=j.content_round_id
           LEFT JOIN harness.items i ON i.id=j.item_id
           LEFT JOIN harness.items made ON j.item_id IS NULL AND made.brief_id=j.brief_id
           LEFT JOIN harness.briefs b ON b.id=coalesce(i.brief_id,j.brief_id)
@@ -62,30 +65,38 @@ export const makerCosts = {
           LEFT JOIN harness.type_drafts t ON t.id::text=x->>'id'
         ), released AS (
           SELECT i.released_at at_time, coalesce(b.local_game,b.for_game,'shared-bank') game FROM harness.items i LEFT JOIN harness.briefs b ON b.id=i.brief_id
+          UNION ALL SELECT finished_at,game FROM harness.content_rounds WHERE game='conexiones_rooms' AND result->>'added'='1' AND status='done'
           UNION ALL SELECT updated_at,game FROM harness.day_rounds WHERE status='used'
           UNION ALL SELECT published_at,kind FROM harness.type_drafts
           UNION ALL SELECT decided_at,'guess-the-goal' FROM harness.goal_boards WHERE state='live'
           UNION ALL SELECT decided_at,game FROM harness.content_write_items WHERE status='added'
         ), totals AS (
-          SELECT day,game,0 live,n/parts runs,tokens/parts tokens,CASE WHEN refused THEN tokens/parts ELSE 0 END refused,cents/parts cents FROM links
+          SELECT day,game,0 live,n/parts runs,tokens/parts tokens,coalesce(refused,0)*tokens/parts refused,cents/parts cents FROM links
           UNION ALL SELECT (at_time AT TIME ZONE 'Asia/Tbilisi')::date,game,1,0,0,0,0 FROM released,bounds WHERE at_time >= lo AND at_time < hi
         )
         INSERT INTO harness.maker_cost_days(day,game,live,runs,tokens,refused_tokens,list_cents)
-        SELECT day,CASE WHEN game = ANY(${[...games,'shared-bank','guess-the-goal']}::text[]) THEN game ELSE 'unassigned' END AS safe_game,
+        SELECT day,CASE WHEN game = ANY(${[...games,'conexiones_rooms','shared-bank','guess-the-goal']}::text[]) THEN game ELSE 'unassigned' END AS safe_game,
           sum(live),sum(runs),sum(tokens),sum(refused),sum(cents) FROM totals GROUP BY 1,2`;
     }, 5000);
   },
 
-  page(board: { price: string; rows: Record<string, unknown>[] }) {
+  page(board: { price: string; rows: Record<string, unknown>[]; tables?: Record<string, Record<string, unknown>[]> }) {
     const text = (x: unknown) => String(x ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    const columns = Object.keys(board.rows[0] ?? {});
-    const rows = board.rows.map(row => '<tr>' + columns.map(k => '<td>' + text(row[k]) + '</td>').join('') + '</tr>');
+    const table = (items: Record<string, unknown>[]) => {
+      if (!items.length) return '<p>No observations.</p>';
+      const columns = Object.keys(items[0]!);
+      const rows = items.map(row => '<tr>' + columns.map(k => '<td>' + text(row[k]) + '</td>').join('') + '</tr>');
+      return `<table><thead><tr>${columns.map(k => '<th>'+text(k.replaceAll('_',' '))+'</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    };
     return `<!doctype html><meta charset="utf-8"><title>HQ · Question costs</title>
       <style>body{font:15px system-ui;margin:2rem}table{border-collapse:collapse}th,td{padding:.5rem;text-align:right;border-bottom:1px solid #ddd}th{position:sticky;top:0;background:#eee}</style>
       <h1>Question costs</h1><p>Georgia days · ${text(board.price)}. A dash means unknown or no denominator.</p>
       <p>Daily runs and tokens divided by releases that day. Batches split equally. Refused share is a fraction of tokens.
       Account rows count observed clock hours with no usable account.</p>
-      <table><thead><tr>${columns.map(k => '<th>'+text(k.replaceAll('_',' '))+'</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+      ${table(board.rows)}
+      <p>False includes alarms cleared with no recorded intervention. Waiting is the last sampled inbox.
+      Checks count only for the stored version before opening. No recorded check does not prove none occurred.</p>
+      ${Object.entries(board.tables ?? {}).map(([title, rows]) => '<h2>'+text(title)+'</h2>'+table(rows)).join('')}`;
   },
 
   async board() {

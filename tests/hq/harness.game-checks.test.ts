@@ -32,6 +32,10 @@ describe('what every game must have', () => {
     expect(needs('name-chain', refused({ 'name-chain': [119, 0, 0] })).answers!.state).toBe('missing');
     expect(needs('daily-challenges', refused({ 'who-am-i': [10, 10, 0] })).answers!.state).toBe('missing');
     expect(needs('tenable').answers).toMatchObject({ state: 'missing', says: 'The daily check has said nothing for days' });
+    expect(needs('card-detective', refused({ 'card-detective': [4, 4, 1] })).answers!.state).toBe('ok');
+    const daily = refused({ 'who-am-i': [1, 1, 0], 'pass-chain': [1, 1, 0], countdown: [1, 1, 0], 'career-path': [1, 1, 0] });
+    expect(needs('daily-challenges', daily).answers!.state).toBe('missing');
+    expect(needs('daily-challenges', new Map([...daily, ...refused({ 'missing-xi': [2, 2, 0] })])).answers!.state).toBe('ok');
     expect(needs('zone-match').answers!.state).toBe('none');
   });
 

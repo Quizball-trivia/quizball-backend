@@ -19,8 +19,16 @@ interface Looked {
   nightly: number;
   items(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>): Promise<JudgedItem[][]>;
 }
+type Round = { difficulty: string; answer: { display: { en: string } }; clues: Array<{ text: { en: string } }> };
+/** Pure: each footballer of a stored Who Am I? day with his clues in the order the player opens them. */
+export const ladders = (content: object): JudgedItem[] => (content as Round[]).map((r) => ({
+  key: r.answer.display.en, text: `[${r.difficulty}] ${r.answer.display.en}: ${r.clues.map((c, i) => `(${i + 1}) ${c.text.en}`).join(' ')}`,
+}));
+
 export const LOOKED: readonly Looked[] = [
   { game: 'tenable', label: 'Top 10', table: 'tenable_days', column: 'list', policy: 'days.tenable.judge.stored', nightly: 4, items: (tx, rows) => TOP_TEN.items(tx, rows) },
+  // A footballer's ladder of clues is one entry, so a day is ten of them.
+  { game: 'pistas', label: 'Who Am I?', table: 'pistas_days', column: 'rounds', policy: 'days.pistas.judge.stored', nightly: 2, items: async (_tx, rows) => rows.map((r) => ladders(r.content)) },
 ];
 export const rowOf = (game: string): string => `look/${game}`;
 const laneOf = (game: string) => [{ key: `look:${game}`, agent: AGENT, state: 'reading' }, { key: `look:${game}/second`, agent: 'day-judge-second', state: 'second' }] as const;

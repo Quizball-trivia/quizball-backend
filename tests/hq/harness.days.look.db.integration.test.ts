@@ -10,7 +10,7 @@ const db = await vi.hoisted(async () => {
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStatementTimeout: (read: (tx: unknown) => Promise<unknown>) => db.sql.begin(read as never) }));
 const url = process.env.WISHES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
-const { lookRound, LOOKED } = await import('../../src/modules/harness/harness.days.look.js');
+const { ladders, lookRound, LOOKED } = await import('../../src/modules/harness/harness.days.look.js');
 
 // Two in the morning in Georgia.
 const NIGHT = new Date('2099-02-01T22:00:00Z');
@@ -66,6 +66,14 @@ describe.skipIf(!url)('days stored before the judge, read and only looked at', {
     await answer('gpt-moon', ['2099-02-02'], 'day-judge-second');
     expect(await reads()).toMatchObject([{ day: '2099-02-02', state: 'person', note: 'list 2099-02-02: claude-moon says so / gpt-moon says so' }, { state: 'good' }, { state: 'good' }, { state: 'good' }]);
     expect(await db.sql`SELECT list FROM tenable_days WHERE day = '2099-02-02'`).toEqual([{ list: {} }]);
+  });
+
+  it('gives each footballer of a Who Am I? day as one ladder, the clues in their order', () => {
+    const round = (name: string) => ({ difficulty: 'easy', answer: { display: { en: name } }, clues: [{ text: { en: 'I was born on the Moon' } }, { text: { en: 'I played for Moon Club' } }] });
+    expect(ladders([round('Zed Quill'), round('Ada Moon')])).toEqual([
+      { key: 'Zed Quill', text: '[easy] Zed Quill: (1) I was born on the Moon (2) I played for Moon Club' },
+      { key: 'Ada Moon', text: '[easy] Ada Moon: (1) I was born on the Moon (2) I played for Moon Club' },
+    ]);
   });
 
   it('does not count a word of the same maker as the first, and leaves a day unread after three calls', async () => {

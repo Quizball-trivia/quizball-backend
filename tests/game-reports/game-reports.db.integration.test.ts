@@ -983,7 +983,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
   it('finds a deleted player’s and guest’s reports by an index', async () => {
     for (const column of ['user_id', 'guest_id']) {
       const plan = await db.sql.begin(async (t) => { await t`SET LOCAL enable_seqscan = off`; return t.unsafe(`EXPLAIN DELETE FROM game_reports WHERE ${column} = '${randomUUID()}'`); });
-      expect(plan.map((r) => r['QUERY PLAN']).join(' ')).toContain(`idx_game_reports_${column}`);
+      expect(plan.map((r) => r['QUERY PLAN']).join(' ')).toMatch(new RegExp(`Index Cond: \\(${column} =`));
     }
   });
 

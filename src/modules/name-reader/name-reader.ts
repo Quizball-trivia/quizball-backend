@@ -664,35 +664,28 @@ export function readName(list: NameList, given: string, names: FootballerNames |
 const soundsAlike = (a: string, b: string): boolean => ALIKE.has(a + b);
 
 /**
- * The one entry a text is clearly nearest to, by how people mistype (mistyped.ts), or whose name it is the start of: a
- * whole mistake nearer than every other entry. `part`: how much of a name its start must be.
+ * The one entry a finished text is clearly nearest to, by how people mistype (mistyped.ts): a whole mistake nearer than
+ * every other entry. Finished: at most one letter shorter than the name, so the start of a name is nobody's.
  */
-function nearestEntry(key: string, forms: Iterable<{ key: string; words: string; letters: number; who: readonly number[]; bare?: true }>, most: number, part: number, fits: (words: string) => boolean): { at: number; cost: number; form: string; begun: boolean } | null {
-  const costs = new Map<number, { cost: number; form: string; begun: boolean }>();
+function nearestEntry(key: string, forms: Iterable<Form>, most: number, fits: (words: string) => boolean): { at: number; cost: number; form: string } | null {
+  const costs = new Map<number, { cost: number; form: string }>();
   const letters = lettersOf(key);
   let best = Infinity;
   for (const form of forms) {
-    if (form.key.length < 3 || form.key.length + most * 2 < key.length) continue;
-    const begun = !form.bare && key.length >= NAME_RULES.minForm && key.length >= form.key.length * part && form.key.startsWith(key) && insideAWord(key, form.words);
     // (The cheapest mistake is two letters alike: each costs half and changes two letters at most.)
-    if (!begun && farApart(letters, form.letters, Math.floor((Math.min(most, best) + 1) * 4))) continue;
-    const cost = begun && form.key !== key ? 0.5 : mistyped(key, form.key, Math.min(most, best) + 1, soundsAlike);
-    if (cost === Infinity || (!begun && !fits(form.words))) continue;
-    for (const i of form.who) if (cost < (costs.get(i)?.cost ?? Infinity)) costs.set(i, { cost, form: form.key, begun });
+    if (farApart(letters, form.letters, Math.floor((Math.min(most, best) + 1) * 4))) continue;
+    const cost = mistyped(key, form.key, Math.min(most, best) + 1, soundsAlike);
+    if (cost === Infinity || !fits(form.words)) continue;
+    for (const i of form.who) if (cost < (costs.get(i)?.cost ?? Infinity)) costs.set(i, { cost, form: form.key });
     best = Math.min(best, cost);
   }
   if (best > most) return null;
   const near = [...costs].filter(([, { cost }]) => cost < best + 1);
   if (near.length !== 1) return null;
-  const [at, { cost, form, begun }] = near[0]!;
+  const [at, { cost, form }] = near[0]!;
+  if (key.length < form.length - 1) return null;
   // With another first letter it must be nearer.
-  return form[0] !== key[0] && !soundsAlike(key[0]!, form[0]!) && cost > most * 0.6 ? null : { at, cost, form, begun };
-}
-
-/** The text breaks off inside a word of the name: whole words of it are read by their own rules. */
-function insideAWord(key: string, words: string): boolean {
-  let end = 0;
-  return !words.split(' ').some((word) => (end += word.length) === key.length);
+  return form[0] !== key[0] && !soundsAlike(key[0]!, form[0]!) && cost > most * 0.6 ? null : { at, cost, form };
 }
 
 /** Per script the forms by length, without an initial and a surname: read once for each index. */
@@ -714,7 +707,7 @@ function* formsNear(index: NameIndex, script: string, letters: number): Generato
   }
   const held = scripts.get(script);
   const most = mostFor(letters) + 1;
-  for (let length = Math.max(3, Math.floor(letters - most)); held && length <= Math.ceil(letters + Math.max(most, letters * 0.7)); length += 1) yield* held.get(length) ?? [];
+  for (let length = Math.max(3, Math.floor(letters - most)); held && length <= Math.ceil(letters + most); length += 1) yield* held.get(length) ?? [];
 }
 
 /** Below this fame hardly anybody has heard of a footballer. */
@@ -727,19 +720,19 @@ const slipsWithin = (cost: number): number => Math.min(4, Math.ceil(cost * 2));
 const mostFor = (letters: number, entries = 0): number => (letters <= NAME_RULES.minForm ? 1 : letters * (entries > LONG_LIST ? 0.25 : 0.33));
 
 /**
- * Last of all on a question's own list: the one entry there the text is clearly nearest to. Not when it is somebody
+ * Last of all on a question's own list of people: the one there a finished text is clearly nearest to. Not when it is somebody
  * else's name as typed, nor when somebody off the list people have heard of is nearer, or as near and as well known.
  */
-export function nearestListed(list: NameList, given: string, names: FootballerNames | null, teams: readonly TeamNames[] = currentTeamNames(), everywhere: readonly TeamNames[] = currentTeamNames()): number | null {
+export function nearestListed(list: NameList, given: string, names: FootballerNames | null): number | null {
   const typed = normalizeAnswer(given);
   const key = compact(typed);
   if (config.NAME_NEAREST_LISTED !== 'on' || list.entries.length < NAME_RULES.ownList || key.length < 4 || key.length > 24 || countryKeys().has(key)) return null;
-  const people = ofPeople(list, names);
-  if (!people) return nearestTeam(list, given, teams, everywhere);
-  if (!names?.rivals || !names.reads?.(given) || namesPending(names, given) || everywhere.some((team) => team.all(given).length > 0)) return null;
-  if (list.index?.people !== people) list.index = finishIndex(indexSteps(list, people));
+  const script = scriptOf(given);
+  // Footballers and coaches only, in the two alphabets whose names are always loaded; a club's name is no person's.
+  if (!ofPeople(list, names) || (script !== 'latin' && script !== 'georgian') || !names?.rivals || !names.reads?.(given) || namesPending(names, given) || currentTeamNames().some((team) => team.all(given).length > 0)) return null;
+  if (!list.index?.people) list.index = finishIndex(indexSteps(list, true));
   if (list.entries.length > LONG_LIST && key.length < NAME_RULES.minForm) return null;
-  const near = nearestEntry(key, formsNear(list.index, scriptOf(given), key.length), mostFor(key.length, list.entries.length), list.entries.length > LONG_LIST ? 0.75 : 0.6, (words) => eachWordNear(names, typed, words));
+  const near = nearestEntry(key, formsNear(list.index, script, key.length), mostFor(key.length, list.entries.length), (words) => eachWordNear(names, typed, words));
   if (!near) return null;
   const meant = identity(names, given, list.entries[near.at]!);
   const fame = fameOf(names, meant);
@@ -748,8 +741,6 @@ export function nearestListed(list: NameList, given: string, names: FootballerNa
   const called = [...holders, ...[...names.surnamed?.(given) ?? [], ...names.firstNamed?.(given) ?? [], ...names.spelled?.(given) ?? []].filter(notHim)];
   // Somebody else's name as typed: only when hardly anybody knows him, and one plain mistake away.
   if (called.length > 0 && (typed.includes(' ') || near.cost > 1 || fameOf(names, called) >= NOBODY_KNOWS)) return null;
-  // Begun like his, and like the name of somebody else not far less known.
-  if (near.begun && names.startingWith?.(typed).some((pid) => notHim(pid) && fameOf(names, [pid]) >= Math.min(NAME_RULES.wellKnown, fame / 3))) return null;
   const nearer = names.rivals(typed, slipsWithin(near.cost)).some((man) => {
     if (!notHim(man.pid) || man.form === near.form) return false;
     const his = mistyped(key, man.form, near.cost, soundsAlike);
@@ -757,34 +748,6 @@ export function nearestListed(list: NameList, given: string, names: FootballerNa
     return his < near.cost ? known >= NAME_RULES.heardOf : his === near.cost && known >= NAME_RULES.household && known >= fame;
   });
   return nearer ? null : near.at;
-}
-
-/** The same on a list of clubs or national teams, by a whole name of theirs or by one word of it. */
-function nearestTeam(list: NameList, given: string, teams: readonly TeamNames[], everywhere: readonly TeamNames[]): number | null {
-  const { kind } = teamsOf(list, teams);
-  const key = teamWords(given).join('') || compact(normalizeAnswer(given));
-  if (!kind?.near || key.length < 4 || everywhere.some((names) => names.all(given).length > 0)) return null;
-  const said = teamWords(given);
-  const script = scriptOf(given);
-  const ownForms = (entry: NameEntry): ReadonlySet<string> => new Set(entry.names.map((name) => teamWords(name).join('')));
-  const forms = list.entries.flatMap((entry, i) => teamForms(entry).flatMap(({ words, form, letters }) => [
-    { key: form, words: words.join(' '), letters, who: [i], ...(ownForms(entry).has(form) ? {} : { bare: true as const }) },
-    // One word of a name of several, typed alone: of its own names, for an alias holds words of any country ("Republic").
-    ...(said.length === 1 && words.length > 1 && ownForms(entry).has(form) ? words.filter((word) => word.length >= NAME_RULES.minForm && !emptyWord(word) && word !== key).map((word) => ({ key: word, words: word, letters: lettersOf(word), who: [i], bare: true as const })) : []),
-  ])).filter((form) => scriptOf(form.key) === script && digitsOf(form.key) === digitsOf(key));
-  const near = nearestEntry(key, forms, mostFor(key.length), 0.5, (words) => wordsNear(said, words.split(' '), boundedTypoDistance(key, compact(words), 6)));
-  if (!near) return null;
-  const entry = list.entries[near.at]!;
-  if (isOtherSide(given, [...entry.names, ...(entry.aliases ?? [])])) return null;
-  const own = new Set(entry.teams ?? [...entry.names, ...(entry.aliases ?? [])].flatMap((name) => kind.of(name)));
-  if (own.size === 0 || meansAnother(everywhere, given, own)) return null;
-  const fame = Math.max(0, ...[...own].map((eid) => kind.fame?.(eid) ?? 0));
-  const another = (team: { eid: string; fame: number }): boolean => !own.has(team.eid) && team.fame * 2 > fame;
-  // A word other clubs have too ("Rovers"), begun or misspelt, says of none of them that it is meant.
-  if (!teamForms(entry).some(({ form }) => form === near.form) && (meansAnother(everywhere, near.form, own) || everywhere.some((names) => names.withWord?.(near.form).some(another)))) return null;
-  if (near.begun && everywhere.some((names) => names.startingWith?.(key).some(another))) return null;
-  const slips = near.begun ? 1 : boundedTypoDistance(key, near.form, 6);
-  return everywhere.some((names) => names.near?.(key, slips).some((team) => another(team) || (!own.has(team.eid) && team.distance < slips))) ? null : near.at;
 }
 
 /**

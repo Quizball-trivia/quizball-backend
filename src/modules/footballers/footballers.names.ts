@@ -36,8 +36,6 @@ export interface FootballerNames {
   near?(text: string): readonly NearName[];
   /** The footballers people have heard of with a name at most `limit` letters away from this text. */
   rivals?(text: string, limit: number): readonly Rival[];
-  /** Those with a name that begins like this text and goes on. */
-  startingWith?(text: string): readonly string[];
   /** False when the names of the text's script are not held, or it mixes scripts: then nobody else can be ruled out. */
   reads?(text: string): boolean;
   /** The well-known footballers whose Latin name a text sounds like, nearest first. */
@@ -61,7 +59,7 @@ const NOT_CYRILLIC_LETTER = /[^\P{L}\p{Script=Cyrillic}]/u;
 /** Written in Greek letters only: read with the Greek names (a text mixing scripts holds nobody). */
 const isGreekOnly = (text: string): boolean => GREEK_LETTER.test(text) && !NOT_GREEK_LETTER.test(text);
 
-type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near' | 'rivals' | 'startingWith' | 'heard'>>;
+type Named = Pick<Universe, 'named'> & Partial<Pick<Universe, 'surnamed' | 'player' | 'firstNamed' | 'near' | 'rivals' | 'heard'>>;
 export interface NameOverlays {
   pendingUntil?: number;
   /** The release's Russian names, while this process holds them. */
@@ -93,7 +91,6 @@ export const footballerNamesOf = (
     firstNamed: (word) => readerOf(word)?.firstNamed?.(word) ?? [],
     near: (text) => readerOf(text)?.near?.(text) ?? [],
     rivals: (text, limit) => readerOf(text)?.rivals?.(text, limit) ?? [],
-    startingWith: (text) => readerOf(text)?.startingWith?.(text) ?? [],
     reads: (text) => readerOf(text)?.rivals !== undefined && !(/\p{Script=Latin}/u.test(text) && /\p{Script=Georgian}/u.test(text)),
     // By their Latin names, so whatever the script.
     heard: (text) => universe.heard?.(text) ?? [],

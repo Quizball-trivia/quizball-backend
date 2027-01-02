@@ -1020,7 +1020,6 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const aliases = new Map<string, string[]>();
   // An alias without its article, only for `near`: a text is compared without one.
   const bare = new Map<string, string[]>();
-  const words = new Map<string, Set<string>>();
   const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
   let read = 0;
@@ -1031,7 +1030,6 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           if (++read % NAMES_A_STEP === 0) yield;
           if (map === names) scripts.add(scriptOf(form));
           const key = map === names ? nameKey(form) : aliasKey(form);
-          if (nearest && map === names) for (const word of teamWords(form)) words.set(word, (words.get(word) ?? new Set()).add(eid));
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
           else if (!held.includes(eid)) held.push(eid);
@@ -1074,14 +1072,6 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
         }
       }
       return [...found].map(([eid, distance]) => ({ eid, distance, fame: fame(eid) }));
-    },
-    withWord: (word) => [...(words.get(word) ?? [])].map((eid) => ({ eid, fame: fame(eid) })),
-    startingWith: (key) => {
-      const found = new Set<string>();
-      for (const [length, keys] of byLength) if (length > key.length) for (const { key: other } of keys) {
-        if (other.startsWith(key)) for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? []), ...(bare.get(other) ?? [])]) found.add(eid);
-      }
-      return [...found].map((eid) => ({ eid, fame: fame(eid) }));
     },
     another: (text, own) => {
       const typed = teamWords(text);
@@ -1142,7 +1132,7 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
   const all = [...teams, ...currentTeamNames()];
   const part = readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, all);
   if (part !== null) return part;
-  const far = farTeam(held.list, text, teams, all) ?? nearestListed(held.list, text, currentFootballerNames(), teams, all);
+  const far = farTeam(held.list, text, teams, all);
   return far !== null && !found.has(far) ? far : null;
 }
 

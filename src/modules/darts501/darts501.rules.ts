@@ -1,6 +1,6 @@
 import { config } from '../../core/config.js';
 import { finishIndex, loadIndex } from '../../core/index-build.js';
-import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, nearestOnBoard, onlyOne, boardReady, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, knownByThis, nearestOnBoard, onlyOne, boardReady, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { type D501Locale } from './darts501.content.js';
 import { currentFootballerNames, respacedHolders } from '../footballers/footballers.names.js';
@@ -596,7 +596,7 @@ function readOnce(board: Board, used: ReadonlySet<string>, remaining: number, te
     if (there && !used.has(there)) eid = there;
   }
   // A slip read as somebody off the board nobody knows, and clearly nearest to one on it: a miss becomes his number, nothing else.
-  if (!byPick && !board.entries.has(eid) && (board.solo || boardReady(board.directory, board.entries))) {
+  if (!byPick && !board.entries.has(eid) && !knownByThis(board.directory, text, eid) && (board.solo || boardReady(board.directory, board.entries))) {
     const near = nearestOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text, board.unread);
     if (near && isOpen(near)) eid = near;
   }

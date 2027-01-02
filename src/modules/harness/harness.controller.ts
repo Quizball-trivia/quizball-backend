@@ -15,7 +15,7 @@ import { factDays, type FactDays } from './harness.fact-days.js';
 import { footballDatabase, type FootballCopy } from './harness.football.js';
 import { jobCauses, type JobCausesBody } from './harness.job-causes.js';
 import { refusalReads, type RefusalReadsBody } from './harness.refusal-reads.js';
-import { playerReports, type CloseReport, type ReportsQuery } from './harness.player-reports.js';
+import { playerReports, type CloseReport, type ReopenReport, type ReportsQuery } from './harness.player-reports.js';
 import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedReport } from './harness.refused.js';
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
@@ -361,8 +361,14 @@ export const harnessController = {
   async playerReports(req: Request, res: Response): Promise<void> {
     res.json(await playerReports.list(req.validated.query as ReportsQuery));
   },
+  async playerReportFinderPreview(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.finderPreview(req.user?.id));
+  },
   async playerReportFine(req: Request, res: Response): Promise<void> {
     res.json(await playerReports.fine(req.validated.body as CloseReport, req.user?.id));
+  },
+  async playerReportReopen(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.reopen(req.validated.body as ReopenReport, req.user?.id));
   },
   async decideRefused(req: Request, res: Response): Promise<void> {
     res.json(await refusedAnswers.decide((req.validated.params as { id: string }).id, req.validated.body as DecideRefused, req.user?.id));

@@ -1,7 +1,7 @@
 import { issueGroups } from './harness.report-evidence.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { NotFoundError } from '../../core/errors.js';
+import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { keptText } from '../game-reports/game-reports.service.js';
@@ -19,7 +19,8 @@ import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutCon
 import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
-import { BY_RULE, PARKED, ruleStep } from './harness.report-rules.js';
+import { findDraftPicks, previewDraftPicks } from './harness.report-finder.js';
+import { BY_RULE, PARKED, reopenRuled, ruleStep } from './harness.report-rules.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
@@ -84,11 +85,11 @@ export const FORGET_DAYS = 90;
 const KEEP_DAYS = 365;
 const ROUNDS_KEPT_DAYS = 90;
 /** After this long a new report opens an item again that was called fine or left to a person, and one that was taken out. */
-const AGAIN_DAYS = { fine: 30, person: 30, out: 2, gone: 2, byPerson: 30 } as const;
+const AGAIN_DAYS = { fine: 30, person: 30, bug: 30, out: 2, gone: 2, byPerson: 30 } as const;
 
 /** `strange`: no player said so, their answers did. */
 type ItemKind = ReportKind | 'strange';
-export type ItemState = 'waiting' | 'asked' | 'out' | 'fine' | 'person' | 'gone';
+export type ItemState = 'waiting' | 'asked' | 'out' | 'fine' | 'person' | 'gone' | 'bug';
 interface ItemRow { game: string; shelf: ShelfKey; item_id: string; state: ItemState; kinds: ItemKind[]; players: number; tries: number; asked_at: Date | null }
 /** `cents`: what it was expected to cost, both checkers together. */
 type Given = Asked & { game: string; shelf: ShelfKey; cents?: number };
@@ -112,7 +113,8 @@ async function settleItem(tx: Db, r: ItemRow, state: ItemState, said = '', title
   // A person has called it wrong, and what they had not seen is no reason to bring it back.
   if (!(await wordsOn(tx))) return state === 'fine' && item.out_why ? writeItem(tx, r, 'out', item.out_why, title) : writeItem(tx, r, state, said, title);
   await notePressed(tx, (rows) => reachOf(tx, rows), await wordsSince(tx), r);
-  const open = await closeBy(tx, r, state, said);
+  // The checkers never end an item as a fault of the app: that is the report rules' alone.
+  const open = await closeBy(tx, r, state === 'bug' ? 'person' : state, said);
   const out = state === 'out' ? said || 'Both checkers call it wrong' : item.out_why;
   if (state === 'person') return writeItem(tx, r, 'person', said, title, out);
   if (open.again) {
@@ -195,7 +197,7 @@ export async function groupReports(tx: Db, limit = BATCH, withReaders = false): 
   // What was decided is opened again by a new kind of complaint, or after a while. What a person said: after a while only. What
   // was closed for its words alone says nothing of the question, so any new report opens it.
   const again = tx`(i.state NOT IN ('waiting', 'asked') AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${tx.json(items as never)}) AS p(game text, shelf text, item_id text, pressed boolean) WHERE p.pressed AND p.game = i.game AND p.shelf = i.shelf AND p.item_id = i.item_id) AND ((${byMachine(tx)} AND (NOT excluded.kinds <@ i.kinds OR i.said IN (${NOT_ABOUT}, ${PASSED_ON}))) OR i.decided_at < now() - make_interval(days =>
-    CASE WHEN NOT ${byMachine(tx)} THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
+    CASE WHEN NOT ${byMachine(tx)} THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'bug' THEN ${AGAIN_DAYS.bug}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
   // What was said before is over then, unless it still waited for a person: that nobody has answered.
   const over = tx`(${again} AND (i.state <> 'person' OR i.decided_by IS NOT NULL))`;
   if (items.length > 0) await tx`
@@ -624,12 +626,14 @@ export const answerLinksSchema = z.object({
 }).strict();
 
 const REPORTS_PAGE = 25;
-export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone']).optional() });
+export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone', 'bug']).optional() });
 export type ReportsQuery = z.infer<typeof reportsQuerySchema>;
 export const closeReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200),
   /** The reports the person was shown, by the ids the list gives them. Only these are closed. (An older HQ does not say.) */
   reports: z.array(z.string().uuid()).max(1_000).optional() }).strict();
 export type CloseReport = z.infer<typeof closeReportSchema>;
+export const reopenReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200) }).strict();
+export type ReopenReport = z.infer<typeof reopenReportSchema>;
 
 export interface ReportedAnswer { id: string; game: string; place: string; context: string; round: number | null; itemId: string | null; version: string | null; typed: string; subject: string | null; locale: string | null; players: number; at: string; ids: string[] }
 
@@ -649,6 +653,12 @@ export const playerReports = {
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
   },
 
+  /** What the Draft finder would do, nothing written, for a person who looks before it is switched on. */
+  async finderPreview(userId: string | null | undefined) {
+    await hqService.actingMember(userId);
+    return { lines: await previewDraftPicks(sql) };
+  },
+
   async answersRead(ids: readonly string[]): Promise<{ read: number }> {
     return { read: (await sql`UPDATE game_reports SET read_at = now() WHERE id = ANY(${ids as string[]}::uuid[]) AND kind = 'answer_right' AND read_at IS NULL`).count };
   },
@@ -666,7 +676,8 @@ export const playerReports = {
   /** For the page of refused answers: how much came in, what waits and what was spent. The rows are `list`. */
   async summary() {
     // A refused answer found in the words is there twice.
-    const passedOn = sql`coalesce(starts_with(source_ref, 'words:'), false)`;
+    // … and one the report rules handed to the readers from the game's own attempt is no new report either.
+    const passedOn = sql`coalesce(starts_with(source_ref, 'words:') OR starts_with(source_ref, 'attempt:'), false)`;
     const [counts] = await sql<Array<{ week: number; players: number; answers: number; old: number }>>`
       SELECT count(*) FILTER (WHERE created_at > now() - interval '7 days' AND NOT ${passedOn})::int AS week, count(DISTINCT coalesce(user_id, guest_id)) FILTER (WHERE created_at > now() - interval '7 days')::int AS players,
              count(*) FILTER (WHERE kind = 'answer_right' AND read_at IS NULL)::int AS answers, count(*) FILTER (WHERE source_ref IS NOT NULL AND NOT ${passedOn})::int AS old FROM game_reports`;
@@ -703,7 +714,7 @@ export const playerReports = {
              CASE WHEN 'strange' = ANY(kinds) THEN (SELECT jsonb_build_object('right', max(n) FILTER (WHERE o = (p.payload->>'correctIndex')::int + 1), 'wrong', max(n) FILTER (WHERE o <> (p.payload->>'correctIndex')::int + 1), 'all', sum(n))
                FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id CROSS JOIN LATERAL unnest(c.picks) WITH ORDINALITY u(n, o) WHERE p.game = 'zone_match' AND p.item_id = i.item_id HAVING sum(n) > 0) END AS picked
         FROM harness.report_items i ${where}
-       ORDER BY CASE WHEN state = 'person' AND starts_with(said, ${PARKED}) THEN 4 WHEN state = 'person' THEN 0 WHEN state = 'out' THEN 1 WHEN state = 'asked' THEN 2 WHEN state = 'waiting' THEN 3 ELSE 5 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
+       ORDER BY CASE WHEN state = 'person' AND starts_with(said, ${PARKED}) THEN 4 WHEN state = 'person' THEN 0 WHEN state = 'out' THEN 1 WHEN state = 'asked' THEN 2 WHEN state = 'waiting' THEN 3 WHEN state = 'bug' THEN 5 ELSE 6 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
     // Everything that is open, however much, whether or not an AI reads it: a person closes only what they were shown.
     const open = await outstandingOf(sql, items.map((i) => ({ game: i.game, shelf: i.shelf, item_id: i.itemId })), await wordsSince());
     // Players of a match are people: their names are not shown beside what somebody says of them.
@@ -713,6 +724,17 @@ export const playerReports = {
       items: items.map((i) => ({ ...i, comments: i.comments.map((c) => forPeople(c.comment, names.get(c.context))!), complaints: i.complaints.map(({ place: _place, context, ...c }) => ({ ...c, name: context && forPeople(c.name, names.get(context)), english: context && forPeople(c.english, names.get(context)) })),
         outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && !i.said.startsWith(MOVED_ON) && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
     };
+  },
+
+  /** A person opens again what a rule closed; it waits for them after that, and no rule touches it any more. */
+  async reopen({ game, shelf, itemId }: ReopenReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string }> {
+    const me = await hqService.actingMember(userId);
+    return await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      if (!(await reopenRuled(tx, { game, shelf, item_id: itemId }, me.name))) throw new ConflictError('No rule closed this report, or somebody changed it meanwhile');
+      const [row] = await tx<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
+      return row!;
+    }) as { state: ItemState; said: string };
   },
 
   /** "It is fine": a person closes the reports they were shown, and with the last of them the row of the list, whatever it is about. `left`: what is open still. */
@@ -802,6 +824,9 @@ export const playerReports = {
         const readings = withReaders ? await wordsStep(tx) : 0;
         await movedToPerson(tx);
         await lateToPerson(tx, days, withReaders);
+        // (Nothing while reports.finder.on is not true.) Before the rules: a Draft match row is for words only, and
+        // nothing-to-check would close a complaint the finder can still move to its pick.
+        await findDraftPicks(tx);
         // (Nothing while reports.rules.on is not true.)
         const ruled = await ruleStep(tx, now);
         const before = await handedOn(tx, days);

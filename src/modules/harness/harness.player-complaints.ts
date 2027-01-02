@@ -160,7 +160,7 @@ export async function openAgain(tx: Db): Promise<void> {
   await tx`
     UPDATE harness.report_items i SET state = 'waiting', waiting_since = now(), decided_at = NULL, decided_by = NULL, said = '', tries = 0,
            words_since = CASE WHEN state = 'person' THEN words_since ELSE now() END, out_why = CASE state WHEN 'out' THEN coalesce(nullif(said, ''), 'It was taken out') WHEN 'person' THEN out_why END
-     WHERE (state IN ('fine', 'out', 'gone') AND EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.game = i.game AND c.shelf = i.shelf AND c.item_id = i.item_id AND c.closed_at IS NULL AND c.route IN ('checkers', 'person')))
+     WHERE (state IN ('fine', 'out', 'gone', 'bug') AND EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.game = i.game AND c.shelf = i.shelf AND c.item_id = i.item_id AND c.closed_at IS NULL AND c.route IN ('checkers', 'person')))
         OR (state = 'person' AND decided_by IS NULL AND EXISTS (SELECT 1 FROM harness.report_complaints c WHERE c.game = i.game AND c.shelf = i.shelf AND c.item_id = i.item_id AND c.touched_at > i.decided_at))`;
 }
 

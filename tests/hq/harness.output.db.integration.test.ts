@@ -437,6 +437,15 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       expect(await put('moon-1: five_hour limit reached')).toEqual([]);
       expect(await put('moon-1: busy (1/1)')).toEqual(['nothing-done']);
     });
+    it('jobs that go back to the queue again and again wait since they were made, one that is tried again tomorrow does not', async () => {
+      await atWork();
+      await job('refusal_read', 'refusal-reader-codex', '2099-03-10T09:00:00Z', { from: '2099-03-10T12:05:00Z', error: 'waiting for an account: moon-1: busy (1/1)', wrote: '2099-03-10T11:58:00Z' });
+      expect(await red()).toEqual([['nothing-done', 'red', expect.stringContaining('1 job waits that could run, the oldest since 10 Mar 13:00')]]);
+      await db.sql`UPDATE harness.jobs SET error = 'The answer was no JSON', attempts = 1`;
+      expect(await red()).toHaveLength(1);
+      await db.sql`UPDATE harness.jobs SET not_before = '2099-03-11T09:00:00Z'`;
+      expect(await red()).toEqual([]);
+    });
     it('a worker that is gone is said once', async () => {
       await waits(); await atWork('2099-03-10T09:30:00Z', '2099-03-10T09:40:00Z');
       expect((await red()).map(([key, level]) => [key, level])).toEqual([['queue:all', 'red']]);

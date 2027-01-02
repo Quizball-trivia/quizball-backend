@@ -16,9 +16,11 @@ export async function readIdle(tx: Db, now: Date): Promise<Idle> {
     WITH held AS (
       SELECT DISTINCT agent_slug FROM harness.jobs
        WHERE status = 'queued' AND ${PUT_OFF(tx)} AND error ~ ${ON_PURPOSE} AND error !~ 'busy' AND (not_before > ${now} OR error_at > ${now}::timestamptz - make_interval(mins => ${WORD_MINUTES}))),
+    -- A job that went back to the queue has waited since it was made, and is there although its next try is some minutes off.
     free AS (
-      SELECT greatest(j.created_at, j.not_before) AS at FROM harness.jobs j JOIN harness.agents a ON a.slug = j.agent_slug AND a.status = 'active'
-       WHERE j.status = 'queued' AND j.kind !~ ${NOT_CONTENT} AND greatest(j.created_at, j.not_before) <= ${now} AND j.agent_slug NOT IN (SELECT agent_slug FROM held)
+      SELECT CASE WHEN ${PUT_OFF(tx)} OR j.attempts > 0 THEN j.created_at ELSE greatest(j.created_at, j.not_before) END AS at FROM harness.jobs j JOIN harness.agents a ON a.slug = j.agent_slug AND a.status = 'active'
+       WHERE j.status = 'queued' AND j.kind !~ ${NOT_CONTENT} AND j.created_at <= ${now}
+         AND j.not_before <= ${now}::timestamptz + CASE WHEN ${PUT_OFF(tx)} OR j.attempts > 0 THEN interval '1 hour' ELSE interval '0' END AND j.agent_slug NOT IN (SELECT agent_slug FROM held)
          AND (j.item_id IS NULL OR EXISTS (SELECT 1 FROM harness.items i WHERE i.id = j.item_id AND i.version = j.item_version)))
     SELECT (SELECT count(*)::int FROM free) AS waiting, (SELECT min(at) FROM free) AS since,
            EXISTS (SELECT 1 FROM harness.agents a JOIN harness.jobs d ON d.agent_slug = a.slug AND d.finished_at > ${hour} AND d.finished_at <= ${now} WHERE d.status = 'done') AS done,

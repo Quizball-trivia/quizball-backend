@@ -1603,6 +1603,60 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await activateVersion(factVersion);
   });
 
+  it('takes in a release that brings boards only, out of clues it already knows, and the version after that does not take it in again', async (context) => {
+    if (!ready(context)) return;
+    const release = { id: uuid(996_005), version: 996_005 }, board = uuid(998_005), unmarked = { id: uuid(996_006), version: 996_006 };
+    for (const [row, snapshot] of [[release, { kind: 'boards-over' }], [unmarked, {}]] as const) {
+      await db`
+        INSERT INTO football_grid_content_releases (id, version, status, relationship_snapshot, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at)
+        VALUES (${row.id}, ${row.version}, 'published', ${db.json(snapshot)}, 1, 1, ${`${'8'.repeat(58)}${row.version}`}, 'integration-test', now(), now())`;
+    }
+    // The clues of an earlier release, its columns now the rows.
+    const clue = (axis: 'r' | 'c', i: number) => uuid(999_500 + (axis === 'r' ? 0 : 10) + i);
+    const copy = (to: string, of: string, releaseId: string, subtype: string | null = null) => db`
+      INSERT INTO football_grid_criteria (id, release_id, criterion_key, family, subtype, label_en, label_ka, metadata, difficulty, familiarity_score)
+      SELECT ${to}, ${releaseId}, criterion_key, family, coalesce(${subtype}::text, subtype), label_en, label_ka, metadata, difficulty, familiarity_score FROM football_grid_criteria WHERE id = ${of}`;
+    for (const axis of ['r', 'c'] as const) for (const i of [0, 1, 2]) await copy(clue(axis, i), criterionId(0, axis, i), release.id);
+    await db`
+      INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, theme, difficulty, familiarity_score, canonical_checksum, approved_by, published_at)
+      VALUES (${board}, ${release.id}, 1, ${[0, 1, 2].map((i) => clue('c', i))}, ${[0, 1, 2].map((i) => clue('r', i))}, 'argentina', 'easy', 50, ${canonicalFootballGridBoardChecksum(COL_KEYS as [string, string, string], ROW_KEYS as [string, string, string])}, 'integration-test', now())`;
+    for (let cell = 0; cell < 9; cell += 1) {
+      const from = (cell % 3) * 3 + Math.floor(cell / 3);
+      for (let p = 0; p < 3; p += 1) await db`INSERT INTO football_grid_board_answers (board_id, release_id, cell_index, football_player_id, recognizable_rank, is_sample) VALUES (${board}, ${release.id}, ${cell}, ${playerOf(from, p)}, ${p < 2 ? p + 1 : null}, ${p === 0})`;
+    }
+    const dir = mkdtempSync(join(tmpdir(), 'grid-judge-boards-'));
+    writeFileSync(join(dir, 'facts.jsonl'), '');
+    const extend = (label: string, from: string) => m.builder.extend(db, { label, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false });
+    try {
+      const [base] = await db<{ label: string; releases: number }[]>`SELECT label, jsonb_array_length(source->'releases') AS releases FROM football_grid_judge_versions WHERE id = ${factVersion}`;
+      const label = `it-boards-${Date.now()}`;
+      const version = (await extend(label, base.label))!;
+      const [read] = await db<{ status: string; dealable: string; releases: string[]; hints: number }[]>`
+        SELECT c.status, c.metrics->>'dealable' AS dealable, (SELECT array_agg(r->>'version') FROM jsonb_array_elements(v.source->'releases') r) AS releases,
+               (SELECT count(*)::int FROM football_grid_judge_board_hints h WHERE h.judge_version_id = v.id AND h.board_id = ${board}) AS hints
+          FROM football_grid_judge_versions v JOIN football_grid_board_certifications c ON c.judge_version_id = v.id AND c.board_id = ${board} WHERE v.id = ${version}`;
+      expect(read).toMatchObject({ status: 'certified', dealable: 'true', hints: 18 });
+      expect(read.releases).toHaveLength(base.releases + 1);
+      expect(read.releases).toContain('996005');
+      expect((await m.judge.getJudgedBoard(board, version)).validPlayerIdsByCell.get(1)).toEqual((await m.judge.getJudgedBoard(BOARD_IDS[0], version)).validPlayerIdsByCell.get(3));
+      // Nothing new any more: no second version for the same boards.
+      expect(await extend(`${label}-again`, label)).toBeNull();
+      // A taken-back release stays out of a version that did not have it.
+      await db`UPDATE football_grid_content_releases SET status = 'retired' WHERE id = ${release.id}`;
+      expect(await extend(`${label}-retired`, base.label)).toBeNull();
+      // A clue that only looks like a known one is not guessed at.
+      const odd = { id: uuid(996_007), version: 996_007 };
+      await db`
+        INSERT INTO football_grid_content_releases (id, version, status, relationship_snapshot, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at)
+        VALUES (${odd.id}, ${odd.version}, 'published', ${db.json({ kind: 'boards-over' })}, 1, 1, ${`${'8'.repeat(58)}${odd.version}`}, 'integration-test', now(), now())`;
+      await copy(uuid(999_530), criterionId(0, 'r', 0), odd.id, 'another-meaning');
+      await expect(extend(`${label}-odd`, base.label)).rejects.toThrow(/not one known clue/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await db`UPDATE football_grid_content_releases SET status = 'retired' WHERE version BETWEEN 996005 AND 996007 AND status = 'published'`;
+    }
+  });
+
   it('keeps TRUNCATE (which skips the immutability triggers) away from every role', async (context) => {
     if (!ready(context)) return;
     const rows = await db<{ role: string; relation: string; allowed: boolean }[]>`

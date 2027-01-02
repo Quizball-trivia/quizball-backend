@@ -18,7 +18,7 @@ const { MAKERS, ROUTES } = await import('../../src/modules/harness/harness.flow.
 const { makerInfo } = await import('../../src/modules/harness/harness.makers.list.js');
 const { canRemake } = await import('../../src/modules/harness/harness.days.hurt.js');
 const { REMADE_GAMES } = await import('../../src/modules/harness/harness.days.remake.js');
-const { DRAWN_GAMES } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { DRAWN_GAMES, makerOf } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
 const { TYPE_KINDS } = await import('../../src/modules/harness/harness.daily-types.rules.js');
 const { DAY_GAMES } = await import('../../src/modules/harness/harness.days.js');
@@ -40,7 +40,7 @@ type Row = GameRow & { key: string };
  */
 const CLOSED = [
   'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16',
-  'G17', 'G18', 'G19', 'G20', 'G22', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39',
+  'G17', 'G18', 'G19', 'G20', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39',
   'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G47', 'G48', 'G49', 'G50', 'G51', 'G52', 'G53', 'G54', 'G55', 'G56',
   'G57', 'G58', 'G59', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65', 'G72',
 ];
@@ -76,9 +76,17 @@ const DUTIES: Record<DutyKey, { lacks: string; how: string }> = {
 };
 const KEYS = Object.keys(DUTIES) as DutyKey[];
 
+/**
+ * A step on HQ's map is there to be shown, and nothing starts from it. It counts only for a game whose days the code itself hands
+ * to the Day Judge: a day maker does before it stores them, and the reader of Codenames boards once they are stored.
+ */
+const handedToJudge = (game: string): boolean => !!makerOf(game) || game === 'codenames';
+const readOnMap = (makers: ReadonlyArray<{ steps: ReadonlyArray<{ kinds: readonly string[]; games?: readonly string[] }> }>, game: string): boolean =>
+  handedToJudge(game) && makers.some((m) => m.steps.some((s) => s.kinds.includes('day_judge') && s.games?.includes(game)));
+
 /** What HQ's own lists say of a duty: true or false, whatever the row claims. */
 const LISTS: Partial<Record<DutyKey, (row: Row) => boolean>> = {
-  sense: ({ ids }) => MAKERS.some((m) => m.steps.some((s) => s.kinds.includes('day_judge') && s.games?.includes(ids.hq ?? ''))) || READ_PLACES.some((p) => (p.game === ids.hq && !p.group) || (p.game === 'daily-challenges' && !!ids.kind && p.group === ids.kind)),
+  sense: ({ ids }) => readOnMap(MAKERS, ids.hq ?? '') || READ_PLACES.some((p) => (p.game === ids.hq && !p.group) || (p.game === 'daily-challenges' && !!ids.kind && p.group === ids.kind)),
   page: ({ ids }) => (!!ids.hq && GAMES.some((g) => g.key === ids.hq) && !!GAME_SHELVES[ids.hq]?.length) || (!!ids.kind && ids.kind in TYPE_NAMES),
   // The button alone is not enough: what is reported has to be found again.
   reports: ({ ids }) => !!ids.reports?.length && ids.reports.every((r) => (REPORT_GAMES as readonly string[]).includes(r)
@@ -309,6 +317,11 @@ describe('the table of games', () => {
   it('lets nobody, or a person, stand for a duty only where it is written down here', () => {
     expect(excused(gameRows())).toEqual(EXCUSED);
     expect(excused([moonBall({ alarm: { by: 'nobody', because: 'it is small' } })])).toContain('moon-ball.alarm');
+  });
+
+  it('does not take a game’s name on HQ’s map for somebody reading it', () => {
+    const map = [{ steps: [{ kinds: ['day_judge'], games: ['grid-daily', 'tenable', 'codenames'] }] }];
+    expect(['grid-daily', 'tenable', 'codenames', 'buscaminas'].map((game) => readOnMap(map, game))).toEqual([false, true, true, false]);
   });
 
   it('counts everything that is played', () => {

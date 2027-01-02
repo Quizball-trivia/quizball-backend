@@ -12,6 +12,8 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; }, withStat
 const url = process.env.WISHES_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const { judgeGrids, disableGrid, CALLS_A_BOARD } = await import('../../src/modules/harness/harness.grid-judge.js');
+const { readerNotes } = await import('../../src/modules/harness/harness.days.readers.js');
+const { scriptDays } = await import('../../src/modules/harness/harness.evidence.js');
 
 // Noon in Georgia; and ten at night UTC, two in the morning there.
 const NOON = new Date('2099-02-01T08:00:00Z');
@@ -90,6 +92,22 @@ describe.skipIf(!url)('whole Tic Tac Toe boards, read by two makers', { timeout:
     for (let i = 0; i < 3; i++) await round();
     while ((await jobs()).length) await answer('claude-first', 'good');
     expect((await reads()).map((r) => [r.state, r.parts[0]!.edition])).toEqual(Array.from({ length: 11 }, () => ['good', 'World daily']));
+  });
+
+  it('is shown to HQ with its day: on the day’s page and in the table of proof', async () => {
+    const note = async () => (await readerNotes('grid-daily', '2099-02-03')).get(0);
+    await day('2099-02-03', boards[0]!);
+    expect(await note()).toBe('Not read yet.');
+    await round();
+    expect(await note()).toBe('Waits to be read.');
+    await answer('claude-first', 'weak');
+    expect(await note()).toBe('Waits for the second reader. Day Judge: weak. claude-first says so');
+    await answer('gpt-second', 'good');
+    expect(await note()).toBe('Day Judge: weak. claude-first says so Second reader: good. gpt-second says so');
+    // Yesterday's day, read before it opened.
+    await db.sql`UPDATE grid_daily_days SET day = (now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date - 1`;
+    await db.sql`UPDATE harness.day_reads SET updated_at = now() - interval '5 days'`;
+    expect((await scriptDays() as Array<Record<string, unknown>>).filter((r) => r.game === 'grid-daily')).toMatchObject([{ judge_before_open: true, second_before_open: true }]);
   });
 
   it('breaks ties by value, then by prime rating, then by name', async () => {

@@ -388,6 +388,7 @@ async function tick(): Promise<void> {
       // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
       await round.run('Stored days not looked at for old mistakes', async () => (await import('./harness.days.hurt.js')).hurtDays.runDue());
       await round.run('Tic Tac Toe boards not read', async () => (await import('./harness.grid-judge.js')).gridJudgeRound());
+      await round.run('Days stored long ago not read', async () => (await import('./harness.days.look.js')).storedDaysRound());
       // Football Race, Codenames and Football Draft: each stored day is checked weeks before its players get it.
       await round.run('Stored days not checked', async () => (await import('./harness.days.readers.js')).dayReaders.runDue());
       // The numbers investor emails may quote, once a day.

@@ -57,6 +57,17 @@ describe('Daily Tic Tac Toe days', () => {
       expect(variedEnough(on(6), six('A'), five)).toBe(false);
     });
 
+    it('days count, not boards: a country whose every board has one of two clues gets two days of three', () => {
+      const left = Array.from({ length: 30 }, (_, i) => ({ clues: six(i % 2 ? 'A' : 'B') }));
+      const shown: Array<{ day: string; clues: string[] }> = [];
+      for (let i = 1; i <= 30; i += 1) {
+        const board = left.find((b) => variedEnough(on(i), b.clues, shown));
+        if (board) { left.splice(left.indexOf(board), 1); shown.push({ day: on(i), clues: board.clues }); }
+      }
+      expect(shown.length).toBe(20);
+      for (const clue of ['A', 'B']) expect(shown.filter((s) => s.clues.includes(clue)).length).toBe(10);
+    });
+
     it('a country with fifty good boards gets its first month full', () => {
       // Nine clues of its own, each on at most fifteen of the fifty, and thirty others, each on at most ten.
       const own = Array.from({ length: 9 }, (_, i) => `Own ${i}`), others = Array.from({ length: 30 }, (_, i) => `Other ${i}`);

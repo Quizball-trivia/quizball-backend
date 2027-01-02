@@ -35,6 +35,7 @@ import { trebleMen } from './harness.treble-men.js';
 import type { MovedMan, UnplacedMan } from './harness.treble-men.rules.js';
 import { databaseNow, noteSince, shortly, sinceWhen } from './harness.since.js';
 import { ROUNDS, roundState } from './harness.rounds.js';
+import { untriedSkyDays } from './harness.sky-untried.js';
 
 // What really came out (HQ → Content → Agents → Makers): for every game on the Play page, when the last new thing went
 // into it, how much is still wanted, how long the oldest work waits, and why nothing comes when nothing comes. A job
@@ -745,6 +746,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
   const ideas = await read('local-ideas', 'the ideas for the local questions', (tx) => ideasMissing(tx));
   const show = await read('show', 'the questions of the Monday show', (tx) => readShowQuestions(tx, now));
+  const untried = await read('sky-untried', 'the questions of Sky Shot nobody tried', (tx) => untriedSkyDays(tx, now));
   const stock = await readSupply(it, today);
   /** What each line rests on: without it the line is not known. */
   const rests: Record<string, readonly unknown[]> = {
@@ -864,6 +866,7 @@ async function look(now: Date): Promise<OutputBoard> {
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
   alarms.push(...checkSeatAlarm(checkWindows ?? null, now, ge), ...(noStep ? noStepAlarm(noStep, ge) : []));
   alarms.push(...stock.supplyAlarms);
+  if (untried?.length) alarms.unshift({ key: 'sky-untried', name: 'Sky Shot', level: 'red', ...same(`Longshot of ${untried.map((d) => `${dayName(d.day)}: ${d.untried} of ${d.of} questions`).join(', ')} not tried yet. The Answer Tester looks for right answers our lists lack, and the day comes before it got there. HQ → Answer Tester: is it on, and do its agents work?`) });
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });

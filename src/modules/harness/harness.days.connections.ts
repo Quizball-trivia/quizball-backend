@@ -3,7 +3,7 @@ import type { sql } from '../../db/index.js';
 import { conexionesCalendar } from '../conexiones/conexiones.days.js';
 import { dayBoardSchema, type DayBoard } from '../conexiones/conexiones.rules.js';
 import { foldName, writeLedger as writeConexionesLedger } from '../conexiones/conexiones.seed.js';
-import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxTier } from '../room/games/conexiones/conexiones.rules.js';
+import { CONEXIONES_CONTENT_LOCK, countPartitions, CX_LIMITS, type CxDifficulty, type CxTier } from '../room/games/conexiones/conexiones.rules.js';
 import { careerOver, careers, FINALS, managerSpells, mayChange, mayMove, mentions, portraitUrl, rulesOut, seasonsAt, withoutNamesakes, wonThere, type Career, type Spell } from './harness.days.careers.js';
 import { clubCore, clubNames, countryOf, refName } from './harness.days.places.js';
 import {
@@ -335,17 +335,20 @@ async function linksNow(tx: Db, also: readonly Footballer[] = []) {
   return { version, everyone, lists, links: linksOf(texts, lists, managers, new Map(everyone.map((p) => [p.id, p.fame]))) };
 }
 
-export async function conexionesRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set()): Promise<MadeDay[]> {
+export async function conexionesRows(tx: Db, days: readonly string[], today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), room?: CxDifficulty): Promise<MadeDay[]> {
   const ledger = await tx<Array<{ side: string; day: string | null; board: string; group: string; link: string; pid: string; name: string }>>`
     SELECT side, day::text AS day, board_id AS board, group_id AS group, link_key AS link, player_id AS pid, player_name AS name FROM conexiones_ledger`;
   // What a day holds now does not stand in its own way when it is made again.
-  const shown: Shown[] = ledger.filter((r) => r.side === 'daily' && !days.includes(r.day!));
-  const rooms: Shown[] = ledger.filter((r) => r.side === 'room');
+  const shown: Shown[] = room ? [] : ledger.filter((r) => r.side === 'daily' && !days.includes(r.day!));
+  const rooms: Shown[] = room ? ledger : ledger.filter((r) => r.side === 'room');
   const { version, everyone, lists, links } = await linksNow(tx);
   // A day between full ones finds many of the famous resting, so it needs more to choose from.
   const beside = new Set(shown.flatMap((r) => (r.day && days.some((d) => Math.abs(daysApart(r.day!, d)) < RESTS[0]!.player) ? [r.day] : []))).size;
   const random = seeded(seedOf());
-  const some = everyone.map((p) => ({ p, at: random() })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1 + beside)).map((x) => x.p);
+  // For rooms, exclude every previous seating under the same link on either side.
+  // Bias the sample towards more or less familiar names. Both readers still check the level.
+  const bias = room === 'easy' ? -1 : room === 'hard' ? 1 : 0;
+  const some = everyone.map((p) => ({ p, at: random() * Math.max(1, p.fame) ** bias })).sort((a, b) => a.at - b.at).slice(0, READ_FIRST + READ_MORE * (days.length - 1 + beside)).map((x) => x.p);
   const careerOf = withoutNamesakes(await careers(tx, version, some.map((p) => p.id)), everyone, lists);
   const people = some.flatMap((p): Person[] => {
     const career = careerOf.get(p.id);
@@ -411,7 +414,7 @@ async function unfit(tx: Db): Promise<Unfit> {
 }
 
 export const CONEXIONES: DayMaker = {
-  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: conexionesRows, items: boardItems, wrongNow, unfit,
+  label: 'Connections', table: 'conexiones_days', column: 'board', ahead: 30, calendar: conexionesCalendar, lock: CONEXIONES_CONTENT_LOCK, rooms: { table: 'room_pool', game: 'conexiones' }, rows: (tx, days, today, seed, avoid) => conexionesRows(tx, days, today, seed, avoid), items: boardItems, wrongNow, unfit,
   stored: (tx, row) => writeConexionesLedger(tx as never, 'daily', [{ board: (row.content as DayBoard).board, day: row.day }]),
   moved: async (tx, from, to) => {
     await tx`UPDATE conexiones_ledger SET day = CASE WHEN day = ${from}::date THEN ${to}::date ELSE ${from}::date END WHERE side = 'daily' AND day IN (${from}::date, ${to}::date)`;

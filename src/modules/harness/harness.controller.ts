@@ -19,6 +19,7 @@ import { refusedAnswers, type DecideRefused, type RefusedQuery, type RefusedRepo
 import { makersService, type MakerSync } from './harness.makers.js';
 import type { MakerHost } from './harness.makers.list.js';
 import { output } from './harness.output.js';
+import { makerCosts } from './harness.maker-costs.js';
 import { hurtDays, type HurtDay } from './harness.days.hurt.js';
 import { readsBoard } from './harness.reads.js';
 import type { ShelfPage } from './harness.game-shelves.js';
@@ -300,9 +301,17 @@ export const harnessController = {
     res.json(await refusalReads.exchange(req.validated.body as RefusalReadsBody));
     },
   /** The same computer: the answers players say were right, to be judged with the refused ones; and which of them it has. */
+  async testerFacts(_req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json({ finds: await answerTester.factsForProof() });
+  },
   async reportedAnswers(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await playerReports.answers((req.validated.query as { limit: number }).limit));
+  },
+  async reportedAnswerLinks(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await playerReports.linkAnswers(req.validated.body as Parameters<typeof playerReports.linkAnswers>[0]));
   },
   async reportedAnswersRead(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
@@ -375,6 +384,14 @@ export const harnessController = {
   /** What really came out for every game, the AI accounts, and what somebody must hear of. */
   async output(_req: Request, res: Response): Promise<void> {
     res.json(await output.board());
+  },
+  async makerCosts(req: Request, res: Response): Promise<void> {
+    const board = await makerCosts.board();
+    if (req.accepts(['json', 'html']) === 'html') {
+      res.type('html').send(makerCosts.page(board));
+      return;
+    }
+    res.json(board);
   },
   /** How much of what players get was read by a checker. */
   async reads(_req: Request, res: Response): Promise<void> {

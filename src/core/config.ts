@@ -108,6 +108,8 @@ const configSchema = z.object({
    * for the API: Supavisor transaction mode (:6543) cannot keep them, and src/db refuses it there anyway.
    */
   DB_PREPARE: z.enum(["true", "false", ""]).default("false").transform((val) => val === "true"),
+  /** Only for programs that must not write (the daily player): see src/db/read-only.ts. */
+  DB_READ_ONLY: z.enum(["on", "off", ""]).default("off").transform((val) => val === "on"),
   // Long-running content scripts raise this; the app keeps the 10 s default.
   DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
   STALL_RECORDER_ENABLED: z

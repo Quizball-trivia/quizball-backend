@@ -144,6 +144,26 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     await db.sql.end({ timeout: 5 });
   });
 
+  it('links a receipt once, exposes a late missing verdict, then follows the facts machine', async () => {
+    const id = randomUUID(), pair = 'af'.repeat(12);
+    const links = [{ id, pair }];
+    await db.sql`INSERT INTO game_reports (id, game, place, context, round, kind, typed, locale, created_at, read_at)
+      VALUES (${id}, 'pistas', 'room', ${randomUUID()}, 0, 'answer_right', 'Vantar', 'en', now() - interval '25 hours', now())`;
+    expect(await playerReports.linkAnswers({ links })).toEqual({ linked: 0 });
+    await policy('reports.answers.links', true);
+    try {
+      expect(await playerReports.linkAnswers({ links })).toEqual({ linked: 1 });
+      expect(await playerReports.linkAnswers({ links: [{ id, pair: 'be'.repeat(12) }] })).toEqual({ linked: 0 });
+      expect((await playerReports.summary()).answerOutcomes14d).toEqual([{ outcome: 'waiting', n: 1, late: 1 }]);
+      await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, state)
+        VALUES (${pair}, current_date, 'pistas', 'Which side?', 'Vantar', 1, 'right', 'added')`;
+      expect((await playerReports.summary()).answerOutcomes14d).toEqual([{ outcome: 'added', n: 1, late: 0 }]);
+    } finally {
+      await policy('reports.answers.links', false);
+      await db.sql`DELETE FROM harness.refused_answers WHERE id = ${pair}`;
+    }
+  });
+
   it('switched off, everything is as it was: nothing by day, and at night a person gets the words', async () => {
     await policy('reports.words.on', false);
     await says('he was only lucky');
@@ -951,6 +971,49 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
       expect((await playerReports.list({ page: 0 })).items[0]!.complaints, c).toEqual([{ class: c, english: 'The player says think again.', name: null, language: 'en', open: true }]);
       expect(await readings(), c).toHaveLength(1);
     }
+  });
+
+  it('uses spare places oldest first, including a missed report, and still needs both readers', async () => {
+    await policy('reports.words.reports_per_day', 0);
+    await says('Unlucky again');
+    await night();
+    await db.sql`UPDATE game_reports SET created_at = now() - interval '26 hours', read_at = now() - interval '25 hours'`;
+    await day();
+    expect(await complaints()).toMatchObject([{ class: 'unread' }]);
+    await policy('reports.words.reports_per_day', 1);
+    await day();
+    expect(await readings()).toHaveLength(0);
+    await policy('reports.words.retry', true);
+    try {
+      await says('That was close', {}, 'rep-pw1');
+      await db.sql`UPDATE game_reports SET created_at = now() - interval '25 hours' WHERE read_at IS NULL`;
+      await day();
+      expect(await readings()).toMatchObject([{ item_id: dato.itemId }]);
+      await answer({ class: 'not_about_content' });
+      await day();
+      expect((await items())[0]!.state).not.toBe('fine');
+      await answer({ class: 'not_about_content' });
+      await day();
+      expect((await items())[0]!.state).toBe('fine');
+      expect(await readings()).toHaveLength(2);
+    } finally { await policy('reports.words.retry', false); }
+  });
+
+  it('does not keep retrying a failed reader or remove the human fallback', async () => {
+    await policy('reports.words.retry', true);
+    try {
+      await says('Bad luck');
+      await day();
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await db.sql`UPDATE harness.report_words SET status = 'cancelled', input = '{}', finished_at = now() WHERE status = 'queued'`;
+        await day();
+        expect(await readings()).toHaveLength(attempt);
+        await db.sql`UPDATE harness.report_words SET created_at = now() - interval '2 days'`;
+        await day();
+      }
+      expect(await readings()).toHaveLength(2);
+      expect(await complaints()).toMatchObject([{ class: 'unread', route: 'person' }]);
+    } finally { await policy('reports.words.retry', false); }
   });
 
   it('with no worker that can read: it waits by day, goes to a person at night, and is read after all when there is one', async () => {

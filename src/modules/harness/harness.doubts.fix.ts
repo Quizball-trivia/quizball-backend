@@ -5,6 +5,7 @@ import type { DailyChallengeType } from '../daily-challenges/daily-challenges.sc
 import { answerKey } from '../sky-shot/sky-shot.match.js';
 import { answerAdds, type Change } from './harness.answer-adds.js';
 import { firstOpenDay, judgeDays, loadDays, planDays, undoPlan, type Plan, type RemadeGame } from './harness.days.remake.js';
+import { checkItem, closeFact, evidenceOn, quarantine, stillReported, undoQuarantine } from './harness.report-evidence.js';
 import { namesOf, readWhole, wholeText } from './harness.doubts.items.js';
 import { changing, opening, putBackRows, untouched, type Kept, type RowKey } from './harness.doubts.record.js';
 import { BANK, dayOfItem, hasBegun, whyPerson, type Opinion } from './harness.doubts.words.js';
@@ -24,9 +25,10 @@ type Db = typeof sql;
 export type Fix =
   | { way: 'rows' | 'bank' | 'answers'; rows: Kept[] }
   | { way: 'day'; game: RemadeGame; plan: string; rows: Kept[] }
+  | { way: 'grid'; event: string }
   | { way: 'making'; plan: Plan | null; tries: number; since: string };
 /** `mark`: how `fix` stood when the row was read; a change written over another one would lose it. */
-export interface Check { id: string; game: string; shelf: string; item_id: string; item: string; words: string; round: number; round_at: Date; opinions: Opinion[]; fix: Fix | null; mark: string; decided_by: string | null }
+export interface Check { report_complaint_id?: string | null; id: string; game: string; shelf: string; item_id: string; item: string; words: string; round: number; round_at: Date; opinions: Opinion[]; fix: Fix | null; mark: string; decided_by: string | null }
 /** `fix`: as JSON. Left out: it stays. */
 export type Outcome = { state: 'fixed' | 'late' | 'person' | 'dropped' | 'wrong'; note: string; fix?: string | null };
 export type Tell = (tx: Db, o: Outcome) => PromiseLike<unknown>;
@@ -106,7 +108,11 @@ async function mayRepair(tx: Db, c: Check): Promise<Outcome | 'not now' | null> 
       UNION ALL SELECT 1 FROM harness.doubt_checks WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id} AND state = 'fine' AND decided_by IS NOT NULL AND words = ${c.words} LIMIT 1`;
     if (fine || good) return { state: 'person', note: 'Somebody of the team said before that it is good as it reads.' };
   }
-  const whole = await readWhole(tx, c.game, c.shelf, c.item_id);
+  if (c.report_complaint_id) {
+    if (!await evidenceOn(tx)) return 'not now';
+    if (!await stillReported(tx, c)) return CHANGED;
+  }
+  const whole = await checkItem(tx, c, true);
   return whole && wholeText(whole) === c.item ? null : CHANGED;
 }
 
@@ -254,6 +260,7 @@ async function writeDown(tx: Db, c: Check, o: Outcome, tell: Tell): Promise<bool
       repaired_at = CASE WHEN ${o.state === 'fixed' && !c.decided_by} THEN clock_timestamp() ELSE repaired_at END, updated_at = now()
      WHERE id = ${c.id} AND state = 'wrong' AND md5(coalesce(fix::text, '')) = ${c.mark}`;
   if (did.count === 0) return false;
+  if (o.state === 'fixed' && c.report_complaint_id) await closeFact(tx, c, true);
   if (o.state !== 'wrong' && o.state !== 'dropped') await tell(tx, o);
   return true;
 }
@@ -306,7 +313,8 @@ async function makeAgain(c: Check, day: string, now: Date | undefined, tell: Tel
 export async function carryOut(c: Check, now: Date | undefined, tell: Tell, outer?: Db): Promise<Outcome | null> {
   const day = dayOfItem(c.shelf, c.item_id);
   const at = now ?? new Date();
-  const person = whyPerson(c.game, c.shelf);
+  const grid = c.report_complaint_id && c.game === 'football-grid' && c.shelf === 'boards';
+  const person = grid ? null : whyPerson(c.game, c.shelf);
   const early: Outcome | null = (day ? dayTrouble(day, at) : null)
     ?? (person ? { state: 'person', note: person } : null);
   if (early) return (await writeDown(outer ?? sql, c, early, tell)) ? early : null;
@@ -321,6 +329,11 @@ export async function carryOut(c: Check, now: Date | undefined, tell: Tell, oute
     const stop = (day ? await dayStop(tx, c.game, day, now) : null) ?? (await mayRepair(tx, c));
     if (stop === 'not now') return null;
     let did: Work | null = stop ? { o: stop } : null;
+    if (!did && grid) {
+      const event = await quarantine(tx, c.item_id);
+      did = { o: event ? { state: 'fixed', note: 'The board was switched off.', fix: JSON.stringify({ way: 'grid', event }) }
+        : { state: 'person', note: 'An earlier switch or the remaining board count stops this change.' } };
+    }
     if (!did && bank) did = await question(tx, c);
     if (!did && c.game === 'shared-player' && !c.decided_by) did = await pairList(tx, c, day);
     if (!did && day) return 'the day';
@@ -367,7 +380,8 @@ export async function undoFix(c: Check, by: string, now: Date | undefined, done:
     if (fix.way === 'answers') await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_adds'))`;
     await mine(tx);
     await tx`SELECT set_config('quizball.content_actor', ${by.slice(0, 120)}, true), set_config('quizball.content_reason', 'Put back after the Doubt Checker took it out', true)`;
-    if (fix.way === 'bank') {
+    if (fix.way === 'grid') await undoQuarantine(tx, fix.event, by);
+    else if (fix.way === 'bank') {
       await untouched(tx, fix.rows);
       await questionChecker.putBackIn(tx, fix.rows[0]!.key[0]!, by, true);
       await untouched(tx, fix.rows, 'before');

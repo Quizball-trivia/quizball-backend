@@ -120,3 +120,18 @@ describe('Played for Both days', () => {
     expect(first).toEqual(row.content.pairs[3]);
   });
 });
+
+it('requires official first-team matches at both clubs', async () => {
+  const { officialRule } = await import('../../src/modules/room/games/shared-player/official.js');
+  const [a, b] = stored;
+  const rule = officialRule({ women: ['star'], out: [
+    { club: a!.key, ids: ['academy', 'reserve'], reason: 'youth-or-reserve' },
+    { club: b!.key, ids: ['friendly'], reason: 'friendly' },
+    { club: a!.key, ids: ['never'], reason: 'zero-official' },
+  ] });
+  const pair = (id: string) => ({ a: a!, b: b!, accepted: ['cup', 'star', id] });
+  for (const id of ['academy', 'reserve', 'friendly', 'never']) expect(rule.wrong(pair(id))).toBe(true);
+  expect(rule.wrong(pair('league'))).toBe(false);
+  expect(rule.women.has('star')).toBe(true);
+  expect(rule.refuses(b!.key, 'academy')).toBe(false);
+});

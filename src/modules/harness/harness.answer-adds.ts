@@ -1,3 +1,4 @@
+import { officialPairs } from '../room/games/shared-player/official.js';
 import { sql } from '../../db/index.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { contentHash as pistasHash, parseDayFile } from '../pistas/pistas.seed.js';
@@ -80,7 +81,8 @@ async function write(tx: Db, change: Change, how: 'add' | 'remove'): Promise<str
     if (!items) return null;
     const changed = edit(items, added, how);
     if (!changed.length) return none;
-    sharedPlayerPackSchema.parse(row!.pairs);
+    const pack = sharedPlayerPackSchema.parse(row!.pairs);
+    if (how === 'add' && (await officialPairs(tx))?.wrong({ ...pack.pairs.find(p => p.id === at)!, accepted: changed })) return null;
     return done(changed, await tx`
       UPDATE shared_player_days d SET pairs = ${tx.json(row!.pairs as never)}, content_version = ${wordgameHash(row!.pairs)}, updated_at = now()
        WHERE d.day = ${row!.day} AND (d.day::timestamp AT TIME ZONE 'America/Argentina/Buenos_Aires') > clock_timestamp() AND NOT EXISTS (SELECT 1 FROM shared_player_runs r WHERE r.day = d.day)`);
@@ -90,7 +92,8 @@ async function write(tx: Db, change: Change, how: 'add' | 'remove'): Promise<str
     const items = list(row?.payload.accepted);
     const changed = items ? edit(items, added, how) : [];
     if (!changed.length) return none;
-    sharedPlayerItemSchema.parse(row!.payload);
+    const pair = sharedPlayerItemSchema.parse(row!.payload);
+    if (how === 'add' && (await officialPairs(tx))?.wrong({ ...pair, accepted: changed })) return null;
     return done(changed, await tx`UPDATE room_pool SET payload = ${tx.json(row!.payload as never)} WHERE game = ${at} AND item_id = ${key}`);
   }
   if (table === 'duel_pool') {

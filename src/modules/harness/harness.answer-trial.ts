@@ -9,7 +9,7 @@ import { TRIAL_GAMES } from './harness.answer-trial.games.js';
 
 /** unclear: the game would ask for more, or have it checked. no_data: the game knows the name but not whether it fits. not_ready: this server still loads the names. */
 export type TrialVerdict = 'accepted' | 'refused' | 'unclear' | 'no_data' | 'not_ready';
-export interface Trial { verdict: TrialVerdict; /** Whom or what the game took the text for. */ means: string | null; note: string; /** Refused, though the game knows a footballer of this name. */ known?: true }
+export interface Trial { verdict: TrialVerdict; /** Whom or what the game took the text for. */ means: string | null; note: string; /** Refused, though the game knows a footballer of this name. */ known?: true; /** Our list lacks it: only the live check could still take it, while a player waits. */ unlisted?: true }
 
 /** many: several right answers. closed: a full list, so a new name is never right. one: a single right answer. */
 export type AnswerKind = 'many' | 'closed' | 'one';

@@ -9,6 +9,12 @@ const names: Record<string, string> = Object.fromEntries([
     .filter((id): id is string => !!id).map(id => [id, name])),
   ['conexiones_rooms', 'Connections'], ['shared-bank', 'shared-bank'],
 ]);
+// Work that belongs to no one game has a line of its own: by its kind of job, or by its agent where it is no job of the queue.
+const work: Record<string, string> = {
+  refusal_read: 'Refused answers', answer_hunt: 'Answer Tester', transfer_news: 'Transfer Scout', transfer_played: 'Transfer Scout', quality_read: 'Quality Reader',
+  day_judge: 'Day Judge', doubt_check: 'Checks of live questions', repeat_sample: 'Weekly reading for repeats', show_check: 'Monday show', feedback_read: 'Feedback',
+  report: 'Reports and ideas', idea_scout: 'Reports and ideas', job_cause: 'Jobs of the data server', 'words-reader-claude': 'Player reports', 'words-reader-codex': 'Player reports', 'local-helper': 'Local questions', 'local-checker': 'Local questions',
+};
 const makers = ['claude', 'codex'];
 
 export const makerCosts = {
@@ -45,11 +51,11 @@ export const makerCosts = {
         WITH bounds AS (SELECT (${today}::date-14)::timestamp AT TIME ZONE 'Asia/Tbilisi' lo,
                                 ${today}::date::timestamp AT TIME ZONE 'Asia/Tbilisi' hi),
         spent AS (
-          SELECT (started_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, job_id, count(*) n,
+          SELECT (started_at AT TIME ZONE 'Asia/Tbilisi')::date AS day, job_id, agent_slug, count(*) n,
                  sum(tokens_in::bigint + tokens_out) tokens, sum(cost_cents) cents
-          FROM harness.runs, bounds WHERE started_at >= lo AND started_at < hi GROUP BY 1,2
+          FROM harness.runs, bounds WHERE started_at >= lo AND started_at < hi GROUP BY 1,2,3
         ), links AS (
-          SELECT s.*, coalesce(CASE WHEN c.game='bank' THEN 'shared-bank' ELSE c.game END,t.kind,d.game,planned.game,w.game,CASE WHEN j.kind LIKE 'goal_%' THEN 'guess-the-goal'
+          SELECT s.*, j.kind, coalesce(CASE WHEN c.game='bank' THEN 'shared-bank' ELSE c.game END,t.kind,d.game,planned.game,w.game,CASE WHEN j.kind LIKE 'goal_%' THEN 'guess-the-goal'
             WHEN i.id IS NOT NULL OR b.id IS NOT NULL THEN coalesce(b.local_game,b.for_game,'shared-bank')
             ELSE j.input->>'game' END) game,
             CASE WHEN c.game='conexiones_rooms' THEN (c.result->>'turnedDown')::numeric
@@ -57,7 +63,7 @@ export const makerCosts = {
                  WHEN (i.stage='rejected' OR made.stage='rejected' OR d.status='dropped' OR planned.status='dropped' OR t.state IN ('refused','dropped')
               OR g.state IN ('refused','dropped') OR w.status='turned_down') THEN 1 ELSE 0 END refused,
             CASE WHEN c.game<>'conexiones_rooms' THEN cents ELSE 0 END checked,
-            count(*) OVER (PARTITION BY s.day,s.job_id)::numeric parts
+            count(*) OVER (PARTITION BY s.day,s.job_id,s.agent_slug)::numeric parts
           FROM spent s LEFT JOIN harness.jobs j ON j.id=s.job_id
           LEFT JOIN harness.content_rounds c ON c.id=j.content_round_id
           LEFT JOIN harness.items i ON i.id=j.item_id
@@ -78,12 +84,11 @@ export const makerCosts = {
           UNION ALL SELECT decided_at,'guess-the-goal' FROM harness.goal_boards WHERE state='live'
           UNION ALL SELECT decided_at,game FROM harness.content_write_items WHERE status='added'
         ), totals AS (
-          SELECT day,game,0 live,n/parts runs,tokens/parts tokens,coalesce(refused,0)*tokens/parts refused,cents/parts cents,checked/parts checked FROM links
-          UNION ALL SELECT (at_time AT TIME ZONE 'Asia/Tbilisi')::date,game,1,0,0,0,0,0 FROM released,bounds WHERE at_time >= lo AND at_time < hi
+          SELECT day,coalesce(${tx.json(names)}::jsonb ->> game,${tx.json(work)}::jsonb ->> kind,${tx.json(work)}::jsonb ->> agent_slug,'unassigned') AS line,0 live,n/parts runs,tokens/parts tokens,coalesce(refused,0)*tokens/parts refused,cents/parts cents,checked/parts checked FROM links
+          UNION ALL SELECT (at_time AT TIME ZONE 'Asia/Tbilisi')::date,coalesce(${tx.json(names)}::jsonb ->> game,'unassigned'),1,0,0,0,0,0 FROM released,bounds WHERE at_time >= lo AND at_time < hi
         )
         INSERT INTO harness.maker_cost_days(day,game,live,runs,tokens,refused_tokens,list_cents,check_cents)
-        SELECT day,coalesce(${tx.json(names)}::jsonb ->> game, 'unassigned') AS safe_game,
-          sum(live),sum(runs),sum(tokens),sum(refused),sum(cents),sum(checked) FROM totals GROUP BY 1,2`;
+        SELECT day,line,sum(live),sum(runs),sum(tokens),sum(refused),sum(cents),sum(checked) FROM totals GROUP BY 1,2`;
     }, 5000);
   },
 

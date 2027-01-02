@@ -33,15 +33,22 @@ describe.skipIf(!url)('nightly costs', () => {
         SELECT 'content_check',a,'done',id FROM rounds CROSS JOIN unnest(ARRAY['answer-checker-claude','answer-checker-codex']) a RETURNING id,agent_slug
       ) INSERT INTO harness.runs(job_id,agent_slug,provider,model,prompt_version,worker,status,started_at,tokens_in)
         SELECT id,agent_slug,'codex','x','1','w','succeeded','2099-03-10T21:00Z',10 FROM jobs`;
+      // Work of no one game: by its job, by its agent where there is no job. A game it names goes first, and a run nobody knows stays unassigned.
+      await db`WITH jobs AS (
+        INSERT INTO harness.jobs(kind,agent_slug,status,input) VALUES ('refusal_read','refusal-reader-codex','done','{"items":[],"round":1}'),('transfer_news','transfer-scout','done','{"items":[],"round":1}'),('quality_read','quality-reader','done','{"items":[],"round":1,"game":"pistas"}') RETURNING id,agent_slug
+      ) INSERT INTO harness.runs(job_id,agent_slug,provider,model,prompt_version,worker,status,started_at,tokens_in)
+        SELECT id,a,'codex','x','1','w','succeeded','2099-03-09T21:00Z',10 FROM (SELECT id,agent_slug a FROM jobs UNION ALL SELECT NULL,unnest(ARRAY['words-reader-claude','words-reader-codex','local-helper','fact-checker'])) r`;
       await makerCosts.sample(now);
       await makerCosts.sample(now);
       await makerCosts.runDue(now);
       await makerCosts.runDue(now);
       const rows = await db`SELECT day::text, game, live, tokens_per_live::float, runs_per_live::float, refused_share::float, list_cents::float, hours_seen, hours_without_account FROM harness.maker_cost_days`;
-      const checks = await db`SELECT game,runs::int,live FROM harness.maker_cost_days WHERE runs>=2 AND game<>'Who Am I?' ORDER BY game COLLATE "C"`;
+      const checks = await db`SELECT game,runs::int,live FROM harness.maker_cost_days WHERE runs>=2 AND game<>'Who Am I?' AND day='2099-03-11' ORDER BY game COLLATE "C"`;
       // Both ids of Kick Off are one line.
       expect([...checks]).toEqual([{ game: 'Connections', runs: 2, live: 1 }, { game: 'Kick Off', runs: 4, live: 0 }, { game: 'shared-bank', runs: 2, live: 0 }]);
-      expect(rows.filter(r => r.game === 'Who Am I?')).toEqual([expect.objectContaining({ day: '2099-03-11', live: 1, tokens_per_live: 100, runs_per_live: 1, refused_share: 0.5, list_cents: 3 })]);
+      expect([...await db`SELECT game,runs::int,tokens::int FROM harness.maker_cost_days WHERE day='2099-03-10' AND runs > 0 ORDER BY game COLLATE "C"`]).toEqual([
+        ['Local questions', 1], ['Player reports', 2], ['Refused answers', 1], ['Transfer Scout', 1], ['Who Am I?', 1], ['unassigned', 1]].map(([game, runs]) => ({ game, runs, tokens: Number(runs) * 10 })));
+      expect(rows.filter(r => r.game === 'Who Am I?' && r.day === '2099-03-11')).toEqual([expect.objectContaining({ day: '2099-03-11', live: 1, tokens_per_live: 100, runs_per_live: 1, refused_share: 0.5, list_cents: 3 })]);
       expect(rows.filter(r => r.game === 'accounts-claude')).toHaveLength(15);
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-12')).toMatchObject({ hours_seen: 1, hours_without_account: 1 });
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-11')).toMatchObject({ hours_seen: null, hours_without_account: null, tokens_per_live: null });
@@ -57,7 +64,7 @@ describe.skipIf(!url)('nightly costs', () => {
 
 describe.skipIf(!url)('proof on the cost page', () => {
   it('never clears on a partial or older read, counts an unaided recovery and a retry separately', async () => {
-    const { observe, alarmHistory, people, scriptDays, inbox, markAlarm } = await import('../../src/modules/harness/harness.evidence.js');
+    const { observe, hqSnapshot, alarmHistory, people, scriptDays, inbox, markAlarm } = await import('../../src/modules/harness/harness.evidence.js');
     await expect(root.begin(async tx => {
       db = tx as unknown as typeof root;
       const now = new Date();
@@ -71,6 +78,12 @@ describe.skipIf(!url)('proof on the cost page', () => {
       expect(rows.find(a => a.key === 'a')).toMatchObject({ false_alarm: true, minutes_to_notice: '1.0' });
       const retry = rows.find(a => a.key === 'b')!;
       expect(retry.false_alarm).toBe(false);
+      // A job that failed has failed: the good run after it does not make the alarm a false one.
+      await observe('job-tell', [{ key: 'failed:moon' }], first);
+      await observe('job-tell', [], now);
+      expect((await alarmHistory()).find(a => a.key === 'failed:moon')).toMatchObject({ false_alarm: false, cleared_at: expect.any(Date) });
+      // HQ could not read something for a moment: that is on its page and no alarm of the day.
+      expect(hqSnapshot({ outputs: [], queues: [], alarms: [{ key: 'not-read' }, { key: 'monday-show' }] } as never).map(a => a.key)).toEqual(['monday-show']);
       expect(await markAlarm({ day: retry.day, key: 'b', source: 'hq', action: 'false' })).toBe(true);
       expect((await alarmHistory()).find(a => a.key === 'b')!.false_alarm).toBe(true);
       await inbox();

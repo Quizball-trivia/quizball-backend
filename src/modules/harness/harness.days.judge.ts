@@ -211,10 +211,10 @@ export async function roomsNow(tx: Db, maker: Pick<DayMaker, 'rooms'>): Promise<
   return row!.seen ?? '';
 }
 
-/** HQ stores this game no longer: a day still with the judge must not appear when it does again, perhaps with a repaired script. */
-export async function abandon(tx: Db, game: string): Promise<void> {
+/** HQ stores this game no longer, or `why`: a day still with the judge must not appear when it does again, perhaps with a repaired script. */
+export async function abandon(tx: Db, game: string, why: string = SWITCHED_OFF): Promise<void> {
   const open = await openReading(tx, game);
-  if (open) await close(tx, open, 'failed', null, SWITCHED_OFF);
+  if (open) await close(tx, open, 'failed', null, why);
   await tx`UPDATE harness.day_readings SET made = (SELECT jsonb_agg(m - 'row') FROM jsonb_array_elements(made) AS m)
             WHERE game = ${game} AND status = 'done' AND created_at > now() - make_interval(days => ${KEEP_DAYS}) AND jsonb_path_exists(made, '$[*].row')`;
 }
@@ -349,8 +349,8 @@ export async function answerOn(tx: Db, game: string, id: string, days: Reading['
   return { good: store.map((s) => s.day), again: [...back] };
 }
 
-/** Another reader than the Day Judge, with what his job has to know besides, and how often it may be tried. */
-export interface AskedOf { agent?: string; tries?: number; input?: Record<string, unknown> }
+/** Another reader than the Day Judge, with what his job has to know besides, how often it may be tried, and its turn among the jobs (a higher number is later). */
+export interface AskedOf { agent?: string; tries?: number; priority?: number; input?: Record<string, unknown> }
 /** Hands newly made days to the judge; those that hold nothing he has not read are returned, to be stored. Nothing when another server was first. Runs under the game's own lock. */
 export async function handToJudge(tx: Db, game: string, today: string, rows: readonly MadeDay[], items: ReadonlyArray<readonly JudgedItem[]>, { kept, seen }: Pick<NonNullable<NextStep['make']>, 'kept' | 'seen'>, by: AskedOf = {}): Promise<MadeDay[]> {
   if (await openReading(tx, game)) return [];
@@ -364,7 +364,7 @@ export async function handToJudge(tx: Db, game: string, today: string, rows: rea
     return [...rows];
   }
   const [reading] = await tx<Array<{ id: string }>>`INSERT INTO harness.day_readings (game, made, seen) VALUES (${game}, ${tx.json(made as never)}, ${seen}) RETURNING id`;
-  await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('day_judge', ${by.agent ?? AGENT}, 4, ${by.tries ?? 3}, ${tx.json({
+  await tx`INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input) VALUES ('day_judge', ${by.agent ?? AGENT}, ${by.priority ?? 4}, ${by.tries ?? 3}, ${tx.json({
     reading: reading!.id, game, today, items: made.flatMap((m) => m.items.flatMap((item, i) => (item.said ? [] : [{ id: itemId(m.day, i), text: item.text }]))), ...rulesFor(game), ...by.input,
   } as never)})`;
   return [];

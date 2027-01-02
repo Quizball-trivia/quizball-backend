@@ -57,11 +57,13 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     await s().end();
   });
 
-  it.each(['statSniper', 'missingXi'] as const)('learns %s once, from distinct members', async (game) => {
-    const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi';
+  type Daily = 'statSniper' | 'missingXi' | 'careerPath';
+  const typeOf = (game: Daily) => ({ statSniper: 'stat_sniper', missingXi: 'missing_xi', careerPath: 'career_path' })[game];
+  it.each(['statSniper', 'missingXi', 'careerPath'] as const)('learns %s once, from distinct members', async (game) => {
+    const type = typeOf(game);
     const id = randomUUID(), key = 'labels.' + type;
     const item = { id, slots: [{}, {}, {}, {}] };
-    const state = { answered: true, resolved: true, points: 50, claimed: ['a', 'b'] };
+    const state = { answered: true, resolved: true, points: 50, claimed: ['a', 'b'], correct: true };
     await s()`INSERT INTO questions (id, category_id, type, difficulty, status, visibility, ranked_eligible, prompt)
       VALUES (${id}, ${category}, ${type}, 'hard', 'published', 'public', true, '{"en":"Moon league"}')`;
     await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, '{}')`;
@@ -93,8 +95,6 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     }
   });
 
-  type Daily = 'statSniper' | 'missingXi';
-  const typeOf = (game: Daily) => (game === 'statSniper' ? 'stat_sniper' : 'missing_xi');
   /** A hard question of a daily game that members answered with these states. */
   async function daily(game: Daily, states: object[]): Promise<string> {
     const id = randomUUID();
@@ -117,6 +117,18 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
       await s()`DELETE FROM daily_challenge_attempts WHERE challenge_type = ${game}`;
     }
   }
+
+  it('a career that was skipped or timed out is not solved, one never opened is no answer, and 29 members are not enough', async () => {
+    const named = { answered: true, resolved: true, cause: 'answered', correct: true };
+    const gone = (cause: string) => ({ resolved: true, cause, correct: false });
+    const hard = await daily('careerPath', [...times(3, named), ...times(15, gone('skipped')), ...times(15, gone('timeout'))]);
+    const easy = await daily('careerPath', [...times(28, named), ...times(4, { answered: true, resolved: true, cause: 'answered', correct: false })]);
+    const few = await daily('careerPath', [...times(29, named), ...times(20, {})]);
+    await switchedOn('careerPath', async () => {
+      expect(await learnDaily('careerPath')).toMatchObject({ looked: 2, changed: 1, easier: 1 });
+      expect([await levelOf(hard), await levelOf(easy), await levelOf(few)]).toEqual(['hard', 'easy', 'hard']);
+    });
+  });
 
   it('leaves quiz page questions out before it chooses the five of the night', async () => {
     const onPage: string[] = [];

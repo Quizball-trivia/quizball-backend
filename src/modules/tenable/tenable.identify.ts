@@ -5,8 +5,8 @@ import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../.
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { aliasKey, currentTeamNames, isOtherSide, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
+import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { aliasKey, currentTeamNames, isOtherSide, isTeamName, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
@@ -921,6 +921,22 @@ function isOwnName(directory: Directory, eid: string, text: string): boolean {
 export function boardReady(directory: Directory, board: object): boolean {
   const held = heldBoard(directory, board);
   return held !== undefined && namesReady(held.list);
+}
+
+/** A text is read against this board without building anything first; not before the footballers and the clubs are loaded. */
+export function boardPrepared(directory: Directory, board: object): boolean {
+  const names = currentFootballerNames();
+  const held = heldBoard(directory, board);
+  return names !== null && held !== undefined && spellingsReady(held.list, names) && isTeamName(NOBODY_TYPED) !== null;
+}
+const NOBODY_TYPED = 'zzorgo qwelt';
+/** Builds what `boardPrepared` asks for, with pauses. Nothing to do yet while the footballers or the clubs are not loaded. */
+export async function prepareBoardFully(directory: Directory, board: object, eids: () => readonly string[]): Promise<void> {
+  const names = currentFootballerNames();
+  if (!names?.rivals || isTeamName(NOBODY_TYPED) === null || boardPrepared(directory, board)) return;
+  await prepareBoard(directory, board, eids);
+  const held = heldBoard(directory, board);
+  if (held) await prepareSpellings(held.list, names);
 }
 
 const boardsBeingRead = new WeakMap<object, WeakMap<Directory, Promise<void>>>();

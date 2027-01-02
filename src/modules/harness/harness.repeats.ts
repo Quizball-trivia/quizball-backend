@@ -62,11 +62,58 @@ function contentWords(text: string): Set<string> {
   );
 }
 
-/** Extract explicit 4-digit football years (1860-2099) from normalized text. */
+/** Extract explicit 4-digit football years (1860-2099), and the short form of a tournament ("Euro 96"). */
 function yearsOf(text: string): Set<string> {
   const out = new Set<string>();
   for (const m of text.matchAll(/\b(18\d\d|19\d\d|20\d\d)\b/g)) out.add(m[1]!);
+  for (const m of text.matchAll(/\b(?:euro|italia|usa|france|mexico|espana) ?['’]?(\d\d)\b(?![-/\d])/gi)) out.add(`${Number(m[1]) < 60 ? 20 : 19}${m[1]}`);
   return out;
+}
+
+const COUNT_ANSWER =
+  /^(?:\d+|none|never|once|twice|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)(?: (?:times?|goals?))?$/;
+/** Words with a capital letter that name nobody, and those of the competitions themselves. */
+const NOT_A_NAME = new Set(
+  (
+    'which who whom whose what when where how in on at by of for from with after before as the an and only ' +
+    'january february march april may june july august september october november december ' +
+    'uefa fifa afc caf conmebol concacaf fa efl european euro euros europa conference cup cups copa coupe coppa pokal dfb world club champions ' +
+    'championship championships league leagues premier serie bundesliga liga libertadores sudamericana afcon africa nations asian afro gold ' +
+    'super intercontinental ballon or golden boot ball award'
+  ).split(' '),
+);
+
+/** Who a prompt is about: the words with a capital letter besides the competition, by their first six letters. */
+function namesOf(text: string): Set<string> {
+  const out = new Set<string>();
+  const plain = text.replace(/['’]s\b/g, '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  for (const [name] of plain.matchAll(/\b[A-Z][A-Za-z]+/g)) {
+    const w = name.toLowerCase();
+    if (!NOT_A_NAME.has(w)) out.add(w.slice(0, 6));
+  }
+  return out;
+}
+
+/** The stages of a competition a prompt names. "Round of 16" and "last 16" are one. */
+function stagesOf(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.toLowerCase().matchAll(/\b(quarter|semi)[- ]?finals?\b|\b(third)[- ]place|\b(?:last|round of)[- ](16|32)\b|\b(final)\b/g)) {
+    out.add((m[1] ?? m[2] ?? m[3] ?? m[4])!);
+  }
+  return out;
+}
+
+/**
+ * True when two alike questions with one answer plainly ask two facts: each names somebody, they have nobody in common
+ * ("two" titles of one club, "two" of another), and the answer is a mere number, or they are about two stages. One
+ * name in common is enough to leave the pair in: the same fact is often told with one name more.
+ */
+function asksAnotherFact(a: string, b: string, normAnswer: string): boolean {
+  const sa = stagesOf(a), sb = stagesOf(b);
+  const otherStage = sa.size > 0 && sb.size > 0 && ![...sa].some((x) => sb.has(x));
+  if (!otherStage && !COUNT_ANSWER.test(normAnswer)) return false;
+  const na = namesOf(a), nb = namesOf(b);
+  return na.size > 0 && nb.size > 0 && ![...na].some((x) => nb.has(x));
 }
 
 /** True when both questions name explicit years and share none (e.g. 2018 final vs 2022 final). */
@@ -92,7 +139,7 @@ function sharesAnswerToken(a: string, b: string): boolean {
   return tokA.some((w) => setB.has(w));
 }
 
-/** Calibrated against the live 15k+ public MCQ bank: 100% precision on sampled borderline hits. */
+/** Calibrated against the live 15k+ public MCQ bank. */
 const SAME_ANSWER_PROMPT_SCORE = 0.45;
 const SAME_ANSWER_MIN_WORDS = 2;
 const NEAR_VERBATIM_PROMPT_SCORE = 0.85;
@@ -137,6 +184,8 @@ function stepIndex(
   pairs: RepeatPair[],
   i: number,
   cutoff: number,
+  /** Every question it looks like, and not only the one it looks like most. */
+  every = false,
 ): boolean {
   const { ordered, wordSets, normAnswers, yearSets, docFreq, norms, common, n } = state;
   const rare = (w: string) => Math.log((n + 1) / (docFreq.get(w) ?? 1));
@@ -159,8 +208,7 @@ function stepIndex(
       }
     }
 
-    let bestIdx = -1;
-    let bestScore = 0;
+    let found: Array<{ j: number; score: number }> = [];
     const ans = normAnswers[i]!;
     const denomI = norms[i]!;
     const yrsI = yearSets[i]!;
@@ -173,21 +221,20 @@ function stepIndex(
       const isMatch =
         (sameAnswer(ans, ansJ) && score >= SAME_ANSWER_PROMPT_SCORE) ||
         (cnt >= NEAR_VERBATIM_MIN_WORDS && score >= NEAR_VERBATIM_PROMPT_SCORE && sharesAnswerToken(ans, ansJ));
-      if (isMatch && score > bestScore) {
-        bestScore = score;
-        bestIdx = j;
+      if (isMatch && (every || score > (found[0]?.score ?? 0)) && !asksAnotherFact(q.prompt, ordered[j]!.prompt, ans)) {
+        found = every ? [...found, { j, score }] : [{ j, score }];
       }
     }
 
-    if (bestIdx >= 0) {
-      const twin = ordered[bestIdx]!;
+    for (const { j, score } of found) {
+      const twin = ordered[j]!;
       pairs.push({
         questionId: q.id,
         twinId: twin.id,
         prompt: q.prompt.slice(0, 160),
         twinPrompt: twin.prompt.slice(0, 160),
         answer: q.answer.slice(0, 80),
-        score: Math.round(bestScore * 100) / 100,
+        score: Math.round(score * 100) / 100,
         createdAt: q.createdAt.toISOString(),
       });
     }
@@ -231,6 +278,18 @@ export function countRepeats(all: readonly BankQuestion[], now: Date, windowDays
     if (stepIndex(state, posting, pairs, i, cutoff)) checked++;
   }
   return finalizeRepeats(pairs, checked, windowDays);
+}
+
+/** Pure: every question of the bank, and of the new ones themselves, that one of these new questions looks like. */
+export function repeatsOf(fresh: ReadonlyArray<Omit<BankQuestion, 'createdAt'>>, bank: readonly BankQuestion[]): RepeatPair[] {
+  const ids = new Set(fresh.map((q) => q.id));
+  const old = bank.filter((q) => !ids.has(q.id));
+  const after = new Date(old.reduce((last, q) => Math.max(last, q.createdAt.getTime()), 0) + 1);
+  const state = prepareIndex([...old, ...fresh.map((q) => ({ ...q, createdAt: after }))]);
+  const pairs: RepeatPair[] = [];
+  const posting = new Map<string, number[]>();
+  for (let i = 0; i < state.n; i++) stepIndex(state, posting, pairs, i, after.getTime(), true);
+  return pairs;
 }
 
 async function prepareIndexAsync(all: readonly BankQuestion[]): Promise<IndexState> {
@@ -285,7 +344,9 @@ export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date,
 
 /**
  * Reads published public MCQ questions with strict `jsonb_typeof` guards and zero unsafe casts
- * so a malformed payload row can never throw and take down HQ output alarms.
+ * so a malformed payload row can never throw and take down HQ output alarms. One without an English prompt is left out
+ * below and not in the query: with that condition in it the database expects 64 rows instead of 15,000, looks every one up
+ * by itself, and took 7.5 seconds instead of 1.5.
  */
 export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
   const rows = await tx<Array<{ id: string; prompt: string | null; answer: string | null; created_at: Date }>>`
@@ -311,9 +372,7 @@ export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
       JOIN public.question_payloads qp ON qp.question_id = q.id
      WHERE q.status = 'published'
        AND q.visibility IN ('public', 'local')
-       AND q.type = 'mcq_single'
-       AND jsonb_typeof(q.prompt) = 'object'
-       AND q.prompt ->> 'en' IS NOT NULL`;
+       AND q.type = 'mcq_single'`;
   return rows
     .filter((r): r is { id: string; prompt: string; answer: string | null; created_at: Date } => typeof r.prompt === 'string' && r.prompt.trim().length > 0)
     .map((r) => ({ id: r.id, prompt: r.prompt, answer: r.answer ?? '', createdAt: new Date(r.created_at) }));

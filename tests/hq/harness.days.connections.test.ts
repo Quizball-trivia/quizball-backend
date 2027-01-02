@@ -25,6 +25,8 @@ const people = u.players.filter((p) => p.fame >= 20).map((p) => ({ p: { id: p.id
 const links = linksOf(linkTexts(u), lists, new Map(managers.map((m) => [m.ref, managedOf(m.managed)])), fame);
 const linkOf = (key: string): Link => links.find((l) => l.key === key)!;
 const DAY = '2027-03-01';
+/** A search to the end takes its time, longer on a busy machine. */
+const SEARCHED = 30_000;
 const star = u.players[0]!;
 const his = careerOf(star);
 const playing: Career = { ...his, spells: his.spells.map((s, i) => (i === his.spells.length - 1 ? { ...s, now: true, to: 9999 } : s)) };
@@ -174,8 +176,14 @@ describe('Connections boards', () => {
     expect(elsewhere).toBeGreaterThan(0);
   });
 
+  it('goes on looking when few footballers are well known, so a day does not stay empty while a good board exists', async () => {
+    const few = people.map((x, i) => (i % 20 < 3 ? x : { ...x, p: { ...x.p, fame: 30 } }));
+    // With 60 combinations these four draws found nothing.
+    for (const seed of [7, 9, 10, 14]) expect(await board(seed, [], [], few)).not.toBeNull();
+  }, SEARCHED);
+
   it('gives no board rather than a poor one', async () => {
     expect(await board(1, [], [], people.slice(0, 20))).toBeNull();
     expect(await board(1, [], [], people.map((x) => ({ ...x, p: { ...x.p, fame: 30 } })))).toBeNull();
-  });
+  }, SEARCHED);
 });

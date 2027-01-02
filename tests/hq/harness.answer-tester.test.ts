@@ -49,6 +49,11 @@ describe('what a refusal means', () => {
     expect(causeOf('many', { ...no(), known: true }, [])?.cause).toBe('missing');
     expect(causeOf('many', { verdict: 'no_data', means: 'Pell', note: '' }, [])?.cause).toBe('no_data');
   });
+  it('is a gap when only the live check could still take it', () => {
+    const left: Trial = { verdict: 'unclear', means: null, note: '', unlisted: true };
+    expect(causeOf('many', left, [])).toEqual({ cause: 'unknown_name', forms: [], means: null });
+    expect(causeOf('many', yes('Mossford'), [form('Mossies', left), form('Mossford FC', yes('Mossford'))])).toEqual({ cause: 'spelling', forms: ['Mossies'], means: 'Mossford' });
+  });
 });
 
 describe('what the checker’s word makes of it', () => {

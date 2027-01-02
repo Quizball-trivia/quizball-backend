@@ -115,7 +115,8 @@ export async function refillConnections(now = new Date()): Promise<void> {
     const board = dayBoardSchema.parse(made.content).board;
     const { asked, questions } = packet({ ...board, difficulty });
     const [round] = await tx`INSERT INTO harness.content_rounds (game, asked) VALUES (${GAME}, ${tx.json(asked as never)}) RETURNING id`;
+    // Under 5 GPT takes it also when stored questions wait for its week: a Claude in its place cannot let a board in, and the draw would be for nothing.
     for (const c of CHECKERS) await tx`INSERT INTO harness.jobs (kind, agent_slug, content_round_id, priority, max_attempts, input)
-      VALUES ('content_check', ${c.slug}, ${round!.id}, 9, 1, ${tx.json({ line: 'bank', checker: c.checker, today, questions } as never)})`;
+      VALUES ('content_check', ${c.slug}, ${round!.id}, 4, 1, ${tx.json({ line: 'bank', checker: c.checker, today, questions } as never)})`;
   });
 }

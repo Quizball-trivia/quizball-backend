@@ -1,3 +1,4 @@
+import { BOARD_ID_PATTERN } from '../football-grid/football-grid-board-id.js';
 import { z } from 'zod';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
@@ -17,7 +18,8 @@ export function hqSnapshot(board: OutputBoard) {
     ...board.outputs.map(o => ['output:' + o.key, o.since] as const),
     ...board.queues.map(q => ['queue:' + q.agent, q.since] as const),
   ]);
-  return board.alarms.map(a => ({ key: a.key, stopped: since.get(a.key) ?? undefined }));
+  // HQ could not read something for a moment, as at every release: it reads it again by itself. Nothing stopped.
+  return board.alarms.filter(a => a.key !== 'not-read').map(a => ({ key: a.key, stopped: since.get(a.key) ?? undefined }));
 }
 
 type Seen = z.infer<typeof watchSnapshot>['alarms'];
@@ -54,9 +56,12 @@ export async function markAlarm(m: z.infer<typeof alarmMark>) {
     WHERE day=${m.day} AND source=${m.source} AND key=${m.key} RETURNING key`).length > 0;
 }
 
+/** It went away and nobody did anything. A job that failed has failed: the next good run ends that alarm and does not make it false. */
+const falseAlarm = () => sql`(a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried AND a.key NOT LIKE 'failed:%'))`;
+
 export async function week() {
   return sql`SELECT p.source,count(DISTINCT p.day)::int AS days_observed,count(a.key)::int AS alarms,
-      count(*) FILTER (WHERE a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried))::int AS false_alarms,
+      count(*) FILTER (WHERE ${falseAlarm()})::int AS false_alarms,
       count(*) FILTER (WHERE a.stopped_at<=a.first_seen)::int AS known_starts,
       count(*) FILTER (WHERE a.stopped_at<=a.first_seen AND a.first_seen-a.stopped_at<=interval '1 hour')::int AS within_hour
     FROM harness.proof_days p LEFT JOIN harness.alarm_days a USING(day,source)
@@ -66,7 +71,7 @@ export async function week() {
 
 export async function alarmHistory() {
   return sql`SELECT p.day::text,p.source,p.sampled_at,a.key,a.first_seen,a.cleared_at,a.person,a.retried,
-      a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried) AS false_alarm,
+      ${falseAlarm()} AS false_alarm,
       CASE WHEN a.stopped_at<=a.first_seen THEN round(extract(epoch FROM a.first_seen-a.stopped_at)/60,1) END AS minutes_to_notice
     FROM harness.proof_days p LEFT JOIN harness.alarm_days a USING(day,source)
     WHERE p.day >= (now() AT TIME ZONE 'Asia/Tbilisi')::date-13 AND p.waiting IS NULL ORDER BY p.day DESC,p.source,a.key`;
@@ -91,7 +96,7 @@ export async function inbox() {
 /** The tables of the cost page. One that cannot be read says so and leaves the others alone. */
 export async function proofTables(): Promise<Record<string, Record<string, unknown>[]>> {
   const tables: Record<string, Record<string, unknown>[]> = {};
-  for (const [title, read] of [['Seven completed days', week], ['Alarms', alarmHistory], ['Decisions', people], ['Scripted days', scriptDays]] as const) {
+  for (const [title, read] of [['Seven completed days', week], ['Alarms', alarmHistory], ['Decisions', people], ['Scripted days', scriptDays], ['Coming days looked at', async () => (await import('./harness.days.look.js')).comingDays()]] as const) {
     try { tables[title] = [...(await read())] as Record<string, unknown>[]; }
     catch (err) { logger.warn({ err, title }, 'A proof table could not be read'); tables[title] = [{ not_read: 'Could not be read just now' }]; }
   }
@@ -129,7 +134,8 @@ const list = (json: string) => `jsonb_array_elements(CASE WHEN jsonb_typeof(${js
 export async function scriptDays() {
   const { DRAWN_GAMES } = await import('./harness.days.drawn.js');
   const stored = Object.entries(DRAWN_GAMES).map(([game, { table }]) =>
-    `SELECT '${game}' AS game,day,content_version FROM public.${table}, dates WHERE day BETWEEN ${game === 'card-detective' ? 'utc' : 'release'}-13 AND ${game === 'card-detective' ? 'utc' : 'release'}`);
+    // A Tic Tac Toe board is read as a board, not as a day (harness.grid-judge.ts).
+    `SELECT '${game}' AS game,day,content_version,${game === 'grid-daily' ? `(SELECT 'grid-board/' || b.canonical_checksum FROM football_grid_boards b WHERE b.id = CASE WHEN ${table}.board->>'boardId' ~* '${BOARD_ID_PATTERN}' THEN (${table}.board->>'boardId')::uuid END)` : 'NULL::text'} AS read_key FROM public.${table}, dates WHERE day BETWEEN ${game === 'card-detective' ? 'utc' : 'release'}-13 AND ${game === 'card-detective' ? 'utc' : 'release'}`);
   const query = stored.join(' UNION ALL ');
   return withStatementTimeout(async transaction => (transaction as unknown as typeof sql).unsafe(`
     WITH dates AS (SELECT (now() AT TIME ZONE 'UTC')::date AS utc,(now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AS release),
@@ -146,12 +152,14 @@ export async function scriptDays() {
       WHERE type='day_build' AND created_at>now()-interval '${BUILT_WITHIN}' GROUP BY 1,2,3
     )
     SELECT v.day::text,v.game,b.at_time<=opens AS code_before_open,
-      coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].said',false) AS judge_before_open,
+      coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND (r.parts @? '$[*].said' OR r.parts @? '$[*].first'),false)
+        OR coalesce(l.updated_at<=opens AND l.state IN ('good','person'),false) AS judge_before_open,
       coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].second',false) AS second_before_open,
       EXISTS(SELECT FROM harness.replaced_days d WHERE d.game=v.game AND d.day=v.day AND d.new_version=v.content_version) AS replaced,
       j.weak AS kept_after_retries
     FROM versions v LEFT JOIN builds b ON b.game=v.game AND b.label=v.day::text AND b.version=v.content_version::text
     LEFT JOIN LATERAL (SELECT * FROM judged WHERE game=v.game AND label=v.day::text AND version=v.content_version::text ORDER BY finished_at LIMIT 1) j ON true
-    LEFT JOIN harness.day_reads r ON r.game=v.game AND r.day=v.day AND r.content_version=v.content_version
+    LEFT JOIN harness.day_reads r ON r.game=coalesce(v.read_key,v.game) AND (v.read_key IS NOT NULL OR (r.day=v.day AND r.content_version=v.content_version))
+    LEFT JOIN harness.day_reads l ON l.game='look/' || v.game AND l.day=v.day AND l.content_version=v.content_version
     ORDER BY v.day DESC,v.game`), 3000);
 }

@@ -43,6 +43,7 @@ export async function bringSpares(tx: Db, game: string, maker: DayMaker, days: r
   const out = new Set([
     ...(await heldBy(tx, game, all)).map((h) => h.day), ...(await daysWithWeak(game, maker.table, all, tx)), ...(await playedDays(first)),
     ...(await tx<Array<{ day: string }>>`SELECT day::text AS day FROM harness.hurt_days WHERE game = ${game} AND day = ANY(${tx.array(all)}::date[]) AND state IN ('found', 'asked', 'person')`).map((r) => r.day),
+    ...(await tx.unsafe<Array<{ day: string }>>(`SELECT r.day::text AS day FROM harness.day_reads r JOIN public.${maker.table} d ON d.day = r.day AND d.content_version = r.content_version WHERE r.game = 'look/' || $1 AND r.state IN ('second', 'person')`, [game])).map((r) => r.day),
     ...(await canBeUndone(tx, game, all)),
   ]);
   const free = new Map(rows.filter((r) => !out.has(r.day)).map((r) => [r.day, r.number]));

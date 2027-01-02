@@ -194,6 +194,8 @@ export interface ShownClues { day: string; clues: readonly string[] }
 /** So many clues at most are the same as on either of the two boards before, and the two after. */
 const MOST_SHARED = 3;
 const NEIGHBOURS = 2;
+/** On so many days running at most the same clue stands. */
+const MOST_RUNNING = 2;
 /**
  * In any so many days no clue stands on more than a third of the days, from so many boards on: of two or three a third says nothing.
  * Days, not boards: between two boards of a country with few clues of its own the world's boards stand, and its players see those.
@@ -206,6 +208,9 @@ export function variedEnough(day: string, clues: readonly string[], shown: reado
   const others = shown.filter((s) => s.day !== day).sort((a, b) => (a.day < b.day ? -1 : 1));
   const near = [...others.filter((s) => s.day < day).slice(-NEIGHBOURS), ...others.filter((s) => s.day > day).slice(0, NEIGHBOURS)];
   if (near.some((s) => new Set(s.clues.filter((c) => own.has(c))).size > MOST_SHARED)) return false;
+  const has = (c: string, on: string) => others.some((s) => s.day === on && s.clues.includes(c));
+  const running = (c: string) => { let n = 1; for (const step of [-1, 1]) for (let d = addDays(day, step); n <= MOST_RUNNING && has(c, d); d = addDays(d, step)) n += 1; return n; };
+  if ([...own].some((c) => running(c) > MOST_RUNNING)) return false;
   // Every span it stands in that ends with a day that has a board: the days after the last one are not known yet.
   const ends = [day, ...others.map((s) => s.day).filter((d) => d > day && d < addDays(day, WINDOW))];
   return ends.every((end) => {

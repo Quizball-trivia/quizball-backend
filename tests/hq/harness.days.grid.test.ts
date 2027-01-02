@@ -50,11 +50,22 @@ describe('Daily Tic Tac Toe days', () => {
 
     it('a third is counted from six boards on; before that the three shared clues decide', () => {
       const few = [{ day: on(1), clues: six('A', 'B', 'C') }, { day: on(2), clues: six('A', 'B') }];
-      expect(variedEnough(on(3), six('A', 'B', 'C'), few)).toBe(true);
-      expect(variedEnough(on(3), six('A', 'B', 'C', few[1]!.clues[5]!), few)).toBe(true);
+      expect(variedEnough(on(4), six('A', 'B', 'C'), few)).toBe(true);
+      expect(variedEnough(on(4), six('A', 'B', 'C', few[1]!.clues[5]!), few)).toBe(true);
       const five = [1, 2, 3, 4, 5].map((i) => ({ day: on(i), clues: i <= 2 ? six('A') : six() }));
       expect(variedEnough(on(5), six('A'), five.slice(0, 4))).toBe(true);
       expect(variedEnough(on(6), six('A'), five)).toBe(false);
+    });
+
+    it('no clue stands on more than two days running, whichever of the days is filled last', () => {
+      const a = (...days: number[]) => days.map((i) => ({ day: on(i), clues: six('A') }));
+      expect(variedEnough(on(3), six('A'), a(1, 2))).toBe(false);
+      expect(variedEnough(on(2), six('A'), a(1, 3))).toBe(false);
+      expect(variedEnough(on(1), six('A'), a(2, 3))).toBe(false);
+      expect(variedEnough(on(3), six('A'), a(2))).toBe(true);
+      // A day of the world's in between ends the run.
+      expect(variedEnough(on(4), six('A'), a(1, 2))).toBe(true);
+      expect(variedEnough(on(3), six('B'), a(1, 2))).toBe(true);
     });
 
     it('days count, not boards: a country whose every board has one of two clues gets two days of three', () => {

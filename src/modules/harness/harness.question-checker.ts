@@ -39,6 +39,9 @@ const TRIED_DAYS = 7;
 /** How often one round looks further when it meets only questions it cannot ask (a load of picture questions). */
 const PAGES = 6;
 const KEEP_DAYS = 120;
+/** Days a question whose repair failed waits for a person before the rule leaves it out. */
+export const LEAVE_OUT_DAYS = 2;
+export const LEFT_BY_RULE = 'rule:repair-failed';
 /** What HQ shows: so many nights, and so many questions of each list. */
 const NIGHTS = 14;
 const SHOWN = 200;
@@ -498,6 +501,7 @@ export const questionChecker = {
   async runDue(now = new Date()): Promise<void> {
     await settleOpen();
     await settleRepairs();
+    await this.leaveOutFailed();
     await startRound(now);
     await sql`DELETE FROM harness.content_rounds WHERE game IN (${GAME}, 'bank_repair') AND status <> 'checking' AND created_at < now() - make_interval(days => ${KEEP_DAYS})`;
   },
@@ -578,6 +582,25 @@ export const questionChecker = {
    * mends it again, and it leaves the list of what waits for a person. It stays out, as a removal by that person, so the undo
    * of a removal (takeBack) brings it back exactly as it went, with its copies.
    */
+  /**
+   * A question the checkers took off whose repair failed, and that nobody decided on for LEAVE_OUT_DAYS days, is left out by
+   * rule: it was out of the games already, nothing repairs it again and it no longer waits for a person. The undo of a
+   * removal brings it back as for one a person left out. Not one that a person edited since (its repair state is `person`).
+   */
+  async leaveOutFailed(): Promise<number> {
+    const due = await sql<Array<{ id: string }>>`
+      SELECT w.question_id::text AS id FROM harness.question_watch w JOIN questions q ON q.id = w.question_id
+        CROSS JOIN LATERAL (SELECT state, decided_at FROM harness.question_repairs x WHERE x.question_id = w.question_id AND x.created_at >= w.off_at ORDER BY created_at DESC LIMIT 1) r
+       WHERE w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived' AND r.state = 'failed'
+         AND r.decided_at < now() - make_interval(days => ${LEAVE_OUT_DAYS}) AND q.updated_at <= w.off_at
+       ORDER BY w.off_at LIMIT 20`;
+    let left = 0;
+    for (const { id } of due) {
+      try { await this.leaveOut(id, LEFT_BY_RULE); left += 1; } catch (err) { if (!(err instanceof ConflictError)) throw err; }
+    }
+    return left;
+  },
+
   async leaveOut(id: string, by: string): Promise<ByHand> {
     const name = by.trim().slice(0, 120) || 'HQ';
     const now = await sql.begin(async (t) => {

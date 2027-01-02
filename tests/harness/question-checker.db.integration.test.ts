@@ -302,6 +302,30 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     expect(await statusOf(ids[0]!)).toBe('published');
   });
 
+  it('leaves out by rule a question whose repair failed two days ago and that nobody decided on; not a fresh failure, not one a person edited', async () => {
+    await questionChecker.runDue(MIDNIGHT);
+    await answer((_c, q) => (q.id === ids[0] || q.id === ids[1] ? { wrong: true } : undefined));
+    await questionChecker.runDue(MIDNIGHT);
+    await db.sql`DELETE FROM harness.question_repairs WHERE question_id IN (${ids[0]!}::uuid, ${ids[1]!}::uuid)`;
+    for (const [id, days] of [[ids[0]!, 3], [ids[1]!, 1]] as const) {
+      // Nobody edited it since it went off (a trigger keeps updated_at, so the off time is moved after it).
+      await db.sql`UPDATE harness.question_watch w SET off_at = q.updated_at + interval '1 second' FROM questions q WHERE q.id = w.question_id AND w.question_id = ${id}::uuid AND w.off_at IS NOT NULL`;
+      await db.sql`INSERT INTO harness.question_repairs (question_id, state, before, note, created_at, decided_at)
+        VALUES (${id}::uuid, 'failed', '{}'::jsonb, 'no small change fixes it', now() + interval '1 minute', now() - make_interval(days => ${days}))`;
+    }
+    expect((await db.sql`SELECT count(*)::int AS n FROM harness.question_watch WHERE off_at IS NOT NULL AND off_by IS NULL AND question_id IN (${ids[0]!}::uuid, ${ids[1]!}::uuid)`)[0]!.n).toBe(2);
+    expect(await questionChecker.leaveOutFailed()).toBe(1);
+    const by = async (id: string) => (await db.sql<Array<{ off_by: string | null }>>`SELECT off_by FROM harness.question_watch WHERE question_id = ${id}::uuid`)[0]!.off_by;
+    expect([await by(ids[0]!), await by(ids[1]!)]).toEqual(['rule:repair-failed', null]);
+    expect(await statusOf(ids[0]!)).toBe('archived');
+    // A person edits the other one: it waits for them, whatever the days say.
+    await db.sql`UPDATE harness.question_repairs SET decided_at = now() - interval '5 days' WHERE question_id = ${ids[1]!}::uuid`;
+    await db.sql`UPDATE questions SET updated_at = now() WHERE id = ${ids[1]!}::uuid`;
+    await db.sql`UPDATE harness.question_watch SET off_at = off_at - interval '1 day' WHERE question_id = ${ids[1]!}::uuid`;
+    expect(await questionChecker.leaveOutFailed()).toBe(0);
+    expect(await by(ids[1]!)).toBeNull();
+  });
+
   it('a person leaves out a question the checkers took off: nothing mends it, no list asks about it, and the undo of a removal brings it back with its copies', async () => {
     const pool = (await db.sql<Array<{ id: string }>>`SELECT 'zq-' || left(encode(sha256(convert_to(${ids[0]!}, 'UTF8')), 'hex'), 16) AS id`)[0]!.id;
     await db.sql`INSERT INTO room_pool (game, item_id, difficulty, fingerprint, payload, tags) VALUES ('zone_match', ${pool}, 'easy', 'fp-lo', ${db.sql.json({ id: pool, prompt: L('Which moon club won invented cup 0?'), options: OPTIONS.map(L), correctIndex: 1 })}, ARRAY['mcq'])`;

@@ -18,7 +18,7 @@ export const FIRST_PARTY_EVENTS: ReadonlySet<string> = new Set([
   'friend_lobby_invite_accepted', 'friend_lobby_invite_sent', 'friend_message_sent',
   'game_complete', 'game_start', 'game_view',
   'guest_converted', 'guest_member_play_started', 'guest_play_started', 'guest_returning_member_linked',
-  'item_purchased', 'kickoff_answer_trace', 'lobby_created', 'lobby_joined',
+  'item_purchased', 'graphics_view', 'kickoff_answer_trace', 'lobby_created', 'lobby_joined',
   'match_completed', 'match_disconnected', 'match_forfeit', 'match_started',
   'matchmaking_human_found', 'matchmaking_started',
   'mobile_verification_failed', 'mode_selected', 'onboarding_completed',

@@ -91,6 +91,8 @@ const ALPHABETS = {
   greek: { normalize: normalizeNameGreek, surname: surnameOfGreekKey, particles: PARTICLES_GREEK },
 } as const;
 const MIN_WORD = 3;
+/** A person whose whole name is this short ("Zú") is found by it, typed just so: never by an alias, a surname or a slip. */
+const SHORTEST_NAME = 2;
 export const SUGGEST_MIN = 2;
 export const SUGGEST_MAX = 40;
 export const SUGGEST_LIMIT = 8;
@@ -269,6 +271,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
         words.add(word, i);
       }
     }
+    if (!TEAM_KINDS.has(kind) && name.length === SHORTEST_NAME && !particles.has(name)) words.add(name, i);
     const visible = visibleKeys(own, particles);
     // A translated full-name alias must also be discoverable by surname or
     // first name. These keys are suggestions only: typed-answer identity and
@@ -341,7 +344,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       const exact = names.get(key);
       if (exact) return exact;
     } else {
-      if (particles.has(key) || key.length < MIN_WORD) return 'none';
+      if (particles.has(key) || key.length < MIN_WORD) return (key.length === SHORTEST_NAME && !particles.has(key) && words.get(key)) || 'none';
       const holders = words.get(key) ?? names.get(key);
       if (holders) return holders;
     }

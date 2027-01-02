@@ -30,6 +30,8 @@ export interface LeaderboardResponse<Entry> {
 export interface DailyServiceRepo<State, Row extends DailyRunRowBase<State>, Entry> {
   withTx<T>(fn: (tx: TransactionSql) => Promise<T>): Promise<T>;
   lockDay(tx: TransactionSql, day: string): Promise<number | null>;
+  /** Whether the day was taken out for new players. Asked under `lockDay`; a game without it takes none out. */
+  takenOut?(tx: TransactionSql, day: string): Promise<boolean>;
   dayVersion(tx: TransactionSql, day: string): Promise<number | null>;
   insertRun(tx: TransactionSql, data: { id: string; player: DailyPlayer; day: string; ranked: boolean; contentVersion: number; state: State; closesAt: Date }): Promise<Row | null>;
   lockOwnRun(tx: TransactionSql, player: DailyPlayer, day: string): Promise<Row | null>;
@@ -279,13 +281,15 @@ export function createDailyService<State, Row extends DailyRunRowBase<State>, En
     let finishedHere = false;
     const response = await loadingFirst(() => deps.repo.withTx(async (tx) => {
       await lockServedDay(tx, day);
-      const inserted = await deps.repo.insertRun(tx, {
+      // Taken out: nobody new gets it, and who has begun goes on below.
+      const out = deps.repo.takenOut ? await deps.repo.takenOut(tx, dayId) : false;
+      const inserted = out ? null : await deps.repo.insertRun(tx, {
         id: randomUUID(), player, day: dayId, ranked: live && player.kind === 'member', contentVersion: day.contentVersion,
         state: rules.newState(context), closesAt: dayEndsAt(dayId),
       });
       if (inserted) return respond(inserted, day, await nowMs(tx), tx);
       let row = await deps.repo.lockOwnRun(tx, player, dayId);
-      if (!row) throw staleState();
+      if (!row) throw out ? new NotFoundError('Day not available') : staleState();
       // What the clock settled before the day closed is recorded first, so a run finished in time keeps its rank;
       // what it settled after (the database clock decides, even when this request began before midnight) as practice.
       const at = await nowMs(tx);

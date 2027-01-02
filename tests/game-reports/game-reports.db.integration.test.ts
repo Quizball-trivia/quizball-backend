@@ -16,7 +16,7 @@ const url = process.env.REPORTS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
-const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
+const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { trebleRoomEngine } = await import('../../src/modules/room/games/football-treble/football-treble.room.js');
 const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');

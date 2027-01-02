@@ -224,11 +224,8 @@ export const gridDailyContent = createContentStore(
   { refreshMs: CONTENT_REFRESH_MS, now: () => Date.now(), log: logger },
 );
 
-export const gridDailyService = createGridDailyService({
-  repo: gridDailyRepo,
-  content: () => gridDailyContent.get(),
-  contentStale: () => gridDailyContent.invalidate(),
-  now: () => new Date(),
+/** Where the squares, the judging and the reports come from: the same for the world's board and a country's. */
+export const gridDailyPlay: Omit<GridDailyDeps, 'repo' | 'content' | 'contentStale' | 'now'> = {
   board: (boardId) => footballGridRepo.getBoardView(boardId),
   judge: (input) => footballGridSoloService.judge(input),
   pinJudgeVersion: ({ boardId, runId }) => footballGridJudge.pinForNew(undefined, { boardId, surface: 'daily', cohortKey: runId }),
@@ -236,6 +233,15 @@ export const gridDailyService = createGridDailyService({
   refusal: (input) => footballGridSoloService.refusal(input),
   diagnose: (input) => footballGridSoloService.diagnose(input),
   reports: wordgameReportsService,
+};
+
+/** The world's daily grid. Players go through `gridDaily` (grid-daily.countries.ts), which knows whose board they have. */
+export const worldGridDailyService = createGridDailyService({
+  ...gridDailyPlay,
+  repo: gridDailyRepo,
+  content: () => gridDailyContent.get(),
+  contentStale: () => gridDailyContent.invalidate(),
+  now: () => new Date(),
 });
 
 /** Called once at boot; never blocks startup and never throws. Missing content only means every day answers 404. */

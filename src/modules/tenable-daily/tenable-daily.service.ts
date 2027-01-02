@@ -7,6 +7,8 @@ import { sql } from '../../db/index.js';
 import type { AvatarCustomization } from '../users/avatar-customization.js';
 import { releaseDay } from '../daily/daily.calendar.js';
 import { createDailyContentStore } from '../daily/daily.content.js';
+import { COUNTRY_DAYS, countryScope, whileAlike, WORLD, WORLD_SCOPE } from '../daily/daily.countries.js';
+import { whileDecided } from '../daily/daily.countries.settings.js';
 import { createDailyRunsRepo, type DailyPlayer, type DailyRunRowBase } from '../daily/daily.repo.js';
 import { createDailyService, type BoardsResponse, type LeaderboardResponse as DailyLeaderboardResponse, type RunResponse as DailyRunResponse } from '../daily/daily.service.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
@@ -28,7 +30,7 @@ export interface LeaderboardEntry {
   rank: number; userId: string; username: string; avatarUrl: string | null; avatarCustomization: AvatarCustomization | null;
   country: string | null; tier: string | null; score: number; lives: number;
 }
-interface IndexedDay { day: string; number: number; contentVersion: number; list: TenableList }
+export interface IndexedDay { day: string; number: number; contentVersion: number; list: TenableList }
 type ServedDay = IndexedDay & { directory: Directory };
 
 export type RunResponse = DailyRunResponse<rules.PublicRunState>;
@@ -36,10 +38,19 @@ export type LeaderboardResponse = DailyLeaderboardResponse<LeaderboardEntry>;
 export interface ReviewResponse { day: string; list: TenableList['title']; slots: Array<{ rank: number; name: string; figure: TenableList['slots'][number]['figure'] }> }
 export interface PracticeResponse { days: string[] }
 
-/** The kit's runs repo for tenable_runs / tenable_days; equal scores rank by lives left (fewer misses first). */
-export const tenableDailyRepo = createDailyRunsRepo<rules.RunState, TenableRunRow, LeaderboardEntry, TenableDayRow>(
-  { runs: 'tenable_runs', days: 'tenable_days', payload: 'list', stat: 'lives' }, { statTiebreak: true },
-);
+export const TENABLE_GAME = 'tenable';
+export const TENABLE_RUNS = 'tenable_runs';
+/** The kit's runs repo for the world's days or one country's; equal scores rank by lives left (fewer misses first). */
+export function createTenableRepo(market: string = WORLD) {
+  const repo = createDailyRunsRepo<rules.RunState, TenableRunRow, LeaderboardEntry, TenableDayRow>(
+    { runs: TENABLE_RUNS, days: market === WORLD ? 'tenable_days' : COUNTRY_DAYS, payload: market === WORLD ? 'list' : 'content', stat: 'lives' },
+    { statTiebreak: true, payloadAs: 'list', scope: market === WORLD ? WORLD_SCOPE : countryScope(TENABLE_GAME, market) },
+  );
+  return market === WORLD ? repo : whileDecided(TENABLE_GAME, whileAlike({
+    game: TENABLE_GAME, market, worldDays: 'tenable_days', world: "w.list->>'tier'", own: "d.content->>'tier'",
+  }, repo));
+}
+export const tenableDailyRepo = createTenableRepo();
 
 /** A stored day in serving form; null when the row is malformed (it is then not served). */
 export function indexDay(row: TenableDayRow): IndexedDay | null {
@@ -87,6 +98,7 @@ export interface TenableDailyDeps {
   reports: Pick<typeof wordgameReportsService, 'file'>;
 }
 
+export type TenableService = ReturnType<typeof createTenableDailyService>;
 export function createTenableDailyService(deps: TenableDailyDeps) {
   const core = createDailyService<rules.RunState, TenableRunRow, LeaderboardEntry, ServedDay, rules.PublicRunState>(
     deps,
@@ -185,7 +197,8 @@ export function createTenableDailyService(deps: TenableDailyDeps) {
   };
 }
 
-export const tenableDailyService = createTenableDailyService({
+/** The world's days. Players go through `tenableDailyService` (tenable-daily.countries.ts), which knows whose day they have. */
+export const worldTenableService = createTenableDailyService({
   repo: tenableDailyRepo,
   content: withDirectories(() => tenableDailyContent.get()),
   contentStale: () => tenableDailyContent.invalidate(),

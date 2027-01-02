@@ -197,10 +197,12 @@ const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 const roomsSeen = (maker: Pick<DayMaker, 'rooms'>): string => `(SELECT count(*) || ':' || max(updated_at) FROM public.${maker.rooms.table} WHERE game = $1${maker.rooms.table === 'duel_pool' ? ' AND day_part IS NULL' : ''})`;
 /** What a new day must not repeat, as it is now: the stored days and what the rooms ask, but for rounds they took from past days. */
-export async function seenNow(tx: Db, maker: Pick<DayMaker, 'table' | 'rooms'>): Promise<string> {
+export async function seenNow(tx: Db, maker: Pick<DayMaker, 'table' | 'rooms' | 'countries'>): Promise<string> {
   const [row] = await tx.unsafe<Array<{ seen: string }>>(`
     SELECT md5(concat_ws('|', (SELECT string_agg(day || ':' || content_version, ',' ORDER BY day) FROM public.${maker.table}),
-      ${roomsSeen(maker)})) AS seen`, [maker.rooms.game]);
+      ${roomsSeen(maker)}${maker.countries ? `,
+      -- Nothing as long as no country has a day, so a reading from before there were any is still the same.
+      (SELECT string_agg(market || day || ':' || content_version, ',' ORDER BY market, day) FROM public.daily_country_days WHERE game = '${maker.countries}')` : ''})) AS seen`, [maker.rooms.game]);
   return row!.seen;
 }
 /** Only what the rooms ask. */
@@ -224,8 +226,11 @@ export interface NextStep { store: MadeDay[]; make: { days: string[]; avoid: Set
 export const sayBrought = (tx: Db, maker: Pick<DayMaker, 'label'>, x: Spare, why = `nothing was ready for ${x.day}`) => event(tx, x.repeats ? 'warn' : 'info',
   `${maker.label}: ${why}, so the good day of ${x.from} comes in its place${x.repeats ? '. It shows again what a day near it shows, because no other fits better and the day would be empty' : ''}. A new one is made for ${x.from}`);
 
+/** How a maker stores what the judge let through. With spare days: `spare` and `storeFirst`. Without (the days of a country: a missing one is the world's): `put`, which stores the days that passed and says which it stored, for it can still refuse one; the reading notes no day that is not there. */
+export type Storing = { spare?: (days: readonly string[], empty: boolean) => Promise<Spare[]>; storeFirst?: (rows: readonly MadeDay[]) => Promise<void>; put?: undefined } | { put: (rows: MadeDay[]) => Promise<string[]>; spare?: undefined; storeFirst?: undefined };
+
 /** Closes the reading that has its answer, or that never got one. Runs under the game's own lock. */
-export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string, spare: (days: readonly string[], empty: boolean) => Promise<Spare[]> = async () => [], storeFirst: (rows: readonly MadeDay[]) => Promise<void> = async () => undefined): Promise<NextStep> {
+export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: readonly string[], today: string, { spare = async () => [], storeFirst = async () => undefined, put }: Storing = {}): Promise<NextStep> {
   const open = await openReading(tx, game);
   if (!open) {
     const [lately] = await tx<Array<{ n: number; rests: boolean }>>`
@@ -263,7 +268,7 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
   const tired = (m: { day: string }) => isNear(m.day, today) && (tries.get(m.day)?.n ?? 0) + 1 >= PATIENCE && [...said.let, ...said.again].some((f) => f.day === m.day);
   // Players stand before nothing today, then tomorrow: these come first. A day that could keep one weak puzzle is not empty.
   const empty = missing.filter((day) => day <= addDays(today, 1) && !good.store.some((x) => x.day === day)).sort();
-  const lacking = changed ? [] : [...empty, ...wanted.filter((m) => tired(m) && !empty.includes(m.day)).map((m) => m.day).sort()];
+  const lacking = changed || put ? [] : [...empty, ...wanted.filter((m) => tired(m) && !empty.includes(m.day)).map((m) => m.day).sort()];
   // What this reading stores stands already when a spare day looks at its new neighbours. That includes a weak one no spare day
   // comes for, which is known only once they were looked for: then they are chosen again, beside it.
   const first = new Set(lacking.length ? good.store.filter((x) => !lacking.includes(x.day)).map((x) => x.day) : []);
@@ -280,12 +285,18 @@ export async function nextStep(tx: Db, game: string, maker: DayMaker, missing: r
     for (const day of stay) first.add(day);
   }
   const came = new Set(spares.map((x) => x.day));
-  const alone = changed ? [] : wanted.filter((m) => tired(m) && !came.has(m.day) && said.again.some((f) => f.day === m.day));
-  const { store, let: kept, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] }
+  const alone = changed || put ? [] : wanted.filter((m) => tired(m) && !came.has(m.day) && said.again.some((f) => f.day === m.day));
+  const { store: passed, let: let_, again } = changed ? { store: [], let: [], again: [...said.again, ...said.let] }
     : { store: good.store.filter((x) => !came.has(x.day)), let: good.let.filter((f) => !came.has(f.day)), again: [...good.again, ...good.let.filter((f) => came.has(f.day))] };
-  await close(tx, open, 'done', { stored: store.map((s) => s.day), kept, again, ...(changed && { changed }), ...(spares.length && { spares }) }, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
+  const result = { stored: passed.map((s) => s.day), kept: let_, again, ...(changed && { changed }), ...(spares.length && { spares }) };
+  await close(tx, open, 'done', result, null, new Set(changed ? wanted.map((m) => m.day) : again.map((a) => a.day)));
+  // After it is closed: whether a country has enough left is counted without what this very reading turned down.
+  const there = new Set(put && passed.length ? await put(passed.map((s) => s.row)) : result.stored);
+  const [store, kept, refused] = [passed.filter((s) => there.has(s.day)), let_.filter((f) => there.has(f.day)), passed.length - there.size];
+  if (refused) await tx`UPDATE harness.day_readings SET result = ${tx.json({ ...result, stored: store.map((s) => s.day), kept } as never)} WHERE id = ${open.id}`;
   const back = new Set(again.map((a) => a.day)).size;
   if (spoilt.size) await event(tx, 'info', `${maker.label}: what ${count(spoilt.size, 'day')} held was corrected or taken out while the Day Judge was reading, so ${spoilt.size === 1 ? 'it is' : 'they are'} made again`);
+  if (refused) await event(tx, 'info', `${maker.label}: ${count(refused, 'day')} the Day Judge let through could not be stored any more`);
   if (changed && wanted.length) await event(tx, 'info', `${maker.label}: days or room questions were added while the Day Judge was reading, so ${count(wanted.length, 'day')} ${wanted.length === 1 ? 'is' : 'are'} put together again`);
   else if (back) await event(tx, 'info', `${maker.label}: the Day Judge read ${count(wanted.length, 'day')} and sent ${back} back (${count(again.filter((a) => !a.doubt).length, 'weak puzzle')}, ${again.filter((a) => a.doubt).length} that looked untrue)`);
   for (const x of spares) await sayBrought(tx, maker, x, wanted.some((m) => m.day === x.day && tired(m)) ? `${x.day} was sent back ${PATIENCE} times or more` : undefined);

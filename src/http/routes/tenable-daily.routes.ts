@@ -1,6 +1,7 @@
 import { guestSessionRequired } from '../../modules/daily/daily.errors.js';
 import { sayRequestSchema, tenableDailyController } from '../../modules/tenable-daily/tenable-daily.controller.js';
-import { dayQuerySchema, moveSchema, nameReportSchema, reviewQuerySchema, startSchema } from '../../modules/wordgame-daily/wordgame-daily.shared.js';
+import { dayQuerySchema, reviewQuerySchema, startSchema } from '../../modules/wordgame-daily/wordgame-daily.countries.schemas.js';
+import { moveSchema, nameReportSchema } from '../../modules/wordgame-daily/wordgame-daily.shared.js';
 import { createDailyGameRouter } from './daily-game.router.js';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';

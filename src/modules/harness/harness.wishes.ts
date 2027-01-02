@@ -13,6 +13,7 @@ import { countriesOn, GRID_DAILY, releaseGridWish, roomOf } from './harness.days
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
 import { isAboutPlace, standingOf, usedLists } from './harness.days.top10.js';
 import type { CreateWishBody } from './harness.schemas.js';
+import type { Places } from './harness.places.js';
 import { PLACES, type Place } from './harness.wishes.days.js';
 
 // HQ → Content → Games → Ask for content. A person says what they want, for which game and which country, and the maker
@@ -132,6 +133,8 @@ export interface Asked {
   held: number;
   /** How many of its days are like any other: too little about the country was left. */
   plain: number;
+  /** Questions only: where the `ready` ones are. */
+  places?: Places;
   status: CountryOrder['status']; by: string | null; at: string;
 }
 interface WishRow { id: string; game: string; market: string | null; about: string; amount: number; state: 'open' | 'cancelled'; by: string; at: Date }
@@ -195,7 +198,7 @@ async function wishesAsked(rows: readonly WishRow[]): Promise<Asked[]> {
 }
 const orderAsked = (o: CountryOrder & { market: string | null }): Asked => ({
   id: o.id, kind: 'questions', game: o.game === 'kick-off' ? 'zone-match' : o.game, market: o.market, about: o.about, category: o.category, unit: ['question', 'questions'],
-  wanted: o.wanted, made: o.made, ready: o.live, out: o.out, days: [], held: 0, plain: 0, status: o.status, by: o.by, at: o.at,
+  wanted: o.wanted, made: o.made, ready: o.live, places: o.places, out: o.out, days: [], held: 0, plain: 0, status: o.status, by: o.by, at: o.at,
 });
 
 /** What the `days.*` settings say: whether HQ stores a game's days, and how many it keeps ready. */

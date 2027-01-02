@@ -19,6 +19,14 @@ export interface FootballGridBoardPlayer {
   nameRu: string | null;
   nameEl: string | null; nameAr?: string | null;
   imageUrl: string | null;
+  /** Right when typed, but not one to show: see football-grid-nations.ts. */
+  unshown?: boolean;
+}
+
+/** Of a square's footballers those one shows, best known first; all of them where there is nobody else. */
+export function shownOnes<T extends { unshown?: boolean }>(players: readonly T[]): readonly T[] {
+  const shown = players.filter((player) => !player.unshown);
+  return shown.length > 0 ? shown : players;
 }
 
 export interface FootballGridOption {
@@ -139,7 +147,7 @@ export function buildFootballGridOptions(input: {
   const random = seededRandom(input.seed, input.secret ?? footballGridSecret());
   const cell = input.players.get(input.cellIndex) ?? [];
   const validIds = new Set(cell.map((player) => player.playerId));
-  const correctPool = cell.filter((player) => !input.usedPlayerIds.has(player.playerId)).slice(0, CORRECT_POOL_SIZE);
+  const correctPool = shownOnes(cell.filter((player) => !input.usedPlayerIds.has(player.playerId))).slice(0, CORRECT_POOL_SIZE);
   if (correctPool.length === 0) return null;
   const correct = correctPool[Math.floor(random() * correctPool.length)];
 

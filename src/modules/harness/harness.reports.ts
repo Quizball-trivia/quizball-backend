@@ -370,10 +370,12 @@ async function tick(): Promise<void> {
       await round.run('Editor inbox not counted', async () => (await import('./harness.evidence.js')).inbox());
       await round.run('Question costs not counted', async () => (await import('./harness.maker-costs.js')).makerCosts.runDue());
       await round.run('Which questions of the countries are ready was not looked at', async () => (await import('./harness.home-checks.js')).homeChecks.runDue());
+      await round.run('The days left of the countries’ own questions were not counted', async () => (await import('./harness.home-days.js')).homeDays.runDue());
       // Paused means the agents do nothing.
       const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
       if (!settings || settings.paused) return;
       // Each step is caught on its own: one that cannot run must not stop the ones after it.
+      await round.run('The refill of the countries’ own questions did not look', async () => (await import('./harness.refill.js')).refill.runDue());
       await round.run('Reports not started', async () => reports.runDue());
       // The weekly ideas round rides the same clock. Imported here, not at the top: the ideas module reads this one.
       await round.run('Ideas round not started', async () => (await import('./harness.ideas.js')).ideas.runDue());
@@ -382,6 +384,7 @@ async function tick(): Promise<void> {
       await round.run('Connections rooms not refilled', async () => (await import('./harness.connections-rooms.js')).refillConnections());
       // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
       await round.run('Drawn days round not started', async () => (await import('./harness.days.drawn.js')).drawnDays.runDue());
+      await round.run('The countries’ Tic Tac Toe boards were not counted', async () => (await import('./harness.country-boards.js')).countryBoards.runDue());
       // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
       await round.run('Stored days not looked at for old mistakes', async () => (await import('./harness.days.hurt.js')).hurtDays.runDue());
       await round.run('Tic Tac Toe boards not read', async () => (await import('./harness.grid-judge.js')).gridJudgeRound());
@@ -433,7 +436,7 @@ function scheduleDailyLabels(): void {
   const day = 86_400_000;
   midnight = setTimeout(async () => {
     scheduleDailyLabels();
-    for (const game of ['statSniper', 'missingXi'] as const) {
+    for (const game of ['statSniper', 'missingXi', 'careerPath'] as const) {
       if (Date.now() % day >= 60_000) return;
       try { await (await import('./harness.labels.js')).learnDaily(game); }
       catch (err) { logger.warn({ err, game }, 'Daily levels not updated'); }

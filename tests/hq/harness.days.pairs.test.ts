@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { listsOf, RELEASE, text, universe } from './daily-makers.fixtures.js';
 
-const { EASY_REST_DAYS, measured, PAIR_REST_DAYS, pairClubs, pairOptions, pairsDay, pickPairs, restOf } = await import('../../src/modules/harness/harness.days.pairs.js');
+const { EASY_REST_DAYS, measured, onTheirPages, PAIR_REST_DAYS, pairClubs, pairOptions, pairsDay, pickPairs, restOf } = await import('../../src/modules/harness/harness.days.pairs.js');
 const { sharedPlayerPackSchema } = await import('../../src/modules/room/games/shared-player/shared-player.engine.js');
 const { clubPairKey } = await import('../../src/modules/wordgame-daily/wordgame-daily.seed.js');
 
@@ -118,6 +118,19 @@ describe('Played for Both days', () => {
     expect(new Set(row.content.pairs.map((p, i) => p.a.key === picked[i]!.a.key)).size).toBe(2);
     const [first] = pairsDay('2027-03-01', RELEASE, [...picked.slice(3, 4), ...picked.filter((_, i) => i !== 3)], counts).content.pairs;
     expect(first).toEqual(row.content.pairs[3]);
+  });
+});
+
+describe('who counts for a club', () => {
+  const known = new Map([...fame, ['star', 90]]);
+  const club = { ...clubs[0]!, names: ['moon rovers'], players: new Set(['played', 'bench', 'star', 'unread']), disputed: new Set<string>() };
+  const stay = (name: string, games: number) => [{ name, games, now: false, from: 2001, to: 2003, loan: false }];
+
+  it('counts a footballer for a club only when his own page has games for him there', () => {
+    const [out] = onTheirPages([club], new Map([['played', stay('moon rovers', 12)], ['bench', stay('moon rovers', 0)], ['star', stay('comet city', 200)]]), known);
+    expect([...out!.players]).toEqual(['played']);
+    // A famous man the list has and his page has not.
+    expect([...out!.disputed]).toEqual(['star']);
   });
 });
 

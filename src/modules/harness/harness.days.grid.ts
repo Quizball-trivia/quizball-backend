@@ -158,12 +158,12 @@ export async function roomOf(tx: Db, themes: readonly string[]): Promise<Map<str
  * board is used for two days, the world's or a country's, whatever release it is in, and a board someone is playing online right
  * now is not made public under them.
  */
-export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }: { theme: string; minScore: number; limit: number; dealable?: boolean }): Promise<Array<{ id: string; checksum: string }>> {
+export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false, easiest = false }: { theme: string; minScore: number; limit: number; dealable?: boolean; /** The board players get furthest on comes first. */ easiest?: boolean }): Promise<Array<{ id: string; checksum: string }>> {
   return tx<Array<{ id: string; checksum: string }>>`
     SELECT pool.id, pool.checksum
       FROM (
         SELECT DISTINCT ON (b.canonical_checksum)
-               b.id, b.canonical_checksum AS checksum, (d.basis = 'measured') AS measured, b.familiarity_score
+               b.id, b.canonical_checksum AS checksum, (d.basis = 'measured') AS measured, b.familiarity_score, d.score
           FROM football_grid_boards b
           JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
           JOIN football_grid_board_difficulty d ON d.board_id = b.id
@@ -185,7 +185,7 @@ export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }:
            ${dealable ? tx`AND ${DEALABLE(tx)}` : tx``}
          ORDER BY b.canonical_checksum, (d.basis = 'measured') DESC, b.familiarity_score DESC, md5(b.id::text)
       ) pool
-     ORDER BY pool.measured DESC, pool.familiarity_score DESC, md5(pool.id::text)
+     ORDER BY ${easiest ? tx`pool.score DESC,` : tx``} pool.measured DESC, pool.familiarity_score DESC, md5(pool.id::text)
      LIMIT ${limit}`;
 }
 
@@ -194,7 +194,12 @@ export interface ShownClues { day: string; clues: readonly string[] }
 /** So many clues at most are the same as on either of the two boards before, and the two after. */
 const MOST_SHARED = 3;
 const NEIGHBOURS = 2;
-/** In any so many days no clue stands on more than a third of the boards, from so many boards on: of two or three a third says nothing. */
+/** On so many days running at most the same clue stands. */
+const MOST_RUNNING = 2;
+/**
+ * In any so many days no clue stands on more than a third of the days, from so many boards on: of two or three a third says nothing.
+ * Days, not boards: between two boards of a country with few clues of its own the world's boards stand, and its players see those.
+ */
 const WINDOW = 30;
 const THIRD_FROM = 6;
 /** Pure: whether a board with these clues goes between the days that have one already. */
@@ -203,13 +208,17 @@ export function variedEnough(day: string, clues: readonly string[], shown: reado
   const others = shown.filter((s) => s.day !== day).sort((a, b) => (a.day < b.day ? -1 : 1));
   const near = [...others.filter((s) => s.day < day).slice(-NEIGHBOURS), ...others.filter((s) => s.day > day).slice(0, NEIGHBOURS)];
   if (near.some((s) => new Set(s.clues.filter((c) => own.has(c))).size > MOST_SHARED)) return false;
+  const has = (c: string, on: string) => others.some((s) => s.day === on && s.clues.includes(c));
+  const running = (c: string) => { let n = 1; for (const step of [-1, 1]) for (let d = addDays(day, step); n <= MOST_RUNNING && has(c, d); d = addDays(d, step)) n += 1; return n; };
+  if ([...own].some((c) => running(c) > MOST_RUNNING)) return false;
   // Every span it stands in that ends with a day that has a board: the days after the last one are not known yet.
   const ends = [day, ...others.map((s) => s.day).filter((d) => d > day && d < addDays(day, WINDOW))];
   return ends.every((end) => {
     const inside = others.filter((s) => s.day <= end && s.day > addDays(end, -WINDOW));
     const boards = inside.length + 1;
     if (boards < THIRD_FROM) return true;
-    const most = Math.ceil(boards / 3);
+    const first = inside.reduce((min, s) => (s.day < min ? s.day : min), day);
+    const most = Math.ceil(((Date.parse(end) - Date.parse(first)) / 86_400_000 + 1) / 3);
     return [...own].every((c) => inside.filter((s) => s.clues.includes(c)).length + 1 <= most);
   });
 }

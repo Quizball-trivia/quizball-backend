@@ -48,5 +48,20 @@ const names: Record<string, Partial<Record<'es' | 'ka' | 'tr', string>>> = {
   "Zanzibar": { "es": "Zanzíbar", "ka": "ზანზიბარი", "tr": "Zanzibar" }
 };
 
+/** Opponents of stored score lines whose Spanish name is the English one, so such a line is no missing translation. A name that is not here is still said in HQ. */
+const SAME_IN_SPANISH = [
+  'Albania', 'Alderney', 'Andorra', 'Angola', 'Argentina', 'Armenia', 'Aruba', 'Australia', 'Austria', 'Bahamas', 'Barbados', 'Bolivia', 'Bonaire',
+  'Bulgaria', 'Burkina Faso', 'Burundi', 'Chad', 'Chile', 'China', 'Colombia', 'Congo', 'Costa Rica', 'Cuba', 'Dahomey', 'Dominica', 'Ecuador',
+  'El Salvador', 'Ellan Vannin', 'Estonia', 'Frøya', 'Gambia', 'Georgia', 'Ghana', 'Gibraltar', 'Gotland', 'Guam', 'Guatemala', 'Guinea', 'Guyana',
+  'Hitra', 'Honduras', 'Hong Kong', 'India', 'Indonesia', 'Israel', 'Jamaica', 'Jersey', 'Kiribati', 'Kosovo', 'Kuwait', 'Laos', 'Liberia',
+  'Liechtenstein', 'Macedonia', 'Madagascar', 'Malaya', 'Mali', 'Malta', 'Mauritania', 'Micronesia', 'Mongolia', 'Montenegro', 'Montserrat',
+  'Mozambique', 'Namibia', 'Nepal', 'Nicaragua', 'Nigeria', 'Occitania', 'Paraguay', 'Portugal', 'Puerto Rico', 'Samoa', 'San Marino', 'Sark',
+  'Senegal', 'Serbia', 'Seychelles', 'Sint Maarten', 'Somalia', 'Sri Lanka', 'Sápmi', 'Tanzania', 'Timor-Leste', 'Togo', 'Tonga', 'Tuvalu', 'Uganda',
+  'Uruguay', 'Vanuatu', 'Venezuela', 'Vietnam', 'Yemen', 'Ynys Môn', 'Yugoslavia', 'Zambia',
+] as const;
+
 export const opponents = (locale: 'es' | 'ka' | 'tr') =>
-  Object.fromEntries(Object.entries(names).flatMap(([en, labels]) => labels[locale] ? [[en, labels[locale]]] : []));
+  Object.fromEntries([
+    ...(locale === 'es' ? SAME_IN_SPANISH.map((name) => [name, name]) : []),
+    ...Object.entries(names).flatMap(([en, labels]) => labels[locale] ? [[en, labels[locale]]] : []),
+  ]);

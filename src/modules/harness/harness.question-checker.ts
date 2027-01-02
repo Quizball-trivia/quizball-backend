@@ -573,6 +573,34 @@ export const questionChecker = {
     this.forget();
     return now;
   },
+  /**
+   * A person leaves out a question the checkers took off and nobody could repair: it is no longer theirs to decide, nothing
+   * mends it again, and it leaves the list of what waits for a person. It stays out, as a removal by that person, so the undo
+   * of a removal (takeBack) brings it back exactly as it went, with its copies.
+   */
+  async leaveOut(id: string, by: string): Promise<ByHand> {
+    const name = by.trim().slice(0, 120) || 'HQ';
+    const now = await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await lockBank(tx);
+      const [w] = await tx<Array<{ off_reason: string | null }>>`SELECT w.off_reason FROM harness.question_watch w JOIN questions q ON q.id = w.question_id
+        WHERE w.question_id = ${id}::uuid AND w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived' FOR UPDATE OF w`;
+      if (!w) throw new ConflictError('The Question Checker has not taken this question off, or a person decided on it already');
+      await closeRepair(tx, id, `${name} left the question out`);
+      await tx`UPDATE harness.question_watch w SET off_by = ${name}::text, off_reason = left(concat_ws(' · ', w.off_reason, ${`Left out by ${name}`}::text), 500),
+        off_with = coalesce(w.off_with, '{}'::jsonb) || jsonb_build_object('pending', '[]'::jsonb, 'logged', '[]'::jsonb, 'rows', jsonb_build_object(
+          'question', (SELECT xmin::text FROM questions WHERE id = w.question_id), 'payload', (SELECT xmin::text FROM question_payloads WHERE question_id = w.question_id),
+          'waiting', '{}'::jsonb,
+          'copies', (SELECT coalesce(jsonb_object_agg(item_id, xmin::text), '{}') FROM room_pool WHERE game = 'zone_match' AND item_id IN (SELECT jsonb_array_elements_text(coalesce(w.off_with->'pool', '[]')))),
+          'partner', (SELECT coalesce(jsonb_object_agg(partner_slug || '/' || game_id, xmin::text), '{}') FROM partner_content_pool g
+                       WHERE g.question_id = w.question_id AND coalesce(w.off_with->'partner', '[]') @> jsonb_build_array(jsonb_build_array(g.partner_slug, g.game_id)))))
+        WHERE w.question_id = ${id}::uuid`;
+      await say(tx, 'info', `${name} left question ${id} out of the games`);
+      return byHand(tx, id);
+    }) as ByHand;
+    this.forget();
+    return now;
+  },
   /** The undo of exactly that removal: what somebody wrote since stays as they left it. It says nothing about whether the question is right. */
   async takeBack(id: string, removedAt: string, by: string): Promise<{ id: string; left: string | null }> {
     const left = await sql.begin(async (t) => {

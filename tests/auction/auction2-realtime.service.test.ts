@@ -1484,7 +1484,8 @@ describe('auction 2.0 realtime', () => {
     const after = store.states.get(started.matchId) as Auction2MatchState;
     const settled = after.currentLot?.lotId === lot.lotId ? after.currentLot : after.completedLots.find((entry) => entry.lotId === lot.lotId)!;
     expect(settled.outSeatIds).toContain('seat-human-2');
-    expect(Date.now()).toBeLessThanOrEqual(Date.parse(lot.startedAt) + 1_500);
+    // (Up to 20 ms more when another manager acts just before: the fold is then set again, never for less than 20 ms ahead.)
+    expect(Date.now()).toBeLessThanOrEqual(Date.parse(lot.startedAt) + 1_520);
 
     // Back: the table is told, and nothing folds for him any more.
     connected.set('u2', [b.raw]);

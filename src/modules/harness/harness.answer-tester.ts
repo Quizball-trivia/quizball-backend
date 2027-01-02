@@ -1,11 +1,15 @@
 import { z } from 'zod';
-import { AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
+import { AppError, AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { hqService } from '../hq/hq.service.js';
 import { ADDS, answerAdds, type Change } from './harness.answer-adds.js';
-import { recheckFinds } from './harness.answer-rechecks.js';
+import { recheckFinds, snapshot } from './harness.answer-rechecks.js';
+import { askOf } from '../sky-shot/sky-shot.library.js';
+import { skyShotHq } from '../sky-shot/sky-shot.questions.js';
+import { skyShotContent } from '../sky-shot/sky-shot.service.js';
 import { TRIAL_GAMES } from './harness.answer-trial.games.js';
 import { trialToday, tryOn, type AnswerKind, type Trial, type TrialGame, type TrialQuestion } from './harness.answer-trial.js';
 
@@ -42,6 +46,14 @@ const LOAD = 6;
 const WEIGHT: Record<AnswerKind, number> = { one: 1, closed: 3, many: 3 };
 /** A question is not asked again for so long. */
 const AGAIN_DAYS = 120;
+/**
+ * Longshot, in the Monday show and every day: its questions are each played once, so every one of the coming week has to
+ * be tried before it is. They go first from midnight on, the show before the daily one, one hunt at a time and so many a
+ * day for both; the second place is the other games'.
+ */
+const EVERY_ONE: readonly string[] = ['monday-show', 'sky-shot'];
+const EVERY_ONE_DAYS = 7;
+const EVERY_ONE_HUNTS = 6;
 const GIVE_UP_HOURS = 8;
 const LOOKED_AT = 60;
 const MOST_CHECKED = 40;
@@ -114,7 +126,7 @@ export function nextGames(games: readonly string[], last: ReadonlyMap<string, Da
 
 const hourInTbilisi = (now: Date) => (now.getUTCHours() + 4) % 24;
 const midnightInTbilisi = (now: Date) => new Date(Date.parse(`${trialToday(now)}T00:00:00+04:00`));
-const policy = async <T>(name: 'on' | 'add' | 'add_per_day' | 'recheck', fallback: T): Promise<T> =>
+const policy = async <T>(name: 'on' | 'add' | 'add_per_day' | 'recheck' | 'facts', fallback: T): Promise<T> =>
   (await sql<Array<{ value: T }>>`SELECT value FROM harness.policies WHERE key = ${`answer_tester.${name}`}`)[0]?.value ?? fallback;
 const say = (db: Db, message: string, level: 'info' | 'warn' = 'info') => db`INSERT INTO harness.events (type, level, message) VALUES ('answer_tester', ${level}, ${message.slice(0, 1000)})`;
 const gameOf = (id: string): TrialGame | undefined => TRIAL_GAMES.find((g) => g.id === id);
@@ -125,19 +137,23 @@ async function openAsked(game: TrialGame | undefined, id: string, title: string)
   return question && question.day !== null && question.title.slice(0, 300) !== title ? null : question;
 }
 
-/** The next questions of a game: the coming days first, then any it was not asked lately. */
-async function pick(game: TrialGame, now: Date): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
-  const tomorrow = trialToday(new Date(now.getTime() + 86_400_000));
-  const titles = await game.list({ from: tomorrow, limit: LOOKED_AT, any: true });
+/** A day's question is known by its place and its words: days change places, and another question may stand there by now. */
+const askedKey = (q: { id: string; day: string | null; title: string }) => (q.day === null ? q.id : `${q.id} ${q.title.slice(0, 300)}`);
+/** The next questions of a game: the coming days first, then any it was not asked lately. `within`: only those of so many days. */
+async function pick(game: TrialGame, now: Date, within?: number): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
+  // A day's game begins at 07:00 in Georgia: until then the day that is to come is still to come.
+  const tomorrow = game.evening ? trialToday(now) : addDays(releaseDay(now), 1);
+  const last = within === undefined ? null : addDays(tomorrow, game.evening ? within : within - 1);
+  const titles = (await game.list({ from: tomorrow, limit: LOOKED_AT, any: true })).filter((t) => last === null || (t.day !== null && t.day <= last));
   if (titles.length === 0) return [];
-  const known = new Set((await sql<Array<{ id: string }>>`
-    SELECT DISTINCT q ->> 'id' AS id FROM harness.answer_hunts, jsonb_array_elements(questions) q
-     WHERE game = ${game.id} AND step <> 'failed' AND created_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => r.id));
+  const known = new Set((await sql<Array<{ id: string; day: string | null; title: string }>>`
+    SELECT DISTINCT q ->> 'id' AS id, q ->> 'day' AS day, q ->> 'title' AS title FROM harness.answer_hunts, jsonb_array_elements(questions) q
+     WHERE game = ${game.id} AND step <> 'failed' AND created_at > now() - make_interval(days => ${AGAIN_DAYS})`).map(askedKey));
   const out: Array<{ asked: Asked; open: TrialQuestion }> = [];
   let load = 0;
   for (const t of titles) {
     if (load >= LOAD || (t.day !== null && t.day < tomorrow)) continue;
-    if (known.has(t.id)) continue;
+    if (known.has(askedKey(t))) continue;
     const open = await game.open(t.id);
     if (!open?.ask || load + WEIGHT[open.kind] > LOAD) continue;
     load += WEIGHT[open.kind];
@@ -150,22 +166,31 @@ async function start(now: Date): Promise<string | null> {
   if (!(await policy('on', false))) return null;
   const hour = hourInTbilisi(now);
   if (hour < HOURS.from || hour >= HOURS.until) return null;
-  const rows = await sql<Array<{ game: string; last: Date; open: boolean }>>`
-    SELECT game, max(created_at) AS last, bool_or(step IN ('hunt', 'check')) AS open FROM harness.answer_hunts GROUP BY game`;
+  const midnight = midnightInTbilisi(now);
+  const rows = await sql<Array<{ game: string; last: Date; open: boolean; today: number }>>`
+    SELECT game, max(created_at) AS last, bool_or(step IN ('hunt', 'check')) AS open, (count(*) FILTER (WHERE created_at >= ${midnight} AND questions <> '[]'::jsonb))::int AS today FROM harness.answer_hunts GROUP BY game`;
   if (rows.filter((r) => r.open).length >= AT_ONCE) return null;
   const [{ active }] = await sql<Array<{ active: number }>>`SELECT count(*)::int AS active FROM harness.agents WHERE slug IN (${HUNTER}, ${CHECKER}) AND status = 'active'`;
   if (active < 2) return null;
   const last = new Map(rows.map((r) => [r.game, r.last]));
-  for (const id of nextGames(TRIAL_GAMES.map((g) => g.id), last, midnightInTbilisi(now))) {
+  const theirs = rows.filter((r) => EVERY_ONE.includes(r.game));
+  const first = theirs.some((r) => r.open) || theirs.reduce((t, r) => t + r.today, 0) >= EVERY_ONE_HUNTS ? [] : EVERY_ONE.filter((id) => gameOf(id));
+  const others = nextGames(TRIAL_GAMES.map((g) => g.id).filter((id) => first.length > 0 || !EVERY_ONE.includes(id)), last, midnight);
+  for (const { id, more } of [...first.map((g) => ({ id: g, more: true })), ...others.map((g) => ({ id: g, more: false }))]) {
     const game = gameOf(id)!;
-    const questions = await pick(game, now).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
-    // Tried again at the next round; the next game has its turn now.
-    if (!questions) continue;
+    const questions = await pick(game, now, more ? EVERY_ONE_DAYS : undefined).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
+    // Tried again at the next round, or all tried; the next game has its turn now.
+    if (!questions || (more && questions.length === 0)) continue;
+    const counted = more ? [...EVERY_ONE] : [id];
+    const most = more ? EVERY_ONE_HUNTS : 1;
     const number = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_hunt'))`;
       // Another server may have been first.
-      const [busy] = await tx<Array<{ yes: boolean }>>`SELECT (count(*) >= ${AT_ONCE} OR bool_or(game = ${id})) AS yes FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ${id} AND created_at >= ${midnightInTbilisi(now)})`;
+      const [busy] = await tx<Array<{ yes: boolean }>>`
+        SELECT (count(*) FILTER (WHERE step IN ('hunt', 'check')) >= ${AT_ONCE} OR coalesce(bool_or(game = ANY(${counted}::text[]) AND step IN ('hunt', 'check')), false)
+                OR count(*) FILTER (WHERE game = ANY(${counted}::text[]) AND created_at >= ${midnight} AND (${!more} OR questions <> '[]'::jsonb)) >= ${most}) AS yes
+          FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ANY(${counted}::text[]) AND created_at >= ${midnight})`;
       if (busy!.yes) return null;
       // Nothing it was not asked lately: that is its turn for today, on every server.
       if (questions.length === 0) return void (await tx`INSERT INTO harness.answer_hunts (game, step, questions, result, finished_at) VALUES (${id}, 'done', '[]', ${tx.json({ answers: 0, accepted: 0, refused: 0, right: 0, added: 0 })}, now())`);
@@ -271,6 +296,8 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
 
 interface Findable { id: string; game: string; question_id: string; question: string; answer: string; forms: string[]; source: string | null; state: FindState }
 const FULL = 'The most a day was reached: it is added tomorrow.';
+/** Nothing is written into the pack of a show by itself. */
+const BY_HAND = 'For the Monday show: what is found for it is loaded by hand, until 17:00 on its day.';
 const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has begun, or Sky Shot holds a verdict on it already. That one is changed on the Sky Shot page.' : 'Not added: this game keeps no list for it, it is there already, or the day has begun.');
 
 /** Takes an added answer out of its game, and records it, in one transaction; also when somebody has taken it out already. False: it is still in, and still recorded as in. */
@@ -294,6 +321,7 @@ const addsLock = async (tx: Db) => { await tx`SET LOCAL lock_timeout = '5s'`; aw
  * whatever is in a game can be taken out in HQ. `perDay`: only while fewer than that were added today.
  */
 async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number): Promise<{ added: boolean; note: string }> {
+  if (find.game === 'monday-show') return { added: false, note: BY_HAND };
   let change: Change | string;
   try {
     const question = await openAsked(gameOf(find.game), find.question_id, find.question);
@@ -382,6 +410,76 @@ async function addLeftOver(): Promise<void> {
   }
 }
 
+/** New answers a day that go into Longshot without a person. */
+const MOST_FACTS = 40;
+/** How rare a new answer is when nobody has said: in the middle, as for one the live check takes. */
+const NEW_TIER = 2;
+/** What failed for now is tried again after so long, and so many times. */
+const LATER_HOURS = 1;
+const TRIES = 5;
+interface Fact extends Findable { cause: string; checked_by: string; model: string; judged: string; batch: string; failed: number }
+/**
+ * A new answer of a coming Longshot goes into the list without a person when one maker found it and read it on a page where
+ * our code found the sentence, and the other maker calls it right too, in a batch where it said no to the answer that is
+ * wrong for ever. It goes in under its one name, in every language; other spellings go the way of spellings. HQ takes it
+ * out again like every other (owner, 2 January 2027; Longshot only).
+ */
+async function addFacts(now: Date): Promise<void> {
+  for (const key of ['on', 'add', 'recheck', 'facts'] as const) if (!(await policy(key, false))) return;
+  const rows = await sql<Fact[]>`
+    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, f.cause, h.checked_by, f.recheck->>'model' AS model, f.recheck->>'snapshot' AS judged,
+           f.recheck->>'batch' AS batch, coalesce((f.recheck->>'failed')::int, 0) AS failed
+      FROM harness.answer_finds f JOIN harness.answer_hunts h ON h.id = f.hunt_id
+     WHERE f.game = 'sky-shot' AND f.state = 'waiting' AND f.state_by IS NULL AND f.cause <> 'spelling' AND f.verdict = 'right' AND f.proved AND f.source IS NOT NULL AND f.quote IS NOT NULL
+       AND h.checked_by LIKE 'claude-%' AND f.recheck->>'result' = 'proof' AND f.recheck->>'model' LIKE 'gpt-%' AND f.recheck->'planted' = 'true'::jsonb
+       AND f.day > ${releaseDay(now)}::date AND f.note NOT LIKE 'Not added:%' AND coalesce((f.recheck->>'again')::timestamptz, ${now}) <= ${now}
+     ORDER BY f.day, f.created_at, f.id LIMIT ${MOST_FACTS}`;
+  for (const fact of rows) {
+    const out = await putFact(fact).catch((err: unknown) => {
+      logger.warn({ err, find: fact.id }, 'Answer Tester: a new answer could not be added');
+      // What the question's own rules refuse stays refused; a busy database does not.
+      return err instanceof AppError || err instanceof z.ZodError ? { no: 'the day has begun, or the question would break its own rules with it' } : { later: 'It could not be added now.' };
+    });
+    if (out === null) continue;
+    if ('stop' in out) return;
+    const last = 'later' in out && fact.failed + 1 >= TRIES;
+    const note = 'no' in out ? `Not added: ${out.no}.` : last ? `Not added: it was tried ${TRIES} times. ${out.later}` : out.later;
+    await sql`
+      UPDATE harness.answer_finds SET note = ${note}, recheck = recheck || jsonb_build_object('failed', ${fact.failed + 1}::int, 'again', ${new Date(now.getTime() + LATER_HOURS * 3_600_000).toISOString()}::text)
+       WHERE id = ${fact.id} AND state = 'waiting' AND state_by IS NULL`;
+  }
+}
+
+/** Null: it is in, or somebody decided it. `no`: never again. `later`: not now. `stop`: switched off, or the day's most is reached. */
+async function putFact(fact: Fact): Promise<{ no: string } | { later: string } | { stop: true } | null> {
+  const [, day, kick] = /^(\d{4}-\d{2}-\d{2}):(\d+)$/.exec(fact.question_id) ?? [];
+  const prompt = day ? (await skyShotContent.get()).get(day)?.prompts[Number(kick)] : undefined;
+  // What was judged: the same find, and the whole question with its rule.
+  const same = (q: Parameters<typeof askOf>[0]) => snapshot(fact, askOf(q)) === fact.judged;
+  if (!prompt || !same(prompt)) return { no: 'the question is not the one that was judged any more' };
+  // Written before anything is locked.
+  const names = await skyShotHq.names(prompt, fact.answer);
+  if (!names) return { later: 'Its name could not be written in every language.' };
+  const out = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await addsLock(tx);
+    const [on] = await tx<Array<{ all: boolean }>>`SELECT count(*) = 4 AS all FROM harness.policies WHERE key = ANY(${['on', 'add', 'recheck', 'facts'].map((k) => `answer_tester.${k}`)}::text[]) AND value = 'true'::jsonb`;
+    if (!on!.all || (await addedSince(tx, midnightInTbilisi(new Date()), true)) >= MOST_FACTS) return { stop: true as const };
+    const [mine] = await tx`
+      SELECT 1 FROM harness.answer_finds WHERE id = ${fact.id} AND state = 'waiting' AND state_by IS NULL AND answer = ${fact.answer} AND question_id = ${fact.question_id}
+         AND recheck->>'result' = 'proof' AND recheck->>'batch' = ${fact.batch} FOR UPDATE`;
+    if (!mine) return null;
+    const check = `Two makers agree, and our program found the sentence on the page: ${fact.source}`;
+    const put = await skyShotHq.addProved(tx as never, { day: day!, kick: Number(kick) }, { name: fact.answer, names, tier: NEW_TIER, source: fact.source!, check }, same);
+    if (typeof put === 'string') return { no: put };
+    const change: Change = { table: 'sky_shot_questions', key: put.questionId, at: put.answerId, added: [fact.answer] };
+    await tx`UPDATE harness.answer_finds SET state = 'added', change = ${tx.json(change as never)}, state_by = 'Answer Tester', state_at = now(), note = '' WHERE id = ${fact.id}`;
+    return null;
+  }) as { no: string } | { stop: true } | null;
+  answerAdds.forget();
+  return out;
+}
+
 /** The checker has answered: every refused answer gets its verdict, and the right ones go in. */
 async function afterCheck(hunt: Hunt): Promise<void> {
   const checked = checkedSchema.safeParse(hunt.checked);
@@ -425,7 +523,8 @@ async function afterCheck(hunt: Hunt): Promise<void> {
   await say(sql, `Answer Tester, ${gameOf(hunt.game)?.name ?? hunt.game}: the game refused ${rows.length} answers it was given, ${right.length} of them are right, ${added} added`);
 }
 
-const addedSince = async (db: Db, since: Date): Promise<number> => (await db<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.answer_finds WHERE state = 'added' AND state_by = 'Answer Tester' AND state_at >= ${since}`)[0]!.n;
+/** What it added by itself since then: new answers, or spellings. Each has a limit of its own. */
+const addedSince = async (db: Db, since: Date, facts = false): Promise<number> => (await db<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.answer_finds WHERE state = 'added' AND state_by = 'Answer Tester' AND state_at >= ${since} AND (cause <> 'spelling') = ${facts}`)[0]!.n;
 
 interface AgentRow { slug: string; name: string; model: string; status: string; others: number; account: string; five_hour: number | null; week: number | null; working_on: string | null; since: Date | null; queued: number; runs_today: number; failed_today: number; last_at: Date | null }
 /** The two agents as they are now: which account each works on (its last one while it rests), and its runs since midnight. */
@@ -480,6 +579,7 @@ export const answerTester = {
       await recheckFinds().catch((err: unknown) => logger.warn({ err }, 'Answer Tester: independent check could not finish'));
     }
     await addLeftOver().catch((err: unknown) => logger.warn({ err }, 'Answer Tester: what was left over could not be added'));
+    await addFacts(now).catch((err: unknown) => logger.warn({ err }, 'Answer Tester: new answers could not be added'));
     await sql`DELETE FROM harness.answer_hunts WHERE created_at < now() - make_interval(days => ${KEEP_DAYS})`;
     return start(now);
   },
@@ -509,7 +609,7 @@ export const answerTester = {
         slug: a.slug, name: a.name, model: a.model, active: a.status === 'active', account: a.account, others: a.others, fiveHour: a.five_hour, week: a.week,
         workingOn: a.working_on, since: a.since?.toISOString() ?? null, queued: a.queued, runsToday: a.runs_today, failedToday: a.failed_today, lastAt: a.last_at?.toISOString() ?? null,
       })),
-      today: { games: new Set(today.map((h) => h.game)).size, failed: today.filter((h) => h.step === 'failed').length, answers: total('answers'), accepted: total('accepted'), right: total('right'), added: await addedSince(sql, midnight) },
+      today: { games: new Set(today.map((h) => h.game)).size, failed: today.filter((h) => h.step === 'failed').length, answers: total('answers'), accepted: total('accepted'), right: total('right'), added: await addedSince(sql, midnight) + await addedSince(sql, midnight, true) },
       on, adds, perDay, games: TRIAL_GAMES.map((g) => ({ id: g.id, name: g.name, adds: ADDS[g.id] ?? [] })),
       hunts: hunts.map(({ created_at, ...h }) => ({ ...h, at: created_at.toISOString() })),
       counts: Object.fromEntries(counts.map((c) => [c.state, c.n])),

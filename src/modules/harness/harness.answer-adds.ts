@@ -6,6 +6,7 @@ import { pistasContent } from '../pistas/pistas.service.js';
 import { sharedPlayerItemSchema, sharedPlayerPackSchema } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerDailyContent } from '../shared-player-daily/shared-player-daily.service.js';
 import { answerKey } from '../sky-shot/sky-shot.match.js';
+import { skyShotHq } from '../sky-shot/sky-shot.questions.js';
 import { lockContent } from '../sky-shot/sky-shot.seed.js';
 import { skyShotContent } from '../sky-shot/sky-shot.service.js';
 import { ultimoCategorySchema } from '../ultimo/ultimo.match.js';
@@ -19,7 +20,7 @@ import { contentHash as wordgameHash } from '../wordgame-daily/wordgame-daily.se
 type Db = typeof sql;
 type Rec = Record<string, unknown>;
 /** `at`: the list inside the row (a slot, a group, a pair). */
-export interface Change { table: 'question_payloads' | 'fifa_cards' | 'pistas_days' | 'shared_player_days' | 'room_pool' | 'duel_pool' | 'sky_shot_judgements'; key: string; at: string; added: string[]; /** Sky Shot: whose spelling it is and who said so. */ as?: { name: string; answerId: string | null; source: string | null; model: string } }
+export interface Change { table: 'question_payloads' | 'fifa_cards' | 'pistas_days' | 'shared_player_days' | 'room_pool' | 'duel_pool' | 'sky_shot_judgements' | 'sky_shot_questions'; key: string; at: string; added: string[]; /** Sky Shot: whose spelling it is and who said so. */ as?: { name: string; answerId: string | null; source: string | null; model: string } }
 /** An answer to add: `forms` are the spellings refused, or the answer itself when nobody could give it. */
 export interface ToAdd { game: string; questionId: string; answer: string; forms: string[]; means: string | null; source: string | null; model: string }
 
@@ -104,6 +105,8 @@ async function write(tx: Db, change: Change, how: 'add' | 'remove'): Promise<str
     ultimoCategorySchema.parse(row!.payload);
     return done(changed, await tx`UPDATE duel_pool SET payload = ${tx.json(row!.payload as never)} WHERE game = 'ultimo' AND item_id = ${key}`);
   }
+  // A new answer that went into the list itself (harness.answer-tester.ts addFacts).
+  if (table === 'sky_shot_questions') return how === 'remove' && await skyShotHq.dropProved(tx as never, key, at) ? added : null;
   return skyShot(tx, change, how);
 }
 
@@ -201,5 +204,5 @@ export const answerAdds = {
     return write(tx, change, how);
   },
   /** This server reads the changed days anew. */
-  forget: (): void => { pistasContent.invalidate(); sharedPlayerDailyContent.invalidate(); },
+  forget: (): void => { skyShotContent.invalidate(); pistasContent.invalidate(); sharedPlayerDailyContent.invalidate(); },
 };

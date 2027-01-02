@@ -188,6 +188,15 @@ export function draftPick(state: unknown, ref: string) {
   return null;
 }
 
+/** Pure: every final, unmasked pick of a finished Draft match, by its player's id and name. */
+export function draftPicks(state: unknown): Array<{ id: string; name: string }> {
+  const s = gameState(state);
+  if (s?.phase !== 'over' || !Array.isArray(s.picks)) return [];
+  return s.picks.flatMap((row) => (Array.isArray(row) ? row : []))
+    .flatMap((pick) => (isObject(pick) && !pick.academy && isObject(pick.player) && typeof pick.player.id === 'string' && typeof pick.player.name === 'string' && pick.player.name.trim()
+      ? [{ id: pick.player.id, name: pick.player.name }] : []));
+}
+
 /** Rooms whose engine can say what a name it refused was about. */
 const REFUSED_ROOM = new Set(['tenable', 'darts501', 'shared-player', 'name-chain']);
 

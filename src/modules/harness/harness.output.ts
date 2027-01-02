@@ -1,3 +1,4 @@
+import { missingGameLanguages, shortGames } from './harness.game-supply.js';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
@@ -418,6 +419,7 @@ export function makerOutputSilent(
 const ROOM_POOL_TARGETS: ReadonlyArray<{ game: string; name: string; want: number; requiredTiers?: readonly string[]; tierWant?: number }> = [
   // Ten tournaments, not rounds: the room deals a new race out of one each time.
   { game: 'football_race', name: 'Horserace rooms', want: 10 },
+  { game: 'aproximado', name: 'Closest Wins rooms', want: 20 },
   { game: 'conexiones', name: 'Connections rooms', want: 100, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 20 },
   { game: 'darts501', name: 'Darts 501 rooms', want: 80, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 15 },
   { game: 'dato_falso', name: 'Odd One Out rooms', want: 150, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 30 },
@@ -611,8 +613,10 @@ async function readSupply(look: Look, today: string) {
   const roomPools = await look.read('room-pools', 'the stock of the rooms', (ms) => bounded(readRoomPools, ms), slow);
   const trebleStale = isRoomGameEnabled('football_treble') ? await look.read('treble-stale', 'footballers of Football Treble who moved', (ms) => bounded((tx) => trebleMen.staleClubs(tx, today), ms), slow) : undefined;
   const dailyPools = await look.read('daily-pools', 'the stock of Missing XI and Pass Chain', (ms) => readDailyPoolHealth((fn) => bounded(fn, ms)), slow);
+  const short = await look.read('short-games', 'questions left for one game', (ms) => bounded(shortGames, ms), slow);
+  const languages = await look.read('game-languages', 'translations in games', (ms) => bounded((tx) => missingGameLanguages(tx, today), ms), slow);
   const at = [types, goals, kickOff, lists].flatMap((p) => (p ? [p.at.getTime()] : []));
-  return { types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
+  return { supplyAlarms: [...(short?.value ?? []), ...(languages?.value ?? [])], types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
 }
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -844,6 +848,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const noIdeas = ideasMissingSays(ideas ?? []);
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
   alarms.push(...checkSeatAlarm(checkWindows ?? null, now, ge), ...(noStep ? noStepAlarm(noStep, ge) : []));
+  alarms.push(...stock.supplyAlarms);
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });

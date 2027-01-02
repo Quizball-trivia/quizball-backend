@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { metrics, nations, stats, tournament } from './race.fixtures.js';
 
+const { raceLanguageGaps } = await import('../../src/modules/football-race/football-race.languages.js');
 const { BIG_NATIONS, cutRace, foursomeKey, nextTo, raceDay, raceMistakes, raceVersion, raceWrongRows } = await import('../../src/modules/harness/harness.days.race.js');
 const { pacer } = await import('../../src/modules/harness/harness.days.facts.js');
 const { dayRaceSchema } = await import('../../src/modules/football-race/football-race.types.js');
@@ -12,6 +13,13 @@ const { CONTENT_FACTS } = await import('../../src/modules/harness/harness.conten
 
 describe('Football Race days', () => {
   const data = tournament('WC');
+
+  it('counts missing race details as well as titles in the release', () => {
+    const gaps = raceLanguageGaps(data);
+    expect(gaps).toContain('ka (28)');
+    expect(gaps.some((g) => g.startsWith('ar ('))).toBe(true);
+    expect(gaps.some((g) => g.startsWith('es ('))).toBe(false);
+  });
 
   it('cuts the tournament to the four racers: their values only, the stats that split them, and what those use', () => {
     const racers = ['N3', 'N0', 'N7', 'N5'];

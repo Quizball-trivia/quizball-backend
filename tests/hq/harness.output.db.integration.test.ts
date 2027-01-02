@@ -13,6 +13,7 @@ const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
 const { config } = await import('../../src/core/config.js');
+const { ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
 const { kickOffCopies } = await import('../../src/modules/harness/harness.kick-off-copies.js');
 const { goalBoards } = await import('../../src/modules/harness/harness.goal-boards.js');
@@ -49,6 +50,31 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(new Set(board.outputs.map((o) => o.key)).size).toBe(board.outputs.length);
     expect(board.outputs.map((o) => o.key)).toEqual(expect.arrayContaining(['pistas', 'kick-off', 'daily-challenges', 'guess-the-goal', 'sky-shot-questions', 'football-grid', 'duels', 'auction', 'closest-wins', 'monday-show']));
     expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
+  });
+
+  it('warns separately about empty active games even with no work queued', async () => {
+    await db.sql`DELETE FROM daily_challenge_configs`;
+    await db.sql`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES
+      ('moneyDrop', true, '{"questionCount":5}'), ('careerPath', true, '{"questionCount":3}'),
+      ('countdown', true, '{"roundCount":2}'), ('statSniper', false, '{"questionCount":4}')`;
+    const { board } = await one('pistas');
+    const red = board.alarms.filter((a) => a.level === 'red').map((a) => a.key);
+    expect(red).toEqual(expect.arrayContaining(['short:moneyDrop', 'short:countdown', 'short:careerPath', 'short:party-quiz', 'pool:aproximado']));
+    expect(red).not.toContain('short:statSniper');
+  });
+
+  it('finds a missing board and a blank title before fallback, and clears both after repair', async () => {
+    const titles = Object.fromEntries(ROOM_LOCALES.map((l) => [l, 'Orbit']));
+    const boards = Object.fromEntries(ROOM_LOCALES.map((l) => [l, {}]));
+    await db.sql`INSERT INTO codenames_word_days (day, number, content_version, boards)
+      VALUES ('2099-03-11', 3101, 1, ${db.sql.json(boards)}::jsonb - 'ar')`;
+    await db.sql`INSERT INTO darts501_days (day, number, content_version, category)
+      VALUES ('2099-03-11', 3101, 1, ${db.sql.json({ title: { ...titles, fr: ' ' }, note: null })})`;
+    const gaps = async () => (await one('pistas')).board.alarms.filter((a) => ['languages:Codenames', 'languages:Darts 501'].includes(a.key)).map((a) => a.text);
+    expect(await gaps()).toEqual(['Codenames is missing boards in ar (1).', 'Darts 501 is missing translations in fr (1).']);
+    await db.sql`UPDATE codenames_word_days SET boards = ${db.sql.json(boards)} WHERE number = 3101`;
+    await db.sql`UPDATE darts501_days SET category = ${db.sql.json({ title: titles })} WHERE number = 3101`;
+    expect(await gaps()).toEqual([]);
   });
 
   it('says first, and in red, that the round of Kick Off copies has switched itself off, until a person switches it on again', async () => {

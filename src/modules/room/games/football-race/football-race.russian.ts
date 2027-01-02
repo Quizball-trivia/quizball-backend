@@ -409,14 +409,16 @@ const DICTIONARIES: Record<DictionaryLocale, { text: Readonly<Record<string, str
   el: { ...RACE_GREEK, versus: 'με' },
 };
 
-export function dictionaryText(locale: DictionaryLocale, en: string): string {
+export function dictionaryTranslation(locale: DictionaryLocale, en: string): string | undefined {
   const { text, versus } = DICTIONARIES[locale];
   const exact = own(text, en);
   if (exact) return exact;
   const line = MATCH_LINE.exec(en);
   const opponent = line && own(text, line[2]);
-  return opponent ? `${line[1]} ${versus} ${opponent} · ${line[3]}` : en;
+  return opponent ? `${line[1]} ${versus} ${opponent} · ${line[3]}` : undefined;
 }
+
+export const dictionaryText = (locale: DictionaryLocale, en: string): string => dictionaryTranslation(locale, en) ?? en;
 
 export const russianText = (en: string): string => dictionaryText('ru', en);
 

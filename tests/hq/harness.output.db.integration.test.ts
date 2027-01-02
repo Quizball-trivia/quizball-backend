@@ -54,6 +54,24 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
   });
 
+  it('says what the weekly reading for repeats found, of the last week that is read to the end', async () => {
+    const [agent] = await db.sql<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = 'content-planner'`;
+    const week = async (monday: string, status: string, results: ReadonlyArray<object | null>) => {
+      for (const result of results) await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, result, created_at) VALUES ('repeat_sample', ${agent!.slug}, ${result ? 'done' : status}, ${db.sql.json({ week: monday, items: [] })}, ${result ? db.sql.json(result as never) : null}, ${new Date(`${monday}T06:00:00Z`)})`;
+    };
+    const twin = { id: 'a', twin: 'b' };
+    const said = async () => { const { board } = await one('pistas'); return [board.repeatSample ?? null, board.alarms.find((a) => a.key === 'repeats:bank')?.text ?? null]; };
+    await week('2099-02-16', 'done', [{ read: 100, repeats: [twin] }]);
+    expect(await said()).toEqual([null, null]);
+    await week('2099-03-02', 'failed', [{ read: 60, repeats: [twin, twin, twin] }, { read: 20, repeats: [twin] }, null]);
+    expect(await said()).toEqual([{ week: '2099-03-02', read: 80, repeats: 4 }, expect.stringMatching(/^Of 80 random new ones .* 4 repeat an older one/)]);
+    await week('2099-03-09', 'queued', [{ read: 60, repeats: [] }, null]);
+    expect((await said())[0]).toMatchObject({ week: '2099-03-02' });
+    await db.sql`UPDATE harness.jobs SET status = 'done', result = '{"read": 20, "repeats": []}' WHERE kind = 'repeat_sample' AND status = 'queued'`;
+    expect(await said()).toEqual([{ week: '2099-03-09', read: 80, repeats: 0 }, null]);
+    await expect(db.sql.savepoint((tx) => tx`INSERT INTO harness.jobs (kind, agent_slug, input) VALUES ('repeat_sample', ${agent!.slug}, '{}')`)).rejects.toThrow(/harness_jobs_target/);
+  });
+
   it('uses full days of stock at the two warning thresholds', () => {
     const alerts = (have: number) => supplyWarnings([{ game: 'moon', name: 'Moon', have, need: 5 }]);
     expect(alerts(69)).toMatchObject([{ level: 'red', text: expect.stringContaining('13 days') }]);

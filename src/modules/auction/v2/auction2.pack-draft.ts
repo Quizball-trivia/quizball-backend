@@ -6,9 +6,11 @@ import { isComputerRun, isVacant } from './auction2.rules.js';
 import type { Auction2MatchCategory, Auction2MatchState, Auction2PackDraft } from './auction2.types.js';
 
 /**
- * How a ranked table settles which pack it plays (owner 2026-12-30): five packs are drawn, the managers take turns in a
- * drawn order, each blocks one, and the one nobody blocked is what the auction is held on. Pure transitions, like the
- * engine: the draft runs inside the 'created' phase, before the formations are picked.
+ * How a table settles which pack it plays (owner 2026-12-30; ranked, and since 2027-01-02 a friendly table whose host
+ * chose none): five packs are drawn, the managers take turns in a drawn order, each blocks one, and the one nobody
+ * blocked is what the auction is held on. Two or three friends settle between three or four packs; at a table of more
+ * than four, four managers are drawn to block. Pure transitions, like the engine: the draft runs inside the 'created'
+ * phase, before the formations are picked.
  *
  * Until it is over `state.category` holds one of the five as a stand-in, so a match is playable whatever happens to its
  * draft (a server of the version before this one picking it up in a deploy, say). The table is never shown it.
@@ -52,7 +54,10 @@ function openTurn(state: Auction2MatchState, draft: Auction2PackDraft, startMs: 
   };
 }
 
-/** Puts a draft of these packs in front of a match that has just been made: one more pack than managers. */
+/** How many packs a table of this size settles between: one more than the managers who block. */
+export const packDraftSize = (seatCount: number): number => Math.min(seatCount, AUCTION2_PACK_DRAFT.blockers) + 1;
+
+/** Puts a draft of these packs in front of a match that has just been made: one more pack than managers who block. */
 export function withPackDraft(
   state: Auction2MatchState,
   packs: Auction2PackDraft['packs'],
@@ -60,9 +65,9 @@ export function withPackDraft(
   clocks: PackDraftClocks,
   contextInput?: AuctionEngineContext
 ): Auction2MatchState {
-  if (packs.length !== state.seats.length + 1) throw new AuctionInvalidActionError('A pack draft needs one pack more than managers');
+  if (packs.length !== packDraftSize(state.seats.length)) throw new AuctionInvalidActionError('A pack draft needs one pack more than managers who block');
   const context = resolveAuctionContext(contextInput);
-  const order = shuffled(state.seats.map((seat) => seat.seatId), context.random);
+  const order = shuffled(state.seats.map((seat) => seat.seatId), context.random).slice(0, packs.length - 1);
   return openTurn(state, { packs: [...packs], order, bans: [], turnStartsAt: '', turnEndsAt: '' }, startMs, clocks);
 }
 

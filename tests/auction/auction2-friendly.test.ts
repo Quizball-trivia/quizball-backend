@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { AUCTION2_FORMATION } from '../../src/modules/auction/auction.constants.js';
 import { createEmptyTeam } from '../../src/modules/auction/auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, PositionGroup } from '../../src/modules/auction/auction.types.js';
-import { AUCTION2_BID_CLOCK_MS, AUCTION2_STARTING_BUDGET, auction2FormatOf, auction2TransferMatchday } from '../../src/modules/auction/v2/auction2.constants.js';
+import { AUCTION2_BID_CLOCK_MS, AUCTION2_DUEL_CLOCK_MS, AUCTION2_RAISE_CLOCK_MS, AUCTION2_STARTING_BUDGET, auction2FormatOf, auction2TransferMatchday } from '../../src/modules/auction/v2/auction2.constants.js';
 import { createAuction2Match } from '../../src/modules/auction/v2/auction2.engine.js';
-import { auction2FriendlyOptionsSchema, auction2FriendlyTableOf } from '../../src/modules/auction/v2/auction2.friendly.js';
+import { AUCTION2_FRIENDLY_CLOCKS_S, auction2ClocksFor, auction2FriendlyOptionsSchema, auction2FriendlyTableOf } from '../../src/modules/auction/v2/auction2.friendly.js';
+import { packDraftSize, withPackDraft } from '../../src/modules/auction/v2/auction2.pack-draft.js';
 import { AUCTION2_DECK_SIZE, AUCTION2_PACK_MINIMUM, buildMatchDeck, packSeatLimit } from '../../src/modules/auction/v2/auction2.packs.js';
 import { toPublicAuction2MatchState } from '../../src/modules/auction/v2/auction2.public.js';
 import { playTournament, rankTournament } from '../../src/modules/auction/v2/auction2.tournament.js';
@@ -31,7 +32,7 @@ function squad(seatId: string, rating: number): AuctionPlayer {
 const humans = (count: number) => Array.from({ length: count }, (_, index) => ({ userId: `user-${index + 1}`, displayName: `Manager ${index + 1}` }));
 
 describe('auction 2.0 friendly tables', () => {
-  it('seats exactly the people in the room: no bots, 2 to 10', () => {
+  it('seats exactly the people in the room, 2 to 10: nobody is added to fill it', () => {
     for (const count of [2, 3, 7, 10]) {
       const state = createAuction2Match({ matchId: `m-${count}`, humans: humans(count), seatCount: count });
       expect(state.seats).toHaveLength(count);
@@ -54,9 +55,15 @@ describe('auction 2.0 friendly tables', () => {
   });
 
   it('reads the room options, and plays the defaults for anything absent or broken', () => {
-    expect(auction2FriendlyTableOf(null)).toEqual({ packSlug: null, startingBudget: AUCTION2_STARTING_BUDGET, bidClockMs: AUCTION2_BID_CLOCK_MS, managers: true, silentAuction: false, format: {} });
-    expect(auction2FriendlyTableOf({ pack: 'la-liga', budget: 150, clock: 20, managers: false, silent: true, rounds: 1, knockout: 'semis' }))
-      .toEqual({ packSlug: 'la-liga', startingBudget: 150_000_000, bidClockMs: 20_000, managers: false, silentAuction: true, format: { rounds: 1, semis: true } });
+    // The ranked rules: its money, its three clocks, managers, silent auctions, no transfer window, and no pack chosen for the table.
+    expect(auction2FriendlyTableOf(null)).toEqual({
+      packSlug: null, startingBudget: AUCTION2_STARTING_BUDGET, bidClockMs: AUCTION2_BID_CLOCK_MS, raiseClockMs: AUCTION2_RAISE_CLOCK_MS, duelClockMs: AUCTION2_DUEL_CLOCK_MS,
+      managers: true, silentAuction: true, transfers: false, format: {},
+    });
+    expect(auction2FriendlyTableOf({ pack: 'la-liga', budget: 150, clock: 20, managers: false, silent: false, transfers: true, rounds: 1, knockout: 'semis' })).toEqual({
+      packSlug: 'la-liga', startingBudget: 150_000_000, bidClockMs: 20_000, raiseClockMs: 12_000, duelClockMs: 8_000,
+      managers: false, silentAuction: false, transfers: true, format: { rounds: 1, semis: true },
+    });
     expect(auction2FriendlyTableOf({ knockout: 'final' }).format).toEqual({ semis: false });
     expect(auction2FriendlyOptionsSchema.safeParse({ rounds: 3 }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ knockout: 'quarters' }).success).toBe(false);
@@ -65,6 +72,40 @@ describe('auction 2.0 friendly tables', () => {
     expect(auction2FriendlyOptionsSchema.safeParse({ clock: 3 }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ pack: 'Bad Slug' }).success).toBe(false);
     expect(auction2FriendlyOptionsSchema.safeParse({ other: true }).success).toBe(false);
+  });
+
+  it('keeps the ranked pace at the host\'s clock: shorter after a bid and in a duel, never too short to answer', () => {
+    const clocks = Object.fromEntries(AUCTION2_FRIENDLY_CLOCKS_S.map((seconds) => {
+      const { bidClockMs, raiseClockMs, duelClockMs } = auction2ClocksFor(seconds * 1000);
+      return [bidClockMs / 1000, [raiseClockMs / 1000, duelClockMs / 1000]];
+    }));
+    expect(clocks).toEqual({ 7: [5, 4], 10: [6, 4], 15: [9, 6], 20: [12, 8] });
+  });
+
+  it('says whether the table has a transfer window, and who it still has to introduce', () => {
+    const lobby = (more: Partial<Parameters<typeof createAuction2Match>[0]>) => createAuction2Match({ matchId: 'm', humans: humans(4), seatCount: 4, origin: 'lobby', ...more });
+    expect(toPublicAuction2MatchState(lobby({ transfers: true })).transfers).toBe(true);
+    expect(toPublicAuction2MatchState(lobby({ transfers: false })).transfers).toBe(false);
+    // Turned on, but a league played once has no halfway point to hold it at.
+    expect(toPublicAuction2MatchState(lobby({ transfers: true, format: { rounds: 1, semis: false } })).transfers).toBe(false);
+    expect(toPublicAuction2MatchState(createAuction2Match({ matchId: 'r', humans: humans(4) })).transfers).toBeUndefined();
+    const introduced = { ...lobby({}), introEndsAt: '2027-01-02T12:00:07.000Z' };
+    expect(toPublicAuction2MatchState(introduced).introEndsAt).toBe('2027-01-02T12:00:07.000Z');
+    expect(toPublicAuction2MatchState({ ...introduced, phase: 'lot_result' }).introEndsAt).toBeUndefined();
+  });
+
+  it('settles a pack between one more pack than managers who block: everybody up to four, four drawn ones above', () => {
+    const clocks = { turnMs: 10_000, gapMs: 900, revealMs: 3_000, pickMs: 15_000, readyLeadMs: 1_500 };
+    const packs = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `p-${index}`, slug: `pack-${index}`, title: { en: `Pack ${index}` } }));
+    for (const [seatCount, blockers] of [[2, 2], [3, 3], [4, 4], [5, 4], [10, 4]]) {
+      expect(packDraftSize(seatCount)).toBe(blockers + 1);
+      const made = createAuction2Match({ matchId: `d-${seatCount}`, humans: humans(seatCount), seatCount, origin: 'lobby' });
+      const start = Date.parse('2027-01-02T12:00:00.000Z');
+      const state = withPackDraft(made, packs(blockers + 1), start, clocks);
+      expect(state.packDraft!.order).toHaveLength(blockers);
+      expect(new Set(state.packDraft!.order).size).toBe(blockers);
+      expect(() => withPackDraft(made, packs(blockers + 2), start, clocks)).toThrow();
+    }
   });
 
   it('plays the host\'s format: rounds and semi-finals, the defaults for what is not chosen, and never semis below four', () => {

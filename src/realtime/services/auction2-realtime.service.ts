@@ -32,6 +32,8 @@ import {
   auction2TimelineOf,
   type Auction2Reaction,
   AUCTION2_FIRST_LOT_DELAY_MS,
+  AUCTION2_FRIENDLY_INTRO_MS,
+  AUCTION2_INTRO_MAX_SEATS,
   AUCTION2_FORMATION_PICK_MS,
   AUCTION2_FORMATION_READY_LEAD_MS,
   AUCTION2_LOT_RESULT_MS,
@@ -70,7 +72,7 @@ import {
   toPublicAuction2MatchState,
 } from '../../modules/auction/v2/auction2.public.js';
 import { hasRatingViewer, seesOpenRatings } from '../../modules/auction/v2/auction2.rating-viewers.js';
-import { applyPackBan, packBanFor, packDraftOpen, packDraftSeat, packTurnDueMs, startPackDraftAt, withPackDraft, type PackDraftClocks } from '../../modules/auction/v2/auction2.pack-draft.js';
+import { applyPackBan, packBanFor, packDraftOpen, packDraftSeat, packDraftSize, packTurnDueMs, startPackDraftAt, withPackDraft, type PackDraftClocks } from '../../modules/auction/v2/auction2.pack-draft.js';
 import { diffState } from '../../modules/auction/v2/auction2.patch.js';
 import type { Auction2MatchState } from '../../modules/auction/v2/auction2.types.js';
 import { isLiveBidder, maxBidFor, minBidFor, seatNeeds } from '../../modules/auction/v2/auction2.rules.js';
@@ -813,13 +815,19 @@ export async function runAuction2BotTimer(io: QuizballServer, payload: BotTimer)
 
 // ── Starting a match ─────────────────────────────────────────────────────────
 
-/** A friendly table: the people in the room and nobody else, on the pack and settings the host chose. */
+/** A friendly table: the people in the room, by the ranked rules, but for what its host set otherwise. */
 export interface Auction2FriendlyTable {
+  /** Null: the host chose none, and the table settles its pack by blocking, as in ranked. */
   packSlug: string | null;
   startingBudget: number;
   bidClockMs: number;
+  /** The clocks after a bid, and in a duel: the ranked ones, at the pace of the host's opening clock. */
+  raiseClockMs: number;
+  duelClockMs: number;
   managers: boolean;
   silentAuction: boolean;
+  /** The January transfer window (ranked has none). */
+  transfers: boolean;
   hostUserId: string;
   /** What the host chose of the tournament format (rounds, semi-finals); the rest is the default for the table. */
   format?: { rounds?: 1 | 2; semis?: boolean };
@@ -861,24 +869,31 @@ export async function startAuction2MatchForHumans(
   // Throws when no category can fill four squads: the caller reports "content unavailable".
   // A pack kept for one country or language is drawn only when everyone at the table belongs to it. Guests have no profile: unknown.
   let category: Auction2ResolvedPool['category'] & { drawnFrom?: string[] };
-  /** Ranked and practice: the packs the table settles between (auction2.pack-draft). */
+  /** The packs the table settles between (auction2.pack-draft); none at a friendly table whose host chose one. */
   let draftPacks: Auction2ResolvedPool['category'][] | null = null;
-  // What these players were dealt in their last matches: the table is dealt another pack, and its deck around those
-  // cards. A friendly table plays what its host chose, as it is.
+  // What these players were dealt in their last matches: the table is dealt another pack (unless its host chose one),
+  // and its deck around those cards.
   const humanUserIds = input.humanPlayers.map((player) => player.userId);
-  const recent = friendly ? null : await recentAuction2Deals(humanUserIds);
+  const recent = await recentAuction2Deals(humanUserIds);
   if (friendly) {
-    const chosen = await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now(), friendly.usablePacks);
+    if (!friendly.packSlug) {
+      draftPacks = await auction2ContentService.pickDraftPacks(
+        packDraftSize(seatCount), context.random, context.now(), await auction2ContentService.listAudienceMembers(humanUserIds),
+        recent.lastPackIds, { seatCount, usable: friendly.usablePacks }
+      );
+    }
+    const chosen = draftPacks?.[0]
+      ?? (await auction2ContentService.pickFriendlyPool(friendly.packSlug, seatCount, context.now(), friendly.usablePacks))?.category;
     if (!chosen) throw new Auction2NoPlayableCategoryError();
-    category = chosen.category;
+    category = chosen;
   } else {
     const members = await auction2ContentService.listAudienceMembers(humanUserIds);
-    draftPacks = await auction2ContentService.pickDraftPacks(seatCount + 1, context.random, context.now(), members, recent?.lastPackIds);
+    draftPacks = await auction2ContentService.pickDraftPacks(packDraftSize(seatCount), context.random, context.now(), members, recent.lastPackIds);
     if (draftPacks) {
       [category] = draftPacks;
     } else {
       // Fewer packs live than a draft needs: one is drawn for the table.
-      const drawn = await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent?.lastPackIds);
+      const drawn = await auction2ContentService.pickRankedPool(context.random, context.now(), members, recent.lastPackIds);
       category = { ...drawn.category, ...(drawn.drawnFrom?.length ? { drawnFrom: drawn.drawnFrom } : {}) };
     }
   }
@@ -919,8 +934,8 @@ export async function startAuction2MatchForHumans(
       // A rated table shows a computer player's rank as anybody's: none until its placement games are played.
       rated && !options.anonymousBots ? withAuctionRank(managers) : managers,
     ]);
-    // Managers are auctioned only when the pack has one for every seat.
-    const hasManagers = async (packId: string) => (await auction2ContentService.listManagers(packId, context.now())).length >= seatCount;
+    // Managers are auctioned only when the pack has one for every seat (and a friendly table's host has not turned them off).
+    const hasManagers = async (packId: string) => (friendly?.managers ?? true) && (await auction2ContentService.listManagers(packId, context.now())).length >= seatCount;
     const made = createAuction2Match({
       matchId,
       humans,
@@ -928,30 +943,38 @@ export async function startAuction2MatchForHumans(
       locale: input.locale,
       origin: input.origin ?? 'queue',
       sourceLobbyId: input.sourceLobbyId,
-      avoidCardKeys: recent?.avoidCardKeys,
+      avoidCardKeys: recent.avoidCardKeys,
       category: { id: category.id, slug: category.slug, title: category.title, ...(category.drawnFrom ? { drawnFrom: category.drawnFrom } : {}) },
-      managers: (friendly ? friendly.managers : true) && await hasManagers(category.id),
+      managers: await hasManagers(category.id),
       seatCount,
       silentAuction: friendly ? friendly.silentAuction : true,
       lastDeal: config.AUCTION_LAST_DEAL_ENABLED,
       chanceEngine: config.AUCTION_CHANCE_ENGINE_ENABLED,
-      ...(friendly ? { hostUserId: friendly.hostUserId } : {}),
-      // The harness plays on its own fast clock; a host's clock would slow it to real time.
-      // Ranked and practice: the shorter clock once a lot has a bid. A friendly table keeps its host's one clock.
-      ...(friendly ? { startingBudget: friendly.startingBudget, ...(FAST ? {} : { bidClockMs: friendly.bidClockMs }) } : { raiseClockMs: RAISE_CLOCK_MS, duelClockMs: DUEL_CLOCK_MS }),
+      ...(friendly ? { hostUserId: friendly.hostUserId, startingBudget: friendly.startingBudget, transfers: friendly.transfers } : {}),
+      // A shorter clock once a lot has a bid, and a shorter one still in a duel, at every table. The harness plays on its
+      // own fast clock; a host's clock would slow it to real time.
+      ...(friendly && !FAST
+        ? { bidClockMs: friendly.bidClockMs, raiseClockMs: friendly.raiseClockMs, duelClockMs: friendly.duelClockMs }
+        : { raiseClockMs: RAISE_CLOCK_MS, duelClockMs: DUEL_CLOCK_MS }),
       // Ranked never carries a format: it always plays the default for its table.
       ...(friendly ? { format: auction2FormatOf(seatCount, friendly.format) } : {}),
       context,
     });
+    // A friendly table has no search screen to be introduced on (see beforeStartEvents): its own state says until when its managers are.
+    const introMs = friendly && !FAST && seatCount <= AUCTION2_INTRO_MAX_SEATS ? AUCTION2_FRIENDLY_INTRO_MS : null;
+    const startMs = context.now().getTime() + (introMs ?? FIRST_LOT_DELAY_MS);
+    const timed: Auction2MatchState = friendly
+      ? { ...made, firstLotAt: new Date(startMs + FORMATION_PICK_MS).toISOString(), ...(introMs === null ? {} : { introEndsAt: new Date(startMs).toISOString() }) }
+      : made;
     const created = draftPacks
       ? withPackDraft(
-        made,
+        timed,
         await Promise.all(draftPacks.map(async ({ id, slug, title }) => ({ id, slug, title, managers: await hasManagers(id) }))),
-        context.now().getTime() + FIRST_LOT_DELAY_MS,
+        startMs,
         DRAFT_CLOCKS,
         context
       )
-      : made;
+      : timed;
     const dealt = options.anonymousBots ? created : { ...created, seats: await withSeatCards(matchId, created.seats) };
     const guests = new Set(input.humanPlayers.filter((player) => player.isGuest).map((player) => player.userId));
     const [emotes, moments] = await Promise.all([
@@ -994,7 +1017,7 @@ export async function startAuction2MatchForHumans(
   await countRatedBots();
   // The table is on: its deal is written down for its players, for their next tables. Nothing waits on it.
   // (A table that settles its pack first has no deal yet: see afterPackBan.)
-  if (!friendly && !packDraftOpen(saved)) void writeDownDeal(saved, humanUserIds, context.now());
+  if (!packDraftOpen(saved)) void writeDownDeal(saved, humanUserIds, context.now());
   for (const player of input.humanPlayers) {
     await attachUserSocketsToAuctionMatch(io, player.userId, saved.matchId, input.sourceSocket);
     // After the table's room (a page opened between the two is in both) and before anything is sent to either.

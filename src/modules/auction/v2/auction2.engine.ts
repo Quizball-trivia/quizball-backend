@@ -126,7 +126,7 @@ export interface CreateAuction2MatchInput {
   category?: Auction2MatchCategory | null;
   /** There is a manager for every seat: after the forwards, the table bids for managers. */
   managers?: boolean;
-  /** How many managers sit at the table; bots fill what the humans leave. Default: the ranked four. A friendly table is its humans, 2 to 10. */
+  /** How many managers sit at the table; bots fill what the humans leave. Default: the ranked four. A friendly table starts as its humans, 2 to 10. */
   seatCount?: number;
   /** A friendly table's settings (the host's): what every manager starts with, and the bid clock. */
   startingBudget?: number;
@@ -135,8 +135,10 @@ export interface CreateAuction2MatchInput {
   raiseClockMs?: number;
   /** The clock once only two managers are left in a lot (ranked: shorter still). Absent: the raise clock. */
   duelClockMs?: number;
-  /** Silent auctions in the match (ranked: always; a friendly table: its host's choice). */
+  /** Silent auctions in the match (ranked: always; a friendly table: unless its host turned them off). */
   silentAuction?: boolean;
+  /** A friendly table: the January transfer window, when its host wants it. */
+  transfers?: boolean;
   /** The last manager of a line chooses between two cards instead of being handed one. */
   lastDeal?: boolean;
   /** The matches are played by the chance engine. */
@@ -212,6 +214,7 @@ export function createAuction2Match(input: CreateAuction2MatchInput): Auction2Ma
     ...(input.duelClockMs ? { duelClockMs: input.duelClockMs } : {}),
     ...(input.format ? { format: input.format } : {}),
     ...(input.hostUserId ? { hostUserId: input.hostUserId } : {}),
+    ...(input.transfers !== undefined ? { transfers: input.transfers } : {}),
     ...(input.silentAuction ? { silent: planSilent(context) } : {}),
     ...(input.lastDeal ? { lastDeal: true as const } : {}),
     ...(input.chanceEngine ? { chanceEngine: true as const } : {}),
@@ -736,10 +739,9 @@ export function applyClockExpiry(
 }
 
 /**
- * A seat left the match (quit or disconnect timeout). At a ranked or practice
- * table a bot plays it on. At a friendly one it stops buying; if it
- * was leading the open lot its bid is void and the lot carries on between the
- * others, from the best bid still standing.
+ * A seat left the match (quit or disconnect timeout): a bot plays it on, at a
+ * friendly table too (owner 2027-01-02: the ranked rules). A bid already made
+ * stands. The seat still finishes last.
  */
 export function applyForfeit(
   state: Auction2MatchState,
@@ -748,50 +750,19 @@ export function applyForfeit(
   quit = false,
 ): Auction2MatchState {
   const context = resolveAuctionContext(contextInput);
-  // A friendly table is its people and nobody else; every other table plays on with a bot in the empty seat.
-  const takeover = (state.origin ?? 'queue') !== 'lobby';
   const seats = state.seats.map((seat) => (
     seat.seatId === seatId ? {
       ...seat, forfeited: true, isEliminated: true, ...(quit ? { quit: true } : {}),
       // (Not away any more: an absent manager's seat folds, a bot's plays.)
-      ...(takeover ? { botTakeover: true as const, awaySince: undefined } : {}),
+      botTakeover: true as const, awaySince: undefined,
       // Left before settling on a tactic: the bot picks one.
-      ...(takeover && state.phase === 'tactics' && !seat.tacticReady ? { tactic: botOpeningTactic(state.matchId, seat) } : {}),
+      ...(state.phase === 'tactics' && !seat.tacticReady ? { tactic: botOpeningTactic(state.matchId, seat) } : {}),
     } : seat
   ));
   const next = { ...state, seats };
-  const lot = state.currentLot;
   // Nobody left to wait for: the league starts.
   if (state.phase === 'tactics' && everyoneReady(seats)) return startTournament(next, context);
-  // The bot carries on from here: a bid already made stands.
-  if (takeover || state.phase !== 'bidding' || !lot || !lot.eligibleSeatIds.includes(seatId)) {
-    return touch(next, context);
-  }
-
-  // It was his to choose and nobody else wants a player here: the lot closes, and costs no one anything.
-  if (lot.deal) return settle(next, lot, { resolution: 'unsold', winnerSeatId: null, price: 0 }, context);
-
-  if (lot.silentFrom) {
-    // His number goes with him; the others may all have written theirs.
-    const { [seatId]: _gone, ...sealed } = lot.sealed ?? {};
-    const left: Auction2LotState = { ...lot, outSeatIds: [...new Set([...lot.outSeatIds, seatId])], sealed, updatedAt: context.nowIso() };
-    return sealedToCome(seats, left).length === 0 ? openSealed(next, left, context) : touch({ ...next, currentLot: left }, context);
-  }
-
-  const standing = lot.bids
-    .filter((bid) => bid.seatId !== seatId && !lot.outSeatIds.includes(bid.seatId))
-    .reduce<{ seatId: string; amount: number } | null>((best, bid) => (
-      !best || bid.amount > best.amount ? bid : best
-    ), null);
-  const stripped: Auction2LotState = {
-    ...lot,
-    outSeatIds: [...new Set([...lot.outSeatIds, seatId])],
-    highestBidderSeatId: lot.highestBidderSeatId === seatId ? standing?.seatId ?? null : lot.highestBidderSeatId,
-    highestBid: lot.highestBidderSeatId === seatId ? standing?.amount ?? 0 : lot.highestBid,
-    updatedAt: context.nowIso(),
-  };
-  const carried = { ...next, currentLot: duelClock(next, stripped, context) };
-  return resolveIfDecided(carried, context) ?? touch(carried, context);
+  return touch(next, context);
 }
 
 /** Before the first lot: a manager picks the shape he will buy for. His squad is still empty, so nothing is lost. */

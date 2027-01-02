@@ -3,10 +3,13 @@ import '../setup.js';
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => undefined }));
 const m = vi.hoisted(() => ({
   load: vi.fn(), create: vi.fn(), join: vi.fn(), get: vi.fn(), set: vi.fn(), room: vi.fn(), lock: vi.fn(), release: vi.fn(),
+  options: vi.fn(), usable: vi.fn(), emit: vi.fn(),
 }));
 vi.mock('../../src/modules/auction/v2/auction2-state.store.js', () => ({ auction2StateStore: { load: m.load } }));
-vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({ lobbiesRepo: { getById: m.room } }));
+vi.mock('../../src/modules/lobbies/lobbies.repo.js', () => ({ lobbiesRepo: { getById: m.room, setFootballGridOptions: m.options } }));
 vi.mock('../../src/realtime/services/lobby-commands.service.js', () => ({ createLobby: m.create, joinByCode: m.join }));
+vi.mock('../../src/realtime/lobby-utils.js', () => ({ emitLobbyState: m.emit }));
+vi.mock('../../src/modules/auction/v2/auction2.pack-access.js', () => ({ usableAuctionPacks: m.usable }));
 vi.mock('../../src/realtime/locks.js', () => ({ acquireLock: m.lock, releaseLock: m.release }));
 vi.mock('../../src/realtime/redis.js', () => ({ getRedisClient: () => ({ isOpen: true, get: m.get, set: m.set }) }));
 const { auctionRematch } = await import('../../src/realtime/services/auction-rematch.service.js');
@@ -73,4 +76,27 @@ it('retries a contended join against the same rematch room', async () => {
   expect(m.join).toHaveBeenCalledTimes(2);
   expect(m.join.mock.calls[0]?.[3]).toEqual(m.join.mock.calls[1]?.[3]);
   expect(m.create).not.toHaveBeenCalled();
+});
+const finished = { phase: 'finished', origin: 'lobby', sourceLobbyId: 'original', seats: [{ userId: 'a' }, { userId: 'b' }] };
+const settings = { pack: 'la-liga', budget: 500, silent: false, rounds: 1 };
+it.each([
+  ['the room as it was', true, settings],
+  ['its rules without a pack the new host may not play', false, { budget: 500, silent: false, rounds: 1 }],
+])('the new room keeps %s', async (_what, holdsPack, expected) => {
+  m.load.mockResolvedValue(finished);
+  m.room.mockResolvedValue({ status: 'closed', game_mode: 'auction', room_options: settings });
+  m.usable.mockResolvedValue(() => holdsPack);
+  m.options.mockResolvedValue({ id: 'one' });
+  expect(await play('a')).toBe('FRIEND');
+  expect(m.options).toHaveBeenCalledWith('one', expected, 'auction', { hostId: 'a', previous: null });
+  expect(m.emit).toHaveBeenCalledWith(expect.anything(), 'one');
+});
+it('a room nobody set stays on the default rules, and settings that cannot be read never cost the rematch', async () => {
+  m.load.mockResolvedValue(finished);
+  m.room.mockResolvedValue({ status: 'closed', game_mode: 'auction', room_options: null });
+  expect(await play('a')).toBe('FRIEND');
+  m.room.mockResolvedValue({ status: 'closed', game_mode: 'auction', room_options: settings });
+  m.usable.mockRejectedValue(new Error('down'));
+  expect(await play('a')).toBe('FRIEND');
+  expect(m.options).not.toHaveBeenCalled();
 });

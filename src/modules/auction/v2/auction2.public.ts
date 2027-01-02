@@ -1,5 +1,5 @@
 import { auctionFriendAction } from '../auction-match-state.js';
-import type { Auction2TransferDeal, Auction2TransferOffer } from './auction2.transfers.js';
+import { plannedTransferMatchday, type Auction2TransferDeal, type Auction2TransferOffer } from './auction2.transfers.js';
 import { getEmptySlots } from '../auction-rules.js';
 import type { AuctionFootballer, AuctionPlayer, AuctionTactic, FormationName, PositionGroup } from '../auction.types.js';
 import {
@@ -163,6 +163,10 @@ export interface PublicAuction2MatchState {
   packDraft?: PublicAuction2PackDraft;
   /** A table started from a friendly room: no points at stake, and "play again" means a new room, not the ranked queue. */
   friendly?: true;
+  /** A friendly table: money left over pays for a signing in the January window. */
+  transfers?: boolean;
+  /** A friendly table: the managers are introduced until then. */
+  introEndsAt?: string;
   rules: {
     minBid: number;
     bidStep: number;
@@ -445,7 +449,8 @@ export function toPublicAuction2MatchState(state: Auction2MatchState, options: {
     required: { ...required },
     category: packDraftOpen(state) ? null : state.category ?? null,
     ...(packDraft ? { packDraft } : {}),
-    ...(state.origin === 'lobby' ? { friendly: true as const } : {}),
+    ...(state.origin === 'lobby' ? { friendly: true as const, transfers: plannedTransferMatchday(state) !== null } : {}),
+    ...(state.introEndsAt && state.phase === 'created' ? { introEndsAt: state.introEndsAt } : {}),
     rules: {
       minBid: AUCTION2_MIN_PLAYER_COST,
       bidStep: AUCTION2_BID_STEP,

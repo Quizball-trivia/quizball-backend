@@ -336,7 +336,8 @@ export interface Auction2MatchCategory {
 }
 
 /**
- * The table settles its pack: one pack more than managers, each manager blocks one in his turn, the one left is played.
+ * The table settles its pack: one pack more than the managers in `order` (everybody at a table of up to four, four drawn
+ * ones at a bigger table), each of them blocks one in his turn, the one left is played.
  * Over once there is a block for every place in `order`; it stays in the state, so the table can be shown who blocked what.
  */
 export interface Auction2PackDraft {
@@ -360,7 +361,7 @@ export interface Auction2MatchState {
   rated?: true;
   /** The category every lot of this match is drawn from. */
   category?: Auction2MatchCategory | null;
-  /** Ranked: how the table settled its pack. While it is open `category` is only a stand-in. Absent: a pack chosen by the host, or drawn. */
+  /** How the table settled its pack (ranked, and a friendly table whose host chose none). While it is open `category` is only a stand-in. Absent: a pack chosen by the host, or drawn. */
   packDraft?: Auction2PackDraft;
   /**
    * Cards the people at this table were dealt in their last matches (`dealKeyOf`), written down when the match was
@@ -391,9 +392,9 @@ export interface Auction2MatchState {
   bidClockMs?: number;
   /** A friendly table's tournament format (the host's setting). Absent: the default for its size (ranked always). */
   format?: { rounds: 1 | 2; semis: boolean };
-  /** The clock after a lot's first bid. Absent (friendly tables, matches from before 2026-12-20): the opening clock. */
+  /** The clock after a lot's first bid. Absent (matches from before 2026-12-20, friendly ones from before 2027-01-02): the opening clock. */
   raiseClockMs?: number;
-  /** The clock once only two managers are left in a lot. Absent (friendly tables, matches from before 2026-12-24): the raise clock. */
+  /** The clock once only two managers are left in a lot. Absent (matches from before 2026-12-24, friendly ones from before 2027-01-02): the raise clock. */
   duelClockMs?: number;
   /** The timetable this match's league is shown to, written when the league starts. Absent: see auction2TimelineOf. */
   timeline?: import('./auction2.constants.js').Auction2Timeline;
@@ -403,7 +404,7 @@ export interface Auction2MatchState {
    */
   market?: Auction2Market;
   /**
-   * The silent auctions of this match (ranked always, a friendly table if its host wants them). `plan`: the lines they
+   * The silent auctions of this match (ranked always, a friendly table unless its host turned them off). `plan`: the lines they
    * were drawn for and how far into each (a share of its signings); `held`: those that have been.
    */
   silent?: { plan: { line: PositionGroup; at: number }[]; held: { line: PositionGroup; lotIndex: number }[] };
@@ -413,6 +414,10 @@ export interface Auction2MatchState {
   chanceEngine?: true;
   /** A friendly table's host: he sets how fast the league plays. */
   hostUserId?: string;
+  /** A friendly table: whether its host wants the January transfer window. Absent on friendly matches from before 2027-01-02, which all had one. */
+  transfers?: boolean;
+  /** A friendly table of up to four: the managers are introduced until then, and the clocks before the first lot start after it. */
+  introEndsAt?: string;
   tournament: Auction2Tournament | null;
   /** When the first lot opens: the end of the pre-match showdown and countdown. */
   firstLotAt?: string | null;

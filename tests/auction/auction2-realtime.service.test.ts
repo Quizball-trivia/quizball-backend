@@ -103,6 +103,7 @@ vi.mock('../../src/modules/auction/v2/auction2-content.service.js', () => ({
   auction2ContentService: {
     // Too few packs for a draft, unless a test puts five on the table.
     pickDraftPacks: vi.fn(async (): Promise<unknown[] | null> => null),
+    pickFriendlyPool: vi.fn(async (slug: string | null) => ({ category: { id: `id-${slug ?? 'first'}`, slug: slug ?? 'first', title: { en: 'Pack' } }, pool: pool.value, counts: {} })),
     pickRankedPool: vi.fn(async () => ({
       category: { id: 'cat-1', slug: 'current-stars', title: { en: 'Today\'s stars' } },
       pool: pool.value,
@@ -468,6 +469,87 @@ describe('auction 2.0 realtime', () => {
         expect(started.seats.every((seat) => seat.needsManager)).toBe(true);
         expect(now().seats.some((seat) => seat.needsManager)).toBe(false);
       } finally { vi.mocked(content.listManagers).mockImplementation(async () => (pool.value.managers ?? []) as never); }
+    });
+  });
+
+  describe('a friendly table plays the ranked rules, but for what its host set', () => {
+    const PACKS = ['la-liga', 'serie-a', 'champions-league'].map((slug) => ({ id: `id-${slug}`, slug, title: { en: slug } }));
+    const friendlyStart = async (ids: string[], roomOptions: unknown, more: Record<string, unknown> = {}) => {
+      const { auction2FriendlyTableOf } = await import('../../src/modules/auction/v2/auction2.friendly.js');
+      const connected = new Map(ids.map((id) => [id, [{ id: `s-${id}`, data: {} as Record<string, unknown>, leave: () => undefined }]]));
+      const { io, emitted } = makeIo(connected);
+      const started = await service.startAuction2MatchForHumans(io, {
+        humanPlayers: humans(...ids), locale: 'en', origin: 'lobby', sourceLobbyId: 'room', friendly: { ...auction2FriendlyTableOf(roomOptions), hostUserId: ids[0], ...more },
+      } as never);
+      for (const id of ids) timers.pending.delete(`auction2_disconnect:${started.matchId}:${id}`);
+      return { io, emitted, started, now: () => store.states.get(started.matchId) as Auction2MatchState };
+    };
+    const contentOf = async () => (await import('../../src/modules/auction/v2/auction2-content.service.js')).auction2ContentService;
+
+    it('untouched: introduces the managers, lets them block a pack each, and runs on the ranked clocks with silent auctions and no window', async () => {
+      const content = await contentOf();
+      const usablePacks = () => true;
+      vi.mocked(content.pickDraftPacks).mockClear();
+      vi.mocked(content.pickDraftPacks).mockResolvedValueOnce(PACKS as never);
+      dealMemory.recentAuction2Deals.mockResolvedValueOnce({ avoidCardKeys: ['aaaaaaaa'], lastPackIds: ['pack-last'] });
+      const before = Date.now();
+      const { io, emitted, started, now } = await friendlyStart(['u1', 'u2'], null, { usablePacks });
+      const asked = vi.mocked(content.pickDraftPacks).mock.calls[0] as unknown[];
+      expect([asked[0], asked[4], asked[5]]).toEqual([3, ['pack-last'], { seatCount: 2, usable: usablePacks }]);
+      expect(started).toMatchObject({ bidClockMs: 10_000, raiseClockMs: 6_000, duelClockMs: 4_000, transfers: false, avoidCardKeys: ['aaaaaaaa'] });
+      expect(started.silent?.plan.length).toBeGreaterThan(0);
+      expect(started.seats).toHaveLength(2);
+      // The first turn starts when the managers have been introduced, and the page is told when that is.
+      expect(Date.parse(started.introEndsAt!) - before).toBe(7_000);
+      expect(started.packDraft!.turnStartsAt).toBe(started.introEndsAt);
+      const first = emitted.find((entry) => entry.event === 'auction2:state')!.payload.state;
+      expect(first).toMatchObject({ friendly: true, transfers: false, introEndsAt: started.introEndsAt, category: null });
+
+      for (let turn = 0; turn < 2; turn += 1) {
+        vi.setSystemTime(Date.parse(now().packDraft!.turnStartsAt) + 1_000);
+        const mine = now().seats.find((seat) => seat.seatId === now().packDraft!.order[turn])!;
+        await service.handleAuction2BanPack(io, makeSocket(mine.userId!).socket, { matchId: started.matchId, slug: PACKS[turn].slug });
+      }
+      expect(now().category).toMatchObject({ slug: 'champions-league' });
+      expect(Date.parse(now().firstLotAt!) - Date.now()).toBe(18_000);
+      await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+      expect(now().phase).toBe('bidding');
+    });
+
+    it('a pack the host chose is played at once, with the formations on a clock the page can show', async () => {
+      const content = await contentOf();
+      vi.mocked(content.pickDraftPacks).mockClear();
+      const before = Date.now();
+      const { io, started, now } = await friendlyStart(['u1', 'u2', 'u3'], { pack: 'la-liga', clock: 15, silent: false, transfers: true, budget: 500 });
+      expect(content.pickDraftPacks).not.toHaveBeenCalled();
+      expect(started.packDraft).toBeUndefined();
+      expect(started).toMatchObject({ category: { slug: 'la-liga' }, bidClockMs: 15_000, raiseClockMs: 9_000, duelClockMs: 6_000, transfers: true });
+      expect(started.silent).toBeUndefined();
+      expect(started.seats.every((seat) => seat.budget === 500_000_000)).toBe(true);
+      expect(Date.parse(started.firstLotAt!) - before).toBe(7_000 + 15_000);
+      await runUntil(io, started.matchId, (state) => state?.phase === 'bidding');
+      expect(now().phase).toBe('bidding');
+      expect(Date.now()).toBeGreaterThanOrEqual(Date.parse(started.firstLotAt!) - 200);
+    });
+
+    it('with too few packs to draft plays the first its host may, and a table of five has no introduction', async () => {
+      const { started } = await friendlyStart(['u1', 'u2', 'u3', 'u4', 'u5'], null);
+      expect(started.packDraft).toBeUndefined();
+      expect(started.category).toMatchObject({ slug: 'first' });
+      expect(started.introEndsAt).toBeUndefined();
+      expect(started.firstLotAt).toBeTruthy();
+    });
+
+    it('a friend who leaves is played on by a computer to a full squad, and finishes last', async () => {
+      const { io, started, now } = await friendlyStart(['u1', 'u2', 'u3'], { pack: 'la-liga' });
+      await runUntil(io, started.matchId, (state) => (state?.completedLots.length ?? 0) >= 2);
+      const gone = makeSocket('u2');
+      await service.handleAuction2Forfeit(io, gone.socket, started.matchId);
+      expect(now().seats.find((seat) => seat.userId === 'u2')).toMatchObject({ forfeited: true, botTakeover: true });
+      const final = await runUntil(io, started.matchId, (state) => state?.phase === 'finished');
+      const seat = final!.seats.find((entry) => entry.userId === 'u2')!;
+      expect(Object.values(seat.team.slots).flat()).toHaveLength(11);
+      expect(final!.rankings!.find((entry) => entry.userId === 'u2')).toMatchObject({ rank: 3, forfeited: true });
     });
   });
 

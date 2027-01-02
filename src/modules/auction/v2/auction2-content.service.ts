@@ -177,18 +177,24 @@ export const auction2ContentService = {
   },
 
   /**
-   * The packs a ranked table settles between by blocking: `count` different ones at random, from those `pickRankedPool`
+   * The packs a table settles between by blocking: `count` different ones at random, from those `pickRankedPool`
    * could draw. The packs these people have just played come in only when there are not enough others. Null: too few
-   * packs for a draft, and the pack is drawn as before.
+   * packs for a draft, and the pack is drawn as before (at a friendly table: the first its host may play).
+   * `friendly`: only packs that seat its table and that its host may put on it.
    */
   async pickDraftPacks(
     count: number,
     random: () => number = Math.random,
     now: Date = new Date(),
     members: readonly Auction2AudienceMember[] = [],
-    lastPackIds: readonly string[] = []
+    lastPackIds: readonly string[] = [],
+    friendly?: { seatCount: number; usable?: (slug: string) => boolean }
   ): Promise<Auction2ResolvedPool['category'][] | null> {
-    const { fresh, played } = await this.rankedPacksFor(now, members, lastPackIds);
+    const drawn = await this.rankedPacksFor(now, members, lastPackIds);
+    const fits = ({ category, pool }: Auction2ResolvedPool) => !friendly
+      || (packSeatLimit(pool) >= friendly.seatCount && (friendly.usable?.(category.slug) ?? true));
+    const fresh = drawn.fresh.filter(fits);
+    const played = drawn.played.filter(fits);
     const draw = (from: readonly Auction2ResolvedPool[], most: number) => {
       const left = [...from];
       const out: Auction2ResolvedPool[] = [];

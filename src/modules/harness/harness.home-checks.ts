@@ -120,6 +120,30 @@ async function byCode(db: Db, items: ReadonlyArray<{ game: HomeGame; question: R
   }
 }
 
+const LEVELS = ['easy', 'medium', 'hard'];
+/**
+ * Pure: whether point e was passed for this very question on another level. Its check names the level it was made on, so one
+ * that players' answers moved (harness.labels.ts), or that was moved back, would stay unchecked for good.
+ */
+export const passedOnAnotherLevel = (question: HomeQuestion, checks: readonly CheckRow[]): boolean => {
+  const e = checks.find((c) => c.point === 'e' && c.passed);
+  return !!e && e.seen !== seenOf('e', question) && LEVELS.some((difficulty) => e.seen === seenOf('e', { ...question, difficulty }));
+};
+/** Point e of those whose level the count of players' answers changed. One a person changed by hand is for the checkers. */
+async function byPlayers(db: Db, items: ReadonlyArray<{ game: HomeGame; question: Read }>, had: ReadonlyMap<string, Check[]>): Promise<void> {
+  const moved = items.filter(({ game, question }) => passedOnAnotherLevel(question, had.get(`${game}|${question.id}`) ?? []));
+  if (moved.length === 0) return;
+  const said = new Map((await db<Array<{ id: string; now: string; n: number; ok: number }>>`
+    SELECT DISTINCT ON (question_id) question_id AS id, now, answers::int AS n, right_count::int AS ok FROM harness.label_changes
+     WHERE question_id = ANY(${db.array(moved.map((m) => m.question.id))}::uuid[]) ORDER BY question_id, id DESC`).map((r) => [r.id, r]));
+  await write(db, moved.flatMap(({ game, question }): NewCheck[] => {
+    const last = said.get(question.id);
+    if (!last) return [];
+    const counted = last.now === question.difficulty;
+    return [{ game, questionId: question.id, point: 'e', passed: true, by: 'players', guess: !counted, note: counted ? `${last.ok} of ${last.n} players solved it` : 'The level from before the count, put back', seen: seenOf('e', question)!, whole: question.parts.v }];
+  }));
+}
+
 async function checksOf(db: Db, ids: readonly string[]): Promise<Map<string, Check[]>> {
   const of = new Map<string, Check[]>();
   const rows = await db<Array<Check & { game: string; id: string }>>`
@@ -196,7 +220,9 @@ async function settle(db: Db, ids?: readonly string[], late: () => undefined = (
   const items = await itemsOf(db, ids, late);
   const all = [...new Set(items.map((i) => i.id))];
   const once = new Map(items.map((i) => [`${i.game}|${i.id}`, { game: i.game, question: i }]));
-  await byCode(db, [...once.values()], await checksOf(db, all));
+  const had = await checksOf(db, all);
+  await byCode(db, [...once.values()], had);
+  await byPlayers(db, [...once.values()], had);
   late();
   const checks = await checksOf(db, all);
   const passed = items.filter((i) => statesOf(i.game, i.market, i, checks.get(`${i.game}|${i.id}`) ?? []).every((s) => s.state === 'passed'));

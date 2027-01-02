@@ -491,6 +491,119 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     expect(items).toHaveLength(3);
   });
 
+  it('nor the same footballer under another of his names: a country\'s career never stands beside a career of his in one set', async () => {
+    const id = await home('careerPath', { over: { display_answer: said('Zedrin Alvo Morn'), accepted_answers: ['Zedrin Alvo Morn', 'Zed Morn', 'Morn'] } });
+    await allOn();
+    for (let set = 0; set < 3; set += 1) {
+      // All the world has: three men, and he is one of them.
+      await sql`DELETE FROM questions WHERE visibility = 'public'`;
+      const twin = await ask('careerPath', 'twin', { over: { display_answer: said('Zed Morn'), accepted_answers: ['Zed Morn'] } });
+      const others = [await ask('careerPath', 'plain2'), await ask('careerPath', 'plain3')];
+      const got = (await play(await player('GE'), 'careerPath')).map((q) => q.id);
+      expect(got.sort()).toEqual([id, ...others].sort());
+      expect(got).not.toContain(twin);
+    }
+  });
+
+  describe('days left for somebody who plays every day', () => {
+    type Line = { market: string; game: string; days_left: number | null; days_players: number | null; low: boolean; items_ready: number };
+    const counted = async (country = 'ge') => (await sql<Line[]>`SELECT market, game, days_left, days_players, low_since IS NOT NULL AS low, items_ready FROM harness.local_desk_summaries WHERE market = ${country} AND game = 'careerPath'`)[0];
+    const says = async () => (await sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'local_days' ORDER BY id`).map((e) => e.message);
+    const played = async (user: string, ids: string[], ago = 1) => {
+      await sql`INSERT INTO daily_challenge_attempts (user_id, challenge_type, challenge_day, locale, header, items, item_states, state, created_at) VALUES (${user}, 'careerPath', (now() AT TIME ZONE 'UTC')::date - ${ago}::int, 'en', '{}', '[]', '[]', 'finished', now() - make_interval(days => ${ago}))`;
+      if (ids.length) await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, unnest(${sql.array(ids)}::uuid[])`;
+    };
+    let homeDays: typeof import('../../src/modules/harness/harness.home-days.js').homeDays;
+    beforeEach(async () => {
+      ({ homeDays } = await import('../../src/modules/harness/harness.home-days.js'));
+      await sql`DELETE FROM harness.local_desk_summaries`; await sql`DELETE FROM harness.events WHERE type = 'local_days'`;
+      await set('local-content.floor', 30); await set('local-content.alarm', 10);
+    });
+
+    it('counts what the keenest player of the country has not had, not what there is', async () => {
+      const ids: string[] = [];
+      for (let i = 0; i < 20; i += 1) ids.push(await home('careerPath'));
+      await allOn();
+      await homeDays.runDue();
+      // Nobody played: it is that of somebody new.
+      expect(await counted()).toMatchObject({ days_left: 20, days_players: 0, low: false });
+      await played(await player('GE'), ids.slice(0, 2));
+      await played(await player('GE'), ids.slice(0, 6));
+      // Another country's player, and one who has not played for long, count for nothing.
+      await played(await player('TR'), ids.slice(0, 15));
+      await played(await player('GE'), ids.slice(0, 15), 12);
+      await homeDays.runDue();
+      expect(await counted()).toMatchObject({ days_left: 14, days_players: 2, low: false });
+      expect(await counted('tr')).toBeUndefined();
+      // What is closed is no stock: taken out, or called bad.
+      await sql`UPDATE daily_home_items SET out_at = now() WHERE question_id = ${ids[19]!}`; await word(ids[18]!, 'careerPath', 'bad');
+      await homeDays.runDue();
+      expect((await counted())!.days_left).toBe(12);
+    });
+
+    it('rings once for all that fell under the alarm together, in HQ alone, and again only after it was over it', async () => {
+      const ids: string[] = [];
+      for (let i = 0; i < 12; i += 1) ids.push(await home('careerPath'));
+      await allOn();
+      await homeDays.runDue();
+      // Of the other three games there is nothing at all: one line for them, and it is not said a second time.
+      expect(await says()).toHaveLength(1);
+      expect((await says())[0]).toMatch(/Under 10 days.*Money Drop in Georgia \(0\)/);
+      expect((await says())[0]).not.toMatch(/Career Path/);
+      await homeDays.runDue();
+      expect(await says()).toHaveLength(1);
+      const keen = await player('GE');
+      await played(keen, ids.slice(0, 4));
+      await homeDays.runDue(); await homeDays.runDue();
+      expect((await says()).slice(1)).toEqual([expect.stringMatching(/Career Path in Georgia \(8\)$/)]);
+      expect((await counted())!.low).toBe(true);
+      for (let i = 0; i < 3; i += 1) await home('careerPath');
+      await homeDays.runDue();
+      expect(await counted()).toMatchObject({ days_left: 11, low: false });
+      await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${keen}, unnest(${sql.array(ids.slice(4, 8))}::uuid[])`;
+      await homeDays.runDue();
+      expect(await says()).toHaveLength(3);
+      expect(await sql`SELECT 1 FROM harness.events WHERE type = 'local_days' AND level <> 'info'`).toHaveLength(0);
+    });
+
+    it('a country that is switched off has no number', async () => {
+      await home('careerPath'); await allOn();
+      await homeDays.runDue();
+      expect((await counted())!.days_left).toBe(1);
+      await set('local-content.market.ge.on', false);
+      await homeDays.runDue();
+      expect(await counted()).toMatchObject({ days_left: null, days_players: null, low: false });
+    });
+  });
+
+  it('a level that players\' answers moved does not take a career out of a country for good; one changed by hand waits for a check', async () => {
+    const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
+    const { seenOf } = await import('../../src/modules/harness/harness.home-checks.rules.js');
+    const id = await ask('careerPath', 'level', { difficulty: 'hard' });
+    await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why) VALUES ('careerPath', 'ge', ${id}, 'Of Tarnwick')`;
+    const [q] = await sql<Array<{ id: string; difficulty: string; prompt: Record<string, string>; payload: Record<string, unknown>; whole: string }>>`SELECT q.id, q.difficulty, q.prompt, p.payload, harness.local_whole(q.id) AS whole FROM questions q JOIN question_payloads p ON p.question_id = q.id WHERE q.id = ${id}`;
+    await homeChecks.save((['a', 'b', 'c', 'd', 'e'] as const).map((point) => ({ game: 'careerPath', questionId: id, point, ...(point === 'c' && { market: 'ge' }), passed: true, by: 'script: test', note: 'Seen', ...(point === 'e' && { guess: true }), seen: seenOf(point, q!)!, whole: q!.whole })));
+    const ready = async () => (await sql<Array<{ yes: boolean }>>`SELECT ready_at IS NOT NULL AND checked ->> 'v' = harness.local_whole(question_id) AS yes FROM daily_home_items WHERE question_id = ${id}`)[0]!.yes;
+    const e = async () => (await sql`SELECT passed, checked_by, guess, note FROM harness.home_item_checks WHERE question_id = ${id} AND point = 'e'`)[0];
+    // The letters of these invented names are wrong in four languages, which is not what this is about.
+    await sql`UPDATE harness.home_item_checks SET passed = true, checked_by = 'person:test' WHERE question_id = ${id} AND point IN ('f', 'g')`;
+    await homeChecks.settle();
+    expect(await ready()).toBe(true);
+    await sql`UPDATE questions SET difficulty = 'easy' WHERE id = ${id}`;
+    await homeChecks.settle();
+    expect(await ready()).not.toBe(true);
+    await sql`INSERT INTO harness.label_changes (game, item_id, question_id, question_was, was, now, right_count, answers) VALUES ('careerPath', ${id}, ${id}, 'hard', 'hard', 'easy', 24, 30)`;
+    await homeChecks.settle();
+    expect(await ready()).toBe(true);
+    expect(await e()).toMatchObject({ passed: true, checked_by: 'players', guess: false, note: '24 of 30 players solved it' });
+    // Taken back: ready again, and a guess again.
+    await sql`UPDATE questions SET difficulty = 'hard' WHERE id = ${id}`;
+    await homeChecks.settle();
+    expect(await ready()).toBe(true);
+    expect(await e()).toMatchObject({ passed: true, guess: true });
+    await sql`DELETE FROM harness.label_changes WHERE question_id = ${id}`;
+  });
+
   it('the migration passes the release runner\'s rules and touches no table players use', async () => {
     const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
     const body = await readFile(new URL('../../supabase/migrations/20261231390300_local_questions_in_four_dailies.sql', import.meta.url), 'utf8');

@@ -240,6 +240,10 @@ interface StoredSummaryRow {
   days_consecutive: number;
   days_stored: number;
   owner_live: boolean;
+  /** harness.home-days.ts: for somebody who plays every day. Null: not counted, or nobody gets these. */
+  days_left?: number | null;
+  days_players?: number | null;
+  low_since?: Date | null;
 }
 
 /**
@@ -254,6 +258,10 @@ function shortageFromSummary(s: StoredSummaryRow, floor: number): { wanted: numb
     return { wanted, there, missing: Math.max(0, wanted - there) };
   }
   const wanted = floor * s.places;
+  if (typeof s.days_left === 'number') {
+    const there = Math.min(floor, s.days_left) * s.places;
+    return { wanted, there, missing: wanted - there };
+  }
   const hardCap = Math.floor(floor / HARD_EVERY) * s.places;
   const hardUsed = Math.min(s.items_hard, hardCap);
   const there = s.items_soft + hardUsed;
@@ -287,10 +295,14 @@ function buildNeedsFromSummaries(summaries: readonly StoredSummaryRow[], floor: 
       const target = wanted;
       const why = s.game === 'ticTacToe'
         ? `${cMeta.name} has ${s.days_consecutive} consecutive days from tomorrow (${s.days_stored} stored) — ${missing} needed for ${floor} days.`
-        : `${cMeta.name} has ${have} ${have === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${target} are needed for ${floor} days.`;
+        : typeof s.days_left === 'number'
+          ? `${gMeta.name} in ${cMeta.name} lasts ${s.days_left} more ${s.days_left === 1 ? 'day' : 'days'} for somebody who plays every day. It should last ${floor}.`
+          : `${cMeta.name} has ${have} ${have === 1 ? gMeta.unit.replace(/s$/, '') : gMeta.unit} in ${gMeta.name}, ${target} are needed for ${floor} days.`;
       const whyKa = s.game === 'ticTacToe'
         ? `${cMeta.nameKa}-ს ხვალიდან ${s.days_consecutive} უწყვეტი დღე აქვს (${s.days_stored} აწყობილი) — საჭიროა ${missing}.`
-        : `${cMeta.nameKa}-ს ${have} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), ${floor} დღისთვის საჭიროა ${target}.`;
+        : typeof s.days_left === 'number'
+          ? `${gMeta.nameKa}, ${cMeta.nameKa}: ვინც ყოველდღე თამაშობს, მას კიდევ ${s.days_left} დღე ეყოფა. საჭიროა ${floor}.`
+          : `${cMeta.nameKa}-ს ${have} ${gMeta.unitKa} აქვს (${gMeta.nameKa}), ${floor} დღისთვის საჭიროა ${target}.`;
       return { s, cMeta, gMeta, have, target, missing, why, whyKa };
     })
     .sort((a, b) => {
@@ -467,7 +479,7 @@ export const localDesk = {
          WHERE key LIKE 'local_desk.%' OR key LIKE 'local-content.%'`,
       () => sql<StoredSummaryRow[]>`
         SELECT market, game, places, items_total, items_ready, items_open, items_failed,
-               items_soft, items_hard, days_consecutive, days_stored, owner_live
+               items_soft, items_hard, days_consecutive, days_stored, owner_live, days_left, days_players, low_since
           FROM harness.local_desk_summaries`,
       () => sql<Array<{ market: string; open_n: number; failed_n: number }>>`
         SELECT c.market,
@@ -651,6 +663,8 @@ export const localDesk = {
 
     const needs = buildNeedsFromSummaries(summaries, floor, desk.makers);
     const madeBatches = buildMadeBatchesFromSummaries(summaries);
+    const daysLeft = summaries.flatMap((s) => (typeof s.days_left === 'number' && s.game !== 'ticTacToe'
+      ? [{ country: s.market, game: s.game, gameName: GAME_META[s.game].name, gameNameKa: GAME_META[s.game].nameKa, days: s.days_left, players: s.days_players ?? 0, low: Boolean(s.low_since) }] : []));
 
     const liveDays = summaries.filter((s) => s.owner_live).reduce((sum, s) => sum + s.days_consecutive, 0);
     const builtSwitchedOffDays = summaries
@@ -696,6 +710,8 @@ export const localDesk = {
       ...(actor.isAdmin ? { agent } : {}),
       countries,
       needs,
+      /** How long each game's own questions last in each country that is on, for somebody who plays every day. At most `targetDays` are counted. */
+      daysLeft,
       reviewQueue,
       madeSummary: {
         liveDays,

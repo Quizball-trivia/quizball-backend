@@ -192,7 +192,7 @@ export const GAME_TABLE = {
   darts501: {
     name: 'Darts 501', ids: { hq: 'darts501', room: 'darts501', cards: ['football-darts-501'], reports: ['darts501'], typed: ['darts'], tables: ['darts501_days', 'darts501_runs'] },
     duties: {
-      writer: maker('darts'), facts: open('G69'), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Darts 501', body->'title'"), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
+      writer: maker('darts'), facts: maker('fact-verify'), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Darts 501', body->'title'"), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
       typed: listed, undo: listed, stuck: ROOM,
     },
   },

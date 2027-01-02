@@ -42,7 +42,7 @@ const CLOSED = [
   'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16',
   'G17', 'G18', 'G19', 'G20', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39',
   'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G47', 'G48', 'G49', 'G50', 'G51', 'G52', 'G53', 'G54', 'G55', 'G56',
-  'G57', 'G58', 'G59', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65', 'G72',
+  'G57', 'G58', 'G59', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65', 'G69', 'G72',
 ];
 const OPEN = Array.from({ length: 72 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
@@ -120,7 +120,7 @@ const worksFor = (row: Row, agent: string): boolean => stepsFor(row).some((s) =>
 const WRITES = ['make', 'content_write', 'round_write', 'goal_draw'];
 const writersOf = (row: Row): string[] => stepsFor(row).filter((s) => s.kinds.some((k) => WRITES.includes(k))).map((s) => s.agent);
 /** Makers that hold what is in the game against the records. */
-const COMPARES = ['auction-keeper-prod'];
+const COMPARES = ['auction-keeper-prod', 'fact-verify'];
 
 /** Here an open duty is closed as soon as the list names the game. A report needs more than the button, so it is not among them. */
 const CLOSES: readonly DutyKey[] = ['sense', 'page', 'typed', 'undo'];

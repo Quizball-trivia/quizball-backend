@@ -76,6 +76,8 @@ router.get('/friendly-options', async (_req, res, next) => {
           title: pack.title,
           cards: counts.GK + counts.DEF + counts.MID + counts.FWD,
           maxPlayers: maxSeats,
+          // Any table can settle on it by blocking: a pack kept out of the rotation, or for some countries, may not come up.
+          inDraft: pack.inRankedRotation && pack.audienceCountries.length === 0 && pack.audienceLanguages.length === 0,
           // A paid pack nothing sells right now stays paid (locked, no price): pack-access fails closed.
           paid: !isFreeAuctionPack(pack.slug),
           priceCents: price?.priceCents ?? null,

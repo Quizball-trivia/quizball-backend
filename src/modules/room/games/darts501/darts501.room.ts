@@ -17,11 +17,11 @@ import {
 
 type DartsBoard = NonNullable<Darts501Content['boards']>[number];
 /** The names a badly misspelt text is read against, built with pauses. Without them a dart is judged as it always was. */
-const readNames = ({ directory, entries }: DartsBoard): Promise<void> => (config.NAME_NEAREST_LISTED === 'on'
-  ? prepareBoardFully(directory, entries, () => [...entries.keys()]).catch((err: unknown) => logger.warn({ err }, 'The names of a Darts category could not be read ahead'))
-  : Promise.resolve());
+const readNames = ({ directory, entries }: DartsBoard): Promise<void> =>
+  prepareBoardFully(directory, entries, () => [...entries.keys()]).catch((err: unknown) => logger.warn({ err }, 'The names of a Darts category could not be read ahead'));
 /** The same without waiting, for a server that got the match later or footballers anew. Nobody's throw waits for it. */
 const readNamesSoon = (boards: readonly DartsBoard[] | null): void => {
+  if (config.NAME_NEAREST_LISTED !== 'on') return;
   for (const board of boards ?? []) if (!boardPrepared(board.directory, board.entries)) void readNames(board);
 };
 
@@ -44,7 +44,8 @@ export const darts501RoomEngine: RoomEngine<Darts501Content, Darts501State, Dart
     const items = await pick(Object.fromEntries(TIERS.map((t) => [t, 1])));
     const legs = TIERS.map((tier) => items.find((item) => item.difficulty === tier)).flatMap((item) => {
       const parsed = item ? d501CategorySchema.safeParse(item.payload) : null;
-      return parsed?.success ? [{ id: item!.item_id, category: parsed.data }] : [];
+      // The shared copy: what is read ahead here is what the match reads (parseContent parses the pack again).
+      return parsed?.success ? [{ id: item!.item_id, category: internCategory(parsed.data) }] : [];
     });
     if (legs.length !== LEGS) return null;
     // Loaded here, before the match exists and outside any lock, so hydrating under the match lock never waits on a cold

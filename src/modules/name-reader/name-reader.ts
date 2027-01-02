@@ -461,7 +461,8 @@ function* spelledSteps(list: NameList, names: FootballerNames, text: string): Ge
     if (same) same.push(form);
     else byLength.set(form.key.length, [form]);
   }
-  if (forms.size > 0 && list.spelled?.names === names) list.spelled.byScript.set(script, byLength);
+  // Nobody listed is spelt in this script: kept too, or every text would read the whole list again. Not while the names of the script may still come (see listedSteps).
+  if ((forms.size > 0 || list.known?.byScript.has(script)) && list.spelled?.names === names) list.spelled.byScript.set(script, byLength);
   return byLength;
 }
 

@@ -76,7 +76,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`UPDATE harness.jobs SET status = 'done', result = '{"read": 20, "repeats": []}' WHERE kind = 'repeat_sample' AND status = 'queued'`;
     expect(await said()).toEqual([{ week: '2099-03-09', read: 80, repeats: 0, pages: { read: 0, repeats: 0 }, pairs: [] }, null]);
     // No alarm, and the page has the number all the same.
-    expect((await one('pistas')).board.repeatsSaid).toMatch(/^Of 80 random new ones .* it calls 0 a repeat/);
+    expect((await one('pistas')).board.repeatsSaid).toMatch(/^In the games: Of 80 random new ones .* it calls 0 a repeat/);
     // One of a quiz page, on either side, is apart; one that was taken out since repeats nothing any more.
     fresh = [now, page];
     await db.sql`DELETE FROM harness.jobs WHERE kind = 'repeat_sample'`;

@@ -48,17 +48,26 @@ const FALSE_OF_100 = 4;
 const SAMPLED = 10;
 const READ = 80;
 
-/** Pure: both numbers side by side, as far as they are known. HQ shows it also when nothing is wrong. */
-export function repeatsSaid(counted: RepeatsSummary | null | undefined, sample: RepeatSample | null | undefined): string | null {
+/** Pure: both numbers of the games side by side, as far as they are known. */
+export function repeatsInGames(counted: RepeatsSummary | null | undefined, sample: RepeatSample | null | undefined): string | null {
   const words = [
     counted && counted.checked >= 10 && `${counted.ratePct}% of new questions in ${counted.windowDays} days (${counted.likelyRepeats} of ${counted.checked}) look like repeats of the bank by their words`,
     sample && `of ${sample.read} random new ones that an agent read in the week of ${sample.week}, it calls ${sample.repeats} a repeat of an older one (about ${FALSE_OF_100} of 100 are false)`,
-    sample?.pages?.read && `${sample.pages.read} more were of the quiz pages, which no game asks: ${sample.pages.repeats} of them repeat one`,
   ].filter((w): w is string => Boolean(w)).join('; ');
   return words ? `${words[0]!.toUpperCase()}${words.slice(1)}. The goal is under 1%` : null;
 }
 
-/** Pure: whether either number is an alarm. */
+/** Pure: what HQ shows also when nothing is wrong: the games in one line and the quiz pages in another, so that neither hides the other. */
+export function repeatsSaid(counted: RepeatsSummary | null | undefined, sample: RepeatSample | null | undefined): string | null {
+  const [games, c, s] = [repeatsInGames(counted, sample), counted?.pages, sample?.pages];
+  const pages = [
+    c && c.checked >= 10 && `${c.ratePct}% of the new ones (${c.likelyRepeats} of ${c.checked}) look like repeats of the bank by their words`,
+    s && s.read > 0 && `of ${s.read} that the agent read it calls ${s.repeats} a repeat`,
+  ].filter((w): w is string => Boolean(w)).join('; ');
+  return [games && `In the games: ${games}`, pages && `On the quiz pages, which no game asks: ${pages}`].filter(Boolean).join('\n') || null;
+}
+
+/** Pure: whether either number is an alarm. The quiz pages ring none. */
 export function repeatsLevel(counted: RepeatsSummary | null | undefined, sample: RepeatSample | null | undefined): 'red' | 'orange' | null {
   const byWords = counted && counted.checked >= 10 && counted.ratePct >= COUNTED ? counted.ratePct : 0;
   const read = sample && sample.read >= READ ? pct(sample.repeats, sample.read) : 0;

@@ -13,6 +13,8 @@ export interface BankQuestion {
   prompt: string;
   answer: string;
   createdAt: Date;
+  /** Asked on a quiz page only: no game asks it. */
+  page?: boolean;
 }
 
 export interface RepeatPair {
@@ -31,6 +33,8 @@ export interface RepeatsSummary {
   likelyRepeats: number;
   ratePct: number;
   topPairs: RepeatPair[];
+  /** The same of the new questions of the quiz pages, beside the whole bank: a number of its own, and no alarm. */
+  pages?: { checked: number; likelyRepeats: number; ratePct: number };
 }
 
 const DAY = 24 * 3_600_000;
@@ -323,7 +327,7 @@ async function prepareIndexAsync(all: readonly BankQuestion[]): Promise<IndexSta
  * Cooperative async repeat counter for the API server: yields to the event loop in small chunks
  * across both indexing and matching so computing on 15k+ questions never stalls API requests.
  */
-export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date, windowDays = 7): Promise<RepeatsSummary> {
+export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date, windowDays = 7, /** Which of the new ones are counted. */ counts: (q: BankQuestion) => boolean = () => true): Promise<RepeatsSummary> {
   if (!all.length) return { windowDays, checked: 0, likelyRepeats: 0, ratePct: 0, topPairs: [] };
   const cutoff = now.getTime() - windowDays * DAY;
   await nextTick();
@@ -337,21 +341,29 @@ export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date,
       await nextTick();
       sliceStart = performance.now();
     }
-    if (stepIndex(state, posting, pairs, i, cutoff)) checked++;
+    if (stepIndex(state, posting, pairs, i, counts(state.ordered[i]!) ? cutoff : Infinity)) checked++;
   }
   return finalizeRepeats(pairs, checked, windowDays);
 }
 
 /**
- * (Not those of the quiz pages: no game asks them, so no player meets one twice. In the last week of 2026 they were a third of the new
- * ones and two thirds of the repeats.)
+ * The games and the quiz pages apart. No game asks a question of the pages, so no player meets one twice there; in the last week of 2026
+ * they were a third of the new ones, and two thirds of the repeats had one of them on either side.
+ */
+export async function countGamesAndPages(bank: readonly BankQuestion[], now: Date): Promise<RepeatsSummary> {
+  const games = await countRepeatsAsync(bank.filter((q) => !q.page), now);
+  const { checked, likelyRepeats, ratePct } = await countRepeatsAsync(bank, now, games.windowDays, (q) => Boolean(q.page));
+  return { ...games, pages: { checked, likelyRepeats, ratePct } };
+}
+
+/**
  * Reads published public MCQ questions with strict `jsonb_typeof` guards and zero unsafe casts
  * so a malformed payload row can never throw and take down HQ output alarms. One without an English prompt is left out
  * below and not in the query: with that condition in it the database expects 64 rows instead of 15,000, looks every one up
  * by itself, and took 7.5 seconds instead of 1.5.
  */
 export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
-  const rows = await tx<Array<{ id: string; prompt: string | null; answer: string | null; created_at: Date }>>`
+  const rows = await tx<Array<{ id: string; prompt: string | null; answer: string | null; created_at: Date; page: boolean }>>`
     SELECT q.id::text AS id,
            q.prompt ->> 'en' AS prompt,
            CASE
@@ -369,13 +381,14 @@ export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
              )
              ELSE NULL
            END AS answer,
-           q.created_at
+           q.created_at,
+           q.visibility = 'public' AND NOT q.ranked_eligible AS page
       FROM public.questions q
       JOIN public.question_payloads qp ON qp.question_id = q.id
      WHERE q.status = 'published'
-       AND (q.visibility = 'public' AND q.ranked_eligible OR q.visibility = 'local')
+       AND q.visibility IN ('public', 'local')
        AND q.type = 'mcq_single'`;
   return rows
-    .filter((r): r is { id: string; prompt: string; answer: string | null; created_at: Date } => typeof r.prompt === 'string' && r.prompt.trim().length > 0)
-    .map((r) => ({ id: r.id, prompt: r.prompt, answer: r.answer ?? '', createdAt: new Date(r.created_at) }));
+    .filter((r): r is { id: string; prompt: string; answer: string | null; created_at: Date; page: boolean } => typeof r.prompt === 'string' && r.prompt.trim().length > 0)
+    .map((r) => ({ id: r.id, prompt: r.prompt, answer: r.answer ?? '', createdAt: new Date(r.created_at), page: r.page }));
 }

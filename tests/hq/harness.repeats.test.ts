@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countRepeats, countRepeatsAsync, type BankQuestion } from '../../src/modules/harness/harness.repeats.js';
+import { countGamesAndPages, countRepeats, countRepeatsAsync, type BankQuestion } from '../../src/modules/harness/harness.repeats.js';
 
 const now = new Date('2026-12-29T12:00:00Z');
 const daysAgo = (d: number) => new Date(now.getTime() - d * 24 * 3_600_000);
@@ -62,6 +62,16 @@ describe('countRepeats', () => {
   ])('%s', (_, older, newer, answer, repeats) => {
     const others = Array.from({ length: 60 }, (_x, i) => q(`o${i}`, `Which lamp number ${i} hung above pier ${i * 7}?`, `Lamp ${i}`, 40));
     expect(countRepeats([...others, q('old', older, answer, 30), q('new', newer, answer, 1)], now, 7).likelyRepeats).toBe(repeats);
+  });
+
+  it('counts the questions of the games among themselves, and those of the quiz pages beside the whole bank', async () => {
+    const [one, same] = ['Which keeper saved three penalties for Dunmere Tide in the 1987 lantern final?', 'Who saved three Dunmere Tide penalties in the 1987 lantern final?'];
+    const [two, again] = ['Which striker of Oxley Harbour broke the crossbar in the 1991 tide derby?', 'Which striker broke the crossbar for Oxley Harbour in the 1991 tide derby?'];
+    const others = Array.from({ length: 60 }, (_x, i) => q(`o${i}`, `Which lamp number ${i} hung above pier ${i * 7}?`, `Lamp ${i}`, 40));
+    const page = (x: BankQuestion) => ({ ...x, page: true });
+    const bank = [...others, q('game-old', one, 'Osric Vanterpool', 30), page(q('page-old', two, 'Milo Quist', 30)), page(q('page-new', same, 'Osric Vanterpool', 1)), q('game-new', again, 'Milo Quist', 1)];
+    expect(await countGamesAndPages(bank, now)).toEqual({ windowDays: 7, checked: 1, likelyRepeats: 0, ratePct: 0, topPairs: [], pages: { checked: 1, likelyRepeats: 1, ratePct: 100 } });
+    expect(await countGamesAndPages([...bank, q('game-too', same, 'Osric Vanterpool', 0.5)], now)).toMatchObject({ checked: 2, likelyRepeats: 1, pages: { checked: 1, likelyRepeats: 1 } });
   });
 
   it('handles empty banks cleanly', async () => {

@@ -6,7 +6,7 @@ import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, t
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
 import { farApart, farTeam, lettersOf, namedInPlace, nameList, nearestListed, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { aliasKey, currentTeamNames, isOtherSide, isTeamName, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
+import { aliasKey, currentTeamNames, isOtherSide, isTeamName, nameKey, spokenWords, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
@@ -1023,8 +1023,8 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const words = new Map<string, Set<string>>();
   const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
-  // The names of the well known ones, word by word, for `sharing`.
-  const famous: Array<[string, string]> = [];
+  // Which well known ones have a word in any of their names and aliases, for `sharing`.
+  const famous = new Map<string, Set<string>>();
   let read = 0;
   for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
     for (const { eid, name, known, aliases: others } of side?.entities?.() ?? []) {
@@ -1033,7 +1033,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           if (++read % NAMES_A_STEP === 0) yield;
           if (map === names) scripts.add(scriptOf(form));
           const key = map === names ? nameKey(form) : aliasKey(form);
-          if ((directory.entity(eid)?.fame ?? 0) >= DOMINANT_MIN_FAME) famous.push([eid, ` ${teamWords(form).join(' ')} `]);
+          if ((directory.entity(eid)?.fame ?? 0) >= DOMINANT_MIN_FAME) for (const word of teamWords(form)) famous.set(word, (famous.get(word) ?? new Set()).add(eid));
           if (nearest && map === names) for (const word of teamWords(form)) words.set(word, (words.get(word) ?? new Set()).add(eid));
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
@@ -1051,8 +1051,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const ownNames = (eid: string): string[] => sides(eid).flatMap((e) => [e.name, e.known]);
   const called = (eid: string, text: string): boolean => { const key = normalizeAnswer(text); return ownNames(eid).some((name) => normalizeAnswer(name) === key); };
   const length = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(...[e.name, e.known].map((name) => teamWords(name).length)); };
-  // As people say it: "1. FC Oddmere" and "S.L. Oddmere" are one word.
-  const spoken = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(...[e.name, e.known].map((name) => { const all = teamWords(name); return all.filter((word) => word.replace(/\P{L}/gu, '').length >= 3).length || all.length; })); };
+  const spoken = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(spokenWords(e.name), spokenWords(e.known)); };
   const wordOf = (eid: string, words: readonly string[]): boolean => ownNames(eid).some((name) => ` ${teamWords(name).join(' ')} `.includes(` ${words.join(' ')} `));
   const known = (text: string): readonly string[] => aliases.get(aliasKey(text)) ?? aliases.get(nameKey(text)) ?? [];
   const named = (text: string): readonly string[] => {
@@ -1069,8 +1068,11 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     fame,
     whole: (text, leastFame) => { const typed = teamWords(text).length; return [...(names.get(nameKey(text)) ?? []), ...known(text)].some((eid) => fame(eid) >= leastFame && spoken(eid) <= typed); },
     sharing: (text, leastFame) => {
-      const words = teamWords(text).join(' ');
-      return words ? [...new Set(famous.filter(([eid, form]) => form.includes(` ${words} `) && fame(eid) >= leastFame).map(([eid]) => eid))] : [];
+      const words = teamWords(text);
+      const held = words.map((word) => famous.get(word));
+      // All of the words first, then side by side.
+      return [...(held[0] ?? [])].filter((eid) => fame(eid) >= leastFame && held.every((eids) => eids?.has(eid))
+        && (words.length === 1 || sides(eid).some((e) => [e.name, e.known, ...e.aliases].some((form) => ` ${teamWords(form).join(' ')} `.includes(` ${words.join(' ')} `)))));
     },
     near: (key, limit) => {
       const letters = lettersOf(key);

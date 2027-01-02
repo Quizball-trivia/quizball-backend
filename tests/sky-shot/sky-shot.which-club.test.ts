@@ -45,7 +45,7 @@ describe('a word of a listed club’s name', () => {
     // Two well known ones have it.
     expect(ask('United', 'Kelm United')).toBe(true);
     // Letters our list of clubs lacks: the check wrote whose whole name it is.
-    expect(ask('კელმსთედი', 'კელმსთედი ჯუნიორსი', 'Kelmstead')).toBe(false);
+    for (const [typed, read] of [['კელმსთედი', 'Kelmstead'], ['ოსტრანე', '1. S.L. Ostrane'], ['ოდმერე ', 'FC Oddmere']]) expect([read, ask(typed!, `${typed} ჯუნიორსი`, read)]).toEqual([read, false]);
     // It wrote a longer name, or none: that was a guess from one word.
     expect([ask('ნიუმური', 'ნიუმური ჯეტსი', 'Newmoor United'), ask('ნიუმური', 'ნიუმური ჯეტსი', null)]).toEqual([true, true]);
   });

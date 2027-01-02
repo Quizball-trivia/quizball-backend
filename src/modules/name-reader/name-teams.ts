@@ -50,6 +50,9 @@ export const teamWords = (name: string, articles = false): string[] => normalize
   .filter((word) => word && (!EMPTY.has(word) || (articles && PARTICLES.has(word))))
   .map((word) => (/^[ა-ჰ]{4,}$/u.test(word) ? word.replace(/ი$/u, '') : word));
 
+/** How many words people say of a name: "1. FC Oddmere" and "S.L. Oddmere" are one. */
+export const spokenWords = (name: string): number => { const all = teamWords(name); return all.filter((word) => word.replace(/\P{L}/gu, '').length >= 3).length || all.length; };
+
 /** Without spaces. An alias keeps its article: "La Dalvia" is one club, "Dalvia" another. */
 export const nameKey = (name: string): string => teamWords(name).join('');
 export const aliasKey = (alias: string): string => teamWords(alias, true).join('');

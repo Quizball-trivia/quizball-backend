@@ -245,7 +245,7 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   if (mayAsk && known?.pending !== false && asksWhichClub(prompt, matcher, typed, known?.name)) {
     opts.admitted?.();
     // The stored "no" stays as it is; HQ can count how often it was not said.
-    if (known) void deps.store.overtaken?.(prompt.id, key).catch(() => undefined);
+    if (known && !known.unsure) void deps.store.overtaken?.(prompt.id, key).catch(() => undefined);
     return 'which';
   }
   if (known) {

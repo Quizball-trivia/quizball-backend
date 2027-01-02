@@ -1,4 +1,4 @@
-import { clubNames, teamWords, tellsTeam } from '../name-reader/name-teams.js';
+import { clubNames, spokenWords, teamWords, tellsTeam } from '../name-reader/name-teams.js';
 import { compact, countryKeys, normalizeAnswer } from '../name-reader/name-text.js';
 import type { Matcher } from './sky-shot.match.js';
 import type { SkyShotPrompt } from './sky-shot.rules.js';
@@ -27,7 +27,7 @@ export function asksWhichClub(prompt: Pick<SkyShotPrompt, 'kind' | 'answers'>, m
   const called = [...new Set(clubs.all(typed))].filter((eid) => (clubs.fame?.(eid) ?? 0) >= WELL_KNOWN);
   if (clubs.whole(typed, WELL_KNOWN) || (called.length === 1 && clubs.sharing(typed, WELL_KNOWN).every((eid) => eid === called[0]))) return false;
   // The same in letters our list of clubs lacks: the check wrote the whole name of a well known club for it, and no longer one.
-  if (read && teamWords(read).length <= words && clubs.whole(read, WELL_KNOWN)) return false;
+  if (read && spokenWords(read) <= words && clubs.whole(read, WELL_KNOWN)) return false;
   const holding = matcher.holding(typed);
   // "Freiberg" is all of "SC Freiberg": the judge knows it.
   if (holding.length === 0 || holding.some(({ text }) => teamWords(text).length <= words)) return false;

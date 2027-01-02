@@ -161,9 +161,19 @@ export interface AnswerReading {
   footballerId?: string | null;
 }
 
+/** An id left behind when the answer was changed to another man must count for nothing: his name has to be one of the answer's. */
+function stillHim(accepted: string[], names: FootballerNames, pid: string): boolean {
+  const man = names.player?.(pid);
+  if (!man) return false;
+  const his = new Set(man.records ?? [pid]);
+  // The whole names decide where there are any: two men often share a surname.
+  const whole = accepted.filter((name) => name.trim().includes(' '));
+  return (whole.length > 0 ? whole : accepted).some((name) => normalizeName(name) === normalizeName(man.name) || names.holders(name).some((id) => his.has(id)));
+}
+
 /** Asked when the other rules say no. Without his id two men of one name are nobody, so nothing is asked. */
 function listedOnlyHere(input: string, accepted: string[], names: FootballerNames | null, pid: string | null | undefined): boolean {
-  return !!pid && namedInPlace(nameList([{ names: accepted, pid }], { people: true }), input, names).length > 0;
+  return !!pid && !!names && stillHim(accepted, names, pid) && namedInPlace(nameList([{ names: accepted, pid }], { people: true }), input, names).length > 0;
 }
 
 /**
@@ -185,7 +195,7 @@ function knownBy(names: FootballerNames | null, word: string, accepted: readonly
 export function fuzzyMatchesAnswer(input: string, accepted: string[], reading: AnswerReading = {}): boolean {
   const names = reading.names === undefined ? currentFootballerNames() : reading.names;
   return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names, { only: !reading.said })
-    || listedOnlyHere(input, accepted, names, reading.footballerId);
+    || (!reading.said && listedOnlyHere(input, accepted, names, reading.footballerId));
 }
 
 function matchesByRules(input: string, accepted: string[], names: FootballerNames | null, normalize: (value: string) => string): boolean {

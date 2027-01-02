@@ -34,6 +34,15 @@ describe('a spelling that is his only in a question he answers', () => {
     expect(fuzzyMatchesAnswer('zorro', ['Pim Dovarel'], { footballerId: 'dov' })).toBe(false);
   });
 
+  it('does not count when the answer was changed to another man and the id stayed', () => {
+    expect(fuzzyMatchesAnswer('zorro', ['Dovarel', 'Pim Dovarel'], { footballerId: 'mine' })).toBe(false);
+    expect(fuzzyMatchesAnswer('zorro', ['Varnik', 'Teo Varnik'], { footballerId: 'mine' })).toBe(false);
+  });
+
+  it('is not asked for a text the question has already said', () => {
+    expect(fuzzyMatchesAnswer('zorro', ACCEPTED, { footballerId: 'mine', said: true })).toBe(false);
+  });
+
   const slot = (footballerId?: string) => ({ id: 's1', name: 'Olo Varnik', acceptedAnswers: ACCEPTED, imageUrl: null, ...(footballerId ? { footballerId } : {}) });
   const guess = (footballerId?: string) => {
     const rules = rulesFor('missingXi')!;

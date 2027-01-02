@@ -144,7 +144,7 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       const plain = await add(statement());
       await s()`INSERT INTO questions (category_id, type, difficulty, status, prompt, visibility, ranked_eligible) SELECT id, 'career_path', 'easy', 'draft', '{"en":"x"}', 'local', false FROM categories, generate_series(1, 100) WHERE slug = ${PLACE}`;
       await s()`INSERT INTO question_payloads (question_id, payload) SELECT id, '{}' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
-      await s()`INSERT INTO harness.type_drafts (question_id, kind, state, words, before, said, updated_at) SELECT id, 'career_path', 'ready', id::text, '{}', '{"country":"ge"}', now() - interval '1 day' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
+      await s()`INSERT INTO harness.type_drafts (question_id, kind, state, words, before, said, updated_at) SELECT id, 'career_path', 'ready', id::text, '{}', '{"home":"ge"}', now() - interval '1 day' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
       await on(false); await set('types.per_day', perDay + 1); await through();
       expect((await question(plain)).status).toBe('published');
       await s()`DELETE FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
@@ -181,10 +181,9 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       await handIn(await orderOf(), [mine]);
       await through();
       const judged = (await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`).map((j) => j.input);
-      expect(judged).toHaveLength(2);
-      const told = judged.find((i) => /WHO PLAYS THESE: only players from Georgia/.test(i.about))!;
-      expect(told.items).toHaveLength(1);
-      expect(judged.find((i) => i !== told)!.about).not.toMatch(/WHO PLAYS/);
+      const told = judged.flatMap((i) => i.items as Array<{ text: string }>).map((x) => x.text);
+      expect(told.filter((x) => /ONLY FOR PLAYERS IN GEORGIA/.test(x))).toEqual([expect.stringContaining('Vexo Lunardi')]);
+      expect(told.some((x) => x.includes('Orla Dust'))).toBe(true);
       const [q] = await s()<J[]>`SELECT q.status, q.visibility, q.ranked_eligible, c.slug FROM questions q JOIN categories c ON c.id = q.category_id WHERE q.id = ${mine.id}`;
       expect(q).toEqual({ status: 'published', visibility: 'local', ranked_eligible: false, slug: PLACE });
       expect((await question(world)).status).toBe('published');
@@ -261,6 +260,20 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     await set('types.pass_chain', true);
     await dailyTypes.runDue(late());
     expect((await line(id)).state).toBe('judge');
+  });
+
+  it('one made for a country is judged for its fans, and never goes into everybody’s game', async () => {
+    const id = await add(career());
+    await dailyTypes.runDue(late());
+    await s()`UPDATE harness.type_drafts SET said = '{"home": "br"}', job_id = NULL WHERE question_id = ${id}`;
+    await s()`DELETE FROM harness.jobs WHERE kind = 'types_judge'`;
+    let asked = '';
+    await through((step, _item) => { if (step === 'judge') asked = 'yes'; return undefined; });
+    expect(asked).toBe('yes');
+    expect(await line(id)).toMatchObject({ state: 'ready', said: { home: 'br' } });
+    expect((await question(id)).status).toBe('draft');
+    const jobs = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`;
+    expect(JSON.stringify(jobs)).toContain('ONLY FOR PLAYERS IN BRAZIL');
   });
 
   it('a kind switched off on its way waits where it stands, and the others in its call go on without it', async () => {

@@ -572,6 +572,14 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       expect(asked).toEqual([{ item_id: `${day}:0`, reported: true }]);
       expect(await jobs()).toHaveLength(1);
       expect(JSON.stringify((await jobs())[0]!.input)).not.toContain('private words');
+      // Its day has begun long ago: both are asked all the same, and what they agree on closes the report.
+      await both(FINE, FINE);
+      await run(NOW); await run(NOW);
+      expect((await s()<J[]>`SELECT state FROM harness.doubt_checks WHERE item_id = ${`${day}:0`}`)[0]!.state).toBe('fine');
+      expect((await s()<J[]>`SELECT state FROM harness.report_items WHERE item_id = ${`${day}:0`}`)[0]!.state).toBe('fine');
+      const { FACT_DAYS } = await import('../../src/modules/harness/harness.report-evidence.js');
+      expect(FACT_DAYS).toContain('tenable');
+      for (const g of ['draft', 'football-race', 'codenames']) expect(FACT_DAYS).not.toContain(g);
     });
 
     it('gives a Top 10 day another list, with its record in the same change, and puts the old one back exactly', async () => {

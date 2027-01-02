@@ -5,6 +5,9 @@ import { readWhole, type Whole } from './harness.doubts.items.js';
 
 type Db = typeof sql;
 interface Target { game: string; shelf: string; item_id: string; report_complaint_id?: string | null }
+/** Day games whose days state facts a checker can look up: not a draft of leagues, a race of names or a board of words. */
+const NO_FACTS: ReadonlySet<string> = new Set(['draft', 'football-race', 'codenames']);
+export const FACT_DAYS: readonly string[] = Object.keys(DAY_READERS).filter((g) => !NO_FACTS.has(g));
 export const evidenceOn = async (tx: Db) => !!(await tx`SELECT 1 FROM harness.policies WHERE key = 'reports.evidence' AND value = 'true'::jsonb FOR SHARE`).length;
 
 // No player text passes to a checker with tools. Only identified facts that still wait for a person.
@@ -20,7 +23,7 @@ export async function reportedFacts(tx: Db, limit: number) {
       AND (i.shelf <> 'picks' OR c.class = 'fact_or_question_wrong')
       AND (i.shelf IN ('boards','packs','picks','room','duel','types','sky','goals')
         -- A day's fact is judged whether the day is over or not; only the day's own items, not a country's.
-        OR i.shelf = 'days' AND i.game = ANY(${Object.keys(DAY_READERS)}::text[]) AND i.item_id ~ '^\\d{4}-\\d{2}-\\d{2}:\\d{1,2}$')
+        OR i.shelf = 'days' AND i.game = ANY(${FACT_DAYS}::text[]) AND i.item_id ~ '^\\d{4}-\\d{2}-\\d{2}:\\d{1,2}$')
       AND NOT EXISTS (SELECT 1 FROM harness.doubt_checks d WHERE d.report_complaint_id = c.id
         AND (d.state <> 'dropped' OR d.updated_at > now() - interval '20 hours'))
       AND (SELECT count(*) FROM harness.doubt_checks d WHERE d.report_complaint_id = c.id) < 3

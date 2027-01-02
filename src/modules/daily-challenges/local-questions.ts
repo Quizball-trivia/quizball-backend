@@ -48,17 +48,20 @@ export const countriesOn = (): readonly string[] => (anyLocalQuestions() ? [...k
 export const anyLocalQuestions = (): boolean => Object.keys(LOCAL_DAILIES).some((game) => localQuestionsOn(game));
 export const forgetLocalSwitch = (): void => { known = null; forgetGuestDays(); here.clear(); openHere.clear(); };
 
+let newest = 0;
 /** What the timer does. Never called on a player's way. */
 export async function readLocalSwitch(): Promise<void> {
-  const asked = countryDailySwitches.asking();
   try {
     // With the guests' sets in one statement: whoever knows the one knows the other. While there are none it is a look into an empty table.
-    const rows = await withGamesThatHadDays((beside) => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now() ${beside}`);
+    const { rows, asked } = await withGamesThatHadDays((beside) => sql<Array<{ key: string; value: unknown }>>`SELECT key, value FROM harness.policies WHERE key LIKE 'local-content.%' UNION ALL SELECT ${GUEST_DAYS}, harness.guest_days_now() ${beside}`);
+    // One that was begun before the last one that came back says nothing new: it may be from before a switch-off.
+    countryDailySwitches.learn(rows, asked);
+    if (asked < newest) return;
+    newest = asked;
     const value = new Map(rows.map((r) => [r.key, r.value]));
     keepGuestDays(value.get(GUEST_DAYS) as GuestDays | null);
     const countries = new Set(rows.flatMap((r) => (r.value === true ? /^local-content\.market\.([a-z]{2,8})\.on$/.exec(r.key)?.[1] ?? [] : [])));
     known = { countries, guests: value.get('local-content.guests') === true, games: new Set(value.get('local-content.on') === true && countries.size > 0 ? (Object.keys(LOCAL_DAILIES) as LocalDaily[]).filter((g) => { const n = value.get(`local-content.places.${LOCAL_DAILIES[g]}`); return typeof n === 'number' && n > 0; }) : []), at: Date.now() };
-    countryDailySwitches.learn(rows, asked);
   } catch (error) {
     // What was known holds for a few minutes more, then it is off.
     logger.warn({ err: error }, 'Whether local questions are switched on could not be read');

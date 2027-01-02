@@ -30,8 +30,10 @@ import { MATCH_PER_CATEGORY, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '
 import { CONEXIONES_CONTENT_LOCK, cxBoardSchema } from '../src/modules/room/games/conexiones/conexiones.rules.js';
 import { refuseOverlap, requireApproved, writeLedger } from '../src/modules/conexiones/conexiones.seed.js';
 import { nameChainItemSchema } from '../src/modules/room/games/name-chain/name-chain.room.js';
+import { checkPairs } from '../src/modules/room/games/shared-player/official.js';
 import { sharedPlayerItemSchema } from '../src/modules/room/games/shared-player/shared-player.engine.js';
 import { SHARED_PLAYER_DIFFICULTIES, SHARED_PLAYER_SCOPES } from '../src/modules/room/games/shared-player/shared-player.room.js';
+import { ofCountryDays } from '../src/modules/daily/daily.countries.table.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { clubPairKey, WORDGAMES_CONTENT_LOCK } from '../src/modules/wordgame-daily/wordgame-daily.seed.js';
 import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
@@ -205,13 +207,18 @@ async function main(): Promise<void> {
         // The dailies' seed takes the same lock: the daily / room overlap check cannot be raced.
         await tx`SELECT pg_advisory_xact_lock(hashtext(${WORDGAMES_CONTENT_LOCK}))`;
         if (args.game === 'shared_player') {
+          await checkPairs(tx, rows.map(r => sharedPlayerItemSchema.parse(r.payload)));
           // By id and by the two clubs: the same pair under another id would leak just the same.
           const clubs = rows.flatMap((r) => {
             const { a, b } = r.payload as { a?: { key?: unknown }; b?: { key?: unknown } };
             return typeof a?.key === 'string' && typeof b?.key === 'string' ? [clubPairKey(a.key, b.key)] : [];
           });
+          const countries = await ofCountryDays(tx, () => tx<Array<{ pair: unknown }>>`
+            SELECT jsonb_array_elements(content->'pairs')->'pair' AS pair FROM daily_country_days WHERE game = 'shared-player'
+            -- The world's day they stood in, once that was changed: a run begun before still asks those.
+            UNION ALL SELECT jsonb_array_elements(content->'beside'->'pairs') FROM daily_country_days WHERE game = 'shared-player'`);
           const [{ n: inDaily }] = await tx<Array<{ n: number }>>`
-            SELECT count(*)::int AS n FROM shared_player_days d CROSS JOIN LATERAL jsonb_array_elements(d.pairs->'pairs') AS p(pair)
+            SELECT count(*)::int AS n FROM (SELECT jsonb_array_elements(pairs->'pairs') AS pair FROM shared_player_days UNION ALL SELECT jsonb_array_elements(${tx.json(countries.map((c) => c.pair) as never)}::jsonb)) AS p
             WHERE p.pair->>'id' = ANY(${tx.array(rows.map((r) => r.item_id))}::text[])
                OR least(p.pair->'a'->>'key', p.pair->'b'->>'key') || '|' || greatest(p.pair->'a'->>'key', p.pair->'b'->>'key') = ANY(${tx.array(clubs)}::text[])`;
           if (inDaily > 0) throw new Error(`${inDaily} room pair(s) are also daily pairs; refused (a room reveal would hand out a daily answer)`);

@@ -16,7 +16,7 @@ const url = process.env.REPORTS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { gameReportsService } = await import('../../src/modules/game-reports/game-reports.service.js');
-const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.service.js');
+const { sharedPlayerDailyService } = await import('../../src/modules/shared-player-daily/shared-player-daily.countries.js');
 const { roomService } = await import('../../src/modules/room/room.service.js');
 const { trebleRoomEngine } = await import('../../src/modules/room/games/football-treble/football-treble.room.js');
 const { contentMarks } = await import('../../src/modules/harness/harness.marks.js');
@@ -107,6 +107,21 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     await db.sql.end({ timeout: 5 });
   });
 
+  it('accepts only a known pick on a completed Draft table, and keeps Top 10 round IDs', async () => {
+    const me = await user();
+    const id = await roomMatch('draft', [], [me.userId], { game: { phase: 'over', picks: [[{ player: { id: 'p1', name: 'Tavo Voss', pos: 'GK' } }]] } });
+    const top = await roomMatch('tenable', ['moon'], [me.userId], { list: 0 });
+    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'reports.evidence'`;
+    try {
+      expect(await file({ game: 'draft', context: id, ref: 'unknown' }, me)).toBe(false);
+      expect(await file({ game: 'draft', context: id, ref: 'p1' }, me)).toBe(true);
+      expect(await file({ game: 'tenable', context: top, round: 0 }, me)).toBe(true);
+      expect((await rows()).map((r) => r.item_id)).toEqual([id + ':p1', 'tenable:moon']);
+    } finally {
+      await db.sql`UPDATE harness.policies SET value = 'false' WHERE key = 'reports.evidence'`;
+    }
+  });
+
   it('finds the item from the match and the round, for its players only', async () => {
     const [me, stranger] = [await user(), await user()];
     const id = await roomMatch('dato_falso', ['df0', 'df1'], [me.userId]);
@@ -122,6 +137,26 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
     const gone = await roomMatch('dato_falso', ['df0'], [me.userId], null);
     expect([await file({ context: short }, me), await file({ context: gone, round: 0 }, me)]).toEqual([true, true]);
     expect((await rows()).map((r) => [r.game, r.shelf, r.item_id])).toEqual([['dato-falso', 'room', 'dato_falso:df1'], ['dato-falso', 'room', 'dato_falso:df0'], ['dato-falso', null, null], ['dato-falso', null, null]]);
+  });
+
+  it('withdraws one grid board with enough stock and refuses to override another switch', async () => {
+    const { checkItem, quarantine, undoQuarantine } = await import('../../src/modules/harness/harness.report-evidence.js');
+    const release = randomUUID();
+    const clues = Array.from({ length: 6 }, () => randomUUID());
+    await alone(async (tx) => {
+      await tx`INSERT INTO football_grid_content_releases (id, version, status, alias_version,resolver_policy_version,manifest_checksum,approved_by,approved_at,published_at)
+        VALUES (${release}, 990027, 'published', 1, 1, ${release}, 'test',now(),now())`;
+      const boards = await tx`INSERT INTO football_grid_boards (release_id,version,row_criteria,column_criteria,difficulty,familiarity_score,canonical_checksum,approved_by,published_at)
+        SELECT ${release},1,${clues.slice(0,3)}::uuid[],${clues.slice(3)}::uuid[],'easy',1,gen_random_uuid()::text,'test',now() FROM generate_series(1,31) RETURNING id`;
+      const item = boards[0]!.id + ':0';
+      expect(await checkItem(tx as never, { game: 'football-grid', shelf: 'boards', item_id: item, report_complaint_id: randomUUID() })).toBeNull();
+      const event = await quarantine(tx as never, item);
+      expect(event).toBeTruthy();
+      expect(await quarantine(tx as never, item)).toBeNull();
+      await undoQuarantine(tx as never, event!, 'Team');
+      await expect(undoQuarantine(tx as never, event!, 'Team')).rejects.toThrow(/changed/);
+      expect((await tx`SELECT action FROM football_grid_content_quarantines WHERE release_id=${release} ORDER BY action`).map((r) => r.action)).toEqual(['disable','enable']);
+    });
   });
 
   it('keeps an online Tic Tac Toe report with its two clues, and "I was right" only for a name the game refused there', async () => {
@@ -983,7 +1018,7 @@ describe.skipIf(!url)('reports from any game, on real Postgres', () => {
   it('finds a deleted player’s and guest’s reports by an index', async () => {
     for (const column of ['user_id', 'guest_id']) {
       const plan = await db.sql.begin(async (t) => { await t`SET LOCAL enable_seqscan = off`; return t.unsafe(`EXPLAIN DELETE FROM game_reports WHERE ${column} = '${randomUUID()}'`); });
-      expect(plan.map((r) => r['QUERY PLAN']).join(' ')).toContain(`idx_game_reports_${column}`);
+      expect(plan.map((r) => r['QUERY PLAN']).join(' ')).toMatch(new RegExp(`Index Cond: \\(${column} =`));
     }
   });
 

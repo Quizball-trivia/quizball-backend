@@ -13,6 +13,7 @@ import { activeUsersTiles } from './tiles/active-users.js';
 import { eventsMiscTiles } from './tiles/events-misc.js';
 import { extraDbTiles } from './tiles/extra-db.js';
 import { freecrocoTiles } from './tiles/freecroco.js';
+import { graphicsTiles } from './tiles/graphics.js';
 import { journeysTiles } from './tiles/journeys.js';
 import { matchesTiles } from './tiles/matches.js';
 import { monitoringTiles } from './tiles/monitoring.js';
@@ -34,6 +35,7 @@ const TILES = new Map<string, TileDef>([
   ...eventsMiscTiles,
   ...extraDbTiles,
   ...shortsTiles,
+  ...graphicsTiles,
 ].map((t) => [t.id, t]));
 
 const seoIds = new Set(seoTiles.map((tile) => tile.id));

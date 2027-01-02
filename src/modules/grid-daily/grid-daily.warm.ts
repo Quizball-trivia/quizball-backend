@@ -3,6 +3,8 @@ import { addDays, releaseDay } from './grid-daily.days.js';
 interface WarmDeps {
   version: () => string | null;
   days: () => Promise<ReadonlyMap<string, { boardId: string }>>;
+  /** Boards of countries that play their own now; after the world's. */
+  countries?: () => Promise<string[]>;
   load: (boardId: string, version: string) => Promise<unknown>;
   failed: (error: unknown) => void;
 }
@@ -23,13 +25,13 @@ export function dailyBoardWarmer(deps: WarmDeps) {
       const today = releaseDay(now);
       const days = await deps.days();
       const next = new Set<string>();
-      for (let i = 0; i < 4; i++) {
-        const board = days.get(addDays(today, -i));
-        if (!board || deps.version() !== version) continue;
-        const key = version + ':' + board.boardId;
+      const world = Array.from({ length: 4 }, (_, i) => days.get(addDays(today, -i))?.boardId).filter((id) => id !== undefined);
+      for (const boardId of [...world, ...(await deps.countries?.() ?? [])]) {
+        if (deps.version() !== version) continue;
+        const key = version + ':' + boardId;
         if (!loaded.has(key) && !next.has(key)) {
           try {
-            await deps.load(board.boardId, version);
+            await deps.load(boardId, version);
           } catch (error) {
             deps.failed(error);
             continue;

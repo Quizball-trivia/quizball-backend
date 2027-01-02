@@ -166,6 +166,8 @@ describe('too many stored days called wrong at once', () => {
     const say = (days: number | null) => alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, tooManyWrong: days === null ? null : { days, most: 25, games: [{ label: 'Moon Quiz', days }] } }, [], now);
     expect(say(31)).toEqual([{ key: 'hurt-days', name: 'Stored days', level: 'red', text: expect.stringContaining('31 stored days are called wrong at once, more than 25 (Moon Quiz 31)'), plain: expect.stringContaining('A person has to look') }]);
     expect(say(44).map((a) => a.key)).toEqual(['hurt-days']);
+    const stopped = alarmsOf({ paused: false, outputs: [], seats: [], queues: [], lists: NO_LISTS, factStops: [{ game: 'moon', label: 'Moon Quiz', why: 'Moon Quiz: 3 of 8 stored days are called wrong, more than a quarter' }] }, [], now);
+    expect(stopped).toMatchObject([{ key: 'hurt-days:moon', level: 'red', text: expect.stringContaining('3 of 8') }]);
     expect(say(null)).toEqual([]);
   });
 });

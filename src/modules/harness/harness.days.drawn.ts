@@ -11,12 +11,16 @@ import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
 import { abandon, handToJudge, nextStep, sayBrought, turnedDown, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
+import { buildCountryGridDays } from './harness.days.grid.countries.js';
 import { buildGridDays, GRID_DAILY } from './harness.days.grid.js';
 import { CARD_DETECTIVE } from './harness.days.cards.js';
 import { BUSCAMINAS } from './harness.days.mines.js';
 import { DATO_FALSO } from './harness.days.oddone.js';
 import { SHARED_PLAYER } from './harness.days.pairs.js';
+import { buildCountryPairs } from './harness.days.pairs.countries.js';
+import { buildCountryRaces } from './harness.days.race.countries.js';
 import { TOP_TEN } from './harness.days.top10.js';
+import { buildCountryTop10 } from './harness.days.top10.countries.js';
 import { NEW_MAKERS } from './harness.days.new.js';
 import { byNewGame } from '../games/new-games.js';
 import { listOf, noteLists, playersList } from './harness.lists.js';
@@ -187,7 +191,8 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
   await bringForward(tx, game, def.table, today, added, { ...(maker?.unfit && { unfit: () => maker.unfit!(tx, today) }), ...(maker?.moved && { moved: (from: string, to: string) => maker.moved!(tx, from, to) }) });
   if (added.length) {
     const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
-    await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
+    await tx`INSERT INTO harness.events (type, level, data, message) VALUES ('day_build', 'info',
+      ${tx.json({ game, built: rows.filter(r => added.includes(r.day)).map(r => ({ day: r.day, version: String(r.contentVersion) })) })}, ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
   }
   return added;
 }
@@ -218,7 +223,7 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
     };
     if (!(await judging(tx))) return { added: [], make: { ...missing, avoid: await turnedDown(tx, game, maker), kept: new Map(), seen: '' } };
     let early: string[] = [];
-    const next = await nextStep(tx, game, maker, missing.days, today, spare, async (rows) => { early = await store(tx, game, maker.column, rows, by, now); });
+    const next = await nextStep(tx, game, maker, missing.days, today, { spare, storeFirst: async (rows) => { early = await store(tx, game, maker.column, rows, by, now); } });
     const added = [...early, ...await store(tx, game, maker.column, next.store, by, now)].sort();
     // Players are there tomorrow: whatever holds the judge or the maker up, a day that waits further away comes now.
     const near = missing.days.filter((d) => d <= addDays(today, 1));
@@ -272,8 +277,30 @@ async function buildMade(game: keyof typeof MAKERS, by: string, now: Date): Prom
 /** Adds the missing days of one game. Returns the days it stored. One build at a time per game; a stored day is never changed. */
 async function build(game: DrawnGame, by: string, now: Date = new Date()): Promise<string[]> {
   // A board is not stored in one step: it is reserved, checked against live matches and only then published.
-  if (game === 'grid-daily') return buildGridDays(by, now);
+  if (game === 'grid-daily') {
+    const days = await buildGridDays(by, now);
+    // The countries' boards after the world's: what goes wrong with them takes no day from everybody.
+    await buildCountryGridDays(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for the daily Tic Tac Toe'));
+    return days;
+  }
+  if (game === 'shared-player') {
+    const days = await buildMade(game, by, now);
+    await buildCountryPairs(by, now).catch((err: unknown) => logger.error({ err }, 'Pairs of the countries could not be made for Played for Both'));
+    return days;
+  }
+  if (game === 'tenable') {
+    const days = await buildMade(game, by, now);
+    await buildCountryTop10(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for Top 10'));
+    return days;
+  }
   if (Object.hasOwn(MAKERS, game)) return buildMade(game as keyof typeof MAKERS, by, now);
+  const days = await buildDrawn(game, by, now);
+  if (game === 'football-race') await buildCountryRaces(by, now).catch((err: unknown) => logger.error({ err }, 'Days of the countries could not be made for Horserace'));
+  return days;
+}
+
+/** A game whose days are drawn at random out of what is stored already. */
+async function buildDrawn(game: DrawnGame, by: string, now: Date): Promise<string[]> {
   return sql.begin(async (t) => {
     const tx = t as unknown as Db;
     const missing = await missingNow(tx, game, now);

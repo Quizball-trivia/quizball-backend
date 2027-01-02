@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { sql } from '../../db/index.js';
 import { SOLO_TARGET } from '../football-race/football-race.constants.js';
+import { ofCountryDays } from '../daily/daily.countries.table.js';
 import { footballRaceCalendar } from '../football-race/football-race.days.js';
 import { dayRaceSchema, type DayRace } from '../football-race/football-race.types.js';
 import { compare, dealRace, displayed, raceTournamentDataSchema, tournamentOrder, type RaceTournamentData } from '../room/games/football-race/football-race.rules.js';
@@ -131,18 +132,29 @@ function rowOf(day: string, content: DayRace): RaceRow {
   return { day, number: footballRaceCalendar.dayNumber(day), contentVersion: raceVersion(content), content };
 }
 
-const newestRace = async (tx: typeof sql): Promise<string | undefined> =>
+export const newestRace = async (tx: typeof sql): Promise<string | undefined> =>
   (await tx<Array<{ release: string }>>`SELECT release FROM football_race_releases ORDER BY created_at DESC, release DESC LIMIT 1`)[0]?.release;
 
+/** What ran on every stored day of the world. */
+export const racedDays = async (tx: typeof sql): Promise<Array<{ day: string; racers: string[] }>> => [...await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(race->'racers') = 'array' THEN race->'racers' ELSE '[]' END)) AS racers FROM football_race_days ORDER BY day`];
+/**
+ * The fours that raced on a day of a country's own (harness.days.race.countries.ts): their answers are public once it is over, so neither the world nor another
+ * country races them. Asked of the database every time: another server can have stored one a moment ago.
+ */
+export async function takenByCountries(tx: typeof sql): Promise<string[]> {
+  return (await ofCountryDays(tx, () => tx<Array<{ racers: string[] }>>`
+    SELECT ARRAY(SELECT jsonb_array_elements_text(content->'racers')) AS racers FROM daily_country_days WHERE game = 'football-race'`)).map((r) => foursomeKey(r.racers));
+}
+
 /** The newest release's tournaments and what ran on every stored day; null while there is no release. */
-export async function raceFacts(tx: typeof sql): Promise<{ tournaments: RaceTournamentData[]; raced: Array<{ day: string; racers: string[] }> } | null> {
+export async function raceFacts(tx: typeof sql): Promise<{ tournaments: RaceTournamentData[]; raced: Array<{ day: string; racers: string[] }>; taken: string[] } | null> {
   const release = await newestRace(tx);
   if (!release) return null;
   const stored = await tx<Array<{ payload: unknown }>>`SELECT payload FROM football_race_tournaments WHERE release = ${release} ORDER BY tournament`;
   const tournaments = stored.flatMap((r) => { const p = raceTournamentDataSchema.safeParse(r.payload); return p.success ? [p.data] : []; });
   if (tournaments.length === 0) throw new Error('Football Race has no tournament data to draw from');
-  const raced = await tx<Array<{ day: string; racers: string[] }>>`SELECT day::text AS day, ARRAY(SELECT jsonb_array_elements_text(CASE WHEN jsonb_typeof(race->'racers') = 'array' THEN race->'racers' ELSE '[]' END)) AS racers FROM football_race_days ORDER BY day`;
-  return { tournaments, raced: [...raced] };
+  const raced = await racedDays(tx);
+  return { tournaments, raced, taken: await takenByCountries(tx) };
 }
 
 /** Races for these days, nearest first; fewer when no four is left. What these days hold now is not taken again either: only some of them may be put in place. `homes`: the nations the team asked for, by day. `strict`: rather no race than one with a nation that ran too often; without it the day is made all the same, so the calendar never runs empty. */
@@ -150,7 +162,7 @@ export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: 
   const facts = await raceFacts(tx);
   if (!facts) return [];
   const races = facts.raced.filter((r) => !days.includes(r.day));
-  const used = new Set(facts.raced.map((r) => foursomeKey(r.racers)));
+  const used = new Set([...facts.raced.map((r) => foursomeKey(r.racers)), ...facts.taken]);
   const rows: RaceRow[] = [];
   for (const day of days) {
     const make = (tired?: ReadonlySet<string>) => raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races), tired);

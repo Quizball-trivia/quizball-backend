@@ -20,6 +20,7 @@ import { startLocalQuestionsTimer, stopLocalQuestionsTimer } from './modules/dai
 import { startCountryPlaysLoop, startGameBuildLoop, startMakerSwitches, startReportsLoop, startShowPackLoop, startTryAgainLoop, stopCountryPlaysLoop, stopGameBuildLoop, stopReportsLoop, stopShowPackLoop, stopTryAgainLoop } from './modules/harness/index.js';
 import { marketMixService } from './modules/markets/index.js';
 import { startPartnerJanitor, stopPartnerJanitor } from './modules/partners/partner-janitor.js';
+import { startAdsSettlementWorker, stopAdsSettlementWorker } from './modules/ads/index.js';
 import { startPartnerDailiesSweeper, stopPartnerDailiesSweeper } from './modules/partners/games/dailies/daily-sweeper.js';
 import { startQuizBoardSweeper, stopQuizBoardSweeper } from './modules/partners/games/quiz-board/index.js';
 import { startPartnerRtgMinesSweeper, stopPartnerRtgMinesSweeper } from './modules/partners/games/road-to-goal/partner-rtg-mines.sweeper.js';
@@ -42,6 +43,7 @@ import { startBuscaminasReadinessCheck } from './modules/buscaminas/index.js';
 import { startPistasReadinessCheck } from './modules/pistas/index.js';
 import { startUltimoReadinessCheck } from './modules/ultimo/index.js';
 import { startSharedPlayerDailyReadinessCheck } from './modules/shared-player-daily/shared-player-daily.service.js';
+import { startSharedPlayerDailySweep } from './modules/shared-player-daily/shared-player-daily.countries.js';
 import { startSkyShotLearner } from './modules/sky-shot/sky-shot.learn.js';
 import { startSkyShotReadinessCheck } from './modules/sky-shot/sky-shot.service.js';
 import { startNameChainDailyReadinessCheck } from './modules/name-chain-daily/name-chain-daily.service.js';
@@ -57,6 +59,7 @@ import { startNewGamesReadinessCheck } from './modules/new-games/new-games.servi
 import { warmRaceTournaments } from './modules/room/games/football-race/football-race.releases.js';
 import { isRoomGameEnabled } from './modules/room/room.config.js';
 import { dailyBoardWarmer } from './modules/grid-daily/grid-daily.warm.js';
+import { countryBoardsToWarm } from './modules/grid-daily/grid-daily.countries.js';
 import { gridDailyContent } from './modules/grid-daily/grid-daily.service.js';
 import { startGridDailyReadinessCheck } from './modules/grid-daily/index.js';
 import { startFootballerNamesLoader } from './modules/footballers/footballers.names.loader.js';
@@ -64,7 +67,8 @@ import { warmFootballGridNamesakes } from './modules/football-grid/football-grid
 import { footballGridJudge, footballGridJudgeWarmer } from './modules/football-grid/football-grid-judge.service.js';
 import { warmGridRoster } from './modules/football-grid/football-grid-typeahead.controller.js';
 import { overlaysForStart } from './modules/wordgame-daily/wordgame-daily.shared.js';
-import { registerReadinessGate, registerWarmup } from './core/readiness.js';
+import { registerReadinessGate, registerWarmup, untilLoaded } from './core/readiness.js';
+import { countryDailySwitches } from './modules/daily/daily.countries.settings.js';
 import { createServer } from 'http';
 import { startSeason3FeedbackWorker, stopSeason3FeedbackWorker } from './modules/feedback/season3.service.js';
 import { startRewards, stopRewards } from './modules/rewards/rewards.ranked.js';
@@ -159,9 +163,12 @@ startCountryPlaysLoop();
 // Questions whose check broke off go through it again.
 startTryAgainLoop();
 startLocalQuestionsTimer();
+registerReadinessGate('country-days', countryDailySwitches.loaded);
+void untilLoaded(async () => { await countryDailySwitches.get(); return countryDailySwitches.loaded(); });
 startGuestDaysTimer();
 startGameBuildLoop();
 startPartnerJanitor();
+startAdsSettlementWorker();
 startPartnerDailiesSweeper();
 startQuizBoardSweeper();
 startPartnerRtgMinesSweeper();
@@ -198,6 +205,7 @@ startPistasReadinessCheck();
 startUltimoReadinessCheck();
 startSkyShotReadinessCheck();
 startSkyShotLearner();
+startSharedPlayerDailySweep();
 registerWarmup('shared-player-daily', startSharedPlayerDailyReadinessCheck());
 registerWarmup('name-chain-daily', startNameChainDailyReadinessCheck());
 startFootballerNamesLoader();
@@ -228,6 +236,7 @@ footballGridJudgeWarmer.start();
 const warmBoards = dailyBoardWarmer({
   version: footballGridJudgeWarmer.warmedVersion,
   days: () => gridDailyContent.get(),
+  countries: () => countryBoardsToWarm(),
   load: (id, version) => footballGridJudge.getJudgedBoard(id, version),
   failed: (err) => logger.warn({ err }, 'Grid daily board prefetch failed'),
 });
@@ -351,6 +360,7 @@ const shutdown = async (signal: string) => {
     stopTableDerbyStatsSync(),
     stopHqLinkedGuestWorker(),
     stopPartnerJanitor(),
+    stopAdsSettlementWorker(),
     stopPartnerDailiesSweeper(),
     stopQuizBoardSweeper(),
     stopPartnerRtgMinesSweeper(),

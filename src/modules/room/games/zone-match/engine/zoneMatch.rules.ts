@@ -11,7 +11,8 @@
  * numeric question (closest guess) decides who won it.
  *
  * - Attacker wins   → one zone forward; from the opponent's side that is a goal.
- * - Both wrong      → the ball changes hands where it was lost.
+ * - Both wrong      → one more question from the same category, once (see oneMore in the machine); both wrong again, or
+ *                     nobody answered at all → the ball changes hands where it was lost.
  * - Clean steal     → the defender answered right and the attacker wrong: the
  *                     defender carries it ONE zone forward from where it was
  *                     won (own half → centre, centre → the other side's half,
@@ -70,7 +71,7 @@ export function mirrorZone(zone: AttackZone): AttackZone {
   return ZONE_ORDER[ZONE_ORDER.length - 1 - ZONE_ORDER.indexOf(zone)];
 }
 
-/** Applies one battle's winner (null = both answered wrong) to the possession. */
+/** Applies one battle's winner (null = both answered wrong, the extra question included) to the possession. */
 export function resolveBattle(possession: Possession, winner: ZoneSide | null, mods: BattleMods = {}): BattleOutcome {
   const defender = otherZoneSide(possession.attacker);
   const lostAt = mirrorZone(possession.zone);

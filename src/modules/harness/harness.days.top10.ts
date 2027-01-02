@@ -163,6 +163,13 @@ const waitingLists = (tx: Db, keys?: readonly string[]) => tx<Array<{ key: strin
    WHERE off_at IS NULL AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = 'tenable' AND m.shelf = 'waiting' AND m.item_id = l.topic_key AND m.mark = 'bad')
      ${keys ? tx`AND topic_key = ANY(${tx.array([...keys])}::text[])` : tx``} ORDER BY topic_key`;
 
+/** How many lists about a country no day and no room ever had. */
+export async function freeAbout(tx: Db, place: Place, avoid: ReadonlySet<string>): Promise<number> {
+  const lists = (await waitingLists(tx)).flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
+  const stands = standingOf(await usedLists(tx));
+  return lists.filter((o) => isAboutPlace(o, place) && !avoid.has(o.key) && stands(o.key, eidsOf(o.list)) === 'free').length;
+}
+
 /** The days whose list may not be stored any more: corrected, taken out or called bad since, or given away by a room list loaded since. */
 export async function spoiltDays(tx: Db, rows: readonly MadeDay[]): Promise<Set<string>> {
   const made = rows.map((r) => ({ row: r, list: tenableListSchema.parse(r.content) }));
@@ -183,14 +190,16 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
       FROM harness.top_lists l WHERE topic_key = ANY(${tx.array(made.map((m) => m.list.topicKey))}::text[])`).map((r) => [r.key, r]));
   /** The ten and their numbers, in their order: a better wording is no mistake. */
   const ten = (list: Pick<TenableList, 'slots'>) => JSON.stringify(list.slots.map((s) => [s.eid, s.figure.value, s.figure.unit, [...(s.also ?? [])].sort()]));
+  const factKeys = new Map<string, string>();
   const wrong = new Map(made.flatMap(({ day, list }) => {
     const r = now.get(list.topicKey);
     if (!r) return [];
     const p = listRow.safeParse(r);
     const wrong = [...(r.off ? ['Its list was taken out'] : []), ...(r.bad ? ['Its list was called bad by the team'] : []), ...(!p.success ? ['Its list in HQ can no longer be read'] : ten(p.data.list) !== ten(list) ? ['Its list was corrected since: other names or numbers'] : [])];
+    if (p.success && wrong.length === 1 && !r.off && !r.bad) factKeys.set(day, JSON.stringify([list.topicKey, ten(list), ten(p.data.list)]));
     return wrong.length ? [[day, wrong] as const] : [];
   }));
-  return { wrong, unseen: made.filter((m) => !now.has(m.list.topicKey)).length };
+  return { wrong, factKeys, unseen: made.filter((m) => !now.has(m.list.topicKey)).length };
 }
 
 /** The stored lists from a month before one day to a month after another. */
@@ -261,7 +270,7 @@ export function swapClash(lists: readonly NearList[]): Unfit {
   };
 }
 
-export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map()): Promise<MadeDay[]> {
+export async function topRows(tx: Db, days: readonly string[], _today: string, seedOf: () => number = () => randomInt(0, 0x1_0000_0000), avoid: ReadonlySet<string> = new Set(), kept: Kept = new Map(), leans: Leans = new Map(), only?: (day: string, o: TopList) => boolean): Promise<MadeDay[]> {
   const stored = await waitingLists(tx);
   const all = stored.flatMap((r) => { const p = listRow.safeParse(r); return p.success ? [p.data as TopList] : []; });
   if (all.length < stored.length) {
@@ -279,14 +288,14 @@ export async function topRows(tx: Db, days: readonly string[], _today: string, s
   const out: MadeDay[] = [];
   const unreadable: string[] = [];
   // A list the judge liked, on a day that was put together again for another reason, stays on its day and is not read twice.
-  const liked = new Map(days.flatMap((day) => { const o = free.find((f) => kept.get(day)?.keys.has(f.key)); return o ? [[day, o] as const] : []; }));
+  const liked = new Map(days.flatMap((day) => { const o = free.find((f) => kept.get(day)?.keys.has(f.key) && (!only || only(day, f))); return o ? [[day, o] as const] : []; }));
   const held = new Set(liked.values());
   // The days before it are chosen with it in view.
   for (const [day, o] of liked) around.push(nearOf(day, o));
   for (const day of days) {
     while (free.length) {
       const mine = liked.get(day);
-      const o = mine && free.includes(mine) ? mine : pickList(day, forPlace(free.filter((f) => !held.has(f)), leans.get(day)), around, seedOf());
+      const o = mine && free.includes(mine) ? mine : pickList(day, forPlace(free.filter((f) => !held.has(f) && (!only || only(day, f))), leans.get(day)), around, seedOf());
       if (!o) break;
       free = free.filter((f) => f !== o);
       const by = release.get(o.list.kind);

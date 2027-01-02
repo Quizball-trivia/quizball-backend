@@ -196,7 +196,7 @@ export const footballGridHqRepo = {
        SELECT b.id, b.release_id AS "releaseId", b.theme, COALESCE(d.applied, b.difficulty) AS difficulty,
               b.release_id NOT IN (SELECT release_id FROM replaced) AS "inPool",
               -- Online games never get a board any daily day uses (as the board picker reads it).
-              EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum) AS daily,
+              EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.board_id = b.id::text OR g.checksum = b.canonical_checksum) AS daily,
               b.row_criteria AS rows, b.column_criteria AS columns, c.status, c.metrics
          FROM football_grid_boards b
          JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published'
@@ -204,7 +204,7 @@ export const footballGridHqRepo = {
          LEFT JOIN football_grid_board_certifications c ON c.judge_version_id = $1 AND c.board_id = b.id
         -- A release switched off as a whole was replaced by a newer one; a daily day can still hold one of its boards.
         WHERE b.release_id NOT IN (SELECT release_id FROM replaced)
-           OR b.id IN (SELECT (board->>'boardId')::uuid FROM grid_daily_days WHERE day >= $2::date)
+           OR b.id IN (SELECT board_id::uuid FROM grid_daily_boards WHERE day >= $2::date)
         ORDER BY b.theme, b.id`,
       [versionId, today],
     );

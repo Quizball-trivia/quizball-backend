@@ -224,11 +224,11 @@ async function assertServable(versionId: string): Promise<void> {
   if (status !== 'ready' && status !== 'active') throw new FootballGridJudgeUnavailableError(`version ${status ?? 'missing'}`);
 }
 
-function cellPlayers(rows: Array<{ cellIndex: number; person: Omit<FootballGridJudgeCellRow, 'cellIndex'> }>): Map<number, FootballGridBoardPlayer[]> {
+function cellPlayers(rows: Array<{ cellIndex: number; unshown?: boolean; person: Omit<FootballGridJudgeCellRow, 'cellIndex' | 'unshown'> }>): Map<number, FootballGridBoardPlayer[]> {
   const boardPlayers = new Map<number, FootballGridBoardPlayer[]>();
-  for (const { cellIndex, person } of rows) {
+  for (const { cellIndex, unshown, person } of rows) {
     const shown = boardPlayers.get(cellIndex) ?? [];
-    shown.push({ cellIndex, playerId: person.playerId, name: person.nameEn, nameKa: person.nameKa, nameRu: person.nameRu, nameEl: person.nameEl, nameAr: person.nameAr, imageUrl: person.imageUrl });
+    shown.push({ cellIndex, playerId: person.playerId, name: person.nameEn, nameKa: person.nameKa, nameRu: person.nameRu, nameEl: person.nameEl, nameAr: person.nameAr, imageUrl: person.imageUrl, ...(unshown ? { unshown } : {}) });
     boardPlayers.set(cellIndex, shown);
   }
   return boardPlayers;
@@ -260,7 +260,7 @@ async function loadJudgedBoard(boardId: string, versionId: string): Promise<Foot
   ]);
   const validPlayerIdsByCell = new Map<number, string[]>();
   const playerNamesById = new Map<string, SharedPerson>();
-  const rows = cells.map((row) => ({ cellIndex: row.cellIndex, person: sharedPerson(row) }));
+  const rows = cells.map((row) => ({ cellIndex: row.cellIndex, unshown: row.unshown, person: sharedPerson(row) }));
   for (const { cellIndex, person } of rows) {
     const cell = validPlayerIdsByCell.get(cellIndex) ?? [];
     cell.push(person.playerId);
@@ -445,7 +445,7 @@ export const footballGridJudge = {
     const bindings = await footballGridEligibilityRepo.getBoardBindings(boardId, versionId);
     if (!bindings || [...bindings.rows, ...bindings.columns].some((definition) => definition === null)) return null;
     const cells = await footballGridEligibilityRepo.getBoardCells(boardId, versionId, bindings.rows as string[], bindings.columns as string[]);
-    return cellPlayers(cells.map((row) => ({ cellIndex: row.cellIndex, person: row })));
+    return cellPlayers(cells.map((row) => ({ cellIndex: row.cellIndex, unshown: row.unshown, person: row })));
   },
 
   /**

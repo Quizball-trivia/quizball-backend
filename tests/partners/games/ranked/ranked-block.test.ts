@@ -127,7 +127,7 @@ describe('partner block during a running match', () => {
 
   it('the reconciler ends the blocked play\'s match without closing a session opened since', async () => {
     presenceMock.mockResolvedValue(state(true));
-    workMock.mockResolvedValue({ endedMatchIds: [], staleSearches: [], blockedInActiveMatch: [{ userId: 'blocked', playId: 'play1' }] });
+    workMock.mockResolvedValue({ endedMatchIds: [], endedRoomMatchIds: [], staleSearches: [], blockedInActiveMatch: [{ userId: 'blocked', playId: 'play1' }] });
     await reconcilePartnerRanked(io);
     expect(entryMock).toHaveBeenCalledWith('play1');
     expect(forfeitMock).toHaveBeenCalledWith(expect.objectContaining({ forfeitingUserId: 'blocked' }));
@@ -142,7 +142,7 @@ describe('partner reconciler: a stuck search', () => {
     releaseMock.mockResolvedValue(true);
     ageMock.mockResolvedValue(700);
     workMock.mockResolvedValue({
-      endedMatchIds: [], blockedInActiveMatch: [], staleSearches: [{ userId: 'u', playId: 'old', staleSeconds: 700 }],
+      endedMatchIds: [], endedRoomMatchIds: [], blockedInActiveMatch: [], staleSearches: [{ userId: 'u', playId: 'old', staleSeconds: 700 }],
     });
   });
 
@@ -159,7 +159,7 @@ describe('partner reconciler: a stuck search', () => {
     sessionState.search = { userId: 'u', status: 'queued', playId: 'old', queuedAt: String(Date.now() - 700_000) };
     await reconcilePartnerRanked(io);
     expect(cleanupMock).toHaveBeenCalledOnce();
-    expect(releaseMock).toHaveBeenCalledWith('u', 'reconciler_stuck_search', 'old');
+    expect(releaseMock).toHaveBeenCalledWith('u', 'reconciler_stuck_search', 'old', { engine: 'any' });
   });
 
   it('is judged on its entry as it is now: seen alive since the scan, it is left alone', async () => {

@@ -108,6 +108,8 @@ const configSchema = z.object({
    * for the API: Supavisor transaction mode (:6543) cannot keep them, and src/db refuses it there anyway.
    */
   DB_PREPARE: z.enum(["true", "false", ""]).default("false").transform((val) => val === "true"),
+  /** Only for programs that must not write (the daily player): see src/db/read-only.ts. */
+  DB_READ_ONLY: z.enum(["on", "off", ""]).default("off").transform((val) => val === "on"),
   // Long-running content scripts raise this; the app keeps the 10 s default.
   DB_CONNECT_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(120).default(10),
   STALL_RECORDER_ENABLED: z
@@ -342,6 +344,11 @@ const configSchema = z.object({
   FOOTBALL_GRID_RULED_OUT: z.enum(["off", "on"]).default("off"),
   /** Ask a model whom a refused, unrecognised or shared name meant before refusing it (part of the live check). */
   FOOTBALL_GRID_NAME_CHECK: z.enum(["off", "on"]).default("on"),
+  /**
+   * Reads a badly misspelt name as the one answer of a question's own list it is clearly nearest to: clubs and countries
+   * too, and footballers also when somebody off the list who is no household name is as near.
+   */
+  NAME_NEAREST_LISTED: z.enum(["off", "on"]).default("on"),
   /** Judge an unlisted footballer from his stored career sheet first; only what it leaves open pays for a web search. */
   FOOTBALL_GRID_SHEETS: z.enum(["off", "on"]).default("on"),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */

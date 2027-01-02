@@ -67,6 +67,12 @@ class FakeRedis {
   }
 
   async eval(script: string, params: { keys: string[]; arguments: string[] }): Promise<unknown> {
+    if (script.includes('ZSCORE') && script.includes('return redis.call("ZREM"')) {
+      // One deadline taken by the server that waited for it, only if it is (still) due.
+      const zset = this.zsets.get(params.keys[0]);
+      const due = zset?.get(params.arguments[0]);
+      return due !== undefined && due <= Number(params.arguments[1]) && zset!.delete(params.arguments[0]) ? 1 : 0;
+    }
     if (script.includes('ZSCORE')) {
       // Atomic "delete payload only if member unscheduled" cleanup.
       const [zsetKey, payloadKey] = params.keys;
@@ -242,5 +248,49 @@ describe('realtime timer scheduler', () => {
     const member = __realtimeTimerInternals.timerMember('party_question', 'm2:1');
     expect(redis?.zsets.get(__realtimeTimerInternals.TIMER_ZSET_KEY)?.has(member)).toBe(false);
     expect(redis?.values.has(__realtimeTimerInternals.timerPayloadKey(member))).toBe(false);
+  });
+
+  describe('a room deadline', () => {
+    const phase = (token: number) => ({ kind: 'room_phase' as const, matchId: 'r1', phaseToken: token });
+
+    it('runs the moment it is due, not at the next look into Redis, and once', async () => {
+      const at: number[] = [];
+      const { scheduleRealtimeTimer, startRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
+      startRealtimeTimerScheduler({} as QuizballServer, { room_phase: async () => { at.push(Date.now()); } });
+      const due = Date.now() + 1_110;
+      await scheduleRealtimeTimer('room_phase', 'r1', new Date(due), phase(1));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(at).toHaveLength(1);
+      expect(at[0]! - due).toBeGreaterThanOrEqual(0);
+      expect(at[0]! - due).toBeLessThan(60);
+    });
+
+    it('moved later, it does not run at the old time; cancelled, it does not run at all', async () => {
+      const at: number[] = [];
+      const { cancelRealtimeTimer, scheduleRealtimeTimer, startRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
+      startRealtimeTimerScheduler({} as QuizballServer, { room_phase: async () => { at.push(Date.now()); } });
+      const start = Date.now();
+      await scheduleRealtimeTimer('room_phase', 'r1', new Date(start + 700), phase(1));
+      await scheduleRealtimeTimer('room_phase', 'r1', new Date(start + 1_600), phase(2));
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(at).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(at).toHaveLength(1);
+      await scheduleRealtimeTimer('room_phase', 'r1', new Date(Date.now() + 300), phase(3));
+      await cancelRealtimeTimer('room_phase', 'r1');
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(at).toHaveLength(1);
+    });
+
+    it('set by another server, the poll still finds it', async () => {
+      const handled = vi.fn(async () => {});
+      const { __realtimeTimerInternals: t, startRealtimeTimerScheduler } = await import('../../src/realtime/realtime-timer-scheduler.js');
+      startRealtimeTimerScheduler({} as QuizballServer, { room_phase: handled });
+      const member = t.timerMember('room_phase', 'r1');
+      redis!.values.set(t.timerPayloadKey(member), JSON.stringify(phase(1)));
+      await redis!.zAdd(t.TIMER_ZSET_KEY, [{ score: Date.now() + 200, value: member }]);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(handled).toHaveBeenCalledTimes(1);
+    });
   });
 });

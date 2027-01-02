@@ -28,6 +28,7 @@ supabase/.temp/
 scripts/*
 !scripts/grid-guest-search.mjs
 !scripts/hq-clickhouse/
+!scripts/daily-player/
 !scripts/generate-image-question-preview.ts
 !scripts/season-awards.ts
 !scripts/card-words-load.ts
@@ -50,6 +51,8 @@ scripts/*
 !scripts/day-languages.ts
 !scripts/kickoff-out-of-practice.ts
 !scripts/kickoff-local-categories.ts
+# Loads the public practice rounds from a private file: the command only, never the file.
+!scripts/practice-sets-seed.ts
 scripts/badges/*
 !scripts/badges/snapshot-legacy.ts
 !scripts/moderate-nicknames.ts

@@ -10,7 +10,7 @@ import { DRAWN_GAMES, isDrawnGame, lockOf, longestOf, makerOf, PLAYED, played, p
 import { DAYS_PER_ROUND, type JudgedItem, type MadeDay } from './harness.days.facts.js';
 import { answerOn, handToJudge, hasRoom, itemId, MISTAKE, openReadingId, roomsNow, seenNow, toMake, type Said } from './harness.days.judge.js';
 import { ownGame, type OwnKey } from './harness.days.own.js';
-import { raceRows } from './harness.days.race.js';
+import { foursomeKey, raceRows, takenByCountries } from './harness.days.race.js';
 import { betterOrder, listsAround } from './harness.days.top10.js';
 import { changePlaces, heldBy } from './harness.wishes.days.js';
 
@@ -263,9 +263,10 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (undone) return say(d.day, 'a person put it back since it was planned');
       if (maker && (await roomsNow(tx, maker)) !== plan.rooms) return say(d.day, 'the friend rooms or duels ask something new since: plan it again');
       if (d.beside && d.beside !== besidesOf(await versionsOf(tx, plan.game), d.day)) return say(d.day, 'other days changed since: plan it again');
-      if ((plan.other || codeOf(plan.game)) && (await maker?.spoilt?.(tx, [d.after]))?.has(d.day)) return say(d.day, `${plan.other ? 'its list was changed or given' : 'something of it was given'} to another day since: plan it again`);
+      if ((plan.other || codeOf(plan.game) || maker?.countries) && (await maker?.spoilt?.(tx, [d.after]))?.has(d.day)) return say(d.day, `${plan.other ? 'its list was changed or given' : 'something of it was given'} to another day since: plan it again`);
       if (plan.game === 'card-detective' && (await maker!.spoilt!(tx, [d.after])).has(d.day)) return say(d.day, 'one of its cards was switched off or given to another day since: plan it again');
       if (plan.game === 'card-detective' && (await policy(tx, `days.${plan.game}.store`)) !== true) return say(d.day, 'HQ is switched off for this game');
+      if (plan.game === 'football-race' && (await takenByCountries(tx)).includes(foursomeKey((d.after.content as { racers: string[] }).racers))) return say(d.day, 'a country has raced these four since: plan it again');
       if (await maker?.strays?.(tx, d.day)) return say(d.day, STRAYED);
       // The caller is asked first: one of them writes down for himself that a day was played.
       const stop = (await hooks.guard?.(tx)) ?? (await played(tx, plan.game, d.day)) ?? (await own?.guard(tx, d));
@@ -363,7 +364,9 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         const items = changedItems(game, o.day, here?.content, o.content);
         const held = (await heldDays(tx, game, [o.day], items)).get(o.day);
         const gone = game === 'card-detective' && (await givenAway(tx, o.id, o.day, o.content)) ? 'one of its old cards was given to another day since' : undefined;
-        const stop = held ?? gone ?? (own?.back && here ? await own.back(tx, here.content, o.content) : null) ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : null) ?? (await hooks.guard?.(tx)) ?? (await played(tx, game, o.day));
+        const raced = game === 'football-race' && (await takenByCountries(tx)).includes(foursomeKey((o.content as { racers: string[] }).racers)) ? 'a country has raced its old four since, and their answers are public once that day is over: it stays as it is' : undefined;
+        const given = maker?.countries && (await maker.spoilt?.(tx, [{ day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content }]))?.has(o.day) ? 'something of its old self was shown in a country since, or does not count any more: it stays as it is' : undefined;
+        const stop = held ?? gone ?? raced ?? given ?? (own?.back && here ? await own.back(tx, here.content, o.content) : null) ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : null) ?? (await hooks.guard?.(tx)) ?? (await played(tx, game, o.day));
         if (stop) return { day: o.day, done: false, why: stop };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };
         await takeOut(tx, game, o.day, items);

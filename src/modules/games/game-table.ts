@@ -133,7 +133,7 @@ export const GAME_TABLE = {
   auction: {
     name: 'Auction', ids: { hq: 'auction', cards: ['auction'], reports: ['auction'] },
     duties: {
-      writer: maker('cards'), facts: maker('auction-keeper-prod'), sense: person('puts the packs together'), languages: open('G03'),
+      writer: maker('cards'), facts: maker('auction-keeper-prod'), sense: person('puts the packs together'), languages: place("src/modules/harness/harness.game-supply.ts#'Auction', title FROM auction_packs"),
       refill: maker('auction-keeper-prod'), alarm: maker('auction-keeper-prod'), page: listed, reports: listed, typed: NOTHING_TYPED,
       undo: place('src/modules/auction/v2/auction2-packs-admin.ts#async removeCard'), stuck: place('src/realtime/services/auction2-realtime.service.ts#async rearmOnBoot('),
     },
@@ -141,7 +141,7 @@ export const GAME_TABLE = {
   codenames: {
     name: 'Codenames', ids: { hq: 'codenames', room: 'codenames', cards: ['football-codenames'], reports: ['codenames'], tables: ['codenames_days', 'codenames_word_days', 'codenames_runs'] },
     duties: {
-      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: open('G64'), refill: maker('draw'), alarm: STOCK, page: listed,
+      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Codenames', lang, count(*)"), refill: maker('draw'), alarm: STOCK, page: listed,
       reports: listed, typed: NOTHING_TYPED, undo: READERS, stuck: ROOM,
     },
   },
@@ -156,13 +156,13 @@ export const GAME_TABLE = {
   },
   'party-quiz': {
     name: 'Friends room and Party Quiz', ids: { hq: 'party-quiz', cards: ['friendly'], reports: ['party-quiz'] },
-    duties: { ...BANK, alarm: open('G18'), page: listed, reports: listed, typed: NOTHING_TYPED, stuck: place('src/realtime/services/stale-match-sweeper.service.ts#startStaleMatchSweeper') },
+    duties: { ...BANK, alarm: place("src/modules/harness/harness.game-supply.ts#'party-quiz', 'Party Quiz (largest category)'"), page: listed, reports: listed, typed: NOTHING_TYPED, stuck: place('src/realtime/services/stale-match-sweeper.service.ts#startStaleMatchSweeper') },
   },
   'monday-show': {
     name: 'Monday show', ids: { hq: 'orshabatoba' },
     duties: {
       writer: maker('show'), facts: agents(['show-checker'], 'question-maker'), sense: person('approves the pack'), languages: notNeeded('it is played in Georgia only'), refill: maker('show'),
-      alarm: open('G19'), page: listed, reports: notNeeded('a person leads it live and each question is asked once, so a report comes too late to change anything'), typed: open('G21'), undo: place('src/modules/harness/harness.show.ts#async swap'), stuck: place('src/modules/weekend-league/wl-orchestrator.ts#export'),
+      alarm: place("src/modules/harness/harness.output.ts#if (show) alarms.unshift"), page: listed, reports: notNeeded('a person leads it live and each question is asked once, so a report comes too late to change anything'), typed: open('G21'), undo: place('src/modules/harness/harness.show.ts#async swap'), stuck: place('src/modules/weekend-league/wl-orchestrator.ts#export'),
     },
   },
 
@@ -171,7 +171,7 @@ export const GAME_TABLE = {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
       writer: maker('draw'), facts: open('G71'), sense: open('G22'),
-      languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G23'), stuck: ALONE,
+      languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: place('scripts/grid-daily-seed-days.ts#if (args.write && blocked.length > 0)'), stuck: ALONE,
     },
   },
   'sky-shot': {
@@ -192,8 +192,8 @@ export const GAME_TABLE = {
   darts501: {
     name: 'Darts 501', ids: { hq: 'darts501', room: 'darts501', cards: ['football-darts-501'], reports: ['darts501'], typed: ['darts'], tables: ['darts501_days', 'darts501_runs'] },
     duties: {
-      writer: maker('darts'), facts: open('G69'), sense: listed, languages: open('G27'), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
-      typed: listed, undo: open('G28'), stuck: ROOM,
+      writer: maker('darts'), facts: open('G69'), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Darts 501', body->'title'"), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
+      typed: listed, undo: listed, stuck: ROOM,
     },
   },
   connections: {
@@ -214,7 +214,7 @@ export const GAME_TABLE = {
     name: 'What Minute?', ids: { hq: 'minuto', room: 'minuto', duel: 'minuto', cards: ['minuto'], reports: ['minuto'], tables: ['minuto_days', 'minuto_runs'] },
     duties: {
       writer: maker('days'), facts: code("tests/hq/harness.days.minuto.test.ts#refuses a round whose checked goal or official minute is not the candidate's", 'the organisers’ own match records'), sense: listed, languages: place('src/modules/harness/harness.days.minuto.ts#ADDED_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed, reports: listed,
-      typed: notNeeded('a minute is typed, not a name'), undo: open('G30'), stuck: ROOM,
+      typed: notNeeded('a minute is typed, not a name'), undo: place('src/modules/minuto/minuto.seed.ts#ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version, goals = EXCLUDED.goals'), stuck: ROOM,
     },
   },
   'played-for-both': {
@@ -228,14 +228,14 @@ export const GAME_TABLE = {
     name: 'Name Chain', ids: { hq: 'name-chain', room: 'name_chain', cards: ['name-chain'], reports: ['name-chain'], typed: ['name-chain'], tables: ['name_chain_days', 'name_chain_runs'] },
     duties: {
       writer: maker('draw'), facts: open('G66'), sense: notNeeded('a day is a list of footballers and a draw: there is nothing to read'), languages: notNeeded('a day is a list of footballers and a draw, with no sentence'),
-      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: open('G32'), stuck: ROOM,
+      refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: place('src/modules/wordgame-daily/wordgame-daily.seed.ts#ON CONFLICT (day) DO UPDATE SET number = EXCLUDED.number, content_version = EXCLUDED.content_version'), stuck: ROOM,
     },
   },
   horserace: {
     name: 'Horserace', ids: { hq: 'football-race', room: 'football_race', cards: ['football-horserace'], reports: ['football-race'], tables: ['football_race_days', 'football_race_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts#holds the numbers and the names against our records', 'results of tournaments'), sense: notNeeded('a day is four teams over numbers: there is nothing to read, and code runs the race first'),
-      languages: open('G65'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
+      languages: place("src/modules/harness/harness.game-supply.ts#'Horserace', lang, count(*)"), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   'odd-one-out': {
@@ -256,47 +256,47 @@ export const GAME_TABLE = {
     name: 'Who Am I?', ids: { hq: 'pistas', room: 'pistas', duel: 'pistas', cards: ['pistas'], reports: ['pistas'], typed: ['pistas'], tables: ['pistas_days', 'pistas_runs'] },
     duties: {
       writer: maker('days'), facts: agents(['fact-checker'], 'day-builder'), sense: listed, languages: place('src/modules/harness/harness.days.languages.ts#DAY_LOCALES'), refill: maker('days'), alarm: STOCK, page: listed,
-      reports: listed, typed: listed, undo: open('G35'), stuck: ROOM,
+      reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },
 
   // ── the older daily set, one row for each kind ──
   'money-drop': {
     name: 'Money Drop', ids: { kind: 'mcq_single', daily: 'moneyDrop', cards: ['daily-moneyDrop'], reports: ['daily-challenges'] },
-    duties: { ...BANK, alarm: open('G36'), page: listed, reports: listed, typed: NOTHING_TYPED, stuck: ATTEMPT },
+    duties: { ...BANK, alarm: place("src/modules/harness/harness.game-supply.ts#'moneyDrop', 'Money Drop'"), page: listed, reports: listed, typed: NOTHING_TYPED, stuck: ATTEMPT },
   },
   countdown: {
     name: 'Countdown', ids: { kind: 'countdown_list', daily: 'countdown', room: 'countdown', cards: ['daily-countdown'], reports: ['countdown', 'daily-challenges'], typed: ['countdown'] },
-    duties: { ...DRAFTS, alarm: open('G37'), page: listed, reports: listed, typed: listed, stuck: ROOM },
+    duties: { ...DRAFTS, alarm: place("src/modules/harness/harness.game-supply.ts#'countdown', 'Countdown'"), page: listed, reports: listed, typed: listed, stuck: ROOM },
   },
   'career-path': {
     name: 'Career Path', ids: { kind: 'career_path', daily: 'careerPath', room: 'career_path', cards: ['daily-careerPath'], reports: ['career-path', 'daily-challenges'], typed: ['career-path'] },
-    duties: { ...DRAFTS, alarm: open('G39'), page: listed, reports: listed, typed: listed, stuck: ROOM },
+    duties: { ...DRAFTS, alarm: place("src/modules/harness/harness.game-supply.ts#'careerPath', 'Career Path'"), page: listed, reports: listed, typed: listed, stuck: ROOM },
   },
   'card-detective': {
     name: 'Card Detective', ids: { hq: 'card-detective', daily: 'cardDetective', cards: ['daily-cardDetective'], reports: ['daily-challenges'], typed: ['card-detective'], tables: ['card_detective_days'] },
     duties: {
-      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: open('G47'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: open('G48'), undo: listed, stuck: ATTEMPT,
+      writer: maker('draw'), facts: agents(['day-judge', 'day-judge-second']), sense: listed, languages: place('src/modules/harness/harness.days.cards.ts#rows.filter((r) => languagesOf(r, words).length === CARD_LOCALES.length)'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: listed, stuck: ATTEMPT,
     },
   },
   'missing-xi': {
     name: 'Missing XI', ids: { kind: 'missing_xi', daily: 'missingXi', cards: ['lab-missing-xi'], reports: ['daily-challenges'], typed: ['missing-xi'] },
     duties: {
-      writer: person('runs a script over the line-ups of real matches'), facts: open('G50'), sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function missingXiLacks'), refill: open('G52'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'missing-xi'"), page: listed, reports: listed, typed: open('G54'),
-      undo: open('G55'), stuck: ATTEMPT,
+      writer: maker('missing-xi-prod'), facts: DRAFTS.facts, sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function missingXiLacks'), refill: maker('missing-xi-prod'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'missing-xi'"), page: listed, reports: listed, typed: listed,
+      undo: DRAFTS.undo, stuck: ATTEMPT,
     },
   },
   'pass-chain': {
     name: 'Pass Chain', ids: { kind: 'pass_chain', daily: 'passChain', cards: ['daily-passChain'], reports: ['daily-challenges'], typed: ['pass-chain'] },
     duties: {
-      writer: person('runs a script over the careers data'), facts: open('G56'), sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function passChainLacks'), refill: open('G58'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'pass-chain'"), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
+      writer: maker('pass-chain-puzzles-prod'), facts: DRAFTS.facts, sense: listed, languages: place('src/modules/harness/harness.daily-pool-health.ts#export function passChainLacks'), refill: maker('pass-chain-puzzles-prod'), alarm: place("src/modules/harness/harness.daily-pool-health.ts#'pass-chain'"), page: listed, reports: listed, typed: listed, undo: place("src/modules/harness/harness.doubts.fix.ts#pass_chain: 'passChain'"),
       stuck: ATTEMPT,
     },
   },
   'closest-wins': {
     name: 'Closest Wins', ids: { hq: 'aproximado', kind: 'stat_sniper', daily: 'statSniper', room: 'aproximado', cards: ['daily-statSniper'], reports: ['aproximado', 'daily-challenges'] },
     duties: {
-      writer: maker('share'), facts: agents(['answer-checker-codex', 'answer-checker-claude'], 'kickoff-writer'), sense: listed, languages: open('G61'), refill: maker('share'), alarm: open('G62'), page: listed,
+      writer: maker('share'), facts: agents(['answer-checker-codex', 'answer-checker-claude'], 'kickoff-writer'), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Closest Wins', body->'prompt'"), refill: maker('share'), alarm: place("src/modules/harness/harness.game-supply.ts#'statSniper', 'Closest Wins daily'"), page: listed,
       reports: listed, typed: notNeeded('a number is typed, not a name'), undo: place('src/modules/harness/harness.closest-wins.ts#SET enabled = false'), stuck: ROOM,
     },
   },

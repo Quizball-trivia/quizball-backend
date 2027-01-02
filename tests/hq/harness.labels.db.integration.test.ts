@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.LABELS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
-const { correctKickOff, labels, undoLabels } = await import('../../src/modules/harness/harness.labels.js');
+const { correctKickOff, labels, sayRun, undoLabels, learnDaily } = await import('../../src/modules/harness/harness.labels.js');
 const { footballGridDifficultyService } = await import('../../src/modules/football-grid/football-grid-difficulty.service.js');
 
 const poolId = (id: string) => `zq-${createHash('sha256').update(id).digest('hex').slice(0, 16)}`;
@@ -55,6 +55,117 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
   afterAll(async () => {
     if (url) { await clean(); await s()`DELETE FROM categories WHERE id = ${category}`; }
     await s().end();
+  });
+
+  it.each(['statSniper', 'missingXi'] as const)('learns %s once, from distinct members', async (game) => {
+    const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi';
+    const id = randomUUID(), key = 'labels.' + type;
+    const item = { id, slots: [{}, {}, {}, {}] };
+    const state = { answered: true, resolved: true, points: 50, claimed: ['a', 'b'] };
+    await s()`INSERT INTO questions (id, category_id, type, difficulty, status, visibility, ranked_eligible, prompt)
+      VALUES (${id}, ${category}, ${type}, 'hard', 'published', 'public', true, '{"en":"Moon league"}')`;
+    await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, '{}')`;
+    await loose(async (tx) => {
+      await tx`INSERT INTO daily_challenge_attempts (user_id,challenge_type,challenge_day,locale,header,items,item_states,state)
+        SELECT gen_random_uuid(),${game},current_date - 1,'en','{}',${tx.json([item])},${tx.json([state])},'finished' FROM generate_series(1,30)`;
+      await tx`INSERT INTO daily_challenge_attempts (user_id,challenge_type,challenge_day,locale,header,items,item_states,state)
+        SELECT user_id,${game},current_date - 2,'en','{}',items,item_states,'finished' FROM daily_challenge_attempts WHERE challenge_type = ${game}`;
+    });
+    expect(await learnDaily(game)).toBeNull();
+    await s()`UPDATE harness.policies SET value = 'true' WHERE key = ${key}`;
+    try {
+      expect(await learnDaily(game)).toMatchObject({ looked: 1, changed: 1 });
+      expect(await learnDaily(game)).toBeNull();
+      expect(await s()`SELECT answers, right_count, now FROM harness.label_changes WHERE game = ${game}`).toMatchObject([{ answers: 30, right_count: 30, now: 'easy' }]);
+      const level = async () => (await s()`SELECT difficulty FROM questions WHERE id=${id}`)[0]?.difficulty;
+      expect(await level()).toBe('easy');
+      await s()`UPDATE harness.policies SET value = 'false' WHERE key = ${key}`;
+      expect(await learnDaily(game)).toBeNull();
+      expect(await level()).toBe('easy');
+      if (game === 'missingXi') await s()`UPDATE question_payloads SET payload = '{"revision":2}' WHERE question_id=${id}`;
+      await s()`SELECT harness.undo_daily_levels(${type})`;
+      expect(await level()).toBe(game === 'missingXi' ? 'easy' : 'hard');
+      expect(await s()`SELECT * FROM harness.undo_daily_levels(${type})`).toMatchObject([{ restored: 0, skipped: 0 }]);
+    } finally {
+      await s()`UPDATE harness.policies SET value = 'false' WHERE key = ${key}`;
+      await s()`DELETE FROM harness.policies WHERE key = ${key + '.day'}`;
+      await s()`DELETE FROM daily_challenge_attempts WHERE challenge_type = ${game}`;
+    }
+  });
+
+  type Daily = 'statSniper' | 'missingXi';
+  const typeOf = (game: Daily) => (game === 'statSniper' ? 'stat_sniper' : 'missing_xi');
+  /** A hard question of a daily game that members answered with these states. */
+  async function daily(game: Daily, states: object[]): Promise<string> {
+    const id = randomUUID();
+    await s()`INSERT INTO questions (id, category_id, type, difficulty, status, visibility, ranked_eligible, prompt)
+      VALUES (${id}, ${category}, ${typeOf(game)}, 'hard', 'published', 'public', true, ${s().json({ en: `Moon ${id}` })})`;
+    await s()`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, '{}')`;
+    await loose((tx) => tx`INSERT INTO daily_challenge_attempts (user_id,challenge_type,challenge_day,locale,header,items,item_states,state)
+      SELECT gen_random_uuid(),${game},current_date - 1,'en','{}',${tx.json([{ id, slots: [{}, {}] }])},jsonb_build_array(x),'finished' FROM jsonb_array_elements(${tx.json(states as never)}) x`);
+    return id;
+  }
+  const solved = { answered: true, resolved: true, cause: 'answered', points: 100, claimed: ['a', 'b'] };
+  const times = (n: number, state: object) => Array.from({ length: n }, () => state);
+  const levelOf = async (id: string) => (await s()`SELECT difficulty FROM questions WHERE id = ${id}`)[0]!.difficulty;
+  async function switchedOn(game: Daily, work: () => Promise<void>): Promise<void> {
+    const key = `labels.${typeOf(game)}`;
+    await s()`UPDATE harness.policies SET value = 'true' WHERE key = ${key}`;
+    try { await work(); } finally {
+      await s()`UPDATE harness.policies SET value = 'false' WHERE key = ${key}`;
+      await s()`DELETE FROM harness.policies WHERE key = ${key + '.day'}`;
+      await s()`DELETE FROM daily_challenge_attempts WHERE challenge_type = ${game}`;
+    }
+  }
+
+  it('leaves quiz page questions out before it chooses the five of the night', async () => {
+    const onPage: string[] = [];
+    for (let i = 0; i < 5; i += 1) onPage.push(await daily('statSniper', times(40, solved)));
+    await loose((tx) => tx`INSERT INTO campaign_quiz_manual_questions (quiz_slug, question_id) SELECT 'moons', unnest(${onPage}::uuid[])`);
+    const free = await daily('statSniper', times(30, solved));
+    await switchedOn('statSniper', async () => {
+      expect(await learnDaily('statSniper')).toMatchObject({ looked: 1, changed: 1, waits: 0 });
+      expect(await levelOf(free)).toBe('easy');
+      expect(await levelOf(onPage[0]!)).toBe('hard');
+    });
+  });
+
+  it('counts a Missing XI set that was skipped or ran out of time: solved with half the shirts, not solved with nobody named', async () => {
+    const skipped = { resolved: true, cause: 'skipped', claimed: [], misses: 0 };
+    const id = await daily('missingXi', [...times(30, solved), ...times(20, skipped), ...times(20, { ...skipped, cause: 'timeout' }), ...times(10, { ...solved, cause: 'skipped', claimed: ['a'] }), ...times(10, { ...solved, cause: 'timeout', claimed: ['a'] })]);
+    await switchedOn('missingXi', async () => {
+      // 50 of 90: not 30 of 90 (hard), and not 50 of 50 (easy).
+      expect(await learnDaily('missingXi')).toMatchObject({ looked: 1, changed: 1 });
+      expect(await levelOf(id)).toBe('medium');
+    });
+  });
+
+  it('switches off and puts back what it can when somebody holds one question, and what was read stays read', async () => {
+    const [held, free] = [await daily('statSniper', times(30, solved)), await daily('statSniper', times(30, solved))];
+    await switchedOn('statSniper', async () => {
+      await learnDaily('statSniper');
+      expect([await levelOf(held), await levelOf(free)]).toEqual(['easy', 'easy']);
+      await s()`INSERT INTO harness.question_watch (question_id, asked_at, seen_at) VALUES (${free}, clock_timestamp(), clock_timestamp()) ON CONFLICT (question_id) DO UPDATE SET seen_at = excluded.seen_at`;
+      await s().begin(async (editor) => {
+        await editor`SELECT 1 FROM questions WHERE id = ${held} FOR UPDATE`;
+        expect(await s()`SELECT * FROM harness.undo_daily_levels('stat_sniper')`).toMatchObject([{ restored: 1, skipped: 1 }]);
+      });
+      expect((await s()`SELECT value FROM harness.policies WHERE key = 'labels.stat_sniper'`)[0]!.value).toBe(false);
+      expect([await levelOf(held), await levelOf(free)]).toEqual(['easy', 'hard']);
+      expect((await s()`SELECT w.seen_at >= q.updated_at AS read FROM harness.question_watch w JOIN questions q ON q.id = w.question_id WHERE q.id = ${free}`)[0]!.read).toBe(true);
+      expect(await s()`SELECT * FROM harness.undo_daily_levels('stat_sniper')`).toMatchObject([{ restored: 1, skipped: 0 }]);
+      expect(await levelOf(held)).toBe('hard');
+    });
+  });
+
+  it('says how many labels it left when it changed none', async () => {
+    for (let i = 0; i < 41; i += 1) await daily('statSniper', times(30, solved));
+    await switchedOn('statSniper', async () => {
+      const run = (await learnDaily('statSniper'))!;
+      expect(run).toMatchObject({ looked: 41, changed: 0, easier: 41, harder: 0, tooMany: true });
+      expect(sayRun(run)).toContain('41 labels of 41 questions');
+      expect(sayRun({ looked: 9, changed: 0, easier: 0, harder: 0, waits: 2 })).toBe('Nothing was changed. 2 labels wait for another night. Looked at 9 questions with enough answers.');
+    });
   });
 
   it('corrects the game and its bank question, writes it down, and leaves the rest', async () => {

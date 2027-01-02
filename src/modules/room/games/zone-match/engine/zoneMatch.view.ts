@@ -3,8 +3,8 @@
  * What one seat may see of a match. The engine's state is written from "player" and "opponent"; the server runs the
  * real match with seat 0 as "player" and seat 1 as "opponent", and each seat gets the state turned round so that it is
  * always "player" (the screens are drawn that way), with everything it must not know yet taken out:
- *  - the right answer and the other side's answer until the question's reveal (a locked answer learns only whether
- *    it was right);
+ *  - the right answer and the option the other side tapped until the question's reveal (a locked answer learns only
+ *    whether it was right; the other side's shows at once as right or wrong and how long it took, never which it was);
  *  - the number question's value and the other side's guess until its result;
  *  - the other side's blind card until the cards are revealed, and a bluff's truth while it is still a bluff;
  *  - the other side's loadout beyond what they have shown, when loadouts are hidden;
@@ -52,10 +52,25 @@ export const HIDDEN_ANSWER = -1;
 /** One of the other side's bans while bans are still going in: that they have banned (and how many), never what. */
 export const HIDDEN_BAN = '#hidden';
 
+/** An answer to the open question without the option: whether it was right, and how long it took. */
+export interface AnswerResult {
+  right: boolean;
+  ms: number;
+}
+
+/** `side`'s answer to the question on screen (null: not in yet; a Second Ball miss is not a final answer). */
+export function answerResult(s: Pick<MatchState, 'mcq'>, side: DuelSide): AnswerResult | null {
+  const answer = s.mcq?.answers[side] ?? null;
+  const at = s.mcq?.answeredAt[side] ?? null;
+  return !s.mcq || answer === null || at === null ? null : { right: answer === s.mcq.question.correctIndex, ms: Math.max(0, at - s.mcq.startedAt) };
+}
+
 export interface SeatView {
   state: MatchState;
-  /** The other side has answered the open question / locked a guess (their answer itself stays hidden). */
+  /** The other side has answered the open question / locked a guess (which option or number stays hidden). */
   opponentAnswered: boolean;
+  /** Their answer as it may be told while the question is open (owner 2027-01-01: right or wrong the moment they tap). */
+  opponentResult: AnswerResult | null;
   opponentGuessed: boolean;
 }
 
@@ -63,9 +78,10 @@ export interface SeatView {
 export function seatView(full: MatchState, seat: DuelSide, hiddenLoadouts = false): SeatView {
   const s: MatchState = seat === 'player' ? structuredClone(full) : flipState(full);
   const opponentAnswered = !!s.mcq && s.mcq.answers.opponent !== null;
+  const opponentResult = s.battleStep === 'mcq' ? answerResult(s, 'opponent') : null;
   const opponentGuessed = !!s.numeric && s.numeric.guesses.opponent.value !== null;
 
-  // The question: the right answer and everything of theirs only from the reveal on. Once this seat's answer is
+  // The question: the right answer and which option they tapped only from the reveal on. Once this seat's answer is
   // locked it learns whether that answer was right (instant feedback, `mine`), never which option is: when it was
   // wrong the right one still waits for the reveal. (A Second Ball miss is the seat's own firstMiss.)
   if (s.mcq && s.battleStep === 'mcq') {
@@ -117,5 +133,5 @@ export function seatView(full: MatchState, seat: DuelSide, hiddenLoadouts = fals
   if (!KICKOFF_SHOWN.has(s.stage)) s.kickoff = 'player';
   if (hiddenLoadouts) s.deck = { ...s.deck, opponent: s.deck.opponent.filter((id) => s.used.opponent.includes(id)) };
   s.feed = [];
-  return { state: s, opponentAnswered, opponentGuessed };
+  return { state: s, opponentAnswered, opponentResult, opponentGuessed };
 }

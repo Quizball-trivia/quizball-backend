@@ -120,10 +120,11 @@ interface Checker {
   again(day: string, content: unknown, bad: Bad): Promise<{ content: object; version: number } | null>;
 }
 
-async function raceChecker(db: Db, days: readonly string[]): Promise<Checker> {
+/** (Exported for its test.) */
+export async function raceChecker(db: Db, days: readonly string[]): Promise<Checker> {
   const facts = await raceFacts(db);
   const raced = [...(facts?.raced ?? [])];
-  const used = new Set(raced.map((r) => foursomeKey(r.racers)));
+  const used = new Set([...raced.map((r) => foursomeKey(r.racers)), ...(facts?.taken ?? [])]);
   // A stored race can be of an older release than the one new races are dealt from.
   const older = await db<Array<{ payload: unknown }>>`
     SELECT payload FROM football_race_tournaments WHERE release <> ${facts?.tournaments[0]?.release ?? ''} AND (release, tournament) IN (

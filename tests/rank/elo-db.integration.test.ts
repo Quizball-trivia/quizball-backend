@@ -18,7 +18,7 @@ const url = process.env.ONLINE_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { admitAuctionTable, auctionSides, finishAuctionRank, recoverAuctionRanks } = await import('../../src/modules/auction/v2/auction2.rank.js');
-const { closestTable, drawWish, elosOf, opponentCandidates, botStrengthElo, standingOf } = await import('../../src/modules/matchmaking/opponent-pick.js');
+const { closestTable, drawWish, elosOf, opponentAgain, opponentCandidates, botStrengthElo, standingOf } = await import('../../src/modules/matchmaking/opponent-pick.js');
 const { pinStakes } = await import('../../src/modules/rank/rank.admission.js');
 const { rankService } = await import('../../src/modules/rank/rank.service.js');
 const { rankSettleService } = await import('../../src/modules/rank/rank.settle.js');
@@ -401,6 +401,22 @@ describe.skipIf(!url)('Elo of the main ranked games on real Postgres', { timeout
     expect(met.filter((m) => m.country === 'GE').length / met.length).toBeLessThan(0.25);
     const repeats = met.filter((m, i) => i > 0 && met.slice(Math.max(0, i - 5), i).some((x) => x.country === m.country)).length;
     expect(repeats / met.length).toBeLessThan(0.1);
+  });
+
+  it('a rematch seats the same computer player at its Elo now, unless it may not play', async () => {
+    const [bot] = await opponentCandidates(undefined, { gameKey: 'zone_match', seasonId, humans: [await user()], wish: { lo: 0, hi: 9999 }, limit: 1 });
+    expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId })).toEqual(bot);
+    await db.sql`INSERT INTO game_ratings (subject_kind, subject_id, game_key, season_id, mmr, rp, peak_rp, placement_played, games) VALUES ('bot', ${bot.userId}, 'zone_match', ${seasonId}, 1234, 1234, 1234, 3, 3)`;
+    expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId })).toMatchObject({ elo: 1234, strength: bot.strength });
+    // The operator's daily cap holds for a rematch too, once the roster is throttled.
+    await db.sql`UPDATE synthetic_player_profiles SET matches_today = 5, matches_day = (now() AT TIME ZONE synthetic_bot_zone(schedule) - interval '7 hours')::date WHERE user_id = ${bot.userId}`;
+    const again = (tuning: { activityScale: number; maxDailyCap: number }) => opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId, tuning });
+    expect(await again({ activityScale: 1, maxDailyCap: 5 })).toBeNull();
+    expect(await again({ activityScale: 1, maxDailyCap: 6 })).toMatchObject({ userId: bot.userId });
+    expect(await again({ activityScale: 0, maxDailyCap: 1000 })).toBeNull();
+    await db.sql`UPDATE synthetic_player_profiles SET selection_frozen = true WHERE user_id = ${bot.userId}`;
+    expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: bot.userId })).toBeNull();
+    expect(await opponentAgain(undefined, { gameKey: 'zone_match', seasonId, userId: await user() })).toBeNull();
   });
 
   it('the roster: a strength is worth the same Elo in SQL and in code; a season starts it like a person, Elo hidden until placed', async () => {

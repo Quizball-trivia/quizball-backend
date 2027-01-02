@@ -24,6 +24,12 @@ const text = z.string().trim().min(1).max(80);
 const localized = z.object({ es: text, en: text, ka: text, tr: text, ru: text.optional(), pt: text.optional(), de: text.optional(), id: text.optional(), ar: text.optional(), it: text.optional(), fr: text.optional(), el: text.optional() });
 export type LocalizedName = z.infer<typeof localized>;
 
+/** Languages that write a footballer's name in letters of their own. Clubs are another matter: they stay Latin in Georgian. */
+const OWN_LETTERS = ['ka', 'ru', 'el', 'ar'] as const;
+/** Pure: the languages in which the scorer stands in Latin letters although they have their own. */
+export const scorerInLatin = (name: Partial<Record<string, unknown>>): string[] =>
+  OWN_LETTERS.filter((l) => typeof name[l] === 'string' && /\p{Script=Latin}/u.test(name[l]));
+
 /** Paths in our own public bucket, one rule per field: never a URL, never markup, never a descriptive photo name. */
 const playerPhoto = z.string().max(120).regex(/^football-grid\/v1\/players\/[a-f0-9-]{36}\.webp$/);
 const clubCrest = z.string().max(120).regex(/^club-logos\/[a-z0-9-]+\.(?:webp|png|svg)$/);

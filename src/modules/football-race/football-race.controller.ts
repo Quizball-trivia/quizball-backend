@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import { guestSessionRequired } from '../daily/daily.errors.js';
-import { footballRaceService } from './football-race.service.js';
+import { homeOf } from '../daily/daily.home.js';
+import { footballRaceService } from './football-race.countries.js';
 import type { Player } from './football-race.types.js';
 import type { ChooseRequest, DayQuery, PickRequest, ReviewQuery, StartRequest } from './football-race.schemas.js';
 
@@ -13,7 +14,7 @@ function playerOf(req: Request): Player {
 export const footballRaceController = {
   async start(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as StartRequest;
-    res.json(await footballRaceService.start(body.day, playerOf(req), body.contentVersion));
+    res.json(await footballRaceService.start(playerOf(req), body, () => homeOf(req)));
   },
   async pick(req: Request, res: Response): Promise<void> {
     const body = req.validated.body as PickRequest;
@@ -34,16 +35,19 @@ export const footballRaceController = {
     res.json(index);
   },
   async review(req: Request, res: Response): Promise<void> {
-    const { day } = req.validated.query as ReviewQuery;
-    const review = await footballRaceService.review(day);
+    const { day, country } = req.validated.query as ReviewQuery;
+    // Until there is one: that a day is not available is nothing to keep.
+    res.setHeader('Cache-Control', 'private, no-store');
+    const review = await footballRaceService.review(day, country);
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.json(review);
   },
   async leaderboard(req: Request, res: Response): Promise<void> {
     const query = req.validated.query as DayQuery;
-    const board = await footballRaceService.leaderboard(query.day, req.user?.id ?? null);
-    const anonymous = !req.headers.authorization && !req.cookies?.qb_access_token;
+    res.setHeader('Cache-Control', 'private, no-store');
+    const { table, everybody } = await footballRaceService.leaderboard(query.day, req.user?.id ?? null, { home: () => homeOf(req), country: query.country });
+    const anonymous = everybody && !req.headers.authorization && !req.cookies?.qb_access_token;
     res.setHeader('Cache-Control', anonymous ? 'public, max-age=15' : 'private, no-store');
-    res.json(board);
+    res.json(table);
   },
 };

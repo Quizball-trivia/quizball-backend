@@ -99,6 +99,14 @@ describe.skipIf(!url)('word game days seed on real Postgres', () => {
       const content = { release, seed: number };
       return { day: date, number, contentVersion: contentHash(content), content: content as Record<string, unknown> };
     };
+    const replace = (release: string) => seedDays(db.sql as never, { game: 'name_chain', days: [chain('2099-04-01', 1, release)] }, { dryRun: false, allowCorrection: false });
+    try {
+      expect(await replace(RELEASE)).toMatchObject({ fresh: 1 });
+      expect(await replace(NEWER)).toMatchObject({ corrected: 1, unranked: 0 });
+      expect(await replace(RELEASE)).toMatchObject({ corrected: 1, unranked: 0 });
+    } finally {
+      await db.sql`DELETE FROM name_chain_days WHERE day = '2099-04-01' AND chain->>'release' IN (${RELEASE}, ${NEWER})`;
+    }
     const days = [chain('2026-04-01', 1, RELEASE), chain('2026-04-02', 2, 'it-seed-release-none')];
     await expect(seedDays(db.sql as never, { game: 'name_chain', days }, { dryRun: true, allowCorrection: false })).rejects.toThrow(/release it-seed-release-none is not seeded here/);
     expect(await seedDays(db.sql as never, { game: 'name_chain', days: [days[0], chain('2026-04-02', 2, NEWER)] }, { dryRun: true, allowCorrection: false })).toMatchObject({ fresh: 2 });

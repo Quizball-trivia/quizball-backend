@@ -1,5 +1,6 @@
 import { footballGridLocalNames, type FootballGridLocalNames } from './football-grid-roster-names.js';
 import { footballGridJudge, FootballGridJudgeUnavailableError, type FootballGridJudgedBoard } from './football-grid-judge.service.js';
+import { shownOnes } from './football-grid-options.js';
 import { buildChallengeQuiz, cellCriteria, type ChallengeSubject } from './football-grid-challenge.js';
 import { footballGridEligibilityRepo } from './football-grid-eligibility.repo.js';
 import { randomUUID } from 'node:crypto';
@@ -254,7 +255,7 @@ const RESULT_PORTRAIT_WAIT_MS = 500;
  */
 /** The best known answers of each cell of a judged board, as result-sample candidates. */
 export function judgedSampleCandidates(board: Pick<FootballGridJudgedBoard, 'boardPlayers'>): FootballGridCuratedSampleCandidate[] {
-  return [...board.boardPlayers.entries()].sort(([a], [b]) => a - b).flatMap(([cellIndex, players]) => players
+  return [...board.boardPlayers.entries()].sort(([a], [b]) => a - b).flatMap(([cellIndex, players]) => shownOnes(players)
     .slice(0, RESULT_CANDIDATES_PER_CELL)
     .map((player) => ({
       cellIndex, playerId: player.playerId, name: player.name, imageAssetKey: null, imageUrl: player.imageUrl,
@@ -1982,12 +1983,11 @@ export const footballGridRepo = {
           AND b.theme = $2
           AND NOT (b.id = ANY($3::uuid[]))
           AND ($7::text IS NULL OR COALESCE(d.applied, b.difficulty) = $7)
-          -- A daily grid's board is public: everyone plays it and its answers are shown once the day closes.
+          -- The board of a daily grid, the world's or a country's, is public: everyone plays it and its answers are shown once the day closes.
           -- Matched by content, so the same board republished in a later release (a new id) stays out too.
-          AND NOT EXISTS (
-            SELECT 1 FROM grid_daily_days g
-             WHERE g.board->>'boardId' = b.id::text OR g.board->>'checksum' = b.canonical_checksum
-          )
+          -- Two questions, not one with OR: each is looked up in a hash instead of comparing every board with every day.
+          AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.board_id = b.id::text)
+          AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum)
           -- Only a board the active judge version can answer in every square, and that has no pointless square.
           -- (No active version: nothing to ask, every published board stands.)
           AND (
@@ -2452,7 +2452,7 @@ export const footballGridRepo = {
         `SELECT football_player_id FROM football_grid_claims WHERE match_id = $1`, [matchId],
       )).map((row) => row.football_player_id));
       return new Map(cellIndexes.flatMap((cellIndex) => {
-        const unused = (board.validPlayerIdsByCell.get(cellIndex) ?? []).filter((playerId) => !claimed.has(playerId));
+        const unused = shownOnes((board.boardPlayers.get(cellIndex) ?? []).filter(({ playerId }) => !claimed.has(playerId))).map(({ playerId }) => playerId);
         return unused.length > 0 ? [[cellIndex, unused] as [number, string[]]] : [];
       }));
     }

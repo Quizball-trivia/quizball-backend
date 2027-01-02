@@ -336,6 +336,7 @@ async function moveOn(): Promise<void> {
     // What stops all of it, a settings row that cannot be read, is remembered like a step that fails.
     await round.run('Makers did not move on', async () => {
       // No agent works here, so it runs while HQ is paused too: its own switch is copies.mode.
+      await round.run('Account availability not recorded', async () => (await import('./harness.maker-costs.js')).makerCosts.sample());
       await round.run('Kick Off copies not held against the question bank', async () => (await import('./harness.kick-off-copies.js')).kickOffCopies.runDue());
       const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
       if (!settings || settings.paused) return;
@@ -366,6 +367,8 @@ async function tick(): Promise<void> {
       await round.run('Easy, medium and hard not corrected', async () => (await import('./harness.labels.js')).labels.runDue());
       await round.run('Old players’ reports still say who wrote them', async () => (await import('./harness.player-reports.js')).playerReports.tidy());
       // The countries' own questions: texts change and questions go, so every night it is looked again which are ready.
+      await round.run('Editor inbox not counted', async () => (await import('./harness.evidence.js')).inbox());
+      await round.run('Question costs not counted', async () => (await import('./harness.maker-costs.js')).makerCosts.runDue());
       await round.run('Which questions of the countries are ready was not looked at', async () => (await import('./harness.home-checks.js')).homeChecks.runDue());
       // Paused means the agents do nothing.
       const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
@@ -376,10 +379,12 @@ async function tick(): Promise<void> {
       await round.run('Ideas round not started', async () => (await import('./harness.ideas.js')).ideas.runDue());
       // The Day Builder: stores the days that are ready and orders the rounds that are missing (it catches per game itself).
       await round.run('Day Builder round not started', async () => (await import('./harness.days.js')).dayBuilder.runDue());
+      await round.run('Connections rooms not refilled', async () => (await import('./harness.connections-rooms.js')).refillConnections());
       // Games whose day is a draw from data they already have: HQ adds the missing days itself (it catches per game).
       await round.run('Drawn days round not started', async () => (await import('./harness.days.drawn.js')).drawnDays.runDue());
       // Stored days that turned out wrong: looked for at night, and made again where somebody asked for it.
       await round.run('Stored days not looked at for old mistakes', async () => (await import('./harness.days.hurt.js')).hurtDays.runDue());
+      await round.run('Tic Tac Toe boards not read', async () => (await import('./harness.grid-judge.js')).gridJudgeRound());
       // Football Race, Codenames and Football Draft: each stored day is checked weeks before its players get it.
       await round.run('Stored days not checked', async () => (await import('./harness.days.readers.js')).dayReaders.runDue());
       // The numbers investor emails may quote, once a day.
@@ -422,9 +427,25 @@ async function tick(): Promise<void> {
   }
 }
 
+// The reports tick is half-hourly. Use a UTC boundary for the bank edits, never catch up during play.
+let midnight: ReturnType<typeof setTimeout> | undefined;
+function scheduleDailyLabels(): void {
+  const day = 86_400_000;
+  midnight = setTimeout(async () => {
+    scheduleDailyLabels();
+    for (const game of ['statSniper', 'missingXi'] as const) {
+      if (Date.now() % day >= 60_000) return;
+      try { await (await import('./harness.labels.js')).learnDaily(game); }
+      catch (err) { logger.warn({ err, game }, 'Daily levels not updated'); }
+    }
+  }, day - Date.now() % day + 100);
+  midnight.unref();
+}
+
 /** Starts the reports that are due by themselves. Production only: staging has no real numbers to write about. */
 export function startReportsLoop(): void {
   if (timer || config.NODE_ENV !== 'prod') return;
+  scheduleDailyLabels();
   timer = setInterval(() => void tick(), TICK_MS);
   timer.unref();
   mover = setInterval(() => void moveOn(), MOVE_ON_MS);
@@ -436,5 +457,7 @@ export function startReportsLoop(): void {
 export function stopReportsLoop(): void {
   if (timer) clearInterval(timer);
   if (mover) clearInterval(mover);
+  if (midnight) clearTimeout(midnight);
+  midnight = undefined;
   timer = mover = undefined;
 }

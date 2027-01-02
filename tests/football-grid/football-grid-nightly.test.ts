@@ -128,7 +128,10 @@ describe('switching the answers in use', () => {
     facts('shared 1 club season(s), e.g. club 91 in 2003');
     expect(badTeammates(dir)).toBeNull();
     facts('shared 1 club season(s), e.g. club 91 in 2003', 'both at Vesper Athletic 2015-15');
-    expect(badTeammates(dir)).toMatch(/^1 teammate facts cannot go in/);
+    expect(badTeammates(dir)).toMatch(/^1 facts cannot go in/);
+    facts('shared 1 club season(s), e.g. club 91 in 2003');
+    writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify({ player_id: 'a', criterion_key: 'country:Lumen', family: 'country', evidence: [{ source: 'person', detail: 'looks fine to me' }] }));
+    expect(badTeammates(dir)).toMatch(/fixed words only/);
   });
 });
 

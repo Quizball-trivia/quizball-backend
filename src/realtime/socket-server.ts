@@ -4,6 +4,7 @@ import { joinLegacyRooms } from './client-games.js';
 import { registerFootballGridHandlers } from './handlers/football-grid.handler.js';
 import { registerZoneMatchHandlers } from './handlers/zone-match.handler.js';
 import { zoneMatchMatchmakingService } from './services/zone-match-matchmaking.service.js';
+import { measureTravel } from './socket-travel.js';
 import { LATE_ANSWER_MS } from '../modules/room/games/zone-match/engine/zoneMatch.machine.js';
 import { onZoneCategoriesChanged, zoneCategoryCatalog } from '../modules/room/games/zone-match/zone-match.categories.js';
 import { releaseZoneMatchBots, takeOverZoneMatchBots } from '../modules/room/games/zone-match/zone-match.bot.js';
@@ -641,6 +642,11 @@ export function buildRealtimeTimerHandlers(): RealtimeTimerHandlers {
       if (payload.kind !== 'zone_match_matchmaking_fallback') return;
       await zoneMatchMatchmakingService.handleFallbackTimer(server, payload.searchId, payload.userId);
     },
+    // (Its own kind: a server from before partners' Kick Off must never seat such a search in a Quizball match.)
+    partner_kick_off_fallback: async (server, payload: RealtimeTimerPayload) => {
+      if (payload.kind !== 'partner_kick_off_fallback') return;
+      await zoneMatchMatchmakingService.handleFallbackTimer(server, payload.searchId, payload.userId, true);
+    },
     football_grid_bot_action: async (server, payload: RealtimeTimerPayload) => {
       if (payload.kind !== 'football_grid_bot_action') return;
       await footballGridRealtimeService.handleBotActionTimer(server, payload);
@@ -946,6 +952,7 @@ export async function initSocketServer(httpServer: HttpServer): Promise<Quizball
     registerDevHandlers(io, socket);
     registerWlHandlers(io, socket);
 
+    measureTravel(socket);
     socket.on('connection:ping', (payload, ack) => {
       ack?.({
         sentAt: Number(payload?.sentAt ?? Date.now()),

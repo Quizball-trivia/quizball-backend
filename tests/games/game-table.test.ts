@@ -16,6 +16,7 @@ const { GAME_CHECKS } = await import('../../src/modules/harness/harness.game-che
 const { GAME_SHELVES, TYPE_NAMES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { MAKERS, ROUTES } = await import('../../src/modules/harness/harness.flow.js');
 const { makerInfo } = await import('../../src/modules/harness/harness.makers.list.js');
+const { canRemake } = await import('../../src/modules/harness/harness.days.hurt.js');
 const { REMADE_GAMES } = await import('../../src/modules/harness/harness.days.remake.js');
 const { DRAWN_GAMES } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
@@ -24,6 +25,7 @@ const { DAY_GAMES } = await import('../../src/modules/harness/harness.days.js');
 const { LANGS } = await import('../../src/modules/harness/harness.days.facts.js');
 const { DAY_LOCALES } = await import('../../src/modules/harness/harness.days.languages.js');
 const { ADDED_LOCALES } = await import('../../src/modules/harness/harness.days.minuto.js');
+const { CARD_LOCALES } = await import('../../src/modules/daily-challenges/card-detective.words.js');
 const { TENABLE_LOCALES } = await import('../../src/modules/tenable/tenable.content.js');
 const { DUAL_IDENTITY_RUN_TABLES } = await import('../../src/modules/admin-stats/admin-stats.repo.js');
 const { REPORTS_REACH } = await import('../../src/modules/game-reports/game-reports.resolver.js');
@@ -37,8 +39,10 @@ type Row = GameRow & { key: string };
  * Once a duty is genuinely done its id goes to CLOSED and is never reused; never add one without asking.
  */
 const CLOSED = [
-  'G02', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16', 'G17', 'G20', 'G25', 'G26', 'G29', 'G31', 'G33', 'G34',
-  'G38', 'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G49', 'G51', 'G53', 'G57', 'G59', 'G60', 'G63',
+  'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16',
+  'G17', 'G18', 'G19', 'G20', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39',
+  'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G47', 'G48', 'G49', 'G50', 'G51', 'G52', 'G53', 'G54', 'G55', 'G56',
+  'G57', 'G58', 'G59', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65',
 ];
 const OPEN = Array.from({ length: 72 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
@@ -80,7 +84,7 @@ const LISTS: Partial<Record<DutyKey, (row: Row) => boolean>> = {
   reports: ({ ids }) => !!ids.reports?.length && ids.reports.every((r) => (REPORT_GAMES as readonly string[]).includes(r)
     && (ids.tables && r === ids.hq ? REPORTS_REACH.daily.has(r) : REPORTS_REACH.match.has(r) || REPORTS_REACH.solo.has(r) || r.replaceAll('-', '_') === ids.room)),
   typed: ({ ids }) => !!ids.typed?.length && ids.typed.every((t) => GAME_CHECKS[ids.hq ?? 'daily-challenges']?.typed?.includes(t)),
-  undo: ({ ids }) => (REMADE_GAMES as readonly string[]).includes(ids.hq ?? ''),
+  undo: ({ ids }) => canRemake(ids.hq ?? '') || (REMADE_GAMES as readonly string[]).includes(ids.hq ?? ''),
 };
 /** Makers that work for the games on a list of theirs: being a maker is not enough, the game has to be on it. */
 const WORKS_FOR: Readonly<Record<string, { list: string; has: (row: Row) => boolean }>> = {
@@ -293,7 +297,7 @@ describe('the table of games', () => {
     const all = [...ROOM_LOCALES].sort();
     expect(all).toHaveLength(12);
     // A goal comes with four of them.
-    for (const list of [LANGS, DAY_LOCALES, TENABLE_LOCALES, ['en', 'ka', 'es', 'tr', ...ADDED_LOCALES]]) expect([...list].sort()).toEqual(all);
+    for (const list of [LANGS, DAY_LOCALES, CARD_LOCALES, TENABLE_LOCALES, ['en', 'ka', 'es', 'tr', ...ADDED_LOCALES]]) expect([...list].sort()).toEqual(all);
   });
 
   it('keeps no open id that is done', () => {

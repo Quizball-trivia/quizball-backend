@@ -17,6 +17,7 @@ const repo = vi.hoisted(() => ({
   recentEvents: vi.fn(),
   policies: vi.fn(),
   setPolicy: vi.fn(),
+  officialReady: vi.fn(),
   todayTotals: vi.fn(),
   steering: vi.fn(),
   setSteering: vi.fn(),
@@ -200,6 +201,15 @@ describe('harness service (CMS Content tab)', () => {
     repo.classicBar.mockResolvedValue(true);
     await harnessService.setPolicy('classic.kick_off.on', true, 'u1');
     expect(repo.setPolicy).toHaveBeenLastCalledWith('classic.kick_off.on', true);
+  });
+
+  it('asks for official matches in Played for Both only when the checked list is stored', async () => {
+    repo.setPolicy.mockResolvedValue(true);
+    repo.officialReady.mockResolvedValue(false);
+    await expect(harnessService.setPolicy('days.shared-player.official', true, 'u1')).rejects.toThrow(/Load it first/);
+    expect(repo.setPolicy).not.toHaveBeenCalled();
+    repo.officialReady.mockResolvedValue(true);
+    expect(await harnessService.setPolicy('days.shared-player.official', true, 'u1')).toEqual({ key: 'days.shared-player.official', value: true });
   });
 
   it('shows the whole gap of a category, not only what may be ordered today', async () => {

@@ -1,3 +1,4 @@
+import { missingGameLanguages, shortGames } from './harness.game-supply.js';
 import { createHash } from 'node:crypto';
 import { config } from '../../core/config.js';
 import { ExternalServiceError } from '../../core/errors.js';
@@ -8,7 +9,7 @@ import { releaseDay } from '../buscaminas/buscaminas.days.js';
 import { askedBefore, newQuestions, repeatsAmong } from '../sky-shot/sky-shot.repeats.js';
 import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame, makerOf } from './harness.days.drawn.js';
-import { tooMany, type TooMany } from './harness.days.hurt.js';
+import { blindGames, factStops, tooMany, type Blind, type FactStop, type TooMany, type Unlooked } from './harness.days.hurt.js';
 import { daysWithWeak } from './harness.days.judge.js';
 import { DAYS_AHEAD } from './harness.days.js';
 import { ideasMissing } from './harness.local-desk-orders.js';
@@ -25,6 +26,8 @@ import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow } from './harness.runway.js';
+import { checkSeatAlarm, noStepAlarm, readCheckSeat, readNoStep } from './harness.typed-alarms.js';
+import { cardOfSeat, onSeat } from '../open-answers/open-answers.seat.js';
 import { dailyPoolAlarms, readDailyPoolHealth, type DailyPoolHealth } from './harness.daily-pool-health.js';
 import { trebleMen } from './harness.treble-men.js';
 import type { MovedMan, UnplacedMan } from './harness.treble-men.rules.js';
@@ -314,7 +317,7 @@ export interface RoomPoolStock {
   tierWant?: number;
 }
 /** `countedAt`: when the oldest of the slow numbers was counted, null when none is known (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** Games that stopped for themselves. */ factStops?: FactStop[]; /** Games whose stored days the last look could hold against nothing. */ blindDays?: Blind[]; /** After the quiet hours: games not looked at tonight, or whose look failed. */ unlookedDays?: Unlooked[]; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
 
 /** Finished, and nobody took the last look for this long. */
 const LAST_LOOK_MS = HOUR;
@@ -587,8 +590,11 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
   const w = b.tooManyWrong;
   // Said once, for as long as it lasts: the key stays while the number moves.
   const wrongDays: Alarm[] = w ? [{ key: 'hurt-days', name: 'Stored days', level: 'red', ...same(`${w.days} stored days are called wrong at once, more than ${w.most} (${w.games.map((g) => `${g.label} ${g.days}`).join(', ')}). Then the facts are wrong and not the days, so HQ changes none of them by itself. A person has to look: HQ → Content, old mistakes in stored days`) }] : [];
+  const factStopped: Alarm[] = (b.factStops ?? []).map((s) => ({ key: `hurt-days:${s.game}`, name: s.label, level: 'red', ...same(`${s.why}. HQ changes no days of this game by itself. A person has to look: HQ → Content, old mistakes in stored days`) }));
+  const blind: Alarm[] = (b.blindDays ?? []).map((g) => ({ key: `hurt-days:unread:${g.game}`, name: g.label, level: 'orange', ...same(`${g.label}: the football database's check said nothing about ${g.unread} of its ${g.days} stored days at the last look, so no old mistake in them can be found. Its night job has to send what it finds (POST /api/v1/agent/makers/fact-days)`) }));
+  const unlooked: Alarm[] = (b.unlookedDays ?? []).map((g) => ({ key: `hurt-days:unlooked:${g.game}`, name: g.label, level: 'orange', ...same(`${g.label}: ${g.failed ? 'the look at its stored days failed tonight' : 'its stored days were not looked at tonight'}, so an old mistake in them is not found. HQ → Content, old mistakes in stored days`) }));
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
-  return [...pause, ...wrongDays, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...accounts, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
+  return [...pause, ...wrongDays, ...factStopped, ...blind, ...unlooked, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...accounts, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }
 
 /** Kick Off's shortage takes the database a while to count, and the lists read every room: not more often. */
@@ -609,8 +615,10 @@ async function readSupply(look: Look, today: string) {
   const roomPools = await look.read('room-pools', 'the stock of the rooms', (ms) => bounded(readRoomPools, ms), slow);
   const trebleStale = isRoomGameEnabled('football_treble') ? await look.read('treble-stale', 'footballers of Football Treble who moved', (ms) => bounded((tx) => trebleMen.staleClubs(tx, today), ms), slow) : undefined;
   const dailyPools = await look.read('daily-pools', 'the stock of Missing XI and Pass Chain', (ms) => readDailyPoolHealth((fn) => bounded(fn, ms)), slow);
+  const short = await look.read('short-games', 'questions left for one game', (ms) => bounded(shortGames, ms), slow);
+  const languages = await look.read('game-languages', 'translations in games', (ms) => bounded((tx) => missingGameLanguages(tx, today), ms), slow);
   const at = [types, goals, kickOff, lists].flatMap((p) => (p ? [p.at.getTime()] : []));
-  return { types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
+  return { supplyAlarms: [...(short?.value ?? []), ...(languages?.value ?? [])], types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
 }
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -720,10 +728,12 @@ async function look(now: Date): Promise<OutputBoard> {
   const men = await read('treble', 'the footballers of Football Treble', (tx) => trebleMen.standing(tx));
   const lastLook = await read('last-look', 'the last look at new questions', readLastLook);
   // Switched off, nobody looks at the stored days, and an old list says nothing.
-  const tooManyWrong = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? tooMany(tx, now) : null));
+  const wrongDays = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? { many: await tooMany(tx, now), stops: await factStops(tx, now), ...(await blindGames(tx, now)) } : null));
   const rounds = await read('rounds', 'the rounds that start the work', async (tx) => [await roundState(tx, ROUNDS.half), await roundState(tx, ROUNDS.quick)]);
   const weakDays = await read('weak-days', 'stored days with a weak puzzle', (tx) => readWeakDays(tx, today));
   const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
+  const noStep = await read('no-step', 'the refused answers nobody works on', (tx) => readNoStep(tx, now));
+  const checkWindows = config.NODE_ENV === 'prod' && onSeat() ? await read('check-seat', 'the account of the live answer check', (tx) => readCheckSeat(tx, cardOfSeat())) : null;
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
@@ -835,10 +845,12 @@ async function look(now: Date): Promise<OutputBoard> {
   }
   const names = new Map([...PLAYED.map((g) => [g.key, NAMES[g.key] ?? g.label] as const), ...pools.map((e) => [e.key, e.name] as const)]);
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
-  const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: tooManyWrong ?? null };
+  const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: wrongDays?.many ?? null, factStops: wrongDays?.stops ?? [], blindDays: wrongDays?.blind ?? [], unlookedDays: wrongDays?.unlooked ?? [] };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   const noIdeas = ideasMissingSays(ideas ?? []);
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
+  alarms.push(...checkSeatAlarm(checkWindows ?? null, now, ge), ...(noStep ? noStepAlarm(noStep, ge) : []));
+  alarms.push(...stock.supplyAlarms);
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });
@@ -882,7 +894,14 @@ export const output = {
   async board(asked?: Date): Promise<OutputBoard> {
     const today = releaseDay(asked ?? new Date());
     if (today !== boardDay) { cache.clear(); boardDay = today; }
-    const { value, old } = await cache.get(async () => look(asked ?? await databaseNow()));
+    const { value, old } = await cache.get(async () => {
+      const board = await look(asked ?? await databaseNow());
+      try {
+        const { observe, hqSnapshot } = await import('./harness.evidence.js');
+        await observe('hq', hqSnapshot(board), new Date(board.at), !board.notRead.length);
+      } catch (err) { logger.warn({ err }, 'HQ alarm history not recorded'); }
+      return board;
+    });
     // An old answer would say that nothing has changed. HQ and the watch both know what to do with none.
     if (old) throw new ExternalServiceError('What stands still could not be read');
     return value;

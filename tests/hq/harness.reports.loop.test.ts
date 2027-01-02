@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
+vi.mock('../../src/modules/harness/harness.evidence.js', () => ({ inbox: async () => undefined }));
+vi.mock('../../src/modules/harness/harness.maker-costs.js', () => ({ makerCosts: { sample: async () => undefined, runDue: async () => undefined } }));
+
 const looked = vi.hoisted(() => vi.fn(async () => null));
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []), withStatementTimeout: vi.fn(async () => undefined) }));
 vi.mock('../../src/modules/harness/harness.home-checks.js', () => ({ homeChecks: { runDue: looked } }));

@@ -13,6 +13,9 @@ const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
 const { config } = await import('../../src/core/config.js');
+const { supplyWarnings } = await import('../../src/modules/harness/harness.game-supply.js');
+const { tournament } = await import('./race.fixtures.js');
+const { ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
 const { kickOffCopies } = await import('../../src/modules/harness/harness.kick-off-copies.js');
 const { goalBoards } = await import('../../src/modules/harness/harness.goal-boards.js');
@@ -51,6 +54,51 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
   });
 
+  it('uses full days of stock at the two warning thresholds', () => {
+    const alerts = (have: number) => supplyWarnings([{ game: 'moon', name: 'Moon', have, need: 5 }]);
+    expect(alerts(69)).toMatchObject([{ level: 'red', text: expect.stringContaining('13 days') }]);
+    expect(alerts(70)).toMatchObject([{ level: 'orange', text: expect.stringContaining('14 days') }]);
+    expect(alerts(149)).toMatchObject([{ level: 'orange' }]);
+    expect(alerts(150)).toEqual([]);
+  });
+
+  it('counts gaps in unique race labels and details on stored days', async () => {
+    const race = { data: tournament('MOON'), racers: [] };
+    const raw = '8–9 vs Moonland · 2098';
+    race.data.stats[0]!.details!.extra = { en: raw, es: raw, ka: raw, tr: 'translated' };
+    race.data.stats[0]!.details!.local = { en: raw, es: '8–9 vs Lunaria · 2098', ka: 'local', tr: 'local' };
+    await db.sql`INSERT INTO football_race_days (day, number, content_version, race)
+      VALUES ('2099-03-11', 3101, 1, ${db.sql.json(race)})`;
+    const alert = (await one('pistas')).board.alarms.find((a) => a.key === 'languages:Horserace');
+    expect(alert?.text).toContain('ka (15)');
+    expect(alert?.text).toContain('es (1)');
+  });
+
+  it('warns separately about empty active games even with no work queued', async () => {
+    await db.sql`DELETE FROM daily_challenge_configs`;
+    await db.sql`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES
+      ('moneyDrop', true, '{"questionCount":5}'), ('careerPath', true, '{"questionCount":3}'),
+      ('countdown', true, '{"roundCount":2}'), ('statSniper', false, '{"questionCount":4}')`;
+    const { board } = await one('pistas');
+    const red = board.alarms.filter((a) => a.level === 'red').map((a) => a.key);
+    expect(red).toEqual(expect.arrayContaining(['short:moneyDrop', 'short:countdown', 'short:careerPath', 'short:party-quiz', 'short:aproximado']));
+    expect(red).not.toContain('short:statSniper');
+  });
+
+  it('finds a missing board and a blank title before fallback, and clears both after repair', async () => {
+    const titles = Object.fromEntries(ROOM_LOCALES.map((l) => [l, 'Orbit']));
+    const boards = Object.fromEntries(ROOM_LOCALES.map((l) => [l, {}]));
+    await db.sql`INSERT INTO codenames_word_days (day, number, content_version, boards)
+      VALUES ('2099-03-11', 3101, 1, ${db.sql.json(boards)}::jsonb - 'ar')`;
+    await db.sql`INSERT INTO darts501_days (day, number, content_version, category)
+      VALUES ('2099-03-11', 3101, 1, ${db.sql.json({ title: { ...titles, fr: ' ' }, note: null })})`;
+    const gaps = async () => (await one('pistas')).board.alarms.filter((a) => ['languages:Codenames', 'languages:Darts 501'].includes(a.key)).map((a) => a.text);
+    expect(await gaps()).toEqual(['Codenames is missing boards in ar (1).', 'Darts 501 is missing translations in fr (1).']);
+    await db.sql`UPDATE codenames_word_days SET boards = ${db.sql.json(boards)} WHERE number = 3101`;
+    await db.sql`UPDATE darts501_days SET category = ${db.sql.json({ title: titles })} WHERE number = 3101`;
+    expect(await gaps()).toEqual([]);
+  });
+
   it('says first, and in red, that the round of Kick Off copies has switched itself off, until a person switches it on again', async () => {
     const said = async () => (await one('pistas')).board.alarms.findIndex((a) => a.key === 'kick-off-copies' && a.level === 'red' && a.plain.includes('A person has to look at the list'));
     expect(await said()).toBe(-1);
@@ -59,6 +107,25 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(await said()).toBe(0);
     await set('copies.mode', 'on');
     expect(await said()).toBe(-1);
+  });
+
+  it('says that refused right answers have nobody to work on them, after a day', async () => {
+    const row = (n: number, owner: string, action: string, at: string, verdict = 'right', state = 'found') => db.sql`
+      INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, action, owner, state, state_at)
+      VALUES (${String(n).padStart(16, '0')}, '2099-03-01', 'moon-quiz', 'q', ${`a${n}`}, 1, ${verdict}, ${action}, ${owner}, ${state}, ${new Date(at)})`;
+    const said = async () => (await one('pistas')).board.alarms.find((a) => a.key === 'no-step:refused-answers');
+    await row(1, 'Spelling list', 'goes in tonight', '2099-03-01T00:00:00Z');
+    for (const [i, who] of ['person', 'Human', 'owner', ' '].entries()) await row(20 + i, who, 'whose name is it', '2099-03-01T00:00:00Z');
+    await row(3, 'Answer hunter', 'find a source', '2099-03-10T00:00:00Z');
+    await row(4, 'Answer hunter', '', '2099-03-01T00:00:00Z', 'right', 'rejected');
+    await row(5, 'Answer hunter', '', '2099-03-01T00:00:00Z', 'wrong', 'rejected');
+    await row(9, 'Answer hunter', 'find a source', '2026-12-30T00:00:00Z');
+    expect(await said()).toBeUndefined();
+    await row(6, 'Answer hunter', 'find a source', '2099-03-08T00:00:00Z');
+    // The page for a person leaves this one out: he cannot do anything about it.
+    await row(8, 'person', "X is not in the games' own list of footballers", '2099-03-09T00:00:00Z');
+    await row(7, 'Spelling list', '', '2099-03-07T08:00:00Z');
+    expect(await said()).toMatchObject({ level: 'orange', text: 'Answers players typed: 3 new right answers are still refused and nobody works on them, the oldest since 7 Mar 12:00. Besides, 1 old one from before 1 January 2027 is left' });
   });
 
   it('Who Am I? stands still: drafts are dropped, and every job says it went well', async () => {
@@ -378,6 +445,13 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       expect(board.alarms.find((a) => a.key === 'not-read')).toMatchObject({ level: 'orange', text: 'Not known just now: what Kick Off is short of. So nobody knows how it stands with Kick Off. HQ reads it again in a few minutes' });
       // A missing alarm would be told as solved.
       await expect(told(board)).rejects.toThrow('Not everything that stands still could be read');
+    });
+
+    it('shows the alarms also when their history cannot be written down', async () => {
+      await db.sql`DROP TABLE harness.proof_days`;
+      const { board } = await one('pistas');
+      expect(board.notRead).toEqual([]);
+      expect(await told(board)).toBe(board.at);
     });
 
     it('shows HQ what it knew before, with its time, and tells the watch nothing: it may have changed since', async () => {

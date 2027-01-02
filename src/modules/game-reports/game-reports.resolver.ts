@@ -5,15 +5,17 @@ import { releaseDay } from '../daily/daily.calendar.js';
 import type { DailyPlayer } from '../daily/daily.repo.js';
 import { darts501DailyService } from '../darts501-daily/darts501-daily.service.js';
 import { normalizeTyped } from '../footballers/footballers.text.js';
-import { gridDailyService } from '../grid-daily/grid-daily.service.js';
+import { countrySquare, gridDailyCountries, gridDailyService } from '../grid-daily/grid-daily.countries.js';
 import { nameChainDailyService } from '../name-chain-daily/name-chain-daily.service.js';
 import { newGameKeys } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';
 import { drawnCard } from '../room/games/football-treble/football-treble.room.js';
 import { roomService } from '../room/room.service.js';
-import { sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.service.js';
-import { tenableDailyService } from '../tenable-daily/tenable-daily.service.js';
-import type { GameReportBody } from './game-reports.schemas.js';
+import { footballRaceCountries } from '../football-race/football-race.countries.js';
+import { homePairOf, sharedPlayerDailyService } from '../shared-player-daily/shared-player-daily.countries.js';
+import { tenableCountries, tenableDailyService } from '../tenable-daily/tenable-daily.countries.js';
+import { countryItemId } from '../harness/harness.days.out.js';
+import { NO_ITEM, type GameReportBody } from './game-reports.schemas.js';
 
 /** An item as HQ files it: the shelf and the id on it (harness.game-shelves.ts). */
 export interface ReportedItem { game: string; shelf: string; itemId: string; version: string | null }
@@ -107,8 +109,25 @@ async function daily({ game, context: day, round, kind, typed }: Report, player:
   const refused = kind === 'answer_right' ? REFUSED_DAILY[game] : undefined;
   const claim = refused ? await refused(player, day, round, typed ?? '') : undefined;
   if (claim === null) return null;
+  // A pair of the player's country is an item of its own, and the report says which clubs it is about. A refused answer goes by the
+  // clubs alone: the check of those knows only the places of the world's day.
+  const home = game === 'shared-player' && round !== undefined ? await homePairOf(player, day, round, run.version) : null;
+  // (One of a world's day that was changed since stands nowhere as an item any more: the clubs say what it was. So does one of a country's day that cannot be read, without them.)
+  if (home) return { ...(kind === 'answer_right' ? NOTHING : home.own ? itemOf(game, 'days', countryItemId({ market: home.market, day }, round!), run.version) : ofCountry(game, home.market, day, round)), subject: home.clubs ?? claim?.refusal.subject ?? null, checked: claim !== undefined };
+  // HQ keeps no race as an item: the report says at least whose race it was.
+  const race = game === 'football-race' ? await footballRaceCountries.begun(player, day) : null;
+  if (race) return { ...ofCountry(game, race, day, round), subject: `The race of ${race.toUpperCase()} of ${day}` };
+  // Nor a board of Tic Tac Toe.
+  const board = game === 'grid-daily' && kind !== 'answer_right' ? await gridDailyCountries.begun(player, day) : null;
+  if (board) return { ...ofCountry(game, board, day, round), subject: (round !== undefined && await countrySquare(board, day, round, run.version).catch(() => null)) || `The board of ${board.toUpperCase()} of ${day}` };
+  // A country's own list is an item of its own too.
+  const market = game === 'tenable' ? await tenableCountries.begun(player, day) : null;
+  if (market) return { ...(kind === 'answer_right' ? NOTHING : itemOf(game, 'days', countryItemId({ market, day }, 0), run.version)), subject: claim?.refusal.subject ?? `The list of ${market.toUpperCase()} of ${day}`, checked: claim !== undefined };
   return { ...await dayItem(game, day, round, run), subject: claim?.refusal.subject ?? null, checked: claim !== undefined };
 }
+
+/** What HQ keeps as no item is told apart by its country all the same: two countries' boards of one day are two things to read. */
+const ofCountry = (game: string, market: string, day: string, round: number | undefined): Resolved => itemOf(game, NO_ITEM, `daily:${day}:${market}${round === undefined ? '' : `:${round}`}`);
 
 async function dayItem(game: string, day: string, round: number | undefined, run: Run): Promise<Resolved> {
   if (DAYS_DRAWN.has(game)) return NOTHING;
@@ -154,6 +173,21 @@ export function roundsOfMatch(state: unknown): number | null {
   return typeof at === 'number' ? at + 1 : null;
 }
 
+// Draft has no pool ID per round. Only a final, unmasked pick from this match can identify a player.
+export function draftPick(state: unknown, ref: string) {
+  const s = gameState(state);
+  if (s?.phase !== 'over' || !Array.isArray(s.picks)) return null;
+  for (const row of s.picks) {
+    if (!Array.isArray(row)) continue;
+    for (const pick of row) {
+      if (!isObject(pick) || pick.academy || !isObject(pick.player)) continue;
+      const p = pick.player;
+      if (p.id === ref && typeof p.name === 'string' && p.name.trim()) return { name: p.name, club: typeof pick.club === 'string' ? pick.club : '', season: typeof pick.season === 'string' ? pick.season : '', position: typeof p.pos === 'string' ? p.pos : '' };
+    }
+  }
+  return null;
+}
+
 /** Rooms whose engine can say what a name it refused was about. */
 const REFUSED_ROOM = new Set(['tenable', 'darts501', 'shared-player', 'name-chain']);
 
@@ -169,6 +203,10 @@ async function match(report: Report, player: DailyPlayer): Promise<Resolved | nu
        WHERE m.id = ${context}::uuid AND m.game = ${pool} AND s.user_id = ${seated(player)}`;
   if (!row) return null;
   if (game === 'zone-match') return kickOff(row, ref);
+  if (game === 'draft' && place === 'room' && ref && (await sql`SELECT 1 FROM harness.policies WHERE key = 'reports.evidence' AND value = 'true'::jsonb`).length) {
+    const pick = draftPick(row.state, ref);
+    return pick && round === undefined ? { ...itemOf(game, 'picks', context + ':' + ref), subject: pick.name } : null;
+  }
   if (game === 'football-treble') return treble(context, row, ref);
   const shown = roundsOfMatch(row.state);
   if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;

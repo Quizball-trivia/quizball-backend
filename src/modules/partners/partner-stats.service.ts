@@ -187,16 +187,20 @@ async function ranked(partner: Partner, from: string, to: string): Promise<Partn
   // midnight.
   const [row] = await sql<PartnerStats['ranked'][]>`
     WITH e AS (
-      SELECT e.state, e.match_id, e.refunded
+      SELECT e.state, COALESCE(e.match_id, e.room_match_id) AS match_id, e.refunded
       FROM partner_plays p
       JOIN partner_ranked_entries e ON e.play_id = p.id
       WHERE p.partner_slug = ${partner.slug} AND p.environment = ${partner.environment} AND p.game_id = 'ranked'
         AND p.partner_day BETWEEN ${from}::date AND ${to}::date
     ), m AS (
-      SELECT y.match_id, count(*) AS sides
-      FROM partner_ranked_entries y
-      WHERE y.match_id IN (SELECT match_id FROM e WHERE match_id IS NOT NULL)
-      GROUP BY y.match_id
+      -- (One branch per column, so each uses its own index.)
+      SELECT y.id AS match_id, count(*) AS sides
+      FROM (
+        SELECT q.match_id AS id FROM partner_ranked_entries q WHERE q.match_id IN (SELECT match_id FROM e WHERE match_id IS NOT NULL)
+        UNION ALL
+        SELECT k.room_match_id FROM partner_ranked_entries k WHERE k.room_match_id IN (SELECT match_id FROM e WHERE match_id IS NOT NULL)
+      ) y
+      GROUP BY y.id
     ), es AS (
       SELECT count(*)::int AS plays,
              count(*) FILTER (WHERE state = 'settled')::int AS settled,

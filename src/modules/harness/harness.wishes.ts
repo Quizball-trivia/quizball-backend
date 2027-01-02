@@ -9,7 +9,8 @@ import { countryOrders, type CountryOrder, type OrderGame } from './harness.coun
 import { DAY_GAMES, DAYS_AHEAD, dayBuilder, WISH_PLANS, WRITER } from './harness.days.js';
 import { DRAWN_GAMES, drawnDays, isDrawnGame, type DrawnGame } from './harness.days.drawn.js';
 import { GAMES } from './harness.games.js';
-import { GRID_DAILY, releaseGridWish } from './harness.days.grid.js';
+import { countriesOn, GRID_DAILY, releaseGridWish, roomOf } from './harness.days.grid.js';
+import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
 import { isAboutPlace, standingOf, usedLists } from './harness.days.top10.js';
 import type { CreateWishBody } from './harness.schemas.js';
 import { PLACES, type Place } from './harness.wishes.days.js';
@@ -85,7 +86,11 @@ async function left(): Promise<Map<string, Map<string, number>>> {
     SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS n
       FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' JOIN football_grid_board_difficulty d ON d.board_id = b.id
      WHERE b.theme = ANY(${Object.values(PLACES).flatMap((p) => p.boards ?? [])}) AND d.verdict <> 'retire' AND d.score >= ${GRID_DAILY.minScore}
-       AND NOT EXISTS (SELECT 1 FROM grid_daily_days g WHERE g.board->>'checksum' = b.canonical_checksum OR g.board->>'boardId' = b.id::text) GROUP BY 1`).map((r) => [r.theme, r.n]));
+       AND NOT EXISTS (SELECT 1 FROM grid_daily_boards g WHERE g.checksum = b.canonical_checksum OR g.board_id = b.id::text) GROUP BY 1`).map((r) => [r.theme, r.n]));
+  // Where a country has days of its own, a wish takes from the same allowance as they do.
+  const shared = (await countriesOn(sql, false)).map((c) => c.theme);
+  const room = shared.length ? await roomOf(sql, shared) : new Map<string, number>();
+  for (const theme of shared) boards.set(theme, Math.min(boards.get(theme) ?? 0, room.get(theme) ?? 0));
   const count = (n: (p: Place) => number) => new Map(Object.entries(PLACES).map(([market, p]) => [market, n(p)]));
   return new Map([
     ['tenable', count((p) => lists.filter((l) => isAboutPlace(l, p)).length)],
@@ -214,6 +219,9 @@ function startMaker(game: string, by: string): void {
   void run.catch((err: unknown) => logger.warn({ err, game }, 'A wish waits for the next round of its maker'));
 }
 
+/** Pure: why a wish for a country with days of its own is refused, in one sentence for none and for some. */
+export const tooFewBoards = (left: number, country: string): string => `Not enough boards for ${country}: ${left === 0 ? 'none is' : left === 1 ? 'only 1 is' : `only ${left} are`} left beside its own days.`;
+
 export const contentWishes = {
   /** Every game: what can be asked for in it and how many days HQ keeps ready by itself (null: it does not store its days). And everything that was asked for lately, the newest first. */
   async desk(): Promise<{ games: Record<string, { name: string; offer: WishOffer; keeps: number | null }>; markets: Array<{ code: string; name: string }>; asked: Asked[] }> {
@@ -253,8 +261,11 @@ export const contentWishes = {
     if (!offer.amounts.includes(body.amount)) throw new ValidationError(`Choose ${offer.amounts.join(', ')} ${offer.unit[1]}.`, { field: 'amount' });
     if (offer.kind === 'days') {
       const place = market && offer.markets!.find((m) => m.market === market.code);
-      if (!market || !place) throw new ValidationError(market ? `There is nothing about ${market.name} in this game yet.` : 'Choose a country.', { field: 'market' });
-      if (place.left !== null && place.left < body.amount) throw new ValidationError(`Only ${place.left} ${place.left === 1 ? 'is' : 'are'} left for ${market.name}.`, { field: 'amount' });
+      if (!market) throw new ValidationError('Choose a country.', { field: 'market' });
+      // Beside days of its own a country has boards and still too few for a wish; otherwise there is nothing about it.
+      const ownDays = body.game === GRID_DAILY_GAME && (await countriesOn(sql, false)).some((c) => c.market === market.code);
+      if (!place) throw new ValidationError(ownDays ? tooFewBoards(0, market.name) : `There is nothing about ${market.name} in this game yet.`, { field: 'market' });
+      if (place.left !== null && place.left < body.amount) throw new ValidationError(ownDays ? tooFewBoards(place.left, market.name) : `Only ${place.left} ${place.left === 1 ? 'is' : 'are'} left for ${market.name}.`, { field: 'amount' });
     }
     const [row] = await sql<Array<{ id: string }>>`
       INSERT INTO harness.day_wishes (game, market, about, amount, requested_by) VALUES (${body.game}, ${market?.code ?? null}, ${offer.words ? body.about! : ''}, ${body.amount}, ${by}) RETURNING id`;

@@ -35,21 +35,26 @@ import { kickPoints, nextShooter, resolveKick, SHOOTOUT_MAX_KICKS, shootoutTiebr
 export const SHOWDOWN_MS = 5000;
 /** After the VS screen, the showdown shows both decks so each player knows what the other can play: its length is the
  *  reveal's schedule (zoneMatch.reveal — every card's reaction in turn, then time to read). */
-/** Both sides' five categories shown, then a short countdown to the coin toss. */
+/** Both sides' five categories shown, then a short countdown to the coin toss: only a match dealt without the draft
+ *  (its deal has just shown both hands). */
 export const CATEGORY_REVEAL_MS = 3000;
 /** The attacker picks this attack's category. */
 export const CATEGORY_PICK_MS = 8000;
 /** The category just picked (or drawn by the clock) is shown to both sides before the duel opens. */
-export const CATEGORY_SHOWN_MS = 2400;
+export const CATEGORY_SHOWN_MS = 1300;
 /** Categories dealt to each side. */
 export const CATEGORY_COUNT = 5;
 export const NUMERIC_MS = 15_000;
+/** "Both right, closest number wins" and the question, before the number question's clock starts. */
+export const NUMERIC_READ_MS = 1500;
+/** A side's blind card, and a server that handled an answer late: a moment more for the other side's. (Once both
+ *  answers are in the reveal comes at once: nobody waits to see what the other tapped.) */
 export const BOTH_IN_HOLD_MS = 600;
-/** The sky shot: kick, the climb (up to 2.3 s), the distances, the winner and the verdict. */
-export const NUMERIC_REVEAL_MS = 6000;
-/** The coin toss: up to 2 s to call it, the flip, then the result and kick-off (5 s in all). */
-export const COIN_CALL_MS = 2000;
-export const LINEUP_MS = 5000;
+/** The sky shot: kick, the climb (up to 1.45 s), the distances, the winner and the verdict. */
+export const NUMERIC_REVEAL_MS = 4200;
+/** The coin toss: a beat with the coin in the air's place, the flip (by itself), then the result and kick-off. */
+export const COIN_CALL_MS = 400;
+export const LINEUP_MS = 3400;
 export const CARD_PICK_MS = 8000;
 /** Face-up cards: long enough to read what each one does to you. */
 export const CARD_REVEAL_MS = 4500;
@@ -57,7 +62,10 @@ export const HOME_PICK_MS = 6000;
 /** The question alone on the sheet, before its four answers show and the clock starts. */
 export const MCQ_READ_MS = 2_000;
 export const MCQ_MS = 7_000;
-/** The answers stay open this long after the clock: players tap up to about 1.4 s past zero, and a tap needs time to arrive. */
+/**
+ * The answers stay open this long after the clock: a tap at zero needs time to arrive, and a page opened before screens
+ * ran on the server's own time still shows a clock that is behind it.
+ */
 export const LATE_ANSWER_MS = 1_500;
 /** Penalty shootout: the countdown, the points' bar battle, the kick (the 3D shot plays it), the final result. */
 export const SHOOTOUT_INTRO_MS = 3600;
@@ -65,9 +73,11 @@ export const SHOOTOUT_BATTLE_MS = 1800;
 export const SHOOTOUT_KICK_MS = 3000;
 export const SHOOTOUT_DONE_MS = 600;
 /** Who picked what, before anything else moves. */
-export const MCQ_REVEAL_MS = 3000;
+export const MCQ_REVEAL_MS = 2000;
 /** With REASON_MS: the move (at most MOVE_S, zoneMatch3d.director) and a beat to read the result card. */
-export const OUTCOME_MS = 2000;
+export const OUTCOME_MS = 1400;
+/** A shot at goal that did not go in: long enough to see the save or the miss. */
+export const SHOT_OUTCOME_MS = 2000;
 /** Added to every result: the ✓ / ✗ marks and the reason arrow along the pitch (why the ball moved). */
 export const REASON_MS = 1000;
 /** The strike and the flight, then the celebration before play resumes. */
@@ -84,9 +94,9 @@ export const DRAFT_BAN_MS = 15000;
 /** Before the draft clock: the screen comes in. */
 export const DRAFT_LEAD_MS = 800;
 /** Every ban shown together (the ✕ stamps). */
-export const DRAFT_BAN_REVEAL_MS = 2800;
-/** The deal: the banned cards go, the rest are shuffled and dealt out to the two hands. */
-export const DRAFT_DEAL_MS = 5200;
+export const DRAFT_BAN_REVEAL_MS = 1800;
+/** The deal: the banned cards go, the rest are shuffled and dealt out to the two hands, then time to read them. */
+export const DRAFT_DEAL_MS = 4600;
 export const NAMES: Record<DuelSide, string> = { player: 'You', opponent: 'rustaveli99' };
 
 // ── State ────────────────────────────────────────────────────────────────────
@@ -139,6 +149,8 @@ export interface Mcq {
    * before the reveal while the right answer itself stays hidden.
    */
   mine?: 'correct' | 'wrong';
+  /** Nobody was right about the question before it: one more from the same category, the ball where it was. */
+  extra?: true;
 }
 
 /** What a firing card did: an id the screen words in the seat's language (zoneMatch.copy). */
@@ -279,6 +291,11 @@ export interface MatchState {
   cardEvents: CardEvent[];
   /** The category draft (absent on states stored before it existed, null when the match doesn't draft). */
   draft?: DraftState | null;
+  /**
+   * Who has asked to move on from what is being shown (see `skippable`): it counts only while `seq` is still the
+   * state's, so nothing has to clear it. Absent until somebody asks.
+   */
+  skips?: { seq: number; by: PerSide<boolean> };
 }
 
 /** A number question for the tiebreak (the answer is `value`; it reaches a player only at the reveal). */
@@ -315,6 +332,8 @@ export type Action =
   | { type: 'GUESS'; side: DuelSide; value: number; now: number; at?: number }
   /** `questionId`: the question the answer was given to — a stale tap on a substituted question is dropped. */
   | { type: 'ANSWER'; side: DuelSide; index: number; questionId?: string; now: number; at?: number }
+  /** Seen enough of a reveal or a result: once both sides say so the match moves on. `seq`: the state it was sent for. */
+  | { type: 'SKIP'; side: DuelSide; seq: number; content: Content; now: number }
   /** The attacker picks this attack's category from their unused ones. */
   | { type: 'PICK_CATEGORY'; side: DuelSide; categoryId: string; content: Content; now: number }
   | { type: 'CHOOSE_CARD'; side: DuelSide; card: CardId | null; now: number }
@@ -489,7 +508,7 @@ export interface DuelStakes {
   win: BattleOutcome;
   /** You wrong and they right — or, in a tiebreak, their guess closer. */
   lose: BattleOutcome;
-  /** Both wrong; null in a tiebreak (both were right). */
+  /** Both wrong, the extra question included; null in a tiebreak (both were right). */
   bothWrong: BattleOutcome | null;
   /** The defender's Goalkeeper Gloves will stop this shot before it is asked. */
   glovesWillSave: boolean;
@@ -687,7 +706,8 @@ function advanceDraft(s: MatchState, d: DraftState, now: number): MatchState {
     case 'banReveal':
       return draftDeal(s, d, now);
     default:
-      return toCategories(draftHands(s.categoryPool, d), 'Categories dealt');
+      // The deal has just shown both hands: straight to the coin toss.
+      return schedule(s, { stage: 'lineup', categories: draftHands(s.categoryPool, d), usedCategories: both([]), feed: log(s, 'Categories dealt') }, now + LINEUP_MS);
   }
 }
 
@@ -771,8 +791,8 @@ function newNumeric(s: MatchState, content: Content, now: number): Pick<MatchSta
       key: s.seq + 1,
       question,
       guesses: both<DuelGuess>({ value: null, lockedAtMs: null }),
-      startedAt: now,
-      deadline: now + NUMERIC_MS,
+      startedAt: now + NUMERIC_READ_MS,
+      deadline: now + NUMERIC_READ_MS + NUMERIC_MS,
       result: null,
     },
     usedNumericIds: unused.length > 0 ? [...s.usedNumericIds, question.id] : [question.id],
@@ -794,6 +814,18 @@ function resolveNumeric(duel: NumericDuel): NumericDuel {
 }
 
 // ── Duels ────────────────────────────────────────────────────────────────────
+
+/**
+ * Nobody was right, but somebody tried: one more question from the same category before the ball changes hands (owner
+ * 2027-01-01). Once a duel, never in penalties, and not once the category has run out. Null: the duel is settled.
+ */
+function oneMore(s: MatchState, content: Content, now: number): Pick<MatchState, 'mcq' | 'usedQuestionIds'> | null {
+  const mcq = s.mcq;
+  const tried = (side: DuelSide) => mcq !== null && (mcq.answers[side] !== null || mcq.firstMiss[side] !== null);
+  if (!mcq || mcq.extra || (!tried('player') && !tried('opponent'))) return null;
+  const next = newMcq(s, content, now);
+  return next.mcq && !next.mcq.offCategory ? { ...next, mcq: { ...next.mcq, extra: true } } : null;
+}
 
 function newMcq(s: MatchState, content: Content, now: number): Pick<MatchState, 'mcq' | 'usedQuestionIds'> {
   const home = s.homeCategoryId ? [...s.categories.player, ...s.categories.opponent].find((c) => c.id === s.homeCategoryId) : undefined;
@@ -1070,7 +1102,7 @@ function applyBattle(s: MatchState, winner: DuelSide | null, correct: Record<Due
       tiki,
       feed: log(s, `R${s.round + 1} ${category}: ${note ? `${note} · ` : ''}${line}`),
     },
-    now + REASON_MS + (outcome.kind === 'goal' ? (outcome.stolen ? STOLEN_GOAL_OUTCOME_MS : GOAL_OUTCOME_MS) : OUTCOME_MS),
+    now + REASON_MS + (outcome.kind === 'goal' ? (outcome.stolen ? STOLEN_GOAL_OUTCOME_MS : GOAL_OUTCOME_MS) : s.possession.zone === 'opponent' ? SHOT_OUTCOME_MS : OUTCOME_MS),
   );
 }
 
@@ -1118,6 +1150,20 @@ function settlementEvents(
   }
   return events;
 }
+
+/** What is on screen only plays out (nobody is asked anything): it may end early, once both sides have seen enough. */
+export function skippable(s: MatchState): boolean {
+  if (s.advanceAt === null) return false;
+  if (s.stage === 'draft') return !!s.draft && !legacyDraft(s.draft) && s.draft.step !== 'ban';
+  if (s.stage === 'play') return s.battleStep === 'mcqReveal' || s.battleStep === 'numericReveal' || s.battleStep === 'outcome';
+  return s.stage === 'shootout' && s.shootout?.step === 'kick' && !s.shootout.winner;
+}
+
+/** Whether `side` has asked to move on from what is on screen now. */
+export const hasSkipped = (s: Pick<MatchState, 'skips' | 'seq'>, side: DuelSide): boolean => s.skips?.seq === s.seq && s.skips.by[side];
+
+/** Closing a question takes nothing from the pack. */
+const NO_CONTENT: Content = { mcqByCategory: {}, fallbackMcqs: [], numerics: [] };
 
 function advance(s: MatchState, content: Content, now: number): MatchState {
   switch (s.stage) {
@@ -1210,6 +1256,8 @@ function advance(s: MatchState, content: Content, now: number): MatchState {
               : s.cardEvents;
             return schedule(logged, { battleStep: 'numeric', ...numeric, cardEvents }, numeric.numeric!.deadline);
           }
+          const again = decision.winner === null ? oneMore(logged, content, now) : null;
+          if (again) return schedule(logged, { battleStep: 'mcq', ...again }, again.mcq!.deadline + LATE_ANSWER_MS);
           return applyBattle(logged, decision.winner, correct, now, decision.note);
         }
         case 'numeric':
@@ -1282,9 +1330,13 @@ export function reducer(s: MatchState, action: Action): MatchState {
     case 'GUESS': {
       const duel = s.numeric;
       if (!duel || duel.result || duel.guesses[action.side].value !== null) return s;
-      const guesses = { ...duel.guesses, [action.side]: { value: action.value, lockedAtMs: action.at ?? action.now } };
+      const at = action.at ?? action.now;
+      // The question is still being read: nobody can answer yet.
+      if (at < duel.startedAt) return s;
+      const guesses = { ...duel.guesses, [action.side]: { value: action.value, lockedAtMs: at } };
       const bothIn = guesses.player.value !== null && guesses.opponent.value !== null;
-      return schedule(s, { numeric: { ...duel, guesses } }, bothIn ? action.now + BOTH_IN_HOLD_MS : s.advanceAt);
+      const next = schedule(s, { numeric: { ...duel, guesses } }, s.advanceAt);
+      return bothIn ? advance(next, NO_CONTENT, action.now) : next;
     }
     case 'ANSWER': {
       const mcq = s.mcq;
@@ -1310,7 +1362,14 @@ export function reducer(s: MatchState, action: Action): MatchState {
       const answers = { ...mcq.answers, [action.side]: action.index };
       const answeredAt = { ...mcq.answeredAt, [action.side]: at };
       const bothIn = answers.player !== null && answers.opponent !== null;
-      return schedule(s, { mcq: { ...mcq, answers, answeredAt } }, bothIn ? action.now + BOTH_IN_HOLD_MS : s.advanceAt);
+      const next = schedule(s, { mcq: { ...mcq, answers, answeredAt } }, s.advanceAt);
+      // Both in: what each tapped shows at once.
+      return bothIn ? advance(next, NO_CONTENT, action.now) : next;
+    }
+    case 'SKIP': {
+      if (action.seq !== s.seq || !skippable(s) || hasSkipped(s, action.side)) return s;
+      if (hasSkipped(s, otherZoneSide(action.side))) return advance(s, action.content, action.now);
+      return { ...s, skips: { seq: s.seq, by: { ...both(false), [action.side]: true } } };
     }
     case 'DRAFT_BAN': {
       const d = s.draft;
@@ -1390,9 +1449,10 @@ export function reducer(s: MatchState, action: Action): MatchState {
       if (action.card === 'substitution') {
         // The new question starts both sides fresh (newMcq resets firstMiss): any Second Ball miss on the old
         // question is void — it is never asked again, so there is nothing to reveal and nothing to leak.
+        // In place of the extra question it is the extra question still: there is one per duel (oneMore).
         const swapped = newMcq(paid, action.content, action.now);
         const deadline = Math.max(action.now, mcq.startedAt) + MCQ_MS;
-        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline } }, deadline + LATE_ANSWER_MS);
+        return schedule(paid, { ...swapped, mcq: { ...swapped.mcq!, startedAt: mcq.startedAt, deadline, ...(mcq.extra ? { extra: true as const } : {}) } }, deadline + LATE_ANSWER_MS);
       }
       return paid;
     }

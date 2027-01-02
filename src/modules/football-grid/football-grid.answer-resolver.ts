@@ -671,7 +671,7 @@ interface SquareList { men: readonly FootballGridPlayerNameRecord[]; list: NameL
 const squareLists = new WeakMap<Iterable<string> & object, Map<string, SquareList>>();
 /** The squares that have one, oldest first. Hundreds of boards are held at once, and a list for every square would fill the memory. */
 const squaresWithLists: Array<WeakRef<Iterable<string> & object>> = [];
-const SQUARES_WITH_LISTS = 200;
+const SQUARES_WITH_LISTS = 100;
 
 /** The well-known footballers right for a square, by their names in the alphabet typed and in Latin, which says who each is. */
 function squareList(input: FootballGridAnswerInput, renown: ReadonlyMap<string, number>, script: string): SquareList {

@@ -1,3 +1,4 @@
+import { alarmMark, markAlarm } from '../../modules/harness/harness.evidence.js';
 import { Router } from 'express';
 import { copiesQuerySchema, copyParamSchema, keepCopyBodySchema } from '../../modules/harness/harness.kick-off-copies.js';
 import { decideReplyBodySchema, outreachSettingsSchema, setInvestorBodySchema } from '../../modules/harness/harness.outreach.js';
@@ -139,6 +140,10 @@ router.post('/countries/:market/orders', validate({ params: countryParamSchema, 
 router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
 router.get('/output', harnessController.output);
+router.post('/maker-costs/alarms', validate({ body: alarmMark }), async (req, res) => {
+  const found = await markAlarm(alarmMark.parse(req.validated.body));
+  res.status(found ? 200 : 404).json({ found });
+});
 router.get('/maker-costs', harnessController.makerCosts);
 router.get('/kick-off-copies', validate({ query: copiesQuerySchema }), harnessController.kickOffCopies);
 router.get('/kick-off-copies/:id', validate({ params: copyParamSchema }), harnessController.kickOffCopy);

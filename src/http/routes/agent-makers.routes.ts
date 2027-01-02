@@ -1,3 +1,4 @@
+import { observe, watchSnapshot } from '../../modules/harness/harness.evidence.js';
 import { Router } from 'express';
 import { makerMachineAuth, watchMachineAuth } from '../middleware/maker-machine-auth.js';
 import { validate } from '../middleware/validate.js';
@@ -17,6 +18,11 @@ router.post('/refused/reads', validate({ body: refusalReadsBodySchema }), harnes
 router.get('/reported-answers', validate({ query: answersQuerySchema }), harnessController.reportedAnswers);
 router.post('/reported-answers/read', validate({ body: answersReadSchema }), harnessController.reportedAnswersRead);
 router.post('/transfers', validate({ body: transfersReportSchema }), harnessController.receiveTransfers);
+router.post('/alarms', watchMachineAuth, validate({ body: watchSnapshot }), async (req, res) => {
+  const { source, alarms } = watchSnapshot.parse(req.validated.body);
+  await observe(source, alarms, new Date());
+  res.sendStatus(204);
+});
 router.get('/alarms', watchMachineAuth, harnessController.outputAlarms);
 router.get('/transfers/news', harnessController.transferNews);
 router.get('/treble-men', harnessController.trebleMenNow);

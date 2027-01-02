@@ -121,6 +121,8 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       await s()`DELETE FROM questions WHERE visibility = 'local'`; await s()`DELETE FROM harness.policies WHERE key IN ('local-content.refill.day', 'local_desk.per_night', 'local_desk.per_country_night')`;
       expect(await s()`SELECT 1 FROM categories WHERE slug = ${PLACE} AND market_only`).toHaveLength(1);
       await on(true);
+      await s()`UPDATE harness.settings SET paused = false`;
+      await s()`UPDATE harness.policies SET value = '["careerPath","missingXi"]' WHERE key = 'local-content.refill.games'`;
     });
     afterAll(async () => { if (url) { await on(false); await s()`DELETE FROM questions WHERE visibility = 'local'`; } });
 
@@ -164,7 +166,8 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       // The next evening: what is ordered is on its way.
       for (const g of ['missingXi', 'careerPath']) await lasts(g, 'ge', 13, late(1));
       await lasts('careerPath', 'es', 28, late(1)); await lasts('careerPath', 'it', 12, late(1));
-      await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_night', '3')`;
+      // Five places of the night stay with people.
+      await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_night', '8')`;
       expect(await refill.runDue(late(1))).toEqual([{ game: 'careerPath', market: 'it', wanted: 3, days: 12 }]);
       // More than one order may hold, whatever the limits say.
       await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_country_night', '200') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
@@ -218,13 +221,13 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       const { usedOn } = await import('../../src/modules/harness/harness.refill.js');
       const day = late().toLocaleDateString('en-CA', { timeZone: 'Asia/Tbilisi' });
       await s()`DELETE FROM harness.local_desk_orders`;
-      await s()`INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, state, night_day, editor_id, editor_name, request_key) SELECT 'ge', 'moneyDrop', m, n, 'easy', '', 'line', ${day}::date, gen_random_uuid(), 'Tarn', gen_random_uuid() FROM (VALUES ('ge', 5), ('tr', 5), ('es', 5), ('it', 2)) AS x(m, n)`;
+      await s()`INSERT INTO harness.local_desk_orders (name, game, market, wanted, difficulty, topic, state, night_day, editor_id, editor_name, request_key) SELECT 'ge', 'moneyDrop', m, n, 'easy', '', 'line', ${day}::date, gen_random_uuid(), 'Tarn', gen_random_uuid() FROM (VALUES ('ge', 5), ('tr', 5), ('es', 2)) AS x(m, n)`;
       await lasts('careerPath', 'ge', 16); await lasts('missingXi', 'ge', 13);
       expect(await refill.runDue(late())).toEqual([{ game: 'missingXi', market: 'ge', wanted: 3, days: 13 }]);
       // And what HQ ordered is gone from the editors' share of that night.
-      expect((await usedOn(db.sql as never, day)).reduce((n, r) => n + r.total, 0)).toBe(20);
+      expect((await usedOn(db.sql as never, day)).reduce((n, r) => n + r.total, 0)).toBe(15);
       await refill.cancel(await orderOf(), 'Tarn');
-      expect((await usedOn(db.sql as never, day)).reduce((n, r) => n + r.total, 0)).toBe(17);
+      expect((await usedOn(db.sql as never, day)).reduce((n, r) => n + r.total, 0)).toBe(12);
       await s()`DELETE FROM harness.local_desk_orders`;
     });
 
@@ -294,6 +297,22 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       expect(await rows()).toEqual(['dropped', 'judge']);
       await drop(8); await dailyTypes.runDue(late());
       expect(await rows()).toEqual(['dropped', 'dropped']);
+    });
+
+    it('orders only what a job makes, says how many soft and hard ones are lacking, and takes nothing for an old order or while HQ is paused', async () => {
+      await s()`UPDATE harness.policies SET value = '["careerPath"]' WHERE key = 'local-content.refill.games'`;
+      await lasts('careerPath', 'ge', 16); await lasts('missingXi', 'ge', 3);
+      // One a day for thirty days, of which ten may be hard; 12 soft and 4 hard are there.
+      await s()`INSERT INTO harness.policies (key, value) VALUES ('local-content.places.career-path', '1') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      await s()`UPDATE harness.local_desk_summaries SET days_soft = 12, days_hard = 4`;
+      await refill.runDue(late());
+      expect(await s()`SELECT game, soft, hard FROM harness.refill_orders`).toEqual([{ game: 'careerPath', soft: 8, hard: 6 }]);
+      const id = await orderOf();
+      await s()`UPDATE harness.settings SET paused = true`;
+      await expect(handIn(id, [item(career())])).rejects.toThrow(/paused/);
+      await s()`UPDATE harness.settings SET paused = false`;
+      await s()`UPDATE harness.refill_orders SET created_at = now() - interval '4 days'`;
+      await expect(handIn(id, [item(career())])).rejects.toThrow(/too old/);
     });
 
     it('takes in only what was ordered, as drafts; with nothing to make it says why once, and is not asked again for a month', async () => {

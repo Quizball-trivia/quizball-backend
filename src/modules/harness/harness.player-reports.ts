@@ -824,10 +824,11 @@ export const playerReports = {
         const readings = withReaders ? await wordsStep(tx) : 0;
         await movedToPerson(tx);
         await lateToPerson(tx, days, withReaders);
+        // (Nothing while reports.finder.on is not true.) Before the rules: a Draft match row is for words only, and
+        // nothing-to-check would close a complaint the finder can still move to its pick.
+        await findDraftPicks(tx);
         // (Nothing while reports.rules.on is not true.)
         const ruled = await ruleStep(tx, now);
-        // (Nothing while reports.finder.on is not true.)
-        await findDraftPicks(tx);
         const before = await handedOn(tx, days);
         const all = await waiting(tx, 200, days);
         const banks = await bankIds(tx, [...before, ...all]);

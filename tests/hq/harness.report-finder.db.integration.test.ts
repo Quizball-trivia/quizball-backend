@@ -13,6 +13,7 @@ const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
 const { findDraftPicks, namedPick, previewDraftPicks } = await import('../../src/modules/harness/harness.report-finder.js');
+const { PARKED, reopenRuled, ruleStep } = await import('../../src/modules/harness/harness.report-rules.js');
 
 describe('finding the item in a match', () => {
   it('names one pick only when exactly one footballer of the match has that name', () => {
@@ -52,7 +53,7 @@ describe.skipIf(!url)('the Draft finder on real Postgres', { timeout: 60_000 }, 
     await db.sql`DELETE FROM harness.report_items WHERE game = 'draft'`;
     await db.sql`DELETE FROM game_reports WHERE game = 'draft'`;
     await db.sql`DELETE FROM room_matches WHERE id = ${match}`;
-    await db.sql`DELETE FROM harness.policies WHERE key = 'reports.finder.on'`;
+    await db.sql`DELETE FROM harness.policies WHERE key IN ('reports.finder.on', 'reports.rules.on')`;
     await db.sql.end();
   });
   beforeEach(async () => {
@@ -104,5 +105,29 @@ describe.skipIf(!url)('the Draft finder on real Postgres', { timeout: 60_000 }, 
     await db.sql`INSERT INTO game_reports (game, place, context, kind, locale, user_id) VALUES ('draft', 'room', ${match}, 'other', 'en', ${randomUUID()})`;
     expect(await step()).toBe(1);
     expect((await rowOf('none', item))!.state).toBe('person');
+  });
+
+  it('runs before the rules: an old parked match row moves to its pick instead of closing as nothing to check', async () => {
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('reports.rules.on', 'true'::jsonb, 'test') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    try {
+      await db.sql`UPDATE harness.report_items SET said = ${`${PARKED}: words only`}, first_at = now() - interval '9 days', last_at = now() - interval '8 days' WHERE game = 'draft' AND item_id = ${item}`;
+      await complain('fact_or_question_wrong', 'Tavo Voss');
+      // The order of runDue: the finder, then the rules.
+      expect(await step()).toBe(1);
+      await db.sql.begin((tx) => ruleStep(tx as never, new Date()));
+      expect(await rowOf('picks', `${match}:p1`)).toMatchObject({ state: 'person', decided_by: null });
+      expect((await db.sql`SELECT closed_at FROM harness.report_complaints WHERE game = 'draft'`)[0]!.closed_at).toBeNull();
+      expect(await rowOf('none', item)).toMatchObject({ state: 'fine', decided_by: 'rule:moved-to-pick' });
+    } finally {
+      await db.sql`DELETE FROM harness.policies WHERE key = 'reports.rules.on'`;
+    }
+  });
+
+  it('is never opened again as a rule\'s closing: the complaint sits at the pick, and the match row stays moved', async () => {
+    await complain('fact_or_question_wrong', 'Tavo Voss');
+    expect(await step()).toBe(1);
+    expect(await db.sql.begin((tx) => reopenRuled(tx as never, { game: 'draft', shelf: 'none', item_id: item }, 'Test Person'))).toBe(false);
+    expect(await rowOf('none', item)).toMatchObject({ state: 'fine', decided_by: 'rule:moved-to-pick' });
+    expect((await db.sql`SELECT shelf FROM harness.report_complaints WHERE game = 'draft'`)[0]!.shelf).toBe('picks');
   });
 });

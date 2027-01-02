@@ -1,10 +1,11 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { sql } from '../../db/index.js';
+import { boardId } from '../football-grid/football-grid-board-id.js';
 import { countryDailySwitches } from '../daily/daily.countries.settings.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
 import { takeOutCountryDay } from './harness.days.out.js';
-import { assertSeesAll, boardsLeft, cluesOf, countriesOn, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, mostDifferent, NOT_OFF, policy, roomOf, type ShownClues } from './harness.days.grid.js';
+import { assertSeesAll, boardsLeft, cluesOf, countriesOn, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, mostDifferent, NOT_OFF, policy, roomOf, sayBadBoards, type ShownClues } from './harness.days.grid.js';
 
 // The daily Tic Tac Toe of a country (daily_country_days), for the countries that are switched on: tomorrow and the days after it,
 // one board of the country each, in the same steps as the world's days (harness.days.grid.ts): reserved, checked against live
@@ -36,7 +37,7 @@ async function dropWrong(): Promise<number> {
         SELECT d.market, d.day::text AS day, NOT (${NOT_OFF(tx)}) AS off, EXISTS (
                  SELECT 1 FROM football_grid_board_certifications c JOIN football_grid_judge_versions v ON v.id = c.judge_version_id AND v.status = 'active'
                   WHERE c.board_id = b.id AND (c.status <> 'certified' OR c.metrics->>'dealable' = 'false')) AS unfilled
-          FROM daily_country_days d JOIN football_grid_boards b ON b.id = (d.content->>'boardId')::uuid
+          FROM daily_country_days d JOIN football_grid_boards b ON b.id = ${boardId(tx, tx`d.content->>'boardId'`)}
          WHERE d.game = ${GRID_DAILY_GAME} AND d.out_at IS NULL AND NOT jsonb_exists(d.content, 'reserved')) x
        WHERE x.off OR x.unfilled ORDER BY x.day, x.market`;
     for (const { market, day, off } of wrong) await takeOutCountryDay(tx, { game: GRID_DAILY_GAME, market, day }, off ? 'Its board was switched off.' : 'The answers in use now do not fill every square of its board.');
@@ -67,7 +68,8 @@ async function reserve(token: string, now: Date): Promise<number> {
       if (room === 0) continue;
       const left = await boardsLeft(tx, { theme, minScore, limit: MOST_BOARDS, dealable: true });
       const had = await tx<Array<{ day: string; id: string }>>`
-        SELECT day::text AS day, content->>'boardId' AS id FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND market = ${market} AND out_at IS NULL AND day > ${addDays(today, -SHOWN_BACK)}::date`;
+        SELECT day::text AS day, content->>'boardId' AS id FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND market = ${market} AND out_at IS NULL AND day > ${addDays(today, -SHOWN_BACK)}::date
+           AND NOT (day <= ${today}::date AND jsonb_exists(content, 'reserved'))`;
       const clues = await cluesOf(tx, [...left.map((b) => b.id), ...had.map((h) => h.id)]);
       const shown: ShownClues[] = had.map((h) => ({ day: h.day, clues: clues.get(h.id) ?? [] }));
       // The days that stay the world's are asked about again every round: then it ends here, before anybody is counted.
@@ -82,10 +84,12 @@ async function reserve(token: string, now: Date): Promise<number> {
       let places = room;
       for (const day of missing) {
         if (places === 0) break;
-        const pool = pools.find((p) => mostDifferent(day, p, shown));
-        if (!pool) continue;
-        const board = mostDifferent(day, pool, shown)!;
-        pool.splice(pool.indexOf(board), 1);
+        let board: (typeof all)[number] | undefined;
+        for (const pool of pools) {
+          board = mostDifferent(day, pool, shown);
+          if (board) { pool.splice(pool.indexOf(board), 1); break; }
+        }
+        if (!board) continue;
         shown.push({ day, clues: board.clues });
         places -= 1;
         reserved += (await tx`
@@ -101,7 +105,7 @@ async function reserve(token: string, now: Date): Promise<number> {
 /** Of a day `d`: it has begun by now, whenever this transaction did. */
 const OPENED = (tx: Db) => tx`(d.day <= (clock_timestamp() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date)`;
 /** Of a day `d`: nobody has switched its board off, and the answers in use fill it. */
-const PLAYABLE = (tx: Db) => tx`EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id = (d.content->>'boardId')::uuid AND ${NOT_OFF(tx)} AND ${DEALABLE(tx)})`;
+const PLAYABLE = (tx: Db) => tx`EXISTS (SELECT 1 FROM football_grid_boards b WHERE b.id = ${boardId(tx, tx`d.content->>'boardId'`)} AND ${NOT_OFF(tx)} AND ${DEALABLE(tx)})`;
 
 /** Publishes the reserved days no live match stands on and drops the others. */
 async function settle(token: string, now: Date): Promise<{ published: Array<{ market: string; day: string }>; dropped: number; waiting: boolean }> {
@@ -146,6 +150,7 @@ export async function buildCountryGridDays(by: string, now: Date = new Date()): 
     if (left) await settle(randomUUID(), now);
     return {};
   }
+  await sayBadBoards();
   await dropWrong();
   await assertSeesAll();
   const token = randomUUID();

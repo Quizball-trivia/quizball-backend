@@ -48,6 +48,33 @@ describe('Daily Tic Tac Toe days', () => {
       expect(variedEnough(on(1), six('A'), old)).toBe(true);
     });
 
+    it('a third is counted from six boards on; before that the three shared clues decide', () => {
+      const few = [{ day: on(1), clues: six('A', 'B', 'C') }, { day: on(2), clues: six('A', 'B') }];
+      expect(variedEnough(on(3), six('A', 'B', 'C'), few)).toBe(true);
+      expect(variedEnough(on(3), six('A', 'B', 'C', few[1]!.clues[5]!), few)).toBe(true);
+      const five = [1, 2, 3, 4, 5].map((i) => ({ day: on(i), clues: i <= 2 ? six('A') : six() }));
+      expect(variedEnough(on(5), six('A'), five.slice(0, 4))).toBe(true);
+      expect(variedEnough(on(6), six('A'), five)).toBe(false);
+    });
+
+    it('a country with fifty good boards gets its first month full', () => {
+      // Nine clues of its own, each on at most fifteen of the fifty, and thirty others, each on at most ten.
+      const own = Array.from({ length: 9 }, (_, i) => `Own ${i}`), others = Array.from({ length: 30 }, (_, i) => `Other ${i}`);
+      const boards = Array.from({ length: 50 }, (_, i) => ({ id: i, clues: [own[i % 9]!, own[(i + 1 + (Math.floor(i / 9) % 8)) % 9]!, ...[0, 7, 13, 22].map((k) => others[(i * 11 + k + Math.floor(i / 30)) % 30]!)] }));
+      for (const clue of [...own, ...others]) expect(boards.filter((b) => b.clues.includes(clue)).length).toBeLessThanOrEqual(own.includes(clue) ? 15 : 10);
+      expect(boards.every((b) => new Set(b.clues).size === 6)).toBe(true);
+      const shown: Array<{ day: string; clues: string[] }> = [];
+      const left = [...boards];
+      for (let i = 1; i <= 30; i += 1) {
+        const board = mostDifferent(on(i), left, shown);
+        if (!board) continue;
+        left.splice(left.indexOf(board), 1);
+        shown.push({ day: on(i), clues: board.clues });
+      }
+      expect(shown.map((s) => s.day)).toEqual(Array.from({ length: 30 }, (_, i) => on(i + 1)));
+      for (const clue of [...own, ...others]) expect(shown.filter((s) => s.clues.includes(clue)).length).toBeLessThanOrEqual(10);
+    });
+
     it('takes the board whose clues were seen least, the first of equals, and none that repeats', () => {
       const shown = [{ day: on(1), clues: six('A', 'B') }, { day: on(2), clues: six() }, { day: on(3), clues: six() }, { day: on(4), clues: six() }];
       const [a, b, c] = [{ id: 'a', clues: six('A', 'B') }, { id: 'b', clues: six('A') }, { id: 'c', clues: six('B') }];

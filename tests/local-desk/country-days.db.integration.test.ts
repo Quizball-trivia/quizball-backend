@@ -659,6 +659,15 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect((await days()).map((d) => d.id)).not.toContain(again.id);
     });
 
+    it('a day whose board is no id stops nobody: it is left out, and said once', async () => {
+      await many(9); await db.sql`DELETE FROM harness.events WHERE type = 'day_build'`;
+      await db.sql`UPDATE grid_daily_days SET board = '{"boardId": "zorq"}' WHERE day = ${day(2)}`;
+      await db.sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content) VALUES ('grid-daily', 'tr', ${day(1)}, 1, 7, '{"boardId": "", "checksum": "zorq"}')`;
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 4 });
+      await buildGridDays('test'); await buildCountryGridDays('test');
+      expect((await db.sql`SELECT message FROM harness.events WHERE type = 'day_build' AND level = 'warn'`).map((e) => e.message)).toEqual([`Daily Tic Tac Toe: these days name no board and are left out: TR ${day(1)}, ${day(2)}`]);
+    });
+
     it('the world never goes without a board, and gets another one than the day before where there is one', async () => {
       await db.sql`DELETE FROM grid_daily_days`; await policy('days.grid-daily.ahead', 2);
       const same = ['A', 'B', 'C', 'D'];

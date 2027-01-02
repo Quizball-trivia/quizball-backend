@@ -1,3 +1,4 @@
+import { boardId } from '../football-grid/football-grid-board-id.js';
 import { logger } from '../../core/logger.js';
 import { type sql, withStatementTimeout } from '../../db/index.js';
 import { addDays } from '../analytics-board/analytics-board.days.js';
@@ -130,7 +131,7 @@ const readRows = (today: string) => rowsCache.get(() => withStatementTimeout(asy
       SELECT coalesce(p.title ->> 'en', p.slug) AS name, p.audience_countries AS countries, p.audience_languages <> '{}' AS languages, (SELECT count(*)::int FROM public.auction_pack_cards c WHERE c.pack_id = p.id) AS footballers
         FROM public.auction_packs p WHERE p.status = 'active' AND p.in_ranked_rotation AND p.audience_countries <> '{}' ORDER BY p.sort_order, 1`],
     grid: [...await tx<LocalRows['grid']>`
-      SELECT g.day::text AS day, b.theme FROM public.grid_daily_days g JOIN public.football_grid_boards b ON b.id = (g.board ->> 'boardId')::uuid WHERE g.day BETWEEN ${today}::date AND ${last}::date
+      SELECT g.day::text AS day, b.theme FROM public.grid_daily_days g JOIN public.football_grid_boards b ON b.id = ${boardId(tx, tx`g.board ->> 'boardId'`)} WHERE g.day BETWEEN ${today}::date AND ${last}::date
          -- Reserved: a board is held for the day, but no player gets it yet.
          AND NOT g.board ? 'reserved'`],
     top: [...await tx<LocalRows['top']>`

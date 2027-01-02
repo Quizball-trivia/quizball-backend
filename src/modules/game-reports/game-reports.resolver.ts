@@ -173,6 +173,21 @@ export function roundsOfMatch(state: unknown): number | null {
   return typeof at === 'number' ? at + 1 : null;
 }
 
+// Draft has no pool ID per round. Only a final, unmasked pick from this match can identify a player.
+export function draftPick(state: unknown, ref: string) {
+  const s = gameState(state);
+  if (s?.phase !== 'over' || !Array.isArray(s.picks)) return null;
+  for (const row of s.picks) {
+    if (!Array.isArray(row)) continue;
+    for (const pick of row) {
+      if (!isObject(pick) || pick.academy || !isObject(pick.player)) continue;
+      const p = pick.player;
+      if (p.id === ref && typeof p.name === 'string' && p.name.trim()) return { name: p.name, club: typeof pick.club === 'string' ? pick.club : '', season: typeof pick.season === 'string' ? pick.season : '', position: typeof p.pos === 'string' ? p.pos : '' };
+    }
+  }
+  return null;
+}
+
 /** Rooms whose engine can say what a name it refused was about. */
 const REFUSED_ROOM = new Set(['tenable', 'darts501', 'shared-player', 'name-chain']);
 
@@ -188,6 +203,10 @@ async function match(report: Report, player: DailyPlayer): Promise<Resolved | nu
        WHERE m.id = ${context}::uuid AND m.game = ${pool} AND s.user_id = ${seated(player)}`;
   if (!row) return null;
   if (game === 'zone-match') return kickOff(row, ref);
+  if (game === 'draft' && place === 'room' && ref && (await sql`SELECT 1 FROM harness.policies WHERE key = 'reports.evidence' AND value = 'true'::jsonb`).length) {
+    const pick = draftPick(row.state, ref);
+    return pick && round === undefined ? { ...itemOf(game, 'picks', context + ':' + ref), subject: pick.name } : null;
+  }
   if (game === 'football-treble') return treble(context, row, ref);
   const shown = roundsOfMatch(row.state);
   if (round !== undefined && ((shown !== null && round >= shown) || (row.items !== null && !NO_SHELF.has(game) && round >= row.items.length))) return null;

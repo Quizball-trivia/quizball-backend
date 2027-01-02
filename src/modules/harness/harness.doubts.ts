@@ -7,7 +7,8 @@ import { z } from 'zod';
 import { normalizeAnswer } from '../name-reader/name-text.js';
 import { pairTrouble, standsIn } from './harness.content-care.js';
 import { carryOut, FIXED_PER_DAY, undoFix, within, type Check, type Outcome } from './harness.doubts.fix.js';
-import { MOST, readWhole, wholeText } from './harness.doubts.items.js';
+import { checkItem, closeFact, evidenceOn, reportedFacts, stillReported } from './harness.report-evidence.js';
+import { MOST, wholeText } from './harness.doubts.items.js';
 import { checksOn, dayOfItem, hasBegun, isOpen, lastCheck, typeOf, whyPerson, wordOf, type CheckRow, type DoubtWord, type Opinion } from './harness.doubts.words.js';
 import { TYPE_NAMES } from './harness.game-shelves.js';
 import { OFF_PLAY, READ_PLACES, type ReadPlace } from './harness.quality-rules.js';
@@ -138,6 +139,7 @@ async function settle(id: string, now: Date): Promise<void> {
     if (!c) return;
     await noteBegin(tx, id);
     const drop = async (note: string) => { await cancelJobs(tx, c, 'the check was given up'); await setState(tx, id, 'dropped', note); };
+    if (c.report_complaint_id && (!await evidenceOn(tx) || !await stillReported(tx, c))) return drop('Report closed or report checking disabled.');
     const day = dayOfItem(c.shelf, c.item_id);
     if (day && hasBegun(day, now)) { await cancelJobs(tx, c, 'its day has begun'); await setState(tx, id, 'late', 'Its day began before it could be settled.'); return; }
     const said = c.opinions.filter((o) => o.round === c.round);
@@ -152,8 +154,9 @@ async function settle(id: string, now: Date): Promise<void> {
       if (dead || c.old) await drop(dead ? 'One of the two AIs could not answer. It is asked again later.' : 'The AIs had no time for it. It is asked again later.');
       return;
     }
-    const whole = await readWhole(tx, c.game, c.shelf, c.item_id);
+    const whole = await checkItem(tx, c);
     if (!whole || wholeText(whole) !== c.item) return drop('It was changed while it was being checked.');
+    if (c.report_complaint_id && said.length >= 2 && (said.length !== 2 || standsIn(AGENTS.map((a) => ({ checker: a.checker, model: said.find((o) => o.agent === a.slug)?.model ?? null }))))) return drop('The report needs two different makers.');
     const { to, note } = decideDoubt(said, c.round);
     if (to === 'retry') return drop(note);
     if (to === 'again') {
@@ -162,7 +165,7 @@ async function settle(id: string, now: Date): Promise<void> {
       return;
     }
     await setState(tx, id, to, note);
-    if (to === 'fine') await closeDoubt(tx, c);
+    if (to === 'fine') await (c.report_complaint_id ? closeFact(tx, c, false) : closeDoubt(tx, c));
     if (to === 'person') await say(tx, `Doubt Checker: the two AIs do not agree about something in ${whereOf(c)}. A person has to look.`, 'warn');
   });
 }
@@ -194,12 +197,14 @@ async function start(): Promise<number> {
          AND NOT EXISTS (SELECT 1 FROM harness.doubt_checks o WHERE o.game = r.game AND o.shelf = r.shelf AND o.item_id = r.item_id AND o.state IN ('checking', 'wrong'))
        ORDER BY CASE WHEN r.shelf IN ('days', 'show') THEN left(r.item_id, 10) ELSE '9' END, r.read_at, r.item_id LIMIT ${room * 3}`;
     let started = 0;
-    for (const r of rows) {
+    const reports = await reportedFacts(tx, room);
+    for (const r of [...reports, ...rows]) {
       if (room <= 0) break;
-      const whole = await readWhole(tx, r.game, r.shelf, r.item_id).catch((err: unknown) => { logger.warn({ err, game: r.game, shelf: r.shelf }, 'Doubt Checker: an item could not be read'); return null; });
+      const complaint = 'report_complaint_id' in r && typeof r.report_complaint_id === 'string' ? r.report_complaint_id : null;
+      const whole = await checkItem(tx, r).catch((err: unknown) => { logger.warn({ err, game: r.game, shelf: r.shelf }, 'Doubt Checker: an item could not be read'); return null; });
       const item = whole ? wholeText(whole) : '';
       const words = hash(item);
-      const before = (await tx<Array<{ id: string; state: string; doubt: string }>>`SELECT id, state, doubt FROM harness.doubt_checks WHERE game = ${r.game} AND shelf = ${r.shelf} AND item_id = ${r.item_id} AND words = ${words} ORDER BY created_at DESC`).filter((b) => sameDoubt(b.doubt, r.doubt));
+      const before = complaint ? [] : (await tx<Array<{ id: string; state: string; doubt: string }>>`SELECT id, state, doubt FROM harness.doubt_checks WHERE report_complaint_id IS NULL AND game = ${r.game} AND shelf = ${r.shelf} AND item_id = ${r.item_id} AND words = ${words} ORDER BY created_at DESC`).filter((b) => sameDoubt(b.doubt, r.doubt));
       // What nobody could read has no words of its own, so a "fine" about it says nothing about the item now.
       const known = before.find((b) => (b.state === 'fine' && item !== '') || b.state === 'person');
       if (known) {
@@ -215,8 +220,8 @@ async function start(): Promise<number> {
         : tired ? (item ? 'The AIs were asked several times and never came to an answer.' : 'HQ tried several times and could not read it whole, so no AI was asked. A person has to look.')
         : item ? '' : 'It could not be read. It is tried again later.';
       const [made] = await tx<Array<{ id: string }>>`
-        INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, note)
-        VALUES (${r.game}, ${r.shelf}, ${r.item_id}, ${r.title}, ${r.doubt}, ${r.read_at}::text::timestamptz, ${words}, ${item}, ${state}, ${note})
+        INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, note, report_complaint_id)
+        VALUES (${r.game}, ${r.shelf}, ${r.item_id}, ${r.title}, ${r.doubt}, ${r.read_at}::text::timestamptz, ${words}, ${item}, ${state}, ${note}, ${complaint})
         ON CONFLICT DO NOTHING RETURNING id`;
       if (!made || state !== 'checking') continue;
       await ask(tx, { ...r, id: made.id, item, round: 1 }, AGENTS.slice(0, 1));
@@ -306,8 +311,8 @@ export const doubtChecker = {
   async asItIs(id: string, db: Db): Promise<DoubtRow | null> { const [r] = await rowsOf(db`c.id = ${id}`, 1, db); return r ? rowOf(r) : null; },
   /** The item as it reads now, for whoever has to know whether it was changed. */
   async reads(db: Db, id: string): Promise<string> {
-    const [c] = await db<Array<{ game: string; shelf: string; item_id: string }>>`SELECT game, shelf, item_id FROM harness.doubt_checks WHERE id = ${id}`;
-    const whole = c ? await readWhole(db, c.game, c.shelf, c.item_id) : null;
+    const [c] = await db<Array<{ game: string; shelf: string; item_id: string; report_complaint_id: string | null }>>`SELECT game, shelf, item_id, report_complaint_id FROM harness.doubt_checks WHERE id = ${id}`;
+    const whole = c ? await checkItem(db, c) : null;
     return hash(whole ? wholeText(whole) : '');
   },
   /** It keeps waiting for the team, with what somebody says of it in front. */

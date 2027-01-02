@@ -1,3 +1,4 @@
+import { issueGroups } from './harness.report-evidence.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { NotFoundError } from '../../core/errors.js';
@@ -678,6 +679,7 @@ export const playerReports = {
     return {
       ...(outcomes.length ? { answerOutcomes14d: outcomes } : {}),
       on: makerIsOn(REPORT_READER), week: counts!.week, players: counts!.players, answersWaiting: counts!.answers, oldTaken: counts!.old,
+      ...await issueGroups(sql),
       states: Object.fromEntries(states.map((s) => [s.state, s.n])), spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
       words: { on: await wordsOn(), notAbout: await notAboutContent(), ...await readersToday() },
     };

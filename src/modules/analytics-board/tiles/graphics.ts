@@ -110,7 +110,7 @@ export const graphicsTiles: TileDef[] = [
     async run(tx, ctx) {
       if (!(await stored(tx))) return [];
       return tx`
-        SELECT ${words(tx, 'reason', REASONS)} || CASE WHEN earlier THEN ' (in an earlier game in the same tab)' ELSE '' END AS "Why 2D",
+        SELECT ${words(tx, 'reason', REASONS)} || CASE WHEN earlier THEN ' (earlier in the same tab)' ELSE '' END AS "Why 2D",
                coalesce(device, 'Not known') AS "Device", coalesce(os, 'Not known') AS "System",
                coalesce(browser, 'Not known') || coalesce(' inside ' || in_app, '') AS "Browser", coalesce(card, 'hidden') AS "Graphics card",
                string_agg(DISTINCT ${words(tx, 'game', GAME_NAMES)}, ', ') AS "Games", count(DISTINCT who)::int AS "Players"

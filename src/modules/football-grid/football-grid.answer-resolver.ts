@@ -673,7 +673,7 @@ const squareLists = new WeakMap<Iterable<string> & object, Map<string, SquareLis
  * The lists in there, oldest first. Hundreds of boards are held at once, and a list for every square would fill the memory:
  * the names of all lists together are limited, for they are what a list weighs (about 1.1 KB each).
  */
-const listsKept: Array<{ square: WeakRef<Iterable<string> & object>; script: string; names: number }> = [];
+const listsKept: Array<{ square: WeakRef<Iterable<string> & object>; script: string; list: WeakRef<SquareList>; names: number }> = [];
 const NAMES_KEPT = 30_000;
 let namesKept = 0;
 
@@ -688,13 +688,15 @@ function squareList(input: FootballGridAnswerInput, renown: ReadonlyMap<string, 
   const entries = men.map((player): NameEntry => ({ names: shownNames(player).filter((name) => name === player.nameEn || scriptOf(name) === script) }));
   const made: SquareList = { men, list: nameList(entries, { people: true }), players, renown };
   const count = entries.reduce((sum, entry) => sum + entry.names.length, 1);
-  listsKept.push({ square: new WeakRef(square), script, names: count });
+  if (count > NAMES_KEPT) return made;
+  listsKept.push({ square: new WeakRef(square), script, list: new WeakRef(made), names: count });
   namesKept += count;
   while (namesKept > NAMES_KEPT) {
     const oldest = listsKept.shift()!;
     namesKept -= oldest.names;
-    const gone = oldest.square.deref();
-    if (gone) squareLists.get(gone)?.delete(oldest.script);
+    const held = squareLists.get(oldest.square.deref() ?? []);
+    // (Not a newer list of the same square.)
+    if (held && held.get(oldest.script) === oldest.list.deref()) held.delete(oldest.script);
   }
   squareLists.set(square, (squareLists.get(square) ?? new Map<string, SquareList>()).set(script, made));
   return made;

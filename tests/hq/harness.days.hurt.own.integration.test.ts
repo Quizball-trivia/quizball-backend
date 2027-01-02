@@ -382,6 +382,30 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
   const wrongDays = (game: string, from: string, n: number, over: object = {}) => db.sql`INSERT INTO harness.hurt_days ${db.sql(Array.from({ length: n }, (_, i) => ({ game, day: add(from, i), version: 1, what: ['invented'], ...over })) as never[])}`;
   const askedFor = async () => (await db.sql<Array<{ game: string; day: string }>>`SELECT game, day::text AS day FROM harness.hurt_days WHERE state = 'asked' ORDER BY day, game`).map((r) => `${r.game} ${r.day}`);
 
+  it('checks the country share with both fresh and saved inspection totals', async () => {
+    await switchTo('hurt.same_fact', true);
+    const counts = { wrong: 2, days: 4 };
+    expect((await tooMany(db.sql as never, NIGHT, new Map([['tenable.countries', counts]])))?.reason).toContain('quarter');
+    expect(await tooMany(db.sql as never, NIGHT, new Map([['tenable.countries', { ...counts, days: 8 }]]))).toBeNull();
+    await switchTo('hurt.looks', { 'tenable.countries': { ...counts, at: NIGHT.toISOString() } });
+    expect((await tooMany(db.sql as never, NIGHT))?.reason).toContain('quarter');
+  });
+
+  it('stops before building a different Darts correction under the old approval', async () => {
+    const version = await storeBoard(DAY);
+    const evidence = { day: DAY, version, checked: 60, unsure: 0 };
+    await say([{ ...evidence, wrong: [fault()] }]);
+    await look('darts501', NOW);
+    await lookedAt(NOW);
+    await switchTo('hurt.same_fact', true);
+    await db.sql`UPDATE harness.policies SET value=jsonb_set(value,'{darts501,days}','4') WHERE key='hurt.looks'`;
+    await db.sql`UPDATE harness.hurt_days SET state='asked', asked_by='HQ', asked_at=now(), batch_fact=fact_key`;
+    await say([{ ...evidence, wrong: [fault({ is: 168 })] }], { readAt: '2027-03-01T10:00:00Z' });
+    await work(NOW);
+    expect(await only()).toMatchObject({ state: 'found', note: 'The approved fact changed' });
+    expect((await dart()).version).toBe(version);
+  });
+
   it.each(['one', 'different', 'many', 'unknown', 'share', 'off'])('uses the single fact limit only with safe coverage (%s)', async (mode) => {
     await lookedAt(NIGHT);
     await switchTo('hurt.same_fact', mode !== 'off');

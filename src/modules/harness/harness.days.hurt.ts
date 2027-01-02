@@ -109,7 +109,7 @@ export interface TooMany { reason?: string; days: number; most: number; games: A
 const COUNTRIES: readonly HeldGame[] = [HELD_PAIRS, HELD_TOP10, HELD_RACES];
 const lookOf = (g: HeldGame): string => `${g.game}.countries`;
 /** The days still to come that the facts call wrong and nobody has decided on, the countries' of this night with them, when there are too many of them to be true; else null. `found`: what a look at the countries has just counted and not yet written down. */
-export async function tooMany(db: Db, now?: Date, found: ReadonlyMap<string, number> = new Map()): Promise<TooMany | null> {
+export async function tooMany(db: Db, now?: Date, found: ReadonlyMap<string, { wrong: number; days: number }> = new Map()): Promise<TooMany | null> {
   const said = await setting(db, 'hurt.most');
   const most = typeof said === 'number' ? said : MOST_AT_ONCE;
   const rows = await db<Array<{ game: string; n: number; faults: number }>>`
@@ -117,9 +117,12 @@ export async function tooMany(db: Db, now?: Date, found: ReadonlyMap<string, num
       (count(DISTINCT fact_key) + coalesce(sum(greatest(1, cardinality(what))) FILTER (WHERE fact_key IS NULL),0))::int AS faults FROM harness.hurt_days
      WHERE (state = 'asked' OR (state = 'found' AND asked_at IS NULL)) AND day >= ${await firstDay(db, now)}::date GROUP BY game ORDER BY n DESC, game`;
   const seen = await looks(db);
+  let countryHigh: string | undefined;
   const own = COUNTRIES.flatMap((g) => {
     const last = seen[lookOf(g)];
-    const wrong = found.get(lookOf(g)) ?? (inNight(last?.at, now ?? new Date()) ? last?.wrong : 0);
+    const counts = found.get(lookOf(g)) ?? (inNight(last?.at, now ?? new Date()) ? last : undefined);
+    const wrong = counts?.wrong ?? 0;
+    if (4 * wrong > (counts?.days ?? 0)) countryHigh = g.label;
     return wrong ? [{ label: g.label, days: wrong }] : [];
   });
   const games = [...rows.map((r) => ({ label: checkOf(r.game)?.label ?? r.game, days: r.n })), ...own];
@@ -127,9 +130,9 @@ export async function tooMany(db: Db, now?: Date, found: ReadonlyMap<string, num
   if (days > most) return { days, most, games };
   if (days && await setting(db, 'hurt.same_fact') === true) {
     const faults = rows.reduce((n, r) => n + r.faults, 0) + own.reduce((n, r) => n + r.days, 0);
-    const high = rows.find((r) => 4 * r.n > (seen[r.game]?.days ?? 0));
+    const high = rows.find((r) => 4 * r.n > (seen[r.game]?.days ?? 0))?.game ?? countryHigh;
     if (high || faults > 3) return { days, most, games, reason: high
-      ? high.game + ' has mistakes in more than a quarter of its inspected days'
+      ? high + ' has mistakes in more than a quarter of its inspected days'
       : 'More than three distinct or unidentified faults appeared together' };
   }
   return null;
@@ -172,6 +175,9 @@ async function against(db: Db, game: string, rows: readonly Read[], now: Date = 
   return { ...own, wrong };
 }
 
+const factOf = (game: string, day: string, { wrong, factKeys }: Held) =>
+  wrong.get(day)?.length === 1 && factKeys?.has(day) ? createHash('sha256').update(JSON.stringify([game, factKeys.get(day)])).digest('hex') : null;
+
 /** The releases of the facts both are held against, the old day and the new one: a new race can be of another tournament. */
 export const factsOf = async (db: Db, game: Exclude<RemadeGame, 'pistas' | 'darts501'>, { before, after }: { before: { content: object }; after: { content: object } }, held = false): Promise<string> =>
   game === 'football-race' ? raceReleases(db, [before.content, after.content]) : factsInUse(db, await (game === 'shared-player' ? listOf(db, game) : listInUse(db)), held);
@@ -203,7 +209,7 @@ export async function look(game: string, now?: Date): Promise<{ days: number; wr
       SELECT day::text AS day, content_version::text AS version, ${maker.column} AS content, ${maker.apart ? `jsonb_build_object('${maker.apart}', ${maker.apart})` : 'NULL::jsonb'} AS apart
         FROM public.${maker.table} WHERE day >= $1::date ORDER BY day LIMIT ${MOST_DAYS}`, [await firstDay(tx, now)]);
     const { wrong, factKeys, unseen, unread = 0 }: Held = rows.length ? await against(tx, game, rows, now) : { wrong: new Map(), unseen: 0 };
-    const hurt = rows.flatMap((r) => (wrong.has(r.day) ? [{ day: r.day, version: r.version, fact: wrong.get(r.day)!.length === 1 && factKeys?.has(r.day) ? createHash('sha256').update(JSON.stringify([game, factKeys.get(r.day)])).digest('hex') : null, what: wrong.get(r.day)!.slice(0, MOST_LINES).map((w) => w.slice(0, 300)) }] : []));
+    const hurt = rows.flatMap((r) => (wrong.has(r.day) ? [{ day: r.day, version: r.version, fact: factOf(game, r.day, { wrong, factKeys, unseen }), what: wrong.get(r.day)!.slice(0, MOST_LINES).map((w) => w.slice(0, 300)) }] : []));
     await tx`
       INSERT INTO harness.hurt_days AS h (game, day, version, what, fact_key)
       SELECT ${game}, x.day, x.version, x.what, x.fact FROM jsonb_to_recordset(${tx.json(hurt as never)}::jsonb) AS x(day date, version bigint, what text[], fact text)
@@ -234,7 +240,9 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
   /** The facts move on while the judge reads: the old day has to be wrong still, and the new one right. */
   const facts = async (d: Plan['days'][number]): Promise<Change | null> => {
     read = d.word ?? (await factsRead(sql, d));
-    return !(await wrongNow(d.before)) ? { state: 'gone', plan: null, note: 'The facts do not say so any more' } : (await wrongNow({ ...d.after, version: String(d.after.contentVersion) })) ? again('The new one holds a mistake too') : null;
+    const fresh = await against(sql, r.game, [{ day: r.day, ...d.before }], now);
+    if (r.batch && factOf(r.game, r.day, fresh) !== r.batch) return notByItself({ why: 'The approved fact changed' });
+    return !fresh.wrong.has(r.day) ? { state: 'gone', plan: null, note: 'The facts do not say so any more' } : (await wrongNow({ ...d.after, version: String(d.after.contentVersion) })) ? again('The new one holds a mistake too') : null;
   };
   const batchStop = async (db: Db): Promise<Stop | null> => {
     if (r.by !== AUTO) return null;
@@ -252,6 +260,14 @@ async function step(r: Hurt & { game: RemadeGame }, now?: Date): Promise<Change>
     hash = (await hashOf(sql, r.game, r.day)) ?? null;
     const seen = await played(sql, r.game, r.day);
     if (seen) return person(`Left alone: ${seen}`);
+    if (r.batch) {
+      const maker = checkOf(r.game)!;
+      const rows = await sql.unsafe<Read[]>(`SELECT day::text AS day, content_version::text AS version, ${maker.column} AS content,
+        ${maker.apart ? `jsonb_build_object('${maker.apart}', ${maker.apart})` : 'NULL::jsonb'} AS apart
+        FROM public.${maker.table} WHERE day=$1::date AND content_version=$2::bigint`, [r.day, r.version]);
+      if (!rows.length || factOf(r.game, r.day, await against(sql, r.game, rows, now)) !== r.batch)
+        return notByItself({ why: 'The approved fact changed' });
+    }
     const mended = own && (await own.plan(sql, r.day, now ?? new Date()));
     if (mended && 'person' in mended) return person(mended.person);
     if (mended && 'waits' in mended) return { note: mended.waits };
@@ -370,7 +386,7 @@ export const hurtDays = {
         SELECT value = 'true'::jsonb AS allowed FROM harness.policies WHERE key = 'hurt.auto' FOR SHARE
       ), updated AS (
         UPDATE harness.hurt_days
-           SET state = 'asked', asked_at = now(), asked_by = ${by}, tries = 0, plan = NULL, hash = NULL, claim = NULL, note = '', busy_until = NULL, changed_at = now()
+           SET state = 'asked', asked_at = now(), asked_by = ${by}, batch_fact = NULL, tries = 0, plan = NULL, hash = NULL, claim = NULL, note = '', busy_until = NULL, changed_at = now()
          WHERE EXISTS (SELECT 1 FROM gate WHERE gate.allowed)
            AND game = ${game} AND day = ${day}::date AND version = ${version}::bigint AND state IN ('found', 'person')
         RETURNING 1
@@ -460,7 +476,7 @@ async function countriesTonight(at: Date, now?: Date): Promise<void> {
   if (found.length === 0) return;
   let many: TooMany | null;
   try {
-    many = await tooMany(sql, now ?? at, new Map(found.map(({ g, of }) => [lookOf(g), of.wrong.length])));
+    many = await tooMany(sql, now ?? at, new Map(found.map(({ g, of }) => [lookOf(g), { wrong: of.wrong.length, days: of.days }])));
   } catch (err) {
     // Without the count nothing may be corrected, so none of these looks is done.
     for (const { g } of found) await failed(g, err, 'counted beside the world\'s');

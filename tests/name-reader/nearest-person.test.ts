@@ -79,3 +79,19 @@ describe('Darts 501: the only name a footballer of the category has, in another 
     expect(readDart(board('c'), new Set(), 501, 'ليماندرو', null)).toMatchObject({ verdict: 'miss', eid: 'a' });
   });
 });
+
+describe('two slips in a surname, as near to a man of the list as to one who is not on it', () => {
+  // "Aranbt" is two slips from "Amranbat" and two from "Taaranbt".
+  const people = (other: number) => footballerNamesOf(buildUniverse('r', [['a', 'Sofo Amranbat', 30], ['b', 'Ado Taaranbt', other], ['c', 'Ezio Galtero', 50], ['d', 'Taro Velmar', 20]]
+    .map(([pid, name, fame]) => ({ pid: pid as string, name: name as string, game: (name as string).split(' ')[1]!, fame: fame as number, aliases: [] }))));
+  const list = nameList(['Sofo Amranbat', 'Ezio Galtero', 'Taro Velmar'].map((name) => ({ names: [name] })));
+  const read = (text: string, other: number) => readName(list, text, people(other));
+
+  it('is nobody when the other is known too, though it is his first letter that is missing', () => {
+    expect(read('Aranbt', 20).kind).toBe('other');
+  });
+  it('is his when the other is hardly known, and with one slip', () => {
+    expect(read('Aranbt', 8)).toMatchObject({ kind: 'one', index: 0 });
+    expect(read('Amranbt', 20)).toMatchObject({ kind: 'one', index: 0 });
+  });
+});

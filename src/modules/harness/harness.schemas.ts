@@ -65,6 +65,13 @@ export const EDITABLE_POLICIES = {
   'days.grid-daily.ahead': z.number().int().min(0).max(90),
   'days.grid-daily.store': z.boolean(),
   'days.grid-daily.judge': z.boolean(),
+  // The Day Judge reads days stored before he began, and only looks (harness.days.look.ts).
+  'days.shared-player.judge.stored': z.boolean(),
+  'days.tenable.judge.stored': z.boolean(),
+  'days.dato-falso.judge.stored': z.boolean(),
+  'days.card-detective.judge.stored': z.boolean(),
+  'days.conexiones.judge.stored': z.boolean(),
+  'days.buscaminas.judge.stored': z.boolean(),
   'days.grid-daily.judge.acts': z.boolean(),
   'days.grid-daily.min-score': z.number().gt(0).lt(1),
   'days.card-detective.ahead': z.number().int().min(0).max(90),
@@ -97,6 +104,7 @@ export const EDITABLE_POLICIES = {
   'days.readers.replace': z.boolean(),
   'days.readers.tries': z.number().int().min(0).max(5),
   'days.readers.per_day': z.number().int().min(0).max(40),
+  'days.stored.per_day': z.number().int().min(0).max(40),
   // The Answer Tester: whether it tries answers every day, whether what both agents find right goes in by itself, and the most a day.
   'answer_tester.on': z.boolean(),
   'answer_tester.add': z.boolean(),

@@ -6,6 +6,7 @@ import { sql } from '../../db/index.js';
 import { steadyCache } from '../hq/hq.cache.js';
 import { deskLevels } from './harness.local-desk-orders.js';
 import { LOCAL_CATEGORY } from './harness.local-desk.pure.js';
+import { placesOf, type Places } from './harness.places.js';
 import { harnessRepo, splitCount } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import type { CreateCountryOrderBody } from './harness.schemas.js';
@@ -20,7 +21,7 @@ const NAMED = 12;
 
 export interface CountryOrder {
   id: string; about: string; category: string; game: string;
-  wanted: number; made: number; live: number; out: number;
+  wanted: number; made: number; live: number; /** Where the `live` ones are. */ places: Places; out: number;
   status: 'planned' | 'writing' | 'done' | 'cancelled'; by: string | null; at: string;
 }
 export type OrderRow = Awaited<ReturnType<typeof harnessRepo.orders>>[number];
@@ -42,7 +43,7 @@ export function statusOf(o: Pick<OrderRow, 'briefs' | 'open' | 'cancelled' | 'ma
 /** Pure: an order as the page shows it, with the person's own words. */
 export const orderView = (o: OrderRow): CountryOrder => ({
   id: o.id, about: o.topic.replace(/^For players in [^:]+: /, ''), category: o.category ?? 'A category that is gone', game: o.game,
-  wanted: o.wanted, made: o.made, live: o.live, out: o.out, status: statusOf(o), by: o.by, at: new Date(o.at).toISOString(),
+  wanted: o.wanted, made: o.made, live: o.live, places: placesOf(o), out: o.out, status: statusOf(o), by: o.by, at: new Date(o.at).toISOString(),
 });
 
 export type OrderGame = 'kick-off' | 'quiz';

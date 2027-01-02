@@ -21,6 +21,10 @@ const BEFORE_PRICES = { born: 1979, fame: 20_000_000 };
 /** Pure: how well known he is, only to put the men of one name in order. `worth`: his highest price in euros. */
 export const namesakeFame = (worth: number | null | undefined, born: number | null | undefined): number =>
   worth ? worth : born && born <= BEFORE_PRICES.born ? BEFORE_PRICES.fame : 0;
+/** From this highest price in euros a footballer is a star here: above what those without a price are taken for. */
+const STAR_FAME = 50_000_000;
+/** His first name and the first two letters of his surname, in English: alike for two men who are easily confused. */
+const alikeKey = (name: string): string => { const words = name.split(' '); return words.length > 1 ? `${words[0]} ${words[words.length - 1]!.slice(0, 2)}` : ''; };
 const NO_FACTS: ReadonlyMap<string, FootballGridTypeaheadFacts> = new Map();
 
 /**
@@ -69,6 +73,8 @@ export class GridSuggestIndex {
     private readonly facts: ReadonlyMap<string, FootballGridTypeaheadFacts>,
     /** How well known each is, by his place in `players`: only for the order of men of one name. */
     private readonly fame: readonly number[],
+    /** Per footballer, `alikeKey` of his name. */
+    private readonly alike: readonly string[],
   ) {}
 
   /** Built in slices, so a roster of tens of thousands never holds up the games on this process. */
@@ -107,7 +113,7 @@ export class GridSuggestIndex {
     const sorted = players.map((_, i) => i).sort((a, b) => players[a].nameEn.length - players[b].nameEn.length || a - b);
     const order = new Uint32Array(players.length);
     sorted.forEach((player, position) => { order[player] = position; });
-    return new GridSuggestIndex(players, names, words, postings, order, facts, players.map((player) => fame.get(player.id) ?? 0));
+    return new GridSuggestIndex(players, names, words, postings, order, facts, players.map((player) => fame.get(player.id) ?? 0), names.map(([name]) => alikeKey(name ?? '')));
   }
 
   private lowerBound(text: string): number {
@@ -129,6 +135,37 @@ export class GridSuggestIndex {
     if (this.kept.size >= KEPT_SEARCHES) this.kept.delete(this.kept.keys().next().value!);
     this.kept.set(key, result);
     return result;
+  }
+
+  /**
+   * A man nobody knows, called almost like a star, stood above him when his name was shorter ("Kristan Veland" over
+   * "Kristan Venaldo"), and was tapped in his place. The star takes the line of the first such man, who moves down to the
+   * next line of a man called alike; everybody else stays where he is. Who types a name to its end gets that name first.
+   * (Men of the very same name are put in order further down.)
+   */
+  private starsFirst(found: Array<{ player: number; place: number }>, typed: string): void {
+    const stars = new Set<string>();
+    for (const { player } of found) if (this.fame[player]! >= STAR_FAME && this.alike[player]) stars.add(this.alike[player]!);
+    if (stars.size === 0) return;
+    const groups = new Map<string, number[]>();
+    for (let at = 0; at < found.length; at += 1) {
+      const key = this.alike[found[at]!.player]!;
+      if (!stars.has(key)) continue;
+      const group = groups.get(key);
+      if (group) group.push(at); else groups.set(key, [at]);
+    }
+    // Only men called alike are looked at: the star goes up inside his own group, over places of his group alone.
+    for (const places of groups.values()) {
+      const men = places.map((at) => found[at]!);
+      for (let i = 1; i < men.length; i += 1) {
+        const star = men[i]!;
+        if (this.fame[star.player]! < STAR_FAME) continue;
+        const above = men.findIndex(({ player, place }, n) => n < i && place >= star.place && this.fame[player]! * 2 <= this.fame[star.player]!
+          && !this.names[player]!.includes(typed) && this.names[player]![0] !== this.names[star.player]![0]);
+        if (above >= 0) men.splice(above, 0, ...men.splice(i, 1));
+      }
+      places.forEach((at, n) => { found[at] = men[n]!; });
+    }
   }
 
   private find(typed: string[], locale: string, limit: number): GridSuggestion[] {
@@ -157,6 +194,7 @@ export class GridSuggestIndex {
       }
     }
     found.sort((a, b) => a.place - b.place || this.order[a.player] - this.order[b.player]);
+    this.starsFirst(found, typed.join(' '));
     const field = OWN_NAME[locale];
     /** The lines already given to each name: the same footballer listed twice stays one line. */
     const shown = new Map<string, GridSuggestion[]>();

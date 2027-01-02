@@ -80,7 +80,7 @@ export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; 
  * stands: nothing explains it. worker, limit: nothing at all is done.
  */
 export type StuckCause = 'accounts' | 'login' | 'turn' | 'nobody' | 'fails' | 'stands' | 'worker' | 'limit';
-export interface StuckLine { key: string; name: string; kinds: string[]; waiting: number; since: Date; cause: StuckCause; /** When an account can take it again, as near as can be told. */ backAt: Date | null; why: string }
+export interface StuckLine { key: string; name: string; kinds: string[]; waiting: number; since: Date; cause: StuckCause; /** When an account can take it again, as near as can be told. */ backAt: Date | null; why: string; /** Held back on purpose: GPT has used the share of its week that this work may have. */ gptWeek?: boolean }
 
 /** Of two causes under one name the one that is said. */
 const URGENT: readonly StuckCause[] = ['worker', 'limit', 'fails', 'stands', 'nobody', 'login', 'accounts', 'turn'];
@@ -106,7 +106,7 @@ export function roomAt(part: string, seat: SeatRow | undefined, now: Date): Date
 }
 
 /** Pure: what the worker's words say of one job: why no account took it, whose accounts they are, and when the first has room again. */
-function readWord(word: string, seats: ReadonlyMap<string, SeatRow>, now: Date): { cause: 'accounts' | 'login' | 'turn' | 'nobody'; back: Date | null; makers: string[] } {
+function readWord(word: string, seats: ReadonlyMap<string, SeatRow>, now: Date): { cause: 'accounts' | 'login' | 'turn' | 'nobody'; back: Date | null; makers: string[]; gptWeek?: boolean } {
   const parts = word.replace(/^waiting for an account(?: \(busy\))?:?\s*/i, '').split('; ').filter(Boolean);
   if (parts.some((p) => IS_BUSY.test(p)) || /^waiting for an account \(busy\)/i.test(word)) return { cause: 'turn', back: null, makers: [] };
   const seatOf = (part: string) => seats.get(part.split(': ')[0]!);
@@ -116,7 +116,8 @@ function readWord(word: string, seats: ReadonlyMap<string, SeatRow>, now: Date):
   // Without a reason for each account it is still an account it waits for.
   if (full.length || !parts.length || parts.every((p) => p === 'no reading')) {
     const backs = full.filter((p) => seatOf(p)?.state !== 'auth').flatMap((p) => roomAt(p, seatOf(p), now) ?? []);
-    return { cause: 'accounts', back: backs.length ? new Date(Math.min(...backs.map((b) => b.getTime()))) : null, makers };
+    const gptWeek = full.length > 0 && full.every((p) => p.includes('share of the week is used') && seatOf(p)?.provider === 'codex');
+    return { cause: 'accounts', back: backs.length ? new Date(Math.min(...backs.map((b) => b.getTime()))) : null, makers, gptWeek };
   }
   return { cause: 'nobody', back: null, makers };
 }
@@ -137,7 +138,7 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
 
   const seats = new Map(seatRows.map((s) => [s.id, s]));
   const busy = m.atWork >= m.places / 2;
-  const found = kinds.flatMap((k): Array<{ k: KindRow; cause: StuckCause; back: Date | null; why: string }> => {
+  const found = kinds.flatMap((k): Array<{ k: KindRow; cause: StuckCause; back: Date | null; why: string; gptWeek?: boolean }> => {
     const quiet = k.running > 0 ? 0 : Math.min(since(k.oldest), since(k.done));
     const old = since(k.oldest) > OLD_MS;
     if (quiet <= QUIET_MS && !old) return [];
@@ -152,7 +153,7 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
     const fails = k.failed > 0 && quiet > QUIET_MS;
     if (said('accounts').length && !inLine) {
       const backs = said('accounts').flatMap((w) => (w.back ? [w.back.getTime()] : []));
-      return of('accounts', `${nothing}, it waits for ${names}`, backs.length ? new Date(Math.min(...backs)) : null);
+      return [{ ...of('accounts', `${nothing}, it waits for ${names}`, backs.length ? new Date(Math.min(...backs)) : null)[0]!, gptWeek: said('accounts').every((w) => w.gptWeek) }];
     }
     if (said('login').length && !inLine) return of('login', `${nothing}, its ${names} account has to log in again`);
     if (fails) return of('fails', `${nothing}: ${jobs(k.failed)} failed in the last hour. HQ → Agents shows the error`);
@@ -167,16 +168,16 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
   const lines = new Map<string, StuckLine>();
   /** Since when that waits which a line gives as its reason: not always the oldest of the line. */
   const told = new Map<string, Date>();
-  for (const { k, cause, back, why } of found) {
+  for (const { k, cause, back, why, gptWeek } of found) {
     const line = lineOf(k.kind);
     // An account is said for all lines together, so it never hides what else is wrong with one.
     const at = `${line.key}|${cause === 'accounts' ? 'accounts' : ''}`;
     const had = lines.get(at);
-    if (!had) { told.set(at, k.oldest); lines.set(at, { key: line.key, name: line.name, kinds: [k.kind], waiting: k.waiting, since: k.oldest, cause, backAt: back, why }); continue; }
+    if (!had) { told.set(at, k.oldest); lines.set(at, { key: line.key, name: line.name, kinds: [k.kind], waiting: k.waiting, since: k.oldest, cause, backAt: back, why, ...(gptWeek && { gptWeek }) }); continue; }
     // What is broken is said before what only waits its turn, and of two alike the older.
     const first = k.oldest < had.since, says = URGENT.indexOf(cause) - URGENT.indexOf(had.cause) || (k.oldest < told.get(at)! ? -1 : 1);
     if (says < 0) told.set(at, k.oldest);
-    lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(says < 0 && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
+    lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(says < 0 && { cause, why }), ...(had.gptWeek && { gptWeek }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
   }
   return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime());
 }
@@ -188,7 +189,7 @@ export interface Steady { shown: StuckLine[]; /** Since when no account is the r
 export function steady(lines: readonly StuckLine[], kept: ReadonlyMap<string, Date>, also: boolean, now: Date): Steady {
   const since = (key: string) => now.getTime() - (kept.get(key) ?? now).getTime();
   const turn = (l: StuckLine) => `turn ${l.key}`;
-  const empty = also || lines.some((l) => l.cause === 'accounts');
+  const empty = also || lines.some((l) => l.cause === 'accounts' && !l.gptWeek);
   const eased = !empty && kept.has('accounts') && since('eased') <= EASED_MS ? kept.get('eased') ?? now : null;
   return {
     shown: lines.filter((l) => l.cause !== 'turn' || since(turn(l)) > TURN_MS), eased,

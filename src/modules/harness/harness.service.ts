@@ -7,6 +7,7 @@ import { AuthorizationError, ConflictError, NotFoundError, ValidationError } fro
 import { ttlCache } from '../hq/hq.cache.js';
 import { kickOffCopies, type KeepCopyBody } from './harness.kick-off-copies.js';
 import { hqService, requireFounder } from '../hq/hq.service.js';
+import { placesOf } from './harness.places.js';
 import { harnessRepo, missing } from './harness.repo.js';
 import { forPlayersIn } from './harness.wishes.days.js';
 import { invalidateCategoryCache } from '../lobbies/lobbies.service.js';
@@ -254,6 +255,7 @@ export const harnessService = {
         market: e.market as MarketOrAll,
         createdBy: e.created_by,
         live: num(e.live),
+        places: placesOf(e),
         working: num(e.working),
         dropped: num(e.dropped),
       })),
@@ -342,6 +344,7 @@ export const harnessService = {
         status: r.status,
         market: (r.category_id ? marketOf.get(r.category_id) : undefined) ?? 'all',
         live: num(r.live),
+        places: placesOf(r),
         working: num(r.working),
         dropped: num(r.dropped),
         createdAt: iso(r.created_at),

@@ -305,7 +305,7 @@ const readLastLook = async (tx: Db): Promise<{ waiting: number; oldest: Date | n
    WHERE i.mode = 'classic' AND i.stage IN ('localized', 'approved') AND i.question_id IS NULL`)[0];
 
 /** Work that waits and does not get done. `agent`: the line it is of. `backAt`: for `accounts`, when the first has room again. */
-export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string; cause: StuckCause; backAt: string | null; kinds: string[] }
+export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string; cause: StuckCause; backAt: string | null; kinds: string[]; halted?: { waiting: number; since: string } }
 export interface RoomPoolStock {
   game: string;
   name: string;
@@ -526,10 +526,18 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
   });
   // GPT's own alarm says it of the fact check that waits for an account. What else is wrong with it is said as always.
   const waits = b.paused ? [] : b.queues.filter((q) => !(gone && (q.cause === 'accounts' || q.cause === 'login') && q.kinds.length > 0 && q.kinds.every((k) => k === 'fact_check')));
-  const queues = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login').map((q): Alarm => {
+  const others = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login');
+  const queues = others.filter((q) => !q.halted).map((q): Alarm => {
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
-    return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' || q.cause === 'nothing' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
+    return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
   });
+  // One red alarm for all of which nothing got done for an hour, with the reason of each.
+  const halted = others.filter((q) => q.halted);
+  if (halted.length) {
+    const first = halted.map((q) => q.halted!.since).sort()[0]!;
+    const say = (why: (q: QueueView) => string) => `Work waits and nothing of it got done for 60 minutes: ${many(halted.reduce((n, q) => n + q.halted!.waiting, 0), ['job waits', 'jobs wait'])}, the oldest since ${ge(first)}. ${halted.map((q) => `${q.name}: ${why(q)}`).join('. ')}`;
+    queues.unshift({ key: 'queue:nothing', name: 'Work waits and nothing of it got done', level: 'red', text: say((q) => q.why), plain: say((q) => q.plain) });
+  }
   const accounts = accountsAlarm(waits.filter((q) => q.cause === 'accounts'), b.paused ? [] : b.outputs.filter((o) => o.state === 'stopped' && o.noAccount), b.paused ? null : b.accountsEased);
   const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', ...same(`${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it`) }));
   const { unfinished: open, lacks } = b.lists;
@@ -836,7 +844,7 @@ async function look(now: Date): Promise<OutputBoard> {
     return steady(stuck, await noteShort('queues', said.keys, [], now), noAccount, now);
   }))?.value;
   const queues = stuck
-    ? (calm?.shown ?? stuck.filter((l) => l.cause !== 'turn')).map(({ key, name, waiting, since, cause, backAt, kinds: of, why }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)) }))
+    ? (calm?.shown ?? stuck.filter((l) => l.cause !== 'turn' || l.halted)).map(({ key, name, waiting, since, cause, backAt, kinds: of, why, halted }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)), ...(halted && { halted: { waiting: halted.waiting, since: halted.since.toISOString() } }) }))
     : [];
   if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > LAST_LOOK_MS) {
     queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), cause: 'stands', backAt: null, kinds: [], ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });

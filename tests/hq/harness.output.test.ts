@@ -474,7 +474,7 @@ describe('work that waits and does not get done', () => {
     seat({ id: 'cl-1', provider: 'claude', windows: { seven_day: { resets_at: reset }, five_hour: { resets_at: ago(-2).toISOString() } } }),
   ];
   const kind = (k: Partial<K> = {}): K => ({ kind: 'refusal_read', waiting: 3, oldest: ago(5), words: null, plain: k.words ? null : k.oldest ?? ago(5), done: ago(3), running: 0, failed: 0, ready: k.waiting ?? 3, readySince: k.oldest ?? ago(5), agents: ['moon-reader'], ...k });
-  const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), started: null, ...m });
+  const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), started: null, starts: 0, busyAgents: [], ...m });
   const lines = (kinds: K[], m = machine(), rows = seats) => stuckLines(kinds, m, rows, now);
 
   it('of two alike gives the reason of the older, also when a third that only waits its turn is the oldest of the line', () => {
@@ -488,7 +488,7 @@ describe('work that waits and does not get done', () => {
   });
   const put = (...parts: string[]) => [`waiting for an account: ${parts.join('; ')}`];
   const [gptUsed, claudeUsed] = ['gpt-1: its share of the week is used (75% of 74%)', 'cl-1: its share of the week is used (61% of 58%)'];
-  const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds });
+  const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds, ...(l.halted && { halted: { waiting: l.halted.waiting, since: l.halted.since.toISOString() } }) });
   const alarms = (found: ReturnType<typeof lines>, over: object = {}) => alarmsOf({ paused: false, outputs: [], seats: [], queues: found.map(view), lists: NO_LISTS, ...over }, [], now);
 
   it('is said after an hour in which nothing of its kind was done, not before', () => {
@@ -598,7 +598,7 @@ describe('work that waits and does not get done', () => {
   });
 
   it('is said for itself when nothing explains it, when nobody may take it, and when it fails', () => {
-    expect(alarms(lines([kind()]))).toMatchObject([{ key: 'queue:refused-answers', level: 'orange', text: 'Refused answers: 3 jobs wait, the oldest since 10 Mar 11:00. Nothing was done for 3 hours, although nothing keeps it. If it stays so, start the worker again on the HQ server' }]);
+    expect(alarms(lines([kind()]))).toMatchObject([{ key: 'queue:nothing', level: 'red', text: 'Work waits and nothing of it got done for 60 minutes: 3 jobs wait, the oldest since 10 Mar 11:00. Refused answers: Nothing was done for 3 hours, although nothing keeps it. If it stays so, start the worker again on the HQ server' }]);
     expect(lines([kind({ words: put("cl-1: of the writer's own make", 'gpt-1: a codex account') })])).toMatchObject([{ cause: 'nobody', why: expect.stringContaining('another account in HQ') }]);
     expect(lines([kind({ words: put('cl-1: MOON_TOKEN is not set on this worker') })])).toMatchObject([{ cause: 'nobody' }]);
     expect(lines([kind({ failed: 4 })])).toMatchObject([{ cause: 'fails', why: expect.stringContaining('4 jobs failed in the last hour') }]);
@@ -621,28 +621,34 @@ describe('work that waits and does not get done', () => {
     expect(lines(all, machine({ seen: ago(0.6), lastRun: ago(0.6) }))[0]!.why).toBe('The worker has not been heard of for half an hour. Start it again on the HQ server');
     expect(lines(all, machine({ seen: ago(0.4), lastRun: ago(0.6) })).map((l) => l.key)).toEqual(['refused-answers', 'new-questions', 'day-judge']);
     expect(lines(all, machine({ claimed: 100, limit: 100 }))).toMatchObject([{ key: 'all', cause: 'limit', why: expect.stringContaining('all 100 runs of today and go on at 00:00') }]);
-    expect(lines(all, machine({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', cause: 'nothing' }]);
+    expect(lines(all, machine({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', cause: 'stands', why: expect.stringContaining('No agent has started a job for an hour') }]);
     // It starts nothing because no account takes anything: that is the accounts.
     expect(lines(all.map((k) => ({ ...k, words: put(claudeUsed), plain: null })), machine({ lastRun: ago(9) })).map((l) => l.cause)).toEqual(['accounts', 'accounts', 'accounts']);
     // Nothing has waited for long: nobody needs the worker yet.
     expect(lines([kind({ oldest: ago(0.2) })], machine({ seen: ago(3), lastRun: ago(3) }))).toEqual([]);
   });
 
-  it('says in red within the hour that work waits and nothing runs, whatever the jobs say of it', () => {
-    // An invented day: 58 jobs, the last run 61 minutes ago, the jobs put off as "busy".
-    const busyWords = put('cl-1: busy (4 running)');
-    const waits = (k: Partial<K> = {}) => [kind({ waiting: 58, words: busyWords, plain: null, done: ago(1.1), ...k })];
-    const stopped = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => machine({ lastRun: ago(61 / 60), atWork: 0, ...m });
-    expect(alarms(lines(waits(), stopped()))).toMatchObject([{ key: 'queue:all', level: 'red', text: 'Work waits and nothing has run for 60 minutes: 58 jobs wait, the oldest since 10 Mar 11:00. Nothing has run for an hour. Start the worker again on the HQ server' }]);
-    const quiet = (l: ReturnType<typeof lines>) => expect(l.map((x) => x.cause)).not.toContain('nothing');
-    quiet(lines(waits(), stopped({ lastRun: ago(0.9) })));
-    // Planned for later, at work, just released, or no account has room.
-    quiet(lines(waits({ ready: 0, readySince: null }), stopped()));
-    quiet(lines(waits({ running: 1 }), stopped()));
-    quiet(lines(waits(), stopped({ started: ago(0.1) })));
-    quiet(lines(waits({ words: put(claudeUsed) }), stopped()));
-    quiet(stuckLines(waits(), stopped(), seats, now, new Set(['moon-reader'])));
-    // A start longer ago than the release allows does not hide it.
-    expect(lines(waits(), stopped({ started: ago(0.5) }))).toMatchObject([{ cause: 'nothing', waiting: 58 }]);
+  it('is red when a kind of work got nothing done for an hour, whatever else runs and whatever its jobs say', () => {
+    // An invented day: 58 jobs put off as "busy", something else ran a moment ago.
+    const waits = (k: Partial<K> = {}) => [kind({ waiting: 58, words: put('cl-1: busy (4 running)'), plain: null, done: ago(1.1), ...k })];
+    const idle = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => machine({ lastRun: ago(0.1), ...m });
+    expect(alarms(lines(waits(), idle()))).toMatchObject([{ key: 'queue:nothing', level: 'red', text: 'Work waits and nothing of it got done for 60 minutes: 58 jobs wait, the oldest since 10 Mar 11:00. Refused answers: Nothing of it was done for an hour, although places are free. Start the worker again on the HQ server' }]);
+    const not = (found: ReturnType<typeof lines>) => expect(found.filter((l) => l.halted)).toEqual([]);
+    // Could start only half an hour ago, done lately, running, nothing that may run now.
+    not(lines(waits({ readySince: ago(0.5) }), idle()));
+    not(lines(waits({ done: ago(0.9) }), idle()));
+    not(lines(waits({ running: 1 }), idle()));
+    not(lines(waits({ ready: 0, readySince: null }), idle()));
+    // Its agent is at other work, all places are taken, or no account has room.
+    not(lines(waits(), idle({ busyAgents: ['moon-reader'] })));
+    not(lines(waits(), idle({ atWork: 4.6 })));
+    not(lines(waits({ words: put(claudeUsed) }), idle()));
+    not(stuckLines(waits(), idle(), seats, now, new Set(['moon-reader'])));
+    // A worker just started gets a quarter of an hour, counted from its last start; one that starts again and again gets none.
+    not(lines(waits(), idle({ started: ago(0.1), starts: 2 })));
+    expect(lines(waits(), idle({ started: ago(0.1), starts: 3 }))).toMatchObject([{ halted: { waiting: 58 } }]);
+    expect(lines(waits(), idle({ started: ago(0.5), starts: 1 }))).toMatchObject([{ halted: { waiting: 58 } }]);
+    // The same when no agent at all has started a job.
+    expect(lines([kind()], idle({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', halted: { waiting: 3 } }]);
   });
 });

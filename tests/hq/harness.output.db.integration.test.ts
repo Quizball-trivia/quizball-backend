@@ -289,6 +289,18 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(await queues()).toEqual([]);
   });
 
+  it('counts the time in which a job could have started, and the last start of a worker', async () => {
+    await atWork();
+    // Put off for two hours, free again a few minutes ago; and one asked again every minute since the morning.
+    await job('refusal_read', 'refusal-reader-codex', '2099-03-10T06:00:00Z', { from: '2099-03-10T11:50:00Z', error: 'waiting for an account: moon-1: blocked until 2099-03-10T11:50:00Z', wrote: '2099-03-10T09:50:00Z' });
+    await job('localize', 'localizer', '2099-03-10T07:00:00Z', { from: '2099-03-10T12:00:30Z', error: 'waiting for an account (busy): moon-1: busy (4 running)', wrote: '2099-03-10T11:59:30Z' });
+    for (const at of ['2099-03-10T11:10:00Z', '2099-03-10T11:50:00Z']) await db.sql`INSERT INTO harness.events (type, message, created_at) VALUES ('worker', 'worker moon started', ${new Date(at)})`;
+    const { readKinds } = await import('../../src/modules/harness/harness.output.lines.js');
+    const { kinds, machine } = await readKinds(db.sql as never, NOW);
+    expect(kinds.map((k) => [k.kind, k.ready, k.readySince?.toISOString()])).toEqual([['localize', 1, '2099-03-10T07:00:00.000Z'], ['refusal_read', 1, '2099-03-10T11:50:00.000Z']]);
+    expect(machine).toMatchObject({ started: new Date('2099-03-10T11:50:00Z'), starts: 2, busyAgents: [] });
+  });
+
   it('an agent is at work only while its hold on the job lives and it began within the hour; what was done or failed since is counted, also by another agent', async () => {
     await atWork();
     await job('refusal_read', 'refusal-reader-codex', '2099-03-10T08:00:00Z');

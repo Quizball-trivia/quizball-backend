@@ -391,6 +391,58 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(await said()).toMatchObject([{ key: 'queue:all', level: 'orange', text: expect.stringContaining('all 7 runs of today') }]);
   });
 
+  describe('nobody finishes anything', () => {
+    const red = async () => (await one('pistas')).board.alarms.filter((a) => a.key === 'nothing-done' || a.key === 'queue:all').map((a) => [a.key, a.level, a.text]);
+    const waits = async () => { await atWork(); await job('refusal_read', 'refusal-reader-codex', '2099-03-10T10:30:00Z'); await job('quality_read', 'quality-reader', '2099-03-10T11:40:00Z'); };
+
+    it('for an hour, while work that could run waits: red, with how many and since when', async () => {
+      await waits();
+      await job('localize', 'localizer', '2099-03-10T09:00:00Z', { status: 'done', done: '2099-03-10T10:59:00Z' });
+      await job('localize', 'localizer', '2099-03-10T09:00:00Z', { status: 'failed', done: '2099-03-10T11:30:00Z' });
+      expect(await red()).toEqual([['nothing-done', 'red', expect.stringMatching(/for an hour, and 2 jobs wait that could run, the oldest since 10 Mar 14:30\./)]]);
+    });
+    it('one job that went well within the hour, whoever did it: nothing', async () => {
+      await waits();
+      await job('localize', 'localizer', '2099-03-10T09:00:00Z', { status: 'done', done: '2099-03-10T11:01:00Z' });
+      expect(await red()).toEqual([]);
+    });
+    it('work that waits less than an hour, or is planned for later: nothing', async () => {
+      await atWork();
+      await job('refusal_read', 'refusal-reader-codex', '2099-03-10T11:01:00Z'); await job('quality_read', 'quality-reader', '2099-03-09T11:00:00Z', { from: '2099-03-10T13:00:00Z' });
+      expect(await red()).toEqual([]);
+    });
+    it('while HQ is paused and in the first hour after: nothing', async () => {
+      await waits();
+      await db.sql`UPDATE harness.settings SET paused = true`;
+      expect(await red()).toEqual([]);
+      await db.sql`UPDATE harness.settings SET paused = false, updated_at = '2099-03-10T11:05:00Z'`;
+      expect(await red()).toEqual([]);
+      await db.sql`UPDATE harness.settings SET updated_at = '2099-03-10T10:55:00Z'`;
+      expect(await red()).toHaveLength(1);
+    });
+    it('the runs of the day are used, now or within the hour: no red', async () => {
+      await waits();
+      await db.sql`UPDATE harness.settings SET daily_run_limit = 7`;
+      await db.sql`INSERT INTO harness.daily_claims (day, n) VALUES ('2099-03-10', 7) ON CONFLICT (day) DO UPDATE SET n = 7`;
+      expect((await red()).map(([key, level]) => [key, level])).toEqual([['queue:all', 'orange']]);
+      // 00:30 in Georgia: the new day has its runs, and nobody has had an hour yet. At 01:30 somebody has.
+      const at = async (now: string) => { output.clearCache(); return (await output.board(new Date(now))).alarms.some((a) => a.key === 'nothing-done'); };
+      await atWork('2099-03-10T21:20:00Z', '2099-03-10T21:25:00Z');
+      expect([await at('2099-03-10T20:30:00Z'), await at('2099-03-10T21:30:00Z')]).toEqual([false, true]);
+    });
+    it('an agent whose accounts are at their limit or their share is no reason, one whose accounts are only busy is', async () => {
+      await atWork();
+      const put = async (error: string) => { await db.sql`DELETE FROM harness.jobs`; await job('refusal_read', 'refusal-reader-codex', '2099-03-10T09:00:00Z'); await job('refusal_read', 'refusal-reader-codex', '2099-03-10T09:00:00Z', { from: '2099-03-10T12:20:00Z', error: `waiting for an account: ${error}`, wrote: '2099-03-10T11:20:00Z' }); return (await red()).map(([key]) => key); };
+      expect(await put('moon-1: its share of the week is used (75% of 74%)')).toEqual([]);
+      expect(await put('moon-1: five_hour limit reached')).toEqual([]);
+      expect(await put('moon-1: busy (1/1)')).toEqual(['nothing-done']);
+    });
+    it('a worker that is gone is said once', async () => {
+      await waits(); await atWork('2099-03-10T09:30:00Z', '2099-03-10T09:40:00Z');
+      expect((await red()).map(([key, level]) => [key, level])).toEqual([['queue:all', 'red']]);
+    });
+  });
+
   it('says how many finished questions nobody could look at, once they wait for an hour', async () => {
     const item = async (stage: string, failed: string[]) => {
       const [i] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, stage) VALUES ('classic', 1, 'easy', '{}', ${stage}) RETURNING id`;

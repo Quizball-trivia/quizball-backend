@@ -508,13 +508,23 @@ describe('work that waits and does not get done', () => {
     ]);
     expect(new Set(found.map((l) => l.cause))).toEqual(new Set(['accounts']));
     const said = alarms(found, { seats: [seatView(seat({ state: 'limit', refused_at: ago(30) }), 9, now), seatView(seat({ id: 'sun-1', state: 'limit', refused_at: ago(30) }), 9, now)] });
-    expect(said.map((a) => [a.key, a.level])).toEqual([['accounts', 'orange']]);
-    expect(said[0]!.text).toContain('8 kinds of work wait: Quality Reader (1 job since 9 Mar 10:00), Day Judge (5 jobs since 10 Mar 07:00, again about 10 Mar 21:52), Refused answers');
+    // What only waits for GPT's week is not among them, and has waited a day where it is said.
+    expect(said.map((a) => [a.key, a.level])).toEqual([['accounts', 'orange'], ['gpt-week', 'orange']]);
+    expect(said[1]!.text).toBe("For more than a day: Quality Reader: 1 job waits for GPT's week since 9 Mar 10:00");
+    expect(said[0]!.text).toContain('5 kinds of work wait: Day Judge (5 jobs since 10 Mar 07:00, again about 10 Mar 21:52), Refused answers');
     expect(said[0]!.text).toContain('New questions (14 jobs since 10 Mar 11:00');
     expect(said[0]!.text).toContain('The first goes on by itself about 10 Mar 18:00.');
     // The key is the same whoever waits, so it is said once.
     expect(alarms(found.slice(3))[0]!.key).toBe('accounts');
     expect(said[0]!.plain).not.toMatch(/gpt-1|cl-1|Moon/);
+  });
+
+  it('work that waits for GPT\'s week is no alarm for a day, then an orange one of its own', () => {
+    const wait = (hours: number, words: string[]) => alarms(lines([kind({ kind: 'transfer_news', oldest: ago(hours), words })])).map((x) => [x.key, x.level, x.text]);
+    expect(wait(23, put(gptUsed))).toEqual([]);
+    expect(wait(25, put(gptUsed))).toEqual([['gpt-week', 'orange', expect.stringContaining('Transfer news: 3 jobs wait for GPT\'s week since 9 Mar 15:00')]]);
+    // GPT at its limit, Claude's share, or both together: that is the alarm of the accounts, as ever.
+    for (const words of [put('gpt-1: seven_day limit reached'), put(claudeUsed), put(gptUsed, claudeUsed), [...put(gptUsed), ...put(claudeUsed)]]) expect(wait(25, words).map(([key]) => key), words.join()).toEqual(['accounts']);
   });
 
   it('is red, and still one, when a game gets nothing new because of it', () => {

@@ -188,6 +188,10 @@ export function monitorReplicas(client: () => Client | null, pool: () => Pool): 
         thread, cgroup, gcMaxMs: gc, gcTotalMs: Math.round(gcMs), majorCollections,
         heapUsedMiB: Math.round(heap.used_heap_size / 1048576),
         heapAfterMajorGcMiB,
+        // Buffers and typed arrays live outside the heap: 64 MB more of them than at their lowest since the last full
+        // clean-up and V8 starts the next one, however much room the heap has.
+        nativeMiB: Math.round(heap.external_memory / 1048576),
+        arrayBuffersMiB: Math.round(process.memoryUsage().arrayBuffers / 1048576),
         heapLimitMiB: Math.round(heap.heap_size_limit / 1048576),
         queue: sample.queue, timeouts: sample.timeouts,
       }, 'Replica latency sample');

@@ -17,6 +17,9 @@ export const word = (n: number): string => {
   return out[0]!.toUpperCase() + out.slice(1);
 };
 const names = (s: string) => ({ es: s, en: s, ka: s, tr: s });
+const SCRIPTS: Readonly<Record<string, string>> = { ka: 'აბგდევზთიკლმნოპჟრსტუფქღყშჩ', ru: 'абвгдежзийклмнопрстуфхцчшщъы', el: 'αβγδεζηθικλμνξοπρστυφχψωάέ', ar: 'ابتثجحخدذرزسشصضطظعغفقكلمنه' };
+/** A made-up name in a language's own letters, letter by letter; as it is where the language writes Latin. */
+export const inLetters = (s: string, l: string): string => (SCRIPTS[l] ? s.toLowerCase().replace(/[a-z]/g, (c) => SCRIPTS[l]![c.charCodeAt(0) - 97]!) : s);
 const COMPS = ['FIWC', 'CL', 'EURO', 'COPA', 'CLI', 'EL'] as const;
 
 export type Tier = 'easy' | 'medium' | 'hard';
@@ -42,7 +45,7 @@ export function inventedGoal(i: number, tier: Tier, over: { match?: number; scor
     aet: false,
     pens: null,
     side: 'home',
-    scorer: { name: names(`Darro ${word(scorer + 900)}`), photo: null },
+    scorer: { name: { ...names(`Darro ${word(scorer + 900)}`), ka: inLetters(`Darro ${word(scorer + 900)}`, 'ka') }, photo: null },
     penalty: false,
     scoreAfter: [1, 0],
     image: null,
@@ -80,5 +83,5 @@ export const checkedOf = (goal: InventedGoal) => ({
 });
 export const localizedOf = (goal: InventedGoal) => {
   const all = (n: Record<string, string>) => ({ ...n, ...Object.fromEntries(MORE.map((l) => [l, `${n.en} ${l}`])) });
-  return { home: all(goal.home.name), away: all(goal.away.name), scorer: all(goal.scorer.name) };
+  return { home: all(goal.home.name), away: all(goal.away.name), scorer: { ...goal.scorer.name, ...Object.fromEntries(MORE.map((l) => [l, inLetters(`${goal.scorer.name.en} ${l}`, l)])) } };
 };

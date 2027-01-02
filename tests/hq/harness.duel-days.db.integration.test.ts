@@ -15,6 +15,7 @@ const { roomRepo } = await import('../../src/modules/room/room.repo.js');
 const { SHELVES } = await import('../../src/modules/harness/harness.game-shelves.js');
 const { seenNow } = await import('../../src/modules/harness/harness.days.judge.js');
 const { qualityReader } = await import('../../src/modules/harness/harness.quality.js');
+const { inLetters, inventedGoal } = await import('./minuto-hq.fixtures.js');
 const { LANGS } = await import('../../src/modules/harness/harness.days.facts.js');
 
 // Invented footballers only: this repository is public.
@@ -34,6 +35,8 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     await db.sql`DELETE FROM duel_pool`;
     await db.sql`DELETE FROM pistas_days`;
     await db.sql`DELETE FROM buscaminas_days`;
+    await db.sql`DELETE FROM minuto_days`;
+    await db.sql`DELETE FROM ultimo_days`;
     await db.sql`DELETE FROM harness.past_days`;
     await db.sql`DELETE FROM harness.day_rounds WHERE game = 'pistas'`;
     await db.sql`DELETE FROM harness.quality_readings WHERE game IN ('duels', 'pistas', 'buscaminas')`;
@@ -54,6 +57,63 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
   const pool = async () => (await db.sql<Array<{ id: string; enabled: boolean; day_part: string | null; held: string | null }>>`SELECT game || ':' || item_id AS id, enabled, day_part, held FROM duel_pool ORDER BY 1`)
     .map((r) => [r.id, r.day_part, r.held, r.enabled]);
   const shown = async (id: string) => (await SHELVES.duel.items('duels', { page: 0, ids: [id] })).items[0]!;
+
+  it('brings an old goal in with the Georgian name of its scorer, and holds one whose name nobody knows', async () => {
+    const [id, version] = ['11111111-2222-4333-8444-555555555555', '22222222-2222-4333-8444-555555555555'];
+    const goal = (i: number, photo: string | null = null) => {
+      const g = inventedGoal(i, 'easy');
+      const full = (n: Record<string, string>) => ({ ...Object.fromEntries(LANGS.map((l) => [l, inLetters(n.en!, l)])), ...n });
+      return { ...g, home: { ...g.home, name: full(g.home.name) }, away: { ...g.away, name: full(g.away.name) }, scorer: { photo, name: { ...full(g.scorer.name), ka: g.scorer.name.en } } };
+    };
+    const old = [goal(1), goal(2, `football-grid/v1/players/${id}.webp`), goal(3)];
+    const twin = inventedGoal(50, 'easy', { scorer: 1 });
+    const ours = (work: (tx: postgres.TransactionSql) => Promise<unknown>) => db.sql.begin(async (tx) => { await tx`SET LOCAL session_replication_role = replica`; await work(tx); });
+    const gone = (tx: postgres.TransactionSql) => tx`DELETE FROM football_grid_judge_players WHERE judge_version_id = ${version}`.then(() => tx`DELETE FROM football_grid_judge_versions WHERE id = ${version}`);
+    await ours(async (tx) => {
+      await gone(tx);
+      await tx`INSERT INTO football_grid_judge_versions (id, label, status, ready_at) VALUES (${version}, 'invented-names', 'active', now())`;
+      await tx`INSERT INTO football_grid_judge_players (judge_version_id, football_player_id, name_en, name_ka) VALUES (${version}, ${id}, 'Darro Two', 'დარო ორი')`;
+    });
+    try {
+      await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('minuto', ${twin.id}, 'easy', ${twin.fingerprint}, ${db.sql.json(twin as never)}, true)`;
+      await db.sql`INSERT INTO minuto_days (day, number, content_version, goals) VALUES ('2026-11-23', 1, 1, ${db.sql.json(old as never)})`;
+      expect(await duelDays.bringIn(TODAY)).toBe(3);
+      const came = await db.sql<Array<{ item_id: string; ka: string; held: string | null }>>`SELECT item_id, payload -> 'scorer' -> 'name' ->> 'ka' AS ka, held FROM duel_pool WHERE day_part IS NOT NULL`;
+      expect(new Map(came.map((r) => [r.item_id, [r.ka, r.held]]))).toEqual(new Map([[old[0]!.id, [twin.scorer.name.ka, null]], [old[1]!.id, ['დარო ორი', null]], [old[2]!.id, [old[2]!.scorer.name.en, 'language']]]));
+      // A name mended in the copy by hand is still there when the day is copied again.
+      await db.sql`UPDATE duel_pool SET payload = jsonb_set(payload, '{scorer,name,ka}', '"დარო სამი"') WHERE item_id = ${old[2]!.id}`;
+      await db.sql`UPDATE minuto_days SET content_version = 2 WHERE day = '2026-11-23'`;
+      await duelDays.bringIn(TODAY);
+      expect((await db.sql`SELECT payload -> 'scorer' -> 'name' ->> 'ka' AS ka, held FROM duel_pool WHERE item_id = ${old[2]!.id}`)[0]).toEqual({ ka: 'დარო სამი', held: null });
+      const [day] = await db.sql<Array<{ goals: unknown }>>`SELECT goals FROM minuto_days WHERE day = '2026-11-23'`;
+      expect(day!.goals).toEqual(JSON.parse(JSON.stringify(old)));
+    } finally { await ours(gone); }
+  });
+
+  it('brings an old list in with its footballers in Georgian letters, and keeps a name mended in the copy', async () => {
+    const version = '22222222-2222-4333-8444-555555555555';
+    const men = ['Berko Tarn', 'Kelvo Umbrio', 'Dorvo Lent', 'Mirko Vane', 'Talvo Rusk', 'Zarko Pell', 'Arvo Quint', 'Selmo Brode'];
+    const list = { id: 'men', difficulty: 'easy', title: name('Invented men'), hint: name('None of them is real'), answers: men.map((en, i) => ({ id: `a${i}`, display: name(en), aliases: [] })) };
+    const ours = (work: (tx: postgres.TransactionSql) => Promise<unknown>) => db.sql.begin(async (tx) => { await tx`SET LOCAL session_replication_role = replica`; await work(tx); });
+    const gone = (tx: postgres.TransactionSql) => tx`DELETE FROM football_grid_judge_players WHERE judge_version_id = ${version}`.then(() => tx`DELETE FROM football_grid_judge_versions WHERE id = ${version}`);
+    await ours(async (tx) => {
+      await gone(tx);
+      await tx`INSERT INTO football_grid_judge_versions (id, label, status, ready_at) VALUES (${version}, 'invented-names', 'active', now())`;
+      for (const [i, en] of men.slice(0, 7).entries()) await tx`INSERT INTO football_grid_judge_players (judge_version_id, football_player_id, name_en, name_ka) VALUES (${version}, ${`11111111-2222-4333-8444-55555555555${i}`}, ${en}, ${inLetters(en, 'ka')})`;
+    });
+    const shown = async () => (await db.sql<Array<{ ka: string }>>`SELECT a -> 'display' ->> 'ka' AS ka FROM duel_pool, jsonb_array_elements(payload -> 'answers') a WHERE day_part IS NOT NULL`).map((r) => r.ka);
+    try {
+      await db.sql`INSERT INTO ultimo_days (day, number, content_version, categories) VALUES ('2026-11-23', 1, 1, ${db.sql.json([list] as never)})`;
+      expect(await duelDays.bringIn(TODAY)).toBe(1);
+      expect(await shown()).toEqual([...men.slice(0, 7).map((m) => inLetters(m, 'ka')), 'Selmo Brode']);
+      await db.sql`UPDATE duel_pool SET payload = jsonb_set(payload, '{answers,7,display,ka}', '"სელმო ბროდე"') WHERE item_id = 'men'`;
+      await db.sql`UPDATE ultimo_days SET content_version = 2`;
+      await duelDays.bringIn(TODAY);
+      expect((await shown())[7]).toBe('სელმო ბროდე');
+      const [day] = await db.sql<Array<{ categories: unknown }>>`SELECT categories FROM ultimo_days`;
+      expect(day!.categories).toEqual([list]);
+    } finally { await ours(gone); }
+  });
 
   it('only days played more than a month ago, each once, and a footballer once', async () => {
     await pistasDay('2026-11-23', 1, ['Berko Tarn', 'Kelvo Umbrio']);

@@ -1,5 +1,6 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import { sql } from '../../db/index.js';
+import { boardId, isBoardId } from '../football-grid/football-grid-board-id.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { switchesOf } from '../daily/daily.countries.settings.js';
 import { DAYS_LOCK } from './harness.days.out.js';
@@ -147,7 +148,7 @@ export async function countriesOn(tx: Db, hold = true): Promise<Array<{ market: 
 /** How many more boards of each theme may become a day, the world's or the country's, with enough left for online play. */
 export async function roomOf(tx: Db, themes: readonly string[]): Promise<Map<string, number>> {
   const rows = await tx<Array<{ theme: string; all: number; used: number }>>`
-    SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g LEFT JOIN football_grid_boards o ON g.checksum IS NULL AND o.id::text = g.board_id WHERE coalesce(g.checksum, o.canonical_checksum) = b.canonical_checksum))::int AS used
+    SELECT b.theme, count(DISTINCT b.canonical_checksum)::int AS all, count(DISTINCT b.canonical_checksum) FILTER (WHERE EXISTS (SELECT 1 FROM grid_daily_boards g LEFT JOIN football_grid_boards o ON g.checksum IS NULL AND o.id = ${boardId(tx, tx`g.board_id`)} WHERE coalesce(g.checksum, o.canonical_checksum) = b.canonical_checksum))::int AS used
       FROM football_grid_boards b JOIN football_grid_content_releases r ON r.id = b.release_id AND r.status = 'published' WHERE b.theme = ANY(${tx.array([...themes])}::text[]) AND ${DEALABLE(tx)} AND ${NOT_OFF(tx)} GROUP BY 1`;
   return new Map(rows.map((r) => [r.theme, daysOfBoards(r.all, r.used)]));
 }
@@ -172,7 +173,7 @@ export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }:
            -- A day stored before days kept the board's checksum: the same content under a newer board id is still used.
            AND NOT EXISTS (
              SELECT 1 FROM grid_daily_boards g
-               JOIN football_grid_boards ob ON ob.id::text = g.board_id
+               JOIN football_grid_boards ob ON ob.id = ${boardId(tx, tx`g.board_id`)}
               WHERE g.checksum IS NULL AND ob.canonical_checksum = b.canonical_checksum
            )
            AND NOT EXISTS (
@@ -188,14 +189,78 @@ export function boardsLeft(tx: Db, { theme, minScore, limit, dealable = false }:
      LIMIT ${limit}`;
 }
 
-/** Gives each of these days a board of one theme, as long as there are boards. Returns the days that got one. */
+/** A day and the six clues of its board, as players read them. */
+export interface ShownClues { day: string; clues: readonly string[] }
+/** So many clues at most are the same as on either of the two boards before, and the two after. */
+const MOST_SHARED = 3;
+const NEIGHBOURS = 2;
+/** In any so many days no clue stands on more than a third of the boards, from so many boards on: of two or three a third says nothing. */
+const WINDOW = 30;
+const THIRD_FROM = 6;
+/** Pure: whether a board with these clues goes between the days that have one already. */
+export function variedEnough(day: string, clues: readonly string[], shown: readonly ShownClues[]): boolean {
+  const own = new Set(clues);
+  const others = shown.filter((s) => s.day !== day).sort((a, b) => (a.day < b.day ? -1 : 1));
+  const near = [...others.filter((s) => s.day < day).slice(-NEIGHBOURS), ...others.filter((s) => s.day > day).slice(0, NEIGHBOURS)];
+  if (near.some((s) => new Set(s.clues.filter((c) => own.has(c))).size > MOST_SHARED)) return false;
+  // Every span it stands in that ends with a day that has a board: the days after the last one are not known yet.
+  const ends = [day, ...others.map((s) => s.day).filter((d) => d > day && d < addDays(day, WINDOW))];
+  return ends.every((end) => {
+    const inside = others.filter((s) => s.day <= end && s.day > addDays(end, -WINDOW));
+    const boards = inside.length + 1;
+    if (boards < THIRD_FROM) return true;
+    const most = Math.ceil(boards / 3);
+    return [...own].every((c) => inside.filter((s) => s.clues.includes(c)).length + 1 <= most);
+  });
+}
+/** Pure: of the boards that go there the one whose clues were seen least in those days; `boards` in the order they are wanted, and the first of equals wins. */
+export function mostDifferent<T extends { clues: readonly string[] }>(day: string, boards: readonly T[], shown: readonly ShownClues[]): T | undefined {
+  const seen = new Map<string, number>();
+  for (const s of shown) if (s.day > addDays(day, -WINDOW) && s.day < addDays(day, WINDOW)) for (const c of s.clues) seen.set(c, (seen.get(c) ?? 0) + 1);
+  const often = (b: T) => b.clues.reduce((n, c) => n + (seen.get(c) ?? 0), 0);
+  let best: { board: T; often: number } | undefined;
+  for (const board of boards) {
+    const n = often(board);
+    if ((!best || n < best.often) && variedEnough(day, board.clues, shown)) best = { board, often: n };
+  }
+  return best?.board;
+}
+/** Stored days whose board is no board's id: they are left out everywhere, and said once a day, for only a person can put them right. */
+export async function sayBadBoards(): Promise<void> {
+  const bad = await sql<Array<{ where: string }>>`
+    SELECT concat_ws(' ', nullif(upper(market), ''), day::text) AS where FROM grid_daily_boards WHERE day >= current_date - 1 AND ${boardId(sql, sql`board_id`)} IS NULL ORDER BY day, market LIMIT 20`;
+  if (bad.length === 0) return;
+  const message = `${GRID_DAILY.label}: these days name no board and are left out: ${bad.map((b) => b.where).join(', ')}`;
+  await sql`INSERT INTO harness.events (type, level, message) SELECT 'day_build', 'warn', ${message} WHERE NOT EXISTS (
+    SELECT 1 FROM harness.events WHERE type = 'day_build' AND message = ${message} AND created_at > now() - interval '24 hours')`;
+}
+
+/** The clues of these boards, by board. */
+export async function cluesOf(tx: Db, ids: readonly string[]): Promise<Map<string, string[]>> {
+  const rows = await tx<Array<{ id: string; clues: string[] }>>`
+    SELECT b.id, array_agg(c.label_en) AS clues FROM football_grid_boards b JOIN football_grid_criteria c ON c.id = ANY(b.row_criteria || b.column_criteria)
+     WHERE b.id = ANY(${tx.array(ids.filter(isBoardId))}::uuid[]) GROUP BY b.id`;
+  return new Map(rows.map((r) => [r.id, r.clues]));
+}
+
+/** The best-known boards the world's days are picked from, beside as many as there are days. */
+const WORLD_CHOICE = 60;
+/** Gives each of these days a board of one theme, as long as there are boards: another one than the days around it where that can be had. Returns the days that got one. */
 async function reserveBoards(tx: Db, token: string, theme: string, minScore: number, days: readonly string[]): Promise<string[]> {
   if (days.length === 0) return [];
-  const boards = await boardsLeft(tx, { theme, minScore, limit: days.length });
+  const pool = await boardsLeft(tx, { theme, minScore, limit: days.length + WORLD_CHOICE });
+  const stored = await tx<Array<{ day: string; id: string }>>`SELECT day::text AS day, board->>'boardId' AS id FROM grid_daily_days WHERE day BETWEEN ${addDays(days[0]!, -WINDOW)}::date AND ${addDays(days.at(-1)!, WINDOW)}::date`;
+  const clues = await cluesOf(tx, [...pool.map((b) => b.id), ...stored.map((s) => s.id)]);
+  const shown: ShownClues[] = stored.map((s) => ({ day: s.day, clues: clues.get(s.id) ?? [] }));
+  const left = pool.map((b) => ({ ...b, clues: clues.get(b.id) ?? [] }));
   const reserved: string[] = [];
   // The nearest days first: when the pool runs short, it is the far days that wait.
-  for (const [i, board] of boards.entries()) {
-    const day = days[i]!;
+  for (const day of days) {
+    // Everybody's day is never empty: when no board is different enough, the best-known one.
+    const board = left.find((b) => variedEnough(day, b.clues, shown)) ?? left[0];
+    if (!board) break;
+    left.splice(left.indexOf(board), 1);
+    shown.push({ day, clues: board.clues });
     const out = await tx<Array<{ day: string }>>`
       INSERT INTO grid_daily_days (day, number, content_version, board)
       VALUES (${day}::date, ${gridDailyCalendar.dayNumber(day)}, ${randomInt(1, 2 ** 32)},
@@ -253,7 +318,7 @@ async function settle(token: string, now: Date): Promise<{ published: string[]; 
     // (not playable) and nothing is published after an owner read "off".
     if ((await policy(tx, 'days.grid-daily.store', true)) !== true) return { published: [], dropped: [], waiting: false };
     // Of a day `g`: somebody switched its board or the whole release off since it was reserved (a run that died can have left it days ago).
-    const off = tx`EXISTS (
+    const off = tx`(EXISTS (
            SELECT 1 FROM football_grid_boards b
              JOIN football_grid_content_quarantines q ON q.release_id = b.release_id AND (q.board_id IS NULL OR q.board_id = b.id) AND q.action = 'disable'
               AND (q.expires_at IS NULL OR q.expires_at > now())
@@ -262,7 +327,7 @@ async function settle(token: string, now: Date): Promise<{ published: string[]; 
                  WHERE newer.release_id = q.release_id AND newer.board_id IS NOT DISTINCT FROM q.board_id
                    AND newer.action = 'enable' AND (newer.created_at, newer.id) > (q.created_at, q.id)
               )
-            WHERE b.id::text = g.board->>'boardId')`;
+            WHERE b.id = ${boardId(tx, tx`g.board->>'boardId'`)}) OR ${boardId(tx, tx`g.board->>'boardId'`)} IS NULL)`;
     // Only ever a row still reserved under this run's token: a published day is never taken back, and a day
     // another run has taken over is left to it.
     const dropped = await tx<Array<{ day: string }>>`
@@ -301,6 +366,7 @@ export function gridRoundMessage(published: readonly string[], short: number, wa
 export async function buildGridDays(by: string, now: Date = new Date()): Promise<string[]> {
   // Off means off: nothing reserved, and nothing left by an earlier run is published either.
   if ((await policy(sql, 'days.grid-daily.store', false)) !== true) return [];
+  await sayBadBoards();
   await assertSeesAll();
 
   const token = randomUUID();

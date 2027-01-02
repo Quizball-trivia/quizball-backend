@@ -17,7 +17,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 10;
+export const TENABLE_JUDGE_VERSION = 11;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -93,6 +93,8 @@ const ALPHABETS = {
 const MIN_WORD = 3;
 /** A person whose whole name is this short ("Zú") is found by it, typed just so: never by an alias, a surname or a slip. */
 const SHORTEST_NAME = 2;
+/** Of the footballers only a known one is: among the little-known ones two letters are mostly initials that stand for a name. */
+const SHORTEST_MIN_FAME = 20;
 export const SUGGEST_MIN = 2;
 export const SUGGEST_MAX = 40;
 export const SUGGEST_LIMIT = 8;
@@ -271,7 +273,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
         words.add(word, i);
       }
     }
-    if (!TEAM_KINDS.has(kind) && name.length === SHORTEST_NAME && !particles.has(name)) words.add(name, i);
+    if (!TEAM_KINDS.has(kind) && name.length === SHORTEST_NAME && (kind !== 'player' || e.fame >= SHORTEST_MIN_FAME) && !particles.has(name)) words.add(name, i);
     const visible = visibleKeys(own, particles);
     // A translated full-name alias must also be discoverable by surname or
     // first name. These keys are suggestions only: typed-answer identity and

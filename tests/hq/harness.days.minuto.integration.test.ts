@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { calendar } from '../minuto/fixtures.js';
-import { candidateItem, checkedOf, inventedGoal, keyOf, localizedOf, type InventedGoal, type Tier } from './minuto-hq.fixtures.js';
+import { candidateItem, checkedOf, inLetters, inventedGoal, keyOf, localizedOf, type InventedGoal, type Tier } from './minuto-hq.fixtures.js';
 
 /**
  * The Day Builder for Minuto on real Postgres: the HQ migrations and Minuto's, invented goals only. Opt-in, and only
@@ -289,7 +289,7 @@ describe.skipIf(!ADMIN_URL)('Day Builder: Minuto on real Postgres', () => {
     // The stored goal is the candidate (its minute) with the added names.
     const stored = days[0]!.goals[0]!;
     expect(stored.minute).toEqual(byKey.get(keyOf(stored))!.minute);
-    expect((stored.scorer.name as Record<string, string>).ru).toBe(`${stored.scorer.name.en} ru`);
+    expect((stored.scorer.name as Record<string, string>).ru).toBe(inLetters(`${stored.scorer.name.en} ru`, 'ru'));
     const ledger = await db.sql`SELECT count(*)::int AS n FROM minuto_content_ledger WHERE side = 'day' AND day > '2026-12-12'`;
     expect(ledger[0]!.n).toBe(20);
   });

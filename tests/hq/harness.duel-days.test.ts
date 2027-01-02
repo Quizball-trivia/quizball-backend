@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { LANGS } from '../../src/modules/harness/harness.days.facts.js';
-import { inEveryLanguage, KnownRounds, pastRounds, roundsOfDay } from '../../src/modules/harness/harness.duel-days.js';
+import { georgianNames, inEveryLanguage, inGeorgian, KnownRounds, pastRounds, roundsOfDay } from '../../src/modules/harness/harness.duel-days.js';
 import { letIn, whoIsAsked, type Came } from '../../src/modules/harness/harness.past-days.js';
+import { inLetters, inventedGoal } from './minuto-hq.fixtures.js';
+import { matchAnswer, type UltimoCategory } from '../../src/modules/ultimo/ultimo.match.js';
 import { parsePoolFile } from '../../src/modules/duel/duel.seed.js';
 
 // Invented footballers only: this repository is public.
@@ -21,6 +23,73 @@ describe('rounds of past days for friend duels', () => {
     const rounds = roundsOfDay('buscaminas', '2026-10-03', { rounds: [mines('Alpha'), { ...mines('Beta'), id: 'r2' }] }, { r1: twelve, r2: ['c15'] }) as Array<{ id: string; ok: string[] }>;
     expect(rounds.map((r) => [r.id, r.ok.length])).toEqual([['d20261003-1', 12], ['d20261003-2', 1]]);
     expect(roundsOfDay('pistas', '2026-10-03', null, null)).toEqual([]);
+  });
+
+  it('gives an old goal the Georgian name of its scorer, and holds one whose name nobody knows', async () => {
+    const id = '11111111-2222-4333-8444-555555555555';
+    const latin = (i: number, photo: string | null = null) => {
+      const g = inventedGoal(i, 'easy');
+      const added = (n: Record<string, string>, l: string) => inLetters(n.en!, l);
+      const full = (n: Record<string, string>) => ({ ...n, ...Object.fromEntries(LANGS.filter((l) => !(l in n)).map((l) => [l, added(n, l)])) });
+      return { ...g, home: { ...g.home, name: full(g.home.name) }, away: { ...g.away, name: full(g.away.name) }, scorer: { photo, name: { ...full(g.scorer.name), ka: g.scorer.name.en } } };
+    };
+    const goals = [latin(1), latin(2, `football-grid/v1/players/${id}.webp`), latin(3)];
+    const known = { ka: new Map([[goals[0]!.scorer.name.en!, 'დარო ერთი'], [id, 'დარო ორი']]), people: new Set<string>() };
+    const mended = goals.map((g) => inGeorgian('minuto', g, known)) as typeof goals;
+    expect(mended.map((g) => g.scorer.name.ka)).toEqual(['დარო ერთი', 'დარო ორი', goals[2]!.scorer.name.en]);
+    expect(goals[0]!.scorer.name.ka).toBe(goals[0]!.scorer.name.en);
+    // His own id counts before his name, which another man may have too; a name mended in the copy before both.
+    const his = { ka: new Map([...known.ka, [goals[1]!.scorer.name.en!, 'სხვა კაცი']]), people: new Set<string>() };
+    const ka = (round: unknown) => (round as (typeof goals)[number]).scorer.name.ka;
+    expect(ka(inGeorgian('minuto', goals[1], his))).toBe('დარო ორი');
+    const here = (en: string) => ({ ...goals[1]!, scorer: { ...goals[1]!.scorer, name: { ...goals[1]!.scorer.name, en, ka: 'დარო მეორე' } } });
+    expect(ka(inGeorgian('minuto', goals[1], his, here(goals[1]!.scorer.name.en!)))).toBe('დარო მეორე');
+    expect(ka(inGeorgian('minuto', goals[1], his, here('Somebody Else')))).toBe('დარო ორი');
+    expect(ka(inGeorgian('minuto', goals[1], his, goals[1]))).toBe('დარო ორი');
+    expect((await pastRounds('minuto', [day('2026-10-04', goals)], [], new Map(), known)).map((r) => r.lacks)).toEqual([false, false, true]);
+  });
+
+  it('knows a Georgian name only where there is no doubt whose it is', () => {
+    const man = (id: string, en: string, ka: string | null) => ({ id, en, ka });
+    const ours = [
+      man('1', 'Berko Tarn', 'ბერკო ტარნი'), man('2', 'Berko Tarn', 'ბერკო ტარნი'),        // two men, one name in both
+      man('3', 'Kelvo Umbrio', 'კელვო უმბრიო'), man('4', 'Kelvo Umbrio', 'კელვო დე უმბრიო'),   // two men, written apart
+      man('5', 'Dorvo Lent', 'დორვო ლენტი როსი'), man('6', 'Mirko Vane', 'ვანე'), man('7', 'Talvo Rusk', null), man('8', 'Zarko Pell', 'Zarko პელი'),
+      man('9', 'Arvo Quint', 'არვო კვინტი'), man('10', 'Arvo Quint', 'კვინტი'),
+    ];
+    const byName = georgianNames(ours, [], true);
+    expect([...byName]).toEqual([['1', 'ბერკო ტარნი'], ['2', 'ბერკო ტარნი'], ['3', 'კელვო უმბრიო'], ['9', 'არვო კვინტი'], ['Berko Tarn', 'ბერკო ტარნი']]);
+    expect([...georgianNames(ours, [], false).keys()]).toEqual(['1', '2', '3', '9']);
+    // What other rounds show counts when they all show the same.
+    const shown = (en: string, ka: string) => ({ en, ka });
+    const both = georgianNames(ours, [shown('Kelvo Umbrio', 'კელვო უმბრიო'), shown('Mirko Vane', 'მირკო ვანე'), shown('Mirko Vane', 'მირკო ვეინი'), shown('Berko Tarn', 'ბერკო თარნი')], true);
+    expect([both.get('Kelvo Umbrio'), both.get('Mirko Vane'), both.get('Berko Tarn')]).toEqual(['კელვო უმბრიო', undefined, 'ბერკო თარნი']);
+  });
+
+  it('shows the footballers of an old list in Georgian letters and accepts all it accepted; clubs stay as they are', async () => {
+    const men = ['Berko Tarn', 'Kelvo Umbrio', 'Dorvo Lent', 'Mirko Vane', 'Talvo Rusk', 'Zarko Pell', 'Arvo Quint', 'Selmo Brode'];
+    const list = (names: readonly string[], ka: (en: string) => string = (en) => en): UltimoCategory => ({
+      id: 'men', difficulty: 'easy', title: name('Invented men'), hint: name('None of them is real'),
+      answers: names.map((en, i) => ({ id: `a${i}`, display: { ...name(en), ru: inLetters(en, 'ru'), el: inLetters(en, 'el'), ar: inLetters(en, 'ar'), ka: ka(en) }, aliases: [en.split(' ')[1]!] })),
+    }) as unknown as UltimoCategory;
+    const georgian = (en: string) => inLetters(en, 'ka');
+    const known = { ka: new Map(men.slice(0, 7).map((m) => [m, georgian(m)])), people: new Set(men.slice(0, 3)) };
+    const old = list(men, (en) => (en === 'Berko Tarn' ? 'B. Tarn' : en));
+    const mended = inGeorgian('ultimo', old, known) as UltimoCategory;
+    expect(mended.answers.map((a) => a.display.ka)).toEqual([...men.slice(0, 7).map(georgian), 'Selmo Brode']);
+    expect({ ...mended, answers: mended.answers.map((a, i) => ({ ...a, display: { ...a.display, ka: old.answers[i]!.display.ka }, aliases: a.aliases.filter((x) => x !== 'B. Tarn') })) }).toEqual(old);
+    for (const [i, a] of old.answers.entries()) for (const typed of [...Object.values(a.display), ...a.aliases, mended.answers[i]!.display.ka]) expect(matchAnswer(mended, typed, null)).toEqual({ kind: 'answer', index: i });
+    for (const typed of ['Nobody Atall', 'Berko Vane', 'Tar']) expect(matchAnswer(mended, typed, null)).toEqual(matchAnswer(old, typed, null));
+    // Two of ten names of clubs are also a footballer's: the list is one of clubs.
+    expect(inGeorgian('ultimo', old, { ...known, people: new Set(men.slice(0, 2)) })).toBe(old);
+    // A name mended in the copy stays there, whatever the list is of and whatever else is known.
+    const here = { ...old, answers: old.answers.map((a, i) => (i === 7 ? { ...a, display: { ...a.display, ka: 'სელმო' } } : a)) };
+    expect((inGeorgian('ultimo', old, { ka: new Map(), people: new Set() }, here) as UltimoCategory).answers[7]!.display.ka).toBe('სელმო');
+    // One Georgian name for two: only the first of them gets it, and the list still counts.
+    const twins = inGeorgian('ultimo', old, { ...known, ka: new Map([[men[1]!, 'კელვო'], [men[2]!, 'კელვო'], [men[3]!, 'მირკო']]) }) as UltimoCategory;
+    expect(twins.answers.slice(1, 4).map((a) => a.display.ka)).toEqual(['კელვო', 'Dorvo Lent', 'მირკო']);
+    const [came] = await pastRounds('ultimo', [day('2026-10-04', [old])], [], new Map(), known);
+    expect([(came!.payload as UltimoCategory).answers[0]!.display.ka, came!.own.a0]).toEqual([georgian('Berko Tarn'), ['Tarn']]);
   });
 
   it('says where each round comes from, which others ask the same, and whether a language is missing', async () => {

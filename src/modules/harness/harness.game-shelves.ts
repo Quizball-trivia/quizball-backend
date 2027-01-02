@@ -12,6 +12,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { orderClues } from '../pistas/pistas.content.js';
 import { contentMap, DAY_READERS, directoryOf, entityNames, pageLines, type DayReader, type DaySection } from './harness.content-map.js';
 import { daysWithWeak, judgedDay, judgeSays, turnedDown } from './harness.days.judge.js';
+import { lookNotes, looksWeak } from './harness.days.look.js';
 import { READ_GAMES, readerNotes } from './harness.days.readers.js';
 import { releasesInUse, standingOf, TOP_TEN, usedLists, type TopList } from './harness.days.top10.js';
 import { SAME_AS } from './harness.games.js';
@@ -514,8 +515,9 @@ const days: ShelfDef = {
     // The calendar matters more than this note. Limit the lookup to the upcoming dates shown by the shelf.
     const shown = rows.filter((r) => r.day >= today).map((r) => r.day);
     const weak = await daysWithWeak(game, daily.table, shown).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days hold a weak puzzle is unavailable'); return null; });
+    const looked = await looksWeak(game, shown).catch((error: unknown) => { logger.warn({ err: error, game }, 'Which days were found weak is unavailable'); return new Set<string>(); });
     const next = rows.find((r) => r.day >= today)?.day;
-    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak?.has(day) ? ['One weak puzzle'] : []), ...(!weak && day === next ? ['Which days hold a weak puzzle could not be looked up'] : [])].join(' · '));
+    const note = (day: string) => (day < today ? 'Played' : [...(day === today ? ['Today'] : []), ...(weak?.has(day) ? ['One weak puzzle'] : looked.has(day) ? ['Looks weak'] : []), ...(!weak && day === next ? ['Which days hold a weak puzzle could not be looked up'] : [])].join(' · '));
     return rows.map((r) => ({ key: r.day, name: dayText(r.day), live: 1, off: 0, fresh: r.added && new Date(r.added).getTime() > fresh ? 1 : 0, lastAt: iso(r.added), split: [], note: note(r.day) }));
   },
   items: async (game, { group }) => {
@@ -523,7 +525,7 @@ const days: ShelfDef = {
     const daily = DAILY_GAMES.find((d) => d.key === game);
     // The day itself matters more than what the judge said of it.
     const said = daily && !READ_GAMES.some((g) => g === game) ? await judgedDay(game, day.day, daily.table).catch((error: unknown) => { logger.warn({ err: error, game }, 'What the Day Judge said is unavailable'); return null; }) : new Map<number, never>();
-    const found = await readerNotes(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return null; });
+    const found = await (READ_GAMES.some((g) => g === game) ? readerNotes : lookNotes)(game, day.day).catch((error: unknown) => { logger.warn({ err: error, game }, 'What was found of this day is unavailable'); return null; });
     const unknown = !said ? 'What the Day Judge said could not be looked up' : !found ? 'What was found of this day could not be looked up' : '';
     // A board is judged as a whole; its word stands at the first group.
     return { total: day.sections.length, items: day.sections.map(sectionItem(day.day, day.storedAt)).map((item, i) => { const v = said?.get(i); const note = v ? judgeSays(v) : found?.get(i) ?? (i === 0 ? unknown : ''); return note ? { ...item, note } : item; }) };

@@ -91,7 +91,7 @@ export async function inbox() {
 /** The tables of the cost page. One that cannot be read says so and leaves the others alone. */
 export async function proofTables(): Promise<Record<string, Record<string, unknown>[]>> {
   const tables: Record<string, Record<string, unknown>[]> = {};
-  for (const [title, read] of [['Seven completed days', week], ['Alarms', alarmHistory], ['Decisions', people], ['Scripted days', scriptDays]] as const) {
+  for (const [title, read] of [['Seven completed days', week], ['Alarms', alarmHistory], ['Decisions', people], ['Scripted days', scriptDays], ['Coming days looked at', async () => (await import('./harness.days.look.js')).comingDays()]] as const) {
     try { tables[title] = [...(await read())] as Record<string, unknown>[]; }
     catch (err) { logger.warn({ err, title }, 'A proof table could not be read'); tables[title] = [{ not_read: 'Could not be read just now' }]; }
   }
@@ -146,12 +146,14 @@ export async function scriptDays() {
       WHERE type='day_build' AND created_at>now()-interval '${BUILT_WITHIN}' GROUP BY 1,2,3
     )
     SELECT v.day::text,v.game,b.at_time<=opens AS code_before_open,
-      coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].said',false) AS judge_before_open,
+      coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].said',false)
+        OR coalesce(l.updated_at<=opens AND l.state IN ('good','person'),false) AS judge_before_open,
       coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].second',false) AS second_before_open,
       EXISTS(SELECT FROM harness.replaced_days d WHERE d.game=v.game AND d.day=v.day AND d.new_version=v.content_version) AS replaced,
       j.weak AS kept_after_retries
     FROM versions v LEFT JOIN builds b ON b.game=v.game AND b.label=v.day::text AND b.version=v.content_version::text
     LEFT JOIN LATERAL (SELECT * FROM judged WHERE game=v.game AND label=v.day::text AND version=v.content_version::text ORDER BY finished_at LIMIT 1) j ON true
     LEFT JOIN harness.day_reads r ON r.game=v.game AND r.day=v.day AND r.content_version=v.content_version
+    LEFT JOIN harness.day_reads l ON l.game='look/' || v.game AND l.day=v.day AND l.content_version=v.content_version
     ORDER BY v.day DESC,v.game`), 3000);
 }

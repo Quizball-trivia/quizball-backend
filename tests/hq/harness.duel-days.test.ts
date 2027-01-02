@@ -45,6 +45,9 @@ describe('rounds of past days for friend duels', () => {
     expect(aliases(await ask())[2]).toEqual(['v2']);
     expect(aliases(await ask({ ...list({ 2: ['vespr c'] }), title: all('Other words') }))).toEqual(list({ 2: ['vespr c'] }).answers.map((a) => a.aliases));
     expect((await ask({ ...list(), title: all('Other words') }))[0]!.payload).toMatchObject({ title: all('Quill cups') });
+    // Another footballer stands in the answer's place now: what was added for the first one is not his.
+    const first = list({ 2: ['vespr c'] });
+    expect(aliases(await ask({ ...first, answers: first.answers.map((x, i) => (i === 2 ? { ...x, display: name('Orlo Brandt') } : x)) }))[2]).toEqual(['v2']);
     // A spelling that by now is another answer's name does not fit any more: the round is taken as its day has it.
     expect(aliases(await ask(list({ 2: ['Vesper d'] })))[2]).toEqual(['v2']);
     // What the day itself had and has no more was taken out by somebody, whatever the copy still says.

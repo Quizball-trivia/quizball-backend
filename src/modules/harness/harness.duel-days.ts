@@ -114,6 +114,9 @@ const valid = (game: DuelGameId, item: unknown): PoolRow | null => {
 
 interface Day { day: string; content: unknown; answers: unknown; same?: boolean; spellings?: Spellings | null }
 
+/** An answer keeps its id when another footballer takes its place, and the spellings that were added were the first one's. */
+const nameById = (game: DuelGameId, payload: unknown) =>
+  new Map(game === 'ultimo' ? ((payload as { answers?: Array<{ id: string; display?: { en?: string } }> }).answers ?? []).map((a) => [a.id, a.display?.en]) : []);
 /** The lists of accepted spellings of a round, each by whose it is: another answer in its place takes nothing over. */
 const spellings = (game: DuelGameId, payload: unknown): Array<[string, string[]]> => {
   const p = payload as { answers?: Array<{ id: string; aliases: string[] }>; answer?: { display?: { en?: string }; accepted: string[] } };
@@ -129,8 +132,10 @@ const spellings = (game: DuelGameId, payload: unknown): Array<[string, string[]]
 function withAdded(game: DuelGameId, fresh: PoolRow, here: unknown, before: Record<string, string[]> | null): PoolRow {
   if (!before) return fresh;
   const had = new Map(spellings(game, here));
+  const [was, is] = [nameById(game, here), nameById(game, fresh.payload)];
   let row = fresh;
   for (const [whose] of spellings(game, fresh.payload)) {
+    if (was.get(whose) !== is.get(whose)) continue;
     for (const text of (had.get(whose) ?? []).filter((t) => !(before[whose] ?? []).includes(t))) {
       const payload = structuredClone(row.payload);
       const list = new Map(spellings(game, payload)).get(whose)!;

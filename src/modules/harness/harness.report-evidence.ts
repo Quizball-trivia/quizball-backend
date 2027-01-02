@@ -1,5 +1,6 @@
 import type { sql } from '../../db/index.js';
 import { ConflictError } from '../../core/errors.js';
+import { DAY_READERS } from './harness.content-map.js';
 import { readWhole, type Whole } from './harness.doubts.items.js';
 
 type Db = typeof sql;
@@ -17,7 +18,9 @@ export async function reportedFacts(tx: Db, limit: number) {
     WHERE i.state = 'person' AND i.decided_by IS NULL AND c.route = 'person' AND c.closed_at IS NULL
       AND c.class IN ('fact_or_question_wrong','wrong_answer_accepted') AND c.report_id IS NOT NULL
       AND (i.shelf <> 'picks' OR c.class = 'fact_or_question_wrong')
-      AND i.shelf IN ('boards','packs','picks','room','duel','types','sky','goals')
+      AND (i.shelf IN ('boards','packs','picks','room','duel','types','sky','goals')
+        -- A day's fact is judged whether the day is over or not; only the day's own items, not a country's.
+        OR i.shelf = 'days' AND i.game = ANY(${Object.keys(DAY_READERS)}::text[]) AND i.item_id ~ '^\\d{4}-\\d{2}-\\d{2}:\\d{1,2}$')
       AND NOT EXISTS (SELECT 1 FROM harness.doubt_checks d WHERE d.report_complaint_id = c.id
         AND (d.state <> 'dropped' OR d.updated_at > now() - interval '20 hours'))
       AND (SELECT count(*) FROM harness.doubt_checks d WHERE d.report_complaint_id = c.id) < 3

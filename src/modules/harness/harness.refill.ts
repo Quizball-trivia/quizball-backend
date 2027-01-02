@@ -57,7 +57,7 @@ export const usedOn = (db: Db, day: string) => db<UsedRow[]>`
 
 /** Where the drafts of an order stand, by the last word of the line on each. One that came to nothing for no fault of its own is tried once more, so it is still on its way. (Of `harness.refill_orders o`.) */
 const stands = (db: Db) => db`CROSS JOIN LATERAL (
-  SELECT count(*)::int AS handed, (count(*) FILTER (WHERE q.status = 'published'))::int AS live,
+  SELECT count(*)::int AS handed, (count(*) FILTER (WHERE q.status = 'published' AND EXISTS (SELECT 1 FROM daily_home_items h WHERE h.question_id = q.id AND h.market = o.market AND h.out_at IS NULL)))::int AS live,
          (count(*) FILTER (WHERE q.status = 'draft' AND (d.state IS NULL OR d.state IN ('judge', 'answer', 'facts', 'write', 'read', 'ready') OR (d.state = 'dropped' AND d.drops < 2))))::int AS checking
     FROM harness.refill_items x JOIN questions q ON q.id = x.question_id
     LEFT JOIN LATERAL (SELECT t.state, (SELECT count(*) FROM harness.type_drafts a WHERE a.question_id = x.question_id AND a.state = 'dropped') AS drops FROM harness.type_drafts t WHERE t.question_id = x.question_id ORDER BY t.created_at DESC LIMIT 1) d ON true
@@ -74,7 +74,7 @@ async function closeDead(tx: Db, now: Date): Promise<void> {
      WHERE (o.state = 'open' AND o.created_at < ${now}::timestamptz - make_interval(days => ${OPEN_DAYS})) OR (o.state = 'filled' AND i.handed > 0 AND i.live = 0 AND i.checking = 0) FOR UPDATE OF o`;
   for (const o of rows) {
     const rest = o.state === 'open' || o.more > 0 ? REST.more : REST.none;
-    const reason = o.state === 'open' ? `Nobody brought any within ${OPEN_DAYS} days. Does the football database’s server run?` : `None of the ${o.handed} drafts passed the checks`;
+    const reason = o.state === 'open' ? `Nobody brought any within ${OPEN_DAYS} days. Does the football database’s server run?` : `None of the ${o.handed} drafts is in the game: the checks refused them, or somebody took them out`;
     await tx`UPDATE harness.refill_orders SET state = ${o.state === 'open' ? 'expired' : 'refused'}, reason = ${reason}, rest_days = ${rest}, closed_at = ${now} WHERE id = ${o.id}`;
     await tx`INSERT INTO harness.events (type, level, message) VALUES ('local_refill', 'info', ${`${nameOf(o)}: ${reason.replace(/[.?]?$/, (end) => end || '.')} HQ orders none for it for ${rest} days.`})`;
   }

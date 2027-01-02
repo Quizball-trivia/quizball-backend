@@ -193,6 +193,10 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       expect(card).toMatchObject({ market: 'ge', challenge_type: 'careerPath', all_passed: true, by_hand: false, proof: { sourceTitle: 'Moon records', sourceUrl: 'https://records.moonleague.org/zed' } });
       expect(card!.checks.map((c: J) => c.key).join('')).toBe('abcdefg');
       expect((await refill.shown()).lines).toMatchObject([{ game: 'careerPath', market: 'ge', ordered: 5, waiting: 0, short: 4, checking: 0, live: 1, refused: 0, ended: null, open: null }]);
+      // Taken out on the desk the question stays in the bank, and is not live for anybody.
+      await s()`UPDATE daily_home_items SET out_at = now()`;
+      expect((await refill.shown()).lines).toMatchObject([{ live: 0, refused: 1 }]);
+      await s()`UPDATE daily_home_items SET out_at = NULL`;
       // Taken out by a person: no player gets it any more, and its card goes with it.
       await dailyTypes.undo({ ids: [mine.id] }, 'Tarn');
       expect(await s()`SELECT 1 FROM daily_home_items WHERE out_at IS NULL`).toHaveLength(0);
@@ -234,8 +238,8 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       expect(await ends()).toEqual([]);
       await through(refuse);
       await refill.runDue(late()); await refill.runDue(late());
-      expect(await orders()).toMatchObject([{ state: 'refused', reason: 'None of the 2 drafts passed the checks' }]);
-      expect(await ends()).toEqual([{ message: 'Career Path in Georgia: None of the 2 drafts passed the checks. HQ orders none for it for 7 days.' }]);
+      expect(await orders()).toMatchObject([{ state: 'refused', reason: 'None of the 2 drafts is in the game: the checks refused them, or somebody took them out' }]);
+      expect(await ends()).toEqual([{ message: 'Career Path in Georgia: None of the 2 drafts is in the game: the checks refused them, or somebody took them out. HQ orders none for it for 7 days.' }]);
       expect((await refill.shown()).lines).toMatchObject([{ ordered: 5, short: 3, refused: 2, checking: 0, live: 0, waiting: 0, ended: { state: 'refused' } }]);
       for (const [days, n] of [[1, 0], [6, 0], [8, 1]] as const) { await lasts('careerPath', 'ge', 16, late(days)); expect(await refill.runDue(late(days)), String(days)).toHaveLength(n); }
       // This time there is nothing more to choose from.

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { firstOfAnother } from '../../src/modules/football-grid/football-grid-nations.js';
 import { buildFootballGridOptions, shownOnes, type FootballGridBoardPlayer } from '../../src/modules/football-grid/football-grid-options.js';
+import { footballGridBotMiss } from '../../src/modules/football-grid/football-grid-bot-miss.js';
 import { judgedSampleCandidates } from '../../src/modules/football-grid/football-grid.repo.js';
 
 // Invented footballers only: this repository is public.
@@ -34,6 +35,19 @@ describe('a footballer who is first of all another country\u2019s', () => {
       expect(options).toHaveLength(4);
       expect(options.map((o) => o.playerId)).not.toContain(hidden);
     }
+  });
+  it('is never offered as a wrong option where he is right, although he stands in the squares beside it', () => {
+    const beside = new Map(players);
+    for (const cell of [1, 2, 3, 6]) beside.set(cell, [{ ...man(0, 0), cellIndex: cell }, ...players.get(cell)!]);
+    const offered = (cellIndex: number) => Array.from({ length: 300 }, (_, seed) => buildFootballGridOptions({ players: beside, cellIndex, usedPlayerIds: new Set(), seed: `s${seed}`, secret: 'x' })!).filter((options) => options.some((o) => o.playerId === hidden)).length;
+    expect(offered(0)).toBe(0);
+    // He would be offered there: where he is wrong (square 4 lies beside 1 and 3) he is an ordinary wrong option.
+    expect(offered(4)).toBeGreaterThan(0);
+  });
+  it('is no wrong answer of the computer player there either', () => {
+    const beside = new Map(players);
+    beside.set(1, [{ ...man(0, 0), cellIndex: 1 }]);
+    for (let i = 0; i < 50; i += 1) expect(JSON.stringify(footballGridBotMiss({ cellIndex: 0, boardPlayers: beside, claims: [], unit: i / 50 }))).not.toContain('Quill 0 0');
   });
   it('still is where the square has nobody else', () => {
     expect(shownOnes([man(0, 0, true), man(0, 1, true)])).toHaveLength(2);

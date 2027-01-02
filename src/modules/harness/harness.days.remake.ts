@@ -365,7 +365,7 @@ export async function undoPlan(game: RemadeGame, id: string, write: boolean, now
         const held = (await heldDays(tx, game, [o.day], items)).get(o.day);
         const gone = game === 'card-detective' && (await givenAway(tx, o.id, o.day, o.content)) ? 'one of its old cards was given to another day since' : undefined;
         const raced = game === 'football-race' && (await takenByCountries(tx)).includes(foursomeKey((o.content as { racers: string[] }).racers)) ? 'a country has raced its old four since, and their answers are public once that day is over: it stays as it is' : undefined;
-        const given = maker?.countries && (await maker.spoilt?.(tx, [{ day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content }]))?.has(o.day) ? 'a country had something of its old self since, and its answers are public once that day is over: it stays as it is' : undefined;
+        const given = maker?.countries && (await maker.spoilt?.(tx, [{ day: o.day, number: o.number, contentVersion: Number(o.version), content: o.content }]))?.has(o.day) ? 'something of its old self was shown in a country since, or does not count any more: it stays as it is' : undefined;
         const stop = held ?? gone ?? raced ?? given ?? (own?.back && here ? await own.back(tx, here.content, o.content) : null) ?? ((await maker?.strays?.(tx, o.day)) ? STRAYED : null) ?? (await hooks.guard?.(tx)) ?? (await played(tx, game, o.day));
         if (stop) return { day: o.day, done: false, why: stop };
         if (!write) return { day: o.day, done: true, why: 'its old self is back' };

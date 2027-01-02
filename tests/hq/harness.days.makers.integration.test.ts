@@ -329,6 +329,54 @@ describe.skipIf(!url)('daily makers on real Postgres', { timeout: 60_000 }, () =
       expect(accepted.some((ids) => ids.includes(both[1]!))).toBe(false);
     });
 
+    it('leaves out who has no official match, by any of his ids, in new days and in the stored ones; without the checked list nothing changes', async () => {
+      const { officialReady } = await import('../../src/modules/room/games/shared-player/official.js');
+      const { answerAdds } = await import('../../src/modules/harness/harness.answer-adds.js');
+      const policy = (key: string, value: unknown) => db.sql`INSERT INTO harness.policies (key, value, note) VALUES (${key}, ${db.sql.json(value as never)}, '') ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+      const make = () => SHARED_PLAYER.rows(db.sql as never, ['2027-03-04', '2027-03-05'], '2027-03-01');
+      try {
+        await storeUniverse(db.sql, u);
+        await storeCareers(db.sql, u, []);
+        const rows = await make();
+        const before = await held(SHARED_PLAYER, rows);
+        const first = sharedPlayerPackSchema.parse(rows[0]!.content);
+        const pair = first.pairs[0]!;
+        // The last of the list: nobody is shown his name, he is only accepted.
+        const man = pair.accepted.at(-1)!;
+        await policy('days.shared-player.official', true);
+        expect(await officialReady(db.sql as never)).toBe(false);
+        expect(await held(SHARED_PLAYER, rows)).toEqual(before);
+        await policy('shared-player.appearances', { out: [], women: [] });
+        expect(await officialReady(db.sql as never)).toBe(true);
+        expect(await held(SHARED_PLAYER, rows)).toEqual(before);
+
+        // The audit knew him by another id.
+        await db.sql`INSERT INTO footballer_same_man (version, pid, same_as) VALUES (1, 'wd:Q-moon', ${man})`;
+        await policy('shared-player.appearances', { out: [{ club: pair.a.key, ids: ['wd:Q-moon'], reason: 'friendly' }], women: [] });
+        const wrong = (await held(SHARED_PLAYER, rows)).wrong;
+        expect(wrong.get(rows[0]!.day)).toEqual(expect.arrayContaining([expect.stringContaining('no official first-team match is known')]));
+        // A woman is called wrong at any club.
+        await policy('shared-player.appearances', { out: [], women: [man] });
+        expect((await held(SHARED_PLAYER, rows)).wrong.get(rows[0]!.day)).toEqual(expect.arrayContaining([expect.stringContaining('women’s sides do not count')]));
+        await policy('shared-player.appearances', { out: [{ club: pair.a.key, ids: ['wd:Q-moon'], reason: 'friendly' }], women: [] });
+        // The others of one addition still get in.
+        const added = ['wd:Q-sun', man];
+        const without = { ...first, pairs: first.pairs.map((p) => (p === pair ? { ...p, accepted: p.accepted.slice(0, -1) } : p)) };
+        await db.sql`INSERT INTO shared_player_days (day, number, content_version, pairs) VALUES (${rows[0]!.day}, ${rows[0]!.number}, 7, ${db.sql.json(without as never)})`;
+        vi.useFakeTimers({ toFake: ['Date'], now: NOW });
+        expect(await db.sql.begin((tx) => answerAdds.write(tx as never, { table: 'shared_player_days', key: rows[0]!.day, at: pair.id, added }, 'add'))).toEqual(['wd:Q-sun']);
+
+        await db.sql`DELETE FROM shared_player_days WHERE day = ${rows[0]!.day}`;
+        const made = (await make()).flatMap((r) => sharedPlayerPackSchema.parse(r.content).pairs);
+        expect(made.length).toBeGreaterThan(0);
+        expect(made.filter((p) => [p.a.key, p.b.key].includes(pair.a.key) && p.accepted.includes(man))).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+        await db.sql`DELETE FROM footballer_same_man WHERE pid = 'wd:Q-moon'`;
+        await db.sql`DELETE FROM harness.policies WHERE key IN ('days.shared-player.official', 'shared-player.appearances')`;
+      }
+    });
+
     it('sees a name shown for a club he never played for, once that was corrected', async () => {
       await storeUniverse(db.sql, u);
       await storeCareers(db.sql, u, []);

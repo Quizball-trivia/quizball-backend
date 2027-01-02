@@ -472,6 +472,9 @@ export const harnessService = {
     if (key === 'classic.kick_off.on' && parsed.data === true && !(await harnessRepo.classicBar())) {
       throw new ValidationError('The writing rules in use do not hold the editors\u2019 quality rules yet, so nothing written would get into Kick Off. Put the new rules in use first.', { field: 'value' });
     }
+    if (key === 'days.shared-player.official' && parsed.data === true && !(await harnessRepo.officialReady())) {
+      throw new ValidationError('What the career audit checked (shared-player.appearances) is not stored here yet, so the switch would do nothing. Load it first.', { field: 'value' });
+    }
     if (key === 'classic.second_reader.on' && parsed.data === true) {
       const why = await secondReaderRepo.enable();
       if (why) throw new ValidationError(why, { field: 'value' });

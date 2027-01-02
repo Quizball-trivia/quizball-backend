@@ -61,6 +61,7 @@ export const EDITABLE_POLICIES = {
   'days.card-detective.judge': z.boolean(),
   'days.shared-player.ahead': z.number().int().min(0).max(90),
   'days.shared-player.store': z.boolean(),
+  'days.shared-player.official': z.boolean(),
   'days.shared-player.judge': z.boolean(),
   'days.dato-falso.ahead': z.number().int().min(0).max(90),
   'days.dato-falso.store': z.boolean(),

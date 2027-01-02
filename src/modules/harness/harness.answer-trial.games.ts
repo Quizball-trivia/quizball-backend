@@ -162,7 +162,7 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
       ask: [category.title.en, category.note?.en, `The number is in ${UNIT[category.unit] ?? category.unit}, counted up to ${category.asOf}. A right answer is a footballer whose number is 1 or more.`].filter(Boolean).join('\n'),
       async judge(typed) {
         const said = readDart(board, new Set(), D501.start, typed, null);
-        const counted = (r: typeof said) => plain(r.value !== null, nameOf(r.eid), r.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${r.value}.`);
+        const counted = (r: Extract<typeof said, { free: false }>) => plain(r.value !== null, nameOf(r.eid), r.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${r.value}.`);
         if (!said.free) return counted(said);
         if (said.verdict === 'uncovered') return { verdict: 'no_data', means: nameOf(said.eid), note: 'We have no complete numbers for him, so the game says it has no data. No dart is lost.' };
         await prepareBoardFully(directory, board.entries, () => [...board.entries.keys()]);

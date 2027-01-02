@@ -324,6 +324,17 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
       trial.games = [sky({ [`${day(1)}:0`]: 'G' })];
       expect(await turn()).toBeNull();
     });
+    it('is first in the morning, though it was the last the evening before, and takes the day that begins at 07:00', async () => {
+      const one = { ...bankGame(), id: 'who-am-i' };
+      trial.games = [one, sky({ [`${day(0)}:0`]: 'Begun', [`${day(1)}:0`]: 'A' }), bankGame()];
+      const yesterday = new Date(NOW.getTime() - 20 * 3_600_000);
+      await db.sql`INSERT INTO harness.answer_hunts (game, step, questions, created_at) VALUES ('sky-shot', 'done', '[{"id":"x","title":"x"}]', ${yesterday}), ('who-am-i', 'done', '[{"id":"x","title":"x"}]', ${new Date(yesterday.getTime() - 3_600_000)})`;
+      expect(await turn()).toEqual(['A']);
+      // 03:00 in Georgia: the same date's game has not begun.
+      await db.sql`DELETE FROM harness.answer_hunts`; await db.sql`DELETE FROM harness.jobs WHERE kind = 'answer_hunt'`;
+      await answerTester.runDue(new Date(NOW.getTime() - 7 * 3_600_000));
+      expect(((await waiting())[0]!.input.questions as Array<{ ask: string }>).map((q) => q.ask)).toEqual(['Begun', 'A']);
+    });
     it('says two days before which questions nobody tried', async () => {
       const { untriedSkyDays } = await import('../../src/modules/harness/harness.sky-untried.js');
       const days = [1, 2, 3].map(day);
@@ -336,6 +347,9 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
         // One is still being checked, the other place held another question when it was tried.
         await tried('check', [`${days[1]}:0`, 'C']); await tried('done', [`${days[1]}:1`, 'Older']);
         expect(await untriedSkyDays(db.sql as never, NOW)).toEqual([{ day: days[1], untried: 2, of: 2 }]);
+        // Still said in the night before it begins.
+        await tried('failed', [`${days[0]}:0`, 'A']); await db.sql`UPDATE harness.answer_hunts SET step = 'failed' WHERE step = 'done'`;
+        expect((await untriedSkyDays(db.sql as never, new Date(NOW.getTime() + 17 * 3_600_000))).map((d) => d.day)).toContain(days[0]);
       } finally { await db.sql`DELETE FROM sky_shot_days WHERE day = ANY(${days}::date[])`; }
     });
   });

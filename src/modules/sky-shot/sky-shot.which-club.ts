@@ -14,15 +14,23 @@ const WELL_KNOWN = 60;
  * A word of a listed club's name that does not say which club is meant: a town, "United", "Real". It is no wrong answer,
  * and no model is asked: it would read it as the best known club with that word and call it wrong. The player is asked for the
  * full name. Never while the clubs are not loaded: then nobody can tell.
+ *
+ * `read`: whom a stored "no" was said of. A "no" about a fact stands: one where the text means one clear club, which is not
+ * an answer here.
  */
-export function asksWhichClub(prompt: Pick<SkyShotPrompt, 'kind' | 'answers'>, matcher: Pick<Matcher, 'holding'>, typed: string): boolean {
+export function asksWhichClub(prompt: Pick<SkyShotPrompt, 'kind' | 'answers'>, matcher: Pick<Matcher, 'holding'>, typed: string, read?: string | null): boolean {
   if (prompt.kind !== 'club') return false;
   const clubs = clubNames();
   const words = teamWords(typed).length;
-  if (!clubs?.whole || !tellsTeam(teamWords(typed)) || countryKeys().has(compact(normalizeAnswer(typed))) || clubs.whole(typed, WELL_KNOWN)) return false;
+  if (!clubs?.whole || !clubs.sharing || !tellsTeam(teamWords(typed)) || countryKeys().has(compact(normalizeAnswer(typed)))) return false;
+  // One clear club: its whole name, or what only one well known club is called while no other one has the word in its name.
+  const called = [...new Set(clubs.all(typed))].filter((eid) => (clubs.fame?.(eid) ?? 0) >= WELL_KNOWN);
+  if (clubs.whole(typed, WELL_KNOWN) || (called.length === 1 && clubs.sharing(typed, WELL_KNOWN).every((eid) => eid === called[0]))) return false;
+  // The same in letters our list of clubs lacks: the check wrote the whole name of a well known club for it, and no longer one.
+  if (read && teamWords(read).length <= words && clubs.whole(read, WELL_KNOWN)) return false;
   const holding = matcher.holding(typed);
-  // "Freiberg" is all of "SC Freiberg", and "West Hamlin" what everybody calls a big club of the list: the judge knows them.
+  // "Freiberg" is all of "SC Freiberg": the judge knows it.
   if (holding.length === 0 || holding.some(({ text }) => teamWords(text).length <= words)) return false;
-  const called = new Set(clubs.all(typed).filter((eid) => (clubs.fame?.(eid) ?? 0) >= WELL_KNOWN));
-  return called.size === 0 || ![...new Set(holding.map(({ index }) => index))].some((index) => clubs.of(prompt.answers[index]!.name.en ?? '').some((eid) => called.has(eid)));
+  // And "West Hamlin" is what everybody calls that one big club of the list, though another has the word too.
+  return !(called.length === 1 && [...new Set(holding.map(({ index }) => index))].some((index) => clubs.of(prompt.answers[index]!.name.en ?? '').includes(called[0]!)));
 }

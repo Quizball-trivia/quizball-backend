@@ -293,7 +293,7 @@ const skyShot = stored<SkyItem, SkyDay>({
         const [row] = await sql<StoredJudgement[]>`SELECT fits, unsure, name, tier, answer_id AS "answerId", review = 'pending' AS pending FROM sky_shot_judgements WHERE question_id = ${prompt.id} AND key = ${answerKey(typed)}`;
         const said = knownVerdict(prompt, matcher, typed, row ?? null);
         if (said?.fits && said.answer !== null && !row?.fits) return listed(said.answer);
-        if (!said?.fits && row?.pending !== false && asksWhichClub(prompt, matcher, typed)) return WHICH_CLUB;
+        if (!said?.fits && row?.pending !== false && asksWhichClub(prompt, matcher, typed, row?.name)) return WHICH_CLUB;
         if (said) return plain(said.fits, row!.name, said.fits ? 'It was checked before and counts.' : 'It was checked before and does not count.');
         const live = checksEnabled();
         const slip = live ? null : matcher.find(typed);

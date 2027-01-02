@@ -1010,6 +1010,8 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const bare = new Map<string, string[]>();
   const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
+  // The names of the well known ones, word by word, for `sharing`.
+  const famous: Array<[string, string]> = [];
   let read = 0;
   for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
     for (const { eid, name, known, aliases: others } of side?.entities?.() ?? []) {
@@ -1018,6 +1020,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           if (++read % NAMES_A_STEP === 0) yield;
           if (map === names) scripts.add(scriptOf(form));
           const key = map === names ? nameKey(form) : aliasKey(form);
+          if ((directory.entity(eid)?.fame ?? 0) >= DOMINANT_MIN_FAME) famous.push([eid, ` ${teamWords(form).join(' ')} `]);
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
           else if (!held.includes(eid)) held.push(eid);
@@ -1051,6 +1054,10 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     named,
     fame,
     whole: (text, leastFame) => { const typed = teamWords(text).length; return [...(names.get(nameKey(text)) ?? []), ...known(text)].some((eid) => fame(eid) >= leastFame && spoken(eid) <= typed); },
+    sharing: (text, leastFame) => {
+      const words = teamWords(text).join(' ');
+      return words ? [...new Set(famous.filter(([eid, form]) => form.includes(` ${words} `) && fame(eid) >= leastFame).map(([eid]) => eid))] : [];
+    },
     near: (key, limit) => {
       const letters = lettersOf(key);
       const found = new Map<string, number>();

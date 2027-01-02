@@ -43,6 +43,8 @@ export interface JudgementStore {
   peek?(questionId: string, key: string): Promise<StoredJudgement | null>;
   /** The verdict that stands on the answer of this name (`standing`), whatever spelling brought it up; null when there is none. */
   named(questionId: string, name: string): Promise<StoredJudgement | null>;
+  /** A stored "no" was not said, for the text is only a word of a club's name (sky-shot.which-club.ts). */
+  overtaken?(questionId: string, key: string): Promise<void>;
   /** One more player typed it (one who waited for another player's check). */
   touch(questionId: string, key: string): Promise<void>;
 }
@@ -105,6 +107,9 @@ export const judgementStore: JudgementStore = {
   async named(questionId, name) {
     const rows = await sql<NamedRow[]>`${namedRows(sql as unknown as Sql, questionId)}`;
     return standing(rows.filter((a) => answerKey(a.name) === answerKey(name)).map(stored));
+  },
+  async overtaken(questionId, key) {
+    await sql`UPDATE sky_shot_judgements SET overtaken = overtaken + 1 WHERE question_id = ${questionId} AND key = ${key}`;
   },
   async touch(questionId, key) {
     await sql`UPDATE sky_shot_judgements SET asked = asked + 1 WHERE question_id = ${questionId} AND key = ${key}`;
@@ -237,8 +242,10 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   const mayAsk = left() >= MIN_ASK_MS && deps.enabled();
   // Before what a model once said of it, never over what a person in HQ decided. It uses up one of the player's checks, as
   // asking a model would: what it tells of the list is told four times a question at most.
-  if (mayAsk && known?.pending !== false && asksWhichClub(prompt, matcher, typed)) {
+  if (mayAsk && known?.pending !== false && asksWhichClub(prompt, matcher, typed, known?.name)) {
     opts.admitted?.();
+    // The stored "no" stays as it is; HQ can count how often it was not said.
+    if (known) void deps.store.overtaken?.(prompt.id, key).catch(() => undefined);
     return 'which';
   }
   if (known) {

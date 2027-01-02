@@ -17,6 +17,8 @@ export interface TeamNames {
   fame?(eid: string): number;
   /** All of a name some team goes by that is at least so well known, not one word of a longer one. */
   whole?(text: string, leastFame: number): boolean;
+  /** Every team at least so well known that has these whole words in one of its names or aliases. */
+  sharing?(text: string, leastFame: number): readonly string[];
 }
 
 const words = (list: string): string[] => normalizeAnswer(list).split(' ');

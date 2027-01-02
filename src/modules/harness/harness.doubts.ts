@@ -141,7 +141,8 @@ async function settle(id: string, now: Date): Promise<void> {
     const drop = async (note: string) => { await cancelJobs(tx, c, 'the check was given up'); await setState(tx, id, 'dropped', note); };
     if (c.report_complaint_id && (!await evidenceOn(tx) || !await stillReported(tx, c))) return drop('Report closed or report checking disabled.');
     const day = dayOfItem(c.shelf, c.item_id);
-    if (day && hasBegun(day, now)) { await cancelJobs(tx, c, 'its day has begun'); await setState(tx, id, 'late', 'Its day began before it could be settled.'); return; }
+    // A day that began cannot be changed any more, but a player's report of it is still judged: only the fix waits (carryOut leaves a begun day alone).
+    if (day && hasBegun(day, now) && !c.report_complaint_id) { await cancelJobs(tx, c, 'its day has begun'); await setState(tx, id, 'late', 'Its day began before it could be settled.'); return; }
     const said = c.opinions.filter((o) => o.round === c.round);
     const second = AGENTS.filter((a) => !said.some((o) => o.agent === a.slug));
     // The first of the first round is here, and the second was not asked yet. One who cannot say needs no second: both are asked again.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { repeatsLevel, repeatsSaid } from '../../src/modules/harness/harness.repeat-sample.js';
+import { repeatsLevel, repeatsSaid, repeatsTodo } from '../../src/modules/harness/harness.repeat-sample.js';
 
 const counted = (likelyRepeats: number, checked: number) => ({ windowDays: 7, checked, likelyRepeats, ratePct: Math.round((likelyRepeats / checked) * 1000) / 10, topPairs: [] });
 const sample = (repeats: number, read = 100) => ({ week: '2099-03-09', read, repeats });
@@ -11,6 +11,19 @@ describe('what HQ says of repeats', () => {
     expect(repeatsSaid(undefined, sample(0))).toMatch(/^Of 100 random new ones .* it calls 0 a repeat/);
     expect(repeatsSaid(counted(60, 1000), null)).toBe('6% of new questions in 7 days (60 of 1000) look like repeats of the bank by their words. The goal is under 1%');
     expect(repeatsSaid(counted(3, 9), undefined)).toBeNull();
+  });
+  it('has the quiz pages apart: they are no alarm, however many repeat', () => {
+    const both = { ...sample(2, 90), pages: { read: 10, repeats: 9 } };
+    expect(repeatsSaid(undefined, both)).toMatch(/^Of 90 random new ones .* it calls 2 a repeat .*; 10 more were of the quiz pages, which no game asks: 9 of them repeat one\. The goal/);
+    expect(repeatsSaid(undefined, { ...both, pages: { read: 0, repeats: 0 } })).not.toContain('quiz pages');
+    expect(repeatsLevel(undefined, both)).toBeNull();
+  });
+  it('says what to do, with the pairs the agent read, else with those the counter found', () => {
+    const pair = { questionId: 'a', twinId: 'b', prompt: 'Who won at Tarn?', twinPrompt: 'Which club won in Tarn?', answer: 'KV Tarn', score: 0.9, createdAt: '' };
+    const count = { ...counted(60, 1000), topPairs: [pair, pair, pair, pair] };
+    expect(repeatsTodo(count, { ...sample(12), pairs: [['New one?', 'Old one?']] })).toMatch(/^What to do: .*“Take out”.* For example “New one\?” repeats “Old one\?”$/);
+    expect(repeatsTodo(count, sample(0)).match(/repeats “Which club won in Tarn\?”/g)).toHaveLength(3);
+    expect(repeatsTodo(counted(60, 1000), null)).not.toContain('For example');
   });
   it.each([
     ['the mistakes of the reading itself are no alarm', counted(10, 1000), sample(9), null],

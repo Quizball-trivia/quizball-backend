@@ -25,7 +25,7 @@ import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type 
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
-import { readRepeatSample, repeatsLevel, repeatsSaid, type RepeatSample } from './harness.repeat-sample.js';
+import { readRepeatSample, repeatsLevel, repeatsSaid, repeatsTodo, type RepeatSample } from './harness.repeat-sample.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow } from './harness.runway.js';
 import { checkSeatAlarm, noStepAlarm, readCheckSeat, readNoStep } from './harness.typed-alarms.js';
 import { cardOfSeat, onSeat } from '../open-answers/open-answers.seat.js';
@@ -555,7 +555,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     return [];
   });
   const repeated = repeatsLevel(b.repeats, b.repeatSample);
-  const repeats: Alarm[] = repeated ? [{ key: 'repeats:bank', name: 'Repeated questions', level: repeated, ...same(repeatsSaid(b.repeats, b.repeatSample) ?? '') }] : [];
+  const repeats: Alarm[] = repeated ? [{ key: 'repeats:bank', name: 'Repeated questions', level: repeated, ...same(`${repeatsSaid(b.repeats, b.repeatSample) ?? ''}. ${repeatsTodo(b.repeats, b.repeatSample)}`) }] : [];
   const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
   const dailyPoolAlerts: Alarm[] = b.dailyPools ? dailyPoolAlarms(b.dailyPools) : [];
   const trebleUnplaced = b.trebleStale?.unplaced ?? [];

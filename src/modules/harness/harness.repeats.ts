@@ -343,6 +343,8 @@ export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date,
 }
 
 /**
+ * (Not those of the quiz pages: no game asks them, so no player meets one twice. In the last week of 2026 they were a third of the new
+ * ones and two thirds of the repeats.)
  * Reads published public MCQ questions with strict `jsonb_typeof` guards and zero unsafe casts
  * so a malformed payload row can never throw and take down HQ output alarms. One without an English prompt is left out
  * below and not in the query: with that condition in it the database expects 64 rows instead of 15,000, looks every one up
@@ -371,7 +373,7 @@ export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
       FROM public.questions q
       JOIN public.question_payloads qp ON qp.question_id = q.id
      WHERE q.status = 'published'
-       AND q.visibility IN ('public', 'local')
+       AND (q.visibility = 'public' AND q.ranked_eligible OR q.visibility = 'local')
        AND q.type = 'mcq_single'`;
   return rows
     .filter((r): r is { id: string; prompt: string; answer: string | null; created_at: Date } => typeof r.prompt === 'string' && r.prompt.trim().length > 0)

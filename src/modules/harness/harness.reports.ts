@@ -440,6 +440,9 @@ function scheduleDailyLabels(): void {
       try { await (await import('./harness.labels.js')).learnDaily(game); }
       catch (err) { logger.warn({ err, game }, 'Daily levels not updated'); }
     }
+    if (Date.now() % day >= 60_000) return;
+    try { await (await import('./harness.labels.js')).learnHomes(); }
+    catch (err) { logger.warn({ err }, 'The levels of the countries were not counted'); }
   }, day - Date.now() % day + 100);
   midnight.unref();
 }

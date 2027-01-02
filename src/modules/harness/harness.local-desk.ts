@@ -202,6 +202,8 @@ interface StoredCardRow {
   order_id?: string | null;
   order_topic?: string | null;
   order_by?: string | null;
+  /** Its level in this country, where that is another one than everybody's (harness.home_levels). */
+  home_level?: { level: 'easy' | 'medium' | 'hard'; guess: boolean; why: string } | null;
 }
 
 interface LiveRow {
@@ -588,8 +590,9 @@ export const localDesk = {
       () => sql<StoredCardRow[]>`
         SELECT c.challenge_type, c.market, c.question_id, c.difficulty, c.all_passed, c.has_failed,
                c.blocked_reason, c.blocked_reason_ka, c.preview_en, c.preview_ka, c.proof, c.checks,
-               c.live_for_all, c.out_at, c.created_at, c.text_hash, c.order_id, o.topic AS order_topic, o.editor_name AS order_by
+               c.live_for_all, c.out_at, c.created_at, c.text_hash, c.order_id, o.topic AS order_topic, o.editor_name AS order_by, to_jsonb(l) AS home_level
           FROM harness.local_desk_cards c LEFT JOIN harness.local_desk_orders o ON o.id = c.order_id
+          LEFT JOIN LATERAL (SELECT h.level, h.guess, h.why FROM harness.home_levels h WHERE h.market = c.market AND h.challenge_type = c.challenge_type AND h.question_id = c.question_id) l ON true
          WHERE c.market = ${selectedCountry} AND c.out_at IS NULL AND c.question_id = ANY(${sql.array(shownIds.map((x) => x.id))}::uuid[])
          ORDER BY array_position(${sql.array(shownIds.map((x) => x.id))}::uuid[], c.question_id)`,
       () => loadAgent(policies),
@@ -620,7 +623,9 @@ export const localDesk = {
         game: card.challenge_type,
         gameName: gMeta.name,
         gameNameKa: gMeta.nameKa,
-        level: card.difficulty,
+        level: card.home_level?.level ?? card.difficulty,
+        /** Why it has a level of its own in this country, and the one it has everywhere else. */
+        ...(card.home_level ? { levelHere: { guess: card.home_level.guess, why: card.home_level.why, elsewhere: card.difficulty } } : {}),
         where: gMeta.whereEn(cMeta?.name ?? card.market.toUpperCase()),
         whereKa: gMeta.whereKa(cMeta?.nameKa ?? card.market.toUpperCase()),
         madeBy: 'HQ local pipeline',
@@ -809,7 +814,7 @@ export const localDesk = {
 
         // Snapshot all active cards for this (game, question_id) across markets
         const activeCards = await db<Array<{ market: string; difficulty: 'easy' | 'medium' | 'hard'; all_passed: boolean; has_failed: boolean; ready_at: string | null; ordered: boolean }>>`
-          SELECT c.market, c.difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at, (c.order_id IS NOT NULL OR c.by_hand) AS ordered
+          SELECT c.market, harness.home_level(c.challenge_type, c.market, c.question_id, c.difficulty) AS difficulty, c.all_passed, c.has_failed, h.ready_at::text AS ready_at, (c.order_id IS NOT NULL OR c.by_hand) AS ordered
             FROM harness.local_desk_cards c
             LEFT JOIN daily_home_items h
               ON h.challenge_type = c.challenge_type AND h.market = c.market AND h.question_id = c.question_id

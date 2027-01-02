@@ -139,6 +139,7 @@ router.post('/countries/:market/orders', validate({ params: countryParamSchema, 
 router.post('/countries/:market/orders/:id/cancel', validate({ params: countryOrderParamSchema }), harnessController.cancelCountryOrder);
 router.get('/makers', harnessController.makers);
 router.get('/output', harnessController.output);
+router.get('/maker-costs', harnessController.makerCosts);
 router.get('/kick-off-copies', validate({ query: copiesQuerySchema }), harnessController.kickOffCopies);
 router.get('/kick-off-copies/:id', validate({ params: copyParamSchema }), harnessController.kickOffCopy);
 router.put('/kick-off-copies/:id/keep', validate({ params: copyParamSchema, body: keepCopyBodySchema }), harnessController.keepKickOffCopy);

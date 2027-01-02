@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import '../setup.js';
 
+vi.mock('../../src/modules/harness/harness.maker-costs.js', () => ({ makerCosts: { sample: async () => undefined, runDue: async () => undefined } }));
+
 const seen = vi.hoisted(() => ({ rounds: [] as Array<{ name: string; whole: boolean; ran: Array<[string, boolean]> }>, db: 'paused' as 'broken' | 'paused' }));
 vi.mock('../../src/db/index.js', () => ({ sql: async () => { if (seen.db === 'broken') throw new Error('invented'); return [{ paused: true }]; } }));
 vi.mock('../../src/core/config.js', async (load) => { const real = await load<{ config: object }>(); return { ...real, config: { ...real.config, NODE_ENV: 'prod' } }; });
@@ -26,7 +28,7 @@ it('remembers what stopped a whole round, not only what stopped one step of it, 
   seen.db = 'broken';
   const next = async () => { const n = seen.rounds.length; await vi.advanceTimersByTimeAsync(3 * 60_000); await vi.waitFor(() => expect(seen.rounds.length).toBeGreaterThan(n)); return seen.rounds[n]!; };
   const copies = ['Kick Off copies not held against the question bank', true];
-  expect(await next()).toEqual({ name: ROUNDS.quick, whole: false, ran: [copies, ['Makers did not move on', false]] });
+  expect(await next()).toEqual({ name: ROUNDS.quick, whole: false, ran: [['Account availability not recorded', true], copies, ['Makers did not move on', false]] });
   seen.db = 'paused';
-  expect(await next()).toMatchObject({ whole: false, ran: [copies, ['Makers did not move on', true]] });
+  expect(await next()).toMatchObject({ whole: false, ran: [['Account availability not recorded', true], copies, ['Makers did not move on', true]] });
 });

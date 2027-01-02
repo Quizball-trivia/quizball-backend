@@ -336,6 +336,7 @@ async function moveOn(): Promise<void> {
     // What stops all of it, a settings row that cannot be read, is remembered like a step that fails.
     await round.run('Makers did not move on', async () => {
       // No agent works here, so it runs while HQ is paused too: its own switch is copies.mode.
+      await round.run('Account availability not recorded', async () => (await import('./harness.maker-costs.js')).makerCosts.sample());
       await round.run('Kick Off copies not held against the question bank', async () => (await import('./harness.kick-off-copies.js')).kickOffCopies.runDue());
       const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
       if (!settings || settings.paused) return;
@@ -366,6 +367,7 @@ async function tick(): Promise<void> {
       await round.run('Easy, medium and hard not corrected', async () => (await import('./harness.labels.js')).labels.runDue());
       await round.run('Old players’ reports still say who wrote them', async () => (await import('./harness.player-reports.js')).playerReports.tidy());
       // The countries' own questions: texts change and questions go, so every night it is looked again which are ready.
+      await round.run('Question costs not counted', async () => (await import('./harness.maker-costs.js')).makerCosts.runDue());
       await round.run('Which questions of the countries are ready was not looked at', async () => (await import('./harness.home-checks.js')).homeChecks.runDue());
       // Paused means the agents do nothing.
       const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;

@@ -182,7 +182,7 @@ export async function storedDaysRound(now = new Date()): Promise<void> {
   if (failed.length) throw new Error(failed.join('; '));
 }
 
-const isLooked = (game: string) => LOOKED.some((g) => g.game === game);
+export const isLooked = (game: string) => LOOKED.some((g) => g.game === game);
 const words = (who: string, v: Said) => `${who}: ${v.verdict}${v.right === null ? '' : `, about ${v.right} of 100 would get it right`}.${[v.why, v.doubt && `Doubt: ${v.doubt}`].filter(Boolean).map((x) => ` ${x}`).join('')}`;
 /** What was said of the puzzles of a stored day, by the place of each, in words for people. Empty when this look has not read it as it is. */
 export async function lookNotes(game: string, day: string): Promise<Map<number, string>> {

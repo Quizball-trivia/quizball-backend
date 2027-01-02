@@ -319,7 +319,9 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
       const settled = await tx<Array<{ key: string; name: string | null }>>`SELECT key, name FROM sky_shot_judgements WHERE question_id = ${id as string} AND NOT fits AND review <> 'pending'`;
       if (settled.some((s) => [s.key, answerKey(s.name ?? '')].includes(answerKey(answer.name)))) return 'a person has said no to it';
       const matcher = buildMatcher(content.answers, isPeople(content.kind));
-      if ([answer.name, ...Object.values(answer.names)].some((text) => matcher.exact(text) !== null)) return 'one of its names is on the list already';
+      // A person is found by the end of his name too, which must not become another one's.
+      const ends = (text: string) => { const words = text.split(/\s+/).filter(Boolean); return isPeople(content.kind) ? words.map((_, i) => words.slice(i).join(' ')) : [text]; };
+      if ([answer.name, ...Object.values(answer.names)].flatMap(ends).some((text) => matcher.exact(text) !== null)) return 'one of its names is on the list already';
       const merged = mergeAnswer(id as string, content, { typed: answer.name, name: answer.name, tier: answer.tier, names: answer.names });
       const answerId = merged.answers.at(-1)!.id;
       const { days } = await saveQuestion(tx, id as string, question.version, { content: merged, takingIn: true }, null, 'pipeline');

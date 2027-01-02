@@ -66,6 +66,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     const race = { data: tournament('MOON'), racers: [] };
     const raw = '8–9 vs Moonland · 2098';
     race.data.stats[0]!.details!.extra = { en: raw, es: raw, ka: raw, tr: 'translated' };
+    race.data.stats[0]!.details!.local = { en: raw, es: '8–9 vs Lunaria · 2098', ka: 'local', tr: 'local' };
     await db.sql`INSERT INTO football_race_days (day, number, content_version, race)
       VALUES ('2099-03-11', 3101, 1, ${db.sql.json(race)})`;
     const alert = (await one('pistas')).board.alarms.find((a) => a.key === 'languages:Horserace');

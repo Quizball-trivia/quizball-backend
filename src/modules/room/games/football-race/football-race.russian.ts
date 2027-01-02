@@ -425,7 +425,7 @@ export function dictionaryText(locale: DictionaryLocale, en: string): string {
 // Some stored translations still contain the whole English score line.
 export function raceText(text: L10n, locale: DictionaryLocale): string {
   const stored = text[locale];
-  if (stored && !MATCH_LINE.test(stored)) return stored;
+  if (stored && (stored !== text.en || !MATCH_LINE.test(stored))) return stored;
   return dictionaryText(locale, stored || text.en);
 }
 

@@ -4,14 +4,14 @@ import type { TttAttempt } from '../../src/modules/harness/harness.report-rules.
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []) }));
 const {
-  closedDay, closedSaid, georgianDay, isSample, needsWords, onlyOf, sampleSaid, tttKind, tttVerdict,
+  closedDay, closedSaid, dayForAll, georgianDay, isSample, NO_ANSWERS, needsWords, onlyOf, sampleSaid, tttKind, tttVerdict,
   CLOSED_DAY_CLASSES, NEEDS_WORDS_CLASSES, TTT_CLASSES,
 } = await import('../../src/modules/harness/harness.report-rules.js');
 
 const P1 = '00000000-0000-4000-8000-000000000001';
-const try_ = (over: Partial<TttAttempt>): TttAttempt => ({ outcome: 'wrong', reason: 'recognized_not_in_cell', count: 1, truncated: false, player: P1, claimedBefore: false, inList: false, live: null, ...over });
+const try_ = (over: Partial<TttAttempt>): TttAttempt => ({ outcome: 'wrong', reason: 'recognized_not_in_cell', player: P1, claimedBefore: false, ...over });
 const accepted = try_({ outcome: 'correct', reason: 'accepted' });
-const used = try_({ outcome: 'already_used', reason: 'player_already_used', claimedBefore: true, inList: null });
+const used = try_({ outcome: 'already_used', reason: 'player_already_used', claimedBefore: true });
 
 describe('Tic Tac Toe: one answer', () => {
   it('an accepted answer or a pass refuses nothing', () => {
@@ -23,15 +23,8 @@ describe('Tic Tac Toe: one answer', () => {
     expect(tttKind({ ...used, claimedBefore: false })).toBe('open');
     expect(tttKind({ ...used, player: null })).toBe('open');
   });
-  it('recognized but not in the square: one footballer, the list of the active version lacks him, no live check said otherwise', () => {
-    expect(tttKind(try_({}))).toBe('not-in-cell');
-    expect(tttKind(try_({ live: 'refused' }))).toBe('not-in-cell');
-    expect(tttKind(try_({ inList: true }))).toBe('open');
-    expect(tttKind(try_({ inList: null }))).toBe('open');
-    expect(tttKind(try_({ count: 2 }))).toBe('open');
-    expect(tttKind(try_({ truncated: true }))).toBe('open');
-    expect(tttKind(try_({ live: 'unsure' }))).toBe('open');
-    expect(tttKind(try_({ live: 'accepted' }))).toBe('open');
+  it('a name recognized but not in the square is a question of fact: no rule settles it', () => {
+    expect(tttKind(try_({}))).toBe('open');
   });
   it('any other refusal stays open', () => {
     for (const outcome of ['late', 'stale', 'ambiguous', 'internal_error']) expect(tttKind(try_({ outcome, reason: null }))).toBe('open');
@@ -40,18 +33,19 @@ describe('Tic Tac Toe: one answer', () => {
 });
 
 describe('Tic Tac Toe: the rule for an item', () => {
-  it('no answer on the board, or only accepted ones: no refusal happened', () => {
-    expect(tttVerdict([[]])?.rule).toBe('ttt-no-refusal');
+  it('only accepted answers in the reporter\'s match: no refusal happened', () => {
     expect(tttVerdict([[accepted, accepted]])?.rule).toBe('ttt-no-refusal');
   });
+  it('no stored answer of the match proves nothing: parked, not closed', () => {
+    expect(tttVerdict([[]])).toBe(NO_ANSWERS);
+    expect(tttVerdict([[used], []])).toBe(NO_ANSWERS);
+  });
   it('every refusal a footballer used before', () => {
-    expect(tttVerdict([[accepted, used], [used]])?.rule).toBe('ttt-already-used');
+    expect(tttVerdict([[accepted, used], [used]])).toMatchObject({ rule: 'ttt-already-used' });
   });
-  it('a refusal not in the square names that rule, with or without used ones', () => {
-    expect(tttVerdict([[try_({}), used]])?.rule).toBe('ttt-not-in-cell');
-  });
-  it('one refusal not explained, or a report whose match is not known, leaves it to a person', () => {
-    expect(tttVerdict([[used, try_({ inList: true })]])).toBeNull();
+  it('a refusal of a name not in the square, one not explained, or a report whose match is not known: left to the checkers or a person', () => {
+    expect(tttVerdict([[try_({}), used]])).toBeNull();
+    expect(tttVerdict([[used, try_({ reason: 'no_matching_alias' })]])).toBeNull();
     expect(tttVerdict([[used], null])).toBeNull();
     expect(tttVerdict([])).toBeNull();
   });
@@ -66,9 +60,11 @@ describe('closed days', () => {
     expect(closedDay('tenable', 'room', '2030-05-01:0', '2030-05-02')).toBeNull();
     expect(closedDay('tenable', 'days', '2030-05-01:xx:0', '2030-05-02')).toBeNull();
   });
-  it('the day is the Georgian one', () => {
+  it('a day is over only when both calendars the games turn by have passed it', () => {
     expect(georgianDay(new Date('2030-05-01T20:30:00Z'))).toBe('2030-05-02');
-    expect(georgianDay(new Date('2030-05-01T19:30:00Z'))).toBe('2030-05-01');
+    expect(dayForAll(new Date('2030-05-01T20:30:00Z'))).toBe('2030-05-01');
+    expect(dayForAll(new Date('2030-05-01T19:30:00Z'))).toBe('2030-05-01');
+    expect(dayForAll(new Date('2030-05-02T00:30:00Z'))).toBe('2030-05-02');
   });
 });
 

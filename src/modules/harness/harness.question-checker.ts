@@ -107,9 +107,11 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
   let room = wanted > ENOUGH_TO_JUDGE ? Math.max(1, wanted - ENOUGH_TO_JUDGE - 2) : wanted;
   let forOlder = 0;
   const looked = new Set<string>();
+  // Once for all pages: it reads every run of the fact checker.
+  const again = [...new Set([...await oneMakerQuestions(db, DOUBTS), ...await gptSample(db, GAME)])];
   // (A picture question is seen only here: looking into every payload to leave them out would read the whole bank.)
   for (let page = 0; page < PAGES && out.length < wanted; page += 1) {
-    const rows = (await inTurn(db, (wanted - out.length) * 6 + looked.size)).filter((r) => !looked.has(r.id));
+    const rows = (await inTurn(db, again, (wanted - out.length) * 6 + looked.size)).filter((r) => !looked.has(r.id));
     if (rows.length === 0) break;
     if (page === 0 && rows.some((r) => r.older && !r.picture && closedQuestion(r))) forOlder = 1;
     const hashes = new Map((await db<Array<{ item_id: string; hashes: string[]; n: number }>>`
@@ -137,9 +139,8 @@ async function nextQuestions(db: Db, wanted: number): Promise<Row[]> {
 /** When what a player reads was last changed (a corrected option touches only the payload). In whole milliseconds, as this server keeps it. */
 export const changedAt = () => sql`date_trunc('milliseconds', greatest(q.updated_at, qp.updated_at))`;
 
-async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boolean }>> {
+async function inTurn(db: Db, again: string[], limit: number): Promise<Array<Row & { picture: boolean }>> {
   const changed = changedAt();
-  const again = [...new Set([...await oneMakerQuestions(db), ...await gptSample(db, GAME)])];
   return db<Array<Row & { picture: boolean }>>`
     WITH tried AS (
       -- Asked in a round that came to nothing: last in their turn for a while, so the next round is another eighteen.

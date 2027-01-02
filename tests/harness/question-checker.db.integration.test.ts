@@ -176,7 +176,7 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
   });
 
   it('a live question whose facts only Claude checked is the first GPT reads, once its account has room', async () => {
-    const [alone, both, neon, off] = [await add(700), await add(701), await add(702), await add(703)];
+    const [alone, both, neon, off, person, picture, broken] = [await add(700), await add(701), await add(702), await add(703), await add(704), await add(705), await add(706)];
     const checked = async (id: string, ...models: string[]) => {
       const [item] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, version, question_id) SELECT mode, version, 'easy', '{}', 1, ${id}::uuid FROM harness.contracts LIMIT 1 RETURNING id`;
       for (const model of models) {
@@ -185,18 +185,21 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
       }
     };
     await checked(alone, 'claude-sonnet-5-6'); await checked(both, 'claude-sonnet-5-6', 'gpt-6.3-astra'); await checked(neon, 'claude-sonnet-5-6'); await checked(off, 'claude-sonnet-5-6');
-    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('bank', ${neon}, 'neon', 'gemini-4-neon', 'x', 'ok', 'known')`;
+    for (const id of [person, picture, broken]) await checked(id, 'claude-sonnet-5-6');
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('bank', ${neon}, 'neon', 'gemini-4-neon', 'x', 'ok', 'known'), ('bank', ${person}, 'person', NULL, 'x', 'ok', 'known')`;
     await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${off}::uuid`;
+    await db.sql`UPDATE question_payloads SET payload = payload || '{"image": "x.webp"}' WHERE question_id = ${picture}::uuid`;
+    await db.sql`INSERT INTO harness.question_watch (question_id, asked_at, seen_at, doubts) VALUES (${broken}::uuid, now(), now(), 3)`;
     const room = (waits: string[]) => db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits } })} WHERE provider = 'codex'`;
     await room(['stored']);
-    expect(await oneMakerQuestions(db.sql)).toEqual([]);
+    expect(await oneMakerQuestions(db.sql, 3)).toEqual([]);
     await room([]);
-    expect(await oneMakerQuestions(db.sql)).toEqual([alone]);
+    expect(await oneMakerQuestions(db.sql, 3)).toEqual([alone]);
     for (let n = 0; n < 30; n += 1) await add(710 + n);
     await questionChecker.runDue(MIDNIGHT);
     expect((await round())!.asked.find((a) => a.id === alone)).toMatchObject({ again: true });
     // Asked once, it does not come first in every round of the next days.
-    expect(await oneMakerQuestions(db.sql)).toEqual([]);
+    expect(await oneMakerQuestions(db.sql, 3)).toEqual([]);
   });
 
   it('gives GPT one in twenty of what a second Claude read, first, once its account has room, and counts them', async () => {

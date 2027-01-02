@@ -15,9 +15,15 @@ import {
   type Darts501Command, type Darts501Content, type Darts501State,
 } from './darts501.engine.js';
 
-/** In the background, in slices: nobody's dart waits for it. */
-const readNames = ({ directory, entries }: NonNullable<Darts501Content['boards']>[number]): void => {
-  if (config.NAME_NEAREST_LISTED === 'on') void prepareBoard(directory, entries, () => [...entries.keys()]).catch((err: unknown) => logger.warn({ err }, 'The names of a Darts category could not be read ahead'));
+const warmed = new WeakSet<object>();
+/** In the background, in slices: nobody's dart waits for it. One text nobody is called fills what the reader keeps of a category, before a dart does it with the match locked. */
+const readNames = (board: NonNullable<Darts501Content['boards']>[number]): void => {
+  const { directory, entries } = board;
+  if (config.NAME_NEAREST_LISTED !== 'on' || warmed.has(entries)) return;
+  warmed.add(entries);
+  prepareBoard(directory, entries, () => [...entries.keys()])
+    .then(() => { readDart({ ...board, solo: true }, new Set(), D501.start, 'zzorgo qwelt', null); })
+    .catch((err: unknown) => { warmed.delete(entries); logger.warn({ err }, 'The names of a Darts category could not be read ahead'); });
 };
 
 const TIERS = ['easy', 'medium', 'hard'] as const;

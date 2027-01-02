@@ -46,6 +46,13 @@ describe('the one club of a question a badly misspelt name is nearest to', () =>
     expect(said('North Vellmoria')).toBeNull();
     expect(said('Souht Velmorria')).toBe(0);
   });
+  it('is a country too, also when its name in one more language is as near', () => {
+    installTeamNames('nation', teamNamesOf(buildDirectory('nation', 'rel', [['it', 'Italia'], ['br', 'Brasil'], ['ar', 'Argentina']].map(([eid, name]) => ({ eid: eid!, name: name!, known: name!, fame: 80, aliases: [], qualifier: null }))))[0]!);
+    const nations = nameList(['Italia', 'Brasil', 'Argentina'].map((name) => ({ names: [name] })));
+    const r = readName(nations, 'Italiiya', null);
+    installTeamNames('nation', null);
+    expect(r).toMatchObject({ kind: 'one', index: 0 });
+  });
   it('is read in Top 10 too, and never for a place that is found already', () => {
     const slots = ['ma', 'do', 'qu', 'tr'];
     expect(judge(clubs, slots, new Set(), 'Trbizompork')).toEqual({ kind: 'right', slot: 3, eid: 'tr' });

@@ -34,8 +34,11 @@ describe('a Darts room reads a badly misspelt name against its category, as the 
   it('never at the cost of a dart, and not when switched off', async () => {
     const content = fresh();
     await read(content);
-    // Kemi Lund is over 180: his number would use the dart up.
-    expect(say(content, 'Lnudd')?.v).toBe('unknown');
+    // Over 180 his number would use the dart up.
+    const over = { ...content, boards: content.boards!.map((board) => ({ ...board, entries: new Map([...board.entries, ['p0', 181]]) })) } as Darts501Content;
+    await read(over);
+    expect(say(content, 'Bnadle')).toMatchObject({ v: 'score', e: 'p0' });
+    expect(say(over, 'Bnadle')?.v).toBe('unknown');
     config.NAME_NEAREST_LISTED = 'off';
     expect(say(content, 'Bnadle')?.v).toBe('unknown');
   });

@@ -5,7 +5,7 @@ import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
 import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
 import { listedInPlace } from './listed-spelling.js';
-import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
+import { boundedTypoDistance, compact, countryCodes, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
  * The one reader of typed names. A game gives it the names it accepts (`nameList`) and the text (`readName`), and gets
@@ -884,12 +884,15 @@ function cutOff(list: NameList, typed: string, names: FootballerNames): number |
   const fame = fameOf(names, meant);
   // (`firstNamed` holds nobody less known than that: a better known one could not be seen.)
   if (fame < NAME_RULES.wellKnown) return null;
-  const others = (names.firstNamed?.(words[0]) ?? []).filter((pid) => !meant.has(pid) && [names.player?.(pid)].some((man) => man && [man.name, man.game, ...man.aliases].some(goesOn)));
+  const others = (names.firstNamed?.(words[0]) ?? []).filter((pid) => {
+    const man = meant.has(pid) ? undefined : names.player?.(pid);
+    return man !== undefined && [man.name, man.game, ...man.aliases, ...(names.spellingsOf?.(pid) ?? [])].some(goesOn);
+  });
   return fameOf(names, others) >= fame ? null : mine[0];
 }
 
-let countryNames: Array<{ name: string; letters: ReturnType<typeof lettersOf> }> | undefined;
-const countries = () => (countryNames ??= [...countryKeys()].map((name) => ({ name, letters: lettersOf(name) })));
+let countryNames: Array<{ name: string; letters: ReturnType<typeof lettersOf>; codes: ReadonlySet<string> }> | undefined;
+const countries = () => (countryNames ??= [...countryCodes()].map(([name, codes]) => ({ name, letters: lettersOf(name), codes })));
 
 interface TeamForm { words: readonly string[]; form: string; letters: ReturnType<typeof lettersOf> }
 const teamFormsOf = new WeakMap<object, TeamForm[]>();
@@ -950,7 +953,9 @@ export function farTeam(list: NameList, given: string, teams: readonly TeamNames
   if (everywhere.some((names) => names.near?.(key, distance).some((team) => !own.has(team.eid) && (team.distance < distance || team.fame * 2 > fame)))) return null;
   // A country in another language is its own name there ("Marvenia" typed "Marvenija").
   const forms = new Set([...entry.names, ...(entry.aliases ?? [])].map((name) => compact(normalizeAnswer(name))));
-  return countries().some(({ name, letters: its }) => Math.abs(name.length - key.length) <= distance && !farApart(letters, its, distance * 2) && !forms.has(name)
+  // (Not when it is the same country in one more language.)
+  const codes = new Set([...forms].flatMap((form) => [...(countryCodes().get(form) ?? [])]));
+  return countries().some(({ name, letters: its, codes: whose }) => Math.abs(name.length - key.length) <= distance && !farApart(letters, its, distance * 2) && ![...whose].some((code) => codes.has(code))
     && boundedTypoDistance(key, name, distance) <= distance && !kind.of(name).some((eid) => own.has(eid))) ? null : i;
 }
 

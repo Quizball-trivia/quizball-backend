@@ -91,7 +91,7 @@ export const homeDays = {
       await tx`
         UPDATE harness.local_desk_summaries s SET items_total = x.total, items_ready = x.ready, items_open = x.open, items_failed = x.failed, items_soft = x.soft, items_hard = x.hard, updated_at = now()
           FROM (SELECT s.market, s.game, count(c.question_id)::int AS total, (count(c.question_id) FILTER (WHERE c.all_passed))::int AS ready, (count(c.question_id) FILTER (WHERE NOT c.all_passed AND NOT c.has_failed))::int AS open,
-                       (count(c.question_id) FILTER (WHERE NOT c.all_passed AND c.has_failed))::int AS failed, (count(c.question_id) FILTER (WHERE NOT c.has_failed AND c.difficulty <> 'hard'))::int AS soft, (count(c.question_id) FILTER (WHERE NOT c.has_failed AND c.difficulty = 'hard'))::int AS hard
+                       (count(c.question_id) FILTER (WHERE NOT c.all_passed AND c.has_failed))::int AS failed, (count(c.question_id) FILTER (WHERE NOT c.has_failed AND harness.home_level(c.challenge_type, c.market, c.question_id, c.difficulty) <> 'hard'))::int AS soft, (count(c.question_id) FILTER (WHERE NOT c.has_failed AND harness.home_level(c.challenge_type, c.market, c.question_id, c.difficulty) = 'hard'))::int AS hard
                   FROM harness.local_desk_summaries s LEFT JOIN harness.local_desk_cards c ON c.market = s.market AND c.challenge_type = s.game AND c.out_at IS NULL AND c.order_id IS NULL AND NOT c.by_hand
                  WHERE s.game <> 'ticTacToe' GROUP BY 1, 2) x
          WHERE s.market = x.market AND s.game = x.game AND (s.items_total, s.items_ready, s.items_open, s.items_failed, s.items_soft, s.items_hard) IS DISTINCT FROM (x.total, x.ready, x.open, x.failed, x.soft, x.hard)`;

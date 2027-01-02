@@ -607,6 +607,53 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     });
   });
 
+  describe('a level of its own in one country', () => {
+    const here = (id: string, level: string, market = 'ge') => sql`INSERT INTO harness.home_levels (challenge_type, market, question_id, level, why) VALUES ('careerPath', ${market}, ${id}, ${level}, '61 caps') ON CONFLICT (market, challenge_type, question_id) DO UPDATE SET level = EXCLUDED.level, guess = true`;
+    const open = async (market: string) => (await sql<Array<{ soft: string[]; hard: string[] }>>`SELECT soft, hard FROM harness.local_open_now(${market}) WHERE game = 'careerPath'`)[0]!;
+
+    it('is the one its players get it by, in the draw, in the stock and for guests; elsewhere it stays as it was', async () => {
+      await world('careerPath');
+      // For the country alone: one of the bank could come out of the world's own draw too, and there it is as hard as it was.
+      const id = await ask('careerPath', 'known at home', { difficulty: 'hard', visibility: 'local' });
+      for (const market of ['ge', 'tr']) { await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('careerPath', ${market}, ${id}, 'Of Tarnwick', now())`; await word(id, 'careerPath', 'good', market); }
+      await allOn(); await set('local-content.market.tr.on', true);
+      await here(id, 'easy');
+      expect(await open('ge')).toEqual({ soft: [id], hard: [] });
+      expect(await open('tr')).toEqual({ soft: [], hard: [id] });
+      const level = async (country: string) => (await play(await player(country), 'careerPath')).find((q) => q.id === id)?.difficulty;
+      expect(await level('GE')).toBe('easy');
+      // A hard one comes every third day alone: there is no hard one in the world's set here.
+      expect(await level('TR')).toBe(await third() ? 'hard' : undefined);
+      const guests = async (market: string) => (await sql`SELECT difficulty FROM harness.guest_questions('careerPath', ${market}, ${sql.array([id])}::uuid[])`)[0]!.difficulty;
+      expect([await guests('ge'), await guests('tr')]).toEqual(['easy', 'hard']);
+      await sql`DELETE FROM harness.home_levels`;
+      expect(await open('ge')).toEqual({ soft: [], hard: [id] });
+    });
+
+    it('from 30 players of the country on it is counted and no guess any more; others\' answers count for nothing there', async () => {
+      const { learnHomes } = await import('../../src/modules/harness/harness.labels.js');
+      const on = (value: boolean) => sql`INSERT INTO harness.policies (key, value) VALUES ('labels.countries', ${sql.json(value)}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      const [hard, same, few] = [await ask('careerPath', 'a', { difficulty: 'hard' }), await ask('careerPath', 'b', { difficulty: 'hard' }), await ask('careerPath', 'c', { difficulty: 'hard' })];
+      for (const id of [hard, same, few]) await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('careerPath', 'ge', ${id}, 'Of Tarnwick', now())`;
+      await here(hard, 'medium'); await here(few, 'medium');
+      const answered = async (id: string, country: string, n: number, solved: number) => {
+        for (let i = 0; i < n; i += 1) await sql`INSERT INTO daily_challenge_attempts (user_id, challenge_type, challenge_day, locale, header, items, item_states, state)
+          VALUES (${await player(country)}, 'careerPath', (now() AT TIME ZONE 'UTC')::date, 'en', '{}', ${sql.json([{ id }])}, ${sql.json([{ answered: true, resolved: true, correct: i < solved }])}, 'finished')`;
+      };
+      await answered(hard, 'GE', 30, 28); await answered(same, 'GE', 30, 2); await answered(few, 'GE', 29, 29); await answered(few, 'TR', 20, 20);
+      await on(false);
+      expect(await learnHomes()).toBeNull();
+      await on(true);
+      const ran = await Promise.all([learnHomes(), learnHomes()]);
+      expect(ran.filter(Boolean)).toHaveLength(1);
+      expect(await learnHomes()).toBeNull();
+      const now = Object.fromEntries((await sql<Array<{ id: string; level: string; guess: boolean; why: string }>>`SELECT question_id AS id, level, guess, why FROM harness.home_levels`).map(({ id, ...r }) => [id, r]));
+      expect(now).toEqual({ [hard]: { level: 'easy', guess: false, why: '28 of 30 players of the country solved it' }, [same]: { level: 'hard', guess: false, why: '2 of 30 players of the country solved it' }, [few]: { level: 'medium', guess: true, why: '61 caps' } });
+      expect((await sql`SELECT DISTINCT difficulty FROM questions WHERE id = ANY(${sql.array([hard, same, few])}::uuid[])`)).toEqual([{ difficulty: 'hard' }]);
+      await on(false); await sql`DELETE FROM harness.policies WHERE key = 'labels.countries.day'`;
+    });
+  });
+
   it('a level that players\' answers moved does not take a career out of a country for good; one changed by hand waits for a check', async () => {
     const { homeChecks } = await import('../../src/modules/harness/harness.home-checks.js');
     const { seenOf } = await import('../../src/modules/harness/harness.home-checks.rules.js');
@@ -641,10 +688,10 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
 
   it('the days left and the refill go back out and in again, and touch no table players use', async () => {
     const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
-    const files = ['20270103180000_country_days_left', '20270103181000_country_refill'];
+    const files = ['20270103180000_country_days_left', '20270103181000_country_refill', '20270104000000_country_levels'];
     const body = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
     for (const f of files) { const text = await body(`migrations/${f}.sql`); expect(classifyMigration(text).nonTransactional).toBe(false); expect(text).not.toMatch(/ALTER TABLE public\./); }
-    const columns = async (tx: typeof sql) => (await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'harness' AND (table_name LIKE 'refill_%' OR (table_name = 'local_desk_summaries' AND column_name IN ('days_left', 'low_since')))`)[0]!.n;
+    const columns = async (tx: typeof sql) => (await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'harness' AND (table_name LIKE 'refill_%' OR table_name = 'home_levels' OR (table_name = 'local_desk_summaries' AND column_name IN ('days_left', 'low_since')))`)[0]!.n;
     const all = await columns(sql);
     await expect(sql.begin(async (t) => {
       const tx = t as unknown as typeof sql;

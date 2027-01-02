@@ -17,6 +17,8 @@ export const EDITABLE_POLICIES = {
   'labels.stat_sniper': z.boolean(),
   'labels.missing_xi': z.boolean(),
   'labels.career_path': z.boolean(),
+  // The level of a country's own questions from its own players' answers.
+  'labels.countries': z.boolean(),
   // HQ orders a country's careers and line-ups by itself when they last less than the floor (harness.refill.ts).
   'local-content.refill.on': z.boolean(),
   // HQ orders a country's Tic Tac Toe boards by itself when they last less than the floor (harness.country-boards.ts).

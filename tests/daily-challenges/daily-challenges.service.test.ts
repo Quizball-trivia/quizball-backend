@@ -456,6 +456,7 @@ describe('dailyChallengesService', () => {
                 id: 'messi',
                 display: 'Lionel Messi',
                 acceptedAnswers: ['Lionel Messi', 'Messi'],
+                shown: ['Lionel Messi'],
               },
             ],
           }),

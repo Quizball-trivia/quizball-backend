@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { AGENT_AI, gameRows, type Duty, type DutyKey, type GameRow } from '../../src/modules/games/game-table.js';
-import { executableMigrationTables, hasCodeText, runFactsTests, type FactsTestRef } from './check-helpers.js';
+import { executableMigrationTables, hasCodeText, namesThere, runFactsTests, type FactsTestRef } from './check-helpers.js';
 
 const { newGameKeys } = await import('../../src/modules/games/new-games.js');
 const { ROOM_GAMES, ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
@@ -18,7 +18,7 @@ const { MAKERS, ROUTES } = await import('../../src/modules/harness/harness.flow.
 const { makerInfo } = await import('../../src/modules/harness/harness.makers.list.js');
 const { canRemake } = await import('../../src/modules/harness/harness.days.hurt.js');
 const { REMADE_GAMES } = await import('../../src/modules/harness/harness.days.remake.js');
-const { DRAWN_GAMES } = await import('../../src/modules/harness/harness.days.drawn.js');
+const { DRAWN_GAMES, makerOf } = await import('../../src/modules/harness/harness.days.drawn.js');
 const { DAILY_GAMES } = await import('../../src/modules/harness/harness.runway.js');
 const { TYPE_KINDS } = await import('../../src/modules/harness/harness.daily-types.rules.js');
 const { DAY_GAMES } = await import('../../src/modules/harness/harness.days.js');
@@ -42,7 +42,7 @@ const CLOSED = [
   'G02', 'G03', 'G04', 'G05', 'G06', 'G07', 'G08', 'G09', 'G10', 'G11', 'G12', 'G13', 'G14', 'G15', 'G16',
   'G17', 'G18', 'G19', 'G20', 'G23', 'G25', 'G26', 'G27', 'G28', 'G29', 'G30', 'G31', 'G32', 'G33', 'G34', 'G35', 'G36', 'G37', 'G38', 'G39',
   'G40', 'G41', 'G42', 'G43', 'G44', 'G45', 'G46', 'G47', 'G48', 'G49', 'G50', 'G51', 'G52', 'G53', 'G54', 'G55', 'G56',
-  'G57', 'G58', 'G59', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65', 'G72',
+  'G57', 'G58', 'G59', 'G60', 'G61', 'G62', 'G63', 'G64', 'G65', 'G69', 'G72',
 ];
 const OPEN = Array.from({ length: 72 }, (_, i) => `G${String(i + 1).padStart(2, '0')}`).filter((id) => !CLOSED.includes(id));
 
@@ -76,9 +76,17 @@ const DUTIES: Record<DutyKey, { lacks: string; how: string }> = {
 };
 const KEYS = Object.keys(DUTIES) as DutyKey[];
 
+/**
+ * A step on HQ's map is there to be shown, and nothing starts from it. It counts only for a game whose days the code itself hands
+ * to the Day Judge: a day maker does before it stores them, and the reader of Codenames boards once they are stored.
+ */
+const handedToJudge = (game: string): boolean => !!makerOf(game) || game === 'codenames';
+const readOnMap = (makers: ReadonlyArray<{ steps: ReadonlyArray<{ kinds: readonly string[]; games?: readonly string[] }> }>, game: string): boolean =>
+  handedToJudge(game) && makers.some((m) => m.steps.some((s) => s.kinds.includes('day_judge') && s.games?.includes(game)));
+
 /** What HQ's own lists say of a duty: true or false, whatever the row claims. */
 const LISTS: Partial<Record<DutyKey, (row: Row) => boolean>> = {
-  sense: ({ ids }) => MAKERS.some((m) => m.steps.some((s) => s.kinds.includes('day_judge') && s.games?.includes(ids.hq ?? ''))) || READ_PLACES.some((p) => (p.game === ids.hq && !p.group) || (p.game === 'daily-challenges' && !!ids.kind && p.group === ids.kind)),
+  sense: ({ ids }) => readOnMap(MAKERS, ids.hq ?? '') || READ_PLACES.some((p) => (p.game === ids.hq && !p.group) || (p.game === 'daily-challenges' && !!ids.kind && p.group === ids.kind)),
   page: ({ ids }) => (!!ids.hq && GAMES.some((g) => g.key === ids.hq) && !!GAME_SHELVES[ids.hq]?.length) || (!!ids.kind && ids.kind in TYPE_NAMES),
   // The button alone is not enough: what is reported has to be found again.
   reports: ({ ids }) => !!ids.reports?.length && ids.reports.every((r) => (REPORT_GAMES as readonly string[]).includes(r)
@@ -106,12 +114,13 @@ function idle(row: Row, key: DutyKey, id: string): string | null {
 const TAKES_FROM: Readonly<Record<string, string>> = { aproximado: 'zone-match', orshabatoba: 'party-quiz' };
 /** What the agents do in the makers that work for it. */
 const stepsFor = (row: Row) => [...routesOf(row), ...(ROUTES[TAKES_FROM[row.ids.hq ?? ''] ?? '']?.routes ?? [])]
-  .flatMap((r) => MAKERS.find((m) => m.key === r.maker)?.steps ?? []).filter((s) => !s.games || s.games.includes(row.ids.hq ?? ''));
+  .flatMap((r) => MAKERS.find((m) => m.key === r.maker)?.steps ?? []).filter((s) => !s.games || s.games.includes(row.ids.hq ?? ''))
+  .filter((s) => !s.kinds.includes('day_judge') || handedToJudge(row.ids.hq ?? ''));
 const worksFor = (row: Row, agent: string): boolean => stepsFor(row).some((s) => s.agent === agent || s.with?.includes(agent));
 const WRITES = ['make', 'content_write', 'round_write', 'goal_draw'];
 const writersOf = (row: Row): string[] => stepsFor(row).filter((s) => s.kinds.some((k) => WRITES.includes(k))).map((s) => s.agent);
 /** Makers that hold what is in the game against the records. */
-const COMPARES = ['auction-keeper-prod'];
+const COMPARES = ['auction-keeper-prod', 'fact-verify'];
 
 /** Here an open duty is closed as soon as the list names the game. A report needs more than the button, so it is not among them. */
 const CLOSES: readonly DutyKey[] = ['sense', 'page', 'typed', 'undo'];
@@ -121,12 +130,38 @@ const aiOf = (agent: string): string | undefined => AGENT_AI[agent];
 
 type ReadFn = (file: string) => string | null;
 
-/** `file#text`: null when the text stands in non-comment code of that file. */
+/** A name, as one would write it to point at a function or a constant; anything else is a quoted piece of code. */
+const A_NAME = /^(?:export )?(?:async )?(?:function |const )?([A-Za-z_]\w*)\(?$/;
+/** So short a piece of code says nothing. */
+const LEAST_CODE = 12;
+
+/**
+ * `file#text`: null when the file has, outside its comments, the function or constant that is named, or the piece of code that is quoted.
+ * What this does not prove: a quoted piece of code is only looked for, not understood (`return null;` with twelve letters would pass),
+ * and no check shows that what is named really does the duty.
+ */
 function notIn(at: string, read?: ReadFn): string | null {
   const hash = at.indexOf('#');
   const [file, text] = hash >= 0 ? [at.slice(0, hash), at.slice(hash + 1)] : [at, ''];
-  return hasCodeText(file, text, read) ? null : `“${text}” is not in ${file}`;
+  if (!hasCodeText(file, text, read)) return `“${text}” is not in ${file}`;
+  const name = A_NAME.exec(text)?.[1];
+  if (name) return namesThere(file, name, read) ? null : `${file} declares and takes in no function or constant “${name}”`;
+  return text.length >= LEAST_CODE ? null : `“${text}” is too little code to mean anything`;
 }
+
+/**
+ * Duties nobody has to do, or a person does: no code can check that, so each is written down here as well. A new one fails until
+ * somebody adds it, and its reason stands in its row of the table. Not the games of new-games.ts: theirs follow from what each
+ * declares about itself there (`typed`, `clocked`).
+ */
+const EXCUSED = [
+  'auction.sense', 'auction.typed', 'closest-wins.typed', 'codenames.typed', 'connections.typed', 'daily-tic-tac-toe.stuck', 'draft.languages', 'draft.sense', 'draft.typed',
+  'football-treble.typed', 'guess-the-goal.stuck', 'guess-the-goal.typed', 'horserace.sense', 'horserace.typed', 'kick-off.typed', 'minesweeper.typed', 'monday-show.languages',
+  'monday-show.reports', 'monday-show.sense', 'money-drop.typed', 'name-chain.languages', 'name-chain.sense', 'odd-one-out.typed', 'party-quiz.typed', 'sky-shot.stuck',
+  'tic-tac-toe.refill', 'what-minute.typed',
+];
+const excused = (rows: readonly Row[]): string[] =>
+  rows.filter((r) => !(newGameKeys as readonly string[]).includes(r.key)).flatMap((r) => Object.entries(r.duties ?? {}).flatMap(([key, d]: [string, Duty]) => (d.by === 'nobody' || d.by === 'person' ? [`${r.key}.${key}`] : []))).sort();
 
 /** `file#title`: parses a test reference, or returns an error sentence if malformed. */
 function parseTestRef(ref: string): FactsTestRef | string {
@@ -285,6 +320,25 @@ describe('the table of games', () => {
     expect(gameRows().filter((r) => r.off).map((r) => r.key).sort()).toEqual([...OFF_ROWS].sort());
   });
 
+  it('lets nobody, or a person, stand for a duty only where it is written down here', () => {
+    expect(excused(gameRows())).toEqual(EXCUSED);
+    expect(excused([{ ...moonBall({ alarm: { by: 'nobody', because: 'it is small' } }), key: 'comet-ball' }])).toContain('comet-ball.alarm');
+  });
+
+  it('does not take a game’s name on HQ’s map for somebody reading it', () => {
+    const map = [{ steps: [{ kinds: ['day_judge'], games: ['grid-daily', 'tenable', 'codenames'] }] }];
+    expect(['grid-daily', 'tenable', 'codenames', 'buscaminas'].map((game) => readOnMap(map, game))).toEqual([false, true, true, false]);
+    // Nor by naming the Day Judge in the row.
+    const games = MAKERS.find((m) => m.key === 'draw')!.steps[0]!.games!;
+    const daily = gameRows().find((r) => r.key === 'daily-tic-tac-toe')!;
+    games.push('grid-daily');
+    try {
+      expect(troubles({ ...daily, duties: { ...daily.duties, sense: { by: 'agents', agents: ['day-judge'] } } as Row['duties'] }, OPEN, undefined, EXECUTED_FACTS).join()).toContain('“day-judge” does no work for it');
+    } finally {
+      games.pop();
+    }
+  });
+
   it('counts everything that is played', () => {
     expect(gameRows().flatMap(uncounted)).toEqual([]);
     const row = moonBall();
@@ -353,6 +407,10 @@ describe('what it says about a game that was forgotten', () => {
     expect(fakePlace('// export function checkLanguages() {}')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('/* export function checkLanguages() {} */')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('export function checkLanguages() {}')).toBe('');
+    expect(fakePlace('export const a = 1; log("checkLanguages");')).toContain('no function or constant “checkLanguages”');
+    for (const text of ['export', 'const', 'a = 1', 'length']) {
+      expect(troubles(moonBall({ languages: { by: 'place', at: `src/fake.ts#${text}` } }), OPEN, readWith('src/fake.ts', 'export const a = [1].length;'), EXECUTED_FACTS), text).toHaveLength(1);
+    }
 
     // Planted bypass tests executed live in Vitest with require-assertions.setup.ts
     const tmpFile = `tests/games/__planted_facts_${randomUUID().slice(0, 8)}.test.ts`;

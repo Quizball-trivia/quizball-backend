@@ -14,6 +14,7 @@ router.post('/football', validate({ body: footballCopySchema }), harnessControll
 router.post('/fact-days', watchMachineAuth, validate({ body: factDaysSchema }), harnessController.receiveFactDays);
 router.post('/refused', validate({ body: refusedReportSchema }), harnessController.receiveRefused);
 router.post('/refused/reads', validate({ body: refusalReadsBodySchema }), harnessController.refusalReads);
+router.get('/tester-facts', harnessController.testerFacts);
 router.get('/reported-answers', validate({ query: answersQuerySchema }), harnessController.reportedAnswers);
 router.post('/reported-answers/links', validate({ body: answerLinksSchema }), harnessController.reportedAnswerLinks);
 router.post('/reported-answers/read', validate({ body: answersReadSchema }), harnessController.reportedAnswersRead);

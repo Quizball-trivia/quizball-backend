@@ -170,6 +170,7 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     await db.sql`DELETE FROM harness.answer_hunts`;
     await db.sql`DELETE FROM question_payloads WHERE question_id = ${Q}`;
     await rule('on', false);
+    await rule('recheck', false);
     await rule('add', false);
   };
   afterAll(async () => { if (!db.sql) return; await clean(); await db.sql.end(); });
@@ -200,6 +201,31 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     undo: async (change: Change) => (await db.sql.begin((tx) => answerAdds.write(tx as never, change, 'remove'))) !== null,
   };
   const ok = { n: 1, fits: 'yes', forms: ['Vexxor'], proved: false, page: null, quote: null, why: '' };
+
+  it('requires the other maker and every control before adding a spelling, and only exports a fact', async () => {
+    await rule('recheck', true);
+    await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'refusals.on'`;
+    await db.sql`UPDATE harness.policies SET value = '100' WHERE key = 'refusals.per_day'`;
+    await run([ok]);
+    expect(await accepted()).toEqual(['Zed Vexor']);
+    await db.sql`UPDATE harness.answer_hunts SET checked_by = 'claude-two', answered_by = 'claude-one'`;
+    trial.games = [bankGame(), factGame];
+    await db.sql`INSERT INTO harness.answer_finds (hunt_id,game,question_id,question,answer,cause,verdict,proved,state)
+      SELECT id,'tic-tac-toe','b:1','Moon and Mars','Pell','missing','right',true,'waiting' FROM harness.answer_hunts LIMIT 1`;
+    await answerTester.runDue(NOW);
+    const [job] = await db.sql`SELECT * FROM harness.jobs WHERE kind = 'refusal_read' AND priority = 9`;
+    expect(job!.agent_slug).toBe('refusal-reader-codex');
+    const votes = job!.input.items.flatMap((q: { expected?: string; answers: { typed: string; id: string }[] }) =>
+      q.answers.map(({ id, typed }) => ({ id, fits: q.expected && typed !== q.expected ? 'no' : 'yes', who: typed === 'Vexxor' ? 'Zed Vexor' : typed, text: 'clear' })));
+    expect(votes).toHaveLength(6);
+    await db.sql`UPDATE harness.refusal_reads SET answers = ${db.sql.json(votes)}, model = 'gpt-test', answered_at = now() WHERE job_id = ${job!.id}`;
+    await answerTester.runDue(NOW);
+    expect(await accepted()).toEqual(['Zed Vexor', 'Vexxor']);
+    expect(await answerTester.factsForProof()).toMatchObject([{ answer: 'Pell' }]);
+    expect(await finds()).toMatchObject([{ state: 'waiting' }, { state: 'added' }]);
+    await rule('recheck', false);
+    expect(await answerTester.factsForProof()).toEqual([]);
+  });
 
   it('does nothing while it is off, in the evening, or without its two agents', async () => {
     await rule('on', false);

@@ -72,7 +72,7 @@ describe.skipIf(!url)('friend duels take the good rounds of past days', () => {
     await ours(async (tx) => {
       await gone(tx);
       await tx`INSERT INTO football_grid_judge_versions (id, label, status, ready_at) VALUES (${version}, 'invented-names', 'active', now())`;
-      await tx`INSERT INTO football_grid_judge_players (judge_version_id, football_player_id, name_en, name_ka) VALUES (${version}, ${id}, 'Darro', 'დარო ორი')`;
+      await tx`INSERT INTO football_grid_judge_players (judge_version_id, football_player_id, name_en, name_ka) VALUES (${version}, ${id}, 'Darro Two', 'დარო ორი')`;
     });
     try {
       await db.sql`INSERT INTO duel_pool (game, item_id, difficulty, fingerprint, payload, enabled) VALUES ('minuto', ${twin.id}, 'easy', ${twin.fingerprint}, ${db.sql.json(twin as never)}, true)`;

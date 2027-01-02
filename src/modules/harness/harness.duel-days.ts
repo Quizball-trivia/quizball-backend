@@ -73,7 +73,8 @@ const NOBODY: KnownNames = { ka: new Map(), people: new Set() };
 export function inGeorgian(game: DuelGameId, round: unknown, known: KnownNames, here?: unknown): unknown {
   if (game === 'minuto') {
     const { scorer } = round as Goal;
-    const ka = known.ka.get(scorer.name.en!) ?? known.ka.get(idIn(scorer.photo) ?? '');
+    const there = (here as Goal | undefined)?.scorer.name;
+    const ka = (there?.en === scorer.name.en && !inLatin(there?.ka) ? there?.ka : undefined) ?? known.ka.get(idIn(scorer.photo) ?? '') ?? known.ka.get(scorer.name.en!);
     return inLatin(scorer.name.ka) && ka ? { ...(round as Goal), scorer: { ...scorer, name: { ...scorer.name, ka } } } : round;
   }
   if (game !== 'ultimo') return round;
@@ -100,6 +101,24 @@ export function inGeorgian(game: DuelGameId, round: unknown, known: KnownNames, 
   return out;
 }
 
+/**
+ * Pure: the Georgian name per footballer's id, and per English name where there is no doubt whose it is: rounds elsewhere
+ * all show one, or (`byName`) the footballers of that name all have the same one. Two men of one English name often are
+ * written apart in Georgian, and nothing in a list says which of them it means: such a name is left for a person.
+ */
+export function georgianNames(ours: ReadonlyArray<{ id: string; en: string; ka: string | null }>, elsewhere: ReadonlyArray<{ en: string; ka: string }>, byName: boolean): Map<string, string> {
+  const words = (name: string) => name.trim().split(/[\s-]+/).length;
+  // The list has the full name of some men, and of others the surname alone: neither is the name the round shows.
+  const fit = ours.filter((r): r is { id: string; en: string; ka: string } => r.ka !== null && !inLatin(r.ka) && words(r.ka) === words(r.en));
+  const only = (rows: ReadonlyArray<{ en: string; ka: string }>) => {
+    const all = new Map<string, Set<string>>();
+    for (const r of rows) all.set(r.en, (all.get(r.en) ?? new Set()).add(r.ka));
+    return [...all].flatMap(([en, kas]): Array<[string, string]> => (kas.size === 1 ? [[en, [...kas][0]!]] : []));
+  };
+  const same = byName ? only(ours.flatMap((r) => (r.ka ? [{ en: r.en, ka: r.ka }] : []))).filter(([en, ka]) => fit.some((r) => r.en === en && r.ka === ka)) : [];
+  return new Map([...fit.map((r): [string, string] => [r.id, r.ka]), ...same, ...only(elsewhere.filter((r) => !inLatin(r.ka)))]);
+}
+
 /** What is known of the names these days still show in Latin letters: from other rounds, and from the names of Tic Tac Toe. */
 async function knownNames(tx: Db, game: DuelGameId, days: readonly Day[]): Promise<KnownNames> {
   if (game !== 'minuto' && game !== 'ultimo') return NOBODY;
@@ -117,15 +136,13 @@ async function knownNames(tx: Db, game: DuelGameId, days: readonly Day[]): Promi
   const ours = await tx<Array<{ id: string; en: string; ka: string | null }>>`
     SELECT football_player_id::text AS id, name_en AS en, name_ka AS ka FROM football_grid_judge_players
      WHERE judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND (name_en = ANY(${names}::text[]) OR football_player_id = ANY(${ids}::uuid[]))
-     ORDER BY rank_score NULLS FIRST`;
+`;
   const shown = game === 'minuto'
     ? tx`SELECT goal -> 'scorer' -> 'name' AS name FROM harness.minuto_candidates UNION ALL SELECT payload -> 'scorer' -> 'name' FROM duel_pool WHERE game = 'minuto'`
     : tx`SELECT a -> 'display' AS name FROM (SELECT payload AS list FROM duel_pool WHERE game = 'ultimo' UNION ALL SELECT c FROM ultimo_days, jsonb_array_elements(categories) c) l, jsonb_array_elements(l.list -> 'answers') a`;
   const elsewhere = await tx<Array<{ en: string; ka: string }>>`
-    SELECT name ->> 'en' AS en, name ->> 'ka' AS ka FROM (${shown}) s WHERE name ->> 'en' = ANY(${names}::text[]) AND name ->> 'ka' ~ '[ა-ჰ]' GROUP BY 1, 2 ORDER BY count(*), 2`;
-  // The later one counts: the better known of two namesakes, the name more rounds show, and a name shown before one from the list.
-  const georgian = [...ours.filter((r) => r.ka).flatMap((r) => [[r.id, r.ka!], ...(game === 'ultimo' ? [[r.en, r.ka!]] : [])]), ...elsewhere.map((r) => [r.en, r.ka])] as Array<[string, string]>;
-  return { ka: new Map(georgian.filter(([, ka]) => !inLatin(ka))), people: new Set(ours.map((r) => r.en)) };
+    SELECT DISTINCT name ->> 'en' AS en, name ->> 'ka' AS ka FROM (${shown}) s WHERE name ->> 'en' = ANY(${names}::text[]) AND name ->> 'ka' ~ '[ა-ჰ]'`;
+  return { ka: georgianNames(ours, elsewhere, game === 'ultimo'), people: new Set(ours.map((r) => r.en)) };
 }
 
 /** What tells one round from another; a whole round has it, and so has the light part of one the pool is asked for. */

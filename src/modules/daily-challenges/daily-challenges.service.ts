@@ -1226,6 +1226,31 @@ async function getContentAvailabilityDetails<TType extends QuestionPayloadType>(
   };
 }
 
+type DailyLevels = Map<string, QuestionContentRow['difficulty']>;
+// One in-flight read per game and day, including a cached fallback during a database incident.
+const levelsCache = new Map<string, { day: string; until: number; levels: Promise<DailyLevels> }>();
+function dailyLevels(game: 'statSniper' | 'missingXi', day: string, changed: boolean): Promise<DailyLevels> {
+  if (!changed) return Promise.resolve(new Map());
+  const cached = levelsCache.get(game);
+  if (cached?.day === day && cached.until > Date.now()) return cached.levels;
+  const levels = (async (): Promise<DailyLevels> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        dailyChallengesRepo.learnedLevels(game, day),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Level read timed out')), 1000); }),
+      ]);
+    } catch (err) {
+      logger.warn({ err, game, day }, 'Using original daily question levels for ten minutes');
+      return new Map();
+    } finally {
+      clearTimeout(timer);
+    }
+  })();
+  levelsCache.set(game, { day, until: Date.now() + 600_000, levels });
+  return levels;
+}
+
 /** Everybody gets the same cards of the day in these: nothing in them is drawn for one player. */
 const SAME_FOR_ALL: ReadonlySet<DailyChallengeType> = new Set(['statSniper', 'fifaCards', 'cardDetective']);
 
@@ -1748,8 +1773,9 @@ export const dailyChallengesService = {
       const settings = missingXiSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
       const playable = dealable(locale);
+      const levels = await dailyLevels('missingXi', day, !options.given && !!config.has_learned_levels);
       const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
-        .filter(playable);
+        .filter(playable).map((item) => ({ ...item, row: { ...item.row, difficulty: levels.get(item.row.id) ?? item.row.difficulty } }));
       markGameplay('poolLoaded');
       const recentlyServed = await history;
       const selected = pick(
@@ -2150,7 +2176,9 @@ export const dailyChallengesService = {
 
         // Both seeds depend only on id and difficulty. Recheck publication and
         // validate the chosen payloads before returning either paper.
-        const candidates = await dailyChallengesRepo.listStatSniperCandidates(settings.categoryIds);
+        const levels = await dailyLevels('statSniper', day, !!config.has_learned_levels);
+        const candidates = (await dailyChallengesRepo.listStatSniperCandidates(settings.categoryIds))
+          .map((row) => ({ ...row, difficulty: levels.get(row.id) ?? row.difficulty }));
         if (candidates.length >= settings.questionCount && candidates.length <= 5000) {
           const member = await select(candidates, day);
           const guest = await select(candidates, `${day}:guest`);
@@ -2161,7 +2189,7 @@ export const dailyChallengesService = {
           const byId = new Map(rows.map(row => [row.id, row]));
           const hydrate = (items: typeof candidates) => items.flatMap(({ id, difficulty }) => {
             const row = byId.get(id);
-            const payload = row && row.difficulty === difficulty && parsePayloadOfType(row, 'stat_sniper');
+            const payload = row && (levels.get(row.id) ?? row.difficulty) === difficulty && parsePayloadOfType(row, 'stat_sniper');
             return payload ? [{ id, difficulty, payload }] : [];
           });
           const papers = { member: hydrate(member), guest: hydrate(guest) };
@@ -2179,7 +2207,7 @@ export const dailyChallengesService = {
         for (const [index, row] of rows.entries()) {
           if (index && index % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
           const payload = parsePayloadOfType(row, 'stat_sniper');
-          if (payload) valid.push({ id: row.id, difficulty: row.difficulty, payload });
+          if (payload) valid.push({ id: row.id, difficulty: levels.get(row.id) ?? row.difficulty, payload });
         }
         const pool = ensureEnough(valid, settings.questionCount, challengeType, { categoryIds: settings.categoryIds });
         return { member: await select(pool, day), guest: await select(pool, `${day}:guest`) };

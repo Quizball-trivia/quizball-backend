@@ -46,6 +46,7 @@ export interface DailyChallengeDefinition {
 }
 
 export interface DailyChallengeConfigRow {
+  has_learned_levels?: boolean;
   challenge_type: DailyChallengeType;
   is_active: boolean;
   sort_order: number;

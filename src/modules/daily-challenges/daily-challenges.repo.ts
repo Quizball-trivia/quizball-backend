@@ -520,6 +520,17 @@ export const dailyChallengesRepo = {
   },
 
   // One extra row detects when we must preserve the existing random 5,000-row sample.
+  /** A shared paper must not change in the middle of its UTC day. Editing the question resets its evidence. */
+  async learnedLevels(game: 'statSniper' | 'missingXi', day: string): Promise<Map<string, QuestionContentRow['difficulty']>> {
+    const rows = await sql<Array<Pick<QuestionContentRow, 'id' | 'difficulty'>>>`
+      SELECT DISTINCT ON (q.id) q.id, l.now AS difficulty FROM harness.label_changes l
+        JOIN questions q ON q.id = l.question_id JOIN question_payloads qp ON qp.question_id = q.id
+       WHERE l.game = ${game} AND l.at < (${day}::date::timestamp AT TIME ZONE 'UTC')
+         AND l.at >= greatest(q.updated_at, qp.updated_at)
+       ORDER BY q.id, l.id DESC`;
+    return new Map(rows.map((r) => [r.id, r.difficulty]));
+  },
+
   async listStatSniperCandidates(categoryIds: string[]): Promise<Pick<QuestionContentRow, 'id' | 'difficulty'>[]> {
     const categoryFilter = categoryIds.length > 0
       ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`

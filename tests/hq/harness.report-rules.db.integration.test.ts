@@ -14,7 +14,7 @@ vi.mock('../../src/modules/hq/hq.service.js', () => ({ hqService: { actingMember
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { ruleStep, georgianDay, PARKED } = await import('../../src/modules/harness/harness.report-rules.js');
+const { ruleStep, georgianDay, PARKED, reopenRuled } = await import('../../src/modules/harness/harness.report-rules.js');
 const { groupReports, playerReports } = await import('../../src/modules/harness/harness.player-reports.js');
 
 const NOW = new Date();
@@ -28,18 +28,19 @@ const list = (topicKey: string, values: number[]) => ({ id: topicKey, kind: 'pla
 describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () => {
   const step = () => db.sql.begin((tx) => ruleStep(tx as never, NOW));
   const on = (value: boolean) => db.sql`UPDATE harness.policies SET value = ${JSON.stringify(value)}::text::jsonb WHERE key = 'reports.rules.on'`;
-  const item = (game: string, shelf: string, itemId: string, over: { state?: string; decided_by?: string } = {}) => db.sql`
+  // What waits for a person was left there by the reader two days ago, unless a test says otherwise.
+  const item = (game: string, shelf: string, itemId: string, over: { state?: string; decided_by?: string; since?: string; last?: string; said?: string } = {}) => db.sql`
     INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at, state, said, decided_at, decided_by)
-    VALUES (${game}, ${shelf}, ${itemId}, ARRAY['other'], 1, now(), now(), ${over.state ?? 'person'}, 'Waits for a person', now() - interval '1 hour', ${over.decided_by ?? null})`;
-  const report = async (game: string, shelf: string, itemId: string, over: { place?: string; context?: string; round?: number; at?: Date; kind?: string } = {}) => {
-    const [{ id }] = await db.sql<[{ id: string }]>`INSERT INTO game_reports (game, place, context, round, shelf, item_id, kind, locale, created_at, read_at)
-      VALUES (${game}, ${over.place ?? 'daily'}, ${over.context ?? randomUUID()}, ${over.round ?? null}, ${shelf}, ${itemId}, ${over.kind ?? 'other'}, 'en', ${over.at ?? ago(1)}, now()) RETURNING id`;
+    VALUES (${game}, ${shelf}, ${itemId}, ARRAY['other'], 1, now(), now() - ${over.last ?? '0 hours'}::interval, ${over.state ?? 'person'}, ${over.said ?? 'Waits for a person'}, now() - ${over.since ?? '2 days'}::interval, ${over.decided_by ?? null})`;
+  const report = async (game: string, shelf: string, itemId: string, over: { place?: string; context?: string; round?: number; at?: Date; kind?: string; by?: string } = {}) => {
+    const [{ id }] = await db.sql<[{ id: string }]>`INSERT INTO game_reports (game, place, context, round, shelf, item_id, kind, locale, created_at, read_at, user_id)
+      VALUES (${game}, ${over.place ?? 'daily'}, ${over.context ?? randomUUID()}, ${over.round ?? null}, ${shelf}, ${itemId}, ${over.kind ?? 'other'}, 'en', ${over.at ?? ago(1)}, now(), ${over.by ?? me}) RETURNING id`;
     return id;
   };
   const complaint = (game: string, shelf: string, itemId: string, reportId: string, klass: string) => db.sql`
     INSERT INTO harness.report_complaints (game, shelf, item_id, report_id, n, class, route, why) VALUES (${game}, ${shelf}, ${itemId}, ${reportId}, 1, ${klass}, 'person', 'A player says something')`;
-  const reported = async (game: string, shelf: string, itemId: string, klass: string, over: Parameters<typeof report>[3] = {}, state?: string) => {
-    await item(game, shelf, itemId, { state });
+  const reported = async (game: string, shelf: string, itemId: string, klass: string, over: Parameters<typeof report>[3] = {}, state?: string, rest: Parameters<typeof item>[3] = {}) => {
+    await item(game, shelf, itemId, { state, ...rest });
     await complaint(game, shelf, itemId, await report(game, shelf, itemId, over), klass);
   };
   const rowOf = async (game: string, shelf: string, itemId: string) => (await db.sql<Array<Record<string, any>>>`SELECT * FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`)[0]!;
@@ -47,10 +48,12 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
 
   // Tic Tac Toe: one board, one match on it, and a footballer.
   const board = randomUUID(), match = randomUUID(), strangers = randomUUID(), player = randomUUID(), other = randomUUID(), version = randomUUID();
+  // The reporter, and the other player of the match.
+  const me = randomUUID(), rival = randomUUID();
   const rows = [randomUUID(), randomUUID(), randomUUID()], cols = [randomUUID(), randomUUID(), randomUUID()], rowDef = randomUUID(), colDef = randomUUID();
-  const attempt = (over: { cell?: number; outcome: string; reason: string | null; player?: string | null; at?: Date; count?: number }) => db.sql`
+  const attempt = (over: { cell?: number; outcome: string; reason: string | null; player?: string | null; at?: Date; count?: number; by?: string }) => db.sql`
     INSERT INTO football_grid_attempts (inbox_id, match_id, actor_user_id, turn_number, cell_index, locale, outcome, resolved_player_id, admitted_at, resolved_at, resolution_diagnostics)
-    VALUES (${randomUUID()}, ${match}, ${randomUUID()}, 3, ${over.cell ?? 2}, 'en', ${over.outcome}, ${over.outcome === 'correct' ? over.player ?? player : null}, ${over.at ?? ago(3)}, ${over.at ?? ago(3)},
+    VALUES (${randomUUID()}, ${match}, ${over.by ?? me}, 3, ${over.cell ?? 2}, 'en', ${over.outcome}, ${over.outcome === 'correct' ? over.player ?? player : null}, ${over.at ?? ago(3)}, ${over.at ?? ago(3)},
             ${db.sql.json({ version: 1, reason: over.reason, method: 'exact', candidatePlayerIds: over.player === null ? [] : [over.player ?? player], candidateCount: over.count ?? 1, candidatesTruncated: false, cellCandidateCount: 0 })})`;
   const ttt = (cell: number) => reported('football-grid', 'boards', `${board}:${cell}`, 'answer_refused', { place: 'match', context: match, round: cell });
 
@@ -144,12 +147,20 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
 
     // The whole match counts, not only the last minutes; another match on the same board does not.
     await clean(); await on(true);
-    await attempt({ cell: 0, outcome: 'correct', reason: 'accepted', player: other, at: ago(90) });
+    await attempt({ cell: 1, outcome: 'correct', reason: 'accepted', player: other, at: ago(90) });
+    await attempt({ cell: 4, outcome: 'late', reason: null, by: rival });
     await db.sql`INSERT INTO football_grid_attempts (inbox_id, match_id, actor_user_id, turn_number, cell_index, locale, outcome, resolved_player_id, admitted_at, resolved_at, resolution_diagnostics)
       VALUES (${randomUUID()}, ${strangers}, ${randomUUID()}, 3, 1, 'en', 'late', NULL, ${ago(2)}, ${ago(2)}, ${db.sql.json({ version: 1, reason: null })})`;
     await ttt(1);
     await step();
     expect(await rowOf('football-grid', 'boards', `${board}:1`)).toMatchObject({ state: 'fine', decided_by: 'rule:ttt-no-refusal' });
+
+    // A refusal of the reporter elsewhere in the match: no rule says nothing was refused.
+    await clean(); await on(true);
+    await attempt({ cell: 1, outcome: 'correct', reason: 'accepted', player: other });
+    await attempt({ cell: 5, outcome: 'wrong', reason: 'no_matching_alias' });
+    await ttt(1);
+    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
 
     await clean(); await on(true);
     await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell' });
@@ -171,6 +182,65 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await reported('football-grid', 'boards', `${board}:0`, 'answer_refused', { place: 'match', context: match, round: 0 }, 'asked');
     expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
     expect((await rowOf('football-grid', 'boards', `${board}:0`)).state).toBe('asked');
+  });
+
+  it('Tic Tac Toe: the opponent\'s answers prove nothing for the reporter: an answer of theirs only on another square, or only the rival\'s on this one, is parked', async () => {
+    await attempt({ cell: 6, outcome: 'correct', reason: 'accepted', player: other });
+    await attempt({ cell: 8, outcome: 'correct', reason: 'accepted', player: player, by: rival });
+    await ttt(8);
+    const claimed = randomUUID();
+    await db.sql`INSERT INTO football_grid_claims (match_id, cell_index, football_player_id, claimant_user_id, turn_number, submitted_locale, created_at) VALUES (${match}, 0, ${claimed}, ${rival}, 1, 'en', ${ago(10)})`;
+    await attempt({ cell: 4, outcome: 'already_used', reason: 'player_already_used', player: claimed });
+    await attempt({ cell: 2, outcome: 'correct', reason: 'accepted', player: other, by: rival });
+    await ttt(2);
+    expect(await step()).toMatchObject({ closed: 0, parked: 2 });
+    for (const cell of [8, 2]) expect((await rowOf('football-grid', 'boards', `${board}:${cell}`)).said.startsWith(PARKED)).toBe(true);
+  });
+
+  it('of what waits for a person, touches only what the reader left there a day ago and no member has marked', async () => {
+    await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${dayFrom(-3)}, 9001, 1, ${db.sql.json(list('rules-test-p', [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]))})`;
+    await reported('tenable', 'days', `${dayFrom(-3)}:0`, 'picture_or_name', {}, 'person', { since: '1 hour' });
+    await reported('football-grid', 'boards', `${board}:8`, 'answer_refused', { place: 'match', context: match, round: 8 });
+    await db.sql`INSERT INTO harness.content_marks (member_id, member, game, shelf, item_id, mark) VALUES (${randomUUID()}, 'Milo', 'football-grid', 'boards', ${`${board}:8`}, 'bad')`;
+    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
+    expect((await rowOf('tenable', 'days', `${dayFrom(-3)}:0`)).state).toBe('person');
+    await db.sql`DELETE FROM harness.content_marks WHERE item_id = ${`${board}:8`}`;
+  });
+
+  it('closes a parked report that names nothing to look at after a week without a new one, as not checked; a fault of the app stays; every 10th goes to a person', async () => {
+    const words = `${PARKED}: only the player's words could say more, and nobody can act without them`;
+    const card = randomUUID(), broken = randomUUID(), fresh = randomUUID();
+    await reported('auction', 'packs', card, 'unclear', {}, 'person', { said: words, last: '8 days' });
+    await reported('auction', 'packs', broken, 'app_fault', {}, 'person', { said: words, last: '8 days' });
+    await reported('auction', 'packs', fresh, 'unclear', {}, 'person', { said: words, last: '2 days' });
+    expect(await step()).toMatchObject({ closed: 1 });
+    const row = await rowOf('auction', 'packs', card);
+    expect(row).toMatchObject({ state: 'gone', decided_by: 'rule:nothing-to-check' });
+    expect(row.said).toMatch(/^Nothing to check: .*the player was not found wrong$/);
+    expect(await openOf(card)).toBe(0);
+    expect((await rowOf('auction', 'packs', broken)).state).toBe('person');
+    expect((await rowOf('auction', 'packs', fresh)).state).toBe('person');
+
+    await clean(); await on(true);
+    await db.sql`INSERT INTO harness.report_rule_counts (rule, n) VALUES ('nothing-to-check', 9)`;
+    await reported('auction', 'packs', card, 'unclear', {}, 'person', { said: words, last: '8 days' });
+    expect(await step()).toMatchObject({ closed: 0, sample: 1 });
+    expect((await rowOf('auction', 'packs', card)).said).toMatch(/^Sample of rule nothing-to-check/);
+  });
+
+  it('a person opens again what a rule closed: it waits for them, with its complaints open, and no rule takes it again', async () => {
+    await db.sql`INSERT INTO tenable_days (day, number, content_version, list) VALUES (${dayFrom(-3)}, 9001, 1, ${db.sql.json(list('rules-test-o', [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]))})`;
+    await reported('tenable', 'days', `${dayFrom(-3)}:0`, 'picture_or_name');
+    await step();
+    const at = { game: 'tenable', shelf: 'days', item_id: `${dayFrom(-3)}:0` };
+    expect(await db.sql.begin((tx) => reopenRuled(tx as never, at, 'Ada'))).toBe(true);
+    const row = await rowOf('tenable', 'days', `${dayFrom(-3)}:0`);
+    expect(row).toMatchObject({ state: 'person', decided_by: null });
+    expect(row.said).toMatch(/^Opened again by Ada: rule:closed-day taken back/);
+    expect(await openOf(`${dayFrom(-3)}:0`)).toBe(1);
+    await db.sql`UPDATE harness.report_items SET decided_at = now() - interval '2 days'`;
+    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
+    expect(await db.sql.begin((tx) => reopenRuled(tx as never, at, 'Ada'))).toBe(false);
   });
 
   it('Tic Tac Toe: a name not in the square stays with the checkers, whatever the versions say', async () => {

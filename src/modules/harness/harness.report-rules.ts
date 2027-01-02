@@ -18,12 +18,17 @@ type Db = typeof sql;
 export const RULES_ON = 'reports.rules.on';
 export const BY_RULE = 'rule:';
 export const PARKED = 'Parked by rule needs-words';
+export const REOPENED = 'Opened again';
+const NO_OWN = 'the reporter typed no answer of their own on this square, so nothing proves a refusal either way';
 export const SAMPLE = 'Sample of rule';
 export const SAMPLE_EVERY = 10;
 /** Items a step looks at. */
 const PER_STEP = 60;
 
-export type RuleName = 'ttt-already-used' | 'ttt-no-refusal' | 'closed-day';
+export type RuleName = 'ttt-already-used' | 'ttt-no-refusal' | 'closed-day' | 'nothing-to-check';
+/** A report with nothing to look at is closed after so many days without a new one: as not checked, never as the player being wrong. */
+export const NOTHING_DAYS = 7;
+export const NOTHING = 'Nothing to check';
 /** No stored answer of the reporter's match: nothing is proved, so the item is parked for the words, not closed. */
 export const NO_ANSWERS = 'no-answers' as const;
 export interface Verdict { rule: RuleName; reason: string }
@@ -52,6 +57,8 @@ export const sampleSaid = (v: Verdict) => `${SAMPLE} ${v.rule} (every ${SAMPLE_E
 /** One answer typed in the reporter's Tic Tac Toe match, as the game judged it. */
 export interface TttAttempt {
   outcome: string;
+  /** The square it was typed on. */
+  cell: number | null;
   reason: string | null;
   /** The footballer the game resolved the text to. */
   player: string | null;
@@ -68,18 +75,21 @@ export function tttKind(a: TttAttempt): TttKind {
 }
 
 /**
- * Pure: the rule that settles a Tic Tac Toe item, from the answers of each reporter's own match before the report; null
- * when any refusal there is not explained. A report whose match is not known (`null`) explains nothing; a match with no
- * stored answer proves nothing either: then the item is parked (NO_ANSWERS).
+ * Pure: the rule that settles a Tic Tac Toe item, from each reporter's OWN answers in their match before the report. An
+ * opponent's answer proves nothing for the reporter. `null` for a report whose match or reporter is not known: nothing is
+ * explained. A reporter with no answer of their own on the reported square proves nothing either: parked (NO_ANSWERS).
+ * No refusal: none of the reporter's answers in the match was refused. Already used: every answer of theirs refused on
+ * that square named a footballer placed earlier in the same match.
  */
-export function tttVerdict(reports: ReadonlyArray<readonly TttAttempt[] | null>): Verdict | typeof NO_ANSWERS | null {
+export function tttVerdict(reports: ReadonlyArray<{ cell: number; mine: readonly TttAttempt[] } | null>): Verdict | typeof NO_ANSWERS | null {
   if (reports.length === 0 || reports.some((r) => r === null)) return null;
-  if (reports.some((r) => r!.length === 0)) return NO_ANSWERS;
-  const kinds = reports.flatMap((r) => r!.map(tttKind));
-  if (kinds.includes('open')) return null;
-  const at = "in the reporter's match before the report";
-  if (kinds.includes('used')) return { rule: 'ttt-already-used', reason: `every answer refused ${at} was a footballer already placed earlier in the same match` };
-  return { rule: 'ttt-no-refusal', reason: `no answer was refused ${at}` };
+  if (reports.some((r) => !r!.mine.some((a) => a.cell === r!.cell))) return NO_ANSWERS;
+  const square = reports.flatMap((r) => r!.mine.filter((a) => a.cell === r!.cell).map(tttKind));
+  if (square.includes('open')) return null;
+  const at = "of the reporter's own answers in the match before the report";
+  if (square.includes('used')) return { rule: 'ttt-already-used', reason: `every refused one ${at} on this square was a footballer already placed earlier in the same match` };
+  if (reports.some((r) => r!.mine.some((a) => tttKind(a) !== 'none'))) return null;
+  return { rule: 'ttt-no-refusal', reason: `none ${at} was refused, and one was on this square` };
 }
 
 /** Pure: the day and part of a daily item of a game whose reuse can be looked up, when the day is over. */
@@ -91,8 +101,12 @@ export function closedDay(game: string, shelf: string, itemId: string, today: st
 /** Top 10 (by its topic) and What Minute? (by the goal). The other daily games name nothing that could be looked up elsewhere. */
 export const CLOSED_DAY_GAMES: ReadonlySet<string> = new Set(['tenable', 'minuto']);
 
-/** What a closed day's report may say: anything about its content. Not what is about the app, or words nobody read. */
-export const CLOSED_DAY_CLASSES: ReadonlySet<ComplaintClass> = new Set(['fact_or_question_wrong', 'wrong_answer_accepted', 'answer_refused', 'translation', 'picture_or_name', 'silent', 'earlier']);
+/**
+ * What a closed day's report may say for the rule to close it: how it looked or read. A wrong fact stays wrong when the day
+ * is over, and our lists are built from the same sources: a fact, a wrongly accepted or a refused answer goes to the two
+ * checkers instead (report-evidence), over or not.
+ */
+export const CLOSED_DAY_CLASSES: ReadonlySet<ComplaintClass> = new Set(['translation', 'picture_or_name', 'silent', 'earlier']);
 export const TTT_CLASSES: ReadonlySet<ComplaintClass> = new Set(['answer_refused']);
 /** What only the player's words could make clear. */
 export const NEEDS_WORDS_CLASSES: ReadonlySet<ComplaintClass> = new Set(['app_fault', 'unclear', 'silent', 'unread']);
@@ -111,26 +125,27 @@ interface Shown { id: string; at: Date; classes: ComplaintClass[] }
 interface Candidate extends WordItem { state: string }
 
 /** The answers of one match before a report (football_grid_attempts has an index on match_id). */
-async function matchAttempts(tx: Db, match: string, at: Date): Promise<TttAttempt[]> {
+async function matchAttempts(tx: Db, match: string, reporter: string, at: Date): Promise<TttAttempt[]> {
   // A refused answer names its footballer only among the candidates; one candidate alone is the man it was read as.
   const player = tx`coalesce(a.resolved_player_id, CASE WHEN coalesce((a.resolution_diagnostics->>'candidateCount')::int, 0) = 1 AND a.resolution_diagnostics->'candidatePlayerIds'->>0 ~ '^[0-9a-f-]{36}$' THEN (a.resolution_diagnostics->'candidatePlayerIds'->>0)::uuid END)`;
   return tx<TttAttempt[]>`
-    SELECT a.outcome, a.resolution_diagnostics->>'reason' AS reason, p.id::text AS player,
+    SELECT a.outcome, a.cell_index::int AS cell, a.resolution_diagnostics->>'reason' AS reason, p.id::text AS player,
            EXISTS (SELECT 1 FROM football_grid_claims c WHERE c.match_id = a.match_id AND c.football_player_id = p.id AND c.created_at <= a.resolved_at) AS "claimedBefore"
-      FROM football_grid_attempts a CROSS JOIN LATERAL (SELECT ${player} AS id) p WHERE a.match_id = ${match}::uuid AND a.resolved_at <= ${at} ORDER BY a.resolved_at`;
+      FROM football_grid_attempts a CROSS JOIN LATERAL (SELECT ${player} AS id) p WHERE a.match_id = ${match}::uuid AND a.actor_user_id = ${reporter}::uuid AND a.resolved_at <= ${at} ORDER BY a.resolved_at`;
 }
 
-/** The rule for a Tic Tac Toe item: each report has to come from a match on that board, and only that match counts. */
+/** The rule for a Tic Tac Toe item: each report has to come from a match on that board, by a signed-in player of it, and only their own answers count. */
 async function tttRule(tx: Db, item: WordItem, shown: readonly Shown[]): Promise<Verdict | typeof NO_ANSWERS | null> {
   if (item.game !== 'football-grid' || item.shelf !== 'boards' || !onlyOf(shown.map((s) => s.classes), TTT_CLASSES)) return null;
-  const board = /^([0-9a-f-]{36}):[0-8]$/.exec(item.item_id)?.[1];
-  if (!board) return null;
-  const reports = await tx<Array<{ id: string; at: Date; match: string }>>`
-    SELECT r.id, r.created_at AS at, m.match_id::text AS match FROM game_reports r JOIN football_grid_matches m ON m.match_id = CASE WHEN r.context ~ '^[0-9a-f-]{36}$' THEN r.context::uuid END AND m.board_id = ${board}::uuid
-     WHERE r.id = ANY(${shown.map((s) => s.id)}::uuid[]) AND r.place = 'match'`;
+  const m = /^([0-9a-f-]{36}):([0-8])$/.exec(item.item_id);
+  if (!m) return null;
+  const [board, cell] = [m[1]!, Number(m[2])];
+  const reports = await tx<Array<{ id: string; at: Date; match: string; reporter: string }>>`
+    SELECT r.id, r.created_at AS at, m.match_id::text AS match, r.user_id::text AS reporter FROM game_reports r JOIN football_grid_matches m ON m.match_id = CASE WHEN r.context ~ '^[0-9a-f-]{36}$' THEN r.context::uuid END AND m.board_id = ${board}::uuid
+     WHERE r.id = ANY(${shown.map((s) => s.id)}::uuid[]) AND r.place = 'match' AND r.user_id IS NOT NULL`;
   const byId = new Map(reports.map((r) => [r.id, r]));
-  const seen: Array<TttAttempt[] | null> = [];
-  for (const s of shown) { const r = byId.get(s.id); seen.push(r ? await matchAttempts(tx, r.match, r.at) : null); }
+  const seen: Array<{ cell: number; mine: TttAttempt[] } | null> = [];
+  for (const s of shown) { const r = byId.get(s.id); seen.push(r ? { cell, mine: await matchAttempts(tx, r.match, r.reporter, r.at) } : null); }
   return tttVerdict(seen);
 }
 
@@ -186,12 +201,41 @@ async function oneItem(tx: Db, c: Candidate, today: string, since: Date | null):
     return 'closed';
   }
   if (ttt === NO_ANSWERS || needsWords(c, shown.map((s) => s.classes))) {
-    const said = ttt === NO_ANSWERS ? `${PARKED}: no answer of the reporter's match is stored, so nothing proves the refusal either way` : `${PARKED}: only the player's words could say more, and nobody can act without them`;
+    const said = ttt === NO_ANSWERS ? `${PARKED}: ${NO_OWN}` : `${PARKED}: only the player's words could say more, and nobody can act without them`;
     await tx`UPDATE harness.report_items SET state = 'person', said = ${said}, round_id = NULL, decided_at = CASE WHEN state = 'person' THEN coalesce(decided_at, now()) ELSE now() END WHERE ${key}`;
     await log('parked', 'needs-words', said);
     return 'parked';
   }
   return null;
+}
+
+/** Pure: whether a parked report has nothing anybody could check: only a fault of the app stays, for the list of faults. */
+export function nothingToCheck(item: WordItem, said: string, open: ReadonlyArray<ReadonlyArray<ComplaintClass>>): boolean {
+  if (!said.startsWith(PARKED) || open.some((classes) => classes.includes('app_fault'))) return false;
+  return said.includes(NO_OWN) ? onlyOf(open, TTT_CLASSES) : needsWords(item, open);
+}
+export const nothingSaid = (reason: string) => `${NOTHING}: ${reason}. Closed by rule nothing-to-check, not judged: the player was not found wrong`.slice(0, 600);
+
+/** A parked report that had no new one for NOTHING_DAYS days and that nobody could check: closed as not checked, every 10th to a person. */
+async function nothingItem(tx: Db, c: Candidate, since: Date | null): Promise<'closed' | 'sample' | null> {
+  const [row] = await tx<Array<{ said: string }>>`SELECT said FROM harness.report_items WHERE game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id}
+    AND state = 'person' AND decided_by IS NULL AND out_why IS NULL AND last_at < now() - make_interval(days => ${NOTHING_DAYS}) FOR UPDATE`;
+  if (!row) return null;
+  const open = ((await outstandingOf(tx, [c], since)).get(wordKey(c)) ?? []).map((o) => o.complaints.map((k) => k.class));
+  if (!nothingToCheck(c, row.said, open)) return null;
+  const reason = row.said.includes(NO_OWN) ? NO_OWN : `no new report for ${NOTHING_DAYS} days, and what players said names nothing to look at`;
+  const key = tx`game = ${c.game} AND shelf = ${c.shelf} AND item_id = ${c.item_id}`;
+  const [{ n }] = await tx<[{ n: number }]>`INSERT INTO harness.report_rule_counts AS k (rule, n) VALUES ('nothing-to-check', 1)
+    ON CONFLICT (rule) DO UPDATE SET n = k.n + 1, updated_at = now() RETURNING n`;
+  const v: Verdict = { rule: 'nothing-to-check', reason };
+  if (isSample(n)) {
+    await tx`UPDATE harness.report_items SET said = ${sampleSaid(v)}, round_id = NULL, decided_at = now() WHERE ${key}`;
+    return 'sample';
+  }
+  await tx`UPDATE harness.report_items SET state = 'gone', said = ${nothingSaid(reason)}, round_id = NULL, decided_at = now(), decided_by = ${`${BY_RULE}nothing-to-check`} WHERE ${key}`;
+  await tx`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = ${`${BY_RULE}nothing-to-check`} WHERE ${key} AND closed_at IS NULL`;
+  await tx`INSERT INTO harness.events (type, level, message, data) VALUES ('report_rule', 'info', ${nothingSaid(reason)}, ${tx.json({ kind: 'closed', rule: 'nothing-to-check', game: c.game, shelf: c.shelf, item_id: c.item_id } as never)})`;
+  return 'closed';
 }
 
 /**
@@ -204,8 +248,11 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
   const today = dayForAll(now), since = await wordsSince(tx);
   const rows = await tx<Candidate[]>`
     SELECT game, shelf, item_id, state FROM harness.report_items i
-     WHERE state IN ('waiting', 'person') AND decided_by IS NULL AND out_why IS NULL
-       AND NOT starts_with(said, ${SAMPLE}) AND NOT starts_with(said, ${PARKED})
+     WHERE decided_by IS NULL AND out_why IS NULL
+       -- Of what waits for a person only what the reader left there by itself a day ago, and that no member has marked.
+       AND (state = 'waiting' OR state = 'person' AND decided_at < now() - interval '1 day'
+         AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = i.game AND m.shelf = i.shelf AND m.item_id = i.item_id))
+       AND NOT starts_with(said, ${SAMPLE}) AND NOT starts_with(said, ${PARKED}) AND NOT starts_with(said, ${REOPENED})
        AND (game = 'football-grid' OR (shelf = 'days' AND game = ANY(${[...CLOSED_DAY_GAMES]}::text[])) OR shelf = ${NO_ITEM} OR state = 'person')
        AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.taken_at IS NULL)
      ORDER BY last_at DESC, game, shelf, item_id LIMIT ${PER_STEP} FOR UPDATE SKIP LOCKED`;
@@ -216,5 +263,33 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
     });
     if (got) done[got] += 1;
   }
+  const parked = await tx<Candidate[]>`
+    SELECT game, shelf, item_id, state FROM harness.report_items i
+     WHERE state = 'person' AND decided_by IS NULL AND out_why IS NULL AND starts_with(said, ${PARKED}) AND last_at < now() - make_interval(days => ${NOTHING_DAYS})
+       AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = i.game AND m.shelf = i.shelf AND m.item_id = i.item_id)
+       AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.taken_at IS NULL)
+     ORDER BY last_at, game, shelf, item_id LIMIT ${PER_STEP} FOR UPDATE SKIP LOCKED`;
+  for (const c of parked) {
+    const got = await besideTx(tx as unknown as TransactionSql, (sp) => nothingItem(sp as unknown as Db, c, since), (err) => {
+      logger.warn({ err, game: c.game, shelf: c.shelf, item: c.item_id }, 'The nothing-to-check rule left an item as it was');
+      return null;
+    });
+    if (got) done[got] += 1;
+  }
   return done;
+}
+
+/**
+ * A person opens again what a rule closed: it waits for a person, its complaints that the rule closed are open again, and
+ * no rule touches it any more. Returns false when no rule closed it (or it changed meanwhile).
+ */
+export async function reopenRuled(tx: Db, item: WordItem, by: string): Promise<boolean> {
+  const [row] = await tx<Array<{ decided_by: string }>>`SELECT decided_by FROM harness.report_items WHERE game = ${item.game} AND shelf = ${item.shelf} AND item_id = ${item.item_id}
+    AND starts_with(decided_by, ${BY_RULE}) AND state IN ('fine', 'gone') FOR UPDATE`;
+  if (!row) return false;
+  const key = tx`game = ${item.game} AND shelf = ${item.shelf} AND item_id = ${item.item_id}`;
+  await tx`UPDATE harness.report_items SET state = 'person', said = ${`${REOPENED} by ${by.slice(0, 120)}: ${row.decided_by} taken back`.slice(0, 600)}, decided_at = now(), decided_by = NULL, round_id = NULL WHERE ${key}`;
+  await tx`UPDATE harness.report_complaints SET closed_at = NULL, closed_by = NULL, touched_at = now() WHERE ${key} AND closed_by = ${row.decided_by}`;
+  await tx`INSERT INTO harness.events (type, level, message, data) VALUES ('report_rule', 'info', ${`${by.slice(0, 120)} opened a report again that ${row.decided_by} had closed`}, ${tx.json({ kind: 'reopened', rule: row.decided_by, game: item.game, shelf: item.shelf, item_id: item.item_id } as never)})`;
+  return true;
 }

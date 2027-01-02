@@ -1,7 +1,7 @@
 import { issueGroups } from './harness.report-evidence.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { NotFoundError } from '../../core/errors.js';
+import { ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { keptText } from '../game-reports/game-reports.service.js';
@@ -19,7 +19,7 @@ import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutCon
 import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
-import { BY_RULE, PARKED, ruleStep } from './harness.report-rules.js';
+import { BY_RULE, PARKED, reopenRuled, ruleStep } from './harness.report-rules.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
@@ -630,6 +630,8 @@ export const closeReportSchema = z.object({ game: z.string().min(1).max(40), she
   /** The reports the person was shown, by the ids the list gives them. Only these are closed. (An older HQ does not say.) */
   reports: z.array(z.string().uuid()).max(1_000).optional() }).strict();
 export type CloseReport = z.infer<typeof closeReportSchema>;
+export const reopenReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200) }).strict();
+export type ReopenReport = z.infer<typeof reopenReportSchema>;
 
 export interface ReportedAnswer { id: string; game: string; place: string; context: string; round: number | null; itemId: string | null; version: string | null; typed: string; subject: string | null; locale: string | null; players: number; at: string; ids: string[] }
 
@@ -713,6 +715,17 @@ export const playerReports = {
       items: items.map((i) => ({ ...i, comments: i.comments.map((c) => forPeople(c.comment, names.get(c.context))!), complaints: i.complaints.map(({ place: _place, context, ...c }) => ({ ...c, name: context && forPeople(c.name, names.get(context)), english: context && forPeople(c.english, names.get(context)) })),
         outstanding: open.get(wordKey({ game: i.game, shelf: i.shelf, item_id: i.itemId }))!, title: i.title || nameless(i.itemId), lastAt: i.lastAt.toISOString(), canMark: i.state !== 'gone' && !i.said.startsWith(MOVED_ON) && i.shelf !== 'boards' && (GAME_SHELVES[i.game] ?? []).includes(i.shelf as ShelfKey) })),
     };
+  },
+
+  /** A person opens again what a rule closed; it waits for them after that, and no rule touches it any more. */
+  async reopen({ game, shelf, itemId }: ReopenReport, userId: string | null | undefined): Promise<{ state: ItemState; said: string }> {
+    const me = await hqService.actingMember(userId);
+    return await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      if (!(await reopenRuled(tx, { game, shelf, item_id: itemId }, me.name))) throw new ConflictError('No rule closed this report, or somebody changed it meanwhile');
+      const [row] = await tx<Array<{ state: ItemState; said: string }>>`SELECT state, said FROM harness.report_items WHERE game = ${game} AND shelf = ${shelf} AND item_id = ${itemId}`;
+      return row!;
+    }) as { state: ItemState; said: string };
   },
 
   /** "It is fine": a person closes the reports they were shown, and with the last of them the row of the list, whatever it is about. `left`: what is open still. */

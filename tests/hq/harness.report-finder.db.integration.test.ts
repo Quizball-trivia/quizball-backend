@@ -20,6 +20,11 @@ describe('finding the item in a match', () => {
     expect(namedPick(picks, 'tavo  VOSS')).toEqual({ id: 'p1', name: 'Tavo Voss' });
     expect(namedPick(picks, 'Ilko Marr')).toBeNull();
     expect(namedPick(picks, 'Nobody')).toBeNull();
+    // Only the whole name: a surname two picks share, or a part of a name, stays with the whole match.
+    const same = [{ id: 'p1', name: 'Tavo Voss' }, { id: 'p4', name: 'Rina Voss' }];
+    expect(namedPick(same, 'Voss')).toBeNull();
+    expect(namedPick(same, 'Tavo')).toBeNull();
+    expect(namedPick([{ id: 'p5', name: 'Tavo Vossberg' }], 'Tavo Voss')).toBeNull();
     expect(namedPick(picks, null)).toBeNull();
   });
 });

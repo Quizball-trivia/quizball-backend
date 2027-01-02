@@ -34,6 +34,7 @@ const LINES: ReadonlyArray<{ key: string; name: string; kinds: readonly string[]
   { key: 'day-builder', name: 'Day Builder', kinds: ['round_plan', 'round_write', 'round_check', 'round_localize', 'round_locale_check'] },
   { key: 'goals', name: 'Guess the Goal', kinds: ['goal_draw', 'goal_check', 'goal_facts', 'goal_read', 'goal_look'] },
   { key: 'live-checks', name: 'Checks of live questions', kinds: ['content_check', 'content_repair', 'doubt_check'] },
+  { key: 'repeat-sample', name: 'Weekly reading for repeats', kinds: ['repeat_sample'] },
   { key: 'answer-tester', name: 'Answer Tester', kinds: ['answer_hunt'] },
   { key: 'monday-show', name: 'Monday show', kinds: ['show_check'] },
 ];

@@ -4,7 +4,7 @@ import { dayRaceSchema } from '../../src/modules/football-race/football-race.typ
 import { startMatch, viewOf } from '../../src/modules/room/games/football-race/football-race.engine.js';
 import { l10n, raceTournamentDataSchema } from '../../src/modules/room/games/football-race/football-race.rules.js';
 import { opponents } from '../../src/modules/room/games/football-race/football-race.opponents.js';
-import { russianText, withRussian, withRussianKeywords } from '../../src/modules/room/games/football-race/football-race.russian.js';
+import { raceDictionaryKeys, russianText, withRussian, withRussianKeywords } from '../../src/modules/room/games/football-race/football-race.russian.js';
 
 // Real nation, stat and tournament NAMES (the Russian wording is keyed by them); every number is INVENTED (public repo).
 const L = (en: string) => ({ en, es: en, ka: en, tr: en });
@@ -77,4 +77,12 @@ it('repairs English score lines in stored room and daily labels while keeping lo
       expect(l10n({ ...raw, [lang]: 'local' }, lang)).toBe('local');
     }
   }
+});
+
+it('knows the opponents whose Spanish name is the English one, so HQ counts no missing translation for them', () => {
+  const spanish = raceDictionaryKeys().es!;
+  for (const name of ['Argentina', 'Ghana', 'Yugoslavia']) expect(spanish).toContain(name);
+  // Another name in Spanish: these must never pass as translated.
+  for (const [name, own] of [['Burma', 'Birmania'], ['Gold Coast', 'Costa de Oro']] as const) expect(opponents('es')[name]).toBe(own);
+  expect(spanish).not.toContain('Nowhere Island');
 });

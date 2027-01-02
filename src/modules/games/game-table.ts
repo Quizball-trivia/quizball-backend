@@ -220,7 +220,7 @@ export const GAME_TABLE = {
   'played-for-both': {
     name: 'Played for Both', ids: { hq: 'shared-player', room: 'shared_player', cards: ['shared-player'], reports: ['shared-player'], typed: ['played-for-both'], tables: ['shared_player_days', 'shared_player_runs'] },
     duties: {
-      writer: maker('draw'), facts: open('G72'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK, page: listed,
+      writer: maker('draw'), facts: code('tests/hq/harness.days.pairs.test.ts#counts a footballer for a club only when his own page has games for him there', 'career pages, the checked answers of Tic Tac Toe and official matches'), sense: listed, languages: FACT_LANGUAGES, refill: maker('draw'), alarm: STOCK, page: listed,
       reports: listed, typed: listed, undo: listed, stuck: ROOM,
     },
   },

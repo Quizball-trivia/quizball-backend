@@ -1,16 +1,29 @@
 import { randomInt } from 'node:crypto';
+import { config } from '../../../../core/config.js';
+import { logger } from '../../../../core/logger.js';
 import { dartsGap } from '../../../darts501/darts501.gaps.js';
 import { normalizeTyped } from '../../../footballers/footballers.text.js';
 import { asD501Locale, d501CategorySchema, internCategory } from '../../../darts501/darts501.content.js';
 import { darts501Coverage } from '../../../darts501/darts501.coverage.js';
 import { D501, entriesOf, readDart } from '../../../darts501/darts501.rules.js';
+import { boardPrepared, prepareBoardFully } from '../../../tenable/tenable.identify.js';
 import { tenableDirectories } from '../../../tenable/tenable.directories.js';
 import { RoomContentUnavailable } from '../../../footballers/footballers.russian.js';
 import type { RoomEngine } from '../../room.engine.js';
 import {
-  afterOutage, applyCommand, darts501CommandSchema, darts501PackSchema, legRevealed, LEGS, seatsChanged, standings, startMatch, tick, viewOf,
+  afterOutage, applyCommand, darts501CommandSchema, darts501PackSchema, legRevealed, LEGS, readAgainst, seatsChanged, standings, startMatch, tick, viewOf,
   type Darts501Command, type Darts501Content, type Darts501State,
 } from './darts501.engine.js';
+
+type DartsBoard = NonNullable<Darts501Content['boards']>[number];
+/** The names a badly misspelt text is read against, built with pauses. Without them a dart is judged as it always was. */
+const readNames = ({ directory, entries }: DartsBoard): Promise<void> => (config.NAME_NEAREST_LISTED === 'on'
+  ? prepareBoardFully(directory, entries, () => [...entries.keys()]).catch((err: unknown) => logger.warn({ err }, 'The names of a Darts category could not be read ahead'))
+  : Promise.resolve());
+/** The same without waiting, for a server that got the match later or footballers anew. Nobody's throw waits for it. */
+const readNamesSoon = (boards: readonly DartsBoard[] | null): void => {
+  for (const board of boards ?? []) if (!boardPrepared(board.directory, board.entries)) void readNames(board);
+};
 
 const TIERS = ['easy', 'medium', 'hard'] as const;
 
@@ -41,6 +54,10 @@ export const darts501RoomEngine: RoomEngine<Darts501Content, Darts501State, Dart
       darts501Coverage.get(l.category.coverage),
     ]).then(() => true, () => false)));
     if (ready.includes(false)) return null;
+    for (const { category } of legs) {
+      const [directory, coverage] = [tenableDirectories.ready('player', category.release), darts501Coverage.ready(category.coverage)];
+      if (directory && coverage) readNamesSoon([{ directory, coverage, entries: entriesOf(category) }]);
+    }
     return { itemIds: legs.map((l) => l.id), content: { legs: legs.map((l) => l.category), seed: randomInt(0, 0x100000000) } };
   },
 
@@ -58,12 +75,14 @@ export const darts501RoomEngine: RoomEngine<Darts501Content, Darts501State, Dart
         return directory && coverage ? { directory, coverage, entries: entriesOf(category) } : null;
       });
       if (boards.some((b) => b === null)) throw new RoomContentUnavailable();
-      return { pack: content.pack, boards: boards as NonNullable<(typeof boards)[number]>[] };
+      readNamesSoon(boards as DartsBoard[]);
+      return { pack: content.pack, boards: boards as DartsBoard[] };
     }
     const boards = await Promise.all(content.pack.legs.map(async (category) => {
       const [directory, coverage] = await Promise.all([tenableDirectories.get('player', category.release), darts501Coverage.get(category.coverage)]);
       return { directory, coverage, entries: entriesOf(category) };
     }));
+    readNamesSoon(boards);
     return { pack: content.pack, boards };
   },
 
@@ -71,7 +90,10 @@ export const darts501RoomEngine: RoomEngine<Darts501Content, Darts501State, Dart
   tick: (state, _content, nowMs) => tick(state, nowMs),
   afterOutage: (state, _content, nowMs) => afterOutage(state, nowMs),
   seatsChanged: (state, changes, nowMs) => seatsChanged(state, changes, nowMs),
-  apply: (state, content, seat, command, nowMs) => applyCommand(state, content, seat, command, nowMs),
+  apply: (state, content, seat, command, nowMs) => {
+    readNamesSoon(content.boards);
+    return applyCommand(state, content, seat, command, nowMs);
+  },
   terminal: (state) => (state.phase === 'over' ? 'completed' : state.phase === 'cancelled' ? 'cancelled' : null),
   standings: (state) => standings(state),
   view: (state, content, seat, locale) => viewOf(state, content, seat, asD501Locale(locale)),
@@ -91,7 +113,7 @@ export const darts501RoomEngine: RoomEngine<Darts501Content, Darts501State, Dart
   refusal(state, content, round, text) {
     if (!Number.isInteger(round) || round < 0 || round >= LEGS || !legRevealed(state, round) || !content.boards || !normalizeTyped(text)) return null;
     const category = content.pack.legs[round];
-    const read = readDart(content.boards[round], new Set(), D501.start, text, null);
+    const read = readDart(readAgainst(content.boards[round]), new Set(), D501.start, text, null);
     if (!read.free && read.value !== null) return null;
     return { release: category.release, subject: category.id, resolvedPid: read.eid };
   },

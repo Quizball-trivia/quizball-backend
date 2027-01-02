@@ -215,7 +215,7 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await reported('auction', 'packs', fresh, 'unclear', {}, 'person', { said: words, last: '2 days' });
     expect(await step()).toMatchObject({ closed: 1 });
     const row = await rowOf('auction', 'packs', card);
-    expect(row).toMatchObject({ state: 'gone', decided_by: 'rule:nothing-to-check' });
+    expect(row).toMatchObject({ state: 'fine', decided_by: 'rule:nothing-to-check' });
     expect(row.said).toMatch(/^Nothing to check: .*the player was not found wrong$/);
     expect(await openOf(card)).toBe(0);
     expect((await rowOf('auction', 'packs', broken)).state).toBe('person');
@@ -226,6 +226,7 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await reported('auction', 'packs', card, 'unclear', {}, 'person', { said: words, last: '8 days' });
     expect(await step()).toMatchObject({ closed: 0, sample: 1 });
     expect((await rowOf('auction', 'packs', card)).said).toMatch(/^Sample of rule nothing-to-check/);
+    expect((await db.sql`SELECT count(*)::int AS n FROM harness.events WHERE type = 'report_rule' AND data->>'kind' = 'sample'`)[0]!.n).toBe(1);
   });
 
   it('a person opens again what a rule closed: it waits for them, with its complaints open, and no rule takes it again', async () => {

@@ -84,10 +84,10 @@ export function tttKind(a: TttAttempt): TttKind {
 export function tttVerdict(reports: ReadonlyArray<{ cell: number; mine: readonly TttAttempt[] } | null>): Verdict | typeof NO_ANSWERS | null {
   if (reports.length === 0 || reports.some((r) => r === null)) return null;
   if (reports.some((r) => !r!.mine.some((a) => a.cell === r!.cell))) return NO_ANSWERS;
-  const square = reports.flatMap((r) => r!.mine.filter((a) => a.cell === r!.cell).map(tttKind));
-  if (square.includes('open')) return null;
+  // A refusal of theirs that nothing explains, on this square or another, leaves the item to the checkers or a person.
+  if (reports.some((r) => r!.mine.some((a) => tttKind(a) === 'open'))) return null;
   const at = "of the reporter's own answers in the match before the report";
-  if (square.includes('used')) return { rule: 'ttt-already-used', reason: `every refused one ${at} on this square was a footballer already placed earlier in the same match` };
+  if (reports.some((r) => r!.mine.some((a) => a.cell === r!.cell && tttKind(a) === 'used'))) return { rule: 'ttt-already-used', reason: `every refused one ${at} on this square was a footballer already placed earlier in the same match` };
   if (reports.some((r) => r!.mine.some((a) => tttKind(a) !== 'none'))) return null;
   return { rule: 'ttt-no-refusal', reason: `none ${at} was refused, and one was on this square` };
 }
@@ -230,9 +230,11 @@ async function nothingItem(tx: Db, c: Candidate, since: Date | null): Promise<'c
   const v: Verdict = { rule: 'nothing-to-check', reason };
   if (isSample(n)) {
     await tx`UPDATE harness.report_items SET said = ${sampleSaid(v)}, round_id = NULL, decided_at = now() WHERE ${key}`;
+    await tx`INSERT INTO harness.events (type, level, message, data) VALUES ('report_rule', 'info', ${sampleSaid(v)}, ${tx.json({ kind: 'sample', rule: 'nothing-to-check', game: c.game, shelf: c.shelf, item_id: c.item_id } as never)})`;
     return 'sample';
   }
-  await tx`UPDATE harness.report_items SET state = 'gone', said = ${nothingSaid(reason)}, round_id = NULL, decided_at = now(), decided_by = ${`${BY_RULE}nothing-to-check`} WHERE ${key}`;
+  // 'fine' (closed, nothing to change), never 'gone': that would mean it left the game, and close every later report on it unread.
+  await tx`UPDATE harness.report_items SET state = 'fine', said = ${nothingSaid(reason)}, round_id = NULL, decided_at = now(), decided_by = ${`${BY_RULE}nothing-to-check`} WHERE ${key}`;
   await tx`UPDATE harness.report_complaints SET closed_at = now(), touched_at = now(), closed_by = ${`${BY_RULE}nothing-to-check`} WHERE ${key} AND closed_at IS NULL`;
   await tx`INSERT INTO harness.events (type, level, message, data) VALUES ('report_rule', 'info', ${nothingSaid(reason)}, ${tx.json({ kind: 'closed', rule: 'nothing-to-check', game: c.game, shelf: c.shelf, item_id: c.item_id } as never)})`;
   return 'closed';
@@ -255,7 +257,7 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
        AND NOT starts_with(said, ${SAMPLE}) AND NOT starts_with(said, ${PARKED}) AND NOT starts_with(said, ${REOPENED})
        AND (game = 'football-grid' OR (shelf = 'days' AND game = ANY(${[...CLOSED_DAY_GAMES]}::text[])) OR shelf = ${NO_ITEM} OR state = 'person')
        AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.taken_at IS NULL)
-     ORDER BY last_at DESC, game, shelf, item_id LIMIT ${PER_STEP} FOR UPDATE SKIP LOCKED`;
+     ORDER BY state = 'waiting' DESC, last_at DESC, game, shelf, item_id LIMIT ${PER_STEP} FOR UPDATE SKIP LOCKED`;
   for (const c of rows) {
     const got = await besideTx(tx as unknown as TransactionSql, (sp) => oneItem(sp as unknown as Db, c, today, since), (err) => {
       logger.warn({ err, game: c.game, shelf: c.shelf, item: c.item_id }, 'A report rule left an item as it was');
@@ -268,6 +270,8 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
      WHERE state = 'person' AND decided_by IS NULL AND out_why IS NULL AND starts_with(said, ${PARKED}) AND last_at < now() - make_interval(days => ${NOTHING_DAYS})
        AND NOT EXISTS (SELECT 1 FROM harness.content_marks m WHERE m.game = i.game AND m.shelf = i.shelf AND m.item_id = i.item_id)
        AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.taken_at IS NULL)
+       -- A fault of the app stays for the list of faults; left out here, so that many of them cannot crowd out the rest.
+       AND NOT EXISTS (SELECT 1 FROM harness.report_complaints k WHERE k.game = i.game AND k.shelf = i.shelf AND k.item_id = i.item_id AND k.closed_at IS NULL AND k.class = 'app_fault')
      ORDER BY last_at, game, shelf, item_id LIMIT ${PER_STEP} FOR UPDATE SKIP LOCKED`;
   for (const c of parked) {
     const got = await besideTx(tx as unknown as TransactionSql, (sp) => nothingItem(sp as unknown as Db, c, since), (err) => {
@@ -285,7 +289,7 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
  */
 export async function reopenRuled(tx: Db, item: WordItem, by: string): Promise<boolean> {
   const [row] = await tx<Array<{ decided_by: string }>>`SELECT decided_by FROM harness.report_items WHERE game = ${item.game} AND shelf = ${item.shelf} AND item_id = ${item.item_id}
-    AND starts_with(decided_by, ${BY_RULE}) AND state IN ('fine', 'gone') FOR UPDATE`;
+    AND starts_with(decided_by, ${BY_RULE}) AND state = 'fine' FOR UPDATE`;
   if (!row) return false;
   const key = tx`game = ${item.game} AND shelf = ${item.shelf} AND item_id = ${item.item_id}`;
   await tx`UPDATE harness.report_items SET state = 'person', said = ${`${REOPENED} by ${by.slice(0, 120)}: ${row.decided_by} taken back`.slice(0, 600)}, decided_at = now(), decided_by = NULL, round_id = NULL WHERE ${key}`;

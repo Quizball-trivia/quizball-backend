@@ -45,6 +45,8 @@ describe('Tic Tac Toe: the rule for an item, from the reporter\'s own answers', 
   it('already used only when the refused answers on this square are the reporter\'s and were placed earlier', () => {
     expect(tttVerdict([on(4, { ...accepted, cell: 0 }, used)])).toMatchObject({ rule: 'ttt-already-used' });
     expect(tttVerdict([on(2, { ...used, cell: 4 }, { ...accepted, cell: 8 })])).toBe(NO_ANSWERS);
+    // An unexplained refusal of theirs on another square: no rule.
+    expect(tttVerdict([on(4, used, try_({ cell: 7, reason: 'no_matching_alias' }))])).toBeNull();
   });
   it('a refusal of a name not in the square, one not explained, or a report whose reporter or match is not known: left to the checkers or a person', () => {
     expect(tttVerdict([on(4, try_({}), used)])).toBeNull();

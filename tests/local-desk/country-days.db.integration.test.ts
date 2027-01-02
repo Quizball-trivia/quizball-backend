@@ -659,6 +659,14 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect((await days()).map((d) => d.id)).not.toContain(again.id);
     });
 
+    it('begins with the boards players get furthest on', async () => {
+      await policy('days.grid-daily.ahead', 2);
+      await many(3, { score: 0.6 });
+      const [better, best] = [await board({ familiarity: 20, score: 0.8 }), await board({ familiarity: 10, score: 0.9 })];
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 2 });
+      expect((await days()).map((d) => d.id)).toEqual([best.id, better.id]);
+    });
+
     it('a day whose board is no id stops nobody: it is left out, and said once', async () => {
       await many(9); await db.sql`DELETE FROM harness.events WHERE type = 'day_build'`;
       await db.sql`UPDATE grid_daily_days SET board = '{"boardId": "zorq"}' WHERE day = ${day(2)}`;

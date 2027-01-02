@@ -5,7 +5,7 @@ import { countryDailySwitches } from '../daily/daily.countries.settings.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
 import { GRID_DAILY_GAME } from '../grid-daily/grid-daily.repo.js';
 import { takeOutCountryDay } from './harness.days.out.js';
-import { assertSeesAll, boardsLeft, cluesOf, countriesOn, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, mostDifferent, NOT_OFF, policy, roomOf, sayBadBoards, type ShownClues } from './harness.days.grid.js';
+import { assertSeesAll, boardsLeft, cluesOf, countriesOn, DEALABLE, earlierTransactionsEnded, GRID_DAILY, gridAhead, gridMinScore, lockGrid, MAX_PASSES, NOT_OFF, policy, roomOf, sayBadBoards, type ShownClues, variedEnough } from './harness.days.grid.js';
 
 // The daily Tic Tac Toe of a country (daily_country_days), for the countries that are switched on: tomorrow and the days after it,
 // one board of the country each, in the same steps as the world's days (harness.days.grid.ts): reserved, checked against live
@@ -66,7 +66,7 @@ async function reserve(token: string, now: Date): Promise<number> {
       if (missing.length === 0) continue;
       const room = (await roomOf(tx, [theme])).get(theme) ?? 0;
       if (room === 0) continue;
-      const left = await boardsLeft(tx, { theme, minScore, limit: MOST_BOARDS, dealable: true });
+      const left = await boardsLeft(tx, { theme, minScore, limit: MOST_BOARDS, dealable: true, easiest: true });
       const had = await tx<Array<{ day: string; id: string }>>`
         SELECT day::text AS day, content->>'boardId' AS id FROM daily_country_days WHERE game = ${GRID_DAILY_GAME} AND market = ${market} AND out_at IS NULL AND day > ${addDays(today, -SHOWN_BACK)}::date
            AND NOT (day <= ${today}::date AND jsonb_exists(content, 'reserved'))`;
@@ -74,7 +74,7 @@ async function reserve(token: string, now: Date): Promise<number> {
       const shown: ShownClues[] = had.map((h) => ({ day: h.day, clues: clues.get(h.id) ?? [] }));
       // The days that stay the world's are asked about again every round: then it ends here, before anybody is counted.
       const all = left.map((b) => ({ ...b, clues: clues.get(b.id) ?? [] }));
-      if (!missing.some((day) => mostDifferent(day, all, shown))) continue;
+      if (!missing.some((day) => all.some((b) => variedEnough(day, b.clues, shown)))) continue;
       const met = new Map((await tx<Array<{ checksum: string; people: number }>>`
         SELECT b.canonical_checksum AS checksum, count(DISTINCT e.user_id)::int AS people FROM football_grid_boards b JOIN football_grid_board_exposures e ON e.board_id = b.id
          WHERE b.canonical_checksum = ANY(${tx.array(left.map((b) => b.checksum))}::text[]) GROUP BY 1`).map((r) => [r.checksum, r.people]));
@@ -84,9 +84,10 @@ async function reserve(token: string, now: Date): Promise<number> {
       let places = room;
       for (const day of missing) {
         if (places === 0) break;
+        // The best board that goes there, so that a country begins with its best ones.
         let board: (typeof all)[number] | undefined;
         for (const pool of pools) {
-          board = mostDifferent(day, pool, shown);
+          board = pool.find((b) => variedEnough(day, b.clues, shown));
           if (board) { pool.splice(pool.indexOf(board), 1); break; }
         }
         if (!board) continue;

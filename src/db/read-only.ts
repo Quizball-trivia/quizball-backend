@@ -49,7 +49,7 @@ function guarded(tx: postgres.TransactionSql): postgres.TransactionSql {
 export function readOnlyPool(pool: Pool): Pool {
   const run = (build: (tx: postgres.TransactionSql) => Query, changes: readonly Change[]) =>
     pool.begin('read only', async (tx) => {
-      await tx.unsafe('SET LOCAL statement_timeout = 30000');
+      await tx.unsafe('SET LOCAL statement_timeout = 15000');
       const query = build(tx) as Query & Record<Change, () => unknown>;
       for (const change of changes) query[change]();
       return query;

@@ -19,7 +19,8 @@ import { compare, l10n } from '../../room/games/football-race/football-race.rule
 import { ROOM_LOCALES } from '../../room/room.types.js';
 import type { GamePlayer, Sheet } from '../daily-player.sheet.js';
 import { checkTexts, LOCALES, type Locale } from '../daily-player.texts.js';
-import { dailyPlayer } from './daily-kit.js';
+import { footballRaceCountries } from '../../football-race/football-race.countries.js';
+import { dailyPlayer, ofCountries } from './daily-kit.js';
 import { kitDeps } from './typed-daily.js';
 
 const NAMES = new Set(['name']);
@@ -105,9 +106,11 @@ export const datoFalso = dailyPlayer({
   },
 });
 
+const raceAbroad = ofCountries(footballRaceCountries);
 export const horserace = dailyPlayer({
   id: 'football-race', name: 'Horserace', covers: ['football-horserace', 'football-race'], days: () => footballRaceContent.get(), refresh: () => footballRaceContent.invalidate(), stat: 'picks',
-  async play(day, sheet, { runs }) {
+  countries: { ...raceAbroad, of: raceAbroad.from },
+  async play(day, sheet, { runs, days }) {
     const { data, racers } = day.race;
     const metricOf = new Map(data.metrics.map((m) => [m.id, m]));
     // Languages without a stored text are read from the game's own dictionary, as the screen does.
@@ -118,7 +121,7 @@ export const horserace = dailyPlayer({
     });
     for (const nation of racers) {
       const memory = runs();
-      const game = createFootballRaceService({ ...kitDeps(memory), content: () => footballRaceContent.get() });
+      const game = createFootballRaceService({ ...kitDeps(memory), content: days });
       let run = await game.start(day.day, memory.member as never);
       run = await game.choose(memory.member as never, run.run.id, run.run.version, nation);
       const order = [nation, ...racers.filter((r) => r !== nation)];

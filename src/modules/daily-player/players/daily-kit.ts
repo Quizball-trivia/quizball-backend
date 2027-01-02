@@ -37,23 +37,37 @@ export interface DailyGame<Day extends Versioned> {
   startsOn?: string;
   /** The runs table's second column. */
   stat: string;
-  play(day: Day & { day: string }, sheet: Sheet, at: { runs: () => MemoryRuns; ctx: PlayContext }): Promise<void>;
+  /** `days`: the days this one stands in, the world's or a country's. The game has to be played with these. */
+  play(day: Day & { day: string }, sheet: Sheet, at: { runs: () => MemoryRuns; ctx: PlayContext; days: DayIndex<Day> }): Promise<void>;
+  /** The days of its own that a country has in this game, whether the switch is on or not: a wrong one has to be met before that. */
+  countries?: { stored(): Promise<ReadonlyMap<string, { open: ReadonlySet<string> }>>; of(market: string): DayIndex<Day>; refresh(): void };
 }
+
+/** A game's days of countries, each with what its own days need around them. */
+export const ofCountries = <Day>(days: { stored(): Promise<ReadonlyMap<string, { all: ReadonlyMap<string, Day>; open: ReadonlySet<string> }>>; refresh(): void }) => ({
+  stored: () => days.stored(), refresh: () => days.refresh(), from: (market: string) => async () => (await days.stored()).get(market)?.all ?? new Map<string, Day>(),
+});
 
 export function dailyPlayer<Day extends Versioned>(game: DailyGame<Day>): GamePlayer {
   return {
-    id: game.id, name: game.name, covers: game.covers, refresh: game.refresh,
+    id: game.id, name: game.name, covers: game.covers, refresh: () => { game.refresh(); game.countries?.refresh(); },
     async units(ctx): Promise<Unit[]> {
-      const stored = await game.days();
-      return daysToPlay(stored.keys(), ctx, game.startsOn).map((day) => ({
-        day, id: 'day',
+      const unit = (day: string, id: string, days: DayIndex<Day>): Unit => ({
+        day, id,
         async play(sheet) {
-          const content = (await game.days()).get(day);
+          const content = (await days()).get(day);
           if (!content) { sheet.check(false, 'missing', 'day', 'No day is stored, or the stored one cannot be read by the game.'); return; }
-          const versionOf = async (d: string) => (await game.days()).get(d)?.contentVersion ?? null;
-          await game.play({ ...content, day }, sheet, { ctx, runs: () => new MemoryRuns(day, versionOf, game.stat) });
+          const versionOf = async (d: string) => (await days()).get(d)?.contentVersion ?? null;
+          await game.play({ ...content, day }, sheet, { ctx, days, runs: () => new MemoryRuns(day, versionOf, game.stat) });
         },
-      }));
+      });
+      const world = daysToPlay((await game.days()).keys(), ctx, game.startsOn).map((day) => unit(day, 'day', game.days));
+      const own: Unit[] = [];
+      // A country has a day only where one was made, so nothing is missing between two of them.
+      for (const [market, { open }] of await game.countries?.stored() ?? []) {
+        for (const day of [...open].filter((d) => d >= ctx.today && d <= ctx.until).sort()) own.push(unit(day, `day of ${market}`, game.countries!.of(market)));
+      }
+      return [...world, ...own];
     },
   };
 }

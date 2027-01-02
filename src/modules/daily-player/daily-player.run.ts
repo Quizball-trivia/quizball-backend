@@ -35,12 +35,9 @@ const fellOver = (sheet: Sheet): boolean => sheet.faults.some((f) => f.kind === 
 export async function playAll(players: readonly GamePlayer[], ctx: PlayContext, options: { known?: readonly Known[]; onLine?: (line: Line, faults: readonly Fault[]) => void } = {}): Promise<Outcome> {
   const out: Outcome = { today: ctx.today, until: ctx.until, lines: [], faults: [], known: [], once: [] };
   for (const player of players) {
-    let units: Unit[];
-    try {
-      units = await player.units(ctx);
-    } catch (error) {
-      units = [{ day: ctx.today, id: 'start', play: () => Promise.reject(error) }];
-    }
+    const unread = (error: unknown): Unit[] => [{ day: ctx.today, id: 'start', play: () => Promise.reject(error) }];
+    // One slow moment of the database is no fault of the game: its days are read once more.
+    const units = await player.units(ctx).catch(() => { player.refresh?.(); return player.units(ctx).catch(unread); });
     let readAgain = false;
     for (const unit of units) {
       const started = Date.now();

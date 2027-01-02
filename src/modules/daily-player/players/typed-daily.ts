@@ -20,7 +20,9 @@ import type { MemoryRuns } from '../daily-player.runs.js';
 import { pickSome, type GamePlayer } from '../daily-player.sheet.js';
 import { checkTexts, LOCALES, type Locale } from '../daily-player.texts.js';
 import { nameKey, typeRight, typeWrong, wrongFootballers, type Right } from '../daily-player.typing.js';
-import { dailyPlayer, localesFor } from './daily-kit.js';
+import { dailyPlayer, localesFor, ofCountries } from './daily-kit.js';
+import { tenableCountries } from '../../tenable-daily/tenable-daily.countries.js';
+import { sharedPlayerCountries } from '../../shared-player-daily/shared-player-daily.countries.js';
 
 /** The game's own judge of one stored question, as HQ's Answer Tester asks it. */
 export async function questionOf(game: string, id: string): Promise<TrialQuestion> {
@@ -45,16 +47,18 @@ export const someOf = <T>(best: readonly T[], n: number, rand: () => number): T[
 // ── Top 10 ──
 
 const tenableDays = withDirectories(() => tenableDailyContent.get());
+const tenableAbroad = ofCountries(tenableCountries);
 export const tenable = dailyPlayer({
   id: 'tenable', name: 'Top 10', covers: ['tenable'], days: tenableDays, refresh: () => tenableDailyContent.invalidate(), stat: 'lives',
-  async play(day, sheet, { runs, ctx }) {
+  countries: { ...tenableAbroad, of: (market) => withDirectories(tenableAbroad.from(market)) },
+  async play(day, sheet, { runs, ctx, days }) {
     const { list, directory } = day;
     const rand = ctx.rand(`tenable ${day.day}`);
     const rights = list.slots.map((s) => entityRight(directory, s.eid));
     const people = list.kind === 'player';
     for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
-      const game = createTenableDailyService({ ...kitDeps(memory), content: tenableDays, reports });
+      const game = createTenableDailyService({ ...kitDeps(memory), content: days, reports });
       let run = await game.start(day.day, memory.member, undefined, locale);
       if (locale === 'en') checkTexts(sheet, 'list', { title: run.state.list.title, note: run.state.list.note });
       for (const [i, right] of rights.entries()) {
@@ -146,9 +150,11 @@ const pairDays = withUniverses(async () => {
   const days = await sharedPlayerDailyContent.get();
   return new Map([...days].map(([id, d]) => [id, { ...d, release: d.release ?? d.pairs[0]!.release }]));
 });
+const pairsAbroad = ofCountries(sharedPlayerCountries);
 export const playedForBoth = dailyPlayer({
   id: 'shared-player', name: 'Played for Both', covers: ['shared-player'], days: pairDays, refresh: () => sharedPlayerDailyContent.invalidate(), stat: 'speed',
-  async play(day, sheet, { runs, ctx }) {
+  countries: { ...pairsAbroad, of: (market) => withUniverses(pairsAbroad.from(market)) },
+  async play(day, sheet, { runs, ctx, days }) {
     const rand = ctx.rand(`shared ${day.day}`);
     const best = (accepted: readonly string[]) => accepted.filter((pid) => day.universe.player(pid)).sort((a, b) => (day.universe.player(b)?.fame ?? 0) - (day.universe.player(a)?.fame ?? 0));
     checkTexts(sheet, 'pairs', day.pairs.map((p) => ({ a: p.a.label, b: p.b.label })));
@@ -162,7 +168,7 @@ export const playedForBoth = dailyPlayer({
     if (open) return;
     for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
-      const game = createSharedPlayerDailyService({ ...kitDeps(memory), content: pairDays, reports } as never);
+      const game = createSharedPlayerDailyService({ ...kitDeps(memory), content: days, reports } as never);
       let run = await game.start(day.day, memory.member, undefined, locale);
       for (const [i, pair] of day.pairs.entries()) {
         run = await game.next(memory.member, run.run.id, run.run.version);

@@ -281,6 +281,8 @@ export function createCountryDaily<Stored, World, Day extends { contentVersion: 
       if (!days.get(asked)?.all.has(day)) throw notAvailable();
       return asked;
     },
+    /** Every country's days as they are stored, whatever is switched on. Throws when they cannot be read: for a program that looks them through. */
+    stored: (): Promise<CountryIndex<Day>> => strictIndex(),
     /** One country's day of a date, also one that can no longer be started. */
     async day(market: string, date: string): Promise<Day | undefined> { return (await index()).get(market)?.all.get(date); },
     /** The days countries that are on can start, for these dates. */

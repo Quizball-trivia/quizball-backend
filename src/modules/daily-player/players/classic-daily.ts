@@ -8,6 +8,9 @@ import type { GamePlayer, PlayContext, Sheet, Unit } from '../daily-player.sheet
 import { pickSome } from '../daily-player.sheet.js';
 import { checkTexts, LOCALES, type Locale } from '../daily-player.texts.js';
 import { nameKey, typeRight, typeWrong, wrongFootballers, type Right } from '../daily-player.typing.js';
+import { utcDay } from '../../daily-challenges/guest-days.js';
+import { guestSet } from '../../daily-challenges/guest-reserve.js';
+import { countriesOn, guestsOn, isLocalDaily, readLocalSwitch, type LocalDaily } from '../../daily-challenges/local-questions.js';
 import { checkOptions } from './choice-daily.js';
 import { questionOf } from './typed-daily.js';
 
@@ -52,12 +55,12 @@ function classic(game: Classic): GamePlayer {
     id: game.id, name: game.name, covers: game.covers,
     async units(ctx): Promise<Unit[]> {
       const settings = await settingsOf(game.type);
-      if (!settings) return [{ day: ctx.today, id: 'session', play: async (sheet) => { sheet.check(false, 'missing', 'the game', 'it is switched off in the settings'); } }];
+      if (!settings) return [{ day: utcDay(new Date()), id: 'session', play: async (sheet) => { sheet.check(false, 'missing', 'the game', 'it is switched off in the settings'); } }];
       const others = pickSome(LOCALES.slice(1), 3, ctx.rand(`${game.id} languages`));
       const units: Unit[] = (['en', ...others] as Locale[]).map((locale) => {
         let dealt: Promise<Rec> | null = null;
         return {
-          day: ctx.today, id: `session in ${locale}`,
+          day: utcDay(new Date()), id: `session in ${locale}`,
           async play(sheet) {
             // The same session again on a second try: a new one would hide the fault.
             dealt ??= dailyChallengesService.getChallengeSession(GUEST, game.type, locale, { guest: true }) as Promise<unknown> as Promise<Rec>;
@@ -67,6 +70,19 @@ function classic(game: Classic): GamePlayer {
           },
         };
       });
+      // Guests of a country have one set a day, the same for all of them. Who are on is asked as the server asks it.
+      if (isLocalDaily(game.type)) {
+        await readLocalSwitch();
+        for (const country of guestsOn() ? countriesOn() : []) {
+          if ((guestSet(utcDay(new Date()), game.type, country)?.open ?? 0) === 0) continue;
+          const locale = pickSome(LOCALES, 1, ctx.rand(`${game.id} guests of ${country}`))[0]!;
+          units.push({ day: utcDay(new Date()), id: `guests of ${country}`, async play(sheet) {
+            const session = await dailyChallengesService.getGuestCountrySession(country, game.type as LocalDaily, locale) as unknown as Rec;
+            await game.session(sheet, session, locale);
+            sheet.playedIn.add(locale);
+          } });
+        }
+      }
       if (game.bank && game.question) {
         const rows = await bankRows(game.bank, settings.categoryIds, ctx);
         if (!rows.length) units.push({ day: null, id: 'bank', play: async (sheet) => { sheet.check(false, 'missing', 'the bank', 'no published question of this kind'); } });

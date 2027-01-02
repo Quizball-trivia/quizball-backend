@@ -10,7 +10,8 @@ import { famousFootballers } from '../daily-player.names.js';
 import type { GamePlayer, PlayContext, Sheet, Unit } from '../daily-player.sheet.js';
 import { LOCALES, type Locale } from '../daily-player.texts.js';
 import { nameKey, typeRight, typeWrong, wrongFootballers, type Right } from '../daily-player.typing.js';
-import { dailyPlayer, localesFor } from './daily-kit.js';
+import { gridDailyCountries } from '../../grid-daily/grid-daily.countries.js';
+import { dailyPlayer, localesFor, ofCountries } from './daily-kit.js';
 import { kitDeps, questionOf, reports, someOf } from './typed-daily.js';
 
 const CELLS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
@@ -88,16 +89,18 @@ async function checkBoard(sheet: Sheet, boardId: string, versionId: string | nul
   return { way, answers, view };
 }
 
+const gridAbroad = ofCountries(gridDailyCountries);
 export const dailyGrid = dailyPlayer({
   id: 'grid-daily', name: 'Daily Tic Tac Toe', covers: ['mini-football-grid', 'grid-daily', 'grid_daily'], days: () => gridDailyContent.get(), refresh: () => gridDailyContent.invalidate(), stat: 'speed',
-  async play(day, sheet, { runs, ctx }) {
+  countries: { ...gridAbroad, of: gridAbroad.from },
+  async play(day, sheet, { runs, ctx, days }) {
     const pinned = await footballGridJudge.pinForNew(undefined, { boardId: day.boardId, surface: 'daily', cohortKey: `daily-player ${day.day}` });
     const { way, answers, view } = await checkBoard(sheet, day.boardId, pinned, (cell) => `${day.day}:${cell}`, 'daily-tic-tac-toe', ctx);
     if (!way) return;
     for (const locale of sheet.playing(localesFor(day.day, ctx))) {
       const memory = runs();
       const game = createGridDailyService({
-        ...kitDeps(memory), content: () => gridDailyContent.get(), board: async () => view, judge: (input: Parameters<typeof footballGridSoloService.judge>[0]) => footballGridSoloService.judge(input), pinJudgeVersion: async () => pinned,
+        ...kitDeps(memory), content: days, board: async () => view, judge: (input: Parameters<typeof footballGridSoloService.judge>[0]) => footballGridSoloService.judge(input), pinJudgeVersion: async () => pinned,
         samples: async () => [] as never, refusal: async () => null, reports,
       } as never);
       let run = await game.start(day.day, memory.member as never);

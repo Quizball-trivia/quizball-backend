@@ -9,7 +9,7 @@ const { report, together } = await import('../../src/modules/daily-player/daily-
 const { MemoryRuns } = await import('../../src/modules/daily-player/daily-player.runs.js');
 const { fillBoard } = await import('../../src/modules/daily-player/players/grid.js');
 const { dartsToZero } = await import('../../src/modules/daily-player/players/typed-daily.js');
-const { daysToPlay } = await import('../../src/modules/daily-player/players/daily-kit.js');
+const { dailyPlayer, daysToPlay, ofCountries } = await import('../../src/modules/daily-player/players/daily-kit.js');
 const { disagreements, clubKey, fromWomensSide } = await import('../../src/modules/daily-player/players/two-lists.js');
 const { showQuestionFault } = await import('../../src/modules/daily-player/players/solo-and-live.js');
 const { playPageCards } = await import('../../src/modules/daily-player/players/play-page.js');
@@ -201,6 +201,21 @@ describe('the days a player will meet', () => {
   });
 });
 
+describe('the days of its own that a country has', () => {
+  it('are played beside the world\'s, with the country\'s own days around them, and a day without one is no hole', async () => {
+    const day = (contentVersion: number) => ({ contentVersion });
+    const abroad = ofCountries({ refresh: vi.fn(), stored: async () => new Map([['tr', { all: new Map([['2026-01-02', day(7)], ['2026-01-04', day(8)], ['2026-01-09', day(9)]]), open: new Set(['2026-01-04', '2026-01-09']) }]]) });
+    const met: string[] = [];
+    const player = dailyPlayer({
+      id: 'moon-ball', name: 'Moon ball', covers: [], stat: 'x', refresh: () => undefined, days: async () => new Map([['2026-01-02', day(1)], ['2026-01-03', day(1)]]), countries: { ...abroad, of: abroad.from },
+      play: async (content, sheet, { days }) => { met.push(`${content.day} ${content.contentVersion} of ${[...(await days()).keys()].length}`); sheet.ok(); },
+    });
+    const out = await playAll([player], contextFor(new Date('2026-01-02T12:00:00Z'), { days: 3 }));
+    expect(out.lines.map((l) => `${l.day} ${l.unit}`)).toEqual(['2026-01-02 day', '2026-01-03 day', '2026-01-04 day of tr']);
+    expect([met, out.faults]).toEqual([['2026-01-02 1 of 2', '2026-01-03 1 of 2', '2026-01-04 8 of 3'], []]);
+  });
+});
+
 describe('a run', () => {
   const ctx = contextFor(new Date('2026-01-02T12:00:00Z'), { days: 3 });
   const game = (play: (sheet: InstanceType<typeof Sheet>) => Promise<void>, refresh = vi.fn()): GamePlayer => ({ id: 'moon-ball', name: 'Moon ball', covers: [], refresh, units: async () => [{ day: '2026-01-02', id: 'day', play }] });
@@ -244,6 +259,13 @@ describe('a run', () => {
     ], ctx);
     expect(out.faults.map((f) => `${f.game} ${f.kind}`)).toEqual(['a broken', 'moon-ball broken']);
     expect(out.lines).toHaveLength(3);
+  });
+
+  it('a game whose days could not be read once is read again and is no fault', async () => {
+    let n = 0;
+    const slow: GamePlayer = { ...game(async (sheet) => sheet.ok()), units: async () => { n += 1; if (n === 1) throw new Error('too slow'); return [{ day: '2026-01-02', id: 'day', play: async (sheet) => sheet.ok() }]; } };
+    const out = await playAll([slow], ctx);
+    expect([out.faults.length, out.once.length, out.lines.length]).toEqual([0, 0, 1]);
   });
 
   it('a known case is quiet until its last day, and only with a reason', async () => {
@@ -348,10 +370,10 @@ describe('runs kept in memory', () => {
 
 describe('the cards of the Play page', () => {
   const files = (daily: string) => async (url: string) => url.endsWith('season3Cards.ts') ? 'export const ONLINE_MODE_SLUG: Record<OnlineModeId, string> = {\n  ranked: "match",\n  grid: "moon-grid",\n};'
-    : url.endsWith('useSeason3Cards.ts') ? 'const pages: PageCardInput[] = ON ? [\n { slug: "moon-treble", title: t("x"), href: "/a" },\n ] : [];\n const x = { slug: "other" };' : daily;
+    : url.endsWith('useSeason3Cards.ts') ? 'const pages: PageCardInput[] = ON ? [\n ...(isOn("a") ? [{ slug: "moon-treble", title: t("x"), href: "/a" }] : []),\n ...(B ? [{ slug: "moon-chess", href: "/b" }] : []),\n ] : [];\n const x = { slug: "other" };' : daily;
 
   it('reads them from the three files of the web', async () => {
-    expect(await playPageCards(files('export const DAILY_CHALLENGE_SLUGS = [\n  "moon-shot",\n  // "old-game",\n  "match",\n];\nconst B = [\n "no" ];'))).toEqual(['match', 'moon-grid', 'moon-treble', 'moon-shot']);
+    expect(await playPageCards(files('export const DAILY_CHALLENGE_SLUGS = [\n  "moon-shot",\n  // "old-game",\n  "match",\n];\nconst B = [\n "no" ];'))).toEqual(['match', 'moon-grid', 'moon-treble', 'moon-chess', 'moon-shot']);
   });
 
   it('fails loudly when a file is written in another way', async () => {

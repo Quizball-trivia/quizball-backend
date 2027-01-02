@@ -62,6 +62,7 @@ const { contextFor, playAll } = await import('../../src/modules/daily-player/dai
 /** A private list beside the reports; nothing when it is not there. */
 const listFrom = (name: string) => { const file = arg(name); return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []; };
 const wanted = arg('games')?.split(',');
+if (!part && !wanted) throw new Error('All games in one process need too much memory: --part 1/3, 2/3, 3/3 and then --merge 3, or --games');
 const onlyUnits = arg('units')?.split(',');
 const size = Math.ceil(DAILY_PLAYERS.length / (parts || 1));
 const games = (part ? DAILY_PLAYERS.slice((part - 1) * size, part * size) : DAILY_PLAYERS).filter((p) => !wanted || wanted.includes(p.id))
@@ -73,6 +74,9 @@ writeFileSync(join(out, 'games.json'), JSON.stringify({ today: ctx.today, until:
 Object.assign(contentGaps, { record: () => undefined });
 const [held] = await sql`SELECT current_setting('transaction_read_only') AS read_only`;
 if (held?.read_only !== 'on') throw new Error('This database can be written to: the daily player does not start');
+// The transaction above is ours; this is the login itself. On production only the one that may not write is taken.
+const [may] = await sql`SELECT coalesce(bool_or(has_table_privilege(c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE')), false) AS write FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname IN ('public', 'harness') AND c.relkind IN ('r', 'p')`;
+if (may?.write !== false) throw new Error('This login may write: the daily player takes only the read-only one');
 
 const started = Date.now();
 const seconds = () => `${((Date.now() - started) / 1000).toFixed(0)}s`;

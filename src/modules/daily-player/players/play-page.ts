@@ -4,7 +4,7 @@ import type { GamePlayer } from '../daily-player.sheet.js';
 const WEB = 'https://raw.githubusercontent.com/Quizball-trivia/web/main/src/features/play';
 const LISTS: ReadonlyArray<[file: string, part: RegExp, slug: RegExp]> = [
   ['season3/season3Cards.ts', /ONLINE_MODE_SLUG[^{]*=\s*\{([^}]*)\}/, /:\s*"([\w-]+)"/g],
-  ['season3/useSeason3Cards.ts', /const pages\b[^=]*=([\s\S]*?)\]\s*:/, /slug:\s*"([\w-]+)"/g],
+  ['season3/useSeason3Cards.ts', /const pages\b[^=]*=([\s\S]*?)\n\s*\]\s*(?::|;)/, /slug:\s*"([\w-]+)"/g],
   ['playCatalog.ts', /DAILY_CHALLENGE_SLUGS[^=]*=\s*\[([\s\S]*?)\]/, /^\s*"([\w-]+)"/gm],
 ];
 

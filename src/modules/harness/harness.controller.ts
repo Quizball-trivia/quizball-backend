@@ -386,7 +386,10 @@ export const harnessController = {
     res.json(await output.board());
   },
   async makerCosts(req: Request, res: Response): Promise<void> {
-    const board = await makerCosts.board();
+    const { alarmHistory, people, scriptDays, week } = await import('./harness.evidence.js');
+    const board = { ...await makerCosts.board(), tables: {
+      'Seven completed days': await week(), Alarms: await alarmHistory(), Decisions: await people(), 'Scripted days': await scriptDays(),
+    } };
     if (req.accepts(['json', 'html']) === 'html') {
       res.type('html').send(makerCosts.page(board));
       return;

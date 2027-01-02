@@ -891,7 +891,14 @@ export const output = {
   async board(asked?: Date): Promise<OutputBoard> {
     const today = releaseDay(asked ?? new Date());
     if (today !== boardDay) { cache.clear(); boardDay = today; }
-    const { value, old } = await cache.get(async () => look(asked ?? await databaseNow()));
+    const { value, old } = await cache.get(async () => {
+      const board = await look(asked ?? await databaseNow());
+      try {
+        const { observe, hqSnapshot } = await import('./harness.evidence.js');
+        await observe('hq', hqSnapshot(board), new Date(board.at), !board.notRead.length);
+      } catch (err) { logger.warn({ err }, 'HQ alarm history not recorded'); }
+      return board;
+    });
     // An old answer would say that nothing has changed. HQ and the watch both know what to do with none.
     if (old) throw new ExternalServiceError('What stands still could not be read');
     return value;

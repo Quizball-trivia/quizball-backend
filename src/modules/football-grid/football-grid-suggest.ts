@@ -21,6 +21,11 @@ const BEFORE_PRICES = { born: 1979, fame: 20_000_000 };
 /** Pure: how well known he is, only to put the men of one name in order. `worth`: his highest price in euros. */
 export const namesakeFame = (worth: number | null | undefined, born: number | null | undefined): number =>
   worth ? worth : born && born <= BEFORE_PRICES.born ? BEFORE_PRICES.fame : 0;
+/** From this highest price in euros a footballer is a star here: above what those without a price are taken for. */
+const STAR_FAME = 50_000_000;
+/** The same first name, and a surname that begins with the same two letters. */
+const looksLike = (a: readonly string[], b: readonly string[]): boolean =>
+  b.length > 1 && a[0] === b[0] && a[a.length - 1]!.slice(0, 2) === b[b.length - 1]!.slice(0, 2);
 const NO_FACTS: ReadonlyMap<string, FootballGridTypeaheadFacts> = new Map();
 
 /**
@@ -131,6 +136,29 @@ export class GridSuggestIndex {
     return result;
   }
 
+  /**
+   * A man nobody knows, called almost like a star, stood above him when his name was shorter ("Kristan Veland" over
+   * "Kristan Venaldo"), and was tapped in his place. The star takes the place of the first such man, the
+   * others keep their order; who types a name to its end gets that name first.
+   * (Men of the very same name are put in order further down.)
+   */
+  private starsFirst(found: Array<{ player: number; place: number }>, typed: string): void {
+    for (let at = 1; at < found.length; at += 1) {
+      const star = found[at]!;
+      const fame = this.fame[star.player]!;
+      if (fame < STAR_FAME) continue;
+      const name = this.names[star.player]![0]?.split(' ') ?? [];
+      if (name.length < 2) continue;
+      for (let above = 0; above < at; above += 1) {
+        const { player } = found[above]!;
+        const his = this.names[player]![0] ?? '';
+        if (his === typed || his === name.join(' ') || this.fame[player]! * 2 > fame || !looksLike(name, his.split(' '))) continue;
+        found.splice(above, 0, ...found.splice(at, 1));
+        break;
+      }
+    }
+  }
+
   private find(typed: string[], locale: string, limit: number): GridSuggestion[] {
     // The rarest typed word decides who is looked at; every candidate is then checked against all of them.
     let [from, to, size] = [0, 0, Infinity];
@@ -157,6 +185,7 @@ export class GridSuggestIndex {
       }
     }
     found.sort((a, b) => a.place - b.place || this.order[a.player] - this.order[b.player]);
+    this.starsFirst(found, typed.join(' '));
     const field = OWN_NAME[locale];
     /** The lines already given to each name: the same footballer listed twice stays one line. */
     const shown = new Map<string, GridSuggestion[]>();

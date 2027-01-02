@@ -49,6 +49,23 @@ describe('Tic Tac Toe name search', () => {
   });
 });
 
+describe('a star and an unknown man called almost like him', () => {
+  const list = [p('un', 'Kristan Veland'), p('star', 'Kristan Venaldo'), p('far', 'Kristan Abe'), p('mid', 'Kristan Veck')];
+  const ids = async (typed: string, fame: Array<[string, number]>) => (await GridSuggestIndex.build(list, new Map(), new Map(fame))).search(typed, 'en').map((x) => x.id);
+
+  it('shows the star first, the others in their order', async () => {
+    expect(await ids('kristan ve', [])).toEqual(['mid', 'un', 'star']);
+    expect(await ids('kristan ve', [['star', 120_000_000], ['un', 20_000_000]])).toEqual(['star', 'mid', 'un']);
+    // Nobody confuses him with a man of quite another surname.
+    expect(await ids('kristan', [['star', 120_000_000]])).toEqual(['far', 'star', 'mid', 'un']);
+  });
+  it('leaves a name typed to its end, a man about as well known and a lesser star where they are', async () => {
+    expect(await ids('kristan veland', [['star', 120_000_000]])).toEqual(['un']);
+    expect(await ids('kristan ve', [['star', 120_000_000], ['mid', 80_000_000], ['un', 90_000_000]])).toEqual(['mid', 'un', 'star']);
+    expect(await ids('kristan ve', [['star', 30_000_000]])).toEqual(['mid', 'un', 'star']);
+  });
+});
+
 describe('several footballers of one name', () => {
   const men = Array.from({ length: 8 }, (_, i) => p(`q${i}`, 'Quillinho'));
   const facts = new Map(men.map((m, i) => [m.id, { born: 1990 + i }]));

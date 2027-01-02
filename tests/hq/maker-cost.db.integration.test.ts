@@ -46,6 +46,10 @@ describe.skipIf(!url)('nightly costs', () => {
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-12')).toMatchObject({ hours_seen: 1, hours_without_account: 1 });
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-11')).toMatchObject({ hours_seen: null, hours_without_account: null, tokens_per_live: null });
       expect((await makerCosts.board()).price).toContain('list price, nothing is paid');
+      // A day counted before the change is counted again, also at noon and although yesterday is marked.
+      await db`INSERT INTO harness.maker_cost_days(day,game,runs) VALUES ('2099-03-11','zone_match',9)`;
+      await makerCosts.runDue(new Date('2099-03-12T08:00Z'));
+      expect(await db`SELECT 1 FROM harness.maker_cost_days WHERE game = 'zone_match' OR (game NOT LIKE 'accounts-%' AND check_cents IS NULL)`).toHaveLength(0);
       throw new Error('rollback');
     })).rejects.toThrow('rollback');
   });

@@ -29,13 +29,14 @@ export const makerCosts = {
   // Revisit the fortnight for later refusals. A batch shares its runs and tokens equally.
   async runDue(now = new Date()) {
     const hour = Number(local(now).slice(11, 13));
-    if (hour < 1 || hour >= 8) return;
     const today = local(now).slice(0, 10);
     await withStatementTimeout(async transaction => {
       const tx = transaction as unknown as typeof sql;
-      const [due] = await tx`SELECT pg_try_advisory_xact_lock(hashtext('harness.maker-costs')) AS mine
-        WHERE NOT EXISTS (SELECT FROM harness.maker_cost_days WHERE day=${today}::date-1 AND game='accounts-claude' AND counted)`;
-      if (!due?.mine) return;
+      // `old`: a day shown was counted before checks were told apart. That is counted again at once, by day too.
+      const [due] = await tx`SELECT pg_try_advisory_xact_lock(hashtext('harness.maker-costs')) AS mine,
+        EXISTS (SELECT FROM harness.maker_cost_days WHERE day >= ${today}::date-14 AND day < ${today} AND game NOT LIKE 'accounts-%' AND check_cents IS NULL) AS old,
+        EXISTS (SELECT FROM harness.maker_cost_days WHERE day=${today}::date-1 AND game='accounts-claude' AND counted) AS done`;
+      if (!due?.mine || (!due.old && (due.done || hour < 1 || hour >= 8))) return;
       await tx`INSERT INTO harness.maker_cost_days(day,game,counted)
         SELECT ${today}::date-i, 'accounts-' || m, true FROM generate_series(1,14) i CROSS JOIN unnest(${makers}::text[]) m
         ON CONFLICT(day,game) DO UPDATE SET counted=true`;

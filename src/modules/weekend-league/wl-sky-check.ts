@@ -191,8 +191,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 /**
  * `later`: only a search can tell, or the model was too slow: checked in the background. `off`: no answers are checked now, so only a typo of a listed answer counts. `unsure`: nobody could tell, or nobody
  * answered in time. `spent`: the same, but this player's checks for the question are used up. `busy`: another answer of this player is still being checked. `closed`: the question is over.
+ * `which`: only a part of a club's name.
  */
-export type WlSkyChecked = Verdict | 'later' | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';
+export type WlSkyChecked = Verdict | 'later' | 'which' | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';
 
 /** Whether another answer of this player is with the judge: the one sent first decides, a later one must wait. */
 export async function wlSkyCheckRunning(tournamentId: string, attemptId: string, userId: string): Promise<boolean> {

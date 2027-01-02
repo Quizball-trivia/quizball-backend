@@ -1034,6 +1034,8 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const ownNames = (eid: string): string[] => sides(eid).flatMap((e) => [e.name, e.known]);
   const called = (eid: string, text: string): boolean => { const key = normalizeAnswer(text); return ownNames(eid).some((name) => normalizeAnswer(name) === key); };
   const length = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(...[e.name, e.known].map((name) => teamWords(name).length)); };
+  // As people say it: "1. FC Oddmere" and "S.L. Oddmere" are one word.
+  const spoken = (eid: string): number => { const e = directory.entity(eid)!; return Math.min(...[e.name, e.known].map((name) => { const all = teamWords(name); return all.filter((word) => word.replace(/\P{L}/gu, '').length >= 3).length || all.length; })); };
   const wordOf = (eid: string, words: readonly string[]): boolean => ownNames(eid).some((name) => ` ${teamWords(name).join(' ')} `.includes(` ${words.join(' ')} `));
   const known = (text: string): readonly string[] => aliases.get(aliasKey(text)) ?? aliases.get(nameKey(text)) ?? [];
   const named = (text: string): readonly string[] => {
@@ -1048,6 +1050,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     of: (text) => { const held = named(text); return held.length > 0 ? held : known(text); },
     named,
     fame,
+    whole: (text, leastFame) => { const typed = teamWords(text).length; return [...(names.get(nameKey(text)) ?? []), ...known(text)].some((eid) => fame(eid) >= leastFame && spoken(eid) <= typed); },
     near: (key, limit) => {
       const letters = lettersOf(key);
       const found = new Map<string, number>();

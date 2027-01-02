@@ -73,7 +73,7 @@ export type KickEnd = 'found' | 'time';
  * `aid` is the stored answer's id, or "j:<key>" for an answer the judge accepted; `name` is kept only for the latter.
  */
 export interface KickResult { aid: string | null; name?: string; tier: number | null; pts: number; left: number }
-export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used' | 'unsure'; text: string }
+export interface Feedback { n: number; kind: 'ok' | 'wrong' | 'used' | 'unsure'; text: string; /** Not clear which club is meant: the player is asked for its full name. */ ask?: 'full_name' }
 
 /**
  * sky_shot_runs.state: r = question index; open = its clock is running; dl = the deadline (epoch ms) while open;
@@ -199,9 +199,9 @@ export function hold(s: RunState, now: number, until: number, asked: boolean): R
  * One typed answer against the (already projected) run. The stored list is read first; `verdict` is what the judge
  * said when the list did not know the answer. Absent: nobody was asked, so an unknown answer is wrong. Null: it was
  * asked and could not settle it; on an open question the player is told so and loses no time over it. 'later': it is
- * looked up in the background, and the player plays on.
+ * looked up in the background, and the player plays on. 'which': it is only a part of a club's name, and costs nothing.
  */
-export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict | null | 'later'): { state: RunState; result: AnswerResult } {
+export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typed: string, now: number, verdict?: Verdict | null | 'later' | 'which'): { state: RunState; result: AnswerResult } {
   if (s.done) throw rejected('run_done');
   if (!s.open || s.dl === null) throw rejected('kick_closed');
   if (now < s.lock) return { state: s, result: 'locked' };
@@ -209,7 +209,7 @@ export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typ
   // A typo is only a guess (it may name a club or a player the rule excludes): it counts only where no check runs at
   // all. Once the judge is in play its verdict decides, and a doubt (or no room left to ask) never falls back to it.
   const index = verdict === undefined ? matcher.find(typed) : matcher.exact(typed);
-  const right: Fits | null = index !== null ? { fits: true, answer: index, name: '', tier: 0 } : verdict && verdict !== 'later' && verdict.fits ? verdict : null;
+  const right: Fits | null = index !== null ? { fits: true, answer: index, name: '', tier: 0 } : verdict && verdict !== 'later' && verdict !== 'which' && verdict.fits ? verdict : null;
   const left = Math.max(0, Math.min(KICK_MS / 100, Math.round((s.dl - now) / 100)));
   if (right) {
     const { kick, name } = kickOf(prompt, right, shown, left, s.lc);
@@ -223,8 +223,8 @@ export function answer(s: RunState, prompt: SkyShotPrompt, matcher: Matcher, typ
     // Said as "could not be confirmed" to a page that does not know checks yet.
     return { state: { ...withoutHold(s), att: s.att + 1, last: { n: s.att, kind: 'unsure', text: shown }, ck }, result: 'unsure' };
   }
-  if (verdict === null && prompt.open) {
-    return { state: { ...withoutHold(s), att: s.att + 1, last: { n: s.att, kind: 'unsure', text: shown } }, result: 'unsure' };
+  if (verdict === 'which' || (verdict === null && prompt.open)) {
+    return { state: { ...withoutHold(s), att: s.att + 1, last: { n: s.att, kind: 'unsure', text: shown, ...(verdict === 'which' ? { ask: 'full_name' as const } : {}) } }, result: 'unsure' };
   }
   return { state: { ...withoutHold(s), att: s.att + 1, lock: now + WRONG_LOCK_MS, last: { n: s.att, kind: 'wrong', text: shown } }, result: 'wrong' };
 }

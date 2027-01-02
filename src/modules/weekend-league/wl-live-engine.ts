@@ -1013,7 +1013,7 @@ export async function wlAcceptAnswer(input: {
   bot?: boolean;
 }): Promise<
   | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
-  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'later' | 'locked'; lock_ms?: number }
+  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'later' | 'locked'; lock_ms?: number; ask?: 'full_name' }
 > {
   const runKey = `${input.tournamentId}:${input.attemptId}`;
   // Cache only the live shape: window stamps are immutable, and closure is
@@ -1326,6 +1326,8 @@ async function acceptSkyShot(
     const until = deadline + WL_SKY_CLOSE_MS;
     if (checked === 'closed') return { accepted: false, reason: 'closed' };
     if (checked === 'busy') return { accepted: false, reason: 'locked', lock_ms: 500 };
+    // Asked for the full name, as in the daily game: it costs nothing, and nothing is noted.
+    if (checked === 'which') return priorResult(await redis.hGet(aKey, input.userId).catch(() => null)) ?? { accepted: false, reason: 'unsure', lock_ms: 0, ask: 'full_name' };
     if (checked === 'later' || checked === 'off' || checked === 'unsure' || checked === 'spent') {
       // Nobody could tell: a typo of a listed answer still counts, and nothing else is called wrong for it.
       const near = question.matcher.find(typed);

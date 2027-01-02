@@ -101,6 +101,19 @@ describe('the live check of a show answer', () => {
     expect(wlSkyQuestion('q-5', 'x', { answers, rule: 'Red shirts only.', open: false }).prompt.open).toBe(false);
   });
 
+  it('asks for the full name of a club, and asks no model and stores nothing for it', async () => {
+    const { installTeamNames } = await import('../../src/modules/name-reader/name-teams.js');
+    const { buildDirectory, teamNamesOf } = await import('../../src/modules/tenable/tenable.identify.js');
+    installTeamNames('club', teamNamesOf(buildDirectory('club', 'r', [{ eid: 'c1', name: 'FC Tarnby', known: 'FC Tarnby', fame: 40, aliases: [], qualifier: null }]))[0]!);
+    try {
+      const clubs = wlSkyQuestion('q-club', 'Name a club', { kind: 'club', open: true, rule: 'Any.', answers: [{ n: { en: 'Tarnby Dynamo' }, a: [], t: 1 }] });
+      const recall = vi.fn(async () => said({ verdict: 'no', name: 'FC Tarnby' }));
+      expect(await wlSkyCheck(at('Tarnby'), clubs, async (c) => c, deps({ recall }))).toBe('which');
+      expect(recall).not.toHaveBeenCalled();
+      expect(hashes.size).toBe(0);
+    } finally { installTeamNames('club', null); }
+  });
+
   it('credits the listed answer a typo or another spelling meant', async () => {
     const out = await wlSkyCheck(at('Voleskko'), question, async (c) => c, deps({ recall: async () => said({ name: 'Amri Volesko' }) }));
     expect(out).toMatchObject({ fits: true, answer: 1, tier: 2 });

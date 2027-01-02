@@ -15,6 +15,8 @@ export interface TeamNames {
   /** The teams with a name or alias at most `limit` slips from this key (no spaces), with how well known each is. */
   near?(key: string, limit: number): Array<{ eid: string; distance: number; fame: number }>;
   fame?(eid: string): number;
+  /** All of a name some team goes by that is at least so well known, not one word of a longer one. */
+  whole?(text: string, leastFame: number): boolean;
 }
 
 const words = (list: string): string[] => normalizeAnswer(list).split(' ');
@@ -79,6 +81,9 @@ let current: readonly TeamNames[] = [];
 
 /** The clubs and the national teams of the newest release loaded in this process; none before the first load. */
 export const currentTeamNames = (): readonly TeamNames[] => current;
+
+/** The clubs alone; null while they are not loaded. */
+export const clubNames = (): TeamNames | null => installed.get('club')?.names ?? null;
 
 /** The text is a country, or a registered name or alias of a club or national team, however little known. Null while the clubs are not loaded: nobody can tell. */
 export function isTeamName(text: string): boolean | null {

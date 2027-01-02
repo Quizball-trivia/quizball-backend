@@ -25,6 +25,8 @@ import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow } from './harness.runway.js';
+import { checkSeatAlarm, noStepAlarm, readCheckSeat, readNoStep } from './harness.typed-alarms.js';
+import { cardOfSeat, onSeat } from '../open-answers/open-answers.seat.js';
 import { dailyPoolAlarms, readDailyPoolHealth, type DailyPoolHealth } from './harness.daily-pool-health.js';
 import { trebleMen } from './harness.treble-men.js';
 import type { MovedMan, UnplacedMan } from './harness.treble-men.rules.js';
@@ -724,6 +726,8 @@ async function look(now: Date): Promise<OutputBoard> {
   const rounds = await read('rounds', 'the rounds that start the work', async (tx) => [await roundState(tx, ROUNDS.half), await roundState(tx, ROUNDS.quick)]);
   const weakDays = await read('weak-days', 'stored days with a weak puzzle', (tx) => readWeakDays(tx, today));
   const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
+  const noStep = await read('no-step', 'the refused answers nobody works on', (tx) => readNoStep(tx, now));
+  const checkWindows = config.NODE_ENV === 'prod' && onSeat() ? await read('check-seat', 'the account of the live answer check', (tx) => readCheckSeat(tx, cardOfSeat())) : null;
   const stopped = await read('copies', 'the copies in Kick Off', (tx) => kickOffCopies.alarm(tx));
   const makers = (await it.read('makers', 'the programs outside HQ', () => makersService.list(now)))?.value;
   const library = await read('sky', 'the questions of Sky Shot', (tx) => skyShotLibrary(tx, now));
@@ -839,6 +843,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   const noIdeas = ideasMissingSays(ideas ?? []);
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
+  alarms.push(...checkSeatAlarm(checkWindows ?? null, now, ge), ...(noStep ? noStepAlarm(noStep, ge) : []));
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });

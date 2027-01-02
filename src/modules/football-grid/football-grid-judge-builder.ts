@@ -124,6 +124,25 @@ export function factId(fact: Pick<FactRecord, 'player_id' | 'criterion_key'>): s
   return createHash('sha256').update(`${fact.player_id}|${fact.criterion_key}`).digest('hex').slice(0, 24);
 }
 
+const isDay = (day: string): boolean => new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
+const isPersonsYes = (detail: unknown): boolean => {
+  const [, day] = (typeof detail === 'string' && /^a person in HQ said it is right, noted on (\d{4}-\d{2}-\d{2})$/.exec(detail)) || [];
+  return day !== undefined && isDay(day);
+};
+
+/** One source is enough, and a person who said in HQ that the answer is right is one (owner rule). */
+export const saidByPerson = (fact: Pick<FactRecord, 'evidence'>): boolean =>
+  // Asked before the line is checked: a broken one says nothing here and is named by lineProblem.
+  Array.isArray(fact.evidence) && fact.evidence.some((item) => item?.source === 'person' && isPersonsYes(item.detail));
+/** What is wrong with a line of the facts file, whatever its clue; null for a good one. A person's word counts in its
+ *  fixed words only: anything else under that name is somebody's note. */
+export function lineProblem(fact: Pick<FactRecord, 'evidence'> & { op?: unknown }): string | null {
+  if (fact.op !== undefined && fact.op !== 'assert' && fact.op !== 'retract') return `unknown op ${JSON.stringify(fact.op)}`;
+  const evidence: unknown = fact.evidence ?? [];
+  if (!Array.isArray(evidence) || evidence.some((item) => typeof item !== 'object' || item === null)) return 'its evidence is not a list of sources';
+  return (fact.evidence ?? []).every(({ source, detail }) => source !== 'person' || isPersonsYes(detail)) ? null : "a person's word is taken in its fixed words only";
+}
+
 /**
  * A trophy criterion on today's boards means an appearance in the winning campaign. A curated trophy fact counts for
  * it only when its evidence shows that (an appearance record, or a report checked against the appearance rule);
@@ -136,7 +155,7 @@ export function trophyFactMeetsAppearanceRule(fact: FactRecord, appearanceOrigin
   const eu = (fact.evidence ?? []).filter((item) => item.source === 'EU').map((item) => item.detail ?? '');
   // Conflicting evidence never routes to the appearance rule: one stated absence anywhere outweighs any positive item.
   if (eu.some(evidenceStatesAbsence)) return false;
-  return eu.some(evidenceShowsAppearance);
+  return saidByPerson(fact) || eu.some(evidenceShowsAppearance);
 }
 
 const TEAMMATE_KEY = /^teammate:[^:\s]+$/;
@@ -150,7 +169,7 @@ export function teammateFactProblem(fact: FactRecord, boundFamily = fact.family)
   if (!signs.includes(true) && !fact.criterion_key.startsWith('teammate')) return null;
   if (signs.includes(false)) return `family ${fact.family} does not fit ${fact.criterion_key}`;
   if (fact.criterion_key === `teammate:${fact.player_id}`) return `${fact.player_id} cannot be his own teammate`;
-  return (fact.evidence ?? []).some(({ detail }) => namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
+  return saidByPerson(fact) || (fact.evidence ?? []).some(({ source, detail }) => source !== 'person' && namesTimeTogether(detail ?? '')) ? null : 'a teammate fact needs a season both played in, or a dated club friendly, training or squad with its page';
 }
 
 /** Every record that is or was the footballer of a taken-back answer, by the identities of the answers in use (`before`)
@@ -172,7 +191,7 @@ const NOT_A_SENIOR_CLUB = /\b(?:national|under[- ]?\d+|u-?\d{2}|youth|academy|le
 
 function namesTimeTogether(detail: string): boolean {
   const [, day, club = ''] = /^shared (?:friendly|training|squad) on (\d{4}-\d{2}-\d{2}) for club (\S[^,]{0,39}), https:\/\/[^\s/]+\.[^\s/]+\/\S+$/.exec(detail) ?? [];
-  if (day) return !NOT_A_SENIOR_CLUB.test(club) && day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && new Date(`${day}T00:00:00Z`).toJSON()?.startsWith(day) === true;
+  if (day) return !NOT_A_SENIOR_CLUB.test(club) && day >= '1950-01-01' && day <= new Date().toISOString().slice(0, 10) && isDay(day);
   if (/^shared [1-9]\d* club season\(s\), e\.g\. club \S+ in \d{4}$/.test(detail)) return true;
   const spell = /^both at .+ (\d{4})-(\d{4}), [1-9]\d*\+ league games each$/.exec(detail);
   return spell !== null && Number(spell[2]) > Number(spell[1]);
@@ -203,7 +222,7 @@ export function routeFact(
 ): FactRouting {
   const definitionKey = definitionKeyByCriterionKey.get(fact.criterion_key);
   if (!definitionKey) return { kind: 'unknown-criterion' };
-  const problem = fact.op === 'retract' ? null : teammateFactProblem(fact, definitionKey.split('|')[0]);
+  const problem = fact.op === 'retract' ? null : lineProblem(fact) ?? teammateFactProblem(fact, definitionKey.split('|')[0]);
   if (problem) return { kind: 'refused', reason: problem };
   if (fact.family === 'trophy_award' && !trophyFactMeetsAppearanceRule(fact, appearanceOrigins)) {
     return { kind: 'squad-rule', definition: definitionSpec('trophy_award', 'winning-squad', fact.criterion_key, 'in-winning-squad-that-season') };

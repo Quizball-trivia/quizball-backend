@@ -184,8 +184,8 @@ export function createApp(observe?: import("express").RequestHandler): Express {
       max: 300, // 300 requests per window per IP
       standardHeaders: true,
       legacyHeaders: false,
-      // Name suggestions answer from memory and have a limit of their own: a school typing must not use up everyone's.
-      skip: (req) => skipForChaos(req) || (req.method === 'GET' && req.path === '/football-grid/suggest'),
+      // Name suggestions and practice sets answer from memory and have a limit of their own: a school must not use up everyone's.
+      skip: (req) => skipForChaos(req) || (req.method === 'GET' && (req.path === '/football-grid/suggest' || req.path.startsWith('/practice-sets/'))),
       message: {
         code: 'RATE_LIMIT_EXCEEDED',
         message: 'Too many requests, please try again later',

@@ -445,6 +445,18 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify({ player_id: star, criterion_key: COL_KEYS[1], family: 'country' }));
     const again = { extend: movedRow.label, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false };
     expect(await m.builder.extend(db, { ...again, label: `it-again-${Date.now()}` })).toBeNull();
+    // Somebody's note under a person's name does not put it back; a person's yes in HQ puts the answer back by itself.
+    const said = (detail: string) => write({ player_id: star, criterion_key: COL_KEYS[1], family: 'country', evidence: [{ source: 'person', detail }] });
+    said('looks fine to me');
+    expect(await m.builder.extend(db, { ...again, label: `it-note-${Date.now()}` })).toBeNull();
+    said('a person in HQ said it is right, noted on 2030-01-02');
+    const approved = await m.builder.extend(db, { ...again, label: `it-approved-${Date.now()}` });
+    const [afterYes] = await db<{ taken: string[] }[]>`SELECT source->'takenBack' AS taken FROM football_grid_judge_versions WHERE id = ${approved}`;
+    expect(afterYes.taken ?? []).not.toContain(`${COL_KEYS[1]}|${star}`);
+    expect(await db`
+      SELECT 1 FROM football_grid_criterion_players cp JOIN football_grid_criterion_definitions d ON d.id = cp.definition_id
+       WHERE cp.judge_version_id = ${approved} AND d.entity_ref = ${COL_KEYS[1]} AND cp.football_player_id = ${star}`).toHaveLength(1);
+    writeFileSync(join(dir, 'facts.jsonl'), JSON.stringify({ player_id: star, criterion_key: COL_KEYS[1], family: 'country' }));
     const putBack = await m.builder.extend(db, { ...again, label: `it-put-back-${Date.now()}`, allowRetract: true });
     const [{ taken }] = await db<{ taken: string[] }[]>`SELECT source->'takenBack' AS taken FROM football_grid_judge_versions WHERE id = ${putBack}`;
     expect(taken ?? []).not.toContain(`${COL_KEYS[1]}|${star}`);

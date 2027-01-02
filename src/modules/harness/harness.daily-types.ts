@@ -8,7 +8,7 @@ import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
 import { IMPORTED_MAKER, isImported, notImportedDraftSql } from './harness.import-origin.js';
 import { pacer } from './harness.days.facts.js';
-import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, homeOf, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
 import { gaveWay } from './harness.rounds.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
@@ -241,6 +241,8 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   // Asked for each one: somebody may switch it off while a hundred of them go in.
   const rules = await rulesNow(tx);
   if (!row || !rules.on || rules.off.includes(row.kind)) return null;
+  // Judged by the fans of one country: what made it takes it from here, it never goes into everybody's game.
+  if (homeOf(row.said)) return null;
   const [q] = await tx<Array<Stored & { status: string; visibility: string; ranked_eligible: boolean }>>`
     SELECT q.status, q.visibility, q.ranked_eligible, q.prompt, q.explanation, q.category_id, q.difficulty, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id
      WHERE q.id = ${row.question_id} AND q.type = ${row.kind} FOR UPDATE OF q, p`;
@@ -420,7 +422,7 @@ export const dailyTypes = {
 
   /** Those that passed every step go into the game, each on its own. */
   async publish(): Promise<TypeKind[]> {
-    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND kind = ANY(${await kindsOn()}::text[]) ORDER BY updated_at LIMIT 100`;
+    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND NOT said ? 'home' AND kind = ANY(${await kindsOn()}::text[]) ORDER BY updated_at LIMIT 100`;
     const live: TypeKind[] = [];
     for (const { id } of ready) {
       // Two of them may ask the same, so they go in one after another, also with a second server at work.
@@ -573,11 +575,11 @@ const switchesOf = (rows: readonly Row[]): J => { const keys = [...new Set(rows.
 async function inputFor(step: Step, rows: readonly Row[], live: readonly Before[]): Promise<J> {
   if (step === 'judge') {
     const pace = pacer(8);
-    const items: Array<{ id: string; draft: TypeDraft; near: readonly Before[] }> = [];
+    const items: Array<{ id: string; draft: TypeDraft; near: readonly Before[]; home: string | null }> = [];
     for (const r of rows) {
       const draft = draftOf(r);
       const near = await nearestSliced(asBefore(r.question_id, draft), live, 3, pace);
-      items.push({ id: r.id, draft, near });
+      items.push({ id: r.id, draft, near, home: homeOf(r.said) });
     }
     return { ...switchesOf(rows), ...judgeInput(items) };
   }

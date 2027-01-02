@@ -28,6 +28,9 @@ describe('the shape a daily question must have', () => {
     const says = (d: R.TypeDraft) => R.shapeFaults(d).join(' ');
     expect(says({ ...career(), payload: { type: 'career_path' } })).toMatch(/not stored the way/);
     expect(says(career('Vexo Lunardi', ['Crater City', 'Crater City', 'Orbit Town']))).toMatch(/same club twice/);
+    // A loan that became a move: one stay, before anybody is asked.
+    const twice = R.cleaned(career('Vexo Lunardi', ['Crater City', 'Dust United', 'Dust United', 'Crater City', 'Orbit Town']));
+    expect((twice.payload as J).clubs.map((c: J) => c.en)).toEqual(['Crater City', 'Dust United', 'Crater City', 'Orbit Town']);
     expect(says(career('Vexo Lunardi', ['Crater City', 'Dust United (loan)', 'Orbit Town']))).toMatch(/explanation behind it/);
     expect(says(clues('Dust Unit'))).toBe('');
     expect(says({ ...clues(), payload: { ...(clues().payload as J), accepted_answers: ['Vexo Lunardi', 'Orbit'] } })).toMatch(/clue says the name/);
@@ -87,6 +90,10 @@ describe('repeats', () => {
     expect(input.items[0].text).toContain('ALREADY IN THE GAME: Dust United won the 2041');
     expect(input.reasons).toHaveProperty('repeat');
     expect(input.about).toContain('[True or False]');
+    expect(JSON.stringify(input)).not.toContain('ONLY FOR PLAYERS');
+    const home = R.judgeInput([{ id: 'x', draft: career(), near: [], home: 'uk' }, { id: 'y', draft: career('Ada Moon'), near: [] }]) as J;
+    expect(home.items.map((i: J) => /ONLY FOR PLAYERS IN UNITED KINGDOM/.test(i.text))).toEqual([true, false]);
+    expect(home.about).toContain('hardly any fan in that very country');
   });
 });
 
@@ -383,6 +390,52 @@ describe('from one step to the next', () => {
     const w = R.moved(q('write', c.draft, { said: c.said }), { texts, model: 'writer' });
     expect(w).toMatchObject({ state: 'read', said: { write: { model: 'writer' }, wrote: ['writer'] } });
     expect(R.moved(q('read', w.draft, { said: w.said }), { fixes: [], cannot: '', model: 'reader' }).state).toBe('ready');
+  });
+  describe('a career whose way is not right', () => {
+    const short = career('Vexo Lunardi', ['Crater City', 'Dust United', 'Orbit Town']);
+    const right = 'Crater City → Nova SC → Dust United → Crater City → Orbit Town';
+    const seen = { how: 'web', url: page, also: [] };
+    const blind = (d: R.TypeDraft, said: J, a: J = {}) => R.moved(q('answer', d, { said }), { answer: 'Vexo Lunardi', verdict: 'ok', model: 'claude-x', ...seen, ...a });
+    const check = (d: R.TypeDraft, said: J, over: Record<number, J> = {}, model = 'gpt-x') => R.moved(q('facts', d, { said }), { ...facts(d, nothing, over), model });
+    const clubs = (m: { draft: R.TypeDraft }) => (m.draft.payload as J).clubs.map((c: J) => c.en).join(' → ');
+    const said = { judge: good, answer: { model: 'claude-x' } };
+    const off = (is = right, more: J = {}) => ({ 1: { verdict: 'false', is, ...more } });
+
+    it('goes on to the fact check when the blind checker knew the man but not this way', () => {
+      const m = blind(short, { judge: good }, { verdict: 'wrong', note: 'Nova SC is missing' });
+      expect(m).toMatchObject({ state: 'facts', said: { differs: { path: 'Nova SC is missing' } } });
+      expect((R.askFor(q('facts', short, { said: m.said })) as J).asked).toContain('Nova SC is missing');
+      expect(blind(short, {}, { answer: 'Ada Moon', verdict: 'wrong', note: 'Nobody' }).state).toBe('refused');
+      // One finds fault with it and the other does not: nobody knows.
+      expect(check(short, m.said)).toMatchObject({ state: 'refused', reason: expect.stringContaining('do not agree') });
+    });
+    it('is put right once by the page of the fact checker, and starts again from the judge', () => {
+      const m = check(short, said, off());
+      expect(m).toMatchObject({ state: 'judge', tries: 0, said: { facts: null, differs: null, mended: { by: 'gpt-x', pages: [page] } } });
+      expect(clubs(m)).toBe(right);
+      // A club it had keeps its names in every language.
+      const named = { ...short, payload: { ...(short.payload as J), clubs: [{ en: 'Crater City', ka: 'კრატერი' }, { en: 'Dust United' }, { en: 'Orbit Town' }] } };
+      expect((check(named, said, off()).draft.payload as J).clubs[3]).toEqual({ en: 'Crater City', ka: 'კრატერი' });
+      // The second time it is out.
+      expect(check(m.draft, { ...m.said, answer: { model: 'claude-x' } }, off('Crater City → Dust United → Nova SC → Orbit Town'))).toMatchObject({ state: 'refused' });
+      expect(blind(m.draft, m.said, { verdict: 'wrong', note: 'Vega FC is missing' })).toMatchObject({ state: 'refused', reason: expect.stringContaining('Vega FC') });
+    });
+    it('takes no way without its page, no half one, no other man’s, and not two that differ', () => {
+      for (const over of [off(right, { seen: false }), off(right, { seen: null }), off('Nova SC before Dust United'), off('After Orbit Town: Nova SC → Vega FC'), off('Nova SC → Vega FC → Lune AC → Sun SK → Orbit Town'),
+        { 0: { verdict: 'false', is: right }, 1: { verdict: 'false', is: 'Crater City → Dust United → Vega FC → Orbit Town' } }]) expect([over, check(short, said, over).state]).toEqual([over, 'refused']);
+      expect(check(short, said, off(Array.from({ length: 16 }, (_, i) => ['Crater City', 'Dust United', 'Orbit Town', `Moon ${i}`][i % 4]).join(' → ')))).toMatchObject({ state: 'refused', reason: expect.stringContaining('16 clubs') });
+    });
+    it('the way that was put right has to be looked up by another maker, on a page that shows its clubs', () => {
+      const m = check(short, said, off());
+      expect(blind(m.draft, m.said).state).toBe('facts');
+      expect(blind(m.draft, m.said, { model: 'gpt-y' }).state).toBe('answer');
+      expect(blind(m.draft, m.said, { how: 'known' }).state).toBe('answer');
+      const order = (R.askFor(q('facts', m.draft, { said: m.said })) as { claims: R.Claim[] }).claims[0]!;
+      expect(order.need).toBe(5);
+      expect(JSON.stringify(order.must)).toContain('Nova SC');
+      // The blind checker's own maker wrote it: it may come back another week.
+      expect(check(short, said, off(), 'claude-y')).toMatchObject({ state: 'dropped', reason: expect.stringContaining('no other maker') });
+    });
   });
   it('turns down what the judge does not call good, with its reason', () => {
     expect(R.moved(q('judge', statement()), { ...good, verdict: 'medium', reasons: ['too obvious'] })).toMatchObject({ state: 'refused', reason: 'Not good enough (medium): too obvious. Nice' });

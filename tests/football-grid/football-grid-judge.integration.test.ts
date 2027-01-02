@@ -1603,57 +1603,111 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     await activateVersion(factVersion);
   });
 
-  it('takes in a release that brings boards only, out of clues it already knows, and the version after that does not take it in again', async (context) => {
+  it('takes in a release that brings boards only: whole, once, out of clues it already knows, and no longer once it is taken back', async (context) => {
     if (!ready(context)) return;
-    const release = { id: uuid(996_005), version: 996_005 }, board = uuid(998_005), unmarked = { id: uuid(996_006), version: 996_006 };
-    for (const [row, snapshot] of [[release, { kind: 'boards-over' }], [unmarked, {}]] as const) {
+    const release = async (version: number, kind: string | null = 'boards-over', status = 'published') => {
       await db`
         INSERT INTO football_grid_content_releases (id, version, status, relationship_snapshot, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at)
-        VALUES (${row.id}, ${row.version}, 'published', ${db.json(snapshot)}, 1, 1, ${`${'8'.repeat(58)}${row.version}`}, 'integration-test', now(), now())`;
-    }
-    // The clues of an earlier release, its columns now the rows.
-    const clue = (axis: 'r' | 'c', i: number) => uuid(999_500 + (axis === 'r' ? 0 : 10) + i);
-    const copy = (to: string, of: string, releaseId: string, subtype: string | null = null) => db`
+        VALUES (${uuid(version)}, ${version}, ${status}, ${db.json(kind ? { kind } : {})}, 1, 1, ${`${'8'.repeat(58)}${version}`}, 'integration-test', now(), now())`;
+      return uuid(version);
+    };
+    const retire = (version: number) => db`UPDATE football_grid_content_releases SET status = 'retired' WHERE version = ${version} AND status = 'published'`;
+    // The clues of an earlier release, its columns now the rows; the number of footballers in a clue's metadata is of its day.
+    const clue = (version: number, axis: 'r' | 'c', i: number) => uuid(version * 100 + (axis === 'r' ? 0 : 10) + i);
+    const copy = (version: number, axis: 'r' | 'c', i: number, over: { subtype?: string; label?: string } = {}) => db`
       INSERT INTO football_grid_criteria (id, release_id, criterion_key, family, subtype, label_en, label_ka, metadata, difficulty, familiarity_score)
-      SELECT ${to}, ${releaseId}, criterion_key, family, coalesce(${subtype}::text, subtype), label_en, label_ka, metadata, difficulty, familiarity_score FROM football_grid_criteria WHERE id = ${of}`;
-    for (const axis of ['r', 'c'] as const) for (const i of [0, 1, 2]) await copy(clue(axis, i), criterionId(0, axis, i), release.id);
-    await db`
+      SELECT ${clue(version, axis, i)}, ${uuid(version)}, criterion_key, family, coalesce(${over.subtype ?? null}::text, subtype), coalesce(${over.label ?? null}::text, label_en), label_ka, metadata || '{"memberCount": 77}', difficulty, familiarity_score
+        FROM football_grid_criteria WHERE id = ${criterionId(0, axis, i)}`;
+    const board = (version: number, id: string, theme: string) => db`
       INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, theme, difficulty, familiarity_score, canonical_checksum, approved_by, published_at)
-      VALUES (${board}, ${release.id}, 1, ${[0, 1, 2].map((i) => clue('c', i))}, ${[0, 1, 2].map((i) => clue('r', i))}, 'argentina', 'easy', 50, ${canonicalFootballGridBoardChecksum(COL_KEYS as [string, string, string], ROW_KEYS as [string, string, string])}, 'integration-test', now())`;
-    for (let cell = 0; cell < 9; cell += 1) {
-      const from = (cell % 3) * 3 + Math.floor(cell / 3);
-      for (let p = 0; p < 3; p += 1) await db`INSERT INTO football_grid_board_answers (board_id, release_id, cell_index, football_player_id, recognizable_rank, is_sample) VALUES (${board}, ${release.id}, ${cell}, ${playerOf(from, p)}, ${p < 2 ? p + 1 : null}, ${p === 0})`;
-    }
+      VALUES (${id}, ${uuid(version)}, 1, ${[0, 1, 2].map((i) => clue(version, 'c', i))}, ${[0, 1, 2].map((i) => clue(version, 'r', i))}, ${theme}, 'easy', 50,
+              ${canonicalFootballGridBoardChecksum(COL_KEYS as [string, string, string], ROW_KEYS as [string, string, string])}, 'integration-test', now())`;
+    // In its first square the second well-known answer is a man who joins the list only on the night the release is taken in,
+    // in its second a second record that is folded that night.
+    const joiner = { player_id: randomUUID(), name_en: 'Orvel Quandry', name_ka: 'ორველ ქვანდრი', name_ru: 'Орвел Квандри', name_el: 'Όρβελ Κουάντρι', name_ar: 'أورفيل كواندري' };
+    const fill = async (version: number, id: string, known: (cell: number, p: number) => string) => {
+      for (let cell = 0; cell < 9; cell += 1) {
+        for (let p = 0; p < 3; p += 1) await db`INSERT INTO football_grid_board_answers (board_id, release_id, cell_index, football_player_id, recognizable_rank, is_sample) VALUES (${id}, ${uuid(version)}, ${cell}, ${known(cell, p)}, ${p < 2 ? p + 1 : null}, ${p === 0})`;
+      }
+    };
+    const plain = (cell: number, p: number) => playerOf((cell % 3) * 3 + Math.floor(cell / 3), p);
     const dir = mkdtempSync(join(tmpdir(), 'grid-judge-boards-'));
-    writeFileSync(join(dir, 'facts.jsonl'), '');
-    const extend = (label: string, from: string) => m.builder.extend(db, { label, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false });
+    const put = (file: string, rows: object[]) => writeFileSync(join(dir, file), rows.map((row) => JSON.stringify(row)).join('\n'));
+    const extend = (label: string, from: string, more: object = {}) => m.builder.extend(db, { label, extend: from, facts: dir, compatOnly: false, wordgameKa: false, allowProduction: false, ...more });
+    const labelOf = async (id: string) => (await db<{ label: string }[]>`SELECT label FROM football_grid_judge_versions WHERE id = ${id}`)[0]!.label;
+    const read = async (version: string, id: string) => (await db<{ releases: string[]; status: string | null; dealable: string | null; hints: number; clues: number }[]>`
+      SELECT (SELECT array_agg(r->>'version') FROM jsonb_array_elements(v.source->'releases') r) AS releases, c.status, c.metrics->>'dealable' AS dealable,
+             (SELECT count(*)::int FROM football_grid_judge_board_hints h WHERE h.judge_version_id = v.id AND h.board_id = b.id) AS hints,
+             (SELECT count(*)::int FROM football_grid_criterion_bindings x JOIN football_grid_criteria k ON k.id = x.criterion_id WHERE x.judge_version_id = v.id AND k.release_id = b.release_id) AS clues
+        FROM football_grid_judge_versions v JOIN football_grid_boards b ON b.id = ${id} LEFT JOIN football_grid_board_certifications c ON c.judge_version_id = v.id AND c.board_id = b.id WHERE v.id = ${version}`)[0]!;
+    const stamp = Date.now();
+    const base = await labelOf(factVersion);
+    const mine = uuid(998_005);
     try {
-      const [base] = await db<{ label: string; releases: number }[]>`SELECT label, jsonb_array_length(source->'releases') AS releases FROM football_grid_judge_versions WHERE id = ${factVersion}`;
-      const label = `it-boards-${Date.now()}`;
-      const version = (await extend(label, base.label))!;
-      const [read] = await db<{ status: string; dealable: string; releases: string[]; hints: number }[]>`
-        SELECT c.status, c.metrics->>'dealable' AS dealable, (SELECT array_agg(r->>'version') FROM jsonb_array_elements(v.source->'releases') r) AS releases,
-               (SELECT count(*)::int FROM football_grid_judge_board_hints h WHERE h.judge_version_id = v.id AND h.board_id = ${board}) AS hints
-          FROM football_grid_judge_versions v JOIN football_grid_board_certifications c ON c.judge_version_id = v.id AND c.board_id = ${board} WHERE v.id = ${version}`;
-      expect(read).toMatchObject({ status: 'certified', dealable: 'true', hints: 18 });
-      expect(read.releases).toHaveLength(base.releases + 1);
-      expect(read.releases).toContain('996005');
-      expect((await m.judge.getJudgedBoard(board, version)).validPlayerIdsByCell.get(1)).toEqual((await m.judge.getJudgedBoard(BOARD_IDS[0], version)).validPlayerIdsByCell.get(3));
-      // Nothing new any more: no second version for the same boards.
-      expect(await extend(`${label}-again`, label)).toBeNull();
-      // A taken-back release stays out of a version that did not have it.
-      await db`UPDATE football_grid_content_releases SET status = 'retired' WHERE id = ${release.id}`;
-      expect(await extend(`${label}-retired`, base.label)).toBeNull();
-      // A clue that only looks like a known one is not guessed at.
-      const odd = { id: uuid(996_007), version: 996_007 };
-      await db`
-        INSERT INTO football_grid_content_releases (id, version, status, relationship_snapshot, alias_version, resolver_policy_version, manifest_checksum, approved_by, approved_at, published_at)
-        VALUES (${odd.id}, ${odd.version}, 'published', ${db.json({ kind: 'boards-over' })}, 1, 1, ${`${'8'.repeat(58)}${odd.version}`}, 'integration-test', now(), now())`;
-      await copy(uuid(999_530), criterionId(0, 'r', 0), odd.id, 'another-meaning');
-      await expect(extend(`${label}-odd`, base.label)).rejects.toThrow(/not one known clue/);
+      put('facts.jsonl', []);
+      await release(996_006, null);
+      await release(996_008, 'boards-over', 'draft');
+      expect(await extend(`it-boards-none-${stamp}`, base)).toBeNull();
+
+      // Empty, or with a square that has one well-known answer only: refused, for it would never be read again.
+      await release(996_005);
+      for (const axis of ['r', 'c'] as const) for (const i of [0, 1, 2]) await copy(996_005, axis, i);
+      await expect(extend(`it-boards-empty-${stamp}`, base)).rejects.toThrow(/not complete: 0 boards/);
+      await board(996_005, mine, 'argentina');
+      await expect(extend(`it-boards-half-${stamp}`, base)).rejects.toThrow(/not complete: 1 boards, 1 of them/);
+      await db`INSERT INTO football_players (id, name) VALUES (${joiner.player_id}, ${joiner.name_en})`;
+      const second = { ...joiner, player_id: randomUUID(), name_en: 'Quandry Orvel', name_ka: 'ქვანდრი ორველ', name_ru: 'Квандри Орвел', name_el: 'Κουάντρι Όρβελ', name_ar: 'كواندري أورفيل' };
+      const of = (player: string, axis: 'r' | 'c', i: number) => ({ player_id: player, criterion_key: (axis === 'r' ? ROW_KEYS : COL_KEYS)[i], family: axis === 'r' ? 'club' : 'country' });
+      put('players.jsonl', [second]);
+      put('facts.jsonl', [of(second.player_id, 'r', 1), of(second.player_id, 'c', 0)]);
+      await retire(996_005);
+      const before = await labelOf((await extend(`it-boards-before-${stamp}`, base))!);
+
+      await release(996_009);
+      for (const axis of ['r', 'c'] as const) for (const i of [0, 1, 2]) await copy(996_009, axis, i);
+      const whole = uuid(998_009);
+      await board(996_009, whole, 'argentina');
+      await fill(996_009, whole, (cell, p) => (p === 1 && cell === 0 ? joiner.player_id : p === 1 && cell === 1 ? second.player_id : plain(cell, p)));
+      put('players.jsonl', [joiner]);
+      put('facts.jsonl', [of(joiner.player_id, 'r', 0), of(joiner.player_id, 'c', 0)]);
+      const link = { stub_player_id: second.player_id, identified_player_id: plain(1, 1) };
+      put('identity.jsonl', [link]);
+      put('approved.jsonl', [{ ...link, proof: 'read' }]);
+      const version = (await extend(`it-boards-${stamp}`, before, { approvedLinks: join(dir, 'approved.jsonl') }))!;
+      const taken = await read(version, whole);
+      expect(taken).toMatchObject({ status: 'certified', dealable: 'true', hints: 18, clues: 6 });
+      expect(taken.releases.filter((v) => Number(v) >= 996_005)).toEqual(['996009']);
+      const judged = await m.judge.getJudgedBoard(whole, version);
+      expect(judged.validPlayerIdsByCell.get(0)).toContain(joiner.player_id);
+      expect(judged.validPlayerIdsByCell.get(1)).toEqual((await m.judge.getJudgedBoard(BOARD_IDS[0], version)).validPlayerIdsByCell.get(3));
+      for (const file of ['players.jsonl', 'identity.jsonl']) rmSync(join(dir, file));
+      put('facts.jsonl', []);
+      const label = await labelOf(version);
+      expect(await extend(`it-boards-again-${stamp}`, label)).toBeNull();
+
+      // Taken back: the next version carries nothing of it, but for a board that was a day.
+      await retire(996_009);
+      put('facts.jsonl', [of(joiner.player_id, 'c', 2)]);
+      const day = await db`INSERT INTO grid_daily_days (day, number, content_version, board) VALUES ('2031-01-01', 4000, 1, ${db.json({ boardId: whole, checksum: 'x' })}) RETURNING day`;
+      expect(day).toHaveLength(1);
+      expect(await read((await extend(`it-boards-day-${stamp}`, label))!, whole)).toMatchObject({ status: 'certified', hints: 18, clues: 6 });
+      await db`DELETE FROM grid_daily_days WHERE day = '2031-01-01'`;
+      const without = await read((await extend(`it-boards-back-${stamp}`, label))!, whole);
+      expect(without).toMatchObject({ status: null, hints: 0, clues: 0 });
+      expect(without.releases).not.toContain('996009');
+
+      // A clue that only looks like a known one is not guessed at: another kind, or another name under the same key.
+      for (const [odd, over] of [[996_007, { subtype: 'another-meaning' }], [996_010, { label: 'Invented judge-it:club:lumen-a U21' }]] as const) {
+        await release(odd);
+        for (const axis of ['r', 'c'] as const) for (const i of [0, 1, 2]) await copy(odd, axis, i, axis === 'r' && i === 0 ? over : {});
+        await board(odd, uuid(998_000 + odd - 996_000), 'argentina');
+        await fill(odd, uuid(998_000 + odd - 996_000), plain);
+        await expect(extend(`it-boards-odd-${odd}-${stamp}`, label)).rejects.toThrow(/1 of its clues are not one known clue: judge-it:club:lumen-a/);
+        await retire(odd);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
-      await db`UPDATE football_grid_content_releases SET status = 'retired' WHERE version BETWEEN 996005 AND 996007 AND status = 'published'`;
+      await db`UPDATE football_grid_content_releases SET status = 'retired' WHERE version BETWEEN 996005 AND 996010 AND status = 'published'`;
     }
   });
 

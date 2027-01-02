@@ -165,6 +165,20 @@ export function lacking(seen: Record<string, Looked>, at: Date): Tonight | null 
   return failed.length + left.length ? { failed, left } : null;
 }
 
+export interface Blind { game: string; label: string; unread: number; days: number }
+/**
+ * Pure: the games whose stored days tonight's look could hold against nothing, because the football database's machine said
+ * nothing about most of them (harness.fact-days.ts). No old mistake of theirs can be found then: quiet is not "all right".
+ */
+export function blindLooks(seen: Record<string, Looked>, at: Date): Blind[] {
+  return GAMES.flatMap((game) => {
+    const l = seen[game];
+    const days = l?.days ?? 0, unread = l?.unread ?? 0;
+    return inNight(l?.at, at) && days > 0 && 2 * unread >= days ? [{ game, label: checkOf(game)?.label ?? game, unread, days }] : [];
+  });
+}
+export const blindGames = async (db: Db, now?: Date): Promise<Blind[]> => blindLooks(await looks(db), now ?? new Date());
+
 /** `why`: HQ may not make days of this game again by itself now. `waits`: only until every game was looked at. */
 interface Stop { why: string; waits?: true }
 /** Null: it may. In a transaction the switches and the looks stay as they were read until it ends. */

@@ -21,7 +21,7 @@ vi.mock('../../../../src/modules/partners/games/ranked/ranked-entries.js', () =>
   return {
     getOpenPartnerRankedEntryForPlay: vi.fn(),
     listPartnerRankedReconcileWork: async () => ({
-      endedMatchIds: [],
+      endedMatchIds: [], endedRoomMatchIds: [],
       blockedInActiveMatch: [],
       staleSearches: [{ userId: 'u1', playId: 'play-1', staleSeconds: 35 }],
     }),

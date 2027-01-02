@@ -98,6 +98,7 @@ export const categoryStatsRepo = {
     const rows = await sql<Array<{ category_id: string; answered: number; correct: number }>>`
       SELECT category_id, sum(answered)::float8 AS answered, sum(correct)::float8 AS correct
       FROM user_category_stats WHERE game = ${game}
+        AND NOT EXISTS (SELECT 1 FROM users u WHERE u.id = user_category_stats.user_id AND u.partner_slug IS NOT NULL)
       GROUP BY category_id
       HAVING sum(answered) >= ${GLOBAL_MIN_ANSWERED} AND count(*) >= ${GLOBAL_MIN_PLAYERS}`;
     return new Map(rows.map((r) => [r.category_id, Math.round((100 * r.correct) / r.answered)]));

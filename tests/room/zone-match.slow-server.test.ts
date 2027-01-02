@@ -10,7 +10,7 @@ const { roomService } = await import('../../src/modules/room/room.service.js');
 const { judgedByArrival, startMatch, zoneMatchPackSchema } = await import('../../src/modules/room/games/zone-match/zone-match.engine.js');
 const { waitingAnswers } = await import('../../src/modules/room/room.waiting-answers.js');
 const { roomEngineFor } = await import('../../src/modules/room/room.registry.js');
-const { LATE_ANSWER_MS } = await import('../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js');
+const { LATE_ANSWER_MS, MCQ_REVEAL_MS, NUMERIC_REVEAL_MS } = await import('../../src/modules/room/games/zone-match/engine/zoneMatch.machine.js');
 type ZoneMatchState = import('../../src/modules/room/games/zone-match/zone-match.engine.js').ZoneMatchState;
 
 // Invented content only (the repo is public).
@@ -159,13 +159,13 @@ describe('an answer that reached the server in time while the server was slow', 
     expect(r.state().match.battleStep).toBe('numericReveal');
   });
 
-  it.each(['mcq', 'numeric'] as const)('the last one in still gets the full pause before the result (%s)', async (open) => {
+  it.each(['mcq', 'numeric'] as const)('the last one in opens the result at once, for its full time from now (%s)', async (open) => {
     const r = room(nextId(), open);
     const command = open === 'mcq' ? ANSWER : { type: 'guess', key: 1, value: 12 };
     await r.sendAt('b', 5_000, 0, command);
     await r.sendAt('a', 6_000, 2_500, command);
-    expect(r.state().match.battleStep).toBe(open);
-    expect(r.untilNext()).toBe(600);
+    expect(r.state().match.battleStep).toBe(`${open}Reveal`);
+    expect(r.untilNext()).toBe(open === 'mcq' ? MCQ_REVEAL_MS : NUMERIC_REVEAL_MS);
   });
 
   it('two answers handled in the wrong order each keep their own time', async () => {
@@ -177,7 +177,7 @@ describe('an answer that reached the server in time while the server was slow', 
     r.pass(300);
     await r.send('a', first, ANSWER);
     expect(r.state().match.mcq!.answeredAt).toEqual({ player: START + 5_000, opponent: START + 5_400 });
-    expect(r.untilNext()).toBe(600);
+    expect(r.untilNext()).toBe(MCQ_REVEAL_MS);
   });
 
   it.each(['mcq', 'numeric'] as const)('waiting while the server was down, it counts in the question that starts again (%s)', async (open) => {
@@ -252,13 +252,13 @@ describe('the timer gets to the match before an answer that is already here', ()
     waitingAnswers.done(matchId, 'c2');
   });
 
-  it('waits two seconds at most', async () => {
+  it('waits a second and a half at most, so the result still shows', async () => {
     const matchId = nextId();
     const r = room(matchId);
     waitingAnswers.add(matchId, 'c1');
-    await r.wake(1_900);
+    await r.wake(1_400);
     expect(r.state().match.battleStep).toBe('mcq');
-    await r.wake(2_100);
+    await r.wake(1_600);
     expect(r.state().match.battleStep).toBe('mcqReveal');
     waitingAnswers.done(matchId, 'c1');
   });

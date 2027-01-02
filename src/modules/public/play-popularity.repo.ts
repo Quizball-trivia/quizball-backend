@@ -62,7 +62,7 @@ export const playPopularityRepo = {
                              ELSE rm.game END,
                            rs.user_id, NULL, rm.ended_at
             FROM room_matches rm JOIN room_seats rs ON rs.match_id = rm.id
-           WHERE rm.ended_at > now() - interval '7 days' AND rm.status = 'completed'
+           WHERE rm.ended_at > now() - interval '7 days' AND rm.status = 'completed' AND rm.partner_pool IS NULL
         ), linked AS (
           -- A guest who later signed in is counted as that member, not as a second player.
           SELECT p.game, COALESCE(p.user_id, g.linked_user_id) AS user_id, p.guest_id, p.at

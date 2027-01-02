@@ -151,7 +151,7 @@ export const kickOffStatsRepo = {
           FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rm.result->'standings') = 'array' THEN rm.result->'standings' ELSE '[]'::jsonb END) e
         ) final ON final.seats > 1
         WHERE rs.user_id = ${userId} AND rs.admitted AND rs.place IS NOT NULL
-          AND rm.game = 'zone_match' AND rm.status = 'completed' AND rm.ended_at IS NOT NULL
+          AND rm.game = 'zone_match' AND rm.status = 'completed' AND rm.ended_at IS NOT NULL AND rm.partner_pool IS NULL
           AND NOT ${againstSelf(userId, sql`rm.id`, sql`rs.user_id`)}
           AND NOT EXISTS (SELECT 1 FROM rated_admissions ra WHERE ra.source = 'room' AND ra.match_id = rm.id)
       ) plays
@@ -200,7 +200,7 @@ export const kickOffStatsRepo = {
         LEFT JOIN rated_admissions ra ON ra.source = 'room' AND ra.match_id = rm.id
         LEFT JOIN rated_outcomes ro ON ro.source = 'room' AND ro.match_id = rm.id
         LEFT JOIN rating_changes rc ON rc.source = 'room' AND rc.match_id = rm.id AND rc.seat_user_id = rs.user_id
-        WHERE rm.game = 'zone_match' AND rm.ended_at IS NOT NULL AND rs.admitted AND rs.user_id IN ${selfIds(userId)}
+        WHERE rm.game = 'zone_match' AND rm.ended_at IS NOT NULL AND rm.partner_pool IS NULL AND rs.admitted AND rs.user_id IN ${selfIds(userId)}
           AND NOT ${againstSelf(userId, sql`rm.id`, sql`rs.user_id`)}
           AND (
             -- Ranked: it moved the rank, or is about to. Settled without a receipt is no contest.

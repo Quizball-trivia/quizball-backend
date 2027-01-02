@@ -122,6 +122,7 @@ export function withBots<Content, S extends RoomEngineState, C, O>(
     // The plans of the computer seats run on the clock `apply` gets: these games are judged as they are handled.
     judgedByArrival: undefined,
     openToAnswers: undefined,
+    told: engine.told ? (state, seat, command) => engine.told!(state.game, seat, command) : undefined,
 
     start(seats: number, content: Content, nowMs: number, context?: RoomStartContext): WithBotsState<S, C> {
       const game = engine.start(seats, content, nowMs, context);

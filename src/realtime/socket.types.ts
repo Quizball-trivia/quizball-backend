@@ -833,6 +833,16 @@ export interface ZoneMatchQueueInfoPayload {
   versions: number[];
 }
 
+/**
+ * A rematch after `matchId`, from this player's seat: `open` (nobody has asked), `asked` (the rival has), `waiting` (this
+ * player has), `closed` (not any more, whatever the reason), `matched` (both did: `nextMatchId`).
+ */
+export interface ZoneMatchRematchPayload {
+  matchId: string;
+  state: 'open' | 'asked' | 'waiting' | 'closed' | 'matched';
+  nextMatchId?: string;
+}
+
 export interface FootballGridMatchFoundPayload {
   matchId: string;
   state: FootballGridState;
@@ -1768,6 +1778,8 @@ export interface ClientToServerEvents {
   'room:command': (data: { matchId: string; commandId: string; command: unknown }) => void;
   'room:resync': (data: { matchId: string; locale?: string; games?: string[] }) => void;
   'room:leave': (data: { matchId: string; commandId: string }) => void;
+  /** What the player is doing this moment (a category under the finger, a number being typed), for the rival's screen. */
+  'room:signal': (data: { matchId: string; signal: import('./services/room-signals.service.js').RoomSignal }) => void;
   /** A refused answer the player says was right (word games); stored for review, never answered. */
   'room:report': (data: { matchId: string; round: number; text: string }) => void;
   /** Where the player stands in their room's match: answered with room:active + room:sitting_out. */
@@ -1797,6 +1809,8 @@ export interface ClientToServerEvents {
   'zone:search_cancel': (data: { searchId: string; attemptId?: string }) => void;
   /** A searching screen that reconnected: where its search stands (answered with one zone:search_state). */
   'zone:search_sync': (data: { searchId?: string | null; attemptId?: string }) => void;
+  /** Full time of a queue match: can the same two play again (`look`), I want to (`ask`), I'm off (`leave`). */
+  'zone:rematch': (data: { matchId: string; action: 'look' | 'ask' | 'leave' }) => void;
   /** Guest "Play now" (public Tic Tac Toe page): immediate bot pairing, no queue, no rewards. */
   'grid:practice_bot_start': (data?: FootballGridSearchStartPayload) => void;
   'grid:search_cancel': (data: { searchId: string }) => void;
@@ -2087,6 +2101,7 @@ export interface ServerToClientEvents {
   'grid:search_state': (data: FootballGridSearchStatePayload) => void;
   'zone:search_state': (data: ZoneMatchSearchStatePayload) => void;
   'zone:queue_info': (data: ZoneMatchQueueInfoPayload) => void;
+  'zone:rematch': (data: ZoneMatchRematchPayload) => void;
   'duel:found': (data: DuelFoundPayload) => void;
   /** Sent on every connect: the player's live duel, or null (a remembered duel has ended). */
   'duel:active': (data: DuelFoundPayload | null) => void;
@@ -2100,6 +2115,8 @@ export interface ServerToClientEvents {
   'room:sitting_out': (data: { matchId: string; lobbyId: string; reason: 'left' | 'out' } | null, meta?: RoomPointerMeta) => void;
   /** A full snapshot (envelope + per-viewer game view); a resync rebuilds the screen from it. */
   'room:state': (data: RoomStatePayload) => void;
+  /** What the rival is doing this moment, ahead of any state; nothing to act on. */
+  'room:signal': (data: { matchId: string; signal: import('./services/room-signals.service.js').RoomSignalOut }) => void;
   'room:search_state': (data: RoomSearchStatePayload) => void;
   'rank:preview': (data: RankPreviewPayload) => void;
   'rank:result': (data: RankResultPayload) => void;

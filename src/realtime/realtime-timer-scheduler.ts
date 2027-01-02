@@ -17,6 +17,19 @@ const TIMER_BATCH_SIZE = 100;
 // admission queue even when every query is fast. Keep each replica below the
 // 12-slot DB bulkhead while still allowing independent replicas to share work.
 const TIMER_HANDLER_CONCURRENCY = 4;
+/**
+ * Deadlines players watch tick down: the poll alone finds them up to half a second late, so the server that sets one
+ * also waits for that very moment and takes it from Redis itself. The poll stays the safety net (a restart, too many at once).
+ */
+const PRECISE_KINDS: ReadonlySet<RealtimeTimerKind> = new Set<RealtimeTimerKind>(['room_phase']);
+/** Handlers started this way at once, beside the poll's own; past it the poll picks them up. */
+const PRECISE_HANDLER_CONCURRENCY = 4;
+/** Just past the deadline: the database, whose clock decides, may be a few milliseconds behind this server. */
+const PRECISE_MARGIN_MS = 20;
+/** A deadline already past when it is set (the database said "not yet"): not asked again sooner than this. */
+const PRECISE_AGAIN_MS = 50;
+/** Further off than this is not worth a timer of its own yet. */
+const PRECISE_AHEAD_MS = 5 * 60_000;
 
 export type RealtimeTimerKind =
   | 'auction_advance_retry'
@@ -43,6 +56,7 @@ export type RealtimeTimerKind =
   | 'football_grid_matchmaking_fallback'
   | 'football_grid_bot_action'
   | 'zone_match_matchmaking_fallback'
+  | 'partner_kick_off_fallback'
   | 'football_grid_rematch_expiry'
   | 'football_grid_presence_expiry'
   | 'match_disconnect_forfeit'
@@ -80,6 +94,7 @@ export type RealtimeTimerPayload =
   | { kind: 'room_phase'; matchId: string; phaseToken: number }
   | { kind: 'football_grid_matchmaking_fallback'; searchId: string; userId: string }
   | { kind: 'zone_match_matchmaking_fallback'; searchId: string; userId: string }
+  | { kind: 'partner_kick_off_fallback'; searchId: string; userId: string }
   | { kind: 'football_grid_bot_action'; matchId: string; expectedStateVersion: number; turnNumber: number }
   | { kind: 'football_grid_rematch_expiry'; seriesId: string; expectedSeriesVersion: number }
   | { kind: 'football_grid_presence_expiry'; matchId: string; userId: string; expectedPresenceGeneration: number }
@@ -125,6 +140,10 @@ const localFallbackTimers = new Map<string, NodeJS.Timeout>();
 /** When each local fallback timer is due, for writers that may only bring a deadline forward. */
 const localFallbackDueAt = new Map<string, number>();
 
+/** This server's own alarm for a deadline it has written to Redis (PRECISE_KINDS). */
+const preciseTimers = new Map<string, NodeJS.Timeout>();
+const preciseRunning = new Set<Promise<void>>();
+
 function timerMember(kind: RealtimeTimerKind, key: string): string {
   return `${kind}:${key}`;
 }
@@ -168,6 +187,7 @@ function parseTimerMember(member: string): { kind: RealtimeTimerKind; key: strin
     && kind !== 'football_grid_matchmaking_fallback'
     && kind !== 'football_grid_bot_action'
     && kind !== 'zone_match_matchmaking_fallback'
+    && kind !== 'partner_kick_off_fallback'
     && kind !== 'football_grid_rematch_expiry'
     && kind !== 'football_grid_presence_expiry'
     && kind !== 'match_disconnect_forfeit'
@@ -208,6 +228,41 @@ function scheduleLocalFallback(member: string, dueAtMs: number, payload: Realtim
   timer.unref?.();
   localFallbackTimers.set(member, timer);
   localFallbackDueAt.set(member, dueAtMs);
+}
+
+function clearPreciseTimer(member: string): void {
+  clearTimeout(preciseTimers.get(member));
+  preciseTimers.delete(member);
+}
+
+function armPreciseTimer(kind: RealtimeTimerKind, member: string, dueAtMs: number): void {
+  if (!PRECISE_KINDS.has(kind)) return;
+  clearPreciseTimer(member);
+  const delayMs = dueAtMs - Date.now() + PRECISE_MARGIN_MS;
+  if (!activeIo || stopping || delayMs > PRECISE_AHEAD_MS) return;
+  const timer = setTimeout(() => {
+    preciseTimers.delete(member);
+    if (stopping || preciseRunning.size >= PRECISE_HANDLER_CONCURRENCY) return;
+    const run: Promise<void> = takeDueMember(member)
+      .then((taken) => (taken ? runDueMember(member) : undefined))
+      .catch((err) => { logger.warn({ err, member }, 'Failed to take a due realtime timer; the poll does'); })
+      .finally(() => { preciseRunning.delete(run); });
+    preciseRunning.add(run);
+  }, Math.max(PRECISE_AGAIN_MS, delayMs));
+  timer.unref?.();
+  preciseTimers.set(member, timer);
+}
+
+/** Takes one deadline out of Redis if it is (still) due: false when another server had it first, or it was moved. */
+async function takeDueMember(member: string): Promise<boolean> {
+  const redis = getRedisClient();
+  if (!redis?.isOpen) return false;
+  const taken = await redis.eval(TAKE_DUE_TIMER_SCRIPT, { keys: [TIMER_ZSET_KEY], arguments: [member, String(Date.now())] });
+  if (Number(taken) !== 1) return false;
+  if (!stopping) return true;
+  unstarted.push(member);
+  await handBackUnstarted();
+  return false;
 }
 
 async function handleTimerPayload(member: string, payload: RealtimeTimerPayload): Promise<void> {
@@ -318,6 +373,14 @@ const POP_DUE_TIMERS_SCRIPT = `
   return items
 `;
 
+const TAKE_DUE_TIMER_SCRIPT = `
+  local due = redis.call("ZSCORE", KEYS[1], ARGV[1])
+  if due and tonumber(due) <= tonumber(ARGV[2]) then
+    return redis.call("ZREM", KEYS[1], ARGV[1])
+  end
+  return 0
+`;
+
 // Not one that was cancelled meanwhile (no payload), nor over a newer deadline.
 // One that another server is running right now (locked) may be the next deadline
 // that run has just set: it comes back a little later.
@@ -374,6 +437,34 @@ async function handBackUnstarted(): Promise<void> {
   }
 }
 
+/** Runs one deadline; a failure is logged, and the deadline tried again (processDueMember). */
+async function runDueMember(member: string): Promise<void> {
+  await processDueMember(member).catch((error) => {
+    // The shared ready-ack fast path and the durable Redis ceiling are
+    // intentionally allowed to race. The loser cannot take the per-match
+    // transition lock, is rescheduled by processDueMember, and then
+    // observes the winner's persisted state. At large match counts this is
+    // routine contention, not a failed timer, and logging one error per
+    // loser can exhaust Railway's bounded log stream during teardown.
+    if (
+      error instanceof Error
+      && error.message.startsWith('Party transition lock unavailable for ')
+    ) {
+      logger.debug({ member }, 'Realtime timer transition contention; retry scheduled');
+      return;
+    }
+    // Its content is still loading (a real failure is logged where it happens); tried again in a second.
+    if ((error as { code?: unknown } | null)?.code === 'room_content_unavailable') {
+      logger.debug({ member }, 'Room content is not ready; timer retry scheduled');
+      return;
+    }
+    // Pino's Error serializer is attached to the conventional `err` key.
+    // Logging this as `error` produced `{}` during the 1k staging run and
+    // hid the exact database-admission failure we needed to diagnose.
+    logger.error({ err: error, member }, 'Failed to process realtime timer');
+  });
+}
+
 async function processDueMembers(members: string[]): Promise<void> {
   unstarted = [...members];
   if (stopping) return handBackUnstarted();
@@ -381,30 +472,7 @@ async function processDueMembers(members: string[]): Promise<void> {
   await Promise.all(Array.from({ length: workerCount }, async () => {
     // Once stopping, whatever is left waits for its hand-back.
     for (let member = unstarted.shift(); member !== undefined; member = stopping ? undefined : unstarted.shift()) {
-      await processDueMember(member).catch((error) => {
-        // The shared ready-ack fast path and the durable Redis ceiling are
-        // intentionally allowed to race. The loser cannot take the per-match
-        // transition lock, is rescheduled by processDueMember, and then
-        // observes the winner's persisted state. At large match counts this is
-        // routine contention, not a failed timer, and logging one error per
-        // loser can exhaust Railway's bounded log stream during teardown.
-        if (
-          error instanceof Error
-          && error.message.startsWith('Party transition lock unavailable for ')
-        ) {
-          logger.debug({ member }, 'Realtime timer transition contention; retry scheduled');
-          return;
-        }
-        // Its content is still loading (a real failure is logged where it happens); tried again in a second.
-        if ((error as { code?: unknown } | null)?.code === 'room_content_unavailable') {
-          logger.debug({ member }, 'Room content is not ready; timer retry scheduled');
-          return;
-        }
-        // Pino's Error serializer is attached to the conventional `err` key.
-        // Logging this as `error` produced `{}` during the 1k staging run and
-        // hid the exact database-admission failure we needed to diagnose.
-        logger.error({ err: error, member }, 'Failed to process realtime timer');
-      });
+      await runDueMember(member);
     }
   }));
 }
@@ -464,8 +532,10 @@ export async function drainRealtimeTimerScheduler(): Promise<void> {
   stopping = true;
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = null;
+  for (const member of [...preciseTimers.keys()]) clearPreciseTimer(member);
   await handBackUnstarted();
   await pollInFlight?.catch(() => {});
+  await Promise.allSettled([...preciseRunning]);
   stopRealtimeTimerScheduler();
 }
 
@@ -479,6 +549,7 @@ export function stopRealtimeTimerScheduler(): void {
   }
   localFallbackTimers.clear();
   localFallbackDueAt.clear();
+  for (const member of [...preciseTimers.keys()]) clearPreciseTimer(member);
   activeIo = null;
   activeHandlers = {};
 }
@@ -549,6 +620,7 @@ export async function scheduleRealtimeTimer(
         mode,
       ],
     });
+    if (Number(scheduled) === 1 && !mode) armPreciseTimer(kind, member, dueAt.getTime());
     return Number(scheduled) === 1;
   }
 
@@ -563,6 +635,7 @@ export async function scheduleRealtimeTimer(
     .set(timerPayloadKey(member), JSON.stringify(payload), { EX: TIMER_PAYLOAD_TTL_SEC })
     .zAdd(TIMER_ZSET_KEY, [{ score: dueAt.getTime(), value: member }], options?.onlyIfAbsent ? { NX: true } : options?.onlyIfEarlier ? { LT: true } : undefined)
     .exec();
+  if (!options?.onlyIfAbsent && !options?.onlyIfEarlier) armPreciseTimer(kind, member, dueAt.getTime());
 }
 
 /** True if a timer for this kind+key is still scheduled (Redis or local fallback). */
@@ -578,6 +651,7 @@ export async function hasPendingRealtimeTimer(kind: RealtimeTimerKind, key: stri
 export async function cancelRealtimeTimer(kind: RealtimeTimerKind, key: string): Promise<void> {
   const member = timerMember(kind, key);
   clearLocalFallbackTimer(member);
+  clearPreciseTimer(member);
 
   const redis = getRedisClient();
   if (!redis || !redis.isOpen) return;

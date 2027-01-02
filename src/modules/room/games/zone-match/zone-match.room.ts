@@ -6,7 +6,7 @@ import type { RoomDealContext, RoomEngine, RoomPoolPick } from '../../room.engin
 import type { ZoneCategoryCatalog } from './zone-match.categories.js';
 import { getCategoryStats } from '../../room.category-stats.js';
 import {
-  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, openToAnswers, parsePackInSlices, seatsChanged, standings, startMatch, tick, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
+  afterOutage, applyCommand, badgeFacts, categoryTally, itemAnswers, judgedByArrival, openToAnswers, parsePackInSlices, seatsChanged, standings, startMatch, tick, toldOf, viewOf, withOptionOrder, zoneMatchCommandSchema, zoneMatchPackSchema, zoneMcqPoolItemSchema, zoneStatPoolItemSchema,
   ZONE_DRAFT_MIN, ZONE_DRAFT_POOL, type ZoneMatchCommand, type ZoneMatchContent, type ZoneMatchState, type ZoneMcq,
 } from './zone-match.engine.js';
 import { botCategoryStats } from './zone-match.bot.js';
@@ -334,6 +334,7 @@ const zoneMatchBase: RoomEngine<ZoneMatchContent, ZoneMatchState, ZoneMatchComma
   seatsChanged: (state, changes, nowMs) => seatsChanged(state, changes, nowMs),
   apply: (state, content, seat, command, nowMs, arrivedMs) => applyCommand(state, content, seat, command, nowMs, 'match', arrivedMs),
   judgedByArrival,
+  told: (state, seat, command) => toldOf(state, seat, command),
   openToAnswers,
   categoryStats: (state) => categoryTally(state),
   itemAnswers: (state, content) => itemAnswers(state, content),

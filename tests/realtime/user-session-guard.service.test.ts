@@ -751,7 +751,7 @@ describe('user-session-guard.service', () => {
     const search = new Map([['searcher', 'search-1']]);
     const set = vi.fn(async (_key: string) => 'OK');
     getRedisClientMock.mockReturnValue({
-      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async () => 0), set,
+      isOpen: true, get: vi.fn(async () => null), exists: vi.fn(async (key: string) => (key === 'zone_match:mm:search:search-1' ? 1 : 0)), set,
       hGet: vi.fn(async (key: string, field: string) => (key === map ? search.get(field) ?? null : null)),
       hGetAll: vi.fn(async () => ({ status: 'queued', userId: 'searcher' })),
       eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[1] === map) search.clear(); return 1; }),
@@ -772,6 +772,22 @@ describe('user-session-guard.service', () => {
     expect(emit.mock.calls[0][1].searchId).toBe('search-1');
     // Remembered for a tab that is offline now: these two pages ask to resume their search by its id.
     expect(set.mock.calls.some(([key]) => key === 'search:cancelled:search-1')).toBe(/mm:user/.test(map) && /auction|football_grid/.test(map));
+  });
+
+  it.each([[1, 'zone'], [0, null]] as const)('a Kickoff queue entry counts only while its search exists (%i): a crash must not leave a player "in a queue"', async (exists, queueKind) => {
+    const map = new Map([['player', 'search-1']]);
+    getRedisClientMock.mockReturnValue({
+      isOpen: true, get: vi.fn(async () => null), set: vi.fn(async () => 'OK'),
+      exists: vi.fn(async (key: string) => (key === 'zone_match:mm:search:search-1' ? exists : 0)),
+      hGet: vi.fn(async (key: string, field: string) => (key === 'zone_match:mm:user' ? map.get(field) ?? null : null)),
+      eval: vi.fn(async (_script: string, input: { keys: string[] }) => { if (input.keys[0] === 'zone_match:mm:user') map.clear(); return 1; }),
+    } as never);
+    getActiveMatchForUserMock.mockResolvedValue(null);
+    listOpenLobbiesForUserMock.mockResolvedValue([]);
+    const { userSessionGuardService } = await import('../../src/realtime/services/user-session-guard.service.js');
+    const snapshot = await userSessionGuardService.resolveState('player');
+    expect(snapshot.queueSearchId).toBe(queueKind ? 'search-1' : null);
+    expect(map.size).toBe(exists);
   });
 
   it('cancels every stale queue before admitting a new queue search', async () => {

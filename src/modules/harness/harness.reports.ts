@@ -367,6 +367,7 @@ async function tick(): Promise<void> {
       await round.run('Easy, medium and hard not corrected', async () => (await import('./harness.labels.js')).labels.runDue());
       await round.run('Old players’ reports still say who wrote them', async () => (await import('./harness.player-reports.js')).playerReports.tidy());
       // The countries' own questions: texts change and questions go, so every night it is looked again which are ready.
+      await round.run('Editor inbox not counted', async () => (await import('./harness.evidence.js')).inbox());
       await round.run('Question costs not counted', async () => (await import('./harness.maker-costs.js')).makerCosts.runDue());
       await round.run('Which questions of the countries are ready was not looked at', async () => (await import('./harness.home-checks.js')).homeChecks.runDue());
       // Paused means the agents do nothing.

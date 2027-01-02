@@ -32,7 +32,7 @@ export function rawGoal(day: string, r: number, variant = 0) {
     aet: false,
     pens: null,
     side: 'home',
-    scorer: { name: name(`Goleador ${r}`), photo: null },
+    scorer: { name: { ...name(`Goleador ${r}`), ka: `გოლეადორი ${r}` }, photo: null },
     penalty: false,
     scoreAfter: [1, 0],
     image: null,

@@ -161,7 +161,7 @@ const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Arra
     AND (last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS}) OR finished_at > now() - make_interval(hours => ${RETRY_AFTER_HOURS}))) AS lately`)[0]!.lately;
 
 type DailyGame = 'statSniper' | 'missingXi';
-/** Each member gets one vote. A success means half the available points or at least half the shirts. A Missing XI set that was skipped or ran out of time is not solved, also when nothing was typed. */
+/** Each member gets one vote. A success means half the available points or at least half the shirts. A Missing XI set that was skipped or ran out of time counts too, also when nobody was named: solved with half the shirts, else not. */
 export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
   const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi', key = `labels.${type}`;
   return sql.begin(async (t) => {
@@ -181,7 +181,7 @@ export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
       ), votes AS (
         SELECT DISTINCT ON (q.id, a.user_id) q.id, q.difficulty, q.xmin::text AS qv, qp.xmin::text AS pv, a.user_id,
           CASE WHEN ${game} = 'statSniper' THEN (v.s->>'points')::numeric >= 50
-            ELSE coalesce(v.s->>'cause','') NOT IN ('skipped','timeout') AND 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
+            ELSE 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
           FROM attempts a CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(a.items),jsonb_array_elements(a.item_states)) v(i,s)
           JOIN questions q ON q.id::text = v.i->>'id' JOIN question_payloads qp ON qp.question_id = q.id
          WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public'

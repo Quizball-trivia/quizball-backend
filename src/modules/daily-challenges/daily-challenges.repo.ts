@@ -65,6 +65,12 @@ export interface DailyChallengesTransactionRepo {
   createCardOutcomes(completionId: string, outcomes: DailyChallengeCardOutcomeInput[]): Promise<void>;
 }
 
+// The caller pins the same UTC day for selection, hydration and the full draw.
+const dailyDifficulty = (day?: string) => !day ? sql`q.difficulty` : sql`
+  CASE WHEN q.daily_written = q.updated_at
+    THEN coalesce(CASE WHEN q.daily_from <= ${day}::date THEN q.daily_level ELSE q.daily_previous END, q.difficulty)
+    ELSE q.difficulty END AS difficulty`;
+
 export const dailyChallengesRepo = {
   runInTransaction<T>(callback: (txRepo: DailyChallengesTransactionRepo) => Promise<T>): Promise<T> {
     return retryRolledBackReadOnlyTransaction(() => sql.begin((tx) => callback({
@@ -519,13 +525,13 @@ export const dailyChallengesRepo = {
     return row;
   },
 
-  // One extra row detects when we must preserve the existing random 5,000-row sample.
-  async listStatSniperCandidates(categoryIds: string[]): Promise<Pick<QuestionContentRow, 'id' | 'difficulty'>[]> {
+  // One extra row detects when we must use the full validated 5,000-row sample.
+  async listStatSniperCandidates(categoryIds: string[], day?: string): Promise<Pick<QuestionContentRow, 'id' | 'difficulty'>[]> {
     const categoryFilter = categoryIds.length > 0
       ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`
       : sql``;
     return sql<Pick<QuestionContentRow, 'id' | 'difficulty'>[]>`
-      SELECT q.id, q.difficulty
+      SELECT q.id, ${dailyDifficulty(day)}
       FROM questions q JOIN categories c ON c.id = q.category_id
       WHERE q.status = 'published' AND q.visibility = 'public' AND q.ranked_eligible = true
         AND q.type = 'stat_sniper' AND c.is_active = true AND c.market_only = false
@@ -538,8 +544,9 @@ export const dailyChallengesRepo = {
   async listPublishedQuestionsByTypeAndCategories(
     questionType: string,
     categoryIds: string[],
-    options?: { limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean; questionIds?: string[]; /** None of these. */ notIds?: string[] }
+    options?: { dailyDay?: string; limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean; questionIds?: string[]; /** None of these. */ notIds?: string[] }
   ): Promise<QuestionContentRow[]> {
+    const day = questionType === 'stat_sniper' || questionType === 'missing_xi' ? options?.dailyDay : undefined;
     const notFilter = options?.notIds?.length ? sql`AND q.id <> ALL(${sql.array(options.notIds)}::uuid[])` : sql``;
     const categoryFilter = categoryIds.length > 0
       ? sql`AND q.category_id = ANY(${sql.array(categoryIds)}::uuid[])`
@@ -573,7 +580,7 @@ export const dailyChallengesRepo = {
           ORDER BY ord
         ) candidate
         CROSS JOIN LATERAL (
-          SELECT q.id, q.category_id, q.difficulty, q.prompt, q.explanation, qp.payload, c.name AS category_name
+          SELECT q.id, q.category_id, ${dailyDifficulty(day)}, q.prompt, q.explanation, qp.payload, c.name AS category_name
           FROM questions q
           JOIN question_payloads qp ON qp.question_id = q.id
           JOIN categories c ON c.id = q.category_id
@@ -588,14 +595,16 @@ export const dailyChallengesRepo = {
       ? sql`AND q.id = ANY(${sql.array(options.questionIds)}::uuid[])`
       : sql``;
     const limitClause = options?.limit != null
-      ? sql`ORDER BY RANDOM() LIMIT ${options.limit}`
+      ? day && questionType === 'stat_sniper'
+        ? sql`ORDER BY md5(q.id::text || ${day}), q.id LIMIT ${options.limit}`
+        : sql`ORDER BY RANDOM() LIMIT ${options.limit}`
       : sql``;
 
     return sql<QuestionContentRow[]>`
       SELECT
         q.id,
         q.category_id,
-        q.difficulty,
+        ${dailyDifficulty(day)},
         q.prompt,
         q.explanation,
         qp.payload,

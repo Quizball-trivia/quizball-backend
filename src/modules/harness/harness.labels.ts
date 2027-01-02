@@ -158,6 +158,68 @@ const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Arra
   SELECT EXISTS (SELECT 1 FROM harness.makers WHERE id = ${id}
     AND (last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS}) OR finished_at > now() - make_interval(hours => ${RETRY_AFTER_HOURS}))) AS lately`)[0]!.lately;
 
+type DailyGame = 'statSniper' | 'missingXi';
+/** Each member gets one vote. A success means half the available points or at least half the shirts. */
+export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
+  const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi', key = `labels.${type}`;
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    const [lock] = await tx`SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS got`;
+    if (!lock?.got) return null;
+    const [on] = await tx`SELECT 1 FROM harness.policies WHERE key = ${key} AND value = 'true'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM harness.policies WHERE key = ${key + '.day'} AND value = to_jsonb((now() AT TIME ZONE 'UTC')::date)) FOR SHARE`;
+    if (!on) return null;
+    await tx`SET LOCAL statement_timeout = '10s'`;
+    const rows = await tx<Counted[]>`
+      WITH attempts AS MATERIALIZED (
+        SELECT user_id, created_at, items, item_states FROM daily_challenge_attempts
+         WHERE challenge_type = ${game} AND state = 'finished' AND user_id IS NOT NULL
+           AND challenge_day >= (now() AT TIME ZONE 'UTC')::date - 60 AND challenge_day < (now() AT TIME ZONE 'UTC')::date
+         ORDER BY created_at DESC, id LIMIT 15000
+      ), votes AS (
+        SELECT DISTINCT ON (q.id, a.user_id) q.id, coalesce(CASE WHEN q.daily_written = q.updated_at AND qp.updated_at <= q.daily_written THEN
+          CASE WHEN q.daily_from > (now() AT TIME ZONE 'UTC')::date THEN q.daily_previous ELSE q.daily_level END END, q.difficulty) AS difficulty, a.user_id,
+          CASE WHEN ${game} = 'statSniper' THEN (v.s->>'points')::numeric >= 50
+            ELSE 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
+          FROM attempts a CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(a.items),jsonb_array_elements(a.item_states)) v(i,s)
+          JOIN questions q ON q.id::text = v.i->>'id' JOIN question_payloads qp ON qp.question_id = q.id
+         WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public'
+           AND q.difficulty IN ('easy','medium','hard') AND greatest(CASE WHEN q.daily_written=q.updated_at THEN q.daily_source ELSE q.updated_at END, qp.updated_at) <= a.created_at
+           AND v.s @> '{"answered":true,"resolved":true}'::jsonb
+           AND CASE WHEN ${game} = 'statSniper' THEN v.s->>'points' ~ '^(100|[0-9]{1,2})$'
+             ELSE jsonb_typeof(v.s->'claimed') = 'array' AND jsonb_array_length(v.i->'slots') > 0 END
+         ORDER BY q.id, a.user_id, a.created_at
+      ), counts AS (
+        SELECT id, difficulty, count(*)::int AS answers, count(*) FILTER (WHERE success)::int AS correct
+          FROM votes GROUP BY id, difficulty HAVING count(*) >= ${MIN_ANSWERS}
+      )
+      SELECT id::text AS item_id, difficulty, answers, correct AS "right" FROM counts`;
+    const changes = rows.map((r) => ({ ...r, to: labelFrom(r.difficulty, r.right, r.answers) })).filter((r) => r.to !== r.difficulty);
+    const easier = changes.filter((r) => ORDER[r.to] < ORDER[r.difficulty]).length;
+    const tooMany = changes.length > Math.max(MOST_AT_LEAST, rows.length * MOST);
+    const run = { looked: rows.length, changed: tooMany ? 0 : changes.length, easier, harder: changes.length - easier, tooMany };
+    if (!tooMany && changes.length) {
+      const written = await tx`
+      WITH changed AS (
+        UPDATE questions q SET daily_level = x."to", daily_previous = x.difficulty,
+          daily_from = (now() AT TIME ZONE 'UTC')::date + 1, daily_written = now(),
+          daily_source = CASE WHEN q.daily_written=q.updated_at THEN q.daily_source ELSE q.updated_at END
+        FROM jsonb_to_recordset(${tx.json(changes)}) x(item_id text, difficulty text, "to" text, "right" int, answers int)
+        WHERE q.id=x.item_id::uuid AND q.type=${type} AND q.status='published' AND q.visibility='public'
+          AND q.updated_at <= now() AND EXISTS (SELECT 1 FROM question_payloads p WHERE p.question_id=q.id AND p.updated_at <= now())
+        RETURNING q.id, x.difficulty, x."to", x."right", x.answers
+      )
+      INSERT INTO harness.label_changes (game,item_id,question_id,was,now,right_count,answers)
+      SELECT ${game}, id::text, id, difficulty, "to", "right", answers FROM changed`;
+      if (written.count !== changes.length) throw new Error('Question changed while learning levels');
+    }
+    await tx`INSERT INTO harness.policies (key,value,note) VALUES (${key + '.day'},to_jsonb((now() AT TIME ZONE 'UTC')::date), 'Last label count')
+      ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+    await tx`INSERT INTO harness.events (type,level,message) VALUES ('content_check',${tooMany ? 'warn' : 'info'},${game + ' ' + sayRun(run)})`;
+    return run;
+  }) as Promise<LabelRun | null>;
+}
+
 export const labels = {
   /** Kick Off, now. Null: another server is at it, or it was done already. */
   async kickOff(again = false): Promise<LabelRun | null> {
@@ -213,5 +275,8 @@ export const labels = {
     const hour = (now.getUTCHours() + 4) % 24;
     if (makerIsOn(KICKOFF_LABELS) && hour >= HOURS.from && hour < HOURS.to) await this.kickOff();
     await this.boards();
+    if (hour >= HOURS.from && hour < HOURS.to) {
+      for (const game of ['statSniper', 'missingXi'] as const) await learnDaily(game);
+    }
   },
 };

@@ -133,13 +133,14 @@ export const passedOnAnotherLevel = (question: HomeQuestion, checks: readonly Ch
 async function byPlayers(db: Db, items: ReadonlyArray<{ game: HomeGame; question: Read }>, had: ReadonlyMap<string, Check[]>): Promise<void> {
   const moved = items.filter(({ game, question }) => passedOnAnotherLevel(question, had.get(`${game}|${question.id}`) ?? []));
   if (moved.length === 0) return;
-  const said = new Map((await db<Array<{ id: string; now: string; n: number; ok: number }>>`
-    SELECT DISTINCT ON (question_id) question_id AS id, now, answers::int AS n, right_count::int AS ok FROM harness.label_changes
+  const said = new Map((await db<Array<{ id: string; now: string; before: string | null; n: number; ok: number }>>`
+    SELECT DISTINCT ON (question_id) question_id AS id, now, question_was AS before, answers::int AS n, right_count::int AS ok FROM harness.label_changes
      WHERE question_id = ANY(${db.array(moved.map((m) => m.question.id))}::uuid[]) ORDER BY question_id, id DESC`).map((r) => [r.id, r]));
   await write(db, moved.flatMap(({ game, question }): NewCheck[] => {
     const last = said.get(question.id);
     if (!last) return [];
     const counted = last.now === question.difficulty;
+    if (!counted && last.before !== question.difficulty) return [];
     return [{ game, questionId: question.id, point: 'e', passed: true, by: 'players', guess: !counted, note: counted ? `${last.ok} of ${last.n} players solved it` : 'The level from before the count, put back', seen: seenOf('e', question)!, whole: question.parts.v }];
   }));
 }

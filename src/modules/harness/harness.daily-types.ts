@@ -482,7 +482,7 @@ export const dailyTypes = {
 
   /** Those that passed every step go into the game, each on its own. */
   async publish(): Promise<TypeKind[]> {
-    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND kind = ANY(${await kindsOn()}::text[]) ORDER BY updated_at LIMIT 100`;
+    const ready = await sql<Array<{ id: string }>>`SELECT id FROM harness.type_drafts WHERE state = 'ready' AND kind = ANY(${await kindsOn()}::text[]) AND (${await refillOn()} OR NOT said ? 'country') ORDER BY updated_at LIMIT 100`;
     const live: TypeKind[] = [];
     for (const { id } of ready) {
       // Two of them may ask the same, so they go in one after another, also with a second server at work.

@@ -14,6 +14,8 @@ export const REFILL_KEY = 'local-content.refill.on';
 const FROM_HOUR = 6;
 /** Where nothing good could be made, it is not asked again for so long. */
 const REST_DAYS = 30;
+/** As harness.refill_orders has it. */
+const MOST_AT_ONCE = 20;
 const WRITE_MS = 15_000;
 const DONE_ON = 'local-content.refill.day';
 
@@ -28,7 +30,7 @@ export function planRefill(lines: readonly RefillLine[], { floor, limits, used, 
   const out: RefillOrder[] = [];
   const short = lines.filter((l) => l.days < floor && !busy.has(`${l.game}|${l.market}`)).sort((a, b) => a.days - b.days || a.game.localeCompare(b.game) || a.market.localeCompare(b.market));
   for (const l of short) {
-    const wanted = Math.min((floor - l.days) * l.places, limits.perCountry, left);
+    const wanted = Math.min((floor - l.days) * l.places, limits.perCountry, left, MOST_AT_ONCE);
     if (wanted < 1) continue;
     out.push({ game: l.game, market: l.market, wanted, days: l.days });
     left -= wanted;

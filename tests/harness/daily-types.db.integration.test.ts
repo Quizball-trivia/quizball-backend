@@ -140,7 +140,14 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       // Switched off while it is being read: it waits, ready, until somebody switches it on again.
       const steps: Step[] = [];
       while (!steps.includes('read')) { await dailyTypes.runDue(late()); steps.push(...await work()); }
-      await on(false); await through();
+      // A hundred of them waiting like this must not stand in the way of the day's own.
+      const plain = await add(statement());
+      await s()`INSERT INTO questions (category_id, type, difficulty, status, prompt, visibility, ranked_eligible) SELECT id, 'career_path', 'easy', 'draft', '{"en":"x"}', 'local', false FROM categories, generate_series(1, 100) WHERE slug = ${PLACE}`;
+      await s()`INSERT INTO question_payloads (question_id, payload) SELECT id, '{}' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
+      await s()`INSERT INTO harness.type_drafts (question_id, kind, state, words, before, said, updated_at) SELECT id, 'career_path', 'ready', id::text, '{}', '{"country":"ge"}', now() - interval '1 day' FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
+      await on(false); await set('types.per_day', perDay + 1); await through();
+      expect((await question(plain)).status).toBe('published');
+      await s()`DELETE FROM questions WHERE visibility = 'local' AND prompt = '{"en":"x"}'`;
       expect((await line(draft.id)).state).toBe('ready');
       await on(true); await through();
       expect((await question(draft.id)).status).toBe('published');
@@ -158,8 +165,13 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
       await lasts('careerPath', 'es', 28, late(1)); await lasts('careerPath', 'it', 12, late(1));
       await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_night', '3')`;
       expect(await refill.runDue(late(1))).toEqual([{ game: 'careerPath', market: 'it', wanted: 3, days: 12 }]);
+      // More than one order may hold, whatever the limits say.
+      await s()`INSERT INTO harness.policies (key, value) VALUES ('local_desk.per_country_night', '200') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+      await s()`UPDATE harness.policies SET value = '200' WHERE key = 'local_desk.per_night'`;
+      await lasts('careerPath', 'br', 0, late(2));
+      expect(await refill.runDue(late(2))).toContainEqual({ game: 'careerPath', market: 'br', wanted: 20, days: 0 });
       // An old number orders nothing.
-      await s()`UPDATE harness.local_desk_summaries SET days_counted_at = ${late(1)}`;
+      await s()`UPDATE harness.local_desk_summaries SET days_counted_at = ${late(2)}`;
       expect(await refill.runDue(late(3))).toBeNull();
     });
 

@@ -596,6 +596,10 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     await homeChecks.settle();
     expect(await ready()).toBe(true);
     expect(await e()).toMatchObject({ passed: true, checked_by: 'players', guess: false, note: '24 of 30 players solved it' });
+    // A person gave it a third level since: that is for the checkers.
+    await sql`UPDATE questions SET difficulty = 'medium' WHERE id = ${id}`;
+    await homeChecks.settle();
+    expect(await ready()).not.toBe(true);
     // Taken back: ready again, and a guess again.
     await sql`UPDATE questions SET difficulty = 'hard' WHERE id = ${id}`;
     await homeChecks.settle();

@@ -8,7 +8,7 @@ import { sql } from '../../db/index.js';
 import { KICKS_PER_DAY } from './sky-shot.rules.js';
 import { countUnused } from './sky-shot.seed.js';
 
-// The Sky Shot builder is a worker on the HQ server: it makes new questions (Opus writes, two separate Opus reads review)
+// The Sky Shot builder is a worker on the HQ server: it makes new questions (Opus writes; Opus reviews the facts, GPT reviews as the players)
 // and loads the approved ones into the library. HQ sees what it is doing and can ask it for more.
 
 type Db = Sql;

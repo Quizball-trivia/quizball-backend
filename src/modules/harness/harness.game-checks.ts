@@ -48,7 +48,7 @@ export const GAME_CHECKS: Readonly<Record<string, GameChecks>> = {
   codenames: { checkedBy: 'An AI reads every new day, and one of another maker what it did not like', typed: null, reports: null },
   'football-race': { checkedBy: BY_CODE, typed: null, reports: null },
   'shared-player': { checkedBy: DAY_READ, typed: ['played-for-both'], reports: REFUSED },
-  'sky-shot': { checkedBy: 'Two AI reviewers', typed: [], readBy: { maker: 'sky-shot-learner', says: 'Unsure answers are looked up again every hour' }, reports: null },
+  'sky-shot': { checkedBy: 'Two AIs from different makers: Opus the facts, GPT as the players', typed: [], readBy: { maker: 'sky-shot-learner', says: 'Unsure answers are looked up again every hour' }, reports: null },
   'name-chain': { checkedBy: BY_CODE, typed: ['name-chain'], reports: REFUSED },
   'grid-daily': { checkedBy: BY_CODE, typed: ['daily-tic-tac-toe'], reports: REFUSED },
   ultimo: { checkedBy: TWO_AIS, typed: ['ultimo'], reports: null },

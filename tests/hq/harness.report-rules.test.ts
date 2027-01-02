@@ -8,13 +8,15 @@ const {
   CLOSED_DAY_CLASSES, NEEDS_WORDS_CLASSES, TTT_CLASSES,
 } = await import('../../src/modules/harness/harness.report-rules.js');
 
-const own = (over: Partial<OwnAnswer>): OwnAnswer => ({ outcome: 'wrong', cell: 4, exact: true, claimedBefore: false, verdict: null, reason: null, ...over });
+const own = (over: Partial<OwnAnswer>): OwnAnswer => ({ outcome: 'wrong', cell: 4, exact: true, claimedBefore: false, verdict: null, reason: null, lost: false, ...over });
 const on = (cell: number, ...mine: OwnAnswer[]) => ({ cell, mine });
 const accepted = own({ outcome: 'correct' });
 
 describe('a refused answer ends by what the game stored and what the readers said', () => {
   it('no answer of the reporter on the square: not recorded, a fault of the app; one on another square does not count', () => {
     expect(readerEnd([on(8, own({ cell: 6, outcome: 'correct' }))])?.rule).toBe('not-recorded');
+    // A refusal of theirs on another square: the flag may be on the wrong square, so it stays open.
+    expect(readerEnd([on(8, own({ cell: 6 }))])).toBeNull();
     expect(readerEnd([on(4)])?.rule).toBe('not-recorded');
   });
   it('the answer was accepted on the square: it counted', () => {
@@ -23,6 +25,9 @@ describe('a refused answer ends by what the game stored and what the readers sai
   it('a refused answer waits for the readers, then ends by their verdict, with their reason in one sentence', () => {
     expect(readerEnd([on(4, own({}))])).toBeNull();
     expect(readerEnd([on(4, own({ verdict: 'unsure' }))])).toBeNull();
+    // Never paired by the ledger within two days: nobody will read it, and it ends as not read, never as wrong.
+    expect(readerEnd([on(4, own({ lost: true }))])?.rule).toBe('not-read');
+    expect(readerEnd([on(4, own({ lost: true }), own({ verdict: 'wrong', reason: 'x.' }))])?.rule).toBe('reader-wrong');
     expect(readerEnd([on(4, own({ verdict: 'right', reason: 'He played for both. Source: a club page.' }))])).toEqual({ rule: 'reader-right', reason: 'He played for both.' });
     expect(readerEnd([on(4, own({ verdict: 'wrong', reason: 'He never played for that club.' }))])).toEqual({ rule: 'reader-wrong', reason: 'He never played for that club.' });
     // One right of two refusals on the square: the player was right.

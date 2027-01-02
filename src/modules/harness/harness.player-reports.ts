@@ -84,7 +84,7 @@ export const FORGET_DAYS = 90;
 const KEEP_DAYS = 365;
 const ROUNDS_KEPT_DAYS = 90;
 /** After this long a new report opens an item again that was called fine or left to a person, and one that was taken out. */
-const AGAIN_DAYS = { fine: 30, person: 30, out: 2, gone: 2, byPerson: 30 } as const;
+const AGAIN_DAYS = { fine: 30, person: 30, bug: 30, out: 2, gone: 2, byPerson: 30 } as const;
 
 /** `strange`: no player said so, their answers did. */
 type ItemKind = ReportKind | 'strange';
@@ -196,7 +196,7 @@ export async function groupReports(tx: Db, limit = BATCH, withReaders = false): 
   // What was decided is opened again by a new kind of complaint, or after a while. What a person said: after a while only. What
   // was closed for its words alone says nothing of the question, so any new report opens it.
   const again = tx`(i.state NOT IN ('waiting', 'asked') AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${tx.json(items as never)}) AS p(game text, shelf text, item_id text, pressed boolean) WHERE p.pressed AND p.game = i.game AND p.shelf = i.shelf AND p.item_id = i.item_id) AND ((${byMachine(tx)} AND (NOT excluded.kinds <@ i.kinds OR i.said IN (${NOT_ABOUT}, ${PASSED_ON}))) OR i.decided_at < now() - make_interval(days =>
-    CASE WHEN NOT ${byMachine(tx)} THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
+    CASE WHEN NOT ${byMachine(tx)} THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'bug' THEN ${AGAIN_DAYS.bug}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
   // What was said before is over then, unless it still waited for a person: that nobody has answered.
   const over = tx`(${again} AND (i.state <> 'person' OR i.decided_by IS NOT NULL))`;
   if (items.length > 0) await tx`
@@ -707,7 +707,7 @@ export const playerReports = {
              CASE WHEN 'strange' = ANY(kinds) THEN (SELECT jsonb_build_object('right', max(n) FILTER (WHERE o = (p.payload->>'correctIndex')::int + 1), 'wrong', max(n) FILTER (WHERE o <> (p.payload->>'correctIndex')::int + 1), 'all', sum(n))
                FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id CROSS JOIN LATERAL unnest(c.picks) WITH ORDINALITY u(n, o) WHERE p.game = 'zone_match' AND p.item_id = i.item_id HAVING sum(n) > 0) END AS picked
         FROM harness.report_items i ${where}
-       ORDER BY CASE WHEN state = 'person' AND starts_with(said, ${PARKED}) THEN 4 WHEN state = 'person' THEN 0 WHEN state = 'out' THEN 1 WHEN state = 'asked' THEN 2 WHEN state = 'waiting' THEN 3 ELSE 5 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
+       ORDER BY CASE WHEN state = 'person' AND starts_with(said, ${PARKED}) THEN 4 WHEN state = 'person' THEN 0 WHEN state = 'out' THEN 1 WHEN state = 'asked' THEN 2 WHEN state = 'waiting' THEN 3 WHEN state = 'bug' THEN 5 ELSE 6 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
     // Everything that is open, however much, whether or not an AI reads it: a person closes only what they were shown.
     const open = await outstandingOf(sql, items.map((i) => ({ game: i.game, shelf: i.shelf, item_id: i.itemId })), await wordsSince());
     // Players of a match are people: their names are not shown beside what somebody says of them.

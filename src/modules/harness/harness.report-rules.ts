@@ -2,6 +2,7 @@ import { logger } from '../../core/logger.js';
 import type { sql, TransactionSql } from '../../db/index.js';
 import { besideTx } from '../../db/beside.js';
 import { NO_ITEM, TYPED_MAX } from '../game-reports/game-reports.schemas.js';
+import { keptText } from '../game-reports/game-reports.service.js';
 import { countryItemOf } from './harness.days.out.js';
 import { outstandingOf, wordKey, type ComplaintClass, type WordItem } from './harness.player-complaints.js';
 import { wordsSince } from './harness.player-words.js';
@@ -24,7 +25,9 @@ export const SAMPLE_EVERY = 10;
 /** Items a step looks at. */
 const PER_STEP = 60;
 
-export type RuleName = 'reader-right' | 'reader-wrong' | 'already-used' | 'counted' | 'not-recorded' | 'closed-day' | 'nothing-to-check';
+export type RuleName = 'reader-right' | 'reader-wrong' | 'already-used' | 'counted' | 'not-recorded' | 'not-read' | 'closed-day' | 'nothing-to-check';
+/** Hours after which a handed-over answer the ledger never paired counts as one nobody could read (the ledger gives up after 18). */
+export const PAIR_HOURS = 48;
 /** A report with nothing to look at is closed after so many days without a new one: as not checked, never as the player being wrong. */
 export const NOTHING_DAYS = 7;
 export const NOTHING = 'Nothing to check';
@@ -63,6 +66,8 @@ export interface OwnAnswer {
   /** What the readers of refused answers said of it, once the ledger linked it (right / wrong / unsure), and why. */
   verdict: string | null;
   reason: string | null;
+  /** Handed to the readers PAIR_HOURS ago and never paired with a refusal of their record: nobody will read it. */
+  lost: boolean;
 }
 const REFUSED = (a: OwnAnswer) => a.outcome !== 'correct' && a.outcome !== 'pass';
 /** The game's own rule, proved by the match: that very man was placed earlier in it. */
@@ -81,14 +86,16 @@ export function readerEnd(reports: ReadonlyArray<{ cell: number; mine: readonly 
   if (reports.length === 0 || reports.some((r) => r === null)) return null;
   const ends = reports.map((r): Verdict | null => {
     const square = r!.mine.filter((a) => a.cell === r!.cell);
-    if (square.length === 0) return { rule: 'not-recorded', reason: 'no answer of the reporter on this square is stored, so the game lost it' };
+    // Refused elsewhere in the same match: the flag may be on the wrong square, so it stays open rather than blame the app.
+    if (square.length === 0) return r!.mine.some(REFUSED) ? null : { rule: 'not-recorded', reason: 'no answer of the reporter on this square is stored, so the game lost it' };
     const refused = square.filter(REFUSED);
     if (refused.length === 0) return { rule: 'counted', reason: 'the answer was accepted on this square' };
-    if (refused.some((a) => !usedBefore(a) && a.verdict !== 'right' && a.verdict !== 'wrong')) return null;
+    if (refused.some((a) => !usedBefore(a) && a.verdict !== 'right' && a.verdict !== 'wrong' && !a.lost)) return null;
     const right = refused.find((a) => a.verdict === 'right' && !usedBefore(a));
     if (right) return { rule: 'reader-right', reason: plainReason(right.reason) || 'the readers found the answer right, and it goes into the game\'s list' };
     const wrong = refused.find((a) => a.verdict === 'wrong' && !usedBefore(a));
     if (wrong) return { rule: 'reader-wrong', reason: plainReason(wrong.reason) || 'the readers found the answer wrong for this square' };
+    if (refused.some((a) => !usedBefore(a) && a.lost)) return { rule: 'not-read', reason: 'the readers found no record of this refusal to read, so nobody judged it' };
     return { rule: 'already-used', reason: 'that footballer was already placed earlier in the same match, and a footballer counts once' };
   });
   if (ends.some((e) => e === null) || new Set(ends.map((e) => e!.rule)).size > 1) return null;
@@ -97,7 +104,7 @@ export function readerEnd(reports: ReadonlyArray<{ cell: number; mine: readonly 
 
 /** What a player may read of each end. */
 export const END_SAID: Partial<Record<RuleName, string>> = {
-  'reader-right': 'You were right', 'reader-wrong': 'Read and wrong', 'already-used': 'Read and wrong', counted: 'Your answer counted', 'not-recorded': 'Answer not recorded',
+  'reader-right': 'You were right', 'reader-wrong': 'Read and wrong', 'already-used': 'Already placed', counted: 'Your answer counted', 'not-recorded': 'Answer not recorded', 'not-read': 'Could not be read',
 };
 
 /** Pure: the day and part of a daily item of a game whose reuse can be looked up, when the day is over. */
@@ -136,21 +143,25 @@ interface Candidate extends WordItem { state: string }
 export const ATTEMPT = 'attempt:';
 /** Read as one man exactly: his full name or a spelling from the list, and only one candidate. */
 const exactly = (a: string) => `coalesce(${a}.resolution_diagnostics->>'method', '') IN ('exact', 'orthographic') AND coalesce((${a}.resolution_diagnostics->>'candidateCount')::int, 0) = 1`;
+/** The man an answer was read as: a refused one names him only among its candidates, and one candidate alone is he. */
+const manOf = (a: string) => `coalesce(${a}.resolved_player_id, CASE WHEN coalesce((${a}.resolution_diagnostics->>'candidateCount')::int, 0) = 1 AND ${a}.resolution_diagnostics->'candidatePlayerIds'->>0 ~ '^[0-9a-f-]{36}$' THEN (${a}.resolution_diagnostics->'candidatePlayerIds'->>0)::uuid END)`;
+/** The game's own rule, as both the hand-over and the end read it: read as one man exactly, and that very man placed earlier in the match. */
+const usedEarlier = (a: string) => `${a}.outcome = 'already_used' AND ${exactly(a)} AND EXISTS (SELECT 1 FROM football_grid_claims k WHERE k.match_id = ${a}.match_id AND k.football_player_id = ${manOf(a)} AND k.created_at <= ${a}.resolved_at)`;
 
 /** The reporter's own answers in one match before the report, each with the readers' verdict once the ledger linked it (football_grid_attempts has an index on match_id). */
 async function ownAnswers(tx: Db, match: string, reporter: string, at: Date): Promise<OwnAnswer[]> {
-  // A refused answer names its footballer only among the candidates; one candidate alone is the man it was read as.
-  const player = tx`coalesce(a.resolved_player_id, CASE WHEN coalesce((a.resolution_diagnostics->>'candidateCount')::int, 0) = 1 AND a.resolution_diagnostics->'candidatePlayerIds'->>0 ~ '^[0-9a-f-]{36}$' THEN (a.resolution_diagnostics->'candidatePlayerIds'->>0)::uuid END)`;
   return tx<OwnAnswer[]>`
     SELECT a.outcome, a.cell_index::int AS cell, ${tx.unsafe(exactly('a'))} AS exact,
-           EXISTS (SELECT 1 FROM football_grid_claims c WHERE c.match_id = a.match_id AND c.football_player_id = p.id AND c.created_at <= a.resolved_at) AS "claimedBefore",
-           v.verdict, v.reason
-      FROM football_grid_attempts a CROSS JOIN LATERAL (SELECT ${player} AS id) p
-      LEFT JOIN LATERAL (SELECT f.verdict, f.reason FROM game_reports x JOIN harness.refused_answers f ON f.id = x.refusal_pair_id
+           EXISTS (SELECT 1 FROM football_grid_claims c WHERE c.match_id = a.match_id AND c.football_player_id = ${tx.unsafe(manOf('a'))} AND c.created_at <= a.resolved_at) AS "claimedBefore",
+           v.verdict, v.reason,
+           EXISTS (SELECT 1 FROM game_reports y WHERE y.source_ref = ${ATTEMPT} || a.id::text AND y.refusal_pair_id IS NULL AND y.created_at < now() - make_interval(hours => ${PAIR_HOURS})) AS lost
+      FROM football_grid_attempts a
+      -- A verdict a person holds is none yet.
+      LEFT JOIN LATERAL (SELECT CASE WHEN f.state = 'held' THEN NULL ELSE f.verdict END AS verdict, f.reason FROM game_reports x JOIN harness.refused_answers f ON f.id = x.refusal_pair_id
                           WHERE x.source_ref = ${ATTEMPT} || a.id::text
                              -- or the reporter's own "my answer was right" of that very answer, which took its place
                              OR x.kind = 'answer_right' AND x.user_id = a.actor_user_id AND x.context = a.match_id::text AND x.round = a.cell_index
-                                AND lower(x.typed) = lower(left(a.submitted_text, ${TYPED_MAX}))
+                                AND lower(x.typed) = lower(left(btrim(a.submitted_text), ${TYPED_MAX}))
                           ORDER BY x.created_at DESC LIMIT 1) v ON true
      WHERE a.match_id = ${match}::uuid AND a.actor_user_id = ${reporter}::uuid AND a.resolved_at <= ${at} ORDER BY a.resolved_at`;
 }
@@ -172,25 +183,39 @@ async function refusedRule(tx: Db, item: WordItem, shown: readonly Shown[]): Pro
 
 /**
  * Hands the readers of refused answers what a report says was refused, as the game itself stored it: each refused answer of
- * the reporter on the reported square becomes a proved "my answer was right" report (source_ref attempt:<id>), which the
- * ledger reads first and links to its verdict. Not one the match proves (that very man placed earlier), not one handed
- * over before. No word a player wrote is used: only what they typed as an answer.
+ * the reporter on the reported square becomes a proved "my answer was right" report (source_ref attempt:<id>), made as
+ * handOver makes one (the square by the keys of its two clues), which the ledger reads first and links to its verdict. Not
+ * one the match proves (usedBefore), not one handed over before, not when the reporter's own report of it is there. Only
+ * what they typed as an answer, cleaned as any typed answer is; no word they wrote.
  */
 export async function toReaders(tx: Db): Promise<number> {
-  return (await tx`
-    INSERT INTO game_reports (game, place, context, round, shelf, item_id, kind, typed, locale, user_id, refusal_checked, source_ref)
-    SELECT DISTINCT ON (t.id) 'football-grid', 'match', g.context, t.cell_index, 'boards', i.item_id, 'answer_right', left(t.submitted_text, ${TYPED_MAX}), g.locale, g.user_id, true, ${ATTEMPT} || t.id::text
+  const rows = await tx<Array<{ attempt: string; typed: string; report: string; cell: number; item_id: string; subject: string | null }>>`
+    SELECT DISTINCT ON (t.id) t.id::text AS attempt, t.submitted_text AS typed, g.id::text AS report, t.cell_index::int AS cell, i.item_id,
+           ra.criterion_key || '|' || ca.criterion_key AS subject
       FROM harness.report_items i JOIN harness.report_complaints c ON c.game = i.game AND c.shelf = i.shelf AND c.item_id = i.item_id
       JOIN game_reports g ON g.id = c.report_id AND g.place = 'match' AND g.user_id IS NOT NULL AND g.context ~ '^[0-9a-f-]{36}$'
-      JOIN football_grid_attempts t ON t.match_id = g.context::uuid AND t.actor_user_id = g.user_id AND t.cell_index = split_part(i.item_id, ':', 2)::int AND t.resolved_at <= g.created_at
-     WHERE i.game = 'football-grid' AND i.shelf = 'boards' AND i.decided_by IS NULL AND i.state IN ('waiting', 'person') AND c.closed_at IS NULL AND c.class = 'answer_refused'
+      JOIN football_grid_matches m ON m.match_id = g.context::uuid AND m.board_id = split_part(i.item_id, ':', 1)::uuid
+      JOIN football_grid_attempts t ON t.match_id = m.match_id AND t.actor_user_id = g.user_id AND t.cell_index = split_part(i.item_id, ':', 2)::int AND t.resolved_at <= g.created_at
+      LEFT JOIN football_grid_boards b ON b.id = m.board_id
+      LEFT JOIN football_grid_criteria ra ON ra.id = b.row_criteria[t.cell_index / 3 + 1]
+      LEFT JOIN football_grid_criteria ca ON ca.id = b.column_criteria[t.cell_index % 3 + 1]
+     WHERE i.game = 'football-grid' AND i.shelf = 'boards' AND i.item_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:[0-8]$'
+       AND i.decided_by IS NULL AND i.state IN ('waiting', 'person') AND c.closed_at IS NULL AND c.class = 'answer_refused'
        AND t.outcome IN ('wrong', 'ambiguous', 'already_used') AND nullif(btrim(t.submitted_text), '') IS NOT NULL
-       AND NOT (t.outcome = 'already_used' AND ${tx.unsafe(exactly('t'))})
+       AND NOT (${tx.unsafe(usedEarlier('t'))})
        AND NOT EXISTS (SELECT 1 FROM game_reports x WHERE x.source_ref = ${ATTEMPT} || t.id::text
-         OR x.kind = 'answer_right' AND x.user_id = t.actor_user_id AND x.context = t.match_id::text AND x.round = t.cell_index AND lower(x.typed) = lower(left(t.submitted_text, ${TYPED_MAX})))
-     ORDER BY t.id LIMIT ${PER_STEP}
-    -- The reporter's own "my answer was right" of the same answer goes to the readers already: it stands for it.
-    ON CONFLICT DO NOTHING`).count;
+         OR x.kind = 'answer_right' AND x.user_id = t.actor_user_id AND x.context = t.match_id::text AND x.round = t.cell_index AND lower(x.typed) = lower(left(btrim(t.submitted_text), ${TYPED_MAX})))
+     ORDER BY t.id LIMIT ${PER_STEP}`;
+  let given = 0;
+  for (const row of rows) {
+    const typed = keptText(row.typed, TYPED_MAX);
+    if (!typed || /\[(email|link|handle|number)\]/.test(typed)) continue;
+    given += (await tx`
+      INSERT INTO game_reports (source_ref, game, place, context, round, shelf, item_id, content_version, kind, typed, subject, locale, platform, user_id, refusal_checked)
+      SELECT ${ATTEMPT + row.attempt}, r.game, r.place, r.context, ${row.cell}, 'boards', ${row.item_id}, r.content_version, 'answer_right', ${typed}, ${row.subject}, r.locale, r.platform, r.user_id, true
+        FROM game_reports r WHERE r.id = ${row.report}::uuid ON CONFLICT DO NOTHING`).count;
+  }
+  return given;
 }
 
 /** Whether what a closed day held is on a day to come or in a room: then a person decides. Null: it cannot be told. */
@@ -291,7 +316,8 @@ async function nothingItem(tx: Db, c: Candidate, since: Date | null): Promise<'c
 export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sample: number; parked: number }> {
   const done = { closed: 0, sample: 0, parked: 0 };
   if (!(await rulesOn(tx))) return done;
-  await toReaders(tx);
+  // Beside the rest: an answer that cannot be handed over leaves the step as it was.
+  await besideTx(tx as unknown as TransactionSql, (sp) => toReaders(sp as unknown as Db), (err) => { logger.warn({ err }, 'Refused answers of reports were not handed to the readers'); return 0; });
   const today = dayForAll(now), since = await wordsSince(tx);
   const rows = await tx<Candidate[]>`
     SELECT game, shelf, item_id, state FROM harness.report_items i

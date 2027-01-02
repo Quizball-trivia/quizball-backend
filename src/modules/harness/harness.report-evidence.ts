@@ -108,5 +108,10 @@ export async function issueGroups(tx: Db) {
     LEFT JOIN game_reports g ON g.id=c.report_id
     WHERE i.state='person' AND c.closed_at IS NULL AND c.class IN ('picture_or_name','app_fault')
     GROUP BY 1,2,3,4 ORDER BY 1 DESC,2,3,4 LIMIT 200`;
-  return { issueGroups: groups };
+  // Answers the game never stored (rule:not-recorded), a fault of the app: how many a week, by game.
+  const notRecorded = await tx`
+    SELECT to_char(date_trunc('week', decided_at AT TIME ZONE 'Asia/Tbilisi'), 'YYYY-MM-DD') AS week, game, count(*)::int AS reports
+      FROM harness.report_items WHERE state = 'bug' AND decided_by = 'rule:not-recorded' AND decided_at > now() - interval '60 days'
+     GROUP BY 1, 2 ORDER BY 1 DESC, 2`;
+  return { issueGroups: groups, notRecorded };
 }

@@ -79,6 +79,9 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await db.sql`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at)
       VALUES (${board}, ${randomUUID()}, 1, ${rows}::uuid[], ${cols}::uuid[], 'easy', 50, ${'c'.repeat(40)}, 'test', now())`;
     await db.sql`INSERT INTO football_grid_criterion_bindings (judge_version_id, criterion_id, definition_id, status, reason) VALUES (${version}, ${rows[0]!}, ${rowDef}, 'bound', 'test'), (${version}, ${cols[2]!}, ${colDef}, 'bound', 'test')`;
+    // The two clues of square 2, by the keys the ledger knows a square by.
+    await db.sql`INSERT INTO football_grid_criteria (id, release_id, criterion_key, family, subtype, label_en, label_ka, difficulty, familiarity_score)
+      VALUES (${rows[0]!}, ${randomUUID()}, 'rules-test-row', 'club', 'club', 'Moon FC', 'Moon FC', 'easy', 50), (${cols[2]!}, ${randomUUID()}, 'rules-test-col', 'club', 'club', 'Star FC', 'Star FC', 'easy', 50)`;
     // He meets the row of square 2 and not its column.
     await db.sql`INSERT INTO football_grid_criterion_players (judge_version_id, definition_id, football_player_id, proof_ref) VALUES (${version}, ${rowDef}, ${player}, 'm:1')`;
     await db.sql`INSERT INTO football_grid_matches (match_id, pairing_token, board_id, content_release_id, alias_release_id, resolver_policy_version, board_checksum, status, phase, origin, opener_user_id)
@@ -93,6 +96,7 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await db.sql`DELETE FROM football_grid_criterion_players WHERE judge_version_id = ${version}`;
     await db.sql`DELETE FROM football_grid_criterion_bindings WHERE judge_version_id = ${version}`;
     await db.sql`DELETE FROM football_grid_boards WHERE id = ${board}`;
+    await db.sql`DELETE FROM football_grid_criteria WHERE criterion_key LIKE 'rules-test-%'`;
     await db.sql`DELETE FROM football_grid_judge_versions WHERE id = ${version}`;
     await db.sql.end();
   });
@@ -138,26 +142,39 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
   });
 
   // What the ledger does after the readers judged a handed-over answer: it links the report to its verdict.
-  const verdictFor = async (attemptId: string, verdict: string, reason: string) => {
+  const verdictFor = async (attemptId: string, verdict: string, reason: string, state = 'found') => {
     const id = randomUUID().replace(/-/g, '').slice(0, 24);
     await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state)
-      VALUES (${id}, current_date, 'tic-tac-toe', 'Moon League × Forward', 'Pim Dovarel', 1, ${verdict}, ${reason}, '', '', '', 'found')`;
+      VALUES (${id}, current_date, 'tic-tac-toe', 'Moon League × Forward', 'Pim Dovarel', 1, ${verdict}, ${reason}, '', '', '', ${state})`;
     await db.sql`UPDATE game_reports SET refusal_pair_id = ${id} WHERE source_ref = ${`attempt:${attemptId}`}`;
   };
   const handed = async () => db.sql<Array<Record<string, any>>>`SELECT * FROM game_reports WHERE source_ref LIKE 'attempt:%'`;
   afterAll(async () => { if (db.sql) await db.sql`DELETE FROM harness.refused_answers WHERE question = 'Moon League × Forward'`; });
 
   it('a refused answer of the reporter goes to the readers as the game stored it, waits, and ends by their verdict with their reason', async () => {
-    const [{ id }] = await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell' });
+    const [{ id }] = await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell', typed: '  Pim   Dovarel ' });
     await ttt(2);
     expect(await step()).toMatchObject({ closed: 0 });
     const [given] = await handed();
-    expect(given).toMatchObject({ kind: 'answer_right', typed: 'Pim Dovarel', refusal_checked: true, user_id: me, item_id: `${board}:2`, read_at: null });
+    // As a typed answer is kept, and the square by the keys of its two clues, as handOver makes it.
+    expect(given).toMatchObject({ kind: 'answer_right', typed: 'Pim Dovarel', refusal_checked: true, user_id: me, item_id: `${board}:2`, read_at: null, locale: 'en', subject: 'rules-test-row|rules-test-col' });
     expect((await rowOf('football-grid', 'boards', `${board}:2`)).state).toBe('person');
     // Handed over once only.
     await step();
     expect(await handed()).toHaveLength(1);
 
+    // Paired by nobody within two days: it ends as not read, never as wrong.
+    await db.sql`UPDATE game_reports SET created_at = now() - interval '3 days' WHERE source_ref LIKE 'attempt:%'`;
+    expect(await step()).toMatchObject({ closed: 1 });
+    expect(await rowOf('football-grid', 'boards', `${board}:2`)).toMatchObject({ state: 'fine', decided_by: 'rule:not-read' });
+    expect((await rowOf('football-grid', 'boards', `${board}:2`)).said).toMatch(/^Could not be read: /);
+    await db.sql`UPDATE harness.report_items SET state = 'person', decided_by = NULL, decided_at = now() - interval '2 days' WHERE item_id = ${`${board}:2`}`;
+    await db.sql`UPDATE harness.report_complaints SET closed_at = NULL, closed_by = NULL WHERE item_id = ${`${board}:2`}`;
+    await db.sql`UPDATE game_reports SET created_at = now() WHERE source_ref LIKE 'attempt:%'`;
+    // A verdict a person holds closes nothing.
+    await verdictFor(id, 'wrong', 'Held back.', 'held');
+    expect(await step()).toMatchObject({ closed: 0 });
+    await db.sql`UPDATE game_reports SET refusal_pair_id = NULL WHERE source_ref LIKE 'attempt:%'`;
     await verdictFor(id, 'wrong', 'He never played for a club of that league. Source: the league page.');
     expect(await step()).toMatchObject({ closed: 1 });
     const row = await rowOf('football-grid', 'boards', `${board}:2`);
@@ -195,6 +212,7 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await ttt(4);
     expect(await step()).toMatchObject({ closed: 1 });
     expect(await rowOf('football-grid', 'boards', `${board}:4`)).toMatchObject({ state: 'fine', decided_by: 'rule:already-used' });
+    expect((await rowOf('football-grid', 'boards', `${board}:4`)).said).toMatch(/^Already placed: /);
     expect(await handed()).toHaveLength(0);
 
     await clean(); await on(true);
@@ -216,6 +234,13 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     expect((await rowOf('football-grid', 'boards', `${board}:8`)).said).toMatch(/^Answer not recorded: /);
     expect(await rowOf('football-grid', 'boards', `${board}:1`)).toMatchObject({ state: 'fine', decided_by: 'rule:counted' });
     expect(await handed()).toHaveLength(0);
+
+    // Refused on another square of the same match: not the app's fault, it stays open.
+    await clean(); await on(true);
+    await attempt({ cell: 5, outcome: 'wrong', reason: 'recognized_not_in_cell' });
+    await ttt(8);
+    expect(await step()).toMatchObject({ closed: 0 });
+    expect((await rowOf('football-grid', 'boards', `${board}:8`)).state).toBe('person');
   });
 
   it('a refusal with another complaint, or a person\'s word, leaves it alone', async () => {

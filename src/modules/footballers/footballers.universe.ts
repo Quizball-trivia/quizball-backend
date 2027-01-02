@@ -338,6 +338,13 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
 
   /** (These games have no list of right answers, so only a text that is his everywhere counts.) */
   const understoodIn = (text: string, member: Member): string[] => {
+    const read = understoodAsTyped(text, member);
+    // A stray mark beside the letters splits a word in two: tried without it, only when nothing was found.
+    const joined = read.length > 0 ? text : text.replace(/(?<=\p{L})[,;'\u2018\u2019`\u00b4](?=\p{L})/gu, '');
+    return joined === text ? read : understoodAsTyped(joined, member);
+  };
+
+  const understoodAsTyped = (text: string, member: Member): string[] => {
     const made = madeOf(text, member);
     if (made.length > 0) return made;
     const him = listedSpelling<number>(currentFootballerNames(), text, {

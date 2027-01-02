@@ -62,6 +62,7 @@ import { buildFifaFaceUrl } from './fifa-face-url.js';
 import { countryQuestions } from './guest-days.js';
 import { guestSet, inGuestSets, knowsReserve, reservedNow } from './guest-reserve.js';
 import { drawLocal, isDeskItem, isLocalDaily, localQuestionsOn, withLocal, type LocalDaily, type LocalRow } from './local-questions.js';
+import { shownNames } from './verified/countdown.read.js';
 import { missingXiServedSlots } from './missing-xi-layout.js';
 import { guestRepo } from '../guest/guest.repo.js';
 import { marketMixService, weightedOrder } from '../markets/index.js';
@@ -1852,6 +1853,7 @@ export const dailyChallengesService = {
             id: group.id,
             display: getLocalizedText(group.display as Json, 'Answer', locale),
             acceptedAnswers: mergeLocalizedAcceptedAnswers(group.accepted_answers, group.display as Json),
+            shown: shownNames(group.display),
           })),
         }))),
       };

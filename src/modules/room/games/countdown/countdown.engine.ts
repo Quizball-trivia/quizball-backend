@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { CountdownGroup } from '../../../daily-challenges/verified/answer-matching.js';
-import { readCountdown } from '../../../daily-challenges/verified/countdown.read.js';
+import { readCountdown, shownNames } from '../../../daily-challenges/verified/countdown.read.js';
 import type { RoomEngineStanding, RoomSeatStatus } from '../../room.engine.js';
 import { claimStandings, isRealGuess, loneAway, textIn, textsSchema, type ClaimState } from '../claim-duel/claim-duel.js';
 
@@ -87,7 +87,7 @@ const groupsOf = new WeakMap<CountdownList, CountdownGroup[]>();
 export function answerNamed(list: CountdownList, text: string): number | null {
   if (!isRealGuess(text, list.answers.map((a) => a.accepted))) return null;
   let groups = groupsOf.get(list);
-  if (!groups) groupsOf.set(list, (groups = list.answers.map((a, i) => ({ id: String(i), acceptedAnswers: a.accepted }))));
+  if (!groups) groupsOf.set(list, (groups = list.answers.map((a, i) => ({ id: String(i), acceptedAnswers: a.accepted, shown: shownNames(a.display) }))));
   const id = readCountdown(text, groups, []);
   return id === null ? null : Number(id);
 }

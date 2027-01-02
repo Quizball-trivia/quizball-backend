@@ -353,7 +353,8 @@ const WHY_NOT: Readonly<Record<KickOffWhy, string>> = {
 };
 /** Pure: a ready question of the bank that Kick Off does not ask. Only one that is in the queue waits. */
 export const notInKickOff = (why: KickOffWhy | undefined, place: Exclude<Place, 'kick_off'> = 'bank'): Pick<MadeStep, 'state' | 'says'> =>
-  place === 'hidden' ? { state: 'done', says: 'Its category is hidden, so no game asks it until somebody puts the category live.' }
+  place === 'hidden' ? { state: 'done', says: 'Its category is hidden, so no game asks it yet.' }
+    : place === 'country' ? { state: 'done', says: 'One country’s players get it in their daily games. Kick Off does not ask it.' }
     : place === 'off' ? { state: 'done', says: 'It is not published now, so no game asks it.' }
       : { state: why === 'waits' ? 'waits' : 'done', says: `It is in the question bank, for the games that ask the bank. ${why ? WHY_NOT[why] : 'Kick Off does not ask it.'}` };
 
@@ -374,9 +375,9 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const parts = await boundedAll([() => bankItems(ids('bank'), jobs, names), () => roundItems(ids('round'), jobs, names), () => kickoffItems(ids('kickoff')), () => skyItems(ids('sky')), () => typesItems(ids('types'), names), () => goalItems(ids('goals'), names)], 2);
   const [bank, round, kickoff, sky, types, goals] = parts;
   const found = { bank, round, kickoff, sky, types, goals };
-  const live = [...bank.values()].filter((b) => b.item.live).map((b) => b.item.id);
-  const places = new Map(live.length ? (await sql<Array<{ id: string; place: Place }>>`SELECT x.id::text AS id, ${placeSql(sql, sql`x.id`)} AS place FROM unnest(${live}::uuid[]) AS x(id)`).map((r) => [r.id, r.place]) : []);
-  const whyNot = await whyNotInKickOff(live.filter((id) => places.get(id) === 'bank'));
+  const through = listed.filter((l) => l.source === 'bank' && l.state === 'live').map((l) => l.id);
+  const places = new Map(through.length ? (await sql<Array<{ id: string; place: Place }>>`SELECT i.id::text AS id, ${placeSql(sql, sql`i.question_id`)} AS place FROM harness.items i WHERE i.id = ANY(${through}::uuid[])`).map((r) => [r.id, r.place]) : []);
+  const whyNot = await whyNotInKickOff([...bank].flatMap(([id, b]) => (b.item.live && places.get(id) === 'bank' ? [b.item.id] : [])));
   const key = (game: string) => gameKey(game) ?? game;
   // Marks keep the key of the bank (`game`); the name and the filter say what it was written for.
   const shown = (game: string) => shownAs(key(game));
@@ -396,7 +397,7 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
     items: listed.flatMap((l) => {
       const x = found[l.source].get(l.id);
       if (!x) return [];
-      const place = l.source === 'bank' && l.state === 'live' ? places.get(x.item.id) ?? 'off' : undefined;
+      const place = l.source === 'bank' && l.state === 'live' ? places.get(l.id) ?? 'off' : undefined;
       const steps = place && place !== 'kick_off' ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(whyNot.get(x.item.id), place) } : s)) : x.steps;
       return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: place === 'kick_off', ...(place && { place }), state: l.state, at: l.at.toISOString(), ...x, steps }];
     }),

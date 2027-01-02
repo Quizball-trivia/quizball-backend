@@ -348,7 +348,7 @@ export const harnessRepo = {
       SELECT b.order_id AS id, b.market, min(b.for_game) AS game, min(b.topic) AS topic, min(trim(coalesce(c.name ->> 'en', c.slug))) AS category, sum(b.count)::int AS wanted, count(*)::int AS briefs,
              (count(*) FILTER (WHERE b.status = 'open'))::int AS open, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS cancelled,
              sum(i.made)::int AS made, sum(i.live)::int AS live, sum(i.out)::int AS out, sum(i.moving)::int AS moving, min(b.requested_by) AS by,
-             sum(i.in_kick_off)::int AS in_kick_off, sum(i.in_bank)::int AS in_bank, sum(i.in_hidden)::int AS in_hidden, sum(i.not_published)::int AS not_published, min(b.created_at) AS at
+             sum(i.in_kick_off)::int AS in_kick_off, sum(i.in_bank)::int AS in_bank, sum(i.in_country)::int AS in_country, sum(i.in_hidden)::int AS in_hidden, sum(i.not_published)::int AS not_published, min(b.created_at) AS at
         FROM harness.briefs b LEFT JOIN public.categories c ON c.id = b.category_id
         CROSS JOIN LATERAL (SELECT count(*) AS made, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out,
                                    count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, ${placeCounts(sql)}

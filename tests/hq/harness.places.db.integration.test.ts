@@ -8,7 +8,8 @@ const db = vi.hoisted(() => ({ sql: null as unknown as ReturnType<typeof postgre
 vi.mock('../../src/db/index.js', () => ({ get sql() { return db.sql; } }));
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
-if (url) db.sql = postgres(url, { max: 2 });
+// Made without a database too: nothing connects before the first query, and the modules below build SQL as they load.
+db.sql = postgres(url ?? 'postgresql://postgres@127.0.0.1:5432/unused', { max: 2 });
 const { harnessRepo } = await import('../../src/modules/harness/harness.repo.js');
 const { placesOf } = await import('../../src/modules/harness/harness.places.js');
 const { poolIdOf } = await import('../../src/modules/harness/harness.content-care.js');
@@ -23,6 +24,7 @@ describe.skipIf(!url)('where the published questions of an order are', () => {
   const item = async (stage: string, category: string, { status = 'published', pool }: { status?: string; pool?: 'on' | 'off' | 'number' } = {}) => {
     const id = randomUUID();
     await db.sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', ${status}, ${db.sql.json({ en: `Which moon is ${id}?` })})`;
+    await db.sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${db.sql.json({ type: 'mcq_single', options: [{ id: 'a', text: { en: 'Zorb' }, is_correct: true }, { id: 'b', text: { en: 'Blip' }, is_correct: false }] })})`;
     await db.sql`INSERT INTO harness.items (mode, contract_version, brief_id, category_id, difficulty, stage, payload, question_id) VALUES ('classic', 1, ${brief}, ${category}, 'easy', ${stage}, ${db.sql.json({ prompt: { en: `Which moon is ${id}?` } })}, ${id})`;
     if (pool) {
       const [{ key }] = pool === 'number' ? await db.sql<[{ key: string }]>`SELECT ${kickOffStatPoolId(db.sql`${id}::uuid`)} AS key` : [{ key: poolIdOf(id) }];
@@ -41,6 +43,8 @@ describe.skipIf(!url)('where the published questions of an order are', () => {
   afterAll(async () => {
     const ids = (await db.sql<Array<{ id: string }>>`SELECT id::text FROM questions WHERE category_id = ANY(${[OPEN, HIDDEN, COUNTRY]}::uuid[])`).map((r) => r.id);
     await db.sql`DELETE FROM room_pool WHERE fingerprint = ANY(${ids}::text[])`;
+    await db.sql`DELETE FROM daily_home_items WHERE question_id = ANY(${ids}::uuid[])`;
+    await db.sql`DELETE FROM harness.content_marks WHERE item_id = ANY(${ids}::text[])`;
     await db.sql`DELETE FROM harness.items WHERE brief_id = ${brief}`;
     await db.sql`DELETE FROM harness.briefs WHERE id = ${brief}`;
     await db.sql`DELETE FROM harness.content_events WHERE id = ${event}`;
@@ -58,17 +62,34 @@ describe.skipIf(!url)('where the published questions of an order are', () => {
     // A country's closed category is dealt to nobody, its copy in the pool or not.
     await item('live', COUNTRY, { pool: 'on' });
     await item('live', OPEN, { status: 'archived' });
+    const resting = await item('resting', OPEN);
+    // Dealt by the country's own daily games from a category that stays closed: only once the country is on and a person said "good".
+    const home = await item('live', COUNTRY);
+    const waits = await item('live', COUNTRY);
+    for (const id of [home, waits]) await db.sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('moneyDrop', 'ge', ${id}, 'moon', now())`;
+    await db.sql`UPDATE daily_challenge_configs SET is_active = true WHERE challenge_type = 'moneyDrop'`;
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('local-content.on', 'true', ''), ('local-content.market.ge.on', 'true', ''), ('local-content.places.money-drop', '2', '') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    await db.sql`INSERT INTO harness.content_marks (game, shelf, item_id, mark, title, member, member_id, text_seen) VALUES ('local-moneyDrop', 'home:ge', ${home}, 'good', 'moon', 'Ann', 'ann', harness.local_text_now(${home}::uuid))`;
     await item('rejected', OPEN);
     await item('verified', OPEN);
-    const where = { kickOff: 2, bank: 1, hidden: 2, off: 1 };
+    const where = { kickOff: 2, bank: 2, country: 1, hidden: 3, off: 1 };
     const order = (await harnessRepo.requests()).find((r) => r.id === brief)!;
-    expect([Number(order.live), Number(order.working), Number(order.dropped), placesOf(order)]).toEqual([6, 1, 1, where]);
+    expect([Number(order.live), Number(order.working), Number(order.dropped), placesOf(order)]).toEqual([9, 1, 1, where]);
     const planned = (await harnessRepo.contentEvents()).find((e) => e.id === event)!;
-    expect([Number(planned.live), placesOf(planned)]).toEqual([6, where]);
+    expect([Number(planned.live), placesOf(planned)]).toEqual([9, where]);
 
     const view = await madeToday.view({ page: 0 }, null);
     const of = (id: string) => view.items.find((i) => i.item.id === id)!;
-    expect([asked, bank, hidden].map((id) => [of(id).place, of(id).inKickOff])).toEqual([['kick_off', true], ['bank', false], ['hidden', false]]);
+    expect([asked, bank, hidden, home].map((id) => [of(id).place, of(id).inKickOff])).toEqual([['kick_off', true], ['bank', false], ['hidden', false], ['country', false]]);
+    // A resting one is listed by its own id, not its question's.
+    expect(view.items.find((i) => i.item.title.includes(resting))).toMatchObject({ place: 'bank' });
     expect(of(hidden).steps[4]!.says).toMatch(/category is hidden/);
+    // The daily game itself is off.
+    await db.sql`UPDATE daily_challenge_configs SET is_active = false WHERE challenge_type = 'moneyDrop'`;
+    expect(placesOf((await harnessRepo.requests()).find((r) => r.id === brief)!)).toEqual({ ...where, country: 0, hidden: 4 });
+    await db.sql`UPDATE daily_challenge_configs SET is_active = true WHERE challenge_type = 'moneyDrop'`;
+    // No slots for a country's own questions in that game: nobody gets it.
+    await db.sql`UPDATE harness.policies SET value = '0' WHERE key = 'local-content.places.money-drop'`;
+    expect(placesOf((await harnessRepo.requests()).find((r) => r.id === brief)!)).toEqual({ ...where, country: 0, hidden: 4 });
   });
 });

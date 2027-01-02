@@ -96,8 +96,8 @@ describe('ordering questions for a country', () => {
     expect(statusOf({ ...o, open: 0, made: 9, moving: 1 })).toBe('writing');
     expect(statusOf({ ...o, open: 0, made: 9 })).toBe('done');
     expect(statusOf({ ...o, open: 0, cancelled: 3 })).toBe('cancelled');
-    expect(orderView({ ...o, id: 'x', market: 'moon', game: 'quiz', topic: 'For players in Moonland: Zorb: the early years', category: null, wanted: 5, live: 3, out: 0, by: 'Tato', at: new Date(0), in_kick_off: 2, in_bank: 0, in_hidden: 1, not_published: 0 }))
-      .toMatchObject({ about: 'Zorb: the early years', category: 'A category that is gone', status: 'planned', live: 3, places: { kickOff: 2, bank: 0, hidden: 1, off: 0 }, at: '1970-01-01T00:00:00.000Z' });
+    expect(orderView({ ...o, id: 'x', market: 'moon', game: 'quiz', topic: 'For players in Moonland: Zorb: the early years', category: null, wanted: 5, live: 3, out: 0, by: 'Tato', at: new Date(0), in_kick_off: 2, in_bank: 0, in_country: 0, in_hidden: 1, not_published: 0 }))
+      .toMatchObject({ about: 'Zorb: the early years', category: 'A category that is gone', status: 'planned', live: 3, places: { kickOff: 2, bank: 0, country: 0, hidden: 1, off: 0 }, at: '1970-01-01T00:00:00.000Z' });
   });
 
   const c = (id: string, more = {}) => ({ id, name: `${id} club`, home: null, only: false, questions: 1, fits: true, ...more });

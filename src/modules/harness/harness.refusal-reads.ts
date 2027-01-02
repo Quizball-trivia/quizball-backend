@@ -40,9 +40,8 @@ export const makerFor = ({ reader, avoid }: { reader: 'first' | 'second'; avoid:
 
 export const refusalReads = {
   /** Takes new batches as far as there is room, and gives back what was read. The same batch twice is one. */
-  async exchange(body: RefusalReadsBody): Promise<{ on: boolean; room: number; rooms: Record<Maker, number>; taken: string[]; reads: RefusalRead[] }> {
-    return sql.begin(async (t: TransactionSql) => {
-      const tx = t as unknown as typeof sql;
+  async exchange(body: RefusalReadsBody, outer?: typeof sql): Promise<{ on: boolean; room: number; rooms: Record<Maker, number>; taken: string[]; reads: RefusalRead[] }> {
+    const work = async (tx: typeof sql) => {
       await tx`SELECT pg_advisory_xact_lock(hashtext('harness_refusal_reads'))`;
       const [rules] = await tx<Array<{ on: boolean; perDay: number }>>`
         SELECT coalesce((SELECT value = 'true'::jsonb FROM harness.policies WHERE key = 'refusals.on'), false) AS on,
@@ -68,7 +67,7 @@ export const refusalReads = {
         if (roomOf(maker) <= 0) continue;
         const [job] = await tx<Array<{ id: string }>>`
           INSERT INTO harness.jobs (kind, agent_slug, priority, max_attempts, input)
-          VALUES ('refusal_read', ${AGENT[maker]}, ${PRIORITY}, 2, ${tx.json({ items: batch.questions, avoid: batch.avoid } as never)}) RETURNING id`;
+          VALUES ('refusal_read', ${AGENT[maker]}, ${outer ? 9 : PRIORITY}, 2, ${tx.json({ items: batch.questions, avoid: batch.avoid } as never)}) RETURNING id`;
         await tx`INSERT INTO harness.refusal_reads (id, job_id) VALUES (${batch.id}, ${job!.id})`;
         taken.push(batch.id);
         left -= 1;
@@ -87,6 +86,7 @@ export const refusalReads = {
       const rooms = { claude: roomOf('claude'), gpt: roomOf('gpt') };
       // `room`: for a program that knows only one. It hands in the second readings first and stops at the first refusal, so it hears of Claude's room while there is any.
       return { on: rules!.on, room: rooms.claude || rooms.gpt, rooms, taken, reads: reads.map((r) => ({ ...r })) };
-    });
+    };
+    return outer ? work(outer) : sql.begin((t: TransactionSql) => work(t as unknown as typeof sql));
   },
 };

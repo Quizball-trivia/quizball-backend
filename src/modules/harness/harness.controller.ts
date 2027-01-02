@@ -300,6 +300,10 @@ export const harnessController = {
     res.json(await refusalReads.exchange(req.validated.body as RefusalReadsBody));
     },
   /** The same computer: the answers players say were right, to be judged with the refused ones; and which of them it has. */
+  async testerFacts(_req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json({ finds: await answerTester.factsForProof() });
+  },
   async reportedAnswers(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await playerReports.answers((req.validated.query as { limit: number }).limit));

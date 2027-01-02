@@ -5,6 +5,7 @@ import { sql } from '../../db/index.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { hqService } from '../hq/hq.service.js';
 import { ADDS, answerAdds, type Change } from './harness.answer-adds.js';
+import { recheckFinds } from './harness.answer-rechecks.js';
 import { TRIAL_GAMES } from './harness.answer-trial.games.js';
 import { trialToday, tryOn, type AnswerKind, type Trial, type TrialGame, type TrialQuestion } from './harness.answer-trial.js';
 
@@ -112,7 +113,7 @@ export function nextGames(games: readonly string[], last: ReadonlyMap<string, Da
 
 const hourInTbilisi = (now: Date) => (now.getUTCHours() + 4) % 24;
 const midnightInTbilisi = (now: Date) => new Date(Date.parse(`${trialToday(now)}T00:00:00+04:00`));
-const policy = async <T>(name: 'on' | 'add' | 'add_per_day', fallback: T): Promise<T> =>
+const policy = async <T>(name: 'on' | 'add' | 'add_per_day' | 'recheck', fallback: T): Promise<T> =>
   (await sql<Array<{ value: T }>>`SELECT value FROM harness.policies WHERE key = ${`answer_tester.${name}`}`)[0]?.value ?? fallback;
 const say = (db: Db, message: string, level: 'info' | 'warn' = 'info') => db`INSERT INTO harness.events (type, level, message) VALUES ('answer_tester', ${level}, ${message.slice(0, 1000)})`;
 const gameOf = (id: string): TrialGame | undefined => TRIAL_GAMES.find((g) => g.id === id);
@@ -309,7 +310,10 @@ async function put(find: Findable, means: string | null, by: string, model: stri
         if (!adding?.on) return 'Adding was switched off before its turn came.';
         if ((await addedSince(tx, midnightInTbilisi(new Date()))) >= perDay) return FULL;
       }
-      const [mine] = await tx`SELECT 1 FROM harness.answer_finds WHERE id = ${find.id} AND state = ${find.state} FOR UPDATE`;
+      const [mine] = await tx`SELECT 1 FROM harness.answer_finds WHERE id = ${find.id} AND state = ${find.state}
+        AND (${perDay === undefined} OR (CASE WHEN EXISTS (SELECT 1 FROM harness.policies WHERE key = 'answer_tester.recheck' AND value = 'true'::jsonb)
+          THEN recheck->>'result' = 'spelling' AND state_by IS NULL AND forms = ${find.forms}::text[] AND answer = ${find.answer} AND question_id = ${find.question_id}
+          ELSE recheck IS NULL END)) FOR UPDATE`;
       if (!mine) return 'Somebody decided it meanwhile.';
       const added = await answerAdds.write(tx, plan, 'add');
       if (!added) return nowhere(find.game);
@@ -358,9 +362,12 @@ async function putByItself(find: Findable, means: string | null, model: string):
 /** What did not fit into an earlier day, or came while the names were loading, goes in now, the oldest first. */
 async function addLeftOver(): Promise<void> {
   if (!(await policy('add', false))) return;
+  const independent = await policy('recheck', false);
+  if (independent && !(await policy('on', false))) return;
   const left = await sql<Array<Findable & { checked_by: string | null }>>`
-    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, h.checked_by FROM harness.answer_finds f LEFT JOIN harness.answer_hunts h ON h.id = f.hunt_id
-     WHERE f.state = 'waiting' AND f.cause = 'spelling' AND (f.note = ${FULL} OR (f.note = ${LOADING} AND f.created_at > now() - interval '14 days')) ORDER BY f.note = ${LOADING}, f.created_at, f.id LIMIT 100`;
+    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, coalesce(f.recheck->>'model', h.checked_by) AS checked_by FROM harness.answer_finds f LEFT JOIN harness.answer_hunts h ON h.id = f.hunt_id
+     WHERE f.state = 'waiting' AND f.cause = 'spelling' AND (CASE WHEN ${independent} THEN f.recheck->>'result' = 'spelling' AND f.state_by IS NULL ELSE f.recheck IS NULL END)
+       AND ((${independent} AND f.note = 'Both readers agree. Waiting for the spelling check.') OR f.note = ${FULL} OR (f.note = ${LOADING} AND f.created_at > now() - interval '14 days')) ORDER BY f.note = ${LOADING}, f.created_at, f.id LIMIT 100`;
   if (left.length === 0 || (await addedSince(sql, midnightInTbilisi(new Date()))) >= Number(await policy('add_per_day', 60))) return;
   for (const { checked_by, ...find } of left) {
     try {
@@ -401,7 +408,7 @@ async function afterCheck(hunt: Hunt): Promise<void> {
   if (saved.length === 0) return;
   let added = 0;
   const right = saved.filter((r) => r.verdict === 'right');
-  if (await policy('add', false)) {
+  if (await policy('add', false) && !(await policy('recheck', false))) {
     for (const find of right) {
       // A new answer is a fact, and one to a question with one answer or a full list says our question may be wrong: a person adds it.
       if (find.cause !== 'spelling') continue;
@@ -468,9 +475,20 @@ export const answerTester = {
         if (hunt.late) await fail(hunt, 'the server could not finish it');
       }
     }
+    if (hourInTbilisi(now) < HOURS.until && await policy('recheck', false)) {
+      await recheckFinds().catch((err: unknown) => logger.warn({ err }, 'Answer Tester: independent check could not finish'));
+    }
     await addLeftOver().catch((err: unknown) => logger.warn({ err }, 'Answer Tester: what was left over could not be added'));
     await sql`DELETE FROM harness.answer_hunts WHERE created_at < now() - make_interval(days => ${KEEP_DAYS})`;
     return start(now);
+  },
+
+  /** Candidates for verification only. No facts go straight to a game. */
+  async factsForProof() {
+    if (!(await policy('recheck', false)) || !(await policy('on', false))) return [];
+    return sql`SELECT id, game, question_id, question, day, answer, source, quote, cause
+      FROM harness.answer_finds WHERE state = 'waiting' AND state_by IS NULL AND proved AND cause <> 'spelling'
+        AND recheck->>'result' = 'proof' ORDER BY created_at, id LIMIT 1000`;
   },
 
   /** What HQ shows: what it does now, and the last two weeks per game. */

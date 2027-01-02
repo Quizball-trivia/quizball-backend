@@ -25,7 +25,7 @@ export const SAMPLE_EVERY = 10;
 /** Items a step looks at. */
 const PER_STEP = 60;
 
-export type RuleName = 'reader-right' | 'reader-wrong' | 'already-used' | 'counted' | 'not-recorded' | 'not-read' | 'closed-day' | 'nothing-to-check';
+export type RuleName = 'reader-right' | 'reader-wrong' | 'reader-unclear' | 'already-used' | 'counted' | 'not-recorded' | 'not-read' | 'closed-day' | 'nothing-to-check';
 /** Hours after which a handed-over answer the ledger never paired counts as one nobody could read (the ledger gives up after 18). */
 export const PAIR_HOURS = 48;
 /** A report with nothing to look at is closed after so many days without a new one: as not checked, never as the player being wrong. */
@@ -63,12 +63,15 @@ export interface OwnAnswer {
   exact: boolean;
   /** That man holds a claim in the same match from before this answer. */
   claimedBefore: boolean;
-  /** What the readers of refused answers said of it, once the ledger linked it (right / wrong / unsure), and why. */
+  /** What the readers of refused answers said of it, once the ledger linked it (right / wrong / unclear), and why. */
   verdict: string | null;
   reason: string | null;
   /** Handed to the readers PAIR_HOURS ago and never paired with a refusal of their record: nobody will read it. */
   lost: boolean;
 }
+/** What the readers settled: right, wrong, or nobody can say which man was meant. */
+const READ: ReadonlySet<string> = new Set(['right', 'wrong', 'unclear']);
+export const UNCLEAR = 'only a first name, or too unclear: nobody can say which footballer was meant';
 const REFUSED = (a: OwnAnswer) => a.outcome !== 'correct' && a.outcome !== 'pass';
 /** The game's own rule, proved by the match: that very man was placed earlier in it. */
 const usedBefore = (a: OwnAnswer) => a.outcome === 'already_used' && a.exact && a.claimedBefore;
@@ -90,11 +93,13 @@ export function readerEnd(reports: ReadonlyArray<{ cell: number; mine: readonly 
     if (square.length === 0) return r!.mine.some(REFUSED) ? null : { rule: 'not-recorded', reason: 'no answer of the reporter on this square is stored, so the game lost it' };
     const refused = square.filter(REFUSED);
     if (refused.length === 0) return { rule: 'counted', reason: 'the answer was accepted on this square' };
-    if (refused.some((a) => !usedBefore(a) && a.verdict !== 'right' && a.verdict !== 'wrong' && !a.lost)) return null;
+    if (refused.some((a) => !usedBefore(a) && !READ.has(a.verdict ?? '') && !a.lost)) return null;
     const right = refused.find((a) => a.verdict === 'right' && !usedBefore(a));
     if (right) return { rule: 'reader-right', reason: plainReason(right.reason) || 'the readers found the answer right, and it goes into the game\'s list' };
     // An answer nobody read may have been right: only a right one beats it, never a wrong one.
     if (refused.some((a) => !usedBefore(a) && a.lost && a.verdict !== 'wrong')) return { rule: 'not-read', reason: 'the readers found no record of this refusal to read, so nobody judged it' };
+    // Nobody can say which man was meant: the refusal was no mistake of ours, and the player was not wrong either.
+    if (refused.some((a) => a.verdict === 'unclear' && !usedBefore(a))) return { rule: 'reader-unclear', reason: UNCLEAR };
     const wrong = refused.find((a) => a.verdict === 'wrong' && !usedBefore(a));
     if (wrong) return { rule: 'reader-wrong', reason: plainReason(wrong.reason) || 'the readers found the answer wrong for this square' };
     return { rule: 'already-used', reason: 'that footballer was already placed earlier in the same match, and a footballer counts once' };
@@ -105,7 +110,7 @@ export function readerEnd(reports: ReadonlyArray<{ cell: number; mine: readonly 
 
 /** What a player may read of each end. */
 export const END_SAID: Partial<Record<RuleName, string>> = {
-  'reader-right': 'You were right', 'reader-wrong': 'Read and wrong', 'already-used': 'Already placed', counted: 'Your answer counted', 'not-recorded': 'Answer not recorded', 'not-read': 'Could not be read',
+  'reader-right': 'You were right', 'reader-wrong': 'Read and wrong', 'reader-unclear': 'Nobody can say which player', 'already-used': 'Already placed', counted: 'Your answer counted', 'not-recorded': 'Answer not recorded', 'not-read': 'Could not be read',
 };
 
 /** Pure: the day and part of a daily item of a game whose reuse can be looked up, when the day is over. */
@@ -160,7 +165,9 @@ async function ownAnswers(tx: Db, match: string, reporter: string, at: Date): Pr
              AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.answers.links' AND value = 'true'::jsonb) AS lost
       FROM football_grid_attempts a
       -- A verdict a person holds is none yet.
-      LEFT JOIN LATERAL (SELECT CASE WHEN f.state IN ('held', 'rejected') THEN NULL ELSE f.verdict END AS verdict, f.reason FROM game_reports x JOIN harness.refused_answers f ON f.id = x.refusal_pair_id
+      -- The readers' fixed word (owner) that nobody can say which man was meant is a verdict; a person's rejection is not.
+      LEFT JOIN LATERAL (SELECT CASE WHEN f.state = 'rejected' AND f.verdict = 'unsure' AND f.owner = 'unclear' AND f.state_by IS NULL THEN 'unclear'
+                                     WHEN f.state IN ('held', 'rejected') THEN NULL ELSE f.verdict END AS verdict, f.reason FROM game_reports x JOIN harness.refused_answers f ON f.id = x.refusal_pair_id
                           WHERE x.source_ref = ${ATTEMPT} || a.id::text
                              -- or the reporter's own "my answer was right" of that very answer, which took its place
                              OR x.kind = 'answer_right' AND x.user_id = a.actor_user_id AND x.context = a.match_id::text AND x.round = a.cell_index

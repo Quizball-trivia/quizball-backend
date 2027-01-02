@@ -4,7 +4,7 @@ import type { OwnAnswer } from '../../src/modules/harness/harness.report-rules.j
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []) }));
 const {
-  closedDay, closedSaid, dayForAll, georgianDay, isSample, needsWords, nothingSaid, nothingToCheck, onlyOf, PARKED, plainReason, readerEnd, sampleSaid,
+  closedDay, closedSaid, dayForAll, georgianDay, isSample, needsWords, nothingSaid, nothingToCheck, onlyOf, PARKED, plainReason, readerEnd, sampleSaid, UNCLEAR,
   CLOSED_DAY_CLASSES, NEEDS_WORDS_CLASSES, TTT_CLASSES,
 } = await import('../../src/modules/harness/harness.report-rules.js');
 
@@ -34,6 +34,15 @@ describe('a refused answer ends by what the game stored and what the readers sai
     expect(readerEnd([on(4, own({ verdict: 'wrong', reason: 'He never played for that club.' }))])).toEqual({ rule: 'reader-wrong', reason: 'He never played for that club.' });
     // One right of two refusals on the square: the player was right.
     expect(readerEnd([on(4, own({ verdict: 'wrong', reason: 'x.' }), own({ verdict: 'right', reason: 'y.' }))])?.rule).toBe('reader-right');
+  });
+  it('nobody can say which man was meant: it ends as unclear, never as wrong; a right one still wins, an unread one comes first', () => {
+    expect(readerEnd([on(4, own({ verdict: 'unclear', reason: 'Several men have this first name.' }))])).toEqual({ rule: 'reader-unclear', reason: UNCLEAR });
+    expect(readerEnd([on(4, own({ verdict: 'unclear' }), own({ verdict: 'wrong', reason: 'x.' }))])?.rule).toBe('reader-unclear');
+    expect(readerEnd([on(4, own({ verdict: 'unclear' }), own({ verdict: 'right', reason: 'y.' }))])?.rule).toBe('reader-right');
+    expect(readerEnd([on(4, own({ verdict: 'unclear' }), own({ lost: true }))])?.rule).toBe('not-read');
+    // One unclear and one not read yet: it waits.
+    expect(readerEnd([on(4, own({ verdict: 'unclear' }), own({}))])).toBeNull();
+    expect(closedSaid({ rule: 'reader-unclear', reason: UNCLEAR })).toMatch(/^Nobody can say which player: only a first name/);
   });
   it('already used ends by the match only when the name was read as that man exactly; otherwise it waits for the readers', () => {
     expect(readerEnd([on(4, own({ outcome: 'already_used', claimedBefore: true }))])?.rule).toBe('already-used');

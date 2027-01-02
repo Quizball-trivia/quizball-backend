@@ -613,7 +613,8 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
 
     it('is the one its players get it by, in the draw, in the stock and for guests; elsewhere it stays as it was', async () => {
       await world('careerPath');
-      const id = await ask('careerPath', 'known at home', { difficulty: 'hard' });
+      // For the country alone: one of the bank could come out of the world's own draw too, and there it is as hard as it was.
+      const id = await ask('careerPath', 'known at home', { difficulty: 'hard', visibility: 'local' });
       for (const market of ['ge', 'tr']) { await sql`INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) VALUES ('careerPath', ${market}, ${id}, 'Of Tarnwick', now())`; await word(id, 'careerPath', 'good', market); }
       await allOn(); await set('local-content.market.tr.on', true);
       await here(id, 'easy');

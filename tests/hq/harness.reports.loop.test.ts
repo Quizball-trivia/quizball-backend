@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import '../setup.js';
 
+vi.mock('../../src/modules/harness/harness.evidence.js', () => ({ inbox: async () => undefined }));
 vi.mock('../../src/modules/harness/harness.maker-costs.js', () => ({ makerCosts: { sample: async () => undefined, runDue: async () => undefined } }));
 
 const looked = vi.hoisted(() => vi.fn(async () => null));

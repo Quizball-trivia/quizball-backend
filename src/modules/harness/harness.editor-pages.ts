@@ -88,6 +88,13 @@ async function last(page: EditorPage, by: LocalDeskActor): Promise<LastDecision 
   return d && !d.undone ? { id: d.id, title: d.title, word: d.word, at: d.decided_at.toISOString(), changed: !(await untouched(sql, d)) } : null;
 }
 
+export async function waitingForEditors() {
+  const goal = await goalBoards.newCount();
+  const doubt = await doubtChecker.waitingCount(openDoubts());
+  const refused = await refusedAnswers.waitingCount(openRefused());
+  return { goal, doubt, refused };
+}
+
 export const editorPages = {
   /** What waits on each page an editor has; null for a page that is not theirs, or that cannot be counted now. */
   async waiting(rights: EditorRights, by: LocalDeskActor): Promise<Record<keyof EditorRights, number | null>> {

@@ -76,16 +76,23 @@ export const makerCosts = {
     }, 5000);
   },
 
-  page(board: { price: string; rows: Record<string, unknown>[] }) {
+  page(board: { price: string; rows: Record<string, unknown>[]; tables?: Record<string, Record<string, unknown>[]> }) {
     const text = (x: unknown) => String(x ?? '—').replaceAll('&', '&amp;').replaceAll('<', '&lt;');
-    const columns = Object.keys(board.rows[0] ?? {});
-    const rows = board.rows.map(row => '<tr>' + columns.map(k => '<td>' + text(row[k]) + '</td>').join('') + '</tr>');
+    const table = (items: Record<string, unknown>[]) => {
+      if (!items.length) return '<p>No observations.</p>';
+      const columns = Object.keys(items[0]!);
+      const rows = items.map(row => '<tr>' + columns.map(k => '<td>' + text(row[k]) + '</td>').join('') + '</tr>');
+      return `<table><thead><tr>${columns.map(k => '<th>'+text(k.replaceAll('_',' '))+'</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+    };
     return `<!doctype html><meta charset="utf-8"><title>HQ · Question costs</title>
       <style>body{font:15px system-ui;margin:2rem}table{border-collapse:collapse}th,td{padding:.5rem;text-align:right;border-bottom:1px solid #ddd}th{position:sticky;top:0;background:#eee}</style>
       <h1>Question costs</h1><p>Georgia days · ${text(board.price)}. A dash means unknown or no denominator.</p>
       <p>Daily runs and tokens divided by releases that day. Batches split equally. Refused share is a fraction of tokens.
       Account rows count observed clock hours with no usable account.</p>
-      <table><thead><tr>${columns.map(k => '<th>'+text(k.replaceAll('_',' '))+'</th>').join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
+      ${table(board.rows)}
+      <p>False includes alarms cleared with no recorded intervention. Waiting is the last sampled inbox.
+      Checks count only for the stored version before opening. No recorded check does not prove none occurred.</p>
+      ${Object.entries(board.tables ?? {}).map(([title, rows]) => '<h2>'+text(title)+'</h2>'+table(rows)).join('')}`;
   },
 
   async board() {

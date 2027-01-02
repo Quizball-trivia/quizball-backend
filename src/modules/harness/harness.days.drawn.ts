@@ -191,7 +191,8 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
   await bringForward(tx, game, def.table, today, added, { ...(maker?.unfit && { unfit: () => maker.unfit!(tx, today) }), ...(maker?.moved && { moved: (from: string, to: string) => maker.moved!(tx, from, to) }) });
   if (added.length) {
     const span = added.length === 1 ? added[0]! : `${added[0]} to ${added[added.length - 1]}`;
-    await tx`INSERT INTO harness.events (type, level, message) VALUES ('day_build', 'info', ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
+    await tx`INSERT INTO harness.events (type, level, data, message) VALUES ('day_build', 'info',
+      ${tx.json({ game, built: rows.filter(r => added.includes(r.day)).map(r => ({ day: r.day, version: String(r.contentVersion) })) })}, ${`${def.label}: HQ drew ${added.length} day${added.length === 1 ? '' : 's'} (${span}), asked by ${by}`.slice(0, 1000)})`;
   }
   return added;
 }

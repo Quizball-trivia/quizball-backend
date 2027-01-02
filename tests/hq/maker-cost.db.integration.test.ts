@@ -5,12 +5,12 @@ import '../setup.js';
 const url = process.env.AGENT_WORK_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436|55439)\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local test database required');
 const root = url ? postgres(url, { max: 1 }) : null!;
+afterAll(async () => { if (url) await root.end(); });
 let db: typeof root;
 vi.mock('../../src/db/index.js', () => ({ withStatementTimeout: (fn: (tx: typeof db) => unknown) => fn(db), get sql() { return db; } }));
 const { makerCosts } = await import('../../src/modules/harness/harness.maker-costs.js');
 
 describe.skipIf(!url)('nightly costs', () => {
-  afterAll(() => root.end());
   it('counts a planning call once, splits its cost, and keeps empty days and observed hours apart', async () => {
     await expect(root.begin(async tx => {
       db = tx as unknown as typeof root;
@@ -34,6 +34,33 @@ describe.skipIf(!url)('nightly costs', () => {
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-12')).toMatchObject({ hours_seen: 1, hours_without_account: 1 });
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-11')).toMatchObject({ hours_seen: null, hours_without_account: null, tokens_per_live: null });
       expect((await makerCosts.board()).price).toContain('list price, nothing is paid');
+      throw new Error('rollback');
+    })).rejects.toThrow('rollback');
+  });
+});
+
+describe.skipIf(!url)('proof on the cost page', () => {
+  it('never clears on a partial or older read, counts an unaided recovery and a retry separately', async () => {
+    const { observe, alarmHistory, people, scriptDays, inbox, markAlarm } = await import('../../src/modules/harness/harness.evidence.js');
+    await expect(root.begin(async tx => {
+      db = tx as unknown as typeof root;
+      const now = new Date();
+      const first = new Date(+now-10000);
+      await observe('hq', [{ key: 'a', stopped: new Date(+first-60_000).toISOString() }, { key: 'b', retried: true }], first);
+      await observe('hq', [], new Date(+now-5000), false);
+      await observe('hq', [], new Date(+now-8000));
+      expect((await alarmHistory()).filter(a => a.cleared_at)).toHaveLength(0);
+      await observe('hq', [], now);
+      const rows = await alarmHistory();
+      expect(rows.find(a => a.key === 'a')).toMatchObject({ false_alarm: true, minutes_to_notice: '1.0' });
+      const retry = rows.find(a => a.key === 'b')!;
+      expect(retry.false_alarm).toBe(false);
+      expect(await markAlarm({ day: retry.day, key: 'b', source: 'hq', action: 'false' })).toBe(true);
+      expect((await alarmHistory()).find(a => a.key === 'b')!.false_alarm).toBe(true);
+      await inbox();
+      await db`INSERT INTO harness.events(type,message,data) VALUES ('editor','x','{"action":"approve"}')`;
+      expect((await people()).find(p => p.kind === 'question')).toMatchObject({ pressed: 1, under_ten: true });
+      await scriptDays();
       throw new Error('rollback');
     })).rejects.toThrow('rollback');
   });

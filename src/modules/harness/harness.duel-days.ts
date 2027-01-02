@@ -52,37 +52,80 @@ export function inEveryLanguage(value: unknown): boolean {
   return Object.values(o).every(inEveryLanguage);
 }
 
-type Scorer = { name: Record<string, string>; photo?: string | null };
-const scorerOf = (goal: unknown) => (goal as { scorer?: Scorer } | null)?.scorer;
+type Names = Record<string, string>;
+const inLatin = (text: string | undefined) => text !== undefined && /\p{Script=Latin}/u.test(text);
 const idIn = (photo: string | null | undefined) => /players\/([0-9a-f-]{36})\./.exec(photo ?? '')?.[1];
+interface Goal { scorer: { name: Names; photo: string | null } }
+interface List { answers: Array<{ id: string; display: Names; aliases: string[] }> }
+/** A list is one of footballers or coaches when this share of its answers are names of footballers. Of clubs at most one in six is. */
+const PEOPLE = 0.3;
 
-/** Pure: a day's goals with a scorer's Georgian name in Georgian letters where it is known: days until January 2027 have it in Latin ones, and a day that was played is not changed. */
-export function inGeorgian(goals: unknown, known: ReadonlyMap<string, string>): unknown {
-  if (!Array.isArray(goals)) return goals;
-  return goals.map((goal: unknown) => {
-    const scorer = scorerOf(goal);
-    if (!scorer?.name || !scorerInLatin(scorer.name).includes('ka')) return goal;
-    const ka = known.get(scorer.name.en!) ?? known.get(idIn(scorer.photo) ?? '');
-    return ka ? { ...(goal as object), scorer: { ...scorer, name: { ...scorer.name, ka } } } : goal;
-  });
+/** What is known of names, by the English one or by the footballer's id. `ka`: the Georgian name. `people`: names of footballers. */
+export interface KnownNames { ka: ReadonlyMap<string, string>; people: ReadonlySet<string> }
+const NOBODY: KnownNames = { ka: new Map(), people: new Set() };
+
+/**
+ * Pure: a round with the footballers' Georgian names in Georgian letters, where they are known. What Minute had them in
+ * Latin ones until January 2027, Last Answer Standing until December 2026, and a day that was played is not changed.
+ * `here`: the copy there is already; a name mended there stays. Clubs keep their Latin names. Only what is shown changes:
+ * whatever a list accepted it still accepts.
+ */
+export function inGeorgian(game: DuelGameId, round: unknown, known: KnownNames, here?: unknown): unknown {
+  if (game === 'minuto') {
+    const { scorer } = round as Goal;
+    const ka = known.ka.get(scorer.name.en!) ?? known.ka.get(idIn(scorer.photo) ?? '');
+    return inLatin(scorer.name.ka) && ka ? { ...(round as Goal), scorer: { ...scorer, name: { ...scorer.name, ka } } } : round;
+  }
+  if (game !== 'ultimo') return round;
+  const { answers } = round as List;
+  const people = answers.filter((a) => known.people.has(a.display.en!)).length >= answers.length * PEOPLE;
+  const mended = new Map(((here as List | undefined)?.answers ?? []).filter((a) => !inLatin(a.display.ka)).map((a) => [`${a.id}:${a.display.en}`, a.display.ka!]));
+  const next = new Map<number, List['answers'][number]>();
+  for (const [i, { id: answer, display, aliases }] of answers.entries()) {
+    const ka = mended.get(`${answer}:${display.en}`) ?? (people ? known.ka.get(display.en!) : undefined);
+    if (!inLatin(display.ka) || !ka) continue;
+    const { ka: was, ...others } = display;
+    next.set(i, { id: answer, display: { ...display, ka }, aliases: [...Object.values(others), ...aliases].includes(was!) ? aliases : [...aliases, was!] });
+  }
+  if (next.size === 0) return round;
+  const withThese = (of: List, those: ReadonlyMap<number, List['answers'][number]>): List => ({ ...of, answers: of.answers.map((a, i) => those.get(i) ?? a) });
+  const all = withThese(round as List, next);
+  if (valid(game, all)) return all;
+  // Two footballers may have one name in Georgian: the second of them stays as he is there.
+  let out = round as List;
+  for (const one of next) {
+    const list = withThese(out, new Map([one]));
+    if (valid(game, list)) out = list;
+  }
+  return out;
 }
 
-/** Georgian names of these days' scorers, by the English name (from other goals, and from the copy there is already: a name mended there stays) and by the footballer's id (from the names of Tic Tac Toe). */
-async function georgianNames(tx: Db, days: readonly Day[]): Promise<Map<string, string>> {
-  const scorers = days.flatMap(({ content }) => (Array.isArray(content) ? content : []).flatMap((goal) => scorerOf(goal) ?? [])).filter((s) => s.name && scorerInLatin(s.name).includes('ka'));
-  if (scorers.length === 0) return new Map();
-  const names = [...new Set(scorers.map((s) => s.name.en!))];
-  const ids = [...new Set(scorers.flatMap((s) => idIn(s.photo) ?? []))];
-  const rows = await tx<Array<{ key: string; ka: string }>>`
-    WITH goals AS (
-      SELECT goal -> 'scorer' -> 'name' AS name FROM harness.minuto_candidates
-      UNION ALL SELECT payload -> 'scorer' -> 'name' FROM duel_pool WHERE game = 'minuto')
-    SELECT DISTINCT ON (key) key, ka FROM (
-      SELECT name ->> 'en' AS key, name ->> 'ka' AS ka FROM goals WHERE name ->> 'en' = ANY(${names}::text[])
-      UNION ALL SELECT football_player_id::text, name_ka FROM football_grid_judge_players
-       WHERE judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND football_player_id = ANY(${ids}::uuid[])) n
-     WHERE ka ~ '[ა-ჰ]' AND ka !~ '[A-Za-z]' ORDER BY key, ka`;
-  return new Map(rows.map((r) => [r.key, r.ka]));
+/** What is known of the names these days still show in Latin letters: from other rounds, and from the names of Tic Tac Toe. */
+async function knownNames(tx: Db, game: DuelGameId, days: readonly Day[]): Promise<KnownNames> {
+  if (game !== 'minuto' && game !== 'ultimo') return NOBODY;
+  const pace = pacer();
+  const rounds: unknown[] = [];
+  for (const round of days.flatMap(({ day, content, answers }) => roundsOfDay(game, day, content, answers))) {
+    await pace();
+    if (valid(game, round)) rounds.push(round);
+  }
+  const goals = game === 'minuto' ? (rounds as Goal[]).filter((g) => inLatin(g.scorer.name.ka)) : [];
+  const lists = game === 'ultimo' ? (rounds as List[]).filter((l) => l.answers.some((a) => inLatin(a.display.ka))) : [];
+  const names = [...new Set([...goals.map((g) => g.scorer.name.en!), ...lists.flatMap((l) => l.answers.map((a) => a.display.en!))])];
+  if (names.length === 0) return NOBODY;
+  const ids = [...new Set(goals.flatMap((g) => idIn(g.scorer.photo) ?? []))];
+  const ours = await tx<Array<{ id: string; en: string; ka: string | null }>>`
+    SELECT football_player_id::text AS id, name_en AS en, name_ka AS ka FROM football_grid_judge_players
+     WHERE judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND (name_en = ANY(${names}::text[]) OR football_player_id = ANY(${ids}::uuid[]))
+     ORDER BY rank_score NULLS FIRST`;
+  const shown = game === 'minuto'
+    ? tx`SELECT goal -> 'scorer' -> 'name' AS name FROM harness.minuto_candidates UNION ALL SELECT payload -> 'scorer' -> 'name' FROM duel_pool WHERE game = 'minuto'`
+    : tx`SELECT a -> 'display' AS name FROM (SELECT payload AS list FROM duel_pool WHERE game = 'ultimo' UNION ALL SELECT c FROM ultimo_days, jsonb_array_elements(categories) c) l, jsonb_array_elements(l.list -> 'answers') a`;
+  const elsewhere = await tx<Array<{ en: string; ka: string }>>`
+    SELECT name ->> 'en' AS en, name ->> 'ka' AS ka FROM (${shown}) s WHERE name ->> 'en' = ANY(${names}::text[]) AND name ->> 'ka' ~ '[ა-ჰ]' GROUP BY 1, 2 ORDER BY count(*), 2`;
+  // The later one counts: the better known of two namesakes, the name more rounds show, and a name shown before one from the list.
+  const georgian = [...ours.filter((r) => r.ka).flatMap((r) => [[r.id, r.ka!], ...(game === 'ultimo' ? [[r.en, r.ka!]] : [])]), ...elsewhere.map((r) => [r.en, r.ka])] as Array<[string, string]>;
+  return { ka: new Map(georgian.filter(([, ka]) => !inLatin(ka))), people: new Set(ours.map((r) => r.en)) };
 }
 
 /** What tells one round from another; a whole round has it, and so has the light part of one the pool is asked for. */
@@ -184,7 +227,7 @@ function withAdded(game: DuelGameId, fresh: PoolRow, here: unknown, before: Reco
 export interface There extends Asked { itemId: string }
 
 /** The rounds of these days, each with those that ask the same: of them, and of the ones that are there already. */
-export async function pastRounds(game: DuelGameId, days: readonly Day[], there: readonly There[], here: ReadonlyMap<string, unknown> = new Map()): Promise<PastRound[]> {
+export async function pastRounds(game: DuelGameId, days: readonly Day[], there: readonly There[], here: ReadonlyMap<string, unknown> = new Map(), names: KnownNames = NOBODY): Promise<PastRound[]> {
   const pace = pacer();
   const known = new KnownRounds(game);
   for (const row of there) {
@@ -201,8 +244,9 @@ export async function pastRounds(game: DuelGameId, days: readonly Day[], there: 
       const dayPart = `${day}:${i}`;
       const was = here.get(fresh.itemId);
       const own = Object.fromEntries(spellings(game, fresh.payload));
-      const row = was ? withAdded(game, fresh, was, before?.[fresh.itemId] ?? (same ? own : null)) : fresh;
-      out.push({ ...row, own, dayPart, lacks: !inEveryLanguage(row.payload) || (game === 'minuto' && scorerInLatin(scorerOf(row.payload)?.name ?? {}).length > 0), twins: known.like(row) });
+      const mended = valid(game, inGeorgian(game, fresh.payload, names, was)) ?? fresh;
+      const row = was ? withAdded(game, mended, was, before?.[fresh.itemId] ?? (same ? own : null)) : mended;
+      out.push({ ...row, own, dayPart, lacks: !inEveryLanguage(row.payload) || (game === 'minuto' && scorerInLatin((row.payload as Goal).scorer.name).length > 0), twins: known.like(row) });
       ids.add(row.itemId);
       known.add(row.itemId, row);
     }
@@ -228,10 +272,6 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
     loaded: { table: 'duel_pool', where: 'day_part IS NULL' },
   }, today, AT_ONCE);
   if (days.length === 0) return 0;
-  if (game === 'minuto') {
-    const known = await georgianNames(tx, days);
-    for (const d of days) d.content = inGeorgian(d.content, known);
-  }
   const taken = days.map((d) => d.day);
   const there = await tx.unsafe<There[]>(`
     SELECT p.item_id AS "itemId", p.fingerprint, ${LIGHT[game]} AS payload FROM duel_pool p
@@ -242,7 +282,7 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
     SELECT item_id AS at, payload FROM duel_pool WHERE game = ${game} AND split_part(day_part, ':', 1) = ANY(${taken}::text[]) ORDER BY item_id ${lock ? tx`FOR UPDATE` : tx``}`;
   const added = (rows: Array<{ at: string; payload: unknown }>) => JSON.stringify(rows.map((r) => [r.at, spellings(game, r.payload)]));
   const here = await stored(false);
-  const rounds = await pastRounds(game, days, there, new Map(here.map((r) => [r.at, r.payload])));
+  const rounds = await pastRounds(game, days, there, new Map(here.map((r) => [r.at, r.payload])), await knownNames(tx, game, days));
   const [before, after] = [await wordsOf(had), await wordsOf(rounds.map((r) => asStored(game, r)))];
   // A change nobody reads, as one more accepted spelling, leaves a round where it is. With other words it is a new one.
   const gone = had.filter((r) => !after.has(r.item_id)).map((r) => r.item_id);

@@ -558,6 +558,30 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
     const play = (day: string) => s()`WITH u AS (INSERT INTO users (nickname) VALUES ('doubt test') RETURNING id) INSERT INTO tenable_runs (user_id, day, content_version, state, closes_at) SELECT id, ${day}::date, 1, '{}', now() + interval '99 days' FROM u`;
     const stateOf = async (day: string) => (await checks()).find((c) => c.item_id.startsWith(day))!;
 
+    it('asks the two makers about a reported fact of a day, over or not, but never about a country\'s day', async () => {
+      const day = inDays(-3);
+      await topTen(day, 1, 'new-1');
+      await s()`DELETE FROM harness.doubt_checks`;
+      for (const item of [`${day}:0`, `${day}:de:0`]) {
+        await s()`INSERT INTO harness.report_items (game,shelf,item_id,state,kinds,first_at,last_at,decided_at) VALUES ('tenable','days',${item},'person','{question_wrong}',now(),now(),now())`;
+        await s()`INSERT INTO harness.report_complaints (game,shelf,item_id,report_id,class,route,english) VALUES ('tenable','days',${item},gen_random_uuid(),'fact_or_question_wrong','person','private words')`;
+      }
+      await set('reports.evidence', true);
+      await run(NOW);
+      const asked = await s()<J[]>`SELECT item_id, report_complaint_id IS NOT NULL AS reported FROM harness.doubt_checks`;
+      expect(asked).toEqual([{ item_id: `${day}:0`, reported: true }]);
+      expect(await jobs()).toHaveLength(1);
+      expect(JSON.stringify((await jobs())[0]!.input)).not.toContain('private words');
+      // Its day has begun long ago: both are asked all the same, and what they agree on closes the report.
+      await both(FINE, FINE);
+      await run(NOW); await run(NOW);
+      expect((await s()<J[]>`SELECT state FROM harness.doubt_checks WHERE item_id = ${`${day}:0`}`)[0]!.state).toBe('fine');
+      expect((await s()<J[]>`SELECT state FROM harness.report_items WHERE item_id = ${`${day}:0`}`)[0]!.state).toBe('fine');
+      const { FACT_DAYS } = await import('../../src/modules/harness/harness.report-evidence.js');
+      expect(FACT_DAYS).toContain('tenable');
+      for (const g of ['draft', 'football-race', 'codenames']) expect(FACT_DAYS).not.toContain(g);
+    });
+
     it('gives a Top 10 day another list, with its record in the same change, and puts the old one back exactly', async () => {
       const day = inDays(9);
       await topTen(day, 1, 'new-1');

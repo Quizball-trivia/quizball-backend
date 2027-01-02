@@ -41,6 +41,7 @@ import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
 import { wlSkyScore, type WlSkyAnswer } from '../weekend-league/wl-sky-shot.js';
 import { frozenUniverse, overlaysForStart, withUniverses } from '../wordgame-daily/wordgame-daily.shared.js';
+import { comingShowSky, isShowSkyId, openShowSky, type ShowSky } from './harness.show-longshot.js';
 import type { AnswerKind, Trial, TrialGame, TrialQuestion, TrialTitle } from './harness.answer-trial.js';
 
 // One entry per game where a player types an answer: which questions it has, and what its own judge says of a text. Each
@@ -506,15 +507,22 @@ interface ShowRow { id: string; kind: string; payload: Rec; evaluation: Rec; day
 const showRows = (where: ReturnType<typeof sql>, limit: number) => sql<ShowRow[]>`
   SELECT q.question_id AS id, q.kind, q.payload, q.evaluation, (t.qualifier_starts_at AT TIME ZONE 'Asia/Tbilisi')::date::text AS day
     FROM wl_questions q JOIN wl_tournaments t ON t.id = q.tournament_id
-   WHERE q.kind IN ('career_path', 'who_am_i', 'sky_shot') AND NOT t.is_test AND t.status NOT IN ('cancelled', 'voided') ${where}
+   WHERE q.kind IN ('career_path', 'who_am_i', 'sky_shot') AND (NOT t.is_test OR t.config ? 'host_email') AND t.status NOT IN ('cancelled', 'voided') ${where}
    ORDER BY t.qualifier_starts_at DESC NULLS LAST, q.game_index, q.round_index NULLS LAST, q.question_index, q.question_id LIMIT ${limit}`;
 const showTitle = (r: ShowRow) => (r.kind === 'sky_shot' ? words(r.payload.question) || words(r.payload.prompt) : words(r.evaluation.display_answer)) || r.kind;
+const asShowRow = (q: ShowSky): ShowRow => ({ ...q, kind: 'sky_shot' });
 const show: TrialGame = {
-  id: 'monday-show', name: 'Monday show', about: 'The typed questions of the Monday show: Sky Shot, Career Path and Who Am I. The newest shows first.', people: true,
-  list: async ({ q, limit }) => (await showRows(sql``, 300)).map((r) => ({ id: r.id, day: r.day, title: showTitle(r) })).filter((t) => has(q, t.title, t.day ?? '')).slice(0, limit),
+  id: 'monday-show', name: 'Monday show', about: 'The typed questions of the Monday show: Sky Shot, Career Path and Who Am I. The coming show first.', people: true, evening: true,
+  async list({ q, limit, from }) {
+    const coming = (await comingShowSky(from)).map(asShowRow);
+    // The Sky Shot questions of an event nobody has started are a copy of the stored pack's.
+    const rows = (await showRows(sql``, 300)).filter((r) => r.day !== null || r.kind !== 'sky_shot');
+    return [...coming, ...rows].map((r) => ({ id: r.id, day: r.day, title: showTitle(r) })).filter((t) => has(q, t.title, t.day ?? '')).slice(0, limit);
+  },
   async open(id) {
-    if (!UUID.test(id)) return null;
-    const [r] = await showRows(sql`AND q.question_id = ${id}`, 1);
+    const coming = isShowSkyId(id) ? await openShowSky(id) : null;
+    if (!coming && !UUID.test(id)) return null;
+    const [r] = coming ? [asShowRow(coming)] : await showRows(sql`AND q.question_id = ${id}`, 1);
     if (!r) return null;
     const head = { id, day: r.day, title: showTitle(r) };
     if (r.kind === 'sky_shot') {

@@ -88,7 +88,8 @@ export function answerNamed(list: CountdownList, text: string): number | null {
   if (!isRealGuess(text, list.answers.map((a) => a.accepted))) return null;
   let groups = groupsOf.get(list);
   if (!groups) groupsOf.set(list, (groups = list.answers.map((a, i) => ({ id: String(i), acceptedAnswers: a.accepted }))));
-  const id = readCountdown(text, groups, []);
+  // (A room sends no half-typed names: the player sent this one.)
+  const id = readCountdown(text, groups, [], undefined, true);
   return id === null ? null : Number(id);
 }
 

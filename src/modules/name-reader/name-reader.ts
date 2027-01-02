@@ -726,11 +726,19 @@ const slipsWithin = (cost: number): number => Math.min(4, Math.ceil(cost * 2));
 /** What a text of so many letters may cost. */
 const mostFor = (letters: number, entries = 0): number => (letters <= NAME_RULES.minForm ? 1 : letters * (entries > LONG_LIST ? 0.25 : 0.33));
 
+/** Whether `nearestListed` can read the text at all: asked before a list is made only for it. */
+export function mayBeNearest(given: string, names: FootballerNames): boolean {
+  const { length } = compact(normalizeAnswer(given));
+  return config.NAME_NEAREST_LISTED === 'on' && length >= 4 && length <= 24 && !!names.reads?.(given);
+}
+
 /**
  * Last of all on a question's own list: the one entry there the text is clearly nearest to. Not when it is somebody
- * else's name as typed, nor when somebody off the list people have heard of is nearer, or as near and as well known.
+ * else's name as typed, nor when somebody off the list people have heard of is nearer, or as near and as well known. `finished`: the start of a name
+ * is nobody's, at most its last letter may be missing.
  */
-export function nearestListed(list: NameList, given: string, names: FootballerNames | null, teams: readonly TeamNames[] = currentTeamNames(), everywhere: readonly TeamNames[] = currentTeamNames()): number | null {
+export function nearestListed(list: NameList, given: string, names: FootballerNames | null,
+  { teams = currentTeamNames(), everywhere = currentTeamNames(), finished = false }: { teams?: readonly TeamNames[]; everywhere?: readonly TeamNames[]; finished?: boolean } = {}): number | null {
   const typed = normalizeAnswer(given);
   const key = compact(typed);
   if (config.NAME_NEAREST_LISTED !== 'on' || list.entries.length < NAME_RULES.ownList || key.length < 4 || key.length > 24 || countryKeys().has(key)) return null;
@@ -739,8 +747,8 @@ export function nearestListed(list: NameList, given: string, names: FootballerNa
   if (!names?.rivals || !names.reads?.(given) || namesPending(names, given) || everywhere.some((team) => team.all(given).length > 0)) return null;
   if (list.index?.people !== people) list.index = finishIndex(indexSteps(list, people));
   if (list.entries.length > LONG_LIST && key.length < NAME_RULES.minForm) return null;
-  const near = nearestEntry(key, formsNear(list.index, scriptOf(given), key.length), mostFor(key.length, list.entries.length), list.entries.length > LONG_LIST ? 0.75 : 0.6, (words) => eachWordNear(names, typed, words));
-  if (!near) return null;
+  const near = nearestEntry(key, formsNear(list.index, scriptOf(given), key.length), mostFor(key.length, list.entries.length), finished ? Infinity : list.entries.length > LONG_LIST ? 0.75 : 0.6, (words) => eachWordNear(names, typed, words));
+  if (!near || (finished && key.length < near.form.length - 1)) return null;
   const meant = identity(names, given, list.entries[near.at]!);
   const fame = fameOf(names, meant);
   const notHim = (pid: string): boolean => !meant.has(pid);

@@ -14,6 +14,10 @@ export interface TeamNames {
   another(text: string, own: ReadonlySet<string>): boolean;
   /** The teams with a name or alias at most `limit` slips from this key (no spaces), with how well known each is. */
   near?(key: string, limit: number): Array<{ eid: string; distance: number; fame: number }>;
+  /** The teams with a name or alias that begins like this key and goes on. */
+  startingWith?(key: string): Array<{ eid: string; fame: number }>;
+  /** The teams with this word in their own name (no spaces, as in `near`). */
+  withWord?(word: string): Array<{ eid: string; fame: number }>;
   fame?(eid: string): number;
   /** All of a name some team goes by that is at least so well known, not one word of a longer one. */
   whole?(text: string, leastFame: number): boolean;

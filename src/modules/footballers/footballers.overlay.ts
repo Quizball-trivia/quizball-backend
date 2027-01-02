@@ -180,6 +180,7 @@ export function judgingUniverse(universe: Universe, russian: Universe | null, al
     surnamed: (text) => readerOf(text).surnamed(text),
     near: (text) => readerOf(text).near(text),
     rivals: (text, limit) => readerOf(text).rivals(text, limit),
+    startingWith: (text) => readerOf(text).startingWith(text),
     heard: (text) => readerOf(text).heard(text),
     firstNamed: (word) => readerOf(word).firstNamed(word),
   };

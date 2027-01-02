@@ -93,9 +93,10 @@ export function readerEnd(reports: ReadonlyArray<{ cell: number; mine: readonly 
     if (refused.some((a) => !usedBefore(a) && a.verdict !== 'right' && a.verdict !== 'wrong' && !a.lost)) return null;
     const right = refused.find((a) => a.verdict === 'right' && !usedBefore(a));
     if (right) return { rule: 'reader-right', reason: plainReason(right.reason) || 'the readers found the answer right, and it goes into the game\'s list' };
+    // An answer nobody read may have been right: only a right one beats it, never a wrong one.
+    if (refused.some((a) => !usedBefore(a) && a.lost && a.verdict !== 'wrong')) return { rule: 'not-read', reason: 'the readers found no record of this refusal to read, so nobody judged it' };
     const wrong = refused.find((a) => a.verdict === 'wrong' && !usedBefore(a));
     if (wrong) return { rule: 'reader-wrong', reason: plainReason(wrong.reason) || 'the readers found the answer wrong for this square' };
-    if (refused.some((a) => !usedBefore(a) && a.lost)) return { rule: 'not-read', reason: 'the readers found no record of this refusal to read, so nobody judged it' };
     return { rule: 'already-used', reason: 'that footballer was already placed earlier in the same match, and a footballer counts once' };
   });
   if (ends.some((e) => e === null) || new Set(ends.map((e) => e!.rule)).size > 1) return null;
@@ -154,14 +155,16 @@ async function ownAnswers(tx: Db, match: string, reporter: string, at: Date): Pr
     SELECT a.outcome, a.cell_index::int AS cell, ${tx.unsafe(exactly('a'))} AS exact,
            EXISTS (SELECT 1 FROM football_grid_claims c WHERE c.match_id = a.match_id AND c.football_player_id = ${tx.unsafe(manOf('a'))} AND c.created_at <= a.resolved_at) AS "claimedBefore",
            v.verdict, v.reason,
-           EXISTS (SELECT 1 FROM game_reports y WHERE y.source_ref = ${ATTEMPT} || a.id::text AND y.refusal_pair_id IS NULL AND y.created_at < now() - make_interval(hours => ${PAIR_HOURS})) AS lost
+           -- Fetched by the ledger PAIR_HOURS ago, while it sends its links, and still without a pair: an outage closes nothing.
+           EXISTS (SELECT 1 FROM game_reports y WHERE y.source_ref = ${ATTEMPT} || a.id::text AND y.refusal_pair_id IS NULL AND y.read_at < now() - make_interval(hours => ${PAIR_HOURS}))
+             AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.answers.links' AND value = 'true'::jsonb) AS lost
       FROM football_grid_attempts a
       -- A verdict a person holds is none yet.
-      LEFT JOIN LATERAL (SELECT CASE WHEN f.state = 'held' THEN NULL ELSE f.verdict END AS verdict, f.reason FROM game_reports x JOIN harness.refused_answers f ON f.id = x.refusal_pair_id
+      LEFT JOIN LATERAL (SELECT CASE WHEN f.state IN ('held', 'rejected') THEN NULL ELSE f.verdict END AS verdict, f.reason FROM game_reports x JOIN harness.refused_answers f ON f.id = x.refusal_pair_id
                           WHERE x.source_ref = ${ATTEMPT} || a.id::text
                              -- or the reporter's own "my answer was right" of that very answer, which took its place
                              OR x.kind = 'answer_right' AND x.user_id = a.actor_user_id AND x.context = a.match_id::text AND x.round = a.cell_index
-                                AND lower(x.typed) = lower(left(btrim(a.submitted_text), ${TYPED_MAX}))
+                                AND lower(x.typed) = lower(left(regexp_replace(btrim(a.submitted_text), '\\s+', ' ', 'g'), ${TYPED_MAX}))
                           ORDER BY x.created_at DESC LIMIT 1) v ON true
      WHERE a.match_id = ${match}::uuid AND a.actor_user_id = ${reporter}::uuid AND a.resolved_at <= ${at} ORDER BY a.resolved_at`;
 }
@@ -194,8 +197,9 @@ export async function toReaders(tx: Db): Promise<number> {
            ra.criterion_key || '|' || ca.criterion_key AS subject
       FROM harness.report_items i JOIN harness.report_complaints c ON c.game = i.game AND c.shelf = i.shelf AND c.item_id = i.item_id
       JOIN game_reports g ON g.id = c.report_id AND g.place = 'match' AND g.user_id IS NOT NULL AND g.context ~ '^[0-9a-f-]{36}$'
-      JOIN football_grid_matches m ON m.match_id = g.context::uuid AND m.board_id = split_part(i.item_id, ':', 1)::uuid
-      JOIN football_grid_attempts t ON t.match_id = m.match_id AND t.actor_user_id = g.user_id AND t.cell_index = split_part(i.item_id, ':', 2)::int AND t.resolved_at <= g.created_at
+      -- (Every cast behind its own test: the planner may join before it filters.)
+      JOIN football_grid_matches m ON m.match_id = CASE WHEN g.context ~ '^[0-9a-f-]{36}$' THEN g.context::uuid END AND m.board_id = CASE WHEN i.item_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:[0-8]$' THEN split_part(i.item_id, ':', 1)::uuid END
+      JOIN football_grid_attempts t ON t.match_id = m.match_id AND t.actor_user_id = g.user_id AND t.cell_index = CASE WHEN i.item_id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}:[0-8]$' THEN split_part(i.item_id, ':', 2)::int END AND t.resolved_at <= g.created_at
       LEFT JOIN football_grid_boards b ON b.id = m.board_id
       LEFT JOIN football_grid_criteria ra ON ra.id = b.row_criteria[t.cell_index / 3 + 1]
       LEFT JOIN football_grid_criteria ca ON ca.id = b.column_criteria[t.cell_index % 3 + 1]
@@ -204,7 +208,7 @@ export async function toReaders(tx: Db): Promise<number> {
        AND t.outcome IN ('wrong', 'ambiguous', 'already_used') AND nullif(btrim(t.submitted_text), '') IS NOT NULL
        AND NOT (${tx.unsafe(usedEarlier('t'))})
        AND NOT EXISTS (SELECT 1 FROM game_reports x WHERE x.source_ref = ${ATTEMPT} || t.id::text
-         OR x.kind = 'answer_right' AND x.user_id = t.actor_user_id AND x.context = t.match_id::text AND x.round = t.cell_index AND lower(x.typed) = lower(left(btrim(t.submitted_text), ${TYPED_MAX})))
+         OR x.kind = 'answer_right' AND x.user_id = t.actor_user_id AND x.context = t.match_id::text AND x.round = t.cell_index AND lower(x.typed) = lower(left(regexp_replace(btrim(t.submitted_text), '\\s+', ' ', 'g'), ${TYPED_MAX})))
      ORDER BY t.id LIMIT ${PER_STEP}`;
   let given = 0;
   for (const row of rows) {

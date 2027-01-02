@@ -164,13 +164,19 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     expect(await handed()).toHaveLength(1);
 
     // Paired by nobody within two days: it ends as not read, never as wrong.
+    // Not while the ledger has not fetched it, nor while it sends no links: an outage closes nothing.
     await db.sql`UPDATE game_reports SET created_at = now() - interval '3 days' WHERE source_ref LIKE 'attempt:%'`;
+    await db.sql`INSERT INTO harness.policies (key, value, note) VALUES ('reports.answers.links', 'false'::jsonb, 'test') ON CONFLICT (key) DO UPDATE SET value = 'false'::jsonb`;
+    expect(await step()).toMatchObject({ closed: 0 });
+    await db.sql`UPDATE game_reports SET read_at = now() - interval '3 days' WHERE source_ref LIKE 'attempt:%'`;
+    expect(await step()).toMatchObject({ closed: 0 });
+    await db.sql`UPDATE harness.policies SET value = 'true'::jsonb WHERE key = 'reports.answers.links'`;
     expect(await step()).toMatchObject({ closed: 1 });
     expect(await rowOf('football-grid', 'boards', `${board}:2`)).toMatchObject({ state: 'fine', decided_by: 'rule:not-read' });
     expect((await rowOf('football-grid', 'boards', `${board}:2`)).said).toMatch(/^Could not be read: /);
     await db.sql`UPDATE harness.report_items SET state = 'person', decided_by = NULL, decided_at = now() - interval '2 days' WHERE item_id = ${`${board}:2`}`;
     await db.sql`UPDATE harness.report_complaints SET closed_at = NULL, closed_by = NULL WHERE item_id = ${`${board}:2`}`;
-    await db.sql`UPDATE game_reports SET created_at = now() WHERE source_ref LIKE 'attempt:%'`;
+    await db.sql`UPDATE game_reports SET created_at = now(), read_at = NULL WHERE source_ref LIKE 'attempt:%'`;
     // A verdict a person holds closes nothing.
     await verdictFor(id, 'wrong', 'Held back.', 'held');
     expect(await step()).toMatchObject({ closed: 0 });

@@ -27,7 +27,9 @@ describe('a refused answer ends by what the game stored and what the readers sai
     expect(readerEnd([on(4, own({ verdict: 'unsure' }))])).toBeNull();
     // Never paired by the ledger within two days: nobody will read it, and it ends as not read, never as wrong.
     expect(readerEnd([on(4, own({ lost: true }))])?.rule).toBe('not-read');
-    expect(readerEnd([on(4, own({ lost: true }), own({ verdict: 'wrong', reason: 'x.' }))])?.rule).toBe('reader-wrong');
+    // One unread and one wrong: it may not end as wrong. Only a right one beats an unread one.
+    expect(readerEnd([on(4, own({ lost: true }), own({ verdict: 'wrong', reason: 'x.' }))])?.rule).toBe('not-read');
+    expect(readerEnd([on(4, own({ lost: true }), own({ verdict: 'right', reason: 'y.' }))])?.rule).toBe('reader-right');
     expect(readerEnd([on(4, own({ verdict: 'right', reason: 'He played for both. Source: a club page.' }))])).toEqual({ rule: 'reader-right', reason: 'He played for both.' });
     expect(readerEnd([on(4, own({ verdict: 'wrong', reason: 'He never played for that club.' }))])).toEqual({ rule: 'reader-wrong', reason: 'He never played for that club.' });
     // One right of two refusals on the square: the player was right.

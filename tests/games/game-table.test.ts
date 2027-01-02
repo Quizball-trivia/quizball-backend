@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { AGENT_AI, gameRows, type Duty, type DutyKey, type GameRow } from '../../src/modules/games/game-table.js';
-import { executableMigrationTables, hasCodeText, runFactsTests, type FactsTestRef } from './check-helpers.js';
+import { executableMigrationTables, hasCodeText, namesThere, runFactsTests, type FactsTestRef } from './check-helpers.js';
 
 const { newGameKeys } = await import('../../src/modules/games/new-games.js');
 const { ROOM_GAMES, ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
@@ -121,12 +121,33 @@ const aiOf = (agent: string): string | undefined => AGENT_AI[agent];
 
 type ReadFn = (file: string) => string | null;
 
-/** `file#text`: null when the text stands in non-comment code of that file. */
+/** A name, as one would write it to point at a function or a constant; anything else is a quoted piece of code. */
+const A_NAME = /^(?:export )?(?:async )?(?:function |const )?([A-Za-z_]\w*)\(?$/;
+/** So short a piece of code says nothing. */
+const LEAST_CODE = 12;
+
+/** `file#text`: null when the file has, outside its comments, the function or constant that is named, or the piece of code that is quoted. */
 function notIn(at: string, read?: ReadFn): string | null {
   const hash = at.indexOf('#');
   const [file, text] = hash >= 0 ? [at.slice(0, hash), at.slice(hash + 1)] : [at, ''];
-  return hasCodeText(file, text, read) ? null : `“${text}” is not in ${file}`;
+  if (!hasCodeText(file, text, read)) return `“${text}” is not in ${file}`;
+  const name = A_NAME.exec(text)?.[1];
+  if (name) return namesThere(file, name, read) ? null : `${file} has nothing called “${name}” that is declared, taken in or called`;
+  return text.length >= LEAST_CODE ? null : `“${text}” is too little code to mean anything`;
 }
+
+/**
+ * Duties nobody has to do, or a person does: no code can check that, so each is written down here as well. A new one fails until
+ * somebody adds it, and its reason stands in its row of the table.
+ */
+const EXCUSED = [
+  'auction.sense', 'auction.typed', 'closest-wins.typed', 'codenames.typed', 'connections.typed', 'daily-tic-tac-toe.stuck', 'draft.languages', 'draft.sense', 'draft.typed',
+  'football-treble.typed', 'guess-the-goal.stuck', 'guess-the-goal.typed', 'horserace.sense', 'horserace.typed', 'kick-off.typed', 'minesweeper.typed', 'monday-show.languages',
+  'monday-show.reports', 'monday-show.sense', 'money-drop.typed', 'name-chain.languages', 'name-chain.sense', 'odd-one-out.typed', 'party-quiz.typed', 'sky-shot.stuck',
+  'tic-tac-toe.refill', 'what-minute.typed',
+];
+const excused = (rows: readonly Row[]): string[] =>
+  rows.flatMap((r) => Object.entries(r.duties ?? {}).flatMap(([key, d]: [string, Duty]) => (d.by === 'nobody' || d.by === 'person' ? [`${r.key}.${key}`] : []))).sort();
 
 /** `file#title`: parses a test reference, or returns an error sentence if malformed. */
 function parseTestRef(ref: string): FactsTestRef | string {
@@ -285,6 +306,11 @@ describe('the table of games', () => {
     expect(gameRows().filter((r) => r.off).map((r) => r.key).sort()).toEqual([...OFF_ROWS].sort());
   });
 
+  it('lets nobody, or a person, stand for a duty only where it is written down here', () => {
+    expect(excused(gameRows())).toEqual(EXCUSED);
+    expect(excused([moonBall({ alarm: { by: 'nobody', because: 'it is small' } })])).toContain('moon-ball.alarm');
+  });
+
   it('counts everything that is played', () => {
     expect(gameRows().flatMap(uncounted)).toEqual([]);
     const row = moonBall();
@@ -353,6 +379,10 @@ describe('what it says about a game that was forgotten', () => {
     expect(fakePlace('// export function checkLanguages() {}')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('/* export function checkLanguages() {} */')).toContain('“checkLanguages” is not in src/fake.ts');
     expect(fakePlace('export function checkLanguages() {}')).toBe('');
+    expect(fakePlace('export const a = 1; log("checkLanguages");')).toContain('has nothing called “checkLanguages”');
+    for (const text of ['export', 'const', 'a = 1']) {
+      expect(troubles(moonBall({ languages: { by: 'place', at: `src/fake.ts#${text}` } }), OPEN, readWith('src/fake.ts', 'export const a = 1;'), EXECUTED_FACTS), text).toHaveLength(1);
+    }
 
     // Planted bypass tests executed live in Vitest with require-assertions.setup.ts
     const tmpFile = `tests/games/__planted_facts_${randomUUID().slice(0, 8)}.test.ts`;

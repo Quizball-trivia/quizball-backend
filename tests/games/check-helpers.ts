@@ -395,6 +395,19 @@ export function hasCodeText(file: string, text: string, read: (f: string) => str
   return source !== null && stripTsComments(source).includes(text);
 }
 
+const KEYWORDS = new Set(['async', 'await', 'catch', 'const', 'else', 'export', 'for', 'function', 'if', 'import', 'let', 'new', 'return', 'switch', 'typeof', 'var', 'while']);
+/** Whether the file declares, takes in or calls something called `name`: a function, a method, a constant or a type. */
+export function namesThere(file: string, name: string, read: (f: string) => string | null = defaultRead): boolean {
+  const source = read(file);
+  if (source === null || KEYWORDS.has(name)) return false;
+  return [
+    `\\b(?:const|let|class|interface|type)\\s+${name}\\b`,
+    `\\b${name}\\s*(?:<[^>]*>)?\\(`,
+    `\\.${name}\\b`,
+    `\\bimport\\s+(?:type\\s+)?\\{[^}]*\\b${name}\\b[^}]*\\}`,
+  ].some((form) => new RegExp(form).test(stripTsComments(source)));
+}
+
 // ── Live Vitest Runner for Facts Tests ──────────────────────────────────────
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

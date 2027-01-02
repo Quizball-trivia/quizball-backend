@@ -162,7 +162,7 @@ export const GAME_TABLE = {
     name: 'Monday show', ids: { hq: 'orshabatoba' },
     duties: {
       writer: maker('show'), facts: agents(['show-checker'], 'question-maker'), sense: person('approves the pack'), languages: notNeeded('it is played in Georgia only'), refill: maker('show'),
-      alarm: place("src/modules/harness/harness.output.ts#if (show) alarms.unshift"), page: listed, reports: notNeeded('a person leads it live and each question is asked once, so a report comes too late to change anything'), typed: open('G21'), undo: place('src/modules/harness/harness.show.ts#async swap'), stuck: place('src/modules/weekend-league/wl-orchestrator.ts#export'),
+      alarm: place("src/modules/harness/harness.output.ts#if (show) alarms.unshift"), page: listed, reports: notNeeded('a person leads it live and each question is asked once, so a report comes too late to change anything'), typed: open('G21'), undo: place('src/modules/harness/harness.show.ts#async swap'), stuck: place('src/modules/weekend-league/wl-orchestrator.ts#startWlOrchestrator'),
     },
   },
 

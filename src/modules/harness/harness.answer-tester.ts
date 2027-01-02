@@ -55,13 +55,14 @@ const named = (game: TrialGame) => ({ game: CONTENT_GAME[game.id] ?? game.id, na
 
 /** Pure: why a game that refused an answer did so; null when it took it, or asks for the full name as it should. */
 export function causeOf(kind: AnswerKind, answer: Trial, forms: ReadonlyArray<{ typed: string; said: Trial }>): { cause: Cause; forms: string[]; means: string | null } | null {
-  const no = (t: Trial) => t.verdict === 'refused' || t.verdict === 'no_data';
+  // What the live check would have to save is missing from our list, whether that check runs today or not.
+  const no = (t: Trial) => t.verdict === 'refused' || t.verdict === 'no_data' || t.unlisted === true;
   // Only of an answer the game takes itself: a surname it takes may be another man's.
   if (answer.verdict === 'accepted') {
     const out = forms.filter((f) => no(f.said)).map((f) => f.typed);
     return out.length ? { cause: 'spelling', forms: out, means: answer.means } : null;
   }
-  // "Not clear" is no refusal: the game asks for more, or would have it checked.
+  // "Not clear" is no refusal: the game asks for the full name.
   if (!no(answer)) return null;
   const cause: Cause = kind === 'one' ? 'other_answer' : kind === 'closed' ? 'not_on_list' : answer.verdict === 'no_data' ? 'no_data' : answer.means || answer.known ? 'missing' : 'unknown_name';
   return { cause, forms: [], means: answer.means };

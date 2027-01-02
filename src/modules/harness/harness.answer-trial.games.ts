@@ -266,6 +266,9 @@ const lastAnswer: TrialGame = {
 
 // ── Sky Shot ──
 
+/** Not on our list, and an AI would be asked while the player waits. For the Answer Tester that is a gap in the list, not an answer taken. */
+const LEFT_TO_THE_CHECK: Trial = { verdict: 'unclear', means: null, note: 'Not on the list. The live check would decide.', unlisted: true };
+
 type SkyDay = Awaited<ReturnType<typeof skyShotContent.get>> extends ReadonlyMap<string, infer D> ? D : never;
 type SkyItem = { prompt: SkyDay['prompts'][number]; matcher: SkyDay['matchers'][number] };
 const skyShot = stored<SkyItem, SkyDay>({
@@ -288,7 +291,7 @@ const skyShot = stored<SkyItem, SkyDay>({
         const live = checksEnabled();
         const slip = live ? null : matcher.find(typed);
         if (slip !== null) return listed(slip);
-        return live ? { verdict: 'unclear', means: null, note: 'Not on the list. The live check would decide.' } : plain(false, null, 'Not on the list, and the live check is off.');
+        return live ? LEFT_TO_THE_CHECK : plain(false, null, 'Not on the list, and the live check is off.');
       },
     };
   },
@@ -520,7 +523,7 @@ const show: TrialGame = {
         judge(typed) {
           const said = wlSkyScore(r.evaluation, typed);
           if (said.correct) return plain(true, answers[said.index!]?.n.en ?? null, `Worth ${said.points} points.`);
-          return open && checksEnabled() ? { verdict: 'unclear', means: null, note: 'Not on the list. The live check would decide.' } : plain(false, null, 'Not on the list.');
+          return open && checksEnabled() ? LEFT_TO_THE_CHECK : plain(false, null, 'Not on the list.');
         },
       };
     }

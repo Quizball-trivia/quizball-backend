@@ -277,7 +277,7 @@ describe.skipIf(!url)('HQ countries, from the database', () => {
     expect(briefs.map((b) => [b.difficulty, b.count, b.topic, b.jobs])).toEqual([['easy', 12, 'For players in Moonland: The first moon league', 1], ['hard', 6, 'For players in Moonland: The first moon league', 1], ['medium', 12, 'For players in Moonland: The first moon league', 1]]);
     await db.sql`INSERT INTO harness.contracts (mode, version, body) VALUES ('classic', 1, '{"moon":true}') ON CONFLICT DO NOTHING`;
     for (const stage of ['live', 'live', 'rejected', 'verified']) await db.sql`INSERT INTO harness.items (mode, contract_version, brief_id, difficulty, stage, payload) SELECT mode, contract_version, id, difficulty, ${stage}, '{}' FROM harness.briefs WHERE id = ${briefs[0]!.id}`;
-    expect((await countries.view('moon', 28)).orders).toEqual([{ ...order, made: 4, live: 2, out: 1, status: 'writing' }]);
+    expect((await countries.view('moon', 28)).orders).toEqual([{ ...order, made: 4, live: 2, places: { kickOff: 0, bank: 0, hidden: 0, off: 2 }, out: 1, status: 'writing' }]);
     expect((await countries.list(28)).countries[0]!.orders).toBe(1);
     await expect(countryOrders.cancel('mars', order.id, USER)).rejects.toMatchObject({ statusCode: 404 });
     expect(await countryOrders.cancel('moon', order.id, USER)).toMatchObject({ status: 'cancelled', made: 4 });

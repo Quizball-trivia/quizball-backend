@@ -5,6 +5,7 @@ import { MATCHMAKING_CATEGORY_EXCLUSIONS, MCQ_VALIDATION_CONDITIONS, RANKED_MIN_
 import { languagesOpen, openLanguages, sendAgain } from './harness.try-again.js';
 import { gptGap } from './harness.gpt-gap.js';
 import { notImportedItemSql } from './harness.import-origin.js';
+import { placeCounts, placeOfItem, type PlaceRow } from './harness.places.js';
 import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
 import { bankChange } from '../room/content-checks.js';
 import { officialReady } from '../room/games/shared-player/official.js';
@@ -310,12 +311,12 @@ export const harnessRepo = {
   },
 
   async requests(limit = 20) {
-    return sql<Array<{ id: string; category_id: string | null; difficulty: string; count: number; topic: string | null; deadline: string | null; requested_by: string | null; status: string; created_at: Date; live: string; working: string; dropped: string }>>`
+    return sql<Array<{ id: string; category_id: string | null; difficulty: string; count: number; topic: string | null; deadline: string | null; requested_by: string | null; status: string; created_at: Date; live: string; working: string; dropped: string } & PlaceRow>>`
       SELECT b.id, b.category_id, b.difficulty, b.count, b.topic, b.deadline::text AS deadline, b.requested_by, b.status, b.created_at,
-             count(i.id) FILTER (WHERE i.stage = 'live') AS live,
+             count(i.id) FILTER (WHERE i.stage IN ('live', 'resting')) AS live, ${placeCounts(sql)},
              count(i.id) FILTER (WHERE i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved')) AS working,
              count(i.id) FILTER (WHERE i.stage IN ('rejected', 'escalated', 'retired')) AS dropped
-        FROM harness.briefs b LEFT JOIN harness.items i ON i.brief_id = b.id
+        FROM harness.briefs b LEFT JOIN harness.items i ON i.brief_id = b.id LEFT JOIN ${placeOfItem(sql)} w ON true
        WHERE b.source = 'request' AND (b.status = 'open' OR b.created_at > now() - interval '14 days')
        GROUP BY b.id ORDER BY b.created_at DESC LIMIT ${limit}`;
   },
@@ -343,13 +344,15 @@ export const harnessRepo = {
 
   /** The orders of one country, or of all of them: the open ones and what was ordered in the last three months, the newest first. */
   async orders(market: string | null, orderId: string | null = null) {
-    return sql<Array<{ id: string; market: string | null; game: string; topic: string; category: string | null; wanted: number; briefs: number; open: number; cancelled: number; made: number; live: number; out: number; moving: number; by: string | null; at: Date }>>`
+    return sql<Array<{ id: string; market: string | null; game: string; topic: string; category: string | null; wanted: number; briefs: number; open: number; cancelled: number; made: number; live: number; out: number; moving: number; by: string | null; at: Date } & PlaceRow>>`
       SELECT b.order_id AS id, b.market, min(b.for_game) AS game, min(b.topic) AS topic, min(trim(coalesce(c.name ->> 'en', c.slug))) AS category, sum(b.count)::int AS wanted, count(*)::int AS briefs,
              (count(*) FILTER (WHERE b.status = 'open'))::int AS open, (count(*) FILTER (WHERE b.status = 'cancelled'))::int AS cancelled,
-             sum(i.made)::int AS made, sum(i.live)::int AS live, sum(i.out)::int AS out, sum(i.moving)::int AS moving, min(b.requested_by) AS by, min(b.created_at) AS at
+             sum(i.made)::int AS made, sum(i.live)::int AS live, sum(i.out)::int AS out, sum(i.moving)::int AS moving, min(b.requested_by) AS by,
+             sum(i.in_kick_off)::int AS in_kick_off, sum(i.in_bank)::int AS in_bank, sum(i.in_hidden)::int AS in_hidden, sum(i.not_published)::int AS not_published, min(b.created_at) AS at
         FROM harness.briefs b LEFT JOIN public.categories c ON c.id = b.category_id
         CROSS JOIN LATERAL (SELECT count(*) AS made, count(*) FILTER (WHERE stage IN ('live', 'resting')) AS live, count(*) FILTER (WHERE stage IN ('rejected', 'retired')) AS out,
-                                   count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving FROM harness.items WHERE brief_id = b.id) i
+                                   count(*) FILTER (WHERE stage NOT IN ('live', 'resting', 'rejected', 'retired')) AS moving, ${placeCounts(sql)}
+                              FROM harness.items i CROSS JOIN ${placeOfItem(sql)} w WHERE i.brief_id = b.id) i
        WHERE b.order_id IS NOT NULL AND (${market}::text IS NULL OR b.market = ${market}) AND (${orderId}::uuid IS NULL OR b.order_id = ${orderId})
          AND (${orderId}::uuid IS NOT NULL OR b.status = 'open' OR b.created_at > now() - interval '90 days')
        GROUP BY b.order_id, b.market ORDER BY at DESC, id LIMIT 200`;
@@ -440,14 +443,15 @@ export const harnessRepo = {
   // ── phase 2: events, new categories, Ask HQ ────────────────────────────────
 
   async contentEvents(limit = 20) {
-    return sql<Array<{ id: string; title: string; happens_on: string; notes: string; category_ids: string[]; per_category: number; difficulty: string; status: string; created_by: string | null; created_at: Date; market: string; live: string; working: string; dropped: string }>>`
+    return sql<Array<{ id: string; title: string; happens_on: string; notes: string; category_ids: string[]; per_category: number; difficulty: string; status: string; created_by: string | null; created_at: Date; market: string; live: string; working: string; dropped: string } & PlaceRow>>`
       SELECT e.id, e.title, e.happens_on::text AS happens_on, e.notes, e.category_ids, e.per_category, e.difficulty, e.status, e.created_by, e.created_at, e.market,
-             count(i.id) FILTER (WHERE i.stage = 'live') AS live,
+             count(i.id) FILTER (WHERE i.stage IN ('live', 'resting')) AS live, ${placeCounts(sql)},
              count(i.id) FILTER (WHERE i.stage IN ('draft', 'validated', 'verified', 'localized', 'approved')) AS working,
              count(i.id) FILTER (WHERE i.stage IN ('rejected', 'escalated', 'retired')) AS dropped
         FROM harness.content_events e
         LEFT JOIN harness.briefs b ON b.event_id = e.id
         LEFT JOIN harness.items i ON i.brief_id = b.id
+        LEFT JOIN ${placeOfItem(sql)} w ON true
        WHERE e.happens_on >= current_date - 7 OR e.created_at > now() - interval '14 days'
        GROUP BY e.id ORDER BY e.happens_on, e.created_at LIMIT ${limit}`;
   },

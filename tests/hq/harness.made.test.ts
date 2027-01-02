@@ -64,6 +64,9 @@ describe('the steps of a question', () => {
     expect(notInKickOff('waits')).toMatchObject({ state: 'waits', says: expect.stringContaining('It waits for its turn') });
     expect(notInKickOff('practice')).toMatchObject({ state: 'done', says: expect.stringContaining('practice games') });
     expect(notInKickOff(undefined)).toMatchObject({ state: 'done', says: expect.stringContaining('Kick Off does not ask it') });
+    // A hidden category reaches nobody, whatever Kick Off would say of the question.
+    expect(notInKickOff('waits', 'hidden')).toEqual({ state: 'done', says: 'Its category is hidden, so no game asks it until somebody puts the category live.' });
+    expect(notInKickOff(undefined, 'off').says).toMatch(/not published now/);
   });
   it('gives the reason by the rules of the daily check', () => {
     // The md5 of the second starts with 0: the quarter kept for practice.

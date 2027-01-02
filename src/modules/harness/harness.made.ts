@@ -5,7 +5,7 @@ import { ROOM_LOCALES } from '../room/room.types.js';
 import { ttlCache } from '../hq/hq.cache.js';
 import { boundedAll } from '../hq/hq.concurrency.js';
 import { gameKey, questionItem } from './harness.agent-outputs.js';
-import { poolIdOf, whyNotInKickOff, type KickOffWhy } from './harness.content-care.js';
+import { whyNotInKickOff, type KickOffWhy } from './harness.content-care.js';
 import { draftItem, endedBy, placeOf, STEP_AGENT, STEPS as TYPE_STEPS, type DraftRow, type Step } from './harness.daily-types.rules.js';
 import { agentsNow } from './harness.flow.js';
 import { GOAL_AGENT, GOAL_STEPS, goalItem, goalPlace, goalWord, type GoalLine, type GoalStep } from './harness.goal-boards.rules.js';
@@ -13,6 +13,7 @@ import { issueText, kickoffItem, roundItem, SHELF_PAGE, SHELVES, whyFailed, type
 import { GAMES, shownAs } from './harness.games.js';
 import { notImportedDraftSql, notImportedItemSql } from './harness.import-origin.js';
 import { contentMarks } from './harness.marks.js';
+import { placeSql, type Place } from './harness.places.js';
 
 // HQ → Content → Now and Questions: every question and puzzle HQ's agents wrote on a day (Georgia), how far each one is,
 // who worked on it and what they said. What a program draws without an agent is counted on the game's own page.
@@ -23,7 +24,7 @@ export type StepState = 'done' | 'now' | 'waits' | 'out' | 'next' | 'none';
 export const STEPS = ['write', 'quality', 'facts', 'languages', 'game'] as const;
 export type StepKey = (typeof STEPS)[number];
 export interface MadeStep { key: StepKey; state: StepState; /** The agent, by its name. */ who: string; /** The AI it ran on. */ model: string; at: string | null; says: string }
-export interface MadeItem { id: string; game: string; gameName: string; /** A question of the bank that Kick Off asks too. */ inKickOff: boolean; state: MadeState; at: string; shelf: ShelfKey | null; item: ShelfItem; steps: MadeStep[] }
+export interface MadeItem { id: string; game: string; gameName: string; /** A question of the bank that Kick Off asks too. */ inKickOff: boolean; /** Where a question of the bank is, once it is through. */ place?: Place; state: MadeState; at: string; shelf: ShelfKey | null; item: ShelfItem; steps: MadeStep[] }
 export interface MadeView {
   at: string;
   day: string;
@@ -351,7 +352,10 @@ const WHY_NOT: Readonly<Record<KickOffWhy, string>> = {
   full: 'Its category is full in Kick Off.',
 };
 /** Pure: a ready question of the bank that Kick Off does not ask. Only one that is in the queue waits. */
-export const notInKickOff = (why: KickOffWhy | undefined): Pick<MadeStep, 'state' | 'says'> => ({ state: why === 'waits' ? 'waits' : 'done', says: `The games that ask the whole bank have it. ${why ? WHY_NOT[why] : 'Kick Off does not ask it.'}` });
+export const notInKickOff = (why: KickOffWhy | undefined, place: Exclude<Place, 'kick_off'> = 'bank'): Pick<MadeStep, 'state' | 'says'> =>
+  place === 'hidden' ? { state: 'done', says: 'Its category is hidden, so no game asks it until somebody puts the category live.' }
+    : place === 'off' ? { state: 'done', says: 'It is not published now, so no game asks it.' }
+      : { state: why === 'waits' ? 'waits' : 'done', says: `It is in the question bank, for the games that ask the bank. ${why ? WHY_NOT[why] : 'Kick Off does not ask it.'}` };
 
 async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const { from, to } = bounds(query.day);
@@ -370,9 +374,9 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
   const parts = await boundedAll([() => bankItems(ids('bank'), jobs, names), () => roundItems(ids('round'), jobs, names), () => kickoffItems(ids('kickoff')), () => skyItems(ids('sky')), () => typesItems(ids('types'), names), () => goalItems(ids('goals'), names)], 2);
   const [bank, round, kickoff, sky, types, goals] = parts;
   const found = { bank, round, kickoff, sky, types, goals };
-  const live = [...bank.values()].filter((b) => b.item.live).map((b) => poolIdOf(b.item.id));
-  const inKickOff = new Set(live.length ? (await sql<Array<{ item_id: string }>>`SELECT item_id FROM room_pool WHERE game = 'zone_match' AND enabled AND item_id = ANY(${live}::text[])`).map((r) => r.item_id) : []);
-  const whyNot = await whyNotInKickOff([...bank.values()].filter((b) => b.item.live && !inKickOff.has(poolIdOf(b.item.id))).map((b) => b.item.id));
+  const live = [...bank.values()].filter((b) => b.item.live).map((b) => b.item.id);
+  const places = new Map(live.length ? (await sql<Array<{ id: string; place: Place }>>`SELECT x.id::text AS id, ${placeSql(sql, sql`x.id`)} AS place FROM unnest(${live}::uuid[]) AS x(id)`).map((r) => [r.id, r.place]) : []);
+  const whyNot = await whyNotInKickOff(live.filter((id) => places.get(id) === 'bank'));
   const key = (game: string) => gameKey(game) ?? game;
   // Marks keep the key of the bank (`game`); the name and the filter say what it was written for.
   const shown = (game: string) => shownAs(key(game));
@@ -392,9 +396,9 @@ async function read(query: MadeQuery & { day: string }): Promise<MadeView> {
     items: listed.flatMap((l) => {
       const x = found[l.source].get(l.id);
       if (!x) return [];
-      const inIt = l.source === 'bank' && inKickOff.has(poolIdOf(x.item.id));
-      const steps = l.source === 'bank' && l.state === 'live' && !inIt ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(whyNot.get(x.item.id)) } : s)) : x.steps;
-      return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: inIt, state: l.state, at: l.at.toISOString(), ...x, steps }];
+      const place = l.source === 'bank' && l.state === 'live' ? places.get(x.item.id) ?? 'off' : undefined;
+      const steps = place && place !== 'kick_off' ? x.steps.map((s) => (s.key === 'game' ? { ...s, ...notInKickOff(whyNot.get(x.item.id), place) } : s)) : x.steps;
+      return [{ id: `${l.source}:${l.id}`, game: key(l.game), gameName: gameName(l.game), inKickOff: place === 'kick_off', ...(place && { place }), state: l.state, at: l.at.toISOString(), ...x, steps }];
     }),
   };
 }

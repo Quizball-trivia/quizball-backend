@@ -99,6 +99,8 @@ export interface NameList {
   known?: { names: FootballerNames; byScript: Map<string, Map<string, number[]>> };
   /** The listed men's names in the spelling list by length, per script, for slips. */
   spelled?: { names: FootballerNames; byScript: Map<string, Map<number, Form[]>> };
+  /** For whose names `prepareSpellings` built everything. */
+  prepared?: FootballerNames;
   /** Who may be called what, per script, for a text listed only for a question (`calledSo`). */
   parts?: { names: FootballerNames; byScript: Map<string, Parts> };
   /** Of which teams it is a list, if of any, and per entry its names word by word. */
@@ -252,6 +254,25 @@ export async function prepareNames(list: NameList): Promise<void> {
   if (!namesReady(list)) list.index = index;
 }
 
+/** One text in each alphabet names are typed in. */
+const SCRIPTS = ['a', 'а', 'α', 'ა', 'ا'];
+const spellingsBeingRead = new WeakMap<NameList, { names: FootballerNames; work: Promise<void> }>();
+/** Whom the release takes each entry for, and his listed spellings, in every alphabet, built already for these footballers. */
+export const spellingsReady = (list: NameList, names: FootballerNames): boolean => namesReady(list) && list.prepared === names;
+/** Builds that with pauses, once for everybody who asks at the same time. */
+export function prepareSpellings(list: NameList, names: FootballerNames): Promise<void> {
+  if (spellingsReady(list, names)) return Promise.resolve();
+  const reading = spellingsBeingRead.get(list);
+  if (reading?.names === names) return reading.work;
+  const work = (async () => {
+    await prepareNames(list);
+    for (const text of SCRIPTS) await (names.spellingsOf ? loadIndex(spelledSteps(list, names, text)) : loadIndex(listedSteps(list, names, text)));
+    list.prepared = names;
+  })().finally(() => { if (spellingsBeingRead.get(list)?.work === work) spellingsBeingRead.delete(list); });
+  spellingsBeingRead.set(list, { names, work });
+  return work;
+}
+
 /** A first name and more, not a surname with its particle. */
 const isLong = (name: string): boolean => {
   const words = normalizeAnswer(name).split(' ');
@@ -369,13 +390,15 @@ const opensName = (words: string, entry: NameEntry): boolean => {
 };
 
 /** Which entries each footballer is, for a text in this script. */
-function listedAs(list: NameList, names: FootballerNames, text: string): Map<string, number[]> {
+const listedAs = (list: NameList, names: FootballerNames, text: string): Map<string, number[]> => finishIndex(listedSteps(list, names, text));
+function* listedSteps(list: NameList, names: FootballerNames, text: string): Generator<void, Map<string, number[]>> {
   if (list.known?.names !== names) list.known = { names, byScript: new Map() };
   const script = scriptOf(text);
   const known = list.known.byScript.get(script);
   if (known) return known;
   const entries = new Map<string, number[]>();
   for (const [i, entry] of list.entries.entries()) {
+    if (i > 0 && i % ENTRIES_A_STEP === 0) yield;
     const meant = [...identity(names, text, entry)];
     const best = fameOf(names, meant);
     // Listed by a surname alone, he is only the man it makes everybody think of; two men of one name of several words are both him.
@@ -385,7 +408,8 @@ function listedAs(list: NameList, names: FootballerNames, text: string): Map<str
     if (clear) for (const pid of meant) if (sure || fameOf(names, [pid]) === best) put(entries, pid, i);
   }
   // Russian and Arabic names may be loaded later.
-  if (entries.size > 0) list.known.byScript.set(script, entries);
+  // (Other footballers may have come meanwhile, in a pause.)
+  if (entries.size > 0 && list.known?.names === names) list.known.byScript.set(script, entries);
   return entries;
 }
 
@@ -419,13 +443,16 @@ function bySpelling(list: NameList, names: FootballerNames, text: string): numbe
 }
 
 /** Every way the listed men are written in the spelling list, in the script of the text. */
-function spelledForms(list: NameList, names: FootballerNames, text: string): Map<number, Form[]> {
+const spelledForms = (list: NameList, names: FootballerNames, text: string): Map<number, Form[]> => finishIndex(spelledSteps(list, names, text));
+function* spelledSteps(list: NameList, names: FootballerNames, text: string): Generator<void, Map<number, Form[]>> {
   if (list.spelled?.names !== names) list.spelled = { names, byScript: new Map() };
   const script = scriptOf(text);
   const held = list.spelled.byScript.get(script);
   if (held) return held;
   const forms: Forms = new Map();
-  for (const [pid, who] of listedAs(list, names, text)) {
+  let read = 0;
+  for (const [pid, who] of yield* listedSteps(list, names, text)) {
+    if (++read % ENTRIES_A_STEP === 0) yield;
     for (const spelling of names.spellingsOf!(pid)) if (scriptOf(spelling) === script) for (const i of who) addForm(forms, normalizeAnswer(spelling), i);
   }
   const byLength = new Map<number, Form[]>();
@@ -434,7 +461,8 @@ function spelledForms(list: NameList, names: FootballerNames, text: string): Map
     if (same) same.push(form);
     else byLength.set(form.key.length, [form]);
   }
-  if (forms.size > 0) list.spelled.byScript.set(script, byLength);
+  // Nobody listed is spelt in this script: kept too, or every text would read the whole list again. Not while the names of the script may still come (see listedSteps).
+  if ((forms.size > 0 || list.known?.byScript.has(script)) && list.spelled?.names === names) list.spelled.byScript.set(script, byLength);
   return byLength;
 }
 
@@ -1138,6 +1166,11 @@ function readAsTyped(list: NameList, input: string, names: FootballerNames | nul
     const nearer = heard.some((man) => !meant.has(man.pid) && !forms.has(man.form) && fameOf(names, [man.pid]) >= least
       && (man.distance < mineAt || (man.distance === mineAt && (careful || fameOf(names, [man.pid]) >= star))));
     if (nearer) return { kind: 'other' };
+    // A name without its first letter is a slip too, and `near` forgives none there: whoever is known and as near that way counts
+    // ("Aranbt" is "Taaranbt" without its T and with two letters swapped, as near as "Amranbat").
+    const known = Math.max(NAME_RULES.wellKnown, fameOf(names, meant) / 2);
+    if (careful && single && names.rivals?.(typed, mineAt).some((man) => !meant.has(man.pid) && !forms.has(man.form) && man.form[0] !== key[0]
+      && boundedTypoDistance(key, man.form.slice(1), mineAt - 1) < mineAt && fameOf(names, [man.pid]) >= known)) return { kind: 'other' };
     // Nor in other letters when it is just how somebody else's name sounds, and not his.
     const spoken = sound ? names.heard?.(typed).filter((man) => man.whole && man.cost === 0) ?? [] : [];
     if (spoken.some((man) => !meant.has(man.pid) && fameOf(names, [man.pid]) >= least) && !spoken.some((man) => meant.has(man.pid))) return { kind: 'other' };

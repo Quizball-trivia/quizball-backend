@@ -233,10 +233,14 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   const known = await deps.store.get(prompt.id, key);
   const sure = knownVerdict(prompt, matcher, typed, known);
   if (sure?.fits) return sure;
-  // Before what a model once said of it, never over what a person in HQ decided.
-  if (known?.pending !== false && asksWhichClub(prompt, matcher, typed)) return 'which';
   const left = () => opts.waitMs - (Date.now() - started);
   const mayAsk = left() >= MIN_ASK_MS && deps.enabled();
+  // Before what a model once said of it, never over what a person in HQ decided. It uses up one of the player's checks, as
+  // asking a model would: what it tells of the list is told four times a question at most.
+  if (mayAsk && known?.pending !== false && asksWhichClub(prompt, matcher, typed)) {
+    opts.admitted?.();
+    return 'which';
+  }
   if (known) {
     if (!mayAsk || !isDoubt(prompt, known)) return storedVerdict(prompt, matcher, known);
     opts.admitted?.();

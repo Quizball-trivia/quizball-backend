@@ -87,7 +87,7 @@ const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v &&
 const printOf = (part: string, content: unknown) => createHash('sha256').update(JSON.stringify([part, sorted(content)])).digest('hex').slice(0, 32);
 const isBad = (s: Said) => s.verdict === 'weak' || !!s.doubt;
 const byCode = (faults: readonly string[]): Said => ({ id: '', verdict: faults.length ? 'weak' : 'good', reasons: [], right: null, doubt: '', why: faults.length ? `Found by code: ${faults.join('; ')}` : 'Checked by code' });
-const makerOfModel = (model: string | undefined | null): 'claude' | 'gpt' | null => (model?.startsWith('claude-') ? 'claude' : model?.startsWith('gpt-') ? 'gpt' : null);
+export const makerOfModel = (model: string | undefined | null): 'claude' | 'gpt' | null => (model?.startsWith('claude-') ? 'claude' : model?.startsWith('gpt-') ? 'gpt' : null);
 /** Pure: two known makers, and not the same. */
 export const independent = (a: string | undefined | null, b: string | undefined | null): boolean => { const [x, y] = [makerOfModel(a), makerOfModel(b)]; return !!x && !!y && x !== y; };
 
@@ -596,6 +596,7 @@ export const dayReaders = {
 const says = (who: string, s: Said) => `${who}: ${s.verdict}.${s.why ? ` ${s.why}` : ''}`;
 /** What was said of the parts of one stored day, by the place of each in the day, in words for people. */
 export async function readerNotes(game: string, day: string): Promise<Map<number, string>> {
+  if (game === 'grid-daily') return (await import('./harness.grid-judge.js')).boardNotes(day);
   if (!READ_GAMES.includes(game as ReadGame)) return new Map();
   const { table } = DRAWN_GAMES[game as ReadGame];
   const [row] = await sql.unsafe<Array<{ state: State | null; parts: Part[] | null; note: string | null; replace: boolean }>>(

@@ -8,6 +8,8 @@ import { buildUniverse } from '../../src/modules/footballers/footballers.univers
 import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
 import { applyCommand, INTRO_MS, startMatch, tick, type Darts501Content } from '../../src/modules/room/games/darts501/darts501.engine.js';
 import { darts501RoomEngine } from '../../src/modules/room/games/darts501/darts501.room.js';
+import { darts501DailyContent } from '../../src/modules/darts501-daily/darts501-daily.service.js';
+import { TRIAL_GAMES } from '../../src/modules/harness/harness.answer-trial.games.js';
 import { boardPrepared, buildDirectory, prepareBoardFully, teamNamesOf } from '../../src/modules/tenable/tenable.identify.js';
 import { boardFor, category, coverage, directory, PLAYERS } from '../darts501/fixture.js';
 
@@ -63,6 +65,17 @@ describe('a Darts room reads a badly misspelt name against its category, as the 
     expect(darts501RoomEngine.refusal!(over, content, 0, 'Bnadle')).not.toBeNull();
     await read(content);
     expect(darts501RoomEngine.refusal!(over, content, 0, 'Bnadle')).toBeNull();
+  });
+  it('and the Answer Tester says of it what the room says', async () => {
+    vi.spyOn(tenableDirectories, 'get').mockResolvedValue(directory);
+    vi.spyOn(darts501Coverage, 'get').mockResolvedValue(coverage);
+    const ask = async (id: string) => {
+      vi.spyOn(darts501DailyContent, 'get').mockResolvedValue(new Map([['2030-01-05', { day: '2030-01-05', category: category(id, 'easy') }]]) as never);
+      return (await TRIAL_GAMES.find((game) => game.id === 'darts')!.open('2030-01-05:0'))!.judge('Bnadle');
+    };
+    expect(await ask('tried')).toMatchObject({ verdict: 'accepted', means: PLAYERS[0]![0] });
+    config.NAME_NEAREST_LISTED = 'off';
+    expect((await ask('tried-off')).verdict).toBe('refused');
   });
   describe('dealing', () => {
     // A category that may be dealt has 40 numbers a dart can score.

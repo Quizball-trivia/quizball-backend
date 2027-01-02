@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import postgres from 'postgres';
 import '../setup.js';
 
@@ -449,6 +449,85 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
       await db.sql`INSERT INTO sky_shot_judgements (question_id, key, typed, fits, name, model, review) VALUES (${id}, 'valee', 'Valee', false, 'Vale', 'a model', 'confirmed')`;
       expect(await add(coming, { answer: 'Vale', forms: [], means: null })).toBeNull();
     } finally { await clear(); }
+  });
+
+  describe('a new answer of a coming Longshot', () => {
+    const id = 'pebble-towns';
+    const coming = new Date(Date.now() + 5 * 86_400_000).toISOString().slice(0, 10);
+    const taken = async () => (await db.sql<Array<{ typed: string; name: string; source_url: string | null }>>`SELECT typed, name, source_url FROM sky_shot_judgements WHERE question_id = ${id} AND fits ORDER BY typed COLLATE "C"`).map((r) => [r.typed, r.name, r.source_url]);
+    const clear = async () => { await db.sql`DELETE FROM sky_shot_judgements WHERE question_id = ${id}`; await db.sql`DELETE FROM sky_shot_days WHERE day = ${coming}`; await db.sql`DELETE FROM harness.refusal_reads`; await db.sql`DELETE FROM harness.jobs WHERE kind = 'refusal_read'`; };
+    const list = (at: string, title: string, answers: string[]) => ({ id: at, day: null, title, kind: 'closed', ask: title, total: answers.length, answers, judge: (t: string) => (answers.includes(t) ? yes(t) : no()) });
+    const lists = { l1: list('l1', 'Moons of Mars', ['Dru', 'Pell']), l2: list('l2', 'Moons in a song', ['Pell', 'Ool']) } as Record<string, ReturnType<typeof list>>;
+    const games = (full = true) => [
+      { id: 'sky-shot', name: 'Moon Shot', about: 'Towns.', people: false, list: async () => [], open: async () => ({ id: `${coming}:0`, day: coming, title: 'Name a pebble town', kind: 'many', ask: 'Name a pebble town', total: 1, answers: ['Mossford'], judge: async (t: string) => ((await taken()).some(([typed]) => typed === t) ? yes('Oddmere') : { verdict: 'unclear', means: null, note: '', unlisted: true }) }) },
+      { id: 'last-answer', name: 'Last Moon', about: 'Full lists.', people: false, list: async () => (full ? Object.values(lists).map(({ id: at, title }) => ({ id: at, day: null, title })) : []), open: async (at: string) => lists[at] ?? null },
+    ];
+    beforeEach(async () => {
+      const { skyShotContent } = await import('../../src/modules/sky-shot/sky-shot.service.js');
+      const { buildMatcher } = await import('../../src/modules/sky-shot/sky-shot.match.js');
+      const answers = [{ id: 'a1', name: { en: 'Mossford' }, tier: 1 }];
+      vi.spyOn(skyShotContent, 'get').mockResolvedValue(new Map([[coming, { prompts: [{ id, open: true, answers }], matchers: [buildMatcher(answers, false)] }]]) as never);
+      await clear();
+      await db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES (${coming}, 905, 1, ${db.sql.json({ prompts: [] })})`;
+      await rule('recheck', true); await rule('facts', true);
+      await db.sql`UPDATE harness.policies SET value = 'true' WHERE key = 'refusals.on'`;
+      await db.sql`UPDATE harness.policies SET value = '100' WHERE key = 'refusals.per_day'`;
+      trial.games = games();
+      const [hunt] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.answer_hunts (game, step, questions, answers, answered_by, checked_by, finished_at) VALUES ('sky-shot', 'done', '[]', ${db.sql.json([{ n: 1, answer: 'Oddmere', forms: ['Odmere town', 'ოდმერე', 'Wrongford'], page: null }])}, 'claude-one', 'claude-two', now()) RETURNING id`;
+      await db.sql`INSERT INTO harness.answer_finds (hunt_id, game, question_id, question, day, answer, cause, verdict, proved, source, quote, state)
+        VALUES (${hunt!.id}, 'sky-shot', ${`${coming}:0`}, 'Name a pebble town', ${coming}, 'Oddmere', 'unknown_name', 'right', true, 'https://moon.example/oddmere', 'Oddmere is a pebble town.', 'waiting')`;
+    });
+    afterEach(async () => { await clear(); await rule('facts', false); });
+    /** The other maker reads the batch. `says` of each text; the planted one is the answer of another list. */
+    const read = async (says: Record<string, { fits: string; who?: string }> = {}) => {
+      const [job] = await db.sql`SELECT id, input FROM harness.jobs WHERE kind = 'refusal_read' AND priority = 9`;
+      const items = job!.input.items as Array<{ ask: string; expected?: string; answers: Array<{ typed: string; id: string }> }>;
+      const votes = items.flatMap((q) => q.answers.map(({ id: at, typed }) => ({ id: at, text: 'clear', who: typed, fits: q.expected ? (typed === q.expected ? 'yes' : 'no') : lists.l1!.ask === q.ask || lists.l2!.ask === q.ask ? 'no' : 'yes', ...says[typed] })));
+      await db.sql`UPDATE harness.refusal_reads SET answers = ${db.sql.json(votes)}, model = 'gpt-test', answered_at = now() WHERE job_id = ${job!.id}`;
+      await answerTester.runDue(NOW);
+      return items;
+    };
+    const agreed = { 'ოდმერე': { fits: 'yes', who: 'Oddmere' }, 'Odmere town': { fits: 'yes', who: 'Oddmere' }, Wrongford: { fits: 'yes', who: 'Wrongford' } };
+
+    it('goes in by itself with the spellings both makers know, its page beside it, and can be taken out', async () => {
+      await answerTester.runDue(NOW);
+      expect(await taken()).toEqual([]);
+      const items = await read(agreed);
+      // A wrong answer was among them: a moon that stands on the other list only.
+      expect(items.filter((q) => q.ask.startsWith('Moons')).map((q) => q.answers.map((a) => a.typed))).toEqual([[expect.stringMatching(/^(Dru|Ool)$/)]]);
+      expect(await taken()).toEqual(['Oddmere', 'Odmere town', 'ოდმერე'].map((t) => [t, 'Oddmere', 'https://moon.example/oddmere']));
+      const [find] = await finds();
+      expect(find).toMatchObject({ state: 'added' });
+      expect(await answerTester.decide(find!.id, { action: 'undo' }, 'm1')).toMatchObject({ state: 'undone' });
+      expect(await taken()).toEqual([]);
+    });
+    it('switches itself off when the reader takes the planted wrong answer, and adds nothing of that batch', async () => {
+      await answerTester.runDue(NOW);
+      await read({ ...agreed, Dru: { fits: 'yes' }, Ool: { fits: 'yes' } });
+      expect(await taken()).toEqual([]);
+      expect(await db.sql`SELECT value FROM harness.policies WHERE key = 'answer_tester.facts'`).toMatchObject([{ value: false }]);
+      expect(await finds()).toMatchObject([{ state: 'waiting' }]);
+      await rule('facts', true);
+      await answerTester.runDue(NOW);
+      expect(await taken()).toEqual([]);
+    });
+    it('waits for a person without a planted answer, without the switch, and when the other maker says no', async () => {
+      trial.games = games(false);
+      await answerTester.runDue(NOW);
+      await read();
+      expect(await taken()).toEqual([]);
+      trial.games = games();
+      await db.sql`UPDATE harness.answer_finds SET recheck = NULL`; await db.sql`DELETE FROM harness.refusal_reads`; await db.sql`DELETE FROM harness.jobs WHERE kind = 'refusal_read'`;
+      await rule('facts', false);
+      await answerTester.runDue(NOW);
+      await read(agreed);
+      expect(await taken()).toEqual([]);
+      await db.sql`UPDATE harness.answer_finds SET recheck = NULL`; await db.sql`DELETE FROM harness.refusal_reads`; await db.sql`DELETE FROM harness.jobs WHERE kind = 'refusal_read'`;
+      await rule('facts', true);
+      await answerTester.runDue(NOW);
+      await read({ ...agreed, Oddmere: { fits: 'no' } });
+      expect(await taken()).toEqual([]);
+    });
   });
 
   it('adds nothing when its own record cannot be written, and keeps a record of what it cannot take out', async () => {

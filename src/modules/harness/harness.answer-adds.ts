@@ -21,7 +21,7 @@ type Rec = Record<string, unknown>;
 /** `at`: the list inside the row (a slot, a group, a pair). */
 export interface Change { table: 'question_payloads' | 'fifa_cards' | 'pistas_days' | 'shared_player_days' | 'room_pool' | 'duel_pool' | 'sky_shot_judgements'; key: string; at: string; added: string[]; /** Sky Shot: whose spelling it is and who said so. */ as?: { name: string; answerId: string | null; source: string | null; model: string } }
 /** An answer to add: `forms` are the spellings refused, or the answer itself when nobody could give it. */
-export interface ToAdd { game: string; questionId: string; answer: string; forms: string[]; means: string | null; source: string | null; model: string }
+export interface ToAdd { game: string; questionId: string; answer: string; forms: string[]; means: string | null; source: string | null; model: string; /** Sky Shot: other ways of writing a new answer, which two makers read as it. */ also?: string[] }
 
 const list = (v: unknown): string[] | null => (Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as string[]) : null);
 const byId = (v: unknown, id: string): Rec | undefined => (Array.isArray(v) ? (v as Rec[]).find((x) => String(x?.id) === id) : undefined);
@@ -188,7 +188,7 @@ async function skyTarget(add: ToAdd): Promise<Change | null> {
   const index = stored.matchers[Number(day![2])]!.identify(name);
   // A question with a full list takes no name that is not on it, whatever a verdict says.
   if (index === null && !prompt.open) return null;
-  return { table: 'sky_shot_judgements', key: prompt.id, at: day![1]!, added: add.forms.length ? add.forms : [add.answer], as: { name, answerId: index === null ? null : prompt.answers[index]!.id, source: add.source, model: add.model } };
+  return { table: 'sky_shot_judgements', key: prompt.id, at: day![1]!, added: add.forms.length ? add.forms : [add.answer, ...(add.also ?? [])], as: { name, answerId: index === null ? null : prompt.answers[index]!.id, source: add.source, model: add.model } };
 }
 
 /** The caller writes the change in one transaction with his record of it: a game never holds an answer nobody knows of. */

@@ -136,8 +136,11 @@ describe('Auction 2.0 January transfer window', () => {
     expect(openTransferWindow(league([1, 2, 3, 4, 5, 6, 7].map((n) => squad(`s-${n}`, 80, 0)))).transferWindow).toBeUndefined();
   });
 
-  it('opens only at a friendly table: ranked, the queue and practice play their league without one', () => {
+  it('opens only at a friendly table whose host wants it: ranked, the queue and practice play their league without one', () => {
     const four = [squad('a', 80, 0), squad('b', 80, 0), squad('c', 80, 0), squad('d', 80, 0)];
+    expect(openTransferWindow({ ...league(four), transfers: true }).transferWindow).toEqual({ matchday: 3 });
+    expect(openTransferWindow({ ...league(four), transfers: false }).transferWindow).toBeUndefined();
+    // A friendly match from before the host had a say was started with one.
     expect(openTransferWindow(league(four)).transferWindow).toEqual({ matchday: 3 });
     for (const origin of ['queue', 'practice', undefined] as const) {
       expect(openTransferWindow({ ...league(four), origin }).transferWindow).toBeUndefined();

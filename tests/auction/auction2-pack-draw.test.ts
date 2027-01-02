@@ -66,6 +66,19 @@ describe('auction 2.0: which pack a table draws', () => {
     expect(await auction2ContentService.pickDraftPacks(7, Math.random, at, [], [])).toBeNull();
   });
 
+  it('a friendly table drafts only packs that seat it and that its host may put on it', async () => {
+    const at = new Date('2027-01-02T12:00:00Z');
+    repo.listRankedPacks.mockResolvedValue(['all-stars', 'premier-league', 'la-liga', 'serie-a', 'bundesliga'].map((slug) => pack(slug)));
+    const usable = (slug: string) => slug !== 'la-liga';
+    const three = (await auction2ContentService.pickDraftPacks(3, Math.random, at, [], [], { seatCount: 2, usable }))!.map(({ slug }) => slug);
+    expect(new Set(three).size).toBe(3);
+    expect(three).not.toContain('la-liga');
+    expect(await auction2ContentService.pickDraftPacks(5, Math.random, at, [], [], { seatCount: 4, usable })).toBeNull();
+    // These packs hold cards for four managers: a table of five has none to settle between.
+    expect(await auction2ContentService.pickDraftPacks(5, Math.random, at, [], [], { seatCount: 4 })).toHaveLength(5);
+    expect(await auction2ContentService.pickDraftPacks(5, Math.random, at, [], [], { seatCount: 5 })).toBeNull();
+  });
+
   it('says what the draw was made from: only packs this table could have been dealt', async () => {
     repo.listRankedPacks.mockResolvedValue([pack('all-stars'), pack('premier-league'), pack('la-liga'), pack('georgians', { audienceCountries: ['GE'], audienceLanguages: ['ka'] })]);
     const outsider = await auction2ContentService.pickRankedPool(() => 0, new Date('2026-12-24T12:00:00Z'), [{ country: 'ES', language: 'es' }], ['premier-league']);

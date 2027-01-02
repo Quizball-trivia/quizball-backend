@@ -344,24 +344,7 @@ describe('auction 2.0: the silent auction', () => {
     expect(state.currentLot!.penalties.map((penalty) => penalty.amount)).toEqual(state.currentLot!.eligibleSeatIds.map(() => 3 * M));
   });
 
-  it('at a friendly table does not wait for a manager who has left, and his number leaves with him', () => {
-    // Nobody plays an empty seat on among friends.
-    const lobby = (state: Auction2MatchState): Auction2MatchState => ({ ...state, origin: 'lobby' });
-    const { ctx, state: start } = silentTable(7);
-    let state = lobby(toSilent(start, ctx));
-    const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;
-    state = applyBid(applyBid(state, a, 40 * M, ctx), b, 12 * M, ctx);
-    for (const seatId of rest) state = applyForfeit(state, seatId, ctx);
-    if (state.phase === 'bidding') state = applyClockExpiry(state, ctx);
-    expect(state.currentLot).toMatchObject({ winnerSeatId: a, winningBid: 40 * M });
-    let again = lobby(toSilent(silentTable(7).state, silentTable(7).ctx));
-    const seats = again.currentLot!.eligibleSeatIds;
-    again = applyForfeit(applyBid(applyBid(again, seats[0], 40 * M, ctx), seats[1], 12 * M, ctx), seats[0], ctx);
-    if (again.phase === 'bidding') again = applyClockExpiry(again, ctx);
-    expect(again.currentLot).toMatchObject({ winnerSeatId: seats[1], winningBid: 12 * M });
-  });
-
-  it('elsewhere a bot takes the seat: the number written stands, and one still to come is the bot\'s, even for a manager who was away', () => {
+  it('a bot takes the seat of a manager who leaves: the number written stands, and one still to come is the bot\'s, even for a manager who was away', () => {
     const { ctx, state: start } = silentTable(7);
     let state = toSilent(start, ctx);
     const [a, b, ...rest] = state.currentLot!.eligibleSeatIds;

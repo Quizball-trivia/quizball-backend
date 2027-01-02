@@ -419,19 +419,19 @@ describe('auction 2.0 engine', () => {
     for (const lot of alone) expect(lot.winningBid).toBe(AUCTION2_MIN_PLAYER_COST);
   });
 
-  it('voids a quitter\'s leading bid and lets the lot carry on from the next best one', () => {
+  it('keeps the leading bid of a friend who quits: a bot plays his seat on, as at a ranked table', () => {
     const ctx = context();
     let state = openContested(newMatch(ctx), pool(40), ctx);
     const [a, b, c] = state.currentLot!.eligibleSeatIds;
     state = applyBid(state, a, 5 * M, ctx);
     state = applyBid(state, b, 9 * M, ctx);
-    // Only a friendly table: elsewhere a bot plays the seat on.
-    state = applyForfeit({ ...state, origin: 'lobby' }, b, ctx);
+    state = applyForfeit({ ...state, origin: 'lobby' }, b, ctx, true);
     expect(state.phase).toBe('bidding');
-    expect(state.currentLot).toMatchObject({ highestBidderSeatId: a, highestBid: 5 * M });
-    expect(() => applyBid(state, b, 20 * M, ctx)).toThrow();
-    state = applyBid(state, c, 6 * M, ctx);
+    expect(state.currentLot).toMatchObject({ highestBidderSeatId: b, highestBid: 9 * M });
+    expect(state.seats.find((seat) => seat.seatId === b)).toMatchObject({ forfeited: true, quit: true, botTakeover: true });
+    state = applyBid(state, c, 10 * M, ctx);
     expect(state.currentLot!.highestBidderSeatId).toBe(c);
+    expect(decideAuction2Bot(state, b).action).not.toBe('wait');
   });
 
   it('a bot plays on for a manager who leaves a ranked table, and the seat still finishes last', () => {

@@ -93,17 +93,15 @@ describe('auction 2.0: the last deal', () => {
     }
   });
 
-  it('closes at a friendly table when he leaves, and costs nobody anything; elsewhere a computer chooses for him', () => {
-    const ctx = context(5);
-    const friendly = toDeal(ctx, pool(), newMatch(ctx, { origin: 'lobby' }));
-    const seatId = friendly.currentLot!.deal!.seatId;
-    const left = applyForfeit(friendly, seatId, ctx, true);
-    expect(left).toMatchObject({ phase: 'lot_result', currentLot: { resolution: 'unsold', penalties: [] } });
-    const ranked = toDeal(context(5), pool());
-    const seat = ranked.currentLot!.deal!.seatId;
-    const carried = applyForfeit(ranked, seat, ctx, true);
-    expect(carried.phase).toBe('bidding');
-    expect(decideAuction2Bot(carried, seat).action).toBe('deal');
+  it('a computer chooses for him when he leaves, at a friendly table as at a ranked one', () => {
+    for (const origin of ['lobby', 'queue'] as const) {
+      const ctx = context(5);
+      const open = toDeal(ctx, pool(), newMatch(ctx, { origin }));
+      const { seatId } = open.currentLot!.deal!;
+      const carried = applyForfeit(open, seatId, ctx, true);
+      expect(carried.phase).toBe('bidding');
+      expect(decideAuction2Bot(carried, seatId).action).toBe('deal');
+    }
   });
 
   it('never tells anyone who the mystery player is before the choice, and shows both cards after it', () => {

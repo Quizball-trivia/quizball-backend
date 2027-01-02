@@ -9,8 +9,7 @@ import {
 
 import { auction2ContentRepo } from '../../modules/auction/v2/auction2-content.repo.js';
 import { auction2ContentService } from '../../modules/auction/v2/auction2-content.service.js';
-import { AUCTION2_FRIENDLY_BUDGETS_M, AUCTION2_FRIENDLY_CLOCKS_S } from '../../modules/auction/v2/auction2.friendly.js';
-import { AUCTION2_BID_CLOCK_MS, AUCTION2_STARTING_BUDGET } from '../../modules/auction/v2/auction2.constants.js';
+import { AUCTION2_FRIENDLY_BUDGETS_M, AUCTION2_FRIENDLY_CLOCKS_S, auction2FriendlyTableOf } from '../../modules/auction/v2/auction2.friendly.js';
 import { AUCTION2_FRIENDLY_MAX_SEATS } from '../../modules/auction/v2/auction2.packs.js';
 import { auction2RecordService } from '../../modules/auction/v2/auction2.record.js';
 import { config } from '../../core/config.js';
@@ -60,6 +59,7 @@ router.get('/friendly-options', async (_req, res, next) => {
       res.json({ enabled: false, packs: [], budgets: [], clocks: [], maxPlayers: 0 });
       return;
     }
+    const untouched = auction2FriendlyTableOf(null);
     const [packs, catalogue] = await Promise.all([auction2ContentService.listFriendlyPacks(), auctionPackCatalogue()]);
     const listed = new Set(packs.map(({ pack }) => pack.slug));
     // The bundle is offered only while every pack it promises can be played (checkout sells it on the same rule).
@@ -88,7 +88,11 @@ router.get('/friendly-options', async (_req, res, next) => {
         : null,
       budgets: AUCTION2_FRIENDLY_BUDGETS_M,
       clocks: AUCTION2_FRIENDLY_CLOCKS_S,
-      defaults: { budget: AUCTION2_STARTING_BUDGET / 1_000_000, clock: AUCTION2_BID_CLOCK_MS / 1000, managers: true, silent: false },
+      // What a room nobody touched plays: the ranked rules. `draft`: with no pack chosen, the table blocks packs in turns.
+      defaults: {
+        budget: untouched.startingBudget / 1_000_000, clock: untouched.bidClockMs / 1000, managers: untouched.managers,
+        silent: untouched.silentAuction, transfers: untouched.transfers, draft: true,
+      },
       maxPlayers: AUCTION2_FRIENDLY_MAX_SEATS,
     });
   } catch (error) {

@@ -20,9 +20,9 @@ export const AUCTION2_MIN_PLAYER_COST = 3_000_000;
 export const AUCTION2_BID_STEP = 1_000_000;
 /** Open clock: every accepted bid resets it. */
 export const AUCTION2_BID_CLOCK_MS = 10_000;
-/** Ranked: once a lot has a bid, every accepted bid gives the table this much (owner 2026-12-20), not the full opening clock. */
+/** Once a lot has a bid, every accepted bid gives the table this much (owner 2026-12-20), not the full opening clock. */
 export const AUCTION2_RAISE_CLOCK_MS = 6_000;
-/** Ranked: the clock once only two managers are still in the lot (the leader and one rival): a duel needs less time to answer. */
+/** The clock once only two managers are still in the lot (the leader and one rival): a duel needs less time to answer. */
 export const AUCTION2_DUEL_CLOCK_MS = 4_000;
 /** A manager whose connection is gone does not hold a lot up: his seat folds this soon after the lot opens (or after he drops). */
 export const AUCTION2_AWAY_FOLD_MS = 1_500;
@@ -108,6 +108,10 @@ export const AUCTION2_SILENT = {
 
 /** Breathing room between "match found" and the first lot. */
 export const AUCTION2_FIRST_LOT_DELAY_MS = 5_000;
+/** A friendly table of up to four: the managers are introduced, as in ranked, for this long (its page opens from the room first). */
+export const AUCTION2_FRIENDLY_INTRO_MS = 7_000;
+/** The most managers the introduction has room for. */
+export const AUCTION2_INTRO_MAX_SEATS = 4;
 
 /**
  * The league and final are computed in one go, then replayed on every screen
@@ -320,11 +324,11 @@ export function auction2FormatOf(seatCount: number, chosen?: Partial<Auction2For
 /** Added to the pre-match sequence: the time each manager has to pick a formation before the first lot. */
 export const AUCTION2_FORMATION_PICK_MS = 15_000;
 /**
- * Ranked: the table settles its pack by blocking (auction2.pack-draft). `gapMs`: a block is seen before the next clock
- * starts. `revealMs`: the pack left over is shown before the formations. `awayMs`: how long the table waits for a manager
+ * The table settles its pack by blocking (auction2.pack-draft): at most `blockers` managers each block one. `gapMs`: a
+ * block is seen before the next clock starts. `revealMs`: the pack left over is shown before the formations. `awayMs`: how long the table waits for a manager
  * whose connection is gone.
  */
-export const AUCTION2_PACK_DRAFT = { turnMs: 10_000, gapMs: 900, revealMs: 3_000, botMinMs: 1_700, botMaxMs: 7_000, awayMs: 3_000 } as const;
+export const AUCTION2_PACK_DRAFT = { blockers: 4, turnMs: 10_000, gapMs: 900, revealMs: 3_000, botMinMs: 1_700, botMaxMs: 7_000, awayMs: 3_000 } as const;
 /** Once every manager has locked a formation in, the first lot opens this soon instead of waiting the clock out. */
 export const AUCTION2_FORMATION_READY_LEAD_MS = 1_500;
 

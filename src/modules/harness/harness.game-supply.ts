@@ -92,7 +92,8 @@ export async function missingGameLanguages(tx: Db, today: string): Promise<Alarm
       WHERE day >= ${today}::date AND jsonb_typeof(boards->lang) IS DISTINCT FROM 'object' GROUP BY lang
     UNION ALL
     SELECT 'Horserace', lang, count(*)::int FROM race_words CROSS JOIN locales
-      WHERE (jsonb_typeof(words->lang) IS DISTINCT FROM 'string' OR btrim(words->>lang) = '')
+      WHERE (jsonb_typeof(words->lang) IS DISTINCT FROM 'string' OR btrim(words->>lang) = ''
+             OR (lang <> 'en' AND words->>lang = words->>'en' AND race_words.label <> words->>'en'))
         AND NOT EXISTS (SELECT 1 FROM dictionary d WHERE d.lang = locales.lang AND d.label = race_words.label)
       GROUP BY lang
     ORDER BY 1, 2`;

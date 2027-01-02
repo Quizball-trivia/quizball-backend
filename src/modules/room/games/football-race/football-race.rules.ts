@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { dictionaryText, isDictionaryLocale } from './football-race.russian.js';
+import { raceText, isDictionaryLocale } from './football-race.russian.js';
 
 /**
  * Football Horserace, the rules shared by the room game and the daily: every player owns a racer (a nation), picks a
@@ -20,7 +20,7 @@ const credit = z.string().min(1).max(400);
 const creditSchema = z.object({ en: credit, es: credit, ka: credit, tr: credit, ru: credit.optional(), pt: credit.optional(), de: credit.optional(), id: credit.optional(), ar: credit.optional(), it: credit.optional(), fr: credit.optional(), el: credit.optional() }).strict();
 export type L10n = z.infer<typeof l10nSchema>;
 export type RaceLocale = 'en' | 'es' | 'ka' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
-export const l10n = (text: L10n, locale: RaceLocale): string => (isDictionaryLocale(locale) ? text[locale] ?? dictionaryText(locale, text.en) : text[locale] ?? text.en);
+export const l10n = (text: L10n, locale: RaceLocale): string => (isDictionaryLocale(locale) ? raceText(text, locale) : text[locale] ?? text.en);
 
 export const raceNationSchema = z.object({
   id: z.string().min(1).max(60),

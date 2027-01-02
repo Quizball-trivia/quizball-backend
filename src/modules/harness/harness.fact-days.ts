@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { BadRequestError } from '../../core/errors.js';
 import { sql, type TransactionSql } from '../../db/index.js';
+import { releaseDay } from '../buscaminas/buscaminas.days.js';
 
 // The door for the football database's own machine. The game server has no match records: how many games a man played for a
 // club stands only there. Every night its check (fact-verify) holds the stored boards against them, and says here which day
@@ -97,6 +98,23 @@ export async function saidOf(tx: Db, game: FactGame, rows: ReadonlyArray<{ day: 
   return new Map(found.map((r) => [r.day, {
     checked: r.checked, unsure: r.unsure, wrong: z.array(faultSchema).parse(r.wrong), fresh: now.getTime() - r.read_at.getTime() < FRESH_HOURS * 3_600_000, row: r.row,
   }]));
+}
+
+/** The check runs once a night: one night and two hours of slack. */
+const SILENT_HOURS = 26;
+/** `lastRead`: when the newest reading was made. `unread`: coming days that stood as they are now when it was made, and got no word. */
+export interface FactSilence { lastRead: Date | null; old: boolean; unread: number }
+/** Whether the nightly check of Darts 501 has gone quiet; null when it has not, or no day is coming. Top 10's check reads only some lists, so it is not asked of it. */
+export async function dartsSilence(tx: Db, now: Date): Promise<FactSilence | null> {
+  const [r] = await tx<Array<{ lastRead: Date | null; coming: number; unread: number }>>`
+    WITH last AS (SELECT max(read_at) AS at FROM harness.fact_days WHERE game = 'darts501')
+    SELECT (SELECT at FROM last) AS "lastRead", count(*)::int AS coming,
+           -- A day added or made again since is read by the next run.
+           count(*) FILTER (WHERE d.updated_at < (SELECT at FROM last)
+             AND NOT EXISTS (SELECT 1 FROM harness.fact_days f WHERE f.game = 'darts501' AND f.day = d.day AND f.version = d.content_version))::int AS unread
+      FROM public.darts501_days d WHERE d.day > ${releaseDay(now)}::date`;
+  const old = !r!.lastRead || now.getTime() - r!.lastRead.getTime() > SILENT_HOURS * 3_600_000;
+  return r!.coming > 0 && (old || r!.unread > 0) ? { lastRead: r!.lastRead, old, unread: r!.unread } : null;
 }
 
 /** Pure: a mistake as a person reads it. */

@@ -3,7 +3,8 @@ import { newState, pick, publicState } from '../../src/modules/football-race/foo
 import { dayRaceSchema } from '../../src/modules/football-race/football-race.types.js';
 import { startMatch, viewOf } from '../../src/modules/room/games/football-race/football-race.engine.js';
 import { l10n, raceTournamentDataSchema } from '../../src/modules/room/games/football-race/football-race.rules.js';
-import { russianText, withRussianKeywords } from '../../src/modules/room/games/football-race/football-race.russian.js';
+import { opponents } from '../../src/modules/room/games/football-race/football-race.opponents.js';
+import { russianText, withRussian, withRussianKeywords } from '../../src/modules/room/games/football-race/football-race.russian.js';
 
 // Real nation, stat and tournament NAMES (the Russian wording is keyed by them); every number is INVENTED (public repo).
 const L = (en: string) => ({ en, es: en, ka: en, tr: en });
@@ -62,4 +63,18 @@ describe('Football Horserace in Russian', () => {
     expect(state.metrics[0].label.ru).toBe('Больше всего побед');
     expect(state.results[0].details[0]?.ru).toBe('7–1 — Аргентина · 2014');
   });
+});
+
+it('repairs English score lines in stored room and daily labels while keeping local wording', () => {
+  for (const lang of ['es', 'ka', 'tr'] as const) {
+    const names = Object.entries(opponents(lang));
+    expect(names.length).toBeGreaterThan(0);
+    for (const [name, translated] of names) {
+      const raw = L(`8–9 vs ${name} · 2098`);
+      const expected = `8–9 ${lang === 'es' ? 'contra' : '—'} ${translated} · 2098`;
+      expect(l10n(raw, lang)).toBe(expected);
+      expect(withRussian(raw)[lang]).toBe(expected);
+      expect(l10n({ ...raw, [lang]: 'local' }, lang)).toBe('local');
+    }
+  }
 });

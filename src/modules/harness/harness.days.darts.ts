@@ -48,6 +48,10 @@ export async function dartsWrongNow(tx: Db, rows: ReadonlyArray<Row>, _today?: s
   // Numbers nobody could hold against anything: all of a board the machine has said nothing about.
   const seen = (day: string) => (said.get(day)?.fresh ? said.get(day)! : null);
   return {
+    factKeys: new Map(days.flatMap(({ day, board }) => {
+      const f = seen(day)?.wrong[0];
+      return board && f && surely(f) ? [[day, JSON.stringify([board.topicKey, f.eid, f.kind, faultWords(f)])] as const] : [];
+    })),
     wrong, unseen: days.reduce((n, d) => n + (seen(d.day)?.unsure ?? d.board?.entries.length ?? 0), 0),
     unread: days.filter((d) => !seen(d.day)).length,
   };

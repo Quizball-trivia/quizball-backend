@@ -381,6 +381,7 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
   const { version, everyone, lists, links } = await linksNow(tx, [...seated].map(([id, name]) => ({ id, pid: id, name, fame: 0 })));
   const careerOf = withoutNamesakes(await careers(tx, version, [...seated.keys()]), everyone, lists);
   const linkOf = new Map(links.map((l) => [l.key, l]));
+  const factKeys = new Map<string, string>();
   const out = new Map<string, string[]>();
   let unseen = 0;
   const turn = pacer();
@@ -393,13 +394,16 @@ async function wrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: obje
       return career ? linkOf.get(key)?.cell(player, career, today, day) ?? 'maybe' : 'maybe';
     };
     // "open" is a no as well, one that a transfer could still turn: under his own link it is wrong today.
-    const wrong = board.groups.flatMap((g) => g.members.filter((m) => ['no', 'open'].includes(cell(g.key, m))).map((m) => `${tiles.get(m)!.name.en} is under “${g.link.en}”, which the career page rules out`));
+    const wrong = board.groups.flatMap((g) => g.members.filter((m) => ['no', 'open'].includes(cell(g.key, m))).map((m) => {
+      factKeys.set(day, JSON.stringify([tiles.get(m)!.player, g.key]));
+      return `${tiles.get(m)!.name.en} is under “${g.link.en}”, which the career page rules out`;
+    }));
     if (board.groups.some((g) => board.tiles.some((t) => cell(g.key, t.id) === 'maybe'))) unseen += 1;
     const fits = Object.fromEntries(board.groups.flatMap((g) => g.members.map((m) => [m, [g.id, ...board.groups.filter((o) => o !== g && cell(o.key, m) === 'yes').map((o) => o.id)]] as const)));
     if (countPartitions(Object.keys(fits), board.groups.map((g) => g.id), fits) !== 1) wrong.push('The sixteen can be split into the four groups in a second way too');
     if (wrong.length) out.set(day, wrong);
   }
-  return { wrong: out, unseen };
+  return { wrong: out, factKeys, unseen };
 }
 
 /** The footballers of the stored boards, by id and by name, and each under his link, as the maker looks at them. */

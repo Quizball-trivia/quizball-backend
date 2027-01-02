@@ -229,6 +229,7 @@ export function knownOf(lists: readonly Clue[]): Known {
 const roundsOf = (content: object): StoredRound[] => (Array.isArray(content) ? (content as StoredRound[]).filter((r) => Array.isArray(r?.clues) && !!r.answer?.display?.en) : []);
 
 export async function cluesWrongNow(tx: Db, rows: ReadonlyArray<Row>): Promise<Held> {
+  const factKeys = new Map<string, string>();
   const judge = await clueJudge(tx, rows.flatMap((r) => roundsOf(r.content)));
   const turn = pacer();
   const wrong = new Map<string, string[]>();
@@ -236,13 +237,15 @@ export async function cluesWrongNow(tx: Db, rows: ReadonlyArray<Row>): Promise<H
   for (const { day, content } of rows) {
     for (const [i, round] of roundsOf(content).entries()) {
       await turn();
-      const { words } = judge(round);
+      const { words, man } = judge(round);
+      const bad = words.findIndex((w) => w.is === false);
+      if (man && bad >= 0) factKeys.set(day, JSON.stringify([man.id, round.clues[bad]!.text.en, words[bad]!.why]));
       unseen += words.filter((w) => w.is === null).length;
       const said = words.filter((w) => w.is === false).map((w) => `Footballer ${i + 1}, ${round.answer.display.en}: ${w.why}`);
       if (said.length) wrong.set(day, [...(wrong.get(day) ?? []), ...said]);
     }
   }
-  return { wrong, unseen };
+  return { wrong, factKeys, unseen };
 }
 
 const readyRounds = (tx: Db) => tx<Array<{ id: string; difficulty: PistasDifficulty; checked: CheckedRound; localized: LocalizedRound; at: string }>>`

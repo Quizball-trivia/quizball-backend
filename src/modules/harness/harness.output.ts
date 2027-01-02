@@ -589,7 +589,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
   ];
   const w = b.tooManyWrong;
   // Said once, for as long as it lasts: the key stays while the number moves.
-  const wrongDays: Alarm[] = w ? [{ key: 'hurt-days', name: 'Stored days', level: 'red', ...same(`${w.days} stored days are called wrong at once, more than ${w.most} (${w.games.map((g) => `${g.label} ${g.days}`).join(', ')}). Then the facts are wrong and not the days, so HQ changes none of them by itself. A person has to look: HQ → Content, old mistakes in stored days`) }] : [];
+  const wrongDays: Alarm[] = w ? [{ key: 'hurt-days', name: 'Stored days', level: 'red', ...same(w.reason ? w.reason + ". HQ has stopped automatic repairs for review." : `${w.days} stored days are called wrong at once, more than ${w.most} (${w.games.map((g) => `${g.label} ${g.days}`).join(', ')}). Then the facts are wrong and not the days, so HQ changes none of them by itself. A person has to look: HQ → Content, old mistakes in stored days`) }] : [];
   const pause: Alarm[] = b.paused ? [{ key: 'paused', name: 'HQ', level: 'orange', ...same('HQ is paused, so no agent makes anything') }] : [];
   return [...pause, ...wrongDays, ...questions, ...outputs, ...lists, ...repeats, ...poolAlarms, ...dailyPoolAlerts, ...trebleStaleAlarms, ...accounts, ...seats, ...queues, ...stands].sort((a, z) => Number(z.level === 'red') - Number(a.level === 'red'));
 }

@@ -20,6 +20,7 @@ import { gridDailyContent } from '../grid-daily/grid-daily.service.js';
 import { nameChainDailyContent } from '../name-chain-daily/name-chain-daily.service.js';
 import { pistasContent } from '../pistas/pistas.service.js';
 import { isAcceptedGuess, normalizeAnswer } from '../pistas/pistas.normalize.js';
+import { readAgainst } from '../room/games/darts501/darts501.engine.js';
 import { judge as judgeChain } from '../room/games/name-chain/name-chain.core.js';
 import { sharedPlayerItemSchema, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerDailyContent } from '../shared-player-daily/shared-player-daily.service.js';
@@ -32,7 +33,7 @@ import { squadSpinRepo } from '../squad-spin/squad-spin.repo.js';
 import { resolveSquadSpinAnswer } from '../squad-spin/squad-spin.resolver.js';
 import { tenableListSchema, type TenableList } from '../tenable/tenable.content.js';
 import { tenableDirectories } from '../tenable/tenable.directories.js';
-import { judge as judgeTenable, prepareBoard } from '../tenable/tenable.identify.js';
+import { judge as judgeTenable, prepareBoardFully } from '../tenable/tenable.identify.js';
 import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
 import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
@@ -161,11 +162,12 @@ const darts = stored<D501Category, { day: string; category: D501Category }>({
       ask: [category.title.en, category.note?.en, `The number is in ${UNIT[category.unit] ?? category.unit}, counted up to ${category.asOf}. A right answer is a footballer whose number is 1 or more.`].filter(Boolean).join('\n'),
       async judge(typed) {
         const said = readDart(board, new Set(), D501.start, typed, null);
-        if (!said.free) return plain(said.value !== null, nameOf(said.eid), said.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${said.value}.`);
+        const counted = (r: typeof said) => plain(r.value !== null, nameOf(r.eid), r.value === null ? 'The game says he has no number here, so the dart is lost.' : `Worth ${r.value}.`);
+        if (!said.free) return counted(said);
         if (said.verdict === 'uncovered') return { verdict: 'no_data', means: nameOf(said.eid), note: 'We have no complete numbers for him, so the game says it has no data. No dart is lost.' };
-        await prepareBoard(directory, board.entries, () => [...board.entries.keys()]);
-        const alone = readDart({ ...board, solo: true }, new Set(), D501.start, typed, null);
-        if (!alone.free) return plain(false, nameOf(alone.eid), `Only the daily game reads this as him (worth ${alone.value}). A room does not know it; no dart is lost.`);
+        await prepareBoardFully(directory, board.entries, () => [...board.entries.keys()]);
+        const read = readDart(readAgainst(board), new Set(), D501.start, typed, null);
+        if (!read.free) return counted(read);
         return said.verdict === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'Several footballers have this name. The game asks for the full name.' } : plain(false, null, 'The game does not know this name. No dart is lost.');
       },
     };

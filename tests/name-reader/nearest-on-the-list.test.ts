@@ -83,8 +83,14 @@ describe('the nearest name on a question\'s own list', () => {
     expect(on(['ma', 'do', 'to'], 'Nortingam')).not.toBe('to');
     installTeamNames('club', teamNamesOf(more)[0]!);
     const two = (text: string) => { const said = judge(more, ['mc', 'do', 'ho'], new Set(), text); return said.kind === 'right' ? said.eid : said.kind; };
-    expect(two('Vellmorc')).not.toBe('mc');
+    for (const text of ['Vellmorc', 'Vellmorchst', 'Velmorchest']) expect(two(text), text).not.toBe('mc');
+    expect(two('Vellmorchst City')).toBe('mc');
     expect(two('Dostrova Zo')).toBe('do');
+  });
+  it('among the right answers of Played for Both', () => {
+    const universe = buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })));
+    expect(universe.pickAmong('Brenno', LIST)).toBe('p3');
+    expect(universe.pickAmong('Vastergart', LIST)).toBeNull();
   });
   it('in Countdown only for a text the player sent himself', () => {
     const groups = people.slice(0, 4).map((p) => ({ id: p.eid, acceptedAnswers: [p.name, p.known] }));

@@ -104,9 +104,10 @@ export interface NearName {
 export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 
 /** One view of the index as the reader takes it, with the spelling list the other games read by (none before it is loaded). */
-const namesOf = (universe: Universe, { spelled, spellingsOf, inPlace }: Partial<FootballerNames>): FootballerNames => ({
+const namesOf = (universe: Universe, { spelled, spellingsOf, inPlace, reads }: Partial<FootballerNames>): FootballerNames => ({
   ...(spelled && spellingsOf ? { spelled, spellingsOf } : {}),
   ...(inPlace ? { inPlace } : {}),
+  ...(reads ? { reads } : {}),
   holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, startingWith: universe.startingWith, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 

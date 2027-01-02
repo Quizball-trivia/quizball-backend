@@ -780,8 +780,10 @@ function nearestTeam(list: NameList, given: string, teams: readonly TeamNames[],
   if (own.size === 0 || meansAnother(everywhere, given, own)) return null;
   const fame = Math.max(0, ...[...own].map((eid) => kind.fame?.(eid) ?? 0));
   const another = (team: { eid: string; fame: number }): boolean => !own.has(team.eid) && team.fame * 2 > fame;
-  if (near.begun) return everywhere.some((names) => names.startingWith?.(key).some(another)) ? null : near.at;
-  const slips = boundedTypoDistance(key, near.form, 6);
+  // A word other clubs have too ("Rovers"), begun or misspelt, says of none of them that it is meant.
+  if (!teamForms(entry).some(({ form }) => form === near.form) && (meansAnother(everywhere, near.form, own) || everywhere.some((names) => names.withWord?.(near.form).some(another)))) return null;
+  if (near.begun && everywhere.some((names) => names.startingWith?.(key).some(another))) return null;
+  const slips = near.begun ? 1 : boundedTypoDistance(key, near.form, 6);
   return everywhere.some((names) => names.near?.(key, slips).some((team) => another(team) || (!own.has(team.eid) && team.distance < slips))) ? null : near.at;
 }
 

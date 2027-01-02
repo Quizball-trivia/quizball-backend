@@ -42,6 +42,11 @@ const LOAD = 6;
 const WEIGHT: Record<AnswerKind, number> = { one: 1, closed: 3, many: 3 };
 /** A question is not asked again for so long. */
 const AGAIN_DAYS = 120;
+/**
+ * Games whose questions are each played on one day only: every one of the coming `days` has to be tried before it is
+ * played, so such a game keeps its turn until they are, `hunts` times a day at most.
+ */
+const EVERY_ONE: Readonly<Record<string, { days: number; hunts: number }>> = { 'sky-shot': { days: 7, hunts: 6 } };
 const GIVE_UP_HOURS = 8;
 const LOOKED_AT = 60;
 const MOST_CHECKED = 40;
@@ -125,19 +130,23 @@ async function openAsked(game: TrialGame | undefined, id: string, title: string)
   return question && question.day !== null && question.title.slice(0, 300) !== title ? null : question;
 }
 
-/** The next questions of a game: the coming days first, then any it was not asked lately. */
-async function pick(game: TrialGame, now: Date): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
-  const tomorrow = trialToday(new Date(now.getTime() + 86_400_000));
-  const titles = await game.list({ from: tomorrow, limit: LOOKED_AT, any: true });
+const DAY_MS = 86_400_000;
+/** A day's question is known by its place and its words: days change places, and another question may stand there by now. */
+const askedKey = (q: { id: string; day: string | null; title: string }) => (q.day === null ? q.id : `${q.id} ${q.title.slice(0, 300)}`);
+/** The next questions of a game: the coming days first, then any it was not asked lately. `within`: only those of so many days. */
+async function pick(game: TrialGame, now: Date, within?: number): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
+  const tomorrow = trialToday(new Date(now.getTime() + DAY_MS));
+  const last = within === undefined ? null : trialToday(new Date(now.getTime() + within * DAY_MS));
+  const titles = (await game.list({ from: tomorrow, limit: LOOKED_AT, any: true })).filter((t) => last === null || (t.day !== null && t.day <= last));
   if (titles.length === 0) return [];
-  const known = new Set((await sql<Array<{ id: string }>>`
-    SELECT DISTINCT q ->> 'id' AS id FROM harness.answer_hunts, jsonb_array_elements(questions) q
-     WHERE game = ${game.id} AND step <> 'failed' AND created_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => r.id));
+  const known = new Set((await sql<Array<{ id: string; day: string | null; title: string }>>`
+    SELECT DISTINCT q ->> 'id' AS id, q ->> 'day' AS day, q ->> 'title' AS title FROM harness.answer_hunts, jsonb_array_elements(questions) q
+     WHERE game = ${game.id} AND step <> 'failed' AND created_at > now() - make_interval(days => ${AGAIN_DAYS})`).map(askedKey));
   const out: Array<{ asked: Asked; open: TrialQuestion }> = [];
   let load = 0;
   for (const t of titles) {
     if (load >= LOAD || (t.day !== null && t.day < tomorrow)) continue;
-    if (known.has(t.id)) continue;
+    if (known.has(askedKey(t))) continue;
     const open = await game.open(t.id);
     if (!open?.ask || load + WEIGHT[open.kind] > LOAD) continue;
     load += WEIGHT[open.kind];
@@ -150,22 +159,30 @@ async function start(now: Date): Promise<string | null> {
   if (!(await policy('on', false))) return null;
   const hour = hourInTbilisi(now);
   if (hour < HOURS.from || hour >= HOURS.until) return null;
-  const rows = await sql<Array<{ game: string; last: Date; open: boolean }>>`
-    SELECT game, max(created_at) AS last, bool_or(step IN ('hunt', 'check')) AS open FROM harness.answer_hunts GROUP BY game`;
+  const midnight = midnightInTbilisi(now);
+  const rows = await sql<Array<{ game: string; last: Date; open: boolean; today: number }>>`
+    SELECT game, max(created_at) AS last, bool_or(step IN ('hunt', 'check')) AS open, (count(*) FILTER (WHERE created_at >= ${midnight}))::int AS today FROM harness.answer_hunts GROUP BY game`;
   if (rows.filter((r) => r.open).length >= AT_ONCE) return null;
   const [{ active }] = await sql<Array<{ active: number }>>`SELECT count(*)::int AS active FROM harness.agents WHERE slug IN (${HUNTER}, ${CHECKER}) AND status = 'active'`;
   if (active < 2) return null;
   const last = new Map(rows.map((r) => [r.game, r.last]));
-  for (const id of nextGames(TRIAL_GAMES.map((g) => g.id), last, midnightInTbilisi(now))) {
+  // Had its first turn today, and may have coming questions nobody has tried.
+  const again = rows.filter((r) => r.today > 0 && !r.open && r.today < (EVERY_ONE[r.game]?.hunts ?? 0) && gameOf(r.game)).map((r) => r.game);
+  for (const id of [...again, ...nextGames(TRIAL_GAMES.map((g) => g.id), last, midnight)]) {
     const game = gameOf(id)!;
-    const questions = await pick(game, now).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
-    // Tried again at the next round; the next game has its turn now.
-    if (!questions) continue;
+    const more = again.includes(id);
+    const questions = await pick(game, now, more ? EVERY_ONE[id]!.days : undefined).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
+    // Tried again at the next round, or all tried; the next game has its turn now.
+    if (!questions || (more && questions.length === 0)) continue;
+    const most = more ? EVERY_ONE[id]!.hunts : 1;
     const number = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_hunt'))`;
       // Another server may have been first.
-      const [busy] = await tx<Array<{ yes: boolean }>>`SELECT (count(*) >= ${AT_ONCE} OR bool_or(game = ${id})) AS yes FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ${id} AND created_at >= ${midnightInTbilisi(now)})`;
+      const [busy] = await tx<Array<{ yes: boolean }>>`
+        SELECT (count(*) FILTER (WHERE step IN ('hunt', 'check')) >= ${AT_ONCE} OR coalesce(bool_or(game = ${id} AND step IN ('hunt', 'check')), false)
+                OR count(*) FILTER (WHERE game = ${id} AND created_at >= ${midnight}) >= ${most}) AS yes
+          FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ${id} AND created_at >= ${midnight})`;
       if (busy!.yes) return null;
       // Nothing it was not asked lately: that is its turn for today, on every server.
       if (questions.length === 0) return void (await tx`INSERT INTO harness.answer_hunts (game, step, questions, result, finished_at) VALUES (${id}, 'done', '[]', ${tx.json({ answers: 0, accepted: 0, refused: 0, right: 0, added: 0 })}, now())`);

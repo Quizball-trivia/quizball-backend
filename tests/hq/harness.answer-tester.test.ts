@@ -291,6 +291,55 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(JSON.stringify(hunter)).not.toMatch(/@|TOKEN/);
   });
 
+  describe('Sky Shot, whose every question is played on one day', () => {
+    const day = (n: number) => new Date(NOW.getTime() + n * 86_400_000 + 4 * 3_600_000).toISOString().slice(0, 10);
+    const sky = (titles: Record<string, string>) => ({
+      id: 'sky-shot', name: 'Moon Shot', about: 'Many right answers.', people: false,
+      list: async () => Object.entries(titles).map(([id, title]) => ({ id, day: id.slice(0, 10), title })),
+      open: async (id: string) => (titles[id] ? { id, day: id.slice(0, 10), title: titles[id], kind: 'many', ask: titles[id], total: 1, answers: ['Dru'], judge: () => yes('Dru') } : null),
+    });
+    /** One round of the server and one hunt answered: the questions that were asked. */
+    const turn = async () => {
+      await answerTester.runDue(NOW);
+      const [job] = await waiting();
+      if (!job) return null;
+      const questions = (job.input.questions as Array<{ ask: string }>).map((q) => q.ask);
+      expect(await answer(job.id, questions.map((_, i) => ({ n: i + 1, answer: 'Dru', forms: [], page: null })))).toBe(true);
+      return questions;
+    };
+    it('keeps its turn until the coming week is tried, and the other games get theirs', async () => {
+      trial.games = [sky({ [`${day(1)}:0`]: 'A', [`${day(1)}:1`]: 'B', [`${day(2)}:0`]: 'C', [`${day(7)}:0`]: 'D', [`${day(8)}:0`]: 'E' }), bankGame()];
+      expect(await turn()).toEqual(['A', 'B']);
+      expect(await turn()).toEqual(['C', 'D']);
+      // The eighth day is not due yet: the next game has its turn.
+      expect(await turn()).toEqual(['Which pebble rolled from Moon to Mars?']);
+      await answerTester.runDue(NOW);
+      expect((await hunts()).map((h) => h.game)).toEqual(['sky-shot', 'sky-shot', 'career-path']);
+    });
+    it('asks again when another question stands in the place, and stops at six hunts a day', async () => {
+      trial.games = [sky({ [`${day(1)}:0`]: 'A' })];
+      expect(await turn()).toEqual(['A']);
+      expect(await turn()).toBeNull();
+      for (const other of ['B', 'C', 'D', 'E', 'F']) { trial.games = [sky({ [`${day(1)}:0`]: other })]; expect(await turn()).toEqual([other]); }
+      trial.games = [sky({ [`${day(1)}:0`]: 'G' })];
+      expect(await turn()).toBeNull();
+    });
+    it('says two days before which questions nobody tried', async () => {
+      const { untriedSkyDays } = await import('../../src/modules/harness/harness.sky-untried.js');
+      const days = [1, 2, 3].map(day);
+      const put = (d: string, ...titles: string[]) => db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES (${d}, ${Number(d.slice(8)) + 900}, 1, ${db.sql.json({ prompts: titles.map((en, i) => ({ id: `q${i}`, question: { en } })) })})`;
+      const tried = (step: string, ...qs: string[][]) => db.sql`INSERT INTO harness.answer_hunts (game, step, questions) VALUES ('sky-shot', ${step}, ${db.sql.json(qs.map(([id, title]) => ({ id: id!, title: title!, day: id!.slice(0, 10), kind: 'many' })))})`;
+      await db.sql`DELETE FROM sky_shot_days WHERE day = ANY(${days}::date[])`;
+      try {
+        await put(days[0]!, 'A', 'B'); await put(days[1]!, 'C', 'D'); await put(days[2]!, 'E');
+        await tried('done', [`${days[0]}:0`, 'A'], [`${days[0]}:1`, 'B']);
+        // One is still being checked, the other place held another question when it was tried.
+        await tried('check', [`${days[1]}:0`, 'C']); await tried('done', [`${days[1]}:1`, 'Older']);
+        expect(await untriedSkyDays(db.sql as never, NOW)).toEqual([{ day: days[1], untried: 2, of: 2 }]);
+      } finally { await db.sql`DELETE FROM sky_shot_days WHERE day = ANY(${days}::date[])`; }
+    });
+  });
+
   it('gives a game with nothing new to ask its turn for today, and goes on to the next', async () => {
     trial.games = [{ ...factGame, list: async () => [] }, bankGame()];
     expect(await answerTester.runDue(NOW)).toMatch(/Pebble Path/);

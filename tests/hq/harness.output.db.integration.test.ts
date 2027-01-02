@@ -57,21 +57,31 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
   it('says what the weekly reading for repeats found, of the last week that is read to the end', async () => {
     const [agent] = await db.sql<Array<{ slug: string }>>`SELECT slug FROM harness.agents WHERE slug = 'content-planner'`;
     const week = async (monday: string, status: string, results: ReadonlyArray<object | null>) => {
-      for (const result of results) await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, result, created_at) VALUES ('repeat_sample', ${agent!.slug}, ${result ? 'done' : status}, ${db.sql.json({ week: monday, items: [] })}, ${result ? db.sql.json(result as never) : null}, ${new Date(`${monday}T06:00:00Z`)})`;
+      for (const result of results) await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, result, created_at) VALUES ('repeat_sample', ${agent!.slug}, ${result ? 'done' : status}, ${db.sql.json({ week: monday, items: fresh })}, ${result ? db.sql.json(result as never) : null}, ${new Date(`${monday}T06:00:00Z`)})`;
     };
-    const twin = { id: 'a', twin: 'b' };
+    const [cat] = await db.sql<Array<{ id: string }>>`INSERT INTO categories (slug, name) VALUES ('moon-repeats', '{"en":"Moon"}') RETURNING id`;
+    const ask = async (en: string, ranked = true, status = 'published') => (await db.sql<Array<{ id: string }>>`INSERT INTO questions (category_id, type, difficulty, prompt, status, ranked_eligible, visibility) VALUES (${cat!.id}, 'mcq_single', 'easy', ${db.sql.json({ en })}, ${status}, ${ranked}, 'public') RETURNING id`)[0]!.id;
+    const [now, older, page, out] = [await ask('Who won the Moon Cup?'), await ask('Which club won the Moon Cup?'), await ask('Who won it?', false), await ask('Gone?', true, 'archived')];
+    let fresh: string[] = [];
+    const twin = { id: now, twin: older };
     const said = async () => { const { board } = await one('pistas'); return [board.repeatSample ?? null, board.alarms.find((a) => a.key === 'repeats:bank')?.text ?? null]; };
     await week('2099-02-16', 'done', [{ read: 100, repeats: [twin] }]);
     expect(await said()).toEqual([null, null]);
     const nine = Array.from({ length: 9 }, () => twin);
     await week('2099-03-02', 'failed', [{ read: 60, repeats: [...nine] }, { read: 20, repeats: [twin] }, null]);
-    expect(await said()).toEqual([{ week: '2099-03-02', read: 80, repeats: 10 }, expect.stringMatching(/^Of 80 random new ones .* it calls 10 a repeat of an older one/)]);
+    expect(await said()).toEqual([{ week: '2099-03-02', read: 80, repeats: 10, pages: { read: 0, repeats: 0 }, pairs: Array.from({ length: 3 }, () => ['Who won the Moon Cup?', 'Which club won the Moon Cup?']) },
+      expect.stringMatching(/^Of 80 random new ones .* it calls 10 a repeat of an older one .*What to do: .*“Who won the Moon Cup\?” repeats “Which club won the Moon Cup\?”/)]);
     await week('2099-03-09', 'queued', [{ read: 60, repeats: [] }, null]);
     expect((await said())[0]).toMatchObject({ week: '2099-03-02' });
     await db.sql`UPDATE harness.jobs SET status = 'done', result = '{"read": 20, "repeats": []}' WHERE kind = 'repeat_sample' AND status = 'queued'`;
-    expect(await said()).toEqual([{ week: '2099-03-09', read: 80, repeats: 0 }, null]);
+    expect(await said()).toEqual([{ week: '2099-03-09', read: 80, repeats: 0, pages: { read: 0, repeats: 0 }, pairs: [] }, null]);
     // No alarm, and the page has the number all the same.
-    expect((await one('pistas')).board.repeatsSaid).toMatch(/^Of 80 random new ones .* it calls 0 a repeat/);
+    expect((await one('pistas')).board.repeatsSaid).toMatch(/^In the games: Of 80 random new ones .* it calls 0 a repeat/);
+    // One of a quiz page, on either side, is apart; one that was taken out since repeats nothing any more.
+    fresh = [now, page];
+    await db.sql`DELETE FROM harness.jobs WHERE kind = 'repeat_sample'`;
+    await week('2099-03-09', 'done', [{ read: 90, repeats: [twin, { id: page, twin: older }, { id: now, twin: page }, { id: out, twin: older }, { id: now, twin: out }] }]);
+    expect((await said())[0]).toEqual({ week: '2099-03-09', read: 89, repeats: 1, pages: { read: 1, repeats: 2 }, pairs: [['Who won the Moon Cup?', 'Which club won the Moon Cup?']] });
     await expect(db.sql.savepoint((tx) => tx`INSERT INTO harness.jobs (kind, agent_slug, input) VALUES ('repeat_sample', ${agent!.slug}, '{}')`)).rejects.toThrow(/harness_jobs_target/);
   });
 

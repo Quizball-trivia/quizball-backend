@@ -25,8 +25,8 @@ import { NOT_CONTENT, PUT_OFF, readKinds, steady, stuckLines, type StuckCause } 
 import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
-import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
-import { readRepeatSample, repeatsLevel, repeatsSaid, type RepeatSample } from './harness.repeat-sample.js';
+import { countGamesAndPages, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
+import { readRepeatSample, repeatsInGames, repeatsLevel, repeatsSaid, repeatsTodo, type RepeatSample } from './harness.repeat-sample.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow } from './harness.runway.js';
 import { checkSeatAlarm, noStepAlarm, readCheckSeat, readNoStep } from './harness.typed-alarms.js';
 import { cardOfSeat, onSeat } from '../open-answers/open-answers.seat.js';
@@ -562,7 +562,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     return [];
   });
   const repeated = repeatsLevel(b.repeats, b.repeatSample);
-  const repeats: Alarm[] = repeated ? [{ key: 'repeats:bank', name: 'Repeated questions', level: repeated, ...same(repeatsSaid(b.repeats, b.repeatSample) ?? '') }] : [];
+  const repeats: Alarm[] = repeated ? [{ key: 'repeats:bank', name: 'Repeated questions', level: repeated, ...same(`${repeatsInGames(b.repeats, b.repeatSample) ?? ''}. ${repeatsTodo(b.repeats, b.repeatSample)}`) }] : [];
   const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
   const dailyPoolAlerts: Alarm[] = b.dailyPools ? dailyPoolAlarms(b.dailyPools) : [];
   const trebleUnplaced = b.trebleStale?.unplaced ?? [];
@@ -612,7 +612,7 @@ async function readSupply(look: Look, today: string) {
   const kickOff = await look.read('kick-off', 'what Kick Off is short of', (ms) => bounded(readShortage, ms), slow);
   const lists = await look.read('lists', 'the lists of names', (ms) => bounded((tx) => checkLists(today, tx), ms), slow);
   // The comparing runs in small steps outside the database.
-  const repeats = await look.read('repeats', 'repeated questions', async (ms) => { const at = await databaseNow(); return countRepeatsAsync(await bounded(readBankQuestions, ms), at); }, slow);
+  const repeats = await look.read('repeats', 'repeated questions', async (ms) => { const at = await databaseNow(); return countGamesAndPages(await bounded(readBankQuestions, ms), at); }, slow);
   const repeatSample = await look.read('repeat-sample', 'the weekly reading for repeats', (ms) => bounded((tx) => readRepeatSample(tx, today), ms), slow);
   const roomPools = await look.read('room-pools', 'the stock of the rooms', (ms) => bounded(readRoomPools, ms), slow);
   const trebleStale = isRoomGameEnabled('football_treble') ? await look.read('treble-stale', 'footballers of Football Treble who moved', (ms) => bounded((tx) => trebleMen.staleClubs(tx, today), ms), slow) : undefined;

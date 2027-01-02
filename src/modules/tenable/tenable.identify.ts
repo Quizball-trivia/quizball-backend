@@ -5,7 +5,7 @@ import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../.
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { farApart, farTeam, lettersOf, namedInPlace, nameList, nearestListed, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { aliasKey, currentTeamNames, isOtherSide, isTeamName, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
@@ -985,6 +985,18 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
   return player.every((name) => isOwnName(directory, eid, name)) ? eid : null;
 }
 
+/**
+ * Last, for a text that is nobody's or was read as somebody off the board: the one of the board it is clearly nearest to
+ * by how people mistype (`nearestListed`), unless it is somebody else people have heard of.
+ */
+export function nearestOnBoard(directory: Directory, board: object, eids: () => readonly string[], text: string, unread?: () => never): string | null {
+  const names = currentFootballerNames();
+  if (!names || TEAM_KINDS.has(directory.kind)) return null;
+  const held = boardList(directory, board, eids, unread);
+  const at = nearestListed(held.list, text, names);
+  return at === null ? null : held.eids[at]!;
+}
+
 /** What a word is worth beside the team that goes by it: nearly as well known ("Dalvia" is Real or Atlético Dalvia). */
 const AS_KNOWN_RATIO = 0.95;
 const NAMES_A_STEP = 256;
@@ -1008,6 +1020,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const aliases = new Map<string, string[]>();
   // An alias without its article, only for `near`: a text is compared without one.
   const bare = new Map<string, string[]>();
+  const words = new Map<string, Set<string>>();
   const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
   let read = 0;
@@ -1018,6 +1031,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           if (++read % NAMES_A_STEP === 0) yield;
           if (map === names) scripts.add(scriptOf(form));
           const key = map === names ? nameKey(form) : aliasKey(form);
+          if (nearest && map === names) for (const word of teamWords(form)) words.set(word, (words.get(word) ?? new Set()).add(eid));
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
           else if (!held.includes(eid)) held.push(eid);
@@ -1060,6 +1074,14 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
         }
       }
       return [...found].map(([eid, distance]) => ({ eid, distance, fame: fame(eid) }));
+    },
+    withWord: (word) => [...(words.get(word) ?? [])].map((eid) => ({ eid, fame: fame(eid) })),
+    startingWith: (key) => {
+      const found = new Set<string>();
+      for (const [length, keys] of byLength) if (length > key.length) for (const { key: other } of keys) {
+        if (other.startsWith(key)) for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? []), ...(bare.get(other) ?? [])]) found.add(eid);
+      }
+      return [...found].map((eid) => ({ eid, fame: fame(eid) }));
     },
     another: (text, own) => {
       const typed = teamWords(text);
@@ -1120,7 +1142,7 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
   const all = [...teams, ...currentTeamNames()];
   const part = readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, all);
   if (part !== null) return part;
-  const far = farTeam(held.list, text, teams, all);
+  const far = farTeam(held.list, text, teams, all) ?? nearestListed(held.list, text, currentFootballerNames(), teams, all);
   return far !== null && !found.has(far) ? far : null;
 }
 
@@ -1159,7 +1181,11 @@ export function judge(directory: Directory, list: readonly ListedSlot[], found: 
   if (slot >= 0 && !found.has(slot)) return { kind: 'right', slot, eid: slots[slot] };
   const his = inPlace();
   if (his) return his;
-  return own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) ?? own : own;
+  const before = own.kind === 'wrong' ? foundByName(directory, list, found, text, own.eid) : null;
+  if (before) return before;
+  const near = nearestOnBoard(directory, list, () => slots, text);
+  const nearSlot = near === null ? -1 : slots.indexOf(slotReader(directory, list, found)(near));
+  return nearSlot >= 0 && !found.has(nearSlot) ? { kind: 'right', slot: nearSlot, eid: slots[nearSlot]! } : own;
 }
 
 /**

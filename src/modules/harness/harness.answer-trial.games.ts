@@ -26,6 +26,7 @@ import { judge as judgeChain } from '../room/games/name-chain/name-chain.core.js
 import { sharedPlayerItemSchema, type SharedPlayerItem } from '../room/games/shared-player/shared-player.engine.js';
 import { sharedPlayerDailyContent } from '../shared-player-daily/shared-player-daily.service.js';
 import { checksEnabled } from '../open-answers/open-answers.check.js';
+import { askOf } from '../sky-shot/sky-shot.library.js';
 import { answerKey } from '../sky-shot/sky-shot.match.js';
 import { knownVerdict, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
 import { TIER_POINTS } from '../sky-shot/sky-shot.rules.js';
@@ -280,7 +281,7 @@ const skyShot = stored<SkyItem, SkyDay>({
   async question({ prompt, matcher }) {
     return {
       kind: prompt.open ? 'many' : 'closed', total: prompt.answers.length, answers: prompt.answers.slice(0, 200).map((a) => a.name.en),
-      ask: [prompt.question.en, prompt.rule && `What counts: ${prompt.rule}`].filter(Boolean).join('\n'),
+      ask: askOf(prompt),
       async judge(typed) {
         // As the game reads it (sky-shot.service answer): the list, what HQ decided, the shared reader, an earlier check; any other slip counts only while no AI check runs.
         const listed = (at: number) => plain(true, prompt.answers[at]!.name.en, `Worth ${TIER_POINTS[prompt.answers[at]!.tier]} points.`);

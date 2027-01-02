@@ -83,6 +83,9 @@ export const slugOf = (text: string): string => {
   return slug.length >= 3 ? slug : `question-${slug}`.padEnd(12, '0');
 };
 
+/** Pure: a question as a reader without our answers is asked it; what was judged is compared by it. */
+export const askOf = (q: { question: { en?: string }; rule?: string }): string => [q.question.en, q.rule && `What counts: ${q.rule}`].filter(Boolean).join('\n');
+
 /**
  * Pure: the question with a judged answer taken into its list. An answer the list already holds (its `answerId`, or a
  * stored spelling that is exactly `name`; never a near one) gains the typed text as a spelling; otherwise it is added as a new answer of the given rarity, with its names in the

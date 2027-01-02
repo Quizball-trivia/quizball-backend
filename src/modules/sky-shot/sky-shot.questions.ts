@@ -10,7 +10,7 @@ import { takeCheck } from '../open-answers/open-answers.budget.js';
 import { canonical } from '../pistas/pistas.seed.js';
 import { mergeAnswer, missingLanguages, problemsOf, questionContentSchema, slugOf, type QuestionContent } from './sky-shot.library.js';
 import { approvedAsItStands, editDetail, logChange, originOf, reviewsOf, type Actor } from './sky-shot.origin.js';
-import { buildMatcher } from './sky-shot.match.js';
+import { answerKey, buildMatcher } from './sky-shot.match.js';
 import { isPeople, KICKS_PER_DAY, TIERS, type SkyShotPack, type SkyShotPrompt } from './sky-shot.rules.js';
 import { RANKED_START } from './sky-shot.days.js';
 import { buildDays, contentHash, isPlayable, lockContent, packOf, promptOf, reviewedEnough } from './sky-shot.seed.js';
@@ -297,6 +297,51 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
     /** For the learner: the same as HQ's "add to the list", with the page that proved it. */
     async learned(id: string, answer: { name: string; tier: number; source: string | null; answerId?: string }, basis: Basis): Promise<boolean> {
       return (await takeIn(id, answer, null, 'learner', { basis })) !== null;
+    },
+
+    /** An answer's name in every other language, written by a model; null when it could not be done now. */
+    names: (content: Pick<QuestionContent, 'question' | 'rule' | 'kind'>, name: string) => deps.writeNames({ question: content.question.en, rule: content.rule, kind: content.kind }, name),
+
+    /**
+     * Puts a proved new answer into the list of a day to come, in the caller's transaction. `same` says whether a question is
+     * still the one that was judged, read from the locked rows. A text: why it stays out, for good.
+     */
+    async addProved(tx: Db, at: { day: string; kick: number }, answer: { name: string; names: Record<string, string>; tier: number; source: string; check: string }, same: (question: QuestionContent) => boolean): Promise<{ questionId: string; answerId: string } | string> {
+      await lockContent(tx);
+      const [row] = await tx<Array<{ prompt: unknown }>>`SELECT prompts -> 'prompts' -> ${at.kick}::int AS prompt FROM sky_shot_days WHERE day = ${at.day} FOR UPDATE`;
+      if (!row || at.day <= releaseDay(deps.now())) return 'the day has begun';
+      const { id, ...asked } = (row.prompt ?? {}) as Record<string, unknown>;
+      const played = questionContentSchema.safeParse(asked);
+      const [question] = typeof id === 'string' ? await tx<Array<{ content: unknown; version: number; origin: unknown }>>`SELECT content, version, origin FROM sky_shot_questions WHERE id = ${id} FOR UPDATE` : [];
+      const held = questionContentSchema.safeParse(question?.content);
+      if (!question || !played.success || !held.success || ![played.data, held.data].every((q) => q.open && same(q))) return 'the question is not the one that was judged any more';
+      const content = held.data;
+      const settled = await tx<Array<{ key: string; name: string | null }>>`SELECT key, name FROM sky_shot_judgements WHERE question_id = ${id as string} AND NOT fits AND review <> 'pending'`;
+      if (settled.some((s) => [s.key, answerKey(s.name ?? '')].includes(answerKey(answer.name)))) return 'a person has said no to it';
+      const matcher = buildMatcher(content.answers, isPeople(content.kind));
+      if ([answer.name, ...Object.values(answer.names)].some((text) => matcher.exact(text) !== null)) return 'one of its names is on the list already';
+      const merged = mergeAnswer(id as string, content, { typed: answer.name, name: answer.name, tier: answer.tier, names: answer.names });
+      const answerId = merged.answers.at(-1)!.id;
+      const { days } = await saveQuestion(tx, id as string, question.version, { content: merged, takingIn: true }, null, 'pipeline');
+      if (!days) throw new ConflictError('No day holds this question any more');
+      const origin = originOf(question.origin);
+      await tx`UPDATE sky_shot_questions SET origin = ${tx.json({ ...origin, answers: { ...origin.answers, [answerId]: { from: ['pages'], fact: answer.name, check: answer.check } } } as never)} WHERE id = ${id as string}`;
+      await logChange(tx, { questionId: id as string, actor: 'pipeline', kind: 'answer', detail: answer.name, source: answer.source });
+      return { questionId: id as string, answerId };
+    },
+
+    /** Takes such an answer out again, whatever was added to it since. False: a day that has begun holds it. */
+    async dropProved(tx: Db, questionId: string, answerId: string): Promise<boolean> {
+      await lockContent(tx);
+      const [begun] = await tx`SELECT 1 FROM sky_shot_days WHERE day = ${releaseDay(deps.now())} AND prompts->'prompts' @> ${tx.json([{ id: questionId }] as never)}`;
+      if (begun) return false;
+      const [question] = await tx<Array<{ content: unknown; version: number }>>`SELECT content, version FROM sky_shot_questions WHERE id = ${questionId} FOR UPDATE`;
+      const content = questionContentSchema.parse(question?.content);
+      const out = content.answers.find((a) => a.id === answerId);
+      if (!out) return true;
+      await saveQuestion(tx, questionId, question!.version, { content: { ...content, answers: content.answers.filter((a) => a !== out) } }, null, 'pipeline');
+      await logChange(tx, { questionId, actor: 'pipeline', kind: 'edit', detail: `${out.name.en} taken out again` });
+      return true;
     },
 
     /** How the lists grow: for each of the last days what players typed that no list knew, and what was added; and the latest changes. */

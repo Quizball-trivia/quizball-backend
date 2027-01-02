@@ -1,12 +1,15 @@
 import { z } from 'zod';
-import { AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
+import { AppError, AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
 import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { hqService } from '../hq/hq.service.js';
 import { ADDS, answerAdds, type Change } from './harness.answer-adds.js';
-import { recheckFinds } from './harness.answer-rechecks.js';
+import { recheckFinds, snapshot } from './harness.answer-rechecks.js';
+import { askOf } from '../sky-shot/sky-shot.library.js';
+import { skyShotHq } from '../sky-shot/sky-shot.questions.js';
+import { skyShotContent } from '../sky-shot/sky-shot.service.js';
 import { TRIAL_GAMES } from './harness.answer-trial.games.js';
 import { trialToday, tryOn, type AnswerKind, type Trial, type TrialGame, type TrialQuestion } from './harness.answer-trial.js';
 
@@ -315,14 +318,14 @@ const addsLock = async (tx: Db) => { await tx`SET LOCAL lock_timeout = '5s'`; aw
  * Writes a right answer into its game and tries it there. The answer and our record of it are one transaction, so
  * whatever is in a game can be taken out in HQ. `perDay`: only while fewer than that were added today.
  */
-async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number, fact?: { also: string[] }): Promise<{ added: boolean; note: string }> {
+async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number): Promise<{ added: boolean; note: string }> {
   let change: Change | string;
   try {
     const question = await openAsked(gameOf(find.game), find.question_id, find.question);
     // A spelling belongs to an answer the game takes itself: after a correction of the question that may be somebody else.
     const said = question && find.forms.length > 0 ? await tryOn(gameOf(find.game)!, question, find.answer) : null;
     if (!question || (perDay !== undefined && question.title.slice(0, 300) !== find.question.slice(0, 300)) || (said && (said.verdict !== 'accepted' || said.means !== means))) return { added: false, note: 'This question is not in the game any more, or was changed since.' };
-    const plan = await answerAdds.plan({ game: find.game, questionId: find.question_id, answer: find.answer, forms: find.forms, means, source: find.source, model, ...(fact ? { also: fact.also } : {}) });
+    const plan = await answerAdds.plan({ game: find.game, questionId: find.question_id, answer: find.answer, forms: find.forms, means, source: find.source, model });
     if (!plan) return { added: false, note: nowhere(find.game) };
     change = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -330,13 +333,12 @@ async function put(find: Findable, means: string | null, by: string, model: stri
       if (perDay !== undefined) {
         // Somebody may have switched it off since this round began.
         const [adding] = await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'answer_tester.add'`;
-        const [facts] = fact ? await tx<Array<{ on: boolean }>>`SELECT value = 'true'::jsonb AS on FROM harness.policies WHERE key = 'answer_tester.facts'` : [{ on: true }];
-        if (!adding?.on || !facts?.on) return 'Adding was switched off before its turn came.';
-        if ((await addedSince(tx, midnightInTbilisi(new Date()), fact !== undefined)) >= perDay) return FULL;
+        if (!adding?.on) return 'Adding was switched off before its turn came.';
+        if ((await addedSince(tx, midnightInTbilisi(new Date()))) >= perDay) return FULL;
       }
       const [mine] = await tx`SELECT 1 FROM harness.answer_finds WHERE id = ${find.id} AND state = ${find.state}
         AND (${perDay === undefined} OR (CASE WHEN EXISTS (SELECT 1 FROM harness.policies WHERE key = 'answer_tester.recheck' AND value = 'true'::jsonb)
-          THEN recheck->>'result' = ${fact ? 'proof' : 'spelling'} AND state_by IS NULL AND forms = ${find.forms}::text[] AND answer = ${find.answer} AND question_id = ${find.question_id}
+          THEN recheck->>'result' = 'spelling' AND state_by IS NULL AND forms = ${find.forms}::text[] AND answer = ${find.answer} AND question_id = ${find.question_id}
           ELSE recheck IS NULL END)) FOR UPDATE`;
       if (!mine) return 'Somebody decided it meanwhile.';
       const added = await answerAdds.write(tx, plan, 'add');
@@ -407,39 +409,72 @@ async function addLeftOver(): Promise<void> {
 
 /** New answers a day that go into Longshot without a person. */
 const MOST_FACTS = 40;
+/** How rare a new answer is when nobody has said: in the middle, as for one the live check takes. */
+const NEW_TIER = 2;
+/** What failed for now is tried again after so long, and so many times. */
+const LATER_HOURS = 1;
+const TRIES = 5;
+interface Fact extends Findable { cause: string; checked_by: string; model: string; judged: string; batch: string; failed: number }
 /**
- * A new answer of a coming Longshot goes in without a person when one maker found it and read it on a page where our code
- * found the sentence, and the other maker, in a batch with a planted wrong answer it did not take, calls it right too.
- * Its source stays with it, and HQ takes it out again like every other (owner, 2 January 2027; Longshot only).
+ * A new answer of a coming Longshot goes into the list without a person when one maker found it and read it on a page where
+ * our code found the sentence, and the other maker calls it right too, in a batch where it said no to the answer that is
+ * wrong for ever. It goes in under its one name, in every language; other spellings go the way of spellings. HQ takes it
+ * out again like every other (owner, 2 January 2027; Longshot only).
  */
 async function addFacts(now: Date): Promise<void> {
   for (const key of ['on', 'add', 'recheck', 'facts'] as const) if (!(await policy(key, false))) return;
-  // Whether a way of writing it is somebody else's name cannot be told before the names are there.
-  if (!currentFootballerNames()?.spelled) return;
-  const rows = await sql<Array<Findable & { model: string; also: string[] }>>`
-    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, f.recheck->>'model' AS model,
-           ARRAY(SELECT jsonb_array_elements_text(coalesce(f.recheck->'forms', '[]'))) AS also
+  const rows = await sql<Fact[]>`
+    SELECT f.id, f.game, f.question_id, f.question, f.answer, f.forms, f.source, f.state, f.cause, h.checked_by, f.recheck->>'model' AS model, f.recheck->>'snapshot' AS judged,
+           f.recheck->>'batch' AS batch, coalesce((f.recheck->>'failed')::int, 0) AS failed
       FROM harness.answer_finds f JOIN harness.answer_hunts h ON h.id = f.hunt_id
      WHERE f.game = 'sky-shot' AND f.state = 'waiting' AND f.state_by IS NULL AND f.cause <> 'spelling' AND f.verdict = 'right' AND f.proved AND f.source IS NOT NULL AND f.quote IS NOT NULL
        AND h.checked_by LIKE 'claude-%' AND f.recheck->>'result' = 'proof' AND f.recheck->>'model' LIKE 'gpt-%' AND f.recheck->'planted' = 'true'::jsonb
-       AND f.day > ${trialToday(now)}::date AND f.note NOT LIKE 'Not added:%'
+       AND f.day > ${releaseDay(now)}::date AND f.note NOT LIKE 'Not added:%' AND coalesce((f.recheck->>'again')::timestamptz, ${now}) <= ${now}
      ORDER BY f.day, f.created_at, f.id LIMIT ${MOST_FACTS}`;
-  for (const { model, also, ...find } of rows) {
-    try {
-      const question = await openAsked(gameOf(find.game), find.question_id, find.question);
-      if (question && (await question.judge(find.answer)).verdict === 'accepted') {
-        await sql`UPDATE harness.answer_finds SET state = 'closed', note = 'The game takes it by now.' WHERE id = ${find.id} AND state = 'waiting' AND state_by IS NULL`;
-        continue;
-      }
-      // A way of writing it that is also another footballer's name stays out.
-      const safe = also.filter((form) => heldBack({ answer: find.answer, forms: [form] }, null, false) === null);
-      const done = await put(find, null, 'Answer Tester', model, MOST_FACTS, { also: safe });
-      if (!done.added) await sql`UPDATE harness.answer_finds SET note = ${done.note} WHERE id = ${find.id} AND state = 'waiting'`;
-      if (done.note === FULL) return;
-    } catch (err) {
-      logger.warn({ err, find: find.id }, 'Answer Tester: a new answer could not be added');
-    }
+  for (const fact of rows) {
+    const out = await putFact(fact).catch((err: unknown) => {
+      logger.warn({ err, find: fact.id }, 'Answer Tester: a new answer could not be added');
+      // What the question's own rules refuse stays refused; a busy database does not.
+      return err instanceof AppError || err instanceof z.ZodError ? { no: 'the day has begun, or the question would break its own rules with it' } : { later: 'It could not be added now.' };
+    });
+    if (out === null) continue;
+    if ('stop' in out) return;
+    const last = 'later' in out && fact.failed + 1 >= TRIES;
+    const note = 'no' in out ? `Not added: ${out.no}.` : last ? `Not added: it was tried ${TRIES} times. ${out.later}` : out.later;
+    await sql`
+      UPDATE harness.answer_finds SET note = ${note}, recheck = recheck || jsonb_build_object('failed', ${fact.failed + 1}::int, 'again', ${new Date(now.getTime() + LATER_HOURS * 3_600_000).toISOString()}::text)
+       WHERE id = ${fact.id} AND state = 'waiting' AND state_by IS NULL`;
   }
+}
+
+/** Null: it is in, or somebody decided it. `no`: never again. `later`: not now. `stop`: switched off, or the day's most is reached. */
+async function putFact(fact: Fact): Promise<{ no: string } | { later: string } | { stop: true } | null> {
+  const [, day, kick] = /^(\d{4}-\d{2}-\d{2}):(\d+)$/.exec(fact.question_id) ?? [];
+  const prompt = day ? (await skyShotContent.get()).get(day)?.prompts[Number(kick)] : undefined;
+  // What was judged: the same find, and the whole question with its rule.
+  const same = (q: Parameters<typeof askOf>[0]) => snapshot(fact, askOf(q)) === fact.judged;
+  if (!prompt || !same(prompt)) return { no: 'the question is not the one that was judged any more' };
+  // Written before anything is locked.
+  const names = await skyShotHq.names(prompt, fact.answer);
+  if (!names) return { later: 'Its name could not be written in every language.' };
+  const out = await sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    await addsLock(tx);
+    const [on] = await tx<Array<{ all: boolean }>>`SELECT count(*) = 4 AS all FROM harness.policies WHERE key = ANY(${['on', 'add', 'recheck', 'facts'].map((k) => `answer_tester.${k}`)}::text[]) AND value = 'true'::jsonb`;
+    if (!on!.all || (await addedSince(tx, midnightInTbilisi(new Date()), true)) >= MOST_FACTS) return { stop: true as const };
+    const [mine] = await tx`
+      SELECT 1 FROM harness.answer_finds WHERE id = ${fact.id} AND state = 'waiting' AND state_by IS NULL AND answer = ${fact.answer} AND question_id = ${fact.question_id}
+         AND recheck->>'result' = 'proof' AND recheck->>'batch' = ${fact.batch} FOR UPDATE`;
+    if (!mine) return null;
+    const check = `Two makers agree, and our program found the sentence on the page: ${fact.source}`;
+    const put = await skyShotHq.addProved(tx as never, { day: day!, kick: Number(kick) }, { name: fact.answer, names, tier: NEW_TIER, source: fact.source!, check }, same);
+    if (typeof put === 'string') return { no: put };
+    const change: Change = { table: 'sky_shot_questions', key: put.questionId, at: put.answerId, added: [fact.answer] };
+    await tx`UPDATE harness.answer_finds SET state = 'added', change = ${tx.json(change as never)}, state_by = 'Answer Tester', state_at = now(), note = '' WHERE id = ${fact.id}`;
+    return null;
+  }) as { no: string } | { stop: true } | null;
+  answerAdds.forget();
+  return out;
 }
 
 /** The checker has answered: every refused answer gets its verdict, and the right ones go in. */
@@ -571,7 +606,7 @@ export const answerTester = {
         slug: a.slug, name: a.name, model: a.model, active: a.status === 'active', account: a.account, others: a.others, fiveHour: a.five_hour, week: a.week,
         workingOn: a.working_on, since: a.since?.toISOString() ?? null, queued: a.queued, runsToday: a.runs_today, failedToday: a.failed_today, lastAt: a.last_at?.toISOString() ?? null,
       })),
-      today: { games: new Set(today.map((h) => h.game)).size, failed: today.filter((h) => h.step === 'failed').length, answers: total('answers'), accepted: total('accepted'), right: total('right'), added: await addedSince(sql, midnight) },
+      today: { games: new Set(today.map((h) => h.game)).size, failed: today.filter((h) => h.step === 'failed').length, answers: total('answers'), accepted: total('accepted'), right: total('right'), added: await addedSince(sql, midnight) + await addedSince(sql, midnight, true) },
       on, adds, perDay, games: TRIAL_GAMES.map((g) => ({ id: g.id, name: g.name, adds: ADDS[g.id] ?? [] })),
       hunts: hunts.map(({ created_at, ...h }) => ({ ...h, at: created_at.toISOString() })),
       counts: Object.fromEntries(counts.map((c) => [c.state, c.n])),

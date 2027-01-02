@@ -32,6 +32,8 @@ export interface TrialGame {
   about: string;
   /** The answers are footballers: until their names are loaded a refusal means nothing. */
   people: boolean;
+  /** Played in the evening: on the day itself its questions are still to come. */
+  evening?: true;
   /** `any`: a random part of those without a day, for the Answer Tester; a person gets them in a fixed order. */
   list(query: { q?: string; from: string; limit: number; any?: boolean }): Promise<TrialTitle[]>;
   open(id: string): Promise<TrialQuestion | null>;

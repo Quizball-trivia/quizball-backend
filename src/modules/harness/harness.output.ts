@@ -866,7 +866,7 @@ async function look(now: Date): Promise<OutputBoard> {
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });
   alarms.push(...checkSeatAlarm(checkWindows ?? null, now, ge), ...(noStep ? noStepAlarm(noStep, ge) : []));
   alarms.push(...stock.supplyAlarms);
-  if (untried?.length) alarms.unshift({ key: 'sky-untried', name: 'Sky Shot', level: 'red', ...same(`Longshot of ${untried.map((d) => `${dayName(d.day)}: ${d.untried} of ${d.of} questions`).join(', ')} not tried yet. The Answer Tester looks for right answers our lists lack, and the day comes before it got there. HQ → Answer Tester: is it on, and do its agents work?`) });
+  if (untried?.length) alarms.unshift({ key: 'sky-untried', name: 'Sky Shot', level: 'red', ...same(`Longshot of ${untried.map((d) => `${d.show ? 'the Monday show, ' : ''}${dayName(d.day)}: ${d.untried} of ${d.of} questions`).join(', ')} not tried yet. The Answer Tester looks for right answers our lists lack, and the day comes before it got there. HQ → Answer Tester: is it on, and do its agents work?`) });
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });

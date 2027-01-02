@@ -44,10 +44,11 @@ const WEIGHT: Record<AnswerKind, number> = { one: 1, closed: 3, many: 3 };
 /** A question is not asked again for so long. */
 const AGAIN_DAYS = 120;
 /**
- * Games whose questions are each played once, so every one of the coming week has to be tried before it is. They go
- * first from midnight on, one hunt at a time and so many a day for all of them; the second place is the other games'.
+ * Longshot, in the Monday show and every day: its questions are each played once, so every one of the coming week has to
+ * be tried before it is. They go first from midnight on, the show before the daily one, one hunt at a time and so many a
+ * day for both; the second place is the other games'.
  */
-const EVERY_ONE: readonly string[] = ['sky-shot'];
+const EVERY_ONE: readonly string[] = ['monday-show', 'sky-shot'];
 const EVERY_ONE_DAYS = 7;
 const EVERY_ONE_HUNTS = 6;
 const GIVE_UP_HOURS = 8;
@@ -138,8 +139,8 @@ const askedKey = (q: { id: string; day: string | null; title: string }) => (q.da
 /** The next questions of a game: the coming days first, then any it was not asked lately. `within`: only those of so many days. */
 async function pick(game: TrialGame, now: Date, within?: number): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
   // A day's game begins at 07:00 in Georgia: until then the day that is to come is still to come.
-  const tomorrow = addDays(releaseDay(now), 1);
-  const last = within === undefined ? null : addDays(releaseDay(now), within);
+  const tomorrow = game.evening ? trialToday(now) : addDays(releaseDay(now), 1);
+  const last = within === undefined ? null : addDays(tomorrow, game.evening ? within : within - 1);
   const titles = (await game.list({ from: tomorrow, limit: LOOKED_AT, any: true })).filter((t) => last === null || (t.day !== null && t.day <= last));
   if (titles.length === 0) return [];
   const known = new Set((await sql<Array<{ id: string; day: string | null; title: string }>>`
@@ -292,6 +293,8 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
 
 interface Findable { id: string; game: string; question_id: string; question: string; answer: string; forms: string[]; source: string | null; state: FindState }
 const FULL = 'The most a day was reached: it is added tomorrow.';
+/** Nothing is written into the pack of a show by itself. */
+const BY_HAND = 'For the Monday show: what is found for it is loaded by hand, until 17:00 on its day.';
 const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has begun, or Sky Shot holds a verdict on it already. That one is changed on the Sky Shot page.' : 'Not added: this game keeps no list for it, it is there already, or the day has begun.');
 
 /** Takes an added answer out of its game, and records it, in one transaction; also when somebody has taken it out already. False: it is still in, and still recorded as in. */
@@ -315,6 +318,7 @@ const addsLock = async (tx: Db) => { await tx`SET LOCAL lock_timeout = '5s'`; aw
  * whatever is in a game can be taken out in HQ. `perDay`: only while fewer than that were added today.
  */
 async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number): Promise<{ added: boolean; note: string }> {
+  if (find.game === 'monday-show') return { added: false, note: BY_HAND };
   let change: Change | string;
   try {
     const question = await openAsked(gameOf(find.game), find.question_id, find.question);

@@ -528,7 +528,7 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
   const waits = b.paused ? [] : b.queues.filter((q) => !(gone && (q.cause === 'accounts' || q.cause === 'login') && q.kinds.length > 0 && q.kinds.every((k) => k === 'fact_check')));
   const queues = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login').map((q): Alarm => {
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
-    return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
+    return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' || q.cause === 'nothing' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
   });
   const accounts = accountsAlarm(waits.filter((q) => q.cause === 'accounts'), b.paused ? [] : b.outputs.filter((o) => o.state === 'stopped' && o.noAccount), b.paused ? null : b.accountsEased);
   const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', ...same(`${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it`) }));
@@ -828,7 +828,7 @@ async function look(now: Date): Promise<OutputBoard> {
   const holesSince = days ? (await it.read('holes', 'since when a day is missing', () => noteShort('holes', holes, [], now)))?.value : undefined;
   for (const [key, g] of gaps) if (stores(key)) gaps.set(key, { ...g, holes: holesToSay(g.holes, new Map(g.holes.flatMap((d) => { const at = holesSince?.get(`${key} ${d}`); return at ? [[d, at] as const] : []; })), today, now) });
   const outputs = found.map((e) => outputOf({ ...e, says: e.says || (blind(e) ? 'Why could not be read just now' : ''), jobsDone: jobs.get(e.key)?.done ?? 0, jobsFailed: jobs.get(e.key)?.failed ?? 0 }, down, now, gaps.get(e.key)));
-  const stuck = work && seatRows && !switches?.paused ? stuckLines(work.kinds, work.machine, seatRows, now) : null;
+  const stuck = work && seatRows && !switches?.paused ? stuckLines(work.kinds, work.machine, seatRows, now, new Set(without.keys())) : null;
   const noAccount = outputs.some((o) => o.state === 'stopped' && o.noAccount);
   // Since when each of these is so. What could not be read changes nothing of it.
   const calm = stuck && (await it.read('queues', 'since when work waits', async () => {

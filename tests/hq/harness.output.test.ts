@@ -473,8 +473,8 @@ describe('work that waits and does not get done', () => {
     seat({ id: 'gpt-1', provider: 'codex', windows: { seven_day: { resets_at: reset } } }),
     seat({ id: 'cl-1', provider: 'claude', windows: { seven_day: { resets_at: reset }, five_hour: { resets_at: ago(-2).toISOString() } } }),
   ];
-  const kind = (k: Partial<K> = {}): K => ({ kind: 'refusal_read', waiting: 3, oldest: ago(5), words: null, plain: k.words ? null : k.oldest ?? ago(5), done: ago(3), running: 0, failed: 0, ...k });
-  const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), ...m });
+  const kind = (k: Partial<K> = {}): K => ({ kind: 'refusal_read', waiting: 3, oldest: ago(5), words: null, plain: k.words ? null : k.oldest ?? ago(5), done: ago(3), running: 0, failed: 0, ready: k.waiting ?? 3, readySince: k.oldest ?? ago(5), agents: ['moon-reader'], ...k });
+  const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), started: null, ...m });
   const lines = (kinds: K[], m = machine(), rows = seats) => stuckLines(kinds, m, rows, now);
 
   it('of two alike gives the reason of the older, also when a third that only waits its turn is the oldest of the line', () => {
@@ -621,10 +621,28 @@ describe('work that waits and does not get done', () => {
     expect(lines(all, machine({ seen: ago(0.6), lastRun: ago(0.6) }))[0]!.why).toBe('The worker has not been heard of for half an hour. Start it again on the HQ server');
     expect(lines(all, machine({ seen: ago(0.4), lastRun: ago(0.6) })).map((l) => l.key)).toEqual(['refused-answers', 'new-questions', 'day-judge']);
     expect(lines(all, machine({ claimed: 100, limit: 100 }))).toMatchObject([{ key: 'all', cause: 'limit', why: expect.stringContaining('all 100 runs of today and go on at 00:00') }]);
-    expect(lines(all, machine({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', cause: 'stands', why: expect.stringContaining('No agent has started a job for an hour') }]);
+    expect(lines(all, machine({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', cause: 'nothing' }]);
     // It starts nothing because no account takes anything: that is the accounts.
     expect(lines(all.map((k) => ({ ...k, words: put(claudeUsed), plain: null })), machine({ lastRun: ago(9) })).map((l) => l.cause)).toEqual(['accounts', 'accounts', 'accounts']);
     // Nothing has waited for long: nobody needs the worker yet.
     expect(lines([kind({ oldest: ago(0.2) })], machine({ seen: ago(3), lastRun: ago(3) }))).toEqual([]);
+  });
+
+  it('says in red within the hour that work waits and nothing runs, whatever the jobs say of it', () => {
+    // An invented day: 58 jobs, the last run 61 minutes ago, the jobs put off as "busy".
+    const busyWords = put('cl-1: busy (4 running)');
+    const waits = (k: Partial<K> = {}) => [kind({ waiting: 58, words: busyWords, plain: null, done: ago(1.1), ...k })];
+    const stopped = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => machine({ lastRun: ago(61 / 60), atWork: 0, ...m });
+    expect(alarms(lines(waits(), stopped()))).toMatchObject([{ key: 'queue:all', level: 'red', text: 'Work waits and nothing has run for 60 minutes: 58 jobs wait, the oldest since 10 Mar 11:00. Nothing has run for an hour. Start the worker again on the HQ server' }]);
+    const quiet = (l: ReturnType<typeof lines>) => expect(l.map((x) => x.cause)).not.toContain('nothing');
+    quiet(lines(waits(), stopped({ lastRun: ago(0.9) })));
+    // Planned for later, at work, just released, or no account has room.
+    quiet(lines(waits({ ready: 0, readySince: null }), stopped()));
+    quiet(lines(waits({ running: 1 }), stopped()));
+    quiet(lines(waits(), stopped({ started: ago(0.1) })));
+    quiet(lines(waits({ words: put(claudeUsed) }), stopped()));
+    quiet(stuckLines(waits(), stopped(), seats, now, new Set(['moon-reader'])));
+    // A start longer ago than the release allows does not hide it.
+    expect(lines(waits(), stopped({ started: ago(0.5) }))).toMatchObject([{ cause: 'nothing', waiting: 58 }]);
   });
 });

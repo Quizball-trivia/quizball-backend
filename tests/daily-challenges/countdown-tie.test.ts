@@ -15,18 +15,16 @@ describe('Countdown, two answers fit', () => {
     expect(read('quellmar', clubs, ['a'])).toBe('b');
   });
 
-  it('waits while the word is not finished, for the player may be typing on', () => {
+  it('is settled only when the reader says several fit: a name merely begun credits nobody', () => {
     expect(read('quel')).toBeNull();
     const two = [group('x', 'Bramsol'), group('y', 'Bramsolinho')];
     expect(read('brams', two)).toBeNull();
-    expect(read('bramsol', two)).toBe('x');
-    // A slip from one of two shown names, and still the start of a longer one.
-    const three = [group('x', 'Bramsol'), group('z', 'Toni Bramsol'), group('y', 'Bramsolinho')];
-    expect(read('bramso', three)).toBeNull();
+    // A word of one man's name and the first name of no other: refused by the reader, and stays refused.
+    const men = [group('o', 'Orvel Santel'), group('n', 'Rumo', 'Rumo da Silva Santel'), group('z', 'Santelini')];
+    expect(read('sant', men)).toBeNull();
   });
 
   it('is nobody when the shown names do not tell them apart', () => {
-    // A family name every one of them has, and only one is shown by.
     const men = [group('o', 'Orvel', 'Orvel Tamberi'), group('r', 'Rumo', 'Rumo Tamberi'), group('n', 'Andro Tamberi')];
     expect(read('tamberi', men)).toBe('n');
     expect(read('tamberi', men, ['n'])).toBeNull();
@@ -45,6 +43,8 @@ describe('a stray mark inside a word, in the chain games', () => {
     expect(universe.understood('zorbel;ski')).toEqual(['z']);
     expect(universe.understood("Veno'o")).toEqual(['e']);
     expect(universe.understood("N'Bolo Kanda")).toEqual(['g']);
+    expect(universe.understood('zorbel\u060cski')).toEqual(['z']);
+    expect(universe.understood('zorbel\u037eski')).toEqual(['z']);
     expect(universe.understood('zorbelski, kanda')).toEqual([]);
   });
 });

@@ -340,8 +340,10 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
   const understoodIn = (text: string, member: Member): string[] => {
     const read = understoodAsTyped(text, member);
     // A stray mark beside the letters splits a word in two: tried without it, only when nothing was found.
-    const joined = read.length > 0 ? text : text.replace(/(?<=\p{L})[,;'\u2018\u2019`\u00b4](?=\p{L})/gu, '');
-    return joined === text ? read : understoodAsTyped(joined, member);
+    // (An apostrophe after one letter is part of a name, "N'" and "O'": that one stays.)
+    const typed = text.normalize('NFC');
+    const joined = read.length > 0 ? typed : typed.replace(/(?<=\p{L}\p{M}*)[,;\u060c\u061b](?=\p{L})|(?<=\p{L}\p{M}*\p{L}\p{M}*)['\u2018\u2019`\u00b4](?=\p{L})/gu, '');
+    return joined === typed ? read : understoodAsTyped(joined, member);
   };
 
   const understoodAsTyped = (text: string, member: Member): string[] => {

@@ -233,6 +233,18 @@ export function countRepeats(all: readonly BankQuestion[], now: Date, windowDays
   return finalizeRepeats(pairs, checked, windowDays);
 }
 
+/** Pure: which of these new questions look like one the bank asks, or like another of them. All of them, not only the first ten. */
+export function repeatsOf(fresh: ReadonlyArray<Omit<BankQuestion, 'createdAt'>>, bank: readonly BankQuestion[]): RepeatPair[] {
+  const ids = new Set(fresh.map((q) => q.id));
+  const old = bank.filter((q) => !ids.has(q.id));
+  const after = new Date(old.reduce((last, q) => Math.max(last, q.createdAt.getTime()), 0) + 1);
+  const state = prepareIndex([...old, ...fresh.map((q) => ({ ...q, createdAt: after }))]);
+  const pairs: RepeatPair[] = [];
+  const posting = new Map<string, number[]>();
+  for (let i = 0; i < state.n; i++) stepIndex(state, posting, pairs, i, after.getTime());
+  return pairs;
+}
+
 async function prepareIndexAsync(all: readonly BankQuestion[]): Promise<IndexState> {
   const ordered = [...all].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id));
   const n = ordered.length;

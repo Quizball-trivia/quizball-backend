@@ -43,11 +43,16 @@ describe('the two files', () => {
   });
   it('the checks are of exactly these questions', () => {
     const q = readQuestions([one()]);
-    expect(readChecks({ [q[0]!.id]: ALL_PASSED }, q).get(q[0]!.id)).toEqual({ source: { state: 'passed' }, blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: { state: 'passed' } });
+    expect(readChecks({ [q[0]!.id]: ALL_PASSED }, q).get(q[0]!.id)).toEqual({ source: { state: 'passed' }, blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: { state: 'passed' }, repeat: { state: 'passed', by: 'gpt-test', note: 'another final' } });
     expect(() => readChecks({}, q)).toThrow(/Without checks: g01/);
     expect(() => readChecks({ [q[0]!.id]: ALL_PASSED, [randomUUID()]: ALL_PASSED }, q)).toThrow(/no question here/);
     expect(() => readChecks({ [q[0]!.id]: { source: 'passed', blind: 'yes', language: 'passed' } }, q)).toThrow(/blind/);
     expect(() => readChecks({ [q[0]!.id]: { source: 'passed', blind: 'passed' } }, q)).toThrow(/language/);
+    // Whether the bank asks the fact already: never left out, and never without who looked.
+    const { repeat: _, ...without } = ALL_PASSED;
+    expect(() => readChecks({ [q[0]!.id]: without }, q)).toThrow(/repeat/);
+    expect(() => readChecks({ [q[0]!.id]: { ...ALL_PASSED, repeat: 'passed' } }, q)).toThrow(/say who looked/);
+    expect(() => readChecks({ [q[0]!.id]: { ...ALL_PASSED, repeat: 'not done' } }, q)).toThrow(/look first/);
   });
 });
 
@@ -170,7 +175,7 @@ describe('what the checks of the pull request found', () => {
 
   it('are on the checking page of every editor while the orders are off, with all their proof and what nobody has checked', async () => {
     const hand = three();
-    expect(await load(hand, { g02: { source: 'passed', blind: 'not done', language: { state: 'failed', note: 'the Turkish has a slip' } } })).toMatchObject({ added: hand.map((q) => q.id), ready: 2, open: 0, failed: 1 });
+    expect(await load(hand, { g02: { ...ALL_PASSED, blind: 'not done', language: { state: 'failed', note: 'the Turkish has a slip' } } })).toMatchObject({ added: hand.map((q) => q.id), ready: 2, open: 0, failed: 1 });
     expect((await desk.read(TATO, {})).canOrder).toBe(false);
     const [card, ...more] = await queue();
     expect(more).toHaveLength(0);
@@ -180,8 +185,8 @@ describe('what the checks of the pull request found', () => {
     });
     expect(card).not.toHaveProperty('order');
     expect((card!.proof as { quote: string }).quote).toBe('The final > Second half\nTeo Varga zorp one scored both goals for Tarnwick.\n\nSquads > Tarnwick\nNo. | Player | Club\n9 | Teo Varga | Tarnwick');
-    // Nobody looked at the country, the repeat and the level: that is said.
-    expect(card!.checks.map((c) => [c.key, c.state])).toEqual([['a', 'passed'], ['b', 'passed'], ['c', 'open'], ['d', 'open'], ['e', 'open'], ['f', 'passed']]);
+    // Nobody looked at the country and the level: that is said.
+    expect(card!.checks.map((c) => [c.key, c.state])).toEqual([['a', 'passed'], ['b', 'passed'], ['c', 'open'], ['d', 'passed'], ['e', 'open'], ['f', 'passed']]);
     const [failed] = await queue('failed');
     expect(failed).toMatchObject({ id: hand[1]!.id, blockedReason: 'Failed: languages' });
     expect(await queue('open', 'tr')).toHaveLength(1);
@@ -193,7 +198,7 @@ describe('what the checks of the pull request found', () => {
     const hand = Array.from({ length: 5 }, (_, i) => byHand(`zorp ${i}`, `g0${i}`));
     const have = async () => (await desk.read(TATO, { country: 'ge' })).needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')?.have ?? 0;
     const before = await have();
-    await load(hand, { g03: { source: 'passed', blind: 'failed', language: 'passed' } });
+    await load(hand, { g03: { ...ALL_PASSED, blind: 'failed' } });
     expect((await queue()).map((c) => c.id)).toEqual([0, 1, 2, 4].map((i) => hand[i]!.id));
     expect(await have()).toBe(before + 4);
   });
@@ -358,6 +363,30 @@ describe('what the checks of the pull request found', () => {
       await load(hand, { g01: ALL_PASSED }); await load(hand, { g01: { ...ALL_PASSED, [extra]: 'failed' } });
       expect((await plays())[0], extra).toBe(false);
     }
+  });
+
+  it('one that looks like a question of the shelf or the bank stops the import until somebody says why not', async () => {
+    const one = byHand('zorp bank', 'g01');
+    await load([one]);
+    const looked = { ...ALL_PASSED, repeat: { state: 'passed', by: 'gpt-test' } };
+    const again = byHand('zorp bank', 'g02');
+    again.content.prompt.en = 'In the zorp bank final, who scored twice for Tarnwick?';
+    for (const write of [false, true]) await expect(load([again], { g02: looked }, { write })).rejects.toThrow(/g02: it looks like .*"Who scored twice for Tarnwick in the zorp bank final\?"/);
+    // The same of one in the bank, on a quiz page or not.
+    const [category, id] = [randomUUID(), randomUUID()];
+    await sql`INSERT INTO categories (id, slug, name, is_active, campaign_only) VALUES (${category}, ${`tarnwick-${category}`}, '{"en": "Tarnwick"}', true, true)`;
+    const inBank = byHand('orvel bridge', 'g08');
+    await sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', 'published', ${sql.json(inBank.content.prompt)})`;
+    await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json(inBank.content.payload as never)})`;
+    const same = byHand('orvel bridge', 'g09');
+    same.content.prompt.en = 'In the orvel bridge final, who scored twice for Tarnwick?';
+    await expect(load([same], { g09: looked })).rejects.toThrow(new RegExp(`g09: it looks like ${id}`));
+    // Two of one file.
+    const twin = byHand('quax tower', 'g04');
+    twin.content.prompt.en = 'In the quax tower final, who scored twice for Tarnwick?';
+    await expect(load([byHand('quax tower', 'g03'), twin], { g03: looked, g04: looked })).rejects.toThrow(/it looks like g0[34]/);
+    expect(await load([again])).toMatchObject({ added: [again.id], ready: 1 });
+    expect(await load([byHand('quax', 'g05')], { g05: looked })).toMatchObject({ ready: 1 });
   });
 
   it('an import and the round that puts the shelf into the bank never run beside each other: a check that failed meanwhile keeps its question out', async () => {

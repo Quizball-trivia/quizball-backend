@@ -144,6 +144,26 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     await db.sql.end({ timeout: 5 });
   });
 
+  it('links a receipt once, exposes a late missing verdict, then follows the facts machine', async () => {
+    const id = randomUUID(), pair = 'af'.repeat(12);
+    const links = [{ id, pair }];
+    await db.sql`INSERT INTO game_reports (id, game, place, context, round, kind, typed, locale, created_at, read_at)
+      VALUES (${id}, 'pistas', 'room', ${randomUUID()}, 0, 'answer_right', 'Vantar', 'en', now() - interval '25 hours', now())`;
+    expect(await playerReports.linkAnswers({ links })).toEqual({ linked: 0 });
+    await policy('reports.answers.links', true);
+    try {
+      expect(await playerReports.linkAnswers({ links })).toEqual({ linked: 1 });
+      expect(await playerReports.linkAnswers({ links: [{ id, pair: 'be'.repeat(12) }] })).toEqual({ linked: 0 });
+      expect((await playerReports.summary()).answerOutcomes14d).toEqual([{ outcome: 'waiting', n: 1, late: 1 }]);
+      await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, state)
+        VALUES (${pair}, current_date, 'pistas', 'Which side?', 'Vantar', 1, 'right', 'added')`;
+      expect((await playerReports.summary()).answerOutcomes14d).toEqual([{ outcome: 'added', n: 1, late: 0 }]);
+    } finally {
+      await policy('reports.answers.links', false);
+      await db.sql`DELETE FROM harness.refused_answers WHERE id = ${pair}`;
+    }
+  });
+
   it('switched off, everything is as it was: nothing by day, and at night a person gets the words', async () => {
     await policy('reports.words.on', false);
     await says('he was only lucky');

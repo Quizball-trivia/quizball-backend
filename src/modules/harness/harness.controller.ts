@@ -304,6 +304,10 @@ export const harnessController = {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await playerReports.answers((req.validated.query as { limit: number }).limit));
   },
+  async reportedAnswerLinks(req: Request, res: Response): Promise<void> {
+    if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
+    res.json(await playerReports.linkAnswers(req.validated.body as Parameters<typeof playerReports.linkAnswers>[0]));
+  },
   async reportedAnswersRead(req: Request, res: Response): Promise<void> {
     if (res.locals.makerHost !== 'facts') throw new AuthorizationError('The answer check does not run on this machine');
     res.json(await playerReports.answersRead((req.validated.body as { ids: string[] }).ids));

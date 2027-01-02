@@ -613,6 +613,11 @@ async function wordsStep(tx: Db): Promise<number> {
 export const answersQuerySchema = z.object({ limit: z.coerce.number().int().min(1).max(500).default(200) });
 export const answersReadSchema = z.object({ ids: z.array(z.string().uuid()).min(1).max(BATCH) }).strict();
 
+export const answerLinksSchema = z.object({
+  links: z.array(z.object({ id: z.string().uuid().transform((s) => s.toLowerCase()), pair: z.string().regex(/^[a-f0-9]{24}$/) }).strict())
+    .min(1).max(500).refine((rows) => new Set(rows.map((r) => r.id)).size === rows.length),
+}).strict();
+
 const REPORTS_PAGE = 25;
 export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone']).optional() });
 export type ReportsQuery = z.infer<typeof reportsQuerySchema>;
@@ -643,6 +648,16 @@ export const playerReports = {
     return { read: (await sql`UPDATE game_reports SET read_at = now() WHERE id = ANY(${ids as string[]}::uuid[]) AND kind = 'answer_right' AND read_at IS NULL`).count };
   },
 
+  /** Receipt is not a verdict. Bind once, even if the verdict arrives in a later upload. */
+  async linkAnswers({ links }: z.infer<typeof answerLinksSchema>): Promise<{ linked: number }> {
+    const rows = await sql`
+      UPDATE game_reports r SET refusal_pair_id = x.pair
+        FROM jsonb_to_recordset(${sql.json(links)}) AS x(id uuid, pair text)
+       WHERE r.id = x.id AND r.kind = 'answer_right' AND r.read_at IS NOT NULL AND r.refusal_pair_id IS NULL
+         AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.answers.links' AND value = 'true'::jsonb)`;
+    return { linked: rows.count };
+  },
+
   /** For the page of refused answers: how much came in, what waits and what was spent. The rows are `list`. */
   async summary() {
     // A refused answer found in the words is there twice.
@@ -650,8 +665,18 @@ export const playerReports = {
     const [counts] = await sql<Array<{ week: number; players: number; answers: number; old: number }>>`
       SELECT count(*) FILTER (WHERE created_at > now() - interval '7 days' AND NOT ${passedOn})::int AS week, count(DISTINCT coalesce(user_id, guest_id)) FILTER (WHERE created_at > now() - interval '7 days')::int AS players,
              count(*) FILTER (WHERE kind = 'answer_right' AND read_at IS NULL)::int AS answers, count(*) FILTER (WHERE source_ref IS NOT NULL AND NOT ${passedOn})::int AS old FROM game_reports`;
+    const outcomes = await sql<Array<{ outcome: string; n: number; late: number }>>`
+      SELECT CASE WHEN a.state = 'added' THEN 'added' WHEN a.verdict = 'wrong' THEN 'wrong'
+                  WHEN a.verdict = 'right' THEN 'right' WHEN a.state = 'rejected' THEN 'unclear'
+                  WHEN a.verdict = 'unsure' THEN 'unsure' ELSE 'waiting' END AS outcome,
+             count(*)::int AS n, count(*) FILTER (WHERE a.id IS NULL AND r.created_at < now() - interval '1 day')::int AS late
+        FROM game_reports r LEFT JOIN harness.refused_answers a ON a.id = r.refusal_pair_id
+       WHERE r.kind = 'answer_right' AND r.created_at > now() - interval '14 days'
+         AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.answers.links' AND value = 'true'::jsonb)
+       GROUP BY 1 ORDER BY 1`;
     const states = await sql<Array<{ state: ItemState; n: number }>>`SELECT state, count(*)::int AS n FROM harness.report_items GROUP BY 1`;
     return {
+      ...(outcomes.length ? { answerOutcomes14d: outcomes } : {}),
       on: makerIsOn(REPORT_READER), week: counts!.week, players: counts!.players, answersWaiting: counts!.answers, oldTaken: counts!.old,
       states: Object.fromEntries(states.map((s) => [s.state, s.n])), spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
       words: { on: await wordsOn(), notAbout: await notAboutContent(), ...await readersToday() },

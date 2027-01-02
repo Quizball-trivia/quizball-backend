@@ -79,7 +79,13 @@ async function stockOf(tx: Db, market: string, theme: string, today: string, min
   return { market, room, left: left.map((b) => ({ clues: clues.get(b.id) ?? [] })), shown: standing.map((s) => ({ day: s.day, clues: clues.get(s.id) ?? [] })), closed: new Set(stored.filter((s) => s.out).map((s) => s.day)) };
 }
 
-export interface BoardsShown { market: string; days: number | null; own: number | null; countedAt: string | null; state: string | null; boards: number | null; reason: string; orderedAt: string | null }
+export interface BoardsShown {
+  market: string;
+  /** Null: switched off, or not counted yet. `own`: of the next 30 days. `low`: under the alarm. */
+  days: number | null; own: number | null; low: boolean; countedAt: string | null;
+  /** The last order, and until when no other one follows. */
+  state: 'open' | 'made' | 'nothing' | 'expired' | null; boards: number | null; reason: string; orderedAt: string | null; until: string | null;
+}
 
 export const countryBoards = {
   /** Once a day, on one server: whoever writes the day first has it. Null: not now. */
@@ -130,9 +136,11 @@ export const countryBoards = {
 
   /** For the page: how long each country's boards last, and what became of its last order. */
   async shown(db: Db = sql): Promise<{ on: boolean; lines: BoardsShown[] }> {
-    const rows = await db<Array<{ market: string; days: number | null; own: number | null; counted: Date | null; state: string | null; boards: number | null; reason: string | null; ordered: Date | null }>>`
-      SELECT coalesce(d.market, o.market) AS market, d.days_left AS days, d.own_days AS own, d.counted_at AS counted, o.state, o.boards, o.reason, o.created_at AS ordered
+    const rows = await db<Array<{ market: string; days: number | null; own: number | null; counted: Date | null; state: BoardsShown['state']; boards: number | null; reason: string | null; ordered: Date | null; until: Date | null }>>`
+      SELECT coalesce(d.market, o.market) AS market, d.days_left AS days, d.own_days AS own, d.counted_at AS counted, o.state, o.boards, o.reason, o.created_at AS ordered,
+             o.closed_at + make_interval(days => CASE o.state WHEN 'made' THEN ${REST.made}::int WHEN 'nothing' THEN ${REST.nothing}::int ELSE ${REST.expired}::int END) AS until
         FROM harness.country_board_days d FULL JOIN (SELECT DISTINCT ON (market) * FROM harness.country_board_orders ORDER BY market, created_at DESC) o ON o.market = d.market ORDER BY 1`;
-    return { on: await boardsOn(db), lines: rows.map(({ counted, ordered, reason, ...r }) => ({ ...r, reason: reason ?? '', countedAt: counted?.toISOString() ?? null, orderedAt: ordered?.toISOString() ?? null })) };
+    const alarm = await policy(db, 'local-content.alarm', false);
+    return { on: await boardsOn(db), lines: rows.map(({ counted, ordered, until, reason, ...r }) => ({ ...r, reason: reason ?? '', low: r.days !== null && r.days < (typeof alarm === 'number' ? alarm : 10), until: until?.toISOString() ?? null, countedAt: counted?.toISOString() ?? null, orderedAt: ordered?.toISOString() ?? null })) };
   },
 };

@@ -107,7 +107,7 @@ describe.skipIf(!url)('a country’s Tic Tac Toe boards refill by themselves', {
   it('switched off, paused or in the evening nothing is ordered and nothing made', async () => {
     await policy('local-content.boards.on', false);
     expect(await countryBoards.runDue(noon())).toMatchObject({ lines: [{ market: 'tr' }], ordered: null });
-    expect(await countryBoards.shown()).toMatchObject({ on: false, lines: [{ market: 'tr', days: 0, own: 0, state: null }] });
+    expect(await countryBoards.shown()).toMatchObject({ on: false, lines: [{ market: 'tr', days: 0, own: 0, low: true, state: null, until: null }] });
     await order();
     expect(await make()).toMatchObject({ status: 'held' });
     await policy('local-content.boards.on', true);
@@ -122,6 +122,7 @@ describe.skipIf(!url)('a country’s Tic Tac Toe boards refill by themselves', {
     await order(noon(-4));
     expect(await countryBoards.runDue(noon())).toMatchObject({ ordered: null });
     expect(await orders()).toMatchObject([{ state: 'expired' }]);
+    expect((await countryBoards.shown()).lines[0]).toMatchObject({ state: 'expired', until: noon(7).toISOString() });
     expect(await events()).toEqual([expect.stringMatching(/^warn: New Tic Tac Toe boards for Turkey were ordered and nobody made them in 72 hours\./)]);
     expect(await countryBoards.runDue(noon(6))).toMatchObject({ ordered: null });
     expect(await countryBoards.runDue(noon(8))).toMatchObject({ ordered: 'tr' });

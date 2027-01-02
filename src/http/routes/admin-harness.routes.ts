@@ -16,7 +16,7 @@ import {
   decideFindBodySchema,
   findParamSchema,
   findsQuerySchema,
-  closeReportSchema,
+  closeReportSchema, reopenReportSchema,
   refusedParamSchema,
   refusedQuerySchema,
   reportsQuerySchema,
@@ -117,6 +117,7 @@ router.get('/refused', validate({ query: refusedQuerySchema }), harnessControlle
 router.get('/player-reports', validate({ query: reportsQuerySchema }), harnessController.playerReports);
 router.get('/player-reports/finder-preview', harnessController.playerReportFinderPreview);
 router.put('/player-reports/fine', validate({ body: closeReportSchema }), harnessController.playerReportFine);
+router.put('/player-reports/reopen', validate({ body: reopenReportSchema }), harnessController.playerReportReopen);
 router.put('/refused/:id/state', validate({ params: refusedParamSchema, body: decideRefusedBodySchema }), harnessController.decideRefused);
 router.get('/football', harnessController.football);
 router.get('/football/summary', harnessController.footballSummary);

@@ -63,12 +63,15 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     const said = async () => { const { board } = await one('pistas'); return [board.repeatSample ?? null, board.alarms.find((a) => a.key === 'repeats:bank')?.text ?? null]; };
     await week('2099-02-16', 'done', [{ read: 100, repeats: [twin] }]);
     expect(await said()).toEqual([null, null]);
-    await week('2099-03-02', 'failed', [{ read: 60, repeats: [twin, twin, twin] }, { read: 20, repeats: [twin] }, null]);
-    expect(await said()).toEqual([{ week: '2099-03-02', read: 80, repeats: 4 }, expect.stringMatching(/^Of 80 random new ones .* 4 repeat an older one/)]);
+    const nine = Array.from({ length: 9 }, () => twin);
+    await week('2099-03-02', 'failed', [{ read: 60, repeats: [...nine] }, { read: 20, repeats: [twin] }, null]);
+    expect(await said()).toEqual([{ week: '2099-03-02', read: 80, repeats: 10 }, expect.stringMatching(/^Of 80 random new ones .* it calls 10 a repeat of an older one/)]);
     await week('2099-03-09', 'queued', [{ read: 60, repeats: [] }, null]);
     expect((await said())[0]).toMatchObject({ week: '2099-03-02' });
     await db.sql`UPDATE harness.jobs SET status = 'done', result = '{"read": 20, "repeats": []}' WHERE kind = 'repeat_sample' AND status = 'queued'`;
     expect(await said()).toEqual([{ week: '2099-03-09', read: 80, repeats: 0 }, null]);
+    // No alarm, and the page has the number all the same.
+    expect((await one('pistas')).board.repeatsSaid).toMatch(/^Of 80 random new ones .* it calls 0 a repeat/);
     await expect(db.sql.savepoint((tx) => tx`INSERT INTO harness.jobs (kind, agent_slug, input) VALUES ('repeat_sample', ${agent!.slug}, '{}')`)).rejects.toThrow(/harness_jobs_target/);
   });
 

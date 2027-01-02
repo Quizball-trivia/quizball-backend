@@ -111,5 +111,13 @@ describe.skipIf(!url)('Longshot without repeats on real Postgres', () => {
     expect(await said()).toBeNull();
     await store('2027-01-09', 28, [30, 40, 41, 42, 43, 44, 45]);
     expect(await said()).toContain('repeats 1 of 3 questions');
+    // The show before asked one of them too. Nobody started it, so nobody has met it; once it has run, it counts.
+    await showed('2027-01-04', [31]);
+    await db.sql`DELETE FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba'`;
+    const [show] = await db.sql<Array<{ id: string }>>`INSERT INTO wl_tournaments (status, config) VALUES ('entry_open', ${db.sql.json({ event_slug: 'orshabatoba', event_date: '2027-01-04' })}) RETURNING id`;
+    expect(await said()).toContain('repeats 1 of 3 questions');
+    await db.sql`UPDATE wl_tournaments SET status = 'completed', qualifier_starts_at = now() WHERE id = ${show!.id}`;
+    expect(await said()).toContain('repeats 2 of 3 questions');
+    await db.sql`DELETE FROM wl_tournaments WHERE id = ${show!.id}`;
   });
 });

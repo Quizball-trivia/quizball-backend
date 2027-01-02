@@ -652,9 +652,12 @@ export async function readShowQuestions(tx: Db, now: Date): Promise<string | nul
     const free = await newQuestions(tx as never, asked);
     return free >= 10 ? null : `${said} has no questions yet and only ${free} of 10 new ones are left. Without more it repeats questions of the daily Longshot`;
   }
+  // A show nobody started asked nobody anything: its questions may be stored for the next one.
+  const unplayed = new Set((await tx<Array<{ day: string }>>`
+    SELECT config->>'event_date' AS day FROM wl_tournaments WHERE config->>'event_slug' = 'orshabatoba' AND config ? 'event_date' GROUP BY 1 HAVING bool_and(qualifier_starts_at IS NULL)`).map((r) => r.day));
   // By what they ask, as the show and the days are held against each other: a pack loaded by hand may carry no ids.
   const shown = asked.filter((a) => a.show === monday).map((a) => a.print);
-  const again = (await repeatsAmong(shown, asked.filter((a) => a.show !== monday))).size;
+  const again = (await repeatsAmong(shown, asked.filter((a) => a.show !== monday && !(a.show && unplayed.has(a.show))))).size;
   return again ? `${said} repeats ${again} of ${shown.length} questions of the daily Longshot or an earlier show. Store new ones before the host starts` : null;
 }
 const CHECK_NAMES: Record<string, string> = { bank: 'Question Checker', zone_match: 'Kick Off daily check' };

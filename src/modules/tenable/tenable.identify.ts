@@ -1,12 +1,13 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { letterCount, PackedTexts } from '../../core/packed-texts.js';
+import { config } from '../../core/config.js';
 import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { namedInPlace, nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
-import { normalizeAnswer } from '../name-reader/name-text.js';
+import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { aliasKey, currentTeamNames, isOtherSide, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
+import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
 /**
@@ -16,7 +17,7 @@ import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normali
  */
 export const TENABLE_MATCHER_VERSION = 1;
 /** Bumped with the judge (not the matcher): gap contexts carry it, so misses recorded under an older judge stay apart. */
-export const TENABLE_JUDGE_VERSION = 9;
+export const TENABLE_JUDGE_VERSION = 10;
 
 export const ENTITY_KINDS = ['player', 'manager', 'club', 'nation'] as const;
 export type EntityKind = (typeof ENTITY_KINDS)[number];
@@ -90,6 +91,8 @@ const ALPHABETS = {
   greek: { normalize: normalizeNameGreek, surname: surnameOfGreekKey, particles: PARTICLES_GREEK },
 } as const;
 const MIN_WORD = 3;
+/** A person whose whole name is this short ("Zú") is found by it, typed just so: never by an alias, a surname or a slip. */
+const SHORTEST_NAME = 2;
 export const SUGGEST_MIN = 2;
 export const SUGGEST_MAX = 40;
 export const SUGGEST_LIMIT = 8;
@@ -268,6 +271,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
         words.add(word, i);
       }
     }
+    if (!TEAM_KINDS.has(kind) && name.length === SHORTEST_NAME && !particles.has(name)) words.add(name, i);
     const visible = visibleKeys(own, particles);
     // A translated full-name alias must also be discoverable by surname or
     // first name. These keys are suggestions only: typed-answer identity and
@@ -340,7 +344,7 @@ function* directorySteps(kind: EntityKind, releaseId: string, rows: readonly Ten
       const exact = names.get(key);
       if (exact) return exact;
     } else {
-      if (particles.has(key) || key.length < MIN_WORD) return 'none';
+      if (particles.has(key) || key.length < MIN_WORD) return (key.length === SHORTEST_NAME && !particles.has(key) && words.get(key)) || 'none';
       const holders = words.get(key) ?? names.get(key);
       if (holders) return holders;
     }
@@ -966,10 +970,27 @@ export function readOnBoard(directory: Directory, board: object, eids: () => rea
 /** What a word is worth beside the team that goes by it: nearly as well known ("Dalvia" is Real or Atlético Dalvia). */
 const AS_KNOWN_RATIO = 0.95;
 const NAMES_A_STEP = 256;
+/** Every key once, by its length. */
+type Key = { key: string; letters: ReturnType<typeof lettersOf> };
+function* keysByLength(maps: ReadonlyArray<ReadonlyMap<string, unknown>>): Generator<void, Map<number, Key[]>> {
+  const out = new Map<number, Key[]>();
+  let read = 0;
+  for (const key of new Set(maps.flatMap((map) => [...map.keys()]))) {
+    if (++read % NAMES_A_STEP === 0) yield;
+    const same = out.get(key.length);
+    const made = { key, letters: lettersOf(key) };
+    if (same) same.push(made);
+    else out.set(key.length, [made]);
+  }
+  return out;
+}
 
 function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const names = new Map<string, string[]>();
   const aliases = new Map<string, string[]>();
+  // An alias without its article, only for `near`: a text is compared without one.
+  const bare = new Map<string, string[]>();
+  const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
   let read = 0;
   for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
@@ -982,6 +1003,8 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
           else if (!held.includes(eid)) held.push(eid);
+          const plain = nearest && map === aliases ? nameKey(form) : key;
+          if (plain && plain !== key) bare.set(plain, [...(bare.get(plain) ?? []), eid]);
         }
       }
     }
@@ -1000,11 +1023,26 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     const exact = held.filter((eid) => called(eid, text));
     return exact.length > 0 ? exact : held;
   };
+  const byLength = nearest ? yield* keysByLength([names, aliases, bare]) : new Map<number, Key[]>();
   return {
     holds: (text) => directory.namesakes(text).length > 0,
     all: (text) => [...(names.get(nameKey(text)) ?? []), ...(aliases.get(aliasKey(text)) ?? []), ...(aliases.get(nameKey(text)) ?? [])],
     of: (text) => { const held = named(text); return held.length > 0 ? held : known(text); },
     named,
+    fame,
+    near: (key, limit) => {
+      const letters = lettersOf(key);
+      const found = new Map<string, number>();
+      for (let n = key.length - limit; n <= key.length + limit; n += 1) {
+        for (const { key: other, letters: theirs } of byLength.get(n) ?? []) {
+          if (farApart(letters, theirs, limit * 2)) continue;
+          const distance = boundedTypoDistance(key, other, limit);
+          if (distance > limit) continue;
+          for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? []), ...(bare.get(other) ?? [])]) if (distance < (found.get(eid) ?? Infinity)) found.set(eid, distance);
+        }
+      }
+      return [...found].map(([eid, distance]) => ({ eid, distance, fame: fame(eid) }));
+    },
     another: (text, own) => {
       const typed = teamWords(text);
       // Typed with the article of an alias ("La Dalvia") it is that team, not a word of any other.
@@ -1061,7 +1099,11 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
   }
   const teams = teamNamesOf(directory);
   // (A country is no word of a club's name either.)
-  return readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, [...teams, ...currentTeamNames()]);
+  const all = [...teams, ...currentTeamNames()];
+  const part = readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, all);
+  if (part !== null) return part;
+  const far = farTeam(held.list, text, teams, all);
+  return far !== null && !found.has(far) ? far : null;
 }
 
 /**
@@ -1071,6 +1113,11 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
  */
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
+  // "Dostrova B" is another side than Dostrova, whoever is on the list.
+  if (!picked && config.NAME_NEAREST_LISTED === 'on' && TEAM_KINDS.has(directory.kind)) {
+    const read = own.kind === 'right' || own.kind === 'repeat' ? [directory, directory.russian, directory.greek, directory.arabic].flatMap((side) => side?.entity(own.eid) ?? []) : [];
+    if (isOtherSide(text, read.flatMap((team) => [team.name, team.known, ...team.aliases]))) return read.length > 0 ? { kind: 'unknown' } : own;
+  }
   if (picked || own.kind === 'right') return own;
   const slots = eidsOf(list);
   const inPlace = (): Verdict | null => {

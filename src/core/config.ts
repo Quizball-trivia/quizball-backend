@@ -344,6 +344,11 @@ const configSchema = z.object({
   FOOTBALL_GRID_RULED_OUT: z.enum(["off", "on"]).default("off"),
   /** Ask a model whom a refused, unrecognised or shared name meant before refusing it (part of the live check). */
   FOOTBALL_GRID_NAME_CHECK: z.enum(["off", "on"]).default("on"),
+  /**
+   * Reads a badly misspelt name as the one answer of a question's own list it is clearly nearest to: clubs and countries
+   * too, and footballers also when somebody off the list who is no household name is as near.
+   */
+  NAME_NEAREST_LISTED: z.enum(["off", "on"]).default("on"),
   /** Judge an unlisted footballer from his stored career sheet first; only what it leaves open pays for a web search. */
   FOOTBALL_GRID_SHEETS: z.enum(["off", "on"]).default("on"),
   /** The longest a Tic Tac Toe move waits for its check (a ranked one needs a web search). */

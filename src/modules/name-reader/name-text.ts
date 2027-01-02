@@ -75,16 +75,23 @@ export const GENERATIONS = words(
 export const JUNIOR = words('junior jr', 'ჟუნიორი ჯუნიორი ჟუნიორ უმცროსი', 'жуниор джуниор юниор младший', 'τζούνιορ ζούνιορ', 'جونيور');
 
 const LOCALES = ['es', 'en', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id', 'ar'];
-let countries: Set<string> | null = null;
+let countries: Map<string, Set<string>> | null = null;
+let countrySet: ReadonlySet<string> | null = null;
 /** Every country's name in the games' languages, without spaces: one is never a typo of another, however close the two are. */
-export function countryKeys(): ReadonlySet<string> {
+export const countryKeys = (): ReadonlySet<string> => (countrySet ??= new Set(countryCodes().keys()));
+/** The same with the countries each name is used for, by their two letters. */
+export function countryCodes(): ReadonlyMap<string, ReadonlySet<string>> {
   if (countries) return countries;
-  countries = new Set();
+  countries = new Map();
   for (const locale of LOCALES) {
     const names = new Intl.DisplayNames([locale], { type: 'region', fallback: 'none' });
     for (let a = 65; a <= 90; a += 1) for (let b = 65; b <= 90; b += 1) {
-      const name = names.of(String.fromCharCode(a, b));
-      if (name) countries.add(compact(normalizeAnswer(name)));
+      const code = String.fromCharCode(a, b);
+      const key = compact(normalizeAnswer(names.of(code) ?? ''));
+      if (!key) continue;
+      const held = countries.get(key);
+      if (held) held.add(code);
+      else countries.set(key, new Set([code]));
     }
   }
   return countries;

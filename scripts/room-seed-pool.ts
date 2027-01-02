@@ -30,6 +30,7 @@ import { MATCH_PER_CATEGORY, ZONE_PICKABLE_MIN, ZONE_PICKABLE_STATS_MIN } from '
 import { CONEXIONES_CONTENT_LOCK, cxBoardSchema } from '../src/modules/room/games/conexiones/conexiones.rules.js';
 import { refuseOverlap, requireApproved, writeLedger } from '../src/modules/conexiones/conexiones.seed.js';
 import { nameChainItemSchema } from '../src/modules/room/games/name-chain/name-chain.room.js';
+import { checkPairs } from '../src/modules/room/games/shared-player/official.js';
 import { sharedPlayerItemSchema } from '../src/modules/room/games/shared-player/shared-player.engine.js';
 import { SHARED_PLAYER_DIFFICULTIES, SHARED_PLAYER_SCOPES } from '../src/modules/room/games/shared-player/shared-player.room.js';
 import { ofCountryDays } from '../src/modules/daily/daily.countries.table.js';
@@ -206,6 +207,7 @@ async function main(): Promise<void> {
         // The dailies' seed takes the same lock: the daily / room overlap check cannot be raced.
         await tx`SELECT pg_advisory_xact_lock(hashtext(${WORDGAMES_CONTENT_LOCK}))`;
         if (args.game === 'shared_player') {
+          await checkPairs(tx, rows.map(r => sharedPlayerItemSchema.parse(r.payload)));
           // By id and by the two clubs: the same pair under another id would leak just the same.
           const clubs = rows.flatMap((r) => {
             const { a, b } = r.payload as { a?: { key?: unknown }; b?: { key?: unknown } };

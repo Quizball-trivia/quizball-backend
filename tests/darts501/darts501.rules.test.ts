@@ -98,7 +98,7 @@ describe('readDart: who first, then the category', () => {
       installTeamNames('club', null);
       expect(read([rufo, other], 'Znderc', 'rufo')).toEqual(nobody);
     });
-    it('is not read in a room: a server that has loaded the names says the same as one that has not', () => {
+    it('is not read before the names are there, nor for a board that does not ask for it', () => {
       expect(read([rufo, other], 'Znderc', 'rufo', [], { room: true })).toEqual({ free: true, verdict: 'unknown', eid: null });
       const board = { directory: buildDirectory('player', 'rel', [rufo, other]), coverage: new Set(['rufo', 'other']), entries: new Map([['rufo', 40]]) };
       installFootballerNames(null);

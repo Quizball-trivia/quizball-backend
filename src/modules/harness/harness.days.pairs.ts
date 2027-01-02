@@ -1,4 +1,5 @@
 import { createHash, randomInt } from 'node:crypto';
+import { officialPairs } from '../room/games/shared-player/official.js';
 import type { sql } from '../../db/index.js';
 import { PACK_PAIRS, sharedPlayerPackSchema, type SharedPlayerItem, type SharedPlayerPack } from '../room/games/shared-player/shared-player.engine.js';
 import { ofCountryDays } from '../daily/daily.countries.table.js';
@@ -262,14 +263,15 @@ const playedPairs = (tx: Db, today: string): Promise<PlayedPair[]> => tx<PlayedP
 
 /**
  * The days among these with a pair that was given away since it was picked, asked right before they are stored: a country had it less than two months
- * away, and its answers are public once that day is over. `rooms`: the pairs of a country, which keep away from the rooms and the world's days as well.
+ * away, and its answers are public once that day is over; or somebody in it does not count any more (official.ts). `rooms`: the pairs of a country, which keep away from the rooms and the world's days as well.
  */
 export async function pairsGiven(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack, rooms = false): Promise<Set<string>> {
   if (rows.length === 0) return new Set();
+  const rule = await officialPairs(tx);
   const now = await used(tx);
   return new Set(rows.filter((r) => pairsOf(r.content).some((p) => {
     const key = clubPairKey(p.a.key, p.b.key);
-    return (rooms && now.rooms.has(key)) || now.shown.some((s) => (rooms || s.home) && s.day !== r.day && clubPairKey(s.a, s.b) === key && Math.abs(daysApart(s.day, r.day)) < EASY_REST_DAYS);
+    return rule?.wrong(p) || (rooms && now.rooms.has(key)) || now.shown.some((s) => (rooms || s.home) && s.day !== r.day && clubPairKey(s.a, s.b) === key && Math.abs(daysApart(s.day, r.day)) < EASY_REST_DAYS);
   })).map((r) => r.day));
 }
 
@@ -347,6 +349,8 @@ export async function pairsNow(tx: Db, today: string) {
   const idOf = new Map(people.map((p) => [p.pid, p.id]));
   const fame = new Map(people.map((p) => [p.pid, p.fame]));
   const listed = pairClubs((await clues(tx, version, ['club'], people)).map((c) => ({ ...c, players: new Set([...c.players].map((id) => pidOf.get(id)!)) })), stored);
+  const rule = await officialPairs(tx);
+  if (rule) for (const c of listed) for (const pid of c.players) if (rule.refuses(c.key, pid)) c.players.delete(pid);
   const clubsOf = new Map<string, number>();
   for (const c of listed) for (const p of c.players) clubsOf.set(p, (clubsOf.get(p) ?? 0) + 1);
   const pages = await clubPages(tx, [...clubsOf].flatMap(([pid, n]) => (n >= 2 ? [idOf.get(pid)!] : [])));
@@ -398,6 +402,8 @@ export async function whoCounts(tx: Db, picked: readonly PairOption[], { release
     if (!ids.some((id) => club.refs.some((ref) => never.has(`${id}|${ref}`))) && (!read || mentions({ spells: pages }, club.names))) at.get(club.key)!.add(pid);
   }
 
+  const rule = await officialPairs(tx);
+  if (rule) for (const [club, ids] of at) for (const pid of ids) if (rule.refuses(club, pid)) ids.delete(pid);
   const both = new Map(picked.map((o) => [o.key, [...at.get(o.a.key)!].filter((p) => at.get(o.b.key)!.has(p))]));
   const typed = new Map((await tx<Array<{ pid: string; fame: number }>>`
     SELECT pid, fame FROM wordgame_players WHERE release_id = ${release} AND pid = ANY(${tx.array([...new Set([...both.values()].flat())])}::text[])`).map((r) => [r.pid, r.fame]));
@@ -447,7 +453,7 @@ export async function pairItems(tx: Db, rows: ReadonlyArray<{ content: object }>
 }
 
 /** Names shown at the end of a pair, of footballers whose career rules one of its clubs out and whose page does not have it. */
-export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack): Promise<Held> {
+async function careersWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack): Promise<Held> {
   const packs = rows.map((r) => ({ day: r.day, pairs: pairsOf(r.content) }));
   const { clubs: stored, release: before } = await used(tx);
   const release = await playersList(tx, before);
@@ -474,6 +480,21 @@ export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; c
     out.set(day, [...(out.get(day) ?? []), `${man.name} is shown for ${club.label.en}, which the career page rules out`]);
   }
   return { wrong: out, factKeys, unseen: unseen.size };
+}
+
+/** What is wrong with the stored pairs today: by the careers, for the names shown; and by the official matches, for everybody a pair accepts. */
+export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; content: object }>, pairsOf: (content: object) => SharedPlayerItem[] = pairsOfPack): Promise<Held> {
+  const held = await careersWrongNow(tx, rows, pairsOf);
+  const rule = await officialPairs(tx);
+  if (!rule) return held;
+  const packs = rows.map((r) => ({ day: r.day, pairs: pairsOf(r.content) }));
+  const refused = packs.flatMap(({ day, pairs }) => pairs.flatMap((p) => rule.refused(p).map((x) => ({ day, ...x }))));
+  if (refused.length === 0) return held;
+  const names = new Map((await tx<Array<{ pid: string; name: string }>>`
+    SELECT DISTINCT ON (pid) pid, name FROM wordgame_players WHERE pid = ANY(${tx.array([...new Set(refused.map((x) => x.id))])}::text[]) ORDER BY pid, release_id DESC`).map((r) => [r.pid, r.name]));
+  const wrong = new Map(held.wrong);
+  for (const { day, id, club, woman } of refused) wrong.set(day, [...(wrong.get(day) ?? []), `${names.get(id) ?? id} is accepted for ${club.label.en}, ${woman ? 'but women’s sides do not count' : 'where no official first-team match is known'}`]);
+  return { ...held, wrong };
 }
 
 export const SHARED_PLAYER: DayMaker = {

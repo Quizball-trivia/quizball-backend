@@ -12,6 +12,9 @@ export interface TeamNames {
   named(text: string): readonly string[];
   /** Whoever says it means another team than `own`: it is that one's whole name, or what a better known one goes by. */
   another(text: string, own: ReadonlySet<string>): boolean;
+  /** The teams with a name or alias at most `limit` slips from this key (no spaces), with how well known each is. */
+  near?(key: string, limit: number): Array<{ eid: string; distance: number; fame: number }>;
+  fame?(eid: string): number;
 }
 
 const words = (list: string): string[] => normalizeAnswer(list).split(' ');
@@ -42,6 +45,23 @@ export const teamWords = (name: string, articles = false): string[] => normalize
 /** Without spaces. An alias keeps its article: "La Dalvia" is one club, "Dalvia" another. */
 export const nameKey = (name: string): string => teamWords(name).join('');
 export const aliasKey = (alias: string): string => teamWords(alias, true).join('');
+
+/** A reserve, youth or women's side: another team than the club it belongs to. */
+const SIDES = new Set([
+  ...words('u15 u16 u17 u18 u19 u20 u21 u23 reserve reserves youth juvenil primavera amateure'),
+  ...words('women womens woman ladies femenino femenina feminino feminina feminine feminin feminines frauen femminile kadin kadinlar putri wanita'),
+  ...words('женщины женская женский молодежка дубль'), ...words('γυναικων γυναικες'), ...words('ქალები ქალთა'), ...words('سيدات للسيدات'),
+]);
+/** The same after a name; before one they are its initial ("B. Marvenal"). */
+const SIDE_AFTER = new Set(words('b c ii iii 2 3'));
+/** The text names such a side, and none of the names of the team it was read as does. */
+export function isOtherSide(text: string, names: Iterable<string>): boolean {
+  const sidesOf = (name: string): string[] => normalizeAnswer(name).replace(INITIALS, (letters) => letters.replace(/ /g, '')).split(' ').filter((word, i) => SIDES.has(word) || (i > 0 && SIDE_AFTER.has(word)));
+  const typed = sidesOf(text);
+  if (typed.length === 0 || typed.length === normalizeAnswer(text).split(' ').length) return false;
+  const own = new Set([...names].flatMap(sidesOf));
+  return typed.some((word) => !own.has(word));
+}
 
 /** Three letters, and not only words any team may have. */
 export const tellsTeam = (words: readonly string[]): boolean => words.some((word) => !EMPTY_ALONE.has(word) && word.replace(/\P{L}/gu, '').length >= 3);

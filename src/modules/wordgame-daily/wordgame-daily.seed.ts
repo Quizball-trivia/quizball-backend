@@ -1,3 +1,4 @@
+import { checkPairs } from '../room/games/shared-player/official.js';
 import { createHash } from 'node:crypto';
 import type { Sql } from 'postgres';
 import { z } from 'zod';
@@ -112,6 +113,7 @@ export async function seedDays(sql: Sql, input: { game: WordgameDaily; days: rea
     if (missing.length > 0) throw new Error(`Footballer release ${missing.join(', ')} is not seeded here; run wordgames-seed-release first`);
     if (input.game === 'shared_player') {
       const pairs = input.days.flatMap((d) => (d.content as z.infer<typeof sharedPlayerPackSchema>).pairs);
+      await checkPairs(tx, pairs);
       // By id and by the two clubs: the same pair under another id would leak just the same.
       const [{ n: inRooms }] = await tx<Array<{ n: number }>>`
         SELECT count(*)::int AS n FROM room_pool WHERE game = 'shared_player' AND (

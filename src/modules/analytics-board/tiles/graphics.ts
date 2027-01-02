@@ -14,7 +14,7 @@ const GAMES: Record<string, string> = {
   daily: 'Other daily games', darts501: 'Darts 501', tenable: 'Tenable', shared_player: 'Played for Both', aproximado: 'Closest Wins',
   name_chain: 'Name Chain', dato_falso: 'Odd One Out', buscaminas: 'Minesweeper', pistas: 'Who Am I?', minuto: 'What Minute?',
   ultimo: 'Last Answer Standing', countdown: 'Countdown', career_path: 'Career Path', conexiones: 'Connections', football_race: 'Horserace', draft: 'Draft',
-  codenames: 'Codenames', football_treble: 'Football Treble',
+  codenames: 'Codenames',
 };
 const REASONS: Record<string, string> = {
   no_webgl2: 'Browser too old for 3D', refused: 'Browser refuses 3D: graphics card off, blocked or missing', software: 'No graphics card in use, the processor draws',
@@ -25,9 +25,9 @@ const TROUBLES: Record<string, string> = {
   quality_changed: 'Quality lowered in the middle of a game',
 };
 
-/** A daily played alone is its game's id with `_daily`. */
+/** A game played alone on its daily's screen is its id with `_daily`. */
 const DAILY = Object.fromEntries(['darts501', 'tenable', 'countdown', 'career_path', 'aproximado', 'minuto', 'shared_player', 'name_chain', 'pistas', 'buscaminas', 'dato_falso']
-  .map((id) => [`${id}_daily`, `${GAMES[id]} (daily)`]));
+  .map((id) => [`${id}_daily`, `${GAMES[id]} (alone)`]));
 const GAME_NAMES = { ...GAMES, ...DAILY, name_chain_practice: 'Name Chain (practice)' };
 
 /** `code` in words; a code this list does not know yet stays as it is. */
@@ -36,7 +36,7 @@ const since = (tx: Tx, days: number) => dayStart(tx, addDays(georgiaToday(), 1 -
 
 /** The events of real visitors: no robots, no team. */
 const seen = (tx: Tx, ctx: Ctx, days: number) => tx`
-  SELECT e.distinct_id AS who, e.ts, e.os, e.browser, e.device_type AS device, e.props->>'game' AS game, e.props->>'phase' AS phase, e.props->>'drew' = 'true' AS drew, e.props->>'shown' AS shown,
+  SELECT e.distinct_id AS who, e.ts, e.os, e.browser, e.device_type AS device, e.props->>'game' AS game, e.props->>'view' AS view, e.props->>'drew' = 'true' AS drew, e.props->>'shown' AS shown,
          e.props->>'reason' AS reason, e.props->>'card' AS card, e.props->>'earlier' = 'true' AS earlier, nullif(e.props->>'in_app', 'no') AS in_app
     FROM analytics.events e LEFT JOIN users u ON u.id = e.user_id
    WHERE e.event = 'graphics_view' AND e.ts >= ${since(tx, days)} AND e.props->>'game' IS NOT NULL
@@ -48,14 +48,14 @@ const PER = { game: 'game', device: 'device, os, browser, in_app', day: "(ts AT 
 
 /**
  * One row per player and `per`: how it went, the worst of it first. A player counts as `none` where at least one game
- * never showed its 3D (judged game by game: another one that did does not make up for it).
+ * never showed its 3D: each opening is judged by itself, one that worked does not make up for one that did not.
  */
 const outcomes = (tx: Tx, ctx: Ctx, days: number, per: keyof typeof PER) => tx`
   SELECT who, ${tx.unsafe(per === 'day' ? 'day' : PER[per])},
          CASE WHEN bool_or(fell) THEN 'dropped' WHEN bool_or(flat) THEN 'flat' WHEN bool_or(NOT drew) THEN 'none' ELSE 'drawn' END AS went
     FROM (SELECT who, game, ${tx.unsafe(per === 'game' ? '' : per === 'day' ? `${PER.day} AS day,` : `${PER.device},`)}
                  bool_or(shown = '2d' AND drew) AS fell, bool_or(shown = '2d') AS flat, bool_or(shown = '3d') AS drew
-            FROM (${seen(tx, ctx, days)}) s GROUP BY who, game${tx.unsafe(per === 'game' ? '' : `, ${PER[per]}`)}) g
+            FROM (${seen(tx, ctx, days)}) s GROUP BY who, game, view${tx.unsafe(per === 'game' ? '' : `, ${PER[per]}`)}) g
    GROUP BY who, ${tx.unsafe(per === 'day' ? 'day' : PER[per])}`;
 
 const COUNTS = `count(*)::int AS "Players",
@@ -127,7 +127,7 @@ export const graphicsTiles: TileDef[] = [
                count(DISTINCT who) FILTER (WHERE device = 'Mobile')::int AS "Phones", count(DISTINCT who) FILTER (WHERE device IS DISTINCT FROM 'Mobile')::int AS "Others",
                count(DISTINCT who)::int AS "Players"
           FROM (${seen(tx, ctx, 7)}) s
-         WHERE reason IN ('slow_load', 'left_early', 'context_lost', 'quality_changed') OR (shown = '2d' AND NOT earlier AND reason IN ('crawl', 'crash', 'context_lost'))
+         WHERE reason IN ('slow_load', 'left_early', 'context_lost', 'quality_changed') OR (reason IN ('crawl', 'crash') AND NOT earlier)
          GROUP BY 1, 2 ORDER BY 5 DESC, 1, 2`;
     },
   },

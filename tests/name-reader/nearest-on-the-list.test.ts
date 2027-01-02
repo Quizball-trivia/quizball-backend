@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { config } from '../../src/core/config.js';
+import { readDart } from '../../src/modules/darts501/darts501.rules.js';
 import { readCountdown } from '../../src/modules/daily-challenges/verified/countdown.read.js';
 import { currentFootballerNames, footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
@@ -67,6 +68,15 @@ describe('the nearest name on a question\'s own list', () => {
     expect(top('Delprento')).toBe('p2');
     // His whole name is his.
     expect(top('Pim Delprento')).not.toBe('p2');
+  });
+  it('a known man\'s name just as typed stays his, in other letters too', () => {
+    // Written alike in Georgian, known by his alias there: only the directory of the game knows that.
+    const two = buildDirectory('player', 'rel4', [...people, { eid: 'out', name: 'Udo Zvobosliv', known: 'Zvobosliv', fame: 40, aliases: ['ზვობოსლივი'], qualifier: null },
+      { eid: 'in', name: 'Cal Zvoboslav', known: 'Zvoboslav', fame: 50, aliases: ['ზვობოსლავი'], qualifier: null }]);
+    const said = judge(two, ['in', 'p1', 'p2', 'p3'], new Set(), 'ზვობოსლივი');
+    expect(said).toMatchObject({ kind: 'wrong', eid: 'out' });
+    const board = { directory: two, coverage: new Set([...people.map((p) => p.eid), 'in', 'out']), entries: new Map([['in', 40], ['p1', 30], ['p2', 20], ['p3', 10]]), solo: true as const };
+    expect(readDart(board, new Set(), 501, 'ზვობოსლივი', null)).toMatchObject({ verdict: 'miss', eid: 'out' });
   });
   it('nobody for a far text, on a list of two, or switched off', () => {
     expect(top('Zanzibar')).not.toMatch(/^p[0-3]$/);

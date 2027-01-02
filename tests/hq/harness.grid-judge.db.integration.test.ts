@@ -85,6 +85,13 @@ describe.skipIf(!url)('whole Tic Tac Toe boards, read by two makers', { timeout:
     expect(squares[1]).toBe('Moon Club 0 × Moon Club 4: 7 count, best known Zed Star, Fay Known, Ed Known');
   });
 
+  it('reaches every coming board, however many there are, not only the first few', async () => {
+    for (const [i, board] of boards.slice(0, 11).entries()) await day(`2099-02-${String(i + 3).padStart(2, '0')}`, board);
+    for (let i = 0; i < 3; i++) await round();
+    while ((await jobs()).length) await answer('claude-first', 'good');
+    expect((await reads()).map((r) => [r.state, r.parts[0]!.edition])).toEqual(Array.from({ length: 11 }, () => ['good', 'World daily']));
+  });
+
   it('breaks ties by value, then by prime rating, then by name', async () => {
     await day('2099-02-03', boards[0]!);
     const stars = men.filter((m) => m.fame).map((m) => m.id);

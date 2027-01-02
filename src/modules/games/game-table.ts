@@ -170,7 +170,7 @@ export const GAME_TABLE = {
   'daily-tic-tac-toe': {
     name: 'Daily Tic Tac Toe', ids: { hq: 'grid-daily', reports: ['grid-daily'], typed: ['daily-tic-tac-toe'], tables: ['grid_daily_days', 'grid_daily_runs'] },
     duties: {
-      writer: maker('draw'), facts: open('G71'), sense: open('G22'),
+      writer: maker('draw'), facts: open('G71'), sense: listed,
       languages: place('src/modules/football-grid/football-grid.languages.ts#labelGaps'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: listed, undo: place('scripts/grid-daily-seed-days.ts#if (args.write && blocked.length > 0)'), stuck: ALONE,
     },
   },

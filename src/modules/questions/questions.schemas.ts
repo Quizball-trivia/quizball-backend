@@ -196,6 +196,8 @@ const missingXiSlotPayloadSchema = z.object({
   accepted_answers: z.array(z.string().min(1)).min(1),
   // Transfermarkt id — resolves to the Grid face image at serve time.
   tm_id: z.number().int().nullish(),
+  // The footballer release's id: lets the matcher take a spelling that is his only in a question he answers.
+  footballer_id: z.string().min(1).max(100).nullish(),
 });
 
 const missingXiPayloadBaseSchema = z.object({

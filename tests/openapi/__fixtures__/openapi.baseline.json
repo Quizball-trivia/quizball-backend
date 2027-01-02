@@ -48385,6 +48385,12 @@
                                       "tm_id": {
                                         "type": "integer",
                                         "nullable": true
+                                      },
+                                      "footballer_id": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "minLength": 1,
+                                        "maxLength": 100
                                       }
                                     },
                                     "required": [
@@ -49446,6 +49452,12 @@
                                       "tm_id": {
                                         "type": "integer",
                                         "nullable": true
+                                      },
+                                      "footballer_id": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "minLength": 1,
+                                        "maxLength": 100
                                       }
                                     },
                                     "required": [
@@ -50928,6 +50940,12 @@
                                       "tm_id": {
                                         "type": "integer",
                                         "nullable": true
+                                      },
+                                      "footballer_id": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "minLength": 1,
+                                        "maxLength": 100
                                       }
                                     },
                                     "required": [

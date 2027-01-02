@@ -1,6 +1,6 @@
 import { config } from '../../core/config.js';
 import { finishIndex, loadIndex } from '../../core/index-build.js';
-import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, onlyOne, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
+import { boardNamesake, directoryOf, ownNameFirst, ownOfBoard, DOMINANT_MIN_FAME, DOMINANT_RATIO, SUGGEST_LIMIT, isLatinText, recordThat, isTypoReading, latinSurnames, nearestOnBoard, onlyOne, boardReady, readOnBoard, sharedReadings, type Directory, type Identity } from '../tenable/tenable.identify.js';
 import { shownName } from '../tenable/tenable.names.js';
 import { type D501Locale } from './darts501.content.js';
 import { currentFootballerNames, respacedHolders } from '../footballers/footballers.names.js';
@@ -468,8 +468,9 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
  */
 function knownInCategory(board: Board, text: string): string | null {
   if (!isLatinText(text) || isTeamName(text) !== false) return null;
-  const eid = readOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text, board.unread);
-  return eid && !maybeAnother(board, text, eid) ? eid : null;
+  const eids = () => [...board.entries.keys()];
+  const eid = readOnBoard(board.directory, board.entries, eids, text, board.unread);
+  return eid && !maybeAnother(board, text, eid) ? eid : nearestOnBoard(board.directory, board.entries, eids, text, board.unread);
 }
 
 /**
@@ -568,6 +569,11 @@ function readOnce(board: Board, used: ReadonlySet<string>, remaining: number, te
   if (!byPick && !board.entries.has(eid)) {
     const there = boardNamesake(board.directory, text, eid, (e) => board.entries.has(e)) ?? homographInCategory(board, used, text);
     if (there && !used.has(there)) eid = there;
+  }
+  // A slip read as somebody off the board nobody knows, and clearly nearest to one on it: a miss becomes his number, nothing else.
+  if (!byPick && !board.entries.has(eid) && (board.solo || boardReady(board.directory, board.entries))) {
+    const near = nearestOnBoard(board.directory, board.entries, () => [...board.entries.keys()], text, board.unread);
+    if (near && isOpen(near)) eid = near;
   }
   const value = board.entries.get(eid) ?? null;
   return { free: false, eid, value, ...scoreDart(remaining, value, pro) };

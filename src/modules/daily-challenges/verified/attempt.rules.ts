@@ -425,7 +425,8 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     if (!seen && s.tried.length >= COUNTDOWN_MAX_GUESSES_PER_ROUND) return { state: s, feedback: { accepted: false, limited: true } };
     // A guess typed is a round played, found or not (the game checks while you type, so a word, not a prefix of one).
     const next = seen ? s : { ...s, tried: [...s.tried, key], answered: s.answered || key.length >= 3 };
-    const id = readCountdown(action.text, item.answerGroups, s.found);
+    // The page sends a text by itself while it is typed, and the same one again when the player presses Enter: then he means it.
+    const id = readCountdown(action.text, item.answerGroups, s.found, undefined, seen);
     if (!id) {
       // Contact details typed by mistake: from then on nothing refused in this round is kept, only how many guesses it was.
       const typed = storable(action.text, 120);

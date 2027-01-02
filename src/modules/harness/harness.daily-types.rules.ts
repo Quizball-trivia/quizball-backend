@@ -14,6 +14,7 @@ import { DAILY_MAKER, questionLines, questionTitle, type ShelfItem } from './har
 import { IMPORTED_MAKER, isImported } from './harness.import-origin.js';
 import { readText } from './harness.quality.js';
 import { READ_PLACES } from './harness.quality-rules.js';
+import { inSentence } from './harness.wishes.days.js';
 
 // What a Daily Challenges question must be before a player sees it, in code: its shape, whether it repeats one in the
 // game, whether the checker who answered blind gave our answer, whether every claim stands on a page, and whether it
@@ -430,11 +431,12 @@ function asShown(d: TypeDraft): ReturnType<typeof asItem> {
 /** What a new question can do wrong next to the ones in the game. Added to the judge's own reasons. */
 export const JUDGE_REASONS = { repeat: 'it asks the same thing as one listed under it as ALREADY IN THE GAME, only in other words; the same subject with another fact is no repeat' };
 /** Pure: the judge's job: the rules of each kind as the Quality Reader has them, and each question with the live ones closest to it. */
-export function judgeInput(rows: ReadonlyArray<{ id: string; draft: TypeDraft; near: readonly Before[] }>): J {
+/** `country`: these are for its players alone, and "hardly known abroad" is no fault of theirs. */
+export function judgeInput(rows: ReadonlyArray<{ id: string; draft: TypeDraft; near: readonly Before[] }>, country: string | null = null): J {
   const kinds = [...new Set(rows.map((r) => r.draft.kind))];
   return {
     game: 'daily-challenges', name: 'the Daily Challenges (several small games; the word in [brackets] says which one a question is for)', reasons: JUDGE_REASONS,
-    about: kinds.map((k) => `[${TYPE_KINDS[k].name}] ${READ_PLACES.find((p) => p.game === 'daily-challenges' && p.group === k)!.about}`).join('\n'),
+    about: (country ? `WHO PLAYS THESE: only players from ${inSentence(country)}, never the rest of the world. Judge each as a football fan there would. Nobody abroad knowing a footballer, a club or a match is no fault; call it too obscure only when hardly any fan in ${inSentence(country)} could find the answer.\n` : '') + kinds.map((k) => `[${TYPE_KINDS[k].name}] ${READ_PLACES.find((p) => p.game === 'daily-challenges' && p.group === k)!.about}`).join('\n'),
     items: rows.map(({ id, draft, near }) => ({
       id, text: [readText(asShown(draft), `${TYPE_KINDS[draft.kind].name}, ${draft.difficulty}`), ...near.map((b) => `   ALREADY IN THE GAME: ${cut(b.title, 200)}${draft.kind === 'true_false' ? '' : ` (${cut(b.names.join(', '), 200)})`}`)].join('\n'),
     })),
@@ -1021,6 +1023,9 @@ const fixedOf = (said: J): Fixed | null => { const f = obj(said.fixed); return a
 export const writersOf = (said: J): string[] => { const f = fixedOf(said); return said.anyone ? [] : f ? [f.by] : list(said.wrote); };
 const plus = (models: unknown, model: unknown) => [...new Set([...list(models), ...list([model])])];
 
+/** Pure: the country a draft is for alone (harness.refill.ts), by the desk's name of it. */
+export const countryOf = (said: unknown): string | null => { const c = obj(said).country; return typeof c === 'string' && c ? c : null; };
+
 /** Whose step each is. */
 export const STEP_AGENT: Readonly<Record<Step, string>> = { judge: 'quality-reader', answer: 'answer-checker-claude', facts: 'fact-checker', write: 'localizer', read: 'locale-checker' };
 /** A row of harness.type_drafts as HQ shows it. */
@@ -1149,7 +1154,8 @@ export function calls<T extends OnItsWay>(step: Step, rows: readonly T[], { size
   const out: Array<{ rows: T[]; full: boolean; load: number; by: string }> = [];
   for (const q of rows) {
     const load = step === 'facts' ? arr(askFor(q).claims).length : 0;
-    const by = step === 'read' ? [...writersOf(q.said)].sort().join() : '';
+    // The judge is told who plays them, so each country's own are a call of their own.
+    const by = step === 'read' ? [...writersOf(q.said)].sort().join() : step === 'judge' ? countryOf(q.said) ?? '' : '';
     let last = out.find((c) => !c.full && c.by === by);
     if (last && last.load + load > claims) { last.full = true; last = undefined; }
     if (last) { last.rows.push(q); last.load += load; } else { last = { rows: [q], full: false, load, by }; out.push(last); }

@@ -1,4 +1,5 @@
 import { AuthorizationError, ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { refill } from './harness.refill.js';
 import { logger } from '../../core/logger.js';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { LOCAL_DAILIES } from '../daily-challenges/local-questions.js';
@@ -663,6 +664,7 @@ export const localDesk = {
 
     const needs = buildNeedsFromSummaries(summaries, floor, desk.makers);
     const madeBatches = buildMadeBatchesFromSummaries(summaries);
+    const refilled = await refill.shown();
     const daysLeft = summaries.flatMap((s) => (typeof s.days_left === 'number' && s.game !== 'ticTacToe'
       ? [{ country: s.market, game: s.game, gameName: GAME_META[s.game].name, gameNameKa: GAME_META[s.game].nameKa, days: s.days_left, players: s.days_players ?? 0, low: Boolean(s.low_since) }] : []));
 
@@ -712,6 +714,8 @@ export const localDesk = {
       needs,
       /** How long each game's own questions last in each country that is on, for somebody who plays every day. At most `targetDays` are counted. */
       daysLeft,
+      /** What HQ orders by itself when a number falls under `targetDays`: of the last 30 days, by game and country. */
+      refill: refilled,
       reviewQueue,
       madeSummary: {
         liveDays,

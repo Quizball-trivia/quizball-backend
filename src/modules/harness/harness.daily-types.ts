@@ -8,7 +8,9 @@ import { questionPayloadSchema } from '../questions/questions.schemas.js';
 import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
 import { IMPORTED_MAKER, isImported, notImportedDraftSql } from './harness.import-origin.js';
 import { pacer } from './harness.days.facts.js';
-import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, countryOf, dayShares, findTwin, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { COUNTRY_META } from './harness.local-desk.pure.js';
+import { refillOn } from './harness.refill.js';
 import { gaveWay } from './harness.rounds.js';
 
 // The Daily questions maker: every day some of the drafts waiting for the Daily Challenges go through judge → blind
@@ -201,15 +203,64 @@ async function takeKind(tx: Db, kind: TypeKind, want: number, home: ReadonlyMap<
   return { taken, stopped };
 }
 
+/**
+ * The drafts HQ ordered for one country (harness.refill.ts) go to the same checkers, beside the day's own: the refill has its own
+ * limits. What code refuses never costs a call. They stay what they are, questions of that country alone, all the way.
+ */
+async function takeOrdered(tx: Db): Promise<number> {
+  const { on, off } = await rulesNow(tx, true);
+  if (!on || !(await refillOn(tx, true))) return 0;
+  const rows = await tx<Array<Stored & { id: string; kind: TypeKind; market: string; order: string }>>`
+    SELECT q.id, q.type AS kind, q.prompt, q.explanation, q.category_id, q.difficulty, p.payload, o.market, o.id AS order
+      FROM harness.refill_items i JOIN harness.refill_orders o ON o.id = i.order_id JOIN questions q ON q.id = i.question_id AND q.status = 'draft' AND q.visibility = 'local' JOIN question_payloads p ON p.question_id = q.id
+     WHERE q.type <> ALL(${off}::text[]) AND NOT EXISTS (SELECT 1 FROM harness.type_drafts t WHERE t.question_id = q.id) ORDER BY i.created_at, q.id LIMIT 40`;
+  if (rows.length === 0) return 0;
+  const before = await beforeOf(tx, tx`(q.status = 'published' OR q.id IN (SELECT question_id FROM harness.type_drafts WHERE state = ANY(${OPEN}::text[]))) AND q.type = ANY(${[...new Set(rows.map((r) => r.kind))]}::text[])`);
+  const pace = pacer(8);
+  let taken = 0;
+  for (const { id, kind, market, order, ...stored } of rows) {
+    await pace();
+    const clean = cleaned({ kind, difficulty: stored.difficulty, prompt: stored.prompt, payload: stored.payload });
+    const me = asBefore(id, clean);
+    const twin = await findTwin(me, before, pace);
+    const fault = shapeFaults(clean)[0] ?? (twin ? `The game has it already: “${twin.title.slice(0, 160)}”` : null);
+    await tx`
+      INSERT INTO harness.type_drafts (question_id, kind, state, words, before, after, reason, said)
+      VALUES (${id}, ${kind}, ${fault ? 'refused' : 'judge'}, ${wordsOf(clean)}, ${json(tx, stored)}, ${json(tx, { prompt: clean.prompt, payload: clean.payload })}, ${fault ?? ''}, ${json(tx, { country: market, order, ...(fault && { code: true }) })})`;
+    if (fault) continue;
+    taken += 1;
+    before.push(me);
+  }
+  await event(tx, 'info', `Countries’ own: ${taken} of ${rows.length} ordered drafts go to the checkers`);
+  return taken;
+}
+
+/** A country's own question is in the game: it is its country's from now on, and has the card a person takes it out by. */
+async function fileFor(tx: Db, id: string, country: string, next: TypeDraft, said: J): Promise<void> {
+  const daily = TYPE_KINDS[next.kind].daily;
+  const facts = (said.facts ?? {}) as { model?: string };
+  const passed = (key: string, detail: string) => ({ key, state: 'passed', detail });
+  await tx`
+    WITH it AS (SELECT why, quote, source_title, source_url FROM harness.refill_items WHERE question_id = ${id}), home AS (
+      INSERT INTO daily_home_items (challenge_type, market, question_id, why, ready_at) SELECT ${daily}, ${country}, ${id}, it.why, now() FROM it ON CONFLICT DO NOTHING)
+    INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, all_passed, preview_en, preview_ka, proof, checks)
+    SELECT ${daily}, ${country}, ${id}, ${next.difficulty}, true, harness.local_card_text(${json(tx, next.prompt)}, ${json(tx, next.payload)}, 'en'), harness.local_card_text(${json(tx, next.prompt)}, ${json(tx, next.payload)}, 'ka'),
+           jsonb_build_object('quote', it.quote, 'sourceTitle', it.source_title, 'sourceUrl', it.source_url),
+           ${json(tx, [passed('a', `The Fact Checker looked it up on the web${facts.model ? ` (${facts.model.slice(0, 60)})` : ''}`), passed('b', 'Another AI answered it blind')])}::jsonb || jsonb_build_object('key', 'c', 'state', 'passed', 'detail', it.why)
+             || ${json(tx, [passed('d', 'Held against every question players are asked'), passed('e', 'is a guess'), passed('f', 'Written in 12 languages and checked'), passed('g', 'Typed in 12 languages by code')])}::jsonb
+      FROM it ON CONFLICT DO NOTHING`;
+}
+
 /** The day this server last found too little, and how many it was asked for: it does not look again until one of them changes. */
 let looked = '';
 
 // ── into the game, and out of it ───────────────────────────────────────────
 
 /** Pure: why a question that passed every step may not go in after all. The table may have changed while it was checked. */
-export function stillFits(now: { status: string; visibility: string; ranked_eligible: boolean; whole: string } | undefined, was: { whole: string }, next: TypeDraft, bad: string | undefined, before: readonly Before[], id: string): { state: 'refused' | 'dropped'; reason: string } | null {
+export function stillFits(now: { status: string; visibility: string; ranked_eligible: boolean; whole: string } | undefined, was: { whole: string }, next: TypeDraft, bad: string | undefined, before: readonly Before[], id: string, country: string | null = null): { state: 'refused' | 'dropped'; reason: string } | null {
   if (bad) return { state: 'refused', reason: `${bad} called it bad` };
-  if (!now || now.status !== 'draft' || now.visibility !== 'public' || !now.ranked_eligible || now.whole !== was.whole) return { state: 'dropped', reason: 'Somebody changed it while it was being checked' };
+  const itsPlace = now && (country ? now.visibility === 'local' : now.visibility === 'public' && now.ranked_eligible);
+  if (!now || now.status !== 'draft' || !itsPlace || now.whole !== was.whole) return { state: 'dropped', reason: 'Somebody changed it while it was being checked' };
   if (!questionPayloadSchema.safeParse(next.payload).success || shapeFaults(next).length > 0 || languageFaults(next).length > 0) return { state: 'dropped', reason: 'It does not fit its game as it came out' };
   const twin = before.find((b) => b.id !== id && sameQuestion(b, asBefore(id, next)));
   return twin ? { state: 'refused', reason: `The game has it already: “${twin.title.slice(0, 160)}”` } : null;
@@ -241,6 +292,8 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   // Asked for each one: somebody may switch it off while a hundred of them go in.
   const rules = await rulesNow(tx);
   if (!row || !rules.on || rules.off.includes(row.kind)) return null;
+  const country = countryOf(row.said);
+  if (country && !(await refillOn(tx, true))) return null;
   const [q] = await tx<Array<Stored & { status: string; visibility: string; ranked_eligible: boolean }>>`
     SELECT q.status, q.visibility, q.ranked_eligible, q.prompt, q.explanation, q.category_id, q.difficulty, p.payload FROM questions q JOIN question_payloads p ON p.question_id = q.id
      WHERE q.id = ${row.question_id} AND q.type = ${row.kind} FOR UPDATE OF q, p`;
@@ -249,7 +302,7 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   // What came into the game since the draft was compared with all of it.
   const before = await beforeOf(tx, tx`q.type = ${row.kind} AND q.status = 'published' AND q.updated_at > (SELECT created_at - interval '1 hour' FROM harness.type_drafts WHERE id = ${id})`);
   const twin = await findTwin(asBefore(row.question_id, next), before);
-  const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, twin ? [twin] : [], row.question_id) ?? (row.kind === 'pass_chain' ? await chainFault(next) : null);
+  const no = stillFits(q && { ...q, whole: wholeOf(q) }, { whole: wholeOf(row.before) }, next, bad, twin ? [twin] : [], row.question_id, country) ?? (row.kind === 'pass_chain' ? await chainFault(next) : null);
   const origin = row.said && typeof row.said.import_origin === 'object' && row.said.import_origin !== null ? row.said.import_origin as J : null;
   const hasTarget = origin !== null && origin.target_category_id !== undefined && origin.target_category_id !== null;
   let category: string | null = null;
@@ -258,6 +311,8 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
     const checked = await targetCategory(tx, row.kind, origin.target_category_id);
     category = checked.category;
     categoryWhy = checked.why;
+  } else if (country) {
+    category = q?.category_id ?? null;
   } else {
     const home = (await homes(tx)).get(row.kind);
     category = !q ? null : !home ? q.category_id : home.includes(q.category_id) ? q.category_id : home[0]!;
@@ -277,6 +332,10 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
   await tx`UPDATE questions SET status = 'published', prompt = ${json(tx, next.prompt)}, explanation = NULL, category_id = ${category} WHERE id = ${row.question_id}`;
   await tx`UPDATE harness.type_drafts SET state = 'published', before = ${json(tx, { prompt: q!.prompt, payload: q!.payload, explanation: q!.explanation, category_id: q!.category_id, difficulty: q!.difficulty } satisfies Stored)},
       after = ${json(tx, { prompt: next.prompt, payload: next.payload, category_id: category })}, published_at = now(), seen_at = now(), updated_at = now() WHERE id = ${id}`;
+  if (country) {
+    await fileFor(tx, row.question_id, country, next, row.said);
+    return { kind: row.kind, out: false };
+  }
   const item = asItem(next);
   const judge = (row.said.judge ?? {}) as { reasons?: string[]; right?: number | null; why?: string };
   await tx`
@@ -324,6 +383,9 @@ async function takeBack(
     await tx`UPDATE question_payloads SET payload = ${json(tx, row.before.payload)} WHERE question_id = ${row.question_id}`;
     await tx`UPDATE questions SET status = 'draft', prompt = ${json(tx, row.before.prompt)}, explanation = ${row.before.explanation == null ? null : json(tx, row.before.explanation)}, category_id = ${row.before.category_id} WHERE id = ${row.question_id}`;
   } else if (now?.status === 'published') await tx`UPDATE questions SET status = 'draft' WHERE id = ${row.question_id}`;
+  // One of a country's own: whoever has it in the set of today plays it to its end, and nobody gets it any more.
+  const taken = await tx`UPDATE daily_home_items h SET out_at = now() FROM questions q WHERE q.id = h.question_id AND q.visibility = 'local' AND h.question_id = ${row.question_id} AND h.out_at IS NULL`;
+  if (taken.count) await tx`UPDATE harness.local_desk_cards SET out_at = now(), updated_at = now() WHERE question_id = ${row.question_id} AND out_at IS NULL`;
   await tx`UPDATE harness.type_drafts SET state = 'undone', undone_by = ${by}, seen_at = now(), updated_at = now() WHERE id = ${row.id}`;
   return null;
 }
@@ -439,7 +501,7 @@ export const dailyTypes = {
     const taken = await alone(async (tx) => {
       const fresh = await rulesNow(tx);
       if (!fresh.on) return 0;
-      const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND ${notImportedDraftSql(tx)} AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
+      const [today] = await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM harness.type_drafts WHERE NOT said ? 'code' AND NOT said ? 'country' AND ${notImportedDraftSql(tx)} AND (created_at AT TIME ZONE 'Asia/Tbilisi')::date = ${day}::date`;
       const left = fresh.perDay - today!.n;
       if (left <= 0) return 0;
       const home = await homes(tx);
@@ -500,9 +562,10 @@ export const dailyTypes = {
     const live = (await dailyTypes.publish()).length;
     // A day that cannot be taken must not hold what is already on its way.
     const taken = await dailyTypes.takeDay(rules, now).catch((error: unknown) => { logger.warn({ err: error }, 'Daily questions: the drafts of the day could not be taken'); return 0; });
+    const ordered = (await alone(takeOrdered).catch((error: unknown) => { logger.warn({ err: error }, 'Daily questions: what was ordered for the countries could not be taken'); return 0; })) ?? 0;
     const jobs = await dailyTypes.give();
-    if (settled + live + taken + jobs > 0) logger.info({ settled, live, taken, jobs }, 'Daily questions maker');
-    return { settled, live, taken, jobs };
+    if (settled + live + taken + ordered + jobs > 0) logger.info({ settled, live, taken, ordered, jobs }, 'Daily questions maker');
+    return { settled, live, taken: taken + ordered, jobs };
   },
 
   /** What an agent brought back goes to its next step at once. New drafts, and those whose job came to nothing, wait for the half-hour round: a short outage must not use up their tries. */
@@ -579,7 +642,8 @@ async function inputFor(step: Step, rows: readonly Row[], live: readonly Before[
       const near = await nearestSliced(asBefore(r.question_id, draft), live, 3, pace);
       items.push({ id: r.id, draft, near });
     }
-    return { ...switchesOf(rows), ...judgeInput(items) };
+    const country = countryOf(rows[0]!.said);
+    return { ...switchesOf(rows), ...judgeInput(items, country && (COUNTRY_META[country]?.name ?? country.toUpperCase())) };
   }
   const input: J = { game: 'daily-challenges', items: rows.map((r) => ({ id: r.id, ...askFor(onItsWay(r)) })), ...switchesOf(rows) };
   // Who wrote these words, translator or reader, must not be the one who checks them. (The same for all of a call: `calls`.)

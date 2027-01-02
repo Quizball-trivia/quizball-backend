@@ -7,6 +7,8 @@ vi.mock('../../src/modules/harness/harness.maker-costs.js', () => ({ makerCosts:
 const looked = vi.hoisted(() => vi.fn(async () => null));
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []), withStatementTimeout: vi.fn(async () => undefined) }));
 vi.mock('../../src/modules/harness/harness.home-checks.js', () => ({ homeChecks: { runDue: looked } }));
+vi.mock('../../src/modules/harness/harness.home-days.js', () => ({ homeDays: { runDue: async () => null } }));
+vi.mock('../../src/modules/harness/harness.refill.js', () => ({ refill: { runDue: async () => null } }));
 // What goes before it in the round fails: it is reached all the same.
 const fails = vi.hoisted(() => async () => { throw new Error('away'); });
 vi.mock('../../src/modules/harness/harness.closest-wins.js', () => ({ closestWins: { runDue: fails } }));

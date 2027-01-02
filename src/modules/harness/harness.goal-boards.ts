@@ -56,12 +56,14 @@ async function rulesNow(db: Db = sql, held = false): Promise<Rules> {
 const gateWork = (db: Db) => db`(b.state IN ('read', 'look') OR (b.state IN ('draw', 'check') AND b.said ? 'gate_work' AND NOT b.said ? 'hand'))`;
 /** The board is about the clip the goal has: under its own name or, before it is in the game, under the one it was copied from. (Of `harness.goal_boards b` and `goal_choreographies g`.) */
 const onItsClip = (db: Db, b = 'b') => db`(${db(b)}.clip = g.mirrored_url OR ${db(b)}.said ->> 'from' = g.mirrored_url)`;
-/** A name that is a real person's in HQ: the owner, Tato, Nika. A Claude's word, or a row written outside this code, is not. */
-// `hand_by` is written only on the paths a signed-in person takes (send back, the editor's undo), so it is a person's whatever
-// they are called now; an older row counts by its name.
-const aPerson = (db: Db) => db`(o.said ? 'hand_by' OR o.decided_by IN (SELECT m.name FROM hq.members m WHERE m.kind = 'human' AND m.status = 'active'))`;
-/** Of `harness.goal_boards o`: a real person took this goal in hand (sent it back, took it out, refused it). That stays with the person. */
-const inAPersonsHand = (db: Db) => db`(o.said ? 'person' OR ((o.state = 'undone' OR o.said -> 'hand' = 'true'::jsonb) AND ${aPerson(db)}))`;
+/**
+ * Of `harness.goal_boards o`: a real person took this goal in hand, and that stays with the person:
+ * - refused it (`person`), or took it out in any way (`undone`: the editor's undo, a bad mark, a change by hand in the CMS);
+ * - sent it back or took back a word (`hand_by`, written only on the paths a signed-in person takes);
+ * - an older row held by hand under the name of a real person in HQ. A Claude's word, or a row written outside this code, is not.
+ */
+const inAPersonsHand = (db: Db) => db`(o.said ? 'person' OR o.state = 'undone' OR o.said ? 'hand_by'
+  OR (o.said -> 'hand' = 'true'::jsonb AND o.decided_by IN (SELECT m.name FROM hq.members m WHERE m.kind = 'human' AND m.status = 'active')))`;
 /** What a person is asked for a goal whose clip does not show the move from its start. */
 export const ANOTHER_CLIP = 'Needs another clip from the start of the move';
 /** The gate's word for a board that begins after the move did (harness.goal-boards.rules.ts). */
@@ -458,7 +460,7 @@ export const goalBoards = {
       const clip = kept ? row.clip : goal!.mirrored_url ?? row.clip;
       const last = clipSha(row.clip) ? row.clip : row.said.drawn_on;
       const drawnOn = !kept && last && sameClip(goal!, row) ? { drawn_on: last } : {};
-      await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${clip}, said = (said - '{person,silent,ended,twice,gate,read,look,check,facts,claims,tried,held,repairs,gate_work,spent,stood,no_copy,new_file,drawn_on,gate_version}'::text[] - ${clip === row.clip ? '' : 'from'}::text) || ${json(tx, { hand: true, hand_by: by, seen, ...drawnOn, fixes: [`${by} looked at it next to the clip: ${note}`] })} || ${seenNow(tx)}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
+      await tx`UPDATE harness.goal_boards SET state = 'draw', clip = ${clip}, said = (said - '{person,silent,quiet,ended,twice,gate,read,look,check,facts,claims,tried,held,repairs,gate_work,spent,stood,no_copy,new_file,drawn_on,gate_version}'::text[] - ${clip === row.clip ? '' : 'from'}::text) || ${json(tx, { hand: true, hand_by: by, seen, ...drawnOn, fixes: [`${by} looked at it next to the clip: ${note}`] })} || ${seenNow(tx)}, rounds = 0, lost = 0, reason = '', before = NULL, job_id = NULL, answer = NULL, ${decided} WHERE id = ${id}`;
       await event(tx, `Guess the Goal: ${by} sent ${name} back to be drawn again`);
       return { state: 'draw' };
     }
@@ -519,7 +521,7 @@ export const goalBoards = {
       await takeBack(tx, live, by);
       await event(tx, `Guess the Goal: ${by} took a goal out again`);
     }
-    await tx`UPDATE harness.goal_boards b SET state = w.state, clip = w.clip, said = w.said || CASE WHEN ${live !== undefined} AND NOT w.said ? 'hand' THEN jsonb_build_object('hand', true, 'hand_by', ${by}::text) ELSE '{}'::jsonb END, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, answer = w.answer, job_id = w.job_id, decided_by = w.decided_by, decided_at = w.decided_at, updated_at = now()
+    await tx`UPDATE harness.goal_boards b SET state = w.state, clip = w.clip, said = w.said || CASE WHEN ${live !== undefined} THEN jsonb_build_object('hand', coalesce(w.said -> 'hand', 'true'::jsonb), 'hand_by', ${by}::text) ELSE '{}'::jsonb END, rounds = w.rounds, lost = w.lost, reason = w.reason, before = w.before, answer = w.answer, job_id = w.job_id, decided_by = w.decided_by, decided_at = w.decided_at, updated_at = now()
       FROM jsonb_populate_record(NULL::harness.goal_boards, ${was}::text::jsonb) w WHERE b.id = ${id}`;
   },
 
@@ -537,7 +539,7 @@ export const goalBoards = {
       const late = await tx`
         UPDATE harness.goal_boards b SET state = 'no_clip', reason = left(${ANOTHER_CLIP} || ': ' || coalesce(
                  (SELECT x FROM jsonb_array_elements_text(coalesce(b.said -> 'gate' -> 'reasons', '[]')) x WHERE starts_with(x, ${BEGINS_LATE}) LIMIT 1),
-                 (SELECT l.why FROM harness.goal_clip_looks l WHERE l.goal_id = b.goal_id AND l.clip IN (b.clip, b.said ->> 'from') AND l.shows <> 'whole' LIMIT 1),
+                 (SELECT nullif(btrim(l.why), '') FROM harness.goal_clip_looks l WHERE l.goal_id = b.goal_id AND l.clip IN (b.clip, b.said ->> 'from') AND l.shows <> 'whole' ORDER BY nullif(btrim(l.why), '') IS NULL LIMIT 1),
                  'the clip does not show the move from its start'), 500),
                said = b.said || jsonb_build_object('ended', 'late', 'another_clip', true), job_id = NULL, updated_at = now()
          WHERE b.state = 'waiting' AND b.decided_by IS DISTINCT FROM ${GATE}

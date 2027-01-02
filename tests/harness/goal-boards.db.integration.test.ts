@@ -726,6 +726,34 @@ describe.skipIf(!url)('the Goal maker on real Postgres', () => {
       expect(job?.input).toMatchObject({ quiet: true });
     });
 
+    it('holds what a person took out or took back, whatever held the goal before; a late clip gets a reason; "again" is no longer quiet (Neon 3)', async () => {
+      const [byHand, calledBad, tookBack, bare] = [await add({ mirrored_url: own('1') }), await add({ mirrored_url: own('2') }), await add({ mirrored_url: own('3') }), await add({ mirrored_url: own('4') })];
+      for (const id of [byHand, calledBad, tookBack, bare]) await knows(id);
+      await set('goals.auto_per_day', 0); await through(measured);
+      await s()`UPDATE harness.goal_boards SET said = said || '{"hand": "clip"}', decided_by = 'Claude (looked at it beside its clip)' WHERE goal_id = ANY(${[byHand, calledBad, tookBack]}::uuid[])`;
+      // An earlier board of each that was taken out, under the words the code writes for it: not a member's name.
+      for (const [id, by] of [[byHand, 'by hand'], [calledBad, 'Moon Star called it bad']] as const) await s()`
+        INSERT INTO harness.goal_boards SELECT (jsonb_populate_record(NULL::harness.goal_boards, to_jsonb(b) || jsonb_build_object('id', gen_random_uuid(), 'state', 'undone', 'decided_by', ${by}::text, 'job_id', NULL, 'created_at', b.created_at - interval '1 day'))).*
+          FROM harness.goal_boards b WHERE b.goal_id = ${id}`;
+      await looked(calledBad, own('2'), 'late');
+      // A person put one in and took the word back: it waits again with what held it, and in the person's hand.
+      const row = await line(tookBack);
+      const [{ was }] = await s()<J[]>`SELECT to_jsonb(b)::text AS was FROM harness.goal_boards b WHERE b.id = ${row.id}`;
+      await decide(row.id, { action: 'publish' }, 'Moon editor');
+      expect((await line(tookBack)).state).toBe('live');
+      await s().begin((tx) => goalBoards.putBackIn(tx as never, row.id, was, 'Moon Tato'));
+      expect(await line(tookBack)).toMatchObject({ state: 'waiting', said: { hand: 'clip', hand_by: 'Moon Tato' } });
+      // A look that gave no reason: the board still says what it needs.
+      await looked(bare, own('4'), 'late');
+      expect(await goalBoards.release()).toEqual({ ended: 1, freed: 0 });
+      for (const id of [byHand, calledBad, tookBack]) expect(await line(id)).toMatchObject({ state: 'waiting', said: { hand: 'clip' } });
+      const ended = await line(bare);
+      expect(ended).toMatchObject({ state: 'no_clip', reason: 'Needs another clip from the start of the move: the clip does not show the move from its start' });
+      await s()`UPDATE harness.goal_boards SET said = said || '{"quiet": true}' WHERE id = ${ended.id}`;
+      await decide(ended.id, { action: 'again', note: 'Here is a clip from the start' }, 'Moon editor');
+      expect((await line(bare)).said.quiet).toBeUndefined();
+    });
+
     it('takes a goal back to a person when its clip is looked at while the gate has it', async () => {
       const before = await add({ mirrored_url: own('1') }); await knows(before);
       await set('goals.auto_per_day', 0);

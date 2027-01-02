@@ -87,7 +87,7 @@ const sorted = (v: unknown): unknown => (Array.isArray(v) ? v.map(sorted) : v &&
 const printOf = (part: string, content: unknown) => createHash('sha256').update(JSON.stringify([part, sorted(content)])).digest('hex').slice(0, 32);
 const isBad = (s: Said) => s.verdict === 'weak' || !!s.doubt;
 const byCode = (faults: readonly string[]): Said => ({ id: '', verdict: faults.length ? 'weak' : 'good', reasons: [], right: null, doubt: '', why: faults.length ? `Found by code: ${faults.join('; ')}` : 'Checked by code' });
-const makerOfModel = (model: string | undefined | null): 'claude' | 'gpt' | null => (model?.startsWith('claude-') ? 'claude' : model?.startsWith('gpt-') ? 'gpt' : null);
+export const makerOfModel = (model: string | undefined | null): 'claude' | 'gpt' | null => (model?.startsWith('claude-') ? 'claude' : model?.startsWith('gpt-') ? 'gpt' : null);
 /** Pure: two known makers, and not the same. */
 export const independent = (a: string | undefined | null, b: string | undefined | null): boolean => { const [x, y] = [makerOfModel(a), makerOfModel(b)]; return !!x && !!y && x !== y; };
 

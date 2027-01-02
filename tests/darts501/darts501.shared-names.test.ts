@@ -420,9 +420,16 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     expect(read(tb, 'Kesling', ['a1', 't1'])).toMatchObject({ free: false, verdict: 'score', eid: 'u1', value: 30 });
   });
 
-  it('near spellings of different surnames in the category: the dart still misses', () => {
-    expect(d.nearby('Morlandi')).toEqual(['abe', 'ben']);
-    expect(read(at([['abe', 12], ['ben', 30]]), 'Morlandi')).toMatchObject({ free: false, verdict: 'miss', eid: 'abe', value: null });
+  it('near spellings of different surnames in the category: the nearest, or as near the clearly better known, else the dart still misses', () => {
+    const men = (...rows: Array<[string, string, number]>) => buildDirectory('player', 'rel', rows.map(([eid, name, fame]) => N(eid, name, fame)));
+    const on = (directory: ReturnType<typeof men>, text: string, thrown: string[] = []) => read({ directory, coverage: new Set(['abe', 'ben']), entries: new Map([['abe', 12], ['ben', 30]]) }, text, thrown);
+    const clear = men(['abe', 'Abe Morlanda', 70], ['ben', 'Ben Morlande', 20]);
+    expect(clear.nearby('Morlandi')).toEqual(['abe', 'ben']);
+    expect(on(clear, 'Morlandi')).toMatchObject({ free: false, verdict: 'score', eid: 'abe', value: 12 });
+    // Thrown already: no free answer says so, as before.
+    expect(on(clear, 'Morlandi', ['abe'])).toMatchObject({ free: false, verdict: 'miss', eid: 'abe', value: null });
+    const alike = men(['abe', 'Abe Morlanda', 70], ['ben', 'Ben Morlande', 60]);
+    expect(on(alike, 'Morlandi')).toMatchObject({ free: false, verdict: 'miss', eid: 'abe', value: null });
   });
 
   it('a surname of several words is mistyped as a whole, also when it is written with a hyphen', () => {

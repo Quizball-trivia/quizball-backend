@@ -19,7 +19,7 @@ const hoursAgo = (h: number) => new Date(NOW.getTime() - h * 3_600_000).toISOStr
 
 describe.skipIf(!url)('the nightly check of Darts 501 gone quiet', () => {
   const day = (date: string, version = 1, changed = hoursAgo(100)) => db.sql`INSERT INTO darts501_days (day, number, content_version, category, updated_at) VALUES (${date}, 1, ${version}, '{}', ${changed})`;
-  const word = (date: string, read: string, version = 1) => db.sql`INSERT INTO harness.fact_days (game, day, version, checked, unsure, wrong, read_at) VALUES ('darts501', ${date}, ${version}, 5, 0, '[]', ${read})`;
+  const word = (date: string, read: string, version = 1, checked = 5) => db.sql`INSERT INTO harness.fact_days (game, day, version, checked, unsure, wrong, read_at) VALUES ('darts501', ${date}, ${version}, ${checked}, 0, '[]', ${read})`;
   const ask = () => dartsSilence(db.sql as never, NOW);
   const clear = async () => { await db.sql`DELETE FROM harness.fact_days`; await db.sql`DELETE FROM darts501_days WHERE day >= '2099-01-01'`; };
   beforeEach(clear);
@@ -38,16 +38,29 @@ describe.skipIf(!url)('the nightly check of Darts 501 gone quiet', () => {
     await day('2099-05-11');
     expect(await ask()).toMatchObject({ old: true, lastRead: null });
     await word('2099-05-11', hoursAgo(27));
-    expect(await ask()).toMatchObject({ old: true, unread: 0 });
+    expect(await ask()).toMatchObject({ old: true, unread: 1 });
   });
 
-  it('is told of a coming day that got no word, not of one added or made again since', async () => {
+  it('is told of each coming day without a word that young, however fresh another’s is', async () => {
     await day('2099-05-11');
     await day('2099-05-12', 2);
-    await day('2099-05-13', 1, hoursAgo(1));
-    await word('2099-05-11', hoursAgo(3));
-    await word('2099-05-12', hoursAgo(3), 1);
-    expect(await ask()).toMatchObject({ old: false, unread: 1 });
+    await day('2099-05-13');
+    await day('2099-05-14', 1, hoursAgo(1));
+    await word('2099-05-11', hoursAgo(1));
+    // Of the version before, and older than a night and its slack.
+    await word('2099-05-12', hoursAgo(1), 1);
+    await word('2099-05-13', hoursAgo(40));
+    expect(await ask()).toMatchObject({ old: false, unread: 2 });
+  });
+
+  it('does not count a reading that held nothing against anything, and leaves ten minutes for the clocks', async () => {
+    await day('2099-05-11');
+    await word('2099-05-11', hoursAgo(26.1));
+    expect(await ask()).toBeNull();
+    await db.sql`UPDATE harness.fact_days SET read_at = ${hoursAgo(26.2)}`;
+    expect(await ask()).toMatchObject({ old: true, unread: 1 });
+    await db.sql`UPDATE harness.fact_days SET read_at = ${hoursAgo(1)}, checked = 0`;
+    expect(await ask()).toMatchObject({ old: true, lastRead: null, unread: 1 });
   });
 
   it('is one orange alarm that cannot ring a phone', () => {

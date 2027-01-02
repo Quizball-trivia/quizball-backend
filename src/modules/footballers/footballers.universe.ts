@@ -81,6 +81,8 @@ export interface Universe {
   near(text: string): readonly NearName[];
   /** The footballers people have heard of with a name at most `limit` letters away from this text, whatever its first letter. */
   rivals(text: string, limit: number): readonly Rival[];
+  /** The footballers people have heard of with a name that begins like this text and goes on. */
+  startingWith(text: string): readonly string[];
   /** The well-known footballers whose Latin name a text sounds like, nearest first, then best known. */
   heard(text: string): readonly HeardName[];
   /** The well-known footballers whose first name is this word, best known first. */
@@ -105,7 +107,7 @@ export const MISSPELT_MIN_FAME = NAME_RULES.wellKnown;
 const namesOf = (universe: Universe, { spelled, spellingsOf, inPlace }: Partial<FootballerNames>): FootballerNames => ({
   ...(spelled && spellingsOf ? { spelled, spellingsOf } : {}),
   ...(inPlace ? { inPlace } : {}),
-  holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
+  holders: universe.named, surnamed: universe.surnamed, player: universe.player, near: universe.near, rivals: universe.rivals, startingWith: universe.startingWith, heard: universe.heard, firstNamed: universe.firstNamed, arabic: () => true,
 });
 
 interface Alphabet {
@@ -305,6 +307,13 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
     return [...found.values()];
   };
 
+  const startingIn = (text: string, member: Member): string[] => {
+    const key = compact(normalizeName(text));
+    const found = new Set<number>();
+    for (const [length, forms] of byLength) if (key && length > key.length) for (const { form, i } of forms) if (form.startsWith(key) && isIn(member, i)) found.add(i);
+    return [...found].map(pidOf);
+  };
+
   const heardIn = (text: string, member: Member): HeardName[] =>
     ear.hear(normalizeAnswer(text), (i) => isIn(member, i)).map(({ i, ...heard }) => ({ pid: pidOf(i), ...heard }));
 
@@ -395,6 +404,7 @@ function* buildIndexed(releaseId: string, rows: readonly UniversePlayer[], alpha
       },
       near: (text) => nearIn(text, member),
       rivals: (text, limit) => rivalsIn(text, limit, member),
+      startingWith: (text) => startingIn(text, member),
       heard: (text) => heardIn(text, member),
       firstNamed: (word) => (firstNames.get(normalizeName(word)) ?? []).filter((i) => isIn(member, i)).map(pidOf),
     };

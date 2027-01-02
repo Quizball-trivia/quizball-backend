@@ -404,7 +404,7 @@ interface CountdownState extends ItemStateBase {
   hidden?: boolean;
 }
 
-const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess'; text: string } | { type: 'skip' }, Record<string, never>> = {
+const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess'; text: string; done?: boolean } | { type: 'skip' }, Record<string, never>> = {
   type: 'countdown',
   itemsKey: 'rounds',
   // The daily plays two rounds whatever the config says (as the browser game always has).
@@ -416,7 +416,7 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     answerCount: item.answerGroups.length,
     found: s.found.map((id) => item.answerGroups.find((g) => g.id === id)?.display ?? ''),
   }),
-  action: z.discriminatedUnion('type', [z.object({ type: z.literal('guess'), text: text(80).min(1) }), z.object({ type: z.literal('skip') })]),
+  action: z.discriminatedUnion('type', [z.object({ type: z.literal('guess'), text: text(80).min(1), /** Sent by the player himself, not by the page while he types. */ done: z.boolean().optional() }), z.object({ type: z.literal('skip') })]),
   act(item, s, action) {
     if (action.type === 'skip') return { state: { ...s, resolved: true, cause: 'skipped' }, feedback: null };
     const key = normalizeAnswer(action.text);
@@ -425,8 +425,7 @@ const countdownRules: AttemptRules<CountdownItem, CountdownState, { type: 'guess
     if (!seen && s.tried.length >= COUNTDOWN_MAX_GUESSES_PER_ROUND) return { state: s, feedback: { accepted: false, limited: true } };
     // A guess typed is a round played, found or not (the game checks while you type, so a word, not a prefix of one).
     const next = seen ? s : { ...s, tried: [...s.tried, key], answered: s.answered || key.length >= 3 };
-    // The page sends a text by itself while it is typed, and the same one again when the player presses Enter: then he means it.
-    const id = readCountdown(action.text, item.answerGroups, s.found, undefined, seen);
+    const id = readCountdown(action.text, item.answerGroups, s.found, undefined, action.done);
     if (!id) {
       // Contact details typed by mistake: from then on nothing refused in this round is kept, only how many guesses it was.
       const typed = storable(action.text, 120);

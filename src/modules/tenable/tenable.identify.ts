@@ -1073,6 +1073,13 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
       }
       return [...found].map(([eid, distance]) => ({ eid, distance, fame: fame(eid) }));
     },
+    startingWith: (key) => {
+      const found = new Set<string>();
+      for (const [length, keys] of byLength) if (length > key.length) for (const { key: other } of keys) {
+        if (other.startsWith(key)) for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? []), ...(bare.get(other) ?? [])]) found.add(eid);
+      }
+      return [...found].map((eid) => ({ eid, fame: fame(eid) }));
+    },
     another: (text, own) => {
       const typed = teamWords(text);
       // Typed with the article of an alias ("La Dalvia") it is that team, not a word of any other.

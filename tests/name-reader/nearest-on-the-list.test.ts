@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { config } from '../../src/core/config.js';
 import { readCountdown } from '../../src/modules/daily-challenges/verified/countdown.read.js';
-import { footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
+import { currentFootballerNames, footballerNamesOf, installFootballerNames } from '../../src/modules/footballers/footballers.names.js';
 import { buildUniverse } from '../../src/modules/footballers/footballers.universe.js';
 import { mistyped } from '../../src/modules/name-reader/mistyped.js';
-import { nameList, readName } from '../../src/modules/name-reader/name-reader.js';
+import { nameList, nearestListed, readName } from '../../src/modules/name-reader/name-reader.js';
 import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
 import { buildDirectory, judge, teamNamesOf, type TenableEntity } from '../../src/modules/tenable/tenable.identify.js';
 
@@ -12,12 +12,15 @@ import { buildDirectory, judge, teamNamesOf, type TenableEntity } from '../../sr
 const MEN: Array<[string, number]> = [
   ['Tomas Zoborslav', 80], ['Ruben Quarnival', 70], ['Ivo Delpranto', 60], ['Cal Brennovik', 50],
   // Not on the list.
-  ['Ugo Quarnivel', 30], ['Pim Delprento', 4], ['Jan Zobor', 75], ['Ole Vastergard', 60],
+  ['Ugo Quarnivel', 30], ['Pim Delprento', 4], ['Jan Zobor', 75], ['Ole Vastergard', 60], ['Nils Quarnimar', 45],
 ];
 const person = ([name, fame]: [string, number], i: number): TenableEntity => ({ eid: `p${i}`, name, known: name.split(' ')[1]!, fame, aliases: [], qualifier: null });
 const people = MEN.map(person);
 const club = (eid: string, name: string, fame: number, aliases: string[] = []): TenableEntity => ({ eid, name, known: name, fame, aliases, qualifier: null });
 const clubs = buildDirectory('club', 'rel', [club('ma', 'Marvenalia', 80), club('do', 'Dostrova Zork', 60), club('ho', 'TSK Hoffelheim', 60, ['Republic of Hoffelheim']), club('no', 'Nortingam Forest', 50), club('to', 'Tortenham Spur', 60)]);
+
+// Two clubs of one town.
+const more = buildDirectory('club', 'rel2', [club('mc', 'Vellmorchest City', 80), club('mu', 'Vellmorchest Union', 85), club('do', 'Dostrova Zork', 60), club('ho', 'TSK Hoffelheim', 60)]);
 
 describe('the nearest name on a question\'s own list', () => {
   const before = config.NAME_NEAREST_LISTED;
@@ -45,6 +48,16 @@ describe('the nearest name on a question\'s own list', () => {
     expect(top('soboslaf')).toBe('p0');
     expect(top('Brenno')).toBe('p3');
     expect(top('zoborsl')).toBe('p0');
+    // Begun like another known man's name too: nobody is meant yet.
+    expect(top('Quarni')).not.toBe('p1');
+  });
+  it('nobody when the names of the text\'s script are not held, or it mixes scripts: then nobody else can be ruled out', () => {
+    const men = nameList(people.slice(0, 4).map((p) => ({ names: [p.name], pid: p.eid })), { people: true });
+    expect(nearestListed(men, 'Brennivok', currentFootballerNames())).toBe(3);
+    expect(nearestListed(men, 'Brеnnivok', currentFootballerNames())).toBeNull();
+    const list = nameList([['Бренновик'], ['Зоборслав'], ['Делпранто']].map((names) => ({ names })), { people: true });
+    expect(readName(list, 'Брнеавек', null, { whole: true }).kind).toBe('unknown');
+    expect(nearestListed(list, 'Бреннов', currentFootballerNames())).toBeNull();
   });
   it('never somebody else people have heard of, by his name or nearer to it', () => {
     expect(top('Quarnivel')).not.toBe('p1');
@@ -68,6 +81,10 @@ describe('the nearest name on a question\'s own list', () => {
     expect(on(['ma', 'do', 'ho'], 'Marvena')).toBe('ma');
     expect(on(['ma', 'do', 'ho'], 'Republica')).not.toBe('ho');
     expect(on(['ma', 'do', 'to'], 'Nortingam')).not.toBe('to');
+    installTeamNames('club', teamNamesOf(more)[0]!);
+    const two = (text: string) => { const said = judge(more, ['mc', 'do', 'ho'], new Set(), text); return said.kind === 'right' ? said.eid : said.kind; };
+    expect(two('Vellmorc')).not.toBe('mc');
+    expect(two('Dostrova Zo')).toBe('do');
   });
   it('in Countdown only for a text the player sent himself', () => {
     const groups = people.slice(0, 4).map((p) => ({ id: p.eid, acceptedAnswers: [p.name, p.known] }));

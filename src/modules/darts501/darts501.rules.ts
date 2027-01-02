@@ -215,8 +215,9 @@ function readShared(board: Board, used: ReadonlySet<string>, remaining: number, 
   }
   // A slip near several of the category is the one of them it is clearly nearest to. Like the rule above it only turns a
   // miss into a score; a tie, or a man thrown already, stays the miss it was.
-  const meant = typo ? nearestReading(board.directory, text, eachOnce(holders.filter((eid) => board.entries.has(eid)), board.directory.entity)) : null;
-  if (meant && !used.has(meant)) {
+  // Read among all of them, so somebody nearer who is not in the category is never passed over.
+  const meant = typo ? nearestReading(board.directory, text, eachOnce(holders, board.directory.entity)) : null;
+  if (meant && board.entries.has(meant) && !used.has(meant)) {
     const value = board.entries.get(meant) ?? null;
     return { free: false, eid: meant, value, ...scoreDart(remaining, value, pro) };
   }
@@ -229,14 +230,15 @@ function nearestReading(directory: Directory, text: string, readings: readonly s
   const [script, normalize] = directoryOf(directory, text);
   const key = plainText(normalize(text));
   const slips = readings.map((eid) => {
-    const man = script.entity(eid) ?? directory.entity(eid);
-    const names = man ? [man.name, man.known, ...man.aliases].map((name) => normalize(name).split(' ')) : [];
+    const men = (directory.entity(eid)?.records ?? [eid]).flatMap((record) => script.entity(record) ?? directory.entity(record) ?? []);
+    const names = men.flatMap((man) => [man.name, man.known, ...man.aliases]).map((name) => normalize(name).split(' '));
     return Math.min(...names.flatMap((words) => words.map((_, i) => boundedTypoDistance(key, words.slice(i).join(''), BOARD_MAX_SLIPS))), BOARD_MAX_SLIPS + 1);
   });
   const least = Math.min(...slips);
+  if (least > BOARD_MAX_SLIPS) return null;
   const fame = (eid: string) => directory.entity(eid)?.fame ?? 0;
   const [top, ...others] = readings.filter((_, i) => slips[i] === least).sort((a, b) => fame(b) - fame(a));
-  return others.every((eid) => fame(eid) <= fame(top!) * DOMINANT_RATIO) ? top! : null;
+  return others.length === 0 || (fame(top!) > 0 && others.every((eid) => fame(eid) <= fame(top!) * DOMINANT_RATIO)) ? top! : null;
 }
 
 /**

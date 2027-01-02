@@ -426,10 +426,15 @@ describe('Darts 501: a typo of a surname several footballers in the category sha
     const clear = men(['abe', 'Abe Morlanda', 70], ['ben', 'Ben Morlande', 20]);
     expect(clear.nearby('Morlandi')).toEqual(['abe', 'ben']);
     expect(on(clear, 'Morlandi')).toMatchObject({ free: false, verdict: 'score', eid: 'abe', value: 12 });
+    // As near to somebody who is not in the category, and better known: him, a miss.
+    const outside = men(['out', 'Cal Morlandu', 90], ['abe', 'Abe Morlanda', 40], ['ben', 'Ben Morlande', 10]);
+    expect(read({ directory: outside, coverage: new Set(['out', 'abe', 'ben']), entries: new Map([['abe', 12], ['ben', 30]]) }, 'Morlandi')).toMatchObject({ verdict: 'miss', eid: 'out' });
     // Thrown already: no free answer says so, as before.
     expect(on(clear, 'Morlandi', ['abe'])).toMatchObject({ free: false, verdict: 'miss', eid: 'abe', value: null });
     const alike = men(['abe', 'Abe Morlanda', 70], ['ben', 'Ben Morlande', 60]);
     expect(on(alike, 'Morlandi')).toMatchObject({ free: false, verdict: 'miss', eid: 'abe', value: null });
+    const unknown = men(['abe', 'Abe Morlanda', 0], ['ben', 'Ben Morlande', 0]);
+    expect(on(unknown, 'Morlandi')).toMatchObject({ free: false, verdict: 'miss', value: null });
   });
 
   it('a surname of several words is mistyped as a whole, also when it is written with a hyphen', () => {

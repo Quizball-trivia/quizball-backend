@@ -12,10 +12,12 @@ vi.mock('../../src/db/index.js', async (original) => {
 });
 const names = vi.hoisted(() => ({ now: null as object | null }));
 vi.mock('../../src/modules/footballers/footballers.names.js', async (original) => ({ ...(await original<object>()), currentFootballerNames: () => names.now, namesPending: () => false }));
+const live = vi.hoisted(() => ({ on: false }));
+vi.mock('../../src/modules/open-answers/open-answers.check.js', async (original) => ({ ...(await original<object>()), checksEnabled: () => live.on }));
 const { trialBodySchema, trialGame, trialToday, tryOn, answerTrial } = await import('../../src/modules/harness/harness.answer-trial.js');
 const { TRIAL_GAMES, clubNames } = await import('../../src/modules/harness/harness.answer-trial.games.js');
 
-afterEach(() => { names.now = null; vi.restoreAllMocks(); });
+afterEach(() => { names.now = null; live.on = false; vi.restoreAllMocks(); });
 
 describe('the games an answer can be tried in', () => {
   it('are each named once, and say how they are played', () => {
@@ -50,7 +52,7 @@ it('says of a Sky Shot answer what the game says: the list, a verdict given earl
   const say = async (open: boolean, typed: string, row?: object) => {
     get.mockResolvedValue(new Map([['2030-01-05', day(open)]]) as never);
     store.rows = row ? [{ unsure: false, tier: 2, answerId: null, ...row }] : [];
-    try { return (await (await trialGame('sky-shot').open('2030-01-05:0'))!.judge(typed)).verdict; } finally { store.rows = null; }
+    try { const said = await (await trialGame('sky-shot').open('2030-01-05:0'))!.judge(typed); return said.unlisted ? 'unlisted' : said.verdict; } finally { store.rows = null; }
   };
   expect(await say(true, 'Mossford FC')).toBe('accepted');
   expect(await say(true, 'Vale', { fits: true, name: 'Vale' })).toBe('accepted');
@@ -60,6 +62,12 @@ it('says of a Sky Shot answer what the game says: the list, a verdict given earl
   expect(await say(true, 'Mosford')).toBe('accepted');
   expect(await say(true, 'Mosford', { fits: false, name: 'Mosford' })).toBe('refused');
   expect(await say(true, 'Vale')).toBe('refused');
+  // With the live check on, what our list lacks is still said to be missing from it.
+  live.on = true;
+  expect(await say(true, 'Vale')).toBe('unlisted');
+  expect(await say(true, 'Vale', { fits: false, unsure: true, name: 'Vale' })).toBe('unlisted');
+  expect(await say(true, 'Mosford')).toBe('unlisted');
+  expect(await say(true, 'Mossford FC')).toBe('accepted');
 });
 
 it('shows the first answers only, and says so with the total', async () => {

@@ -158,6 +158,20 @@ async function hear(tx: Db, lane: (typeof LANES)[number], rows: readonly Row[], 
   return false;
 }
 
+/** What was said of the board of a daily day, in words for people: it stands at the day's first part. */
+export async function boardNotes(day: string): Promise<Map<number, string>> {
+  const [row] = await sql<Array<{ state: string | null; parts: [Board] | null; note: string | null }>>`
+    SELECT r.state, r.parts, r.note FROM grid_daily_days d
+      LEFT JOIN football_grid_boards b ON b.id = ${boardId(sql, sql`d.board->>'boardId'`)}
+      LEFT JOIN harness.day_reads r ON r.game = ${ROW} || b.canonical_checksum
+     WHERE d.day = ${day}::date`;
+  if (!row) return new Map();
+  const { first, second } = row.parts?.[0] ?? {};
+  const said = [first && `Day Judge: ${first.verdict}. ${first.why}`, second && `Second reader: ${second.verdict}. ${second.why}`];
+  const standing = !row.state ? 'Not read yet.' : row.state === 'reading' ? 'Waits to be read.' : row.state === 'second' ? 'Waits for the second reader.' : row.state === 'person' ? `Waits for a person: ${row.note}.` : '';
+  return new Map([[0, [standing, ...said].filter(Boolean).join(' ')]]);
+}
+
 /** One round, in the caller's transaction. */
 export async function judgeGrids(tx: Db, now: Date): Promise<void> {
   await tx`SELECT set_config('lock_timeout', '3s', true), set_config('statement_timeout', '20s', true)`;

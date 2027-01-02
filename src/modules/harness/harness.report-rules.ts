@@ -4,6 +4,7 @@ import { besideTx } from '../../db/beside.js';
 import { NO_ITEM, TYPED_MAX } from '../game-reports/game-reports.schemas.js';
 import { keptText } from '../game-reports/game-reports.service.js';
 import { countryItemOf } from './harness.days.out.js';
+import { MOVED } from './harness.report-finder.js';
 import { outstandingOf, wordKey, type ComplaintClass, type WordItem } from './harness.player-complaints.js';
 import { wordsSince } from './harness.player-words.js';
 
@@ -360,11 +361,12 @@ export async function ruleStep(tx: Db, now: Date): Promise<{ closed: number; sam
 
 /**
  * A person opens again what a rule closed: it waits for a person, its complaints that the rule closed are open again, and
- * no rule touches it any more. Returns false when no rule closed it (or it changed meanwhile).
+ * no rule touches it any more. Returns false when no rule closed it (or it changed meanwhile). Not a match row the finder
+ * closed as moved: nobody judged it, its complaints sit at the pick, and that pick is what a person opens.
  */
 export async function reopenRuled(tx: Db, item: WordItem, by: string): Promise<boolean> {
   const [row] = await tx<Array<{ decided_by: string }>>`SELECT decided_by FROM harness.report_items WHERE game = ${item.game} AND shelf = ${item.shelf} AND item_id = ${item.item_id}
-    AND starts_with(decided_by, ${BY_RULE}) AND state IN ('fine', 'bug') FOR UPDATE`;
+    AND starts_with(decided_by, ${BY_RULE}) AND decided_by <> ${MOVED} AND state IN ('fine', 'bug') FOR UPDATE`;
   if (!row) return false;
   const key = tx`game = ${item.game} AND shelf = ${item.shelf} AND item_id = ${item.item_id}`;
   await tx`UPDATE harness.report_items SET state = 'person', said = ${`${REOPENED} by ${by.slice(0, 120)}: ${row.decided_by} taken back`.slice(0, 600)}, decided_at = now(), decided_by = NULL, round_id = NULL WHERE ${key}`;

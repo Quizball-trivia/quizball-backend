@@ -65,10 +65,10 @@ const LOCALES = ['en', 'es', 'ka', 'tr', 'ru', 'pt', 'de', 'fr', 'el', 'it', 'id
 type Board = { id: string; checksum: string };
 let made = 0;
 /** An invented board; its place in the pool follows its number. */
-async function board(over: { theme?: string; score?: number; familiarity?: number } = {}): Promise<Board> {
+async function board(over: { theme?: string; score?: number; familiarity?: number; /** What its clues are called; the others have names of their own. */ clues?: string[] } = {}): Promise<Board> {
   const n = made += 1;
   const ids = Array.from({ length: 6 }, () => randomUUID());
-  for (const [i, id] of ids.entries()) await write((tx) => tx`INSERT INTO football_grid_criteria ${tx({ id, release_id: RELEASE, criterion_key: `club:zorq-${n * 10 + i}`, family: 'club', subtype: 'played', difficulty: 'easy', familiarity_score: 50, ...Object.fromEntries(LOCALES.map((l) => [`label_${l}`, `Zorqu ${n * 10 + i}`])) })}`);
+  for (const [i, id] of ids.entries()) await write((tx) => tx`INSERT INTO football_grid_criteria ${tx({ id, release_id: RELEASE, criterion_key: `club:zorq-${n * 10 + i}`, family: 'club', subtype: 'played', difficulty: 'easy', familiarity_score: 50, ...Object.fromEntries(LOCALES.map((l) => [`label_${l}`, over.clues?.[i] ?? `Zorqu ${n * 10 + i}`])) })}`);
   const id = randomUUID();
   const checksum = `zorq-board-${String(n).padStart(30, '0')}`;
   await write((tx) => tx`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
@@ -643,6 +643,52 @@ describe.skipIf(!url)('the daily Tic Tac Toe with days of its own for a country'
       expect((await days()).map((d) => [d.day, d.id])).toEqual([[day(1), boards[8]!.id], [day(3), boards[9]!.id]]);
       await write((tx) => tx`DELETE FROM football_grid_content_quarantines`);
     });
+
+    it('gives a country no board that asks what the days around it ask, and leaves such a day to the world', async () => {
+      await policy('days.grid-daily.ahead', 3);
+      const first = await board({ familiarity: 90, clues: ['A', 'B', 'C', 'D'] });
+      const again = await board({ familiarity: 80, clues: ['A', 'B', 'C', 'D'] });
+      const other = await board({ familiarity: 70 });
+      for (let i = 0; i < 3; i += 1) await board({ familiarity: 60, clues: ['A', 'B', 'C', 'D'] });
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 2 });
+      expect((await days()).map((d) => [d.day, d.id])).toEqual([[day(1), first.id], [day(2), other.id]]);
+      // Another board comes: the day that was left gets it. What was taken out is not held against it.
+      const fresh = await board({ familiarity: 10 });
+      expect(await buildCountryGridDays('test')).toEqual({ tr: 1 });
+      expect((await days()).map((d) => d.id)).toEqual([first.id, other.id, fresh.id]);
+      expect((await days()).map((d) => d.id)).not.toContain(again.id);
+    });
+
+    it('the world never goes without a board, and gets another one than the day before where there is one', async () => {
+      await db.sql`DELETE FROM grid_daily_days`; await policy('days.grid-daily.ahead', 2);
+      const same = ['A', 'B', 'C', 'D'];
+      const first = await board({ theme: 'european', familiarity: 90, clues: same });
+      const second = await board({ theme: 'european', familiarity: 80, clues: same });
+      const other = await board({ theme: 'european', familiarity: 70 });
+      expect(await buildGridDays('test')).toHaveLength(3);
+      expect((await db.sql`SELECT board->>'boardId' AS id FROM grid_daily_days ORDER BY day`).map((d) => d.id)).toEqual([first.id, other.id, second.id]);
+    });
+
+    it('publishes the days of every country at once in a second, however many boards there are', async () => {
+      await switches(ON);
+      await write((tx) => tx`INSERT INTO football_grid_boards (id, release_id, version, row_criteria, column_criteria, difficulty, familiarity_score, canonical_checksum, approved_by, published_at, theme)
+        SELECT gen_random_uuid(), ${RELEASE}, 1, ARRAY[gen_random_uuid(), gen_random_uuid(), gen_random_uuid()], ARRAY[gen_random_uuid(), gen_random_uuid(), gen_random_uuid()], 'easy', 50, 'many-' || lpad(i::text, 40, '0'), 'test', now(), 'italy' FROM generate_series(1, 45000) i`);
+      await db.sql`ANALYZE football_grid_boards`;
+      await db.sql`DELETE FROM grid_daily_days`;
+      await db.sql`INSERT INTO grid_daily_days (day, number, content_version, board) SELECT ${TODAY}::date + i, i, i, jsonb_build_object('boardId', gen_random_uuid()::text, 'checksum', 'world-' || lpad(i::text, 40, '0')) FROM generate_series(1, 60) i`;
+      await db.sql`INSERT INTO daily_country_days (game, market, day, number, content_version, content)
+        SELECT 'grid-daily', m.market, ${TODAY}::date + ((b.n - 1) % 60 + 1)::int, 1, b.n, jsonb_build_object('boardId', b.id::text, 'checksum', b.checksum, 'reserved', 'zorq-dead')
+          FROM (SELECT id, canonical_checksum AS checksum, row_number() OVER (ORDER BY canonical_checksum) AS n FROM football_grid_boards WHERE theme = 'italy' LIMIT 180) b
+          JOIN (VALUES (0, 'tr'), (1, 'uk'), (2, 'ge')) AS m(k, market) ON m.k = (b.n - 1) / 60`;
+      await policy('days.grid-daily.ahead', 60);
+      const began = performance.now();
+      const got = await buildCountryGridDays('test');
+      const first = performance.now() - began;
+      expect(got).toEqual({ tr: 60, uk: 60, ge: 60 });
+      // And the look at the stored ones that every round begins with.
+      await buildCountryGridDays('test');
+      expect([first, performance.now() - began - first].map((ms) => ms < 1_500)).toEqual([true, true]);
+    }, 60_000);
 
     it('a reservation a dead run left behind is not published when its board was switched off, or is no longer filled, since', async () => {
       const [off, unfilled, ...boards] = await many(14);

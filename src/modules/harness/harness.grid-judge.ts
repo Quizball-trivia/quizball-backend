@@ -108,7 +108,7 @@ async function discover(tx: Db, now: Date): Promise<void> {
     SELECT b.id, b.canonical_checksum AS checksum, CASE WHEN d.market = '' THEN 'World daily' ELSE 'Country edition ' || d.market END AS edition FROM (
       SELECT day, '' AS market, board->>'boardId' AS id FROM grid_daily_days WHERE NOT jsonb_exists(board, 'reserved')
       UNION ALL SELECT day, market, content->>'boardId' FROM daily_country_days WHERE game = 'grid-daily' AND out_at IS NULL AND NOT jsonb_exists(content, 'reserved')) d
-      JOIN football_grid_boards b ON b.id::text = d.id
+      JOIN football_grid_boards b ON b.id = d.id::uuid
      WHERE d.day > ${releaseDay(now)}::date + 1 AND ${unread} ORDER BY d.day, d.market LIMIT ${BATCH}`);
   if (local.getUTCHours() >= 6) return;
   if ((await tx`SELECT 1 FROM harness.day_reads WHERE starts_with(game, ${ROW}) AND day = ${night} AND parts->0->>'edition' = 'Online' LIMIT 1`).length) return;

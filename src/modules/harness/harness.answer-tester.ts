@@ -133,7 +133,6 @@ async function openAsked(game: TrialGame | undefined, id: string, title: string)
   return question && question.day !== null && question.title.slice(0, 300) !== title ? null : question;
 }
 
-const DAY_MS = 86_400_000;
 /** A day's question is known by its place and its words: days change places, and another question may stand there by now. */
 const askedKey = (q: { id: string; day: string | null; title: string }) => (q.day === null ? q.id : `${q.id} ${q.title.slice(0, 300)}`);
 /** The next questions of a game: the coming days first, then any it was not asked lately. `within`: only those of so many days. */

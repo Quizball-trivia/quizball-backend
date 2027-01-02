@@ -1,3 +1,4 @@
+import { issueGroups } from './harness.report-evidence.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { NotFoundError } from '../../core/errors.js';
@@ -653,6 +654,7 @@ export const playerReports = {
     const states = await sql<Array<{ state: ItemState; n: number }>>`SELECT state, count(*)::int AS n FROM harness.report_items GROUP BY 1`;
     return {
       on: makerIsOn(REPORT_READER), week: counts!.week, players: counts!.players, answersWaiting: counts!.answers, oldTaken: counts!.old,
+      ...await issueGroups(sql),
       states: Object.fromEntries(states.map((s) => [s.state, s.n])), spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
       words: { on: await wordsOn(), notAbout: await notAboutContent(), ...await readersToday() },
     };

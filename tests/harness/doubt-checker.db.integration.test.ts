@@ -93,6 +93,8 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
   const clear = async () => {
     await s()`DELETE FROM harness.jobs WHERE kind = 'doubt_check'`;
     await s()`DELETE FROM harness.doubt_checks`;
+    await s()`DELETE FROM harness.report_items`;
+    await set('reports.evidence', false);
     await s()`DELETE FROM harness.quality_readings`;
     await s()`DELETE FROM harness.question_watch WHERE question_id IN (SELECT id FROM questions WHERE category_id = ${CAT})`;
     await s()`DELETE FROM harness.content_marks WHERE member = 'doubt test'`;
@@ -640,6 +642,39 @@ describe.skipIf(!url)('the Doubt Checker on real Postgres', () => {
       await run(NOW);
       expect(await only()).toMatchObject({ state: 'person', note: expect.stringContaining('three times') });
     });
+  });
+
+  it.each(['fine', 'wrong', 'stand-in', 'manual', 'off', 'picture'])('checks an identified report with two different makers (%s)', async (mode) => {
+    const [id] = await list(31);
+    await s()`INSERT INTO harness.report_items (game,shelf,item_id,state,kinds,first_at,last_at,decided_at)
+      VALUES ('daily-challenges','types',${id!},'person','{question_wrong}',now(),now(),now())`;
+    await s()`INSERT INTO harness.report_complaints (game,shelf,item_id,report_id,class,route,english)
+      VALUES ('daily-challenges','types',${id!},gen_random_uuid(),'fact_or_question_wrong','person','private words')`;
+    await run();
+    expect(await jobs()).toHaveLength(0);
+    await set('reports.evidence', true);
+    await run();
+    expect(await jobs()).toHaveLength(1);
+    expect(JSON.stringify((await jobs())[0]!.input)).not.toContain('private words');
+    if (mode === 'picture') {
+      await s()`INSERT INTO harness.report_complaints (game,shelf,item_id,report_id,class,route)
+        VALUES ('daily-challenges','types',${id!},gen_random_uuid(),'picture_or_name','person')`;
+      const { issueGroups } = await import('../../src/modules/harness/harness.report-evidence.js');
+      expect(await issueGroups(s() as never)).toEqual({});
+      await set('reports.groups', true);
+      expect(await issueGroups(s() as never)).toMatchObject({ issueGroups: [{ reports: 1, picture: null }] });
+    }
+    const answer = mode === 'wrong' || mode === 'manual' || mode === 'off' ? WRONG : FINE;
+    await both(answer, answer, mode === 'stand-in' ? { codex: 'claude-sonnet-5' } : {});
+    if (mode === 'manual') await s()`UPDATE harness.report_items SET decided_by='Team', state='fine'`;
+    if (mode === 'off') await set('reports.evidence', false);
+    await run();
+    expect((await s()`SELECT state FROM harness.report_items`)[0]!.state).toBe(mode === 'wrong' ? 'out' : mode === 'fine' || mode === 'manual' ? 'fine' : 'person');
+    expect(await live(id!)).toBe(mode === 'wrong' ? 'archived' : 'published');
+    if (mode === 'wrong') {
+      await doubtChecker.decide((await only()).id, { action: 'undo' }, 'Tova');
+      expect(await live(id!)).toBe('published');
+    }
   });
 
   it('switches a round of the friend duels off, and on again', async () => {

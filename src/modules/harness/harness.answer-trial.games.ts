@@ -13,6 +13,7 @@ import type { Universe } from '../footballers/footballers.universe.js';
 import { footballGridHqService } from '../football-grid/football-grid-hq.service.js';
 import { footballGridEligibilityRepo } from '../football-grid/football-grid-eligibility.repo.js';
 import { footballGridJudge, footballGridJudgeAnswer } from '../football-grid/football-grid-judge.service.js';
+import { clueRule } from '../football-grid/football-grid-live-check.js';
 import { footballGridRepo } from '../football-grid/football-grid.repo.js';
 import { footballGridSoloService } from '../football-grid/football-grid-solo.service.js';
 import type { FootballGridCriterionView } from '../football-grid/football-grid.types.js';
@@ -299,7 +300,11 @@ const labels = (view: { rows: readonly FootballGridCriterionView[]; columns: rea
 const square = (l: { rows: string[]; columns: string[] }, cell: number) => `${l.rows[Math.floor(cell / 3)]} and ${l.columns[cell % 3]}`;
 const CELLS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 const TTT_ABOUT = 'A 3 by 3 board. Each square has two conditions (a club, a country, a trophy and so on). The player names a footballer who meets both at any time of his career.';
-const tttAsk = (l: ReturnType<typeof labels>, cell: number) => `Name footballers who meet both conditions, at any time of their career:\n1. ${l.rows[Math.floor(cell / 3)]}\n2. ${l.columns[cell % 3]}\n(Club: played for its first team. Country: played for or was called up by its senior national team, or is a citizen. Manager or teammate: played under or with him.)`;
+// A coach or team-mate clue carries the game's own rule: "Manager or teammate" had men who only played beside a coach proposed.
+const tttClue = (c: FootballGridCriterionView): string => (c.family === 'manager' || c.family === 'teammate'
+  ? `${c.labelEn} (${c.family === 'manager' ? 'coach' : 'team-mate'}: ${clueRule(c)!.replaceAll('manager', 'coach').replaceAll('teammate', 'team-mate')})`
+  : c.labelEn);
+export const tttAsk = (view: { rows: readonly FootballGridCriterionView[]; columns: readonly FootballGridCriterionView[] }, cell: number) => `Name footballers who meet both conditions, at any time of their career:\n1. ${tttClue(view.rows[Math.floor(cell / 3)]!)}\n2. ${tttClue(view.columns[cell % 3]!)}\n(Club: played for its first team. Country: played for or was called up by its senior national team, or is a citizen.)`;
 const tttSays = (outcome: string, means: string | null): Trial =>
   outcome === 'correct' ? plain(true, means)
     : outcome === 'ambiguous' ? { verdict: 'unclear', means: null, note: 'Several footballers have this name. The game asks for the full name.' }
@@ -325,7 +330,7 @@ const ttt: TrialGame = {
     const nameOf = (pid: string | null | undefined) => (pid ? board.playerNamesById.get(pid)?.nameEn ?? null : null);
     const right = board.validPlayerIdsByCell.get(cell) ?? [];
     return {
-      id, day: null, title: square(l, cell), kind: 'many', total: right.length, answers: right.slice(0, 200).map((pid) => nameOf(pid) ?? pid), ask: tttAsk(l, cell),
+      id, day: null, title: square(l, cell), kind: 'many', total: right.length, answers: right.slice(0, 200).map((pid) => nameOf(pid) ?? pid), ask: tttAsk(view, cell),
       async judge(typed) {
         const said = await footballGridJudgeAnswer(board, cell, typed, null, async () => []);
         // Of a slip the game names who was nearly typed: that is nobody it knows.
@@ -352,7 +357,7 @@ const dailyTtt: TrialGame = {
     const l = labels(view);
     const right = (cells?.get(cell) ?? []).map((p) => p.name);
     return {
-      id, day: day.day, title: square(l, cell), kind: 'many', total: cells ? right.length : null, answers: right.slice(0, 200), ask: tttAsk(l, cell),
+      id, day: day.day, title: square(l, cell), kind: 'many', total: cells ? right.length : null, answers: right.slice(0, 200), ask: tttAsk(view, cell),
       async judge(typed) {
         const said = await footballGridSoloService.judge({ boardId: day.boardId, cellIndex: cell, text: typed, usedPlayerIds: [], judgeVersionId });
         return tttSays(said.outcome, said.player?.name ?? null);

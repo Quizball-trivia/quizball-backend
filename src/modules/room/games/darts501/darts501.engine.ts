@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { config } from '../../../../core/config.js';
 import { d501CategorySchema, textIn, type D501Category, type D501Locale } from '../../../darts501/darts501.content.js';
 import { ambiguousChoices, D501, entriesOf, finishes, outs, readDart, type AmbiguousReason, type Board, type DartVerdict } from '../../../darts501/darts501.rules.js';
+import { boardPrepared } from '../../../tenable/tenable.identify.js';
 import { shownName } from '../../../tenable/tenable.names.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange } from '../../room.engine.js';
 
@@ -108,6 +110,12 @@ const boardOf = (content: Darts501Content, leg: number): Board => {
   if (!board) throw new Error('darts501 content is not hydrated');
   return board;
 };
+/**
+ * A text nobody knows is read against the category too, as in the solo daily: it can only score, never cost a dart. Only
+ * when the category's names are built already (darts501.room.ts), because nothing is built while the match is locked; until
+ * then the text stays free and not known.
+ */
+export const readAgainst = (board: Board): Board => (config.NAME_NEAREST_LISTED === 'on' && boardPrepared(board.directory, board.entries) ? { ...board, solo: true } : board);
 const usedOf = (s: Darts501State) => new Set(s.thrown.flatMap((d) => (d.e ? [d.e] : [])));
 
 /** A permutation of the seats from the seed (Fisher-Yates over a SHA-256 stream, with rejection): the same on every replica. */
@@ -290,7 +298,7 @@ export function applyCommand(s: Darts501State, content: Darts501Content, seat: n
   if (command.attempt !== s.attempts) return { state: s, error: 'stale_attempt' };
   const text = command.text.trim();
   if (!text) return { state: s, error: 'invalid' };
-  const read = readDart(boardOf(content, s.leg), usedOf(s), s.remaining[seat], text, command.pick ?? null, s.pro);
+  const read = readDart(readAgainst(boardOf(content, s.leg)), usedOf(s), s.remaining[seat], text, command.pick ?? null, s.pro);
   if (read.free) {
     // Free: the turn and its deadline stay; only the attempt moves on (and a free answer is not a dart: idle stays).
     const last: Feedback = {

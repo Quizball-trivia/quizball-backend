@@ -99,3 +99,17 @@ it('writes a club without its letters only where that is no other club', () => {
   const all = ['AC Mossford', 'Inter Mossford', 'SL Vale', 'Pell 04 Harbour', 'Dru United'];
   expect(all.map((c) => clubNames(c, all))).toEqual([['AC Mossford'], ['Inter Mossford'], ['SL Vale', 'Vale'], ['Pell 04 Harbour', 'Pell Harbour'], ['Dru United']]);
 });
+
+describe('what the tester is told of a Tic Tac Toe square', () => {
+  const clue = (family: 'manager' | 'teammate' | 'club', labelEn: string) => ({ id: labelEn, key: `${family}:moon`, family, labelEn, labelKa: labelEn });
+  const view = { rows: [clue('manager', 'Zed Moonby'), clue('teammate', 'Pim Vale')], columns: [clue('club', 'Mossford')] };
+
+  it('says coach for a coach and team-mate for a team-mate, with the rule of the game', async () => {
+    const { tttAsk } = await import('../../src/modules/harness/harness.answer-trial.games.js');
+    expect(tttAsk(view, 0)).toContain('1. Zed Moonby (coach: he played under this coach');
+    expect(tttAsk(view, 0)).toMatch(/training session.*\n2\. Mossford\n/);
+    expect(tttAsk(view, 3)).toContain('1. Pim Vale (team-mate: he is a different footballer');
+    expect(tttAsk(view, 3)).toMatch(/friendly, a training session or a matchday squad/);
+    expect(tttAsk(view, 0) + tttAsk(view, 3)).not.toMatch(/manager|teammate/i);
+  });
+});

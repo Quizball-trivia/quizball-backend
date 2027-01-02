@@ -15,6 +15,7 @@ export { transfersQuerySchema, transfersReportSchema } from './harness.transfers
 export { trialBodySchema, trialGameParamSchema, trialQuestionsQuerySchema } from './harness.answer-trial.js';
 export { decideFindBodySchema, findParamSchema, findsQuerySchema } from './harness.answer-tester.js';
 export { refusalReadsBodySchema } from './harness.refusal-reads.js';
+export { jobCausesBodySchema } from './harness.job-causes.js';
 export { answerLinksSchema, answersQuerySchema, answersReadSchema, closeReportSchema, reportsQuerySchema } from './harness.player-reports.js';
 export { decideRefusedBodySchema, refusedParamSchema, refusedQuerySchema, refusedReportSchema } from './harness.refused.js';
 export { startMakerSwitches } from './harness.maker-switches.js';

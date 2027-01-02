@@ -52,7 +52,7 @@ const checkOf = (game: string): Checked | undefined => {
 };
 /** The switch that lets HQ change the stored days of a game by itself. */
 const storeOf = (game: string): string => ownGame(game)?.store ?? `days.${game}.store`;
-const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
+export const canRemake = (game: string): game is RemadeGame => (REMAKES as readonly string[]).includes(game);
 
 /** The quiet hours, Georgia time; one game a round, so no round is heavy. */
 const HOURS = { from: 4, to: 10 };

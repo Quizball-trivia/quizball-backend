@@ -446,3 +446,6 @@ export function withAllDictionaryKeywords(label: L10n, keywords: string): string
 }
 
 export const isDictionaryLocale = (locale: string): locale is DictionaryLocale => Object.hasOwn(DICTIONARIES, locale);
+
+/** The keys that gameplay can translate, without sending the full dictionaries to HQ. */
+export const raceDictionaryKeys = () => Object.fromEntries(Object.entries(DICTIONARIES).map(([lang, d]) => [lang, Object.keys(d.text)]));

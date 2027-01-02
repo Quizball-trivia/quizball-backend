@@ -332,10 +332,10 @@ export function createSkyShotHq(deps: { sql: Db; now: () => Date; contentStale: 
       return { questionId: id as string, answerId };
     },
 
-    /** Takes such an answer out again, whatever was added to it since. False: a day that has begun holds it. */
+    /** Takes such an answer out again, whatever was added to it since. False: a day that has begun, or is over, holds it. */
     async dropProved(tx: Db, questionId: string, answerId: string): Promise<boolean> {
       await lockContent(tx);
-      const [begun] = await tx`SELECT 1 FROM sky_shot_days WHERE day = ${releaseDay(deps.now())} AND prompts->'prompts' @> ${tx.json([{ id: questionId }] as never)}`;
+      const [begun] = await tx`SELECT 1 FROM sky_shot_days WHERE day <= ${releaseDay(deps.now())} AND prompts->'prompts' @> ${tx.json([{ id: questionId }] as never)}`;
       if (begun) return false;
       const [question] = await tx<Array<{ content: unknown; version: number }>>`SELECT content, version FROM sky_shot_questions WHERE id = ${questionId} FOR UPDATE`;
       const content = questionContentSchema.parse(question?.content);

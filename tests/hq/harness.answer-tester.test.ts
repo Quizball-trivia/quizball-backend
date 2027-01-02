@@ -575,6 +575,12 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
       expect(await names()).toContain('Oddmere');
       await play();
       await expect(answerTester.decide((await find()).id, { action: 'undo' }, 'm1')).rejects.toThrow(/has begun/);
+      // Nor when that day is over.
+      await db.sql`DELETE FROM sky_shot_runs WHERE day = ${coming}`;
+      const past = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10);
+      await db.sql`UPDATE sky_shot_days SET day = ${past} WHERE day = ${coming}`;
+      await expect(answerTester.decide((await find()).id, { action: 'undo' }, 'm1')).rejects.toThrow(/has begun/);
+      await db.sql`UPDATE sky_shot_days SET day = ${coming} WHERE day = ${past}`;
       expect(await names()).toContain('Oddmere');
       expect((await find()).state).toBe('added');
     });

@@ -566,6 +566,8 @@ interface MissingXiSlot {
   name: string;
   acceptedAnswers: string[];
   imageUrl: string | null;
+  /** Absent on content and stored attempts made before it was known. */
+  footballerId?: string;
   [key: string]: unknown;
 }
 interface MissingXiItem {
@@ -588,8 +590,8 @@ const missingXiRules: AttemptRules<MissingXiItem, MissingXiState, { type: 'name'
     ...item,
     // A shirt shows its name and face only once it is named (or the squad is over).
     slots: item.slots.map((slot) => (s.resolved || s.claimed.includes(slot.id)
-      ? { ...without(slot, ['acceptedAnswers']), acceptedAnswers: [] }
-      : { ...without(slot, ['name', 'acceptedAnswers', 'imageUrl']), name: '', acceptedAnswers: [], imageUrl: null })),
+      ? { ...without(slot, ['acceptedAnswers', 'footballerId']), acceptedAnswers: [] }
+      : { ...without(slot, ['name', 'acceptedAnswers', 'imageUrl', 'footballerId']), name: '', acceptedAnswers: [], imageUrl: null })),
     claimed: s.claimed,
     misses: s.misses,
   }),
@@ -601,7 +603,7 @@ const missingXiRules: AttemptRules<MissingXiItem, MissingXiState, { type: 'name'
     if (action.type === 'skip') return { state: { ...s, resolved: true, cause: 'skipped' }, feedback: null };
     const slot = item.slots.find((entry) => entry.id === action.slotId);
     if (!slot || s.claimed.includes(slot.id)) return { state: s, feedback: { ok: false, stale: true } };
-    if (fuzzyMatchesAnswer(action.text, slot.acceptedAnswers)) {
+    if (fuzzyMatchesAnswer(action.text, slot.acceptedAnswers, { footballerId: slot.footballerId })) {
       const claimed = [...s.claimed, slot.id];
       const done = claimed.length >= item.slots.length;
       return {
@@ -746,6 +748,7 @@ interface CardItem {
   clubName?: string;
   stats: Record<'pac' | 'sho' | 'pas' | 'dri' | 'def' | 'phy', number>;
   faceUrl: string | null;
+  footballerId?: string;
   [key: string]: unknown;
 }
 interface CardState extends ItemStateBase {
@@ -798,7 +801,7 @@ const cardDetectiveRules: AttemptRules<CardItem, CardState, { type: 'buy'; clue:
       const open = [...s.open, key];
       return { state: { ...s, open, coins: s.coins - CD_CLUE_COSTS[key] }, feedback: { bought: true, clue: key, value: cardClues(item, [key])[key] } };
     }
-    if (matchesName(action.text, item.acceptedAnswers)) {
+    if (matchesName(action.text, item.acceptedAnswers, undefined, item.footballerId)) {
       return { state: { ...s, answered: true, resolved: true, cause: 'answered', solved: true }, feedback: { correct: true, points: s.coins } };
     }
     return { state: { ...s, answered: true, wrong: s.wrong + 1, coins: Math.max(0, s.coins - CARD_DETECTIVE_WRONG) }, feedback: { correct: false } };

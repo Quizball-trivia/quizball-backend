@@ -2,6 +2,7 @@ import { foldArabic } from '../../../lib/arabic-fold.js';
 import { editDistance } from '../../../lib/edit-distance.js';
 import { foldLatin } from '../../../lib/latin-fold.js';
 import { namesFootballer } from '../../name-reader/accepted-answer.js';
+import { namedInPlace, nameList } from '../../name-reader/name-reader.js';
 import { JUNIOR } from '../../name-reader/name-text.js';
 import { currentFootballerNames, identityOf, namesSomeoneElseThan, type FootballerNames } from '../../footballers/footballers.names.js';
 
@@ -156,6 +157,13 @@ export interface AnswerReading {
   normalize?: (value: string) => string;
   /** The question has said this text: one that is his only there gives nothing away any more. */
   said?: boolean;
+  /** The answer's footballer, when the content knows him: a text listed as his only where he is an answer counts too. */
+  footballerId?: string | null;
+}
+
+/** Asked when the other rules say no. Without his id two men of one name are nobody, so nothing is asked. */
+function listedOnlyHere(input: string, accepted: string[], names: FootballerNames | null, pid: string | null | undefined): boolean {
+  return !!pid && namedInPlace(nameList([{ names: accepted, pid }], { people: true }), input, names).length > 0;
 }
 
 /**
@@ -176,7 +184,8 @@ function knownBy(names: FootballerNames | null, word: string, accepted: readonly
 /** The free-text check of Who Am I, Career Path, Football Logic and Missing XI. */
 export function fuzzyMatchesAnswer(input: string, accepted: string[], reading: AnswerReading = {}): boolean {
   const names = reading.names === undefined ? currentFootballerNames() : reading.names;
-  return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names, { only: !reading.said });
+  return matchesByRules(input, accepted, names, reading.normalize ?? normalizeAnswer) || namesFootballer(input, accepted, names, { only: !reading.said })
+    || listedOnlyHere(input, accepted, names, reading.footballerId);
 }
 
 function matchesByRules(input: string, accepted: string[], names: FootballerNames | null, normalize: (value: string) => string): boolean {
@@ -573,5 +582,5 @@ export function preparedNamesClash(a: PreparedCardName, b: PreparedCardName): bo
 }
 
 /** Card Detective's name check: the same, with Georgian letters and the Turkish dotless i read as Latin ones. */
-export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null): boolean =>
-  fuzzyMatchesAnswer(input, accepted, { normalize: normalizeName, ...(names === undefined ? {} : { names }) });
+export const matchesName = (input: string, accepted: string[], names?: FootballerNames | null, footballerId?: string | null): boolean =>
+  fuzzyMatchesAnswer(input, accepted, { normalize: normalizeName, footballerId, ...(names === undefined ? {} : { names }) });

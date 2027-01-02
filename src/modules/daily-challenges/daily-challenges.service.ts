@@ -537,6 +537,7 @@ export function toFifaSessionCard(card: FifaCardRow, words: CardWords | null, ra
     stats: { pac: card.pac, sho: card.sho, pas: card.pas, dri: card.dri, def: card.def, phy: card.phy },
     faceUrl: buildFifaFaceUrl(card.photo_id, card.photo_ver),
     difficulty: card.difficulty,
+    ...(card.footballer_id ? { footballerId: card.footballer_id } : {}),
   };
 }
 
@@ -1811,6 +1812,7 @@ export const dailyChallengesService = {
             name: getLocalizedText(slot.name as Json, 'Player', locale),
             acceptedAnswers: mergeLocalizedAcceptedAnswers(slot.accepted_answers, slot.name as Json),
             imageUrl: (typeof slot.tm_id === 'number' && faceUrls.get(String(slot.tm_id))) || null,
+            ...(slot.footballer_id ? { footballerId: slot.footballer_id } : {}),
           })),
         }))),
       };

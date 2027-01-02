@@ -76,6 +76,7 @@ export interface FifaCardRow {
   name: string;
   name_ka: string | null;
   accepted: string[];
+  footballer_id?: string | null;
   overall: number;
   position: string;
   nation: string;

@@ -420,8 +420,8 @@ function bank(head: Pick<TrialGame, 'id' | 'name' | 'about'> & { people?: boolea
 }
 const namedBy = (payload: Rec): string[] => mergeLocalizedAcceptedAnswers(texts(payload.accepted_answers), payload.display_answer as Json);
 /** One right answer, read by the check the four typed daily challenges share. */
-function oneAnswer(accepted: string[], shown: string, ask: string | null): Omit<TrialQuestion, keyof TrialTitle> {
-  return { kind: 'one', ask, total: 1, answers: accepted, judge: (typed) => { const yes = fuzzyMatchesAnswer(typed, accepted); return plain(yes, yes ? shown : null); } };
+function oneAnswer(accepted: string[], shown: string, ask: string | null, footballerId?: string | null): Omit<TrialQuestion, keyof TrialTitle> {
+  return { kind: 'one', ask, total: 1, answers: accepted, judge: (typed) => { const yes = fuzzyMatchesAnswer(typed, accepted, { footballerId }); return plain(yes, yes ? shown : null); } };
 }
 
 const careerPath = bank({ id: 'career-path', name: 'Career Path', about: 'The clubs of one footballer, in order. The player types his name.' }, 'career_path', ({ payload }) => {
@@ -429,7 +429,7 @@ const careerPath = bank({ id: 'career-path', name: 'Career Path', about: 'The cl
   const clubs = (payload.clubs as unknown[]).map(words);
   return [{ key: 'answer', title: `${shown}: ${clubs.join(', ')}`, question: oneAnswer(namedBy(payload), shown, `Which footballer had this career? His clubs, in order: ${clubs.join(', ')}.`) }];
 });
-interface XiSlot { id: string; position: string; number?: number | null; x: number; y: number; name: unknown; accepted_answers: string[] }
+interface XiSlot { id: string; position: string; number?: number | null; x: number; y: number; name: unknown; accepted_answers: string[]; footballer_id?: string | null }
 const missingXi = bank({ id: 'missing-xi', name: 'Missing XI', about: 'The line-up of one real match. The player names the footballer in each place.' }, 'missing_xi', ({ payload }) => {
   const match = [`${words(payload.team)} against ${words(payload.opponent)}`, words(payload.match_label), typeof payload.score === 'string' ? payload.score : ''].filter(Boolean).join(', ');
   const slots = missingXiServedSlots(payload as never) as unknown as XiSlot[];
@@ -438,7 +438,7 @@ const missingXi = bank({ id: 'missing-xi', name: 'Missing XI', about: 'The line-
     // Two centre backs without a number are told apart by where they stand.
     const line = slots.filter((o) => o.position === slot.position).sort((a, b) => a.x - b.x);
     const place = `${slot.position}${slot.number ? `, number ${slot.number}` : line.length > 1 ? `, place ${line.indexOf(slot) + 1} of ${line.length} from the left` : ''}`;
-    return { key: slot.id, title: `${match}: ${place}, ${shown}`, question: oneAnswer(mergeLocalizedAcceptedAnswers(texts(slot.accepted_answers), slot.name as Json), shown, `The starting line-up of ${match}. Who started for ${words(payload.team)} as ${place}?`) };
+    return { key: slot.id, title: `${match}: ${place}, ${shown}`, question: oneAnswer(mergeLocalizedAcceptedAnswers(texts(slot.accepted_answers), slot.name as Json), shown, `The starting line-up of ${match}. Who started for ${words(payload.team)} as ${place}?`, slot.footballer_id) };
   });
 });
 const countdown = bank({ id: 'countdown', name: 'Countdown', about: 'A list with a fixed set of answers. The player names as many as possible before the clock runs out.', people: false }, 'countdown_list', ({ payload, prompt }) => {
@@ -449,7 +449,7 @@ const countdown = bank({ id: 'countdown', name: 'Countdown', about: 'A list with
   return [{ key: 'list', title, question: { kind: 'many', total: groups.length, answers: [...shownOf.values()], ask: title, judge: (typed) => { const id = readCountdown(typed, groups, []); return plain(id !== null, id === null ? null : shownOf.get(id) ?? null); } } }];
 });
 
-interface CardRow { id: string; edition_label: string; name: string; name_ka: string | null; accepted: string[]; overall: number; position: string; nation: string; league: string; club: string }
+interface CardRow { id: string; edition_label: string; name: string; name_ka: string | null; accepted: string[]; footballer_id?: string | null; overall: number; position: string; nation: string; league: string; club: string }
 const cardDetective: TrialGame = {
   id: 'card-detective', name: 'Card Detective', about: 'A player card with its picture hidden: rating, position, country, league and club are opened one by one. The player types the name.', people: true,
   async list({ q, limit, any }) {
@@ -464,7 +464,7 @@ const cardDetective: TrialGame = {
     return {
       id, day: null, title: `${r.name}, ${r.edition_label}`, kind: 'one', total: 1, answers: accepted,
       ask: `Which footballer has this card in ${r.edition_label}? Rating ${r.overall}, ${r.position}, ${r.nation}, ${r.club} (${r.league}).`,
-      judge: (typed) => { const yes = matchesName(typed, accepted); return plain(yes, yes ? r.name : null); },
+      judge: (typed) => { const yes = matchesName(typed, accepted, undefined, r.footballer_id); return plain(yes, yes ? r.name : null); },
     };
   },
 };

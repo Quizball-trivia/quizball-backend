@@ -27,7 +27,7 @@ describe.skipIf(!url)('nightly costs', () => {
       await db`WITH rounds AS (
         INSERT INTO harness.content_rounds(game,asked,status,result,finished_at)
         SELECT g,'[{},{}]','done','{"added":1,"turnedDown":0}','2099-03-10T21:00Z'
-        FROM unnest(ARRAY['bank','conexiones_rooms','zone_match']) g RETURNING id
+        FROM unnest(ARRAY['bank','conexiones_rooms','zone_match','zone-match']) g RETURNING id
       ), jobs AS (
         INSERT INTO harness.jobs(kind,agent_slug,status,content_round_id)
         SELECT 'content_check',a,'done',id FROM rounds CROSS JOIN unnest(ARRAY['answer-checker-claude','answer-checker-codex']) a RETURNING id,agent_slug
@@ -38,9 +38,10 @@ describe.skipIf(!url)('nightly costs', () => {
       await makerCosts.runDue(now);
       await makerCosts.runDue(now);
       const rows = await db`SELECT day::text, game, live, tokens_per_live::float, runs_per_live::float, refused_share::float, list_cents::float, hours_seen, hours_without_account FROM harness.maker_cost_days`;
-      const checks = await db`SELECT game,runs::int,live FROM harness.maker_cost_days WHERE runs=2 ORDER BY game`;
-      expect([...checks]).toEqual([{ game: 'conexiones_rooms', runs: 2, live: 1 }, { game: 'shared-bank', runs: 2, live: 0 }, { game: 'zone_match', runs: 2, live: 0 }]);
-      expect(rows.filter(r => r.game === 'pistas')).toEqual([expect.objectContaining({ day: '2099-03-11', live: 1, tokens_per_live: 100, runs_per_live: 1, refused_share: 0.5, list_cents: 3 })]);
+      const checks = await db`SELECT game,runs::int,live FROM harness.maker_cost_days WHERE runs>=2 AND game<>'Who Am I?' ORDER BY game COLLATE "C"`;
+      // Both ids of Kick Off are one line.
+      expect([...checks]).toEqual([{ game: 'Connections', runs: 2, live: 1 }, { game: 'Kick Off', runs: 4, live: 0 }, { game: 'shared-bank', runs: 2, live: 0 }]);
+      expect(rows.filter(r => r.game === 'Who Am I?')).toEqual([expect.objectContaining({ day: '2099-03-11', live: 1, tokens_per_live: 100, runs_per_live: 1, refused_share: 0.5, list_cents: 3 })]);
       expect(rows.filter(r => r.game === 'accounts-claude')).toHaveLength(15);
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-12')).toMatchObject({ hours_seen: 1, hours_without_account: 1 });
       expect(rows.find(r => r.game === 'accounts-claude' && r.day === '2099-03-11')).toMatchObject({ hours_seen: null, hours_without_account: null, tokens_per_live: null });

@@ -3,7 +3,12 @@ import { gameRows } from '../games/game-table.js';
 import { usableSeat, type SeatRow } from './harness.output.seats.js';
 
 const local = (now: Date) => new Date(now.getTime() + 4 * 3600_000).toISOString();
-const games = [...new Set(gameRows().flatMap(({ key, ids }) => [key, ids.hq, ids.kind, ids.daily, ids.room]).filter((s): s is string => !!s))];
+// One game is booked under several ids (Kick Off: zone-match, zone_match); they are one line, under the name people see.
+const names: Record<string, string> = Object.fromEntries([
+  ...gameRows().flatMap(({ key, name, ids }) => [key, ids.hq, ids.kind, ids.daily, ids.room, ids.duel]
+    .filter((id): id is string => !!id).map(id => [id, name])),
+  ['conexiones_rooms', 'Connections'], ['shared-bank', 'shared-bank'],
+]);
 const makers = ['claude', 'codex'];
 
 export const makerCosts = {
@@ -50,6 +55,7 @@ export const makerCosts = {
                  WHEN c.id IS NOT NULL THEN (c.result->>'turnedDown')::numeric / nullif(jsonb_array_length(c.asked),0)
                  WHEN (i.stage='rejected' OR made.stage='rejected' OR d.status='dropped' OR planned.status='dropped' OR t.state IN ('refused','dropped')
               OR g.state IN ('refused','dropped') OR w.status='turned_down') THEN 1 ELSE 0 END refused,
+            CASE WHEN c.game<>'conexiones_rooms' THEN cents ELSE 0 END checked,
             count(*) OVER (PARTITION BY s.day,s.job_id)::numeric parts
           FROM spent s LEFT JOIN harness.jobs j ON j.id=s.job_id
           LEFT JOIN harness.content_rounds c ON c.id=j.content_round_id
@@ -71,12 +77,12 @@ export const makerCosts = {
           UNION ALL SELECT decided_at,'guess-the-goal' FROM harness.goal_boards WHERE state='live'
           UNION ALL SELECT decided_at,game FROM harness.content_write_items WHERE status='added'
         ), totals AS (
-          SELECT day,game,0 live,n/parts runs,tokens/parts tokens,coalesce(refused,0)*tokens/parts refused,cents/parts cents FROM links
-          UNION ALL SELECT (at_time AT TIME ZONE 'Asia/Tbilisi')::date,game,1,0,0,0,0 FROM released,bounds WHERE at_time >= lo AND at_time < hi
+          SELECT day,game,0 live,n/parts runs,tokens/parts tokens,coalesce(refused,0)*tokens/parts refused,cents/parts cents,checked/parts checked FROM links
+          UNION ALL SELECT (at_time AT TIME ZONE 'Asia/Tbilisi')::date,game,1,0,0,0,0,0 FROM released,bounds WHERE at_time >= lo AND at_time < hi
         )
-        INSERT INTO harness.maker_cost_days(day,game,live,runs,tokens,refused_tokens,list_cents)
-        SELECT day,CASE WHEN game = ANY(${[...games,'conexiones_rooms','shared-bank','guess-the-goal']}::text[]) THEN game ELSE 'unassigned' END AS safe_game,
-          sum(live),sum(runs),sum(tokens),sum(refused),sum(cents) FROM totals GROUP BY 1,2`;
+        INSERT INTO harness.maker_cost_days(day,game,live,runs,tokens,refused_tokens,list_cents,check_cents)
+        SELECT day,coalesce(${tx.json(names)}::jsonb ->> game, 'unassigned') AS safe_game,
+          sum(live),sum(runs),sum(tokens),sum(refused),sum(cents),sum(checked) FROM totals GROUP BY 1,2`;
     }, 5000);
   },
 
@@ -93,6 +99,7 @@ export const makerCosts = {
       <h1>Question costs</h1><p>Georgia days · ${text(board.price)}. A dash means unknown or no denominator.</p>
       <p>Daily runs and tokens divided by releases that day. Batches split equally. Refused share is a fraction of tokens.
       Account rows count observed clock hours with no usable account.</p>
+      <p>Check cents are the part of a line’s cost that went on checking what is already in the game. Those checks publish nothing.</p>
       ${table(board.rows)}
       <p>False includes alarms cleared with no recorded intervention. Waiting is the last sampled inbox.
       Checks count only for the stored version before opening. No recorded check does not prove none occurred.</p>
@@ -101,7 +108,7 @@ export const makerCosts = {
 
   async board() {
     const rows = await sql`SELECT day::text,game,live,runs::float,tokens::float,refused_tokens::float,
-      tokens_per_live::float,runs_per_live::float,refused_share::float,list_cents::float,hours_seen,hours_without_account
+      tokens_per_live::float,runs_per_live::float,refused_share::float,list_cents::float,check_cents::float,hours_seen,hours_without_account
       FROM harness.maker_cost_days WHERE day >= (now() AT TIME ZONE 'Asia/Tbilisi')::date-14 ORDER BY day DESC,game`;
     return { price: 'USD cents at list price, nothing is paid', rows };
   },

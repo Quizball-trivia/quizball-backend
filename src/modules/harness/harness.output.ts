@@ -25,6 +25,7 @@ import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type 
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
 import { countRepeatsAsync, readBankQuestions, type RepeatsSummary } from './harness.repeats.js';
+import { readRepeatSample, repeatsLevel, repeatsSaid, type RepeatSample } from './harness.repeat-sample.js';
 import { DAILY_GAMES, dailyRunway, notPlayable, skyShotLibrary, type RunwayRow } from './harness.runway.js';
 import { checkSeatAlarm, noStepAlarm, readCheckSeat, readNoStep } from './harness.typed-alarms.js';
 import { cardOfSeat, onSeat } from '../open-answers/open-answers.seat.js';
@@ -317,7 +318,7 @@ export interface RoomPoolStock {
   tierWant?: number;
 }
 /** `countedAt`: when the oldest of the slow numbers was counted, null when none is known (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** Games that stopped for themselves. */ factStops?: FactStop[]; /** Games whose stored days the last look could hold against nothing. */ blindDays?: Blind[]; /** After the quiet hours: games not looked at tonight, or whose look failed. */ unlookedDays?: Unlooked[]; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; /** What an agent found in a random part of the new questions, last Monday. */ repeatSample?: RepeatSample | null; /** Both numbers in words, for the page also when neither is an alarm. */ repeatsSaid?: string | null; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** Games that stopped for themselves. */ factStops?: FactStop[]; /** Games whose stored days the last look could hold against nothing. */ blindDays?: Blind[]; /** After the quiet hours: games not looked at tonight, or whose look failed. */ unlookedDays?: Unlooked[]; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
 
 /** Finished, and nobody took the last look for this long. */
 const LAST_LOOK_MS = HOUR;
@@ -553,15 +554,8 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
     }
     return [];
   });
-  const repeats: Alarm[] =
-    b.repeats && b.repeats.checked >= 10 && b.repeats.ratePct >= 5
-      ? [{
-          key: 'repeats:bank',
-          name: 'Repeated questions',
-          level: b.repeats.ratePct >= 15 ? 'red' : 'orange',
-          ...same(`${b.repeats.ratePct}% of new questions in ${b.repeats.windowDays} days (${b.repeats.likelyRepeats} of ${b.repeats.checked}) look like repeats of the bank (goal under 1%)`),
-        }]
-      : [];
+  const repeated = repeatsLevel(b.repeats, b.repeatSample);
+  const repeats: Alarm[] = repeated ? [{ key: 'repeats:bank', name: 'Repeated questions', level: repeated, ...same(repeatsSaid(b.repeats, b.repeatSample) ?? '') }] : [];
   const poolAlarms: Alarm[] = b.roomPools ? roomPoolAlarms(b.roomPools) : [];
   const dailyPoolAlerts: Alarm[] = b.dailyPools ? dailyPoolAlarms(b.dailyPools) : [];
   const trebleUnplaced = b.trebleStale?.unplaced ?? [];
@@ -612,13 +606,14 @@ async function readSupply(look: Look, today: string) {
   const lists = await look.read('lists', 'the lists of names', (ms) => bounded((tx) => checkLists(today, tx), ms), slow);
   // The comparing runs in small steps outside the database.
   const repeats = await look.read('repeats', 'repeated questions', async (ms) => { const at = await databaseNow(); return countRepeatsAsync(await bounded(readBankQuestions, ms), at); }, slow);
+  const repeatSample = await look.read('repeat-sample', 'the weekly reading for repeats', (ms) => bounded((tx) => readRepeatSample(tx, today), ms), slow);
   const roomPools = await look.read('room-pools', 'the stock of the rooms', (ms) => bounded(readRoomPools, ms), slow);
   const trebleStale = isRoomGameEnabled('football_treble') ? await look.read('treble-stale', 'footballers of Football Treble who moved', (ms) => bounded((tx) => trebleMen.staleClubs(tx, today), ms), slow) : undefined;
   const dailyPools = await look.read('daily-pools', 'the stock of Missing XI and Pass Chain', (ms) => readDailyPoolHealth((fn) => bounded(fn, ms)), slow);
   const short = await look.read('short-games', 'questions left for one game', (ms) => bounded(shortGames, ms), slow);
   const languages = await look.read('game-languages', 'translations in games', (ms) => bounded((tx) => missingGameLanguages(tx, today), ms), slow);
   const at = [types, goals, kickOff, lists].flatMap((p) => (p ? [p.at.getTime()] : []));
-  return { supplyAlarms: [...(short?.value ?? []), ...(languages?.value ?? [])], types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
+  return { supplyAlarms: [...(short?.value ?? []), ...(languages?.value ?? [])], types, goals, kickOff, lists: lists?.value, repeats: repeats?.value, repeatSample: repeatSample?.value, roomPools: roomPools?.value, trebleStale: trebleStale?.value, dailyPools: dailyPools?.value, oldest: at.length ? new Date(Math.min(...at)) : null };
 }
 
 /** Since when each is short. The board opens also when that cannot be noted: then what was noted before counts. */
@@ -848,7 +843,7 @@ async function look(now: Date): Promise<OutputBoard> {
   }
   const names = new Map([...PLAYED.map((g) => [g.key, NAMES[g.key] ?? g.label] as const), ...pools.map((e) => [e.key, e.name] as const)]);
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
-  const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: wrongDays?.many ?? null, factStops: wrongDays?.stops ?? [], blindDays: wrongDays?.blind ?? [], unlookedDays: wrongDays?.unlooked ?? [] };
+  const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, repeatSample: stock.repeatSample, repeatsSaid: repeatsSaid(stock.repeats, stock.repeatSample), roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: wrongDays?.many ?? null, factStops: wrongDays?.stops ?? [], blindDays: wrongDays?.blind ?? [], unlookedDays: wrongDays?.unlooked ?? [] };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   const noIdeas = ideasMissingSays(ideas ?? []);
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });

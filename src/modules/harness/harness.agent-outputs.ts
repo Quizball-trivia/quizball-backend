@@ -123,6 +123,7 @@ export function doing({ kind, about, level, n, again, line }: OpenJob): string {
     case 'goal_check': return 'Comparing a drawn goal with its clip';
     case 'goal_facts': return 'Checking who scored a goal, and where';
     case 'refusal_read': return 'Reading answers our games refused, to see which were right';
+    case 'repeat_sample': return `Reading ${many('new question')} beside the bank, to see which repeat an older one`;
     case 'doubt_check': return `Looking up something that may be untrue${about ? ` in ${about}` : ''}`;
     case 'goal_read': return 'Watching the clip of a goal without seeing our drawing';
     case 'goal_look': return 'Putting a finished goal animation next to its clip';

@@ -174,6 +174,12 @@ describe('Connections boards', () => {
     expect(elsewhere).toBeGreaterThan(0);
   });
 
+  it('goes on looking when few footballers are well known, so a day does not stay empty while a good board exists', async () => {
+    const few = people.map((x, i) => (i % 20 < 3 ? x : { ...x, p: { ...x.p, fame: 30 } }));
+    // With 60 combinations these four draws found nothing.
+    for (const seed of [7, 9, 10, 14]) expect(await board(seed, [], [], few)).not.toBeNull();
+  });
+
   it('gives no board rather than a poor one', async () => {
     expect(await board(1, [], [], people.slice(0, 20))).toBeNull();
     expect(await board(1, [], [], people.map((x) => ({ ...x, p: { ...x.p, fame: 30 } })))).toBeNull();

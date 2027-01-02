@@ -82,4 +82,60 @@ describe.skipIf(!url)('proof on the cost page', () => {
       throw new Error('rollback');
     })).rejects.toThrow('rollback');
   });
+
+  const evidence = () => import('../../src/modules/harness/harness.evidence.js');
+  const undone = (work: () => Promise<void>) => expect(root.begin(async (tx) => { db = tx as unknown as typeof root; await work(); throw new Error('rollback'); })).rejects.toThrow('rollback');
+
+  it('counts an alarm that goes over midnight once, from its first day', async () => {
+    const { observe, alarmHistory, markAlarm, week } = await evidence();
+    await undone(async () => {
+      // Midnight in Georgia is 20:00 UTC.
+      const midnight = new Date(); midnight.setUTCDate(midnight.getUTCDate() - 3); midnight.setUTCHours(20, 0, 0, 0);
+      const at = (minutes: number) => new Date(+midnight + minutes * 60_000);
+      const day = (minutes: number) => new Date(+at(minutes) + 4 * 3_600_000).toISOString().slice(0, 10);
+      const night = [{ key: 'output:moon', stopped: at(-120).toISOString() }];
+      await observe('hq', night, at(-115));
+      await observe('hq', night, at(5));
+      expect(await markAlarm({ day: day(-115), source: 'hq', key: 'output:moon', action: 'person' })).toBe(true);
+      await observe('hq', [], at(15));
+      const rows = (await alarmHistory()).filter((a) => a.key === 'output:moon');
+      expect(rows).toEqual([expect.objectContaining({ day: day(-115), minutes_to_notice: '5.0', false_alarm: false })]);
+      expect(rows[0]!.cleared_at).toEqual(at(15));
+      expect((await week()).find((w) => w.source === 'hq')).toMatchObject({ days_observed: 2, alarms: 1, false_alarms: 0, known_starts: 1, within_hour: 1 });
+    });
+  });
+
+  it('reads the scripted days past records that are no lists', async () => {
+    const { scriptDays } = await evidence();
+    await undone(async () => {
+      await db`INSERT INTO harness.events (type, message, data) VALUES ('day_build', 'x', '{"game":"moon","built":"none"}')`;
+      await db`SET LOCAL session_replication_role = replica`;
+      await db`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ((now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date, 1, 1, '{"release":"moon","seed":1}')`;
+      expect(await scriptDays()).toMatchObject([{ game: 'name-chain', code_before_open: null }]);
+    });
+  });
+
+  it('counts a doubt a person settled, once, also when an editor did it', async () => {
+    const { people } = await evidence();
+    await undone(async () => {
+      await db`INSERT INTO harness.doubt_checks (game, shelf, item_id, title, doubt, read_at, words, item, state, decided_by)
+        SELECT 'moon', 'days', i::text, 't', 'd', now(), 'w', 'i', 'fine', CASE i WHEN 1 THEN 'Admin' WHEN 2 THEN 'Reader' END FROM generate_series(1, 3) i`;
+      await db`INSERT INTO harness.editor_decisions (user_id, member, kind, item_id, word)
+        SELECT gen_random_uuid(), 'Reader', 'doubt', id::text, 'yes' FROM harness.doubt_checks WHERE decided_by = 'Reader' AND game = 'moon'`;
+      expect((await people()).find((p) => p.kind === 'doubt')).toMatchObject({ pressed: 2 });
+    });
+  });
+
+  it('logs a failure and goes on: the inbox, and one table of the page', async () => {
+    const { inbox, proofTables } = await evidence();
+    const real = root;
+    db = new Proxy(real, { apply: (target, self, args: [TemplateStringsArray]) => {
+      if (/proof_days/.test(args[0]?.join?.('') ?? '')) return Promise.reject(new Error('away'));
+      return Reflect.apply(target, self, args) as unknown;
+    } }) as typeof root;
+    await expect(inbox()).resolves.toBeUndefined();
+    const tables = await proofTables();
+    expect(tables.Alarms).toEqual([{ not_read: 'Could not be read just now' }]);
+    expect(tables['Scripted days']).toBeInstanceOf(Array);
+  });
 });

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { sql, withStatementTimeout } from '../../db/index.js';
+import { logger } from '../../core/logger.js';
 import type { OutputBoard } from './harness.output.js';
 
 const key = z.string().regex(/^[a-zA-Z0-9:_.@-]{1,140}$/);
@@ -22,6 +23,7 @@ export function hqSnapshot(board: OutputBoard) {
 type Seen = z.infer<typeof watchSnapshot>['alarms'];
 // A partial board can add evidence but can never resolve an alarm. Serialize the
 // snapshot with its receipt so a slow older request cannot reopen a cleared alarm.
+// An alarm is one row, on the day it began, however many midnights it lasts.
 export async function observe(source: string, alarms: Seen, now: Date, complete = true) {
   const day = new Date(+now + 4 * 3600_000).toISOString().slice(0, 10);
   const unique = [...new Map(alarms.map(a => [a.key, a])).values()];
@@ -35,9 +37,13 @@ export async function observe(source: string, alarms: Seen, now: Date, complete 
       (starts_with(key,'maker:') AND EXISTS (SELECT FROM harness.maker_runs r WHERE r.maker_id=substr(a.key,7) AND r.finished_at BETWEEN a.first_seen AND ${now}))
       OR (starts_with(key,'queue:') AND EXISTS (SELECT FROM harness.jobs j WHERE j.agent_slug=substr(a.key,7) AND j.attempts>1 AND j.started_at BETWEEN a.first_seen AND ${now}))
       WHERE source=${source} AND cleared_at IS NULL AND NOT (key=ANY(${unique.map(a => a.key)}::text[]))`;
-    if (unique.length) await tx`INSERT INTO harness.alarm_days AS a(day,source,key,first_seen,last_seen,stopped_at,retried)
+    if (!unique.length) return;
+    const shown = tx`jsonb_to_recordset(${tx.json(unique as never)}) x(key text,stopped timestamptz,retried boolean)`;
+    await tx`UPDATE harness.alarm_days a SET last_seen=${now},retried=a.retried OR coalesce(x.retried,false)
+      FROM ${shown} WHERE a.source=${source} AND a.key=x.key AND a.cleared_at IS NULL`;
+    await tx`INSERT INTO harness.alarm_days AS a(day,source,key,first_seen,last_seen,stopped_at,retried)
       SELECT ${day},${source},x.key,${now},${now},x.stopped,coalesce(x.retried,false)
-      FROM jsonb_to_recordset(${tx.json(unique as never)}) x(key text,stopped timestamptz,retried boolean)
+      FROM ${shown} WHERE NOT EXISTS (SELECT FROM harness.alarm_days o WHERE o.source=${source} AND o.key=x.key AND o.cleared_at IS NULL)
       ON CONFLICT(day,source,key) DO UPDATE SET last_seen=excluded.last_seen,cleared_at=NULL,retried=a.retried OR excluded.retried`;
   }, 1500);
 }
@@ -49,7 +55,7 @@ export async function markAlarm(m: z.infer<typeof alarmMark>) {
 }
 
 export async function week() {
-  return sql`SELECT p.source,count(DISTINCT p.day)::int AS days_observed,count(a.key)::int AS alarm_days,
+  return sql`SELECT p.source,count(DISTINCT p.day)::int AS days_observed,count(a.key)::int AS alarms,
       count(*) FILTER (WHERE a.marked_false OR (a.cleared_at IS NOT NULL AND NOT a.person AND NOT a.retried))::int AS false_alarms,
       count(*) FILTER (WHERE a.stopped_at<=a.first_seen)::int AS known_starts,
       count(*) FILTER (WHERE a.stopped_at<=a.first_seen AND a.first_seen-a.stopped_at<=interval '1 hour')::int AS within_hour
@@ -67,14 +73,29 @@ export async function alarmHistory() {
 }
 
 // Keep pending work separate from decisions. The same card may wait for several days.
+// A failure is only logged: the half-hourly round must not count it as a broken step.
 export async function inbox() {
-  const { waitingForEditors } = await import('./harness.editor-pages.js');
-  const waiting = await waitingForEditors();
-  const [show] = await sql`SELECT count(*)::int AS n FROM harness.show_packs WHERE status IN ('ready','flagged')`;
-  await sql`INSERT INTO harness.proof_days(day,source,sampled_at,waiting)
-    SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date,key,now(),value::int
-    FROM jsonb_each_text(${sql.json({ ...waiting, show: show!.n })})
-    ON CONFLICT(day,source) DO UPDATE SET sampled_at=now(),waiting=excluded.waiting`;
+  try {
+    // Another server counted just now.
+    if ((await sql`SELECT 1 FROM harness.proof_days WHERE source='show' AND day=(now() AT TIME ZONE 'Asia/Tbilisi')::date AND sampled_at > now()-interval '25 minutes'`).length) return;
+    const { waitingForEditors } = await import('./harness.editor-pages.js');
+    const waiting = await waitingForEditors();
+    const [show] = await sql`SELECT count(*)::int AS n FROM harness.show_packs WHERE status IN ('ready','flagged')`;
+    await sql`INSERT INTO harness.proof_days(day,source,sampled_at,waiting)
+      SELECT (now() AT TIME ZONE 'Asia/Tbilisi')::date,key,now(),value::int
+      FROM jsonb_each_text(${sql.json({ ...waiting, show: show!.n })})
+      ON CONFLICT(day,source) DO UPDATE SET sampled_at=now(),waiting=excluded.waiting`;
+  } catch (err) { logger.warn({ err }, 'Editor inbox not counted'); }
+}
+
+/** The tables of the cost page. One that cannot be read says so and leaves the others alone. */
+export async function proofTables(): Promise<Record<string, Record<string, unknown>[]>> {
+  const tables: Record<string, Record<string, unknown>[]> = {};
+  for (const [title, read] of [['Seven completed days', week], ['Alarms', alarmHistory], ['Decisions', people], ['Scripted days', scriptDays]] as const) {
+    try { tables[title] = [...(await read())] as Record<string, unknown>[]; }
+    catch (err) { logger.warn({ err, title }, 'A proof table could not be read'); tables[title] = [{ not_read: 'Could not be read just now' }]; }
+  }
+  return tables;
 }
 
 export async function people() {
@@ -86,6 +107,8 @@ export async function people() {
       UNION ALL SELECT 'answer tester',state_at FROM harness.answer_finds WHERE state_by IS NOT NULL AND state_by <> 'Answer Tester'
       UNION ALL SELECT 'goal',decided_at FROM harness.goal_boards b WHERE decided_by IS NOT NULL AND decided_by <> 'Goal gate'
         AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='goal' AND e.item_id=b.id::text AND e.member=left(b.decided_by,200))
+      UNION ALL SELECT 'doubt',updated_at FROM harness.doubt_checks d WHERE decided_by IS NOT NULL
+        AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='doubt' AND e.item_id=d.id::text AND e.member=left(d.decided_by,200))
       UNION ALL SELECT 'refused',state_at FROM harness.refused_answers a WHERE state_by IS NOT NULL
         AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='refused' AND e.item_id=a.id AND e.member=left(a.state_by,200))
     ), done AS (
@@ -99,6 +122,9 @@ export async function people() {
     FROM done FULL JOIN pending USING(day,kind) ORDER BY day DESC,kind`;
 }
 
+/** As long as the longest stock of days (60) and the two weeks shown: what built a shown day is not older. */
+const BUILT_WITHIN = '75 days';
+const list = (json: string) => `jsonb_array_elements(CASE WHEN jsonb_typeof(${json})='array' THEN ${json} ELSE '[]'::jsonb END)`;
 // Compare only the version actually stored. A late reading cannot establish pre-release coverage.
 export async function scriptDays() {
   const { DRAWN_GAMES } = await import('./harness.days.drawn.js');
@@ -111,13 +137,13 @@ export async function scriptDays() {
       SELECT *,day::timestamp AT TIME ZONE (CASE WHEN game='card-detective' THEN 'UTC' ELSE 'America/Argentina/Buenos_Aires' END) AS opens FROM days
     ), judged AS (
       SELECT r.game,m->>'day' AS label,m->>'version' AS version,r.finished_at,
-        EXISTS(SELECT FROM jsonb_array_elements(r.result->'kept') k WHERE k->>'day'=m->>'day') AS weak
-      FROM harness.day_readings r CROSS JOIN LATERAL jsonb_array_elements(r.made) m
-      WHERE status='done' AND r.result->'stored' ? (m->>'day') AND r.created_at>now()-interval '120 days'
+        EXISTS(SELECT FROM ${list("r.result->'kept'")} k WHERE k->>'day'=m->>'day') AS weak
+      FROM harness.day_readings r CROSS JOIN LATERAL ${list('r.made')} m
+      WHERE status='done' AND r.result->'stored' ? (m->>'day') AND r.created_at>now()-interval '${BUILT_WITHIN}'
     ), builds AS (
       SELECT data->>'game' AS game,m->>'day' AS label,m->>'version' AS version,min(created_at) AS at_time
-      FROM harness.events CROSS JOIN LATERAL jsonb_array_elements(data->'built') m
-      WHERE type='day_build' AND created_at>now()-interval '120 days' GROUP BY 1,2,3
+      FROM harness.events CROSS JOIN LATERAL ${list("data->'built'")} m
+      WHERE type='day_build' AND created_at>now()-interval '${BUILT_WITHIN}' GROUP BY 1,2,3
     )
     SELECT v.day::text,v.game,b.at_time<=opens AS code_before_open,
       coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].said',false) AS judge_before_open,

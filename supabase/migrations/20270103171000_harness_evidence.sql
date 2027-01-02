@@ -1,4 +1,5 @@
 -- No alert bodies, names, texts, or editor identifiers.
+-- An alarm is one row on the day it began (Georgia time), however long it lasts.
 CREATE TABLE harness.alarm_days (
   day date NOT NULL,
   source text NOT NULL,

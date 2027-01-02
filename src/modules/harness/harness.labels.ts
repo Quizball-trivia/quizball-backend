@@ -53,7 +53,7 @@ export function labelFrom(now: Label, right: number, answers: number): Label {
 
 interface Counted { item_id: string; difficulty: Label; right: number; answers: number }
 interface Change extends Counted { to: Label }
-export interface LabelRun { looked: number; changed: number; easier: number; harder: number; tooMany?: boolean }
+export interface LabelRun { looked: number; changed: number; easier: number; harder: number; tooMany?: boolean; /** Labels that should change and did not: more than one night takes, or somebody was changing the question. */ waits?: number }
 
 const ORDER: Record<Label, number> = { easy: 0, medium: 1, hard: 2 };
 
@@ -151,7 +151,9 @@ const many = (n: number, one: string, more: string) => `${n.toLocaleString('en-U
 export function sayRun(r: LabelRun): string {
   const looked = `${many(r.looked, 'question', 'questions')} with enough answers`;
   if (r.tooMany) return `${many(r.easier + r.harder, 'label', 'labels')} of ${looked} would change. That is too many for one night, so nothing was changed.`;
-  return r.changed === 0 ? `${looked}, every label fits.` : `${many(r.changed, 'label', 'labels')} corrected: ${r.easier} easier, ${r.harder} harder. Looked at ${looked}.`;
+  const waits = r.waits ? ` ${many(r.waits, 'label waits', 'labels wait')} for another night.` : '';
+  if (r.changed === 0) return waits ? `Nothing was changed.${waits} Looked at ${looked}.` : `${looked}, every label fits.`;
+  return `${many(r.changed, 'label', 'labels')} corrected: ${r.easier} easier, ${r.harder} harder. Looked at ${looked}.${waits}`;
 }
 
 const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Array<{ lately: boolean }>>`
@@ -159,7 +161,7 @@ const ranLately = async (db: Db, id: string): Promise<boolean> => (await db<Arra
     AND (last_ok_at > now() - make_interval(hours => ${AGAIN_AFTER_HOURS}) OR finished_at > now() - make_interval(hours => ${RETRY_AFTER_HOURS}))) AS lately`)[0]!.lately;
 
 type DailyGame = 'statSniper' | 'missingXi';
-/** Each member gets one vote. A success means half the available points or at least half the shirts. */
+/** Each member gets one vote. A success means half the available points or at least half the shirts. A Missing XI set that was skipped or ran out of time is not solved, also when nothing was typed. */
 export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
   const type = game === 'statSniper' ? 'stat_sniper' : 'missing_xi', key = `labels.${type}`;
   return sql.begin(async (t) => {
@@ -179,12 +181,14 @@ export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
       ), votes AS (
         SELECT DISTINCT ON (q.id, a.user_id) q.id, q.difficulty, q.xmin::text AS qv, qp.xmin::text AS pv, a.user_id,
           CASE WHEN ${game} = 'statSniper' THEN (v.s->>'points')::numeric >= 50
-            ELSE 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
+            ELSE coalesce(v.s->>'cause','') NOT IN ('skipped','timeout') AND 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
           FROM attempts a CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(a.items),jsonb_array_elements(a.item_states)) v(i,s)
           JOIN questions q ON q.id::text = v.i->>'id' JOIN question_payloads qp ON qp.question_id = q.id
          WHERE q.type = ${type} AND q.status = 'published' AND q.visibility = 'public'
            AND q.difficulty IN ('easy','medium','hard') AND greatest(q.updated_at, qp.updated_at) <= a.created_at
-           AND v.s @> '{"answered":true,"resolved":true}'::jsonb
+           AND v.s @> '{"resolved":true}'::jsonb
+           AND (v.s @> '{"answered":true}'::jsonb OR (${game} = 'missingXi' AND v.s->>'cause' IN ('skipped','timeout')))
+           AND NOT ${onQuizPage(sql`q.id`)}
            AND CASE WHEN ${game} = 'statSniper' THEN v.s->>'points' ~ '^(100|[0-9]{1,2})$'
              ELSE jsonb_typeof(v.s->'claimed') = 'array' AND jsonb_array_length(v.i->'slots') > 0 END
          ORDER BY q.id, a.user_id, a.created_at
@@ -212,8 +216,9 @@ export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
       INSERT INTO harness.label_changes (game,item_id,question_id,question_was,was,now,right_count,answers)
       SELECT ${game}, item_id, item_id::uuid, original, difficulty, "to", "right", answers
       FROM jsonb_to_recordset(${tx.json(batch)}) x(item_id text, original text, difficulty text, "to" text, "right" int, answers int)`;
-    const easier = batch.filter((r) => ORDER[r.to] < ORDER[r.difficulty]).length;
-    const run = { looked: rows.length, changed: batch.length, easier, harder: batch.length - easier, tooMany };
+    const said = tooMany ? changes : batch;
+    const easier = said.filter((r) => ORDER[r.to] < ORDER[r.difficulty]).length;
+    const run = { looked: rows.length, changed: batch.length, easier, harder: said.length - easier, tooMany, waits: changes.length - batch.length };
     await tx`INSERT INTO harness.policies (key,value,note) VALUES (${key + '.day'},to_jsonb((now() AT TIME ZONE 'UTC')::date), 'Last label count')
       ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
     await tx`INSERT INTO harness.events (type,level,message) VALUES ('content_check',${tooMany ? 'warn' : 'info'},${game + ' ' + sayRun(run)})`;

@@ -10,7 +10,7 @@ vi.mock('../../src/modules/harness/harness.days.places.js', async (real) => inve
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { hurtDays, look, tooMany, work } = await import('../../src/modules/harness/harness.days.hurt.js');
+const { factStops, hurtDays, look, tooMany, work } = await import('../../src/modules/harness/harness.days.hurt.js');
 const { factDays, factDaysSchema } = await import('../../src/modules/harness/harness.fact-days.js');
 const { WHO_AM_I } = await import('../../src/modules/harness/harness.days.clues.js');
 const { DARTS } = await import('../../src/modules/harness/harness.days.darts.js');
@@ -382,13 +382,52 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
   const wrongDays = (game: string, from: string, n: number, over: object = {}) => db.sql`INSERT INTO harness.hurt_days ${db.sql(Array.from({ length: n }, (_, i) => ({ game, day: add(from, i), version: 1, what: ['invented'], ...over })) as never[])}`;
   const askedFor = async () => (await db.sql<Array<{ game: string; day: string }>>`SELECT game, day::text AS day FROM harness.hurt_days WHERE state = 'asked' ORDER BY day, game`).map((r) => `${r.game} ${r.day}`);
 
-  it('checks the country share with both fresh and saved inspection totals', async () => {
+  const sawDays = (game: string, days: number) => db.sql`UPDATE harness.policies SET value = jsonb_set(value, ARRAY[${game}, 'days']::text[], to_jsonb(${days}::int)) WHERE key = 'hurt.looks'`;
+
+  it('calls a quarter too much only from eight days looked at, and stops that game alone', async () => {
+    await lookedAt(NIGHT);
     await switchTo('hurt.same_fact', true);
-    const counts = { wrong: 2, days: 4 };
-    expect((await tooMany(db.sql as never, NIGHT, new Map([['tenable.countries', counts]])))?.reason).toContain('quarter');
-    expect(await tooMany(db.sql as never, NIGHT, new Map([['tenable.countries', { ...counts, days: 8 }]]))).toBeNull();
-    await switchTo('hurt.looks', { 'tenable.countries': { ...counts, at: NIGHT.toISOString() } });
-    expect((await tooMany(db.sql as never, NIGHT))?.reason).toContain('quarter');
+    await wrongDays('pistas', '2027-03-04', 2, { fact_key: 'moon' });
+    await wrongDays('darts501', '2027-03-04', 1, { fact_key: 'sun' });
+    await sawDays('darts501', 3);
+    await sawDays('pistas', 3);
+    expect(await factStops(db.sql as never, NIGHT)).toEqual([]);
+    await sawDays('pistas', 7);
+    expect(await factStops(db.sql as never, NIGHT)).toEqual([]);
+    await sawDays('pistas', 8);
+    expect(await factStops(db.sql as never, NIGHT)).toEqual([]);
+    await wrongDays('pistas', '2027-03-06', 1, { fact_key: 'moon' });
+    expect((await factStops(db.sql as never, NIGHT)).map((s) => s.game)).toEqual(['pistas']);
+    await hurtDays.runDue(NIGHT);
+    expect(await askedFor()).toEqual(['darts501 2027-03-04']);
+  });
+
+  it('leaves games without such a fact as they are, countries too', async () => {
+    await lookedAt(NIGHT);
+    await switchTo('days.buscaminas.store', true);
+    await wrongDays('buscaminas', '2027-03-04', 5);
+    await wrongDays('tenable', '2027-03-04', 5);
+    await switchTo('hurt.same_fact', true);
+    const countries = new Map([['tenable.countries', 4]]);
+    expect(await tooMany(db.sql as never, NIGHT, countries)).toBeNull();
+    expect(await factStops(db.sql as never, NIGHT)).toEqual([]);
+    await hurtDays.runDue(NIGHT);
+    expect(await askedFor()).toHaveLength(5);
+  });
+
+  it('asks for all days of one mistake, whatever stands in another game or was asked for by a person', async () => {
+    await lookedAt(NIGHT);
+    await switchTo('hurt.same_fact', true);
+    await sawDays('pistas', 60);
+    await wrongDays('pistas', '2027-03-12', 6, { fact_key: 'moon' });
+    await wrongDays('pistas', '2027-03-20', 1, { state: 'asked', asked_by: 'Test', asked_at: NIGHT, busy_until: '2100-01-01' });
+    await wrongDays('tenable', '2027-03-12', 1);
+    await wrongDays('darts501', '2027-03-12', 4, { fact_key: 'sun' });
+    await hurtDays.runDue(NIGHT);
+    const asked = await askedFor();
+    expect(asked.filter((d) => d.startsWith('pistas'))).toHaveLength(7);
+    // Too few of its days were looked at: three a day, as always.
+    expect(asked.filter((d) => d.startsWith('darts501'))).toHaveLength(3);
   });
 
   it('stops before building a different Darts correction under the old approval', async () => {
@@ -416,7 +455,7 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await hurtDays.runDue(NIGHT);
     const n = mode === 'one' ? 5 : mode === 'different' || mode === 'off' ? 3 : 0;
     expect(await askedFor()).toHaveLength(n);
-    if (n === 0) expect((await hurtDays.board(NIGHT)).stopped).toBeTruthy();
+    if (n === 0) expect((await factStops(db.sql as never, NIGHT)).map((x) => x.game)).toEqual(['pistas']);
     if (mode === 'one') {
       await switchTo('hurt.same_fact', false);
       await work(NIGHT);

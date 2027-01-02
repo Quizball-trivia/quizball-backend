@@ -19,9 +19,6 @@ const people = MEN.map(person);
 const club = (eid: string, name: string, fame: number, aliases: string[] = []): TenableEntity => ({ eid, name, known: name, fame, aliases, qualifier: null });
 const clubs = buildDirectory('club', 'rel', [club('ma', 'Marvenalia', 80), club('do', 'Dostrova Zork', 60), club('ho', 'TSK Hoffelheim', 60, ['Republic of Hoffelheim']), club('no', 'Nortingam Forest', 50), club('to', 'Tortenham Spur', 60)]);
 
-// Two clubs of one town.
-const more = buildDirectory('club', 'rel2', [club('mc', 'Vellmorchest City', 80), club('mu', 'Vellmorchest Union', 85), club('do', 'Dostrova Zork', 60), club('ho', 'TSK Hoffelheim', 60)]);
-
 describe('the nearest name on a question\'s own list', () => {
   const before = config.NAME_NEAREST_LISTED;
   beforeEach(() => {
@@ -43,13 +40,11 @@ describe('the nearest name on a question\'s own list', () => {
     expect(mistyped('brennavik', 'brennovik', 2)).toBe(1);
     expect(mistyped('vastergard', 'brennovik', 3)).toBe(Infinity);
   });
-  it('takes what is clearly nearest to one of them, and the start of his name', () => {
+  it('takes what is clearly nearest to one of them, and never the start of a name', () => {
     expect(top('zovorslaw')).toBe('p0');
     expect(top('soboslaf')).toBe('p0');
-    expect(top('Brenno')).toBe('p3');
-    expect(top('zoborsl')).toBe('p0');
-    // Begun like another known man's name too: nobody is meant yet.
-    expect(top('Quarni')).not.toBe('p1');
+    expect(top('wuarnibla')).toBe('p1');
+    for (const text of ['Brenno', 'zoborsl', 'Quarni', 'Delpra']) expect(top(text), text).not.toMatch(/^p[0-3]$/);
   });
   it('nobody when the names of the text\'s script are not held, or it mixes scripts: then nobody else can be ruled out', () => {
     const men = nameList(people.slice(0, 4).map((p) => ({ names: [p.name], pid: p.eid })), { people: true });
@@ -71,25 +66,19 @@ describe('the nearest name on a question\'s own list', () => {
   it('nobody for a far text, on a list of two, or switched off', () => {
     expect(top('Zanzibar')).not.toMatch(/^p[0-3]$/);
     const two = nameList(people.slice(0, 2).map((p) => ({ names: [p.name] })), { people: true });
-    expect(readName(two, 'zoborsl', null, { whole: true }).kind).toBe('unknown');
+    expect(nearestListed(two, 'wuarnibla', currentFootballerNames())).toBeNull();
     config.NAME_NEAREST_LISTED = 'off';
-    expect(top('zoborsl')).not.toBe('p0');
+    expect(top('wuarnibla')).not.toBe('p1');
   });
-  it('of a list of clubs: a whole name or one word of it, never another club\'s', () => {
-    const on = (list: string[], text: string) => { const said = judge(clubs, list, new Set(), text); return said.kind === 'right' ? said.eid : said.kind; };
-    expect(on(['ma', 'do', 'ho'], 'hofeleim')).toBe('ho');
-    expect(on(['ma', 'do', 'ho'], 'Marvena')).toBe('ma');
-    expect(on(['ma', 'do', 'ho'], 'Republica')).not.toBe('ho');
-    expect(on(['ma', 'do', 'to'], 'Nortingam')).not.toBe('to');
-    installTeamNames('club', teamNamesOf(more)[0]!);
-    const two = (text: string) => { const said = judge(more, ['mc', 'do', 'ho'], new Set(), text); return said.kind === 'right' ? said.eid : said.kind; };
-    for (const text of ['Vellmorc', 'Vellmorchst', 'Velmorchest']) expect(two(text), text).not.toBe('mc');
-    expect(two('Vellmorchst City')).toBe('mc');
-    expect(two('Dostrova Zo')).toBe('do');
+  it('nobody on a list of clubs, and no club\'s name as a person', () => {
+    const on = (text: string) => judge(clubs, ['ma', 'do', 'ho'], new Set(), text).kind;
+    for (const text of ['Marvena', 'Hoffelhe', 'Republica', 'Nortingam']) expect(on(text), text).not.toBe('right');
+    const men = nameList([{ names: ['Udo Marvenalio'] }, { names: ['Cal Brennovik'] }, { names: ['Ivo Delpranto'] }], { people: true });
+    expect(nearestListed(men, 'Marvenalia', currentFootballerNames())).toBeNull();
   });
   it('among the right answers of Played for Both', () => {
     const universe = buildUniverse('rel', people.map((p) => ({ pid: p.eid, name: p.name, game: p.known, fame: p.fame, aliases: [] })));
-    expect(universe.pickAmong('Brenno', LIST)).toBe('p3');
+    expect(universe.pickAmong('wuarnibla', LIST)).toBe('p1');
     expect(universe.pickAmong('Vastergart', LIST)).toBeNull();
   });
   it('in Countdown only for a text the player sent himself', () => {

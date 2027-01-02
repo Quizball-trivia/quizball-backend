@@ -57,7 +57,8 @@ const LINK_REST_DAYS: Record<LinkKind, number> = { club: 7, nation: 5, trophy: 4
 const MIXES: ReadonlyArray<readonly [number, readonly LinkKind[]]> = [
   [6, ['nation', 'nation', 'club', 'club']], [2, ['nation', 'nation', 'club', 'trophy']], [2, ['nation', 'club', 'club', 'trophy']], [1, ['nation', 'club', 'club', 'manager']],
 ];
-const TRIES = 60;
+/** Combinations of four links tried for each rest. Most fail: one of the four has too few rested, well-known footballers left. A day for which all of them fail takes about two seconds of slices. */
+const TRIES = 300;
 const TRAPS = [0, 0, 1, 1, 1, 2] as const;
 /** How much sooner a famous footballer is drawn than a lesser one. */
 const FAME_PULL = 2;
@@ -319,8 +320,8 @@ export const storedTexts = (tx: Db): Promise<Array<{ key: string; text: unknown 
       UNION ALL SELECT jsonb_array_elements(payload->'groups') FROM room_pool WHERE game = 'conexiones') AS stored
      GROUP BY 1, 2 ORDER BY 1, count(*) DESC, g->'link'->>'en', (g->'link')::text`;
 
-/** Footballers read for one day, and for each further one: enough to choose from, never everyone. */
-const READ_FIRST = 900;
+/** Footballers read for one day, and for each further one. Of 900 drawn by lot a day found a board in one try of ten; of 2,000, with more combinations, in three of four (2 January 2027). */
+const READ_FIRST = 2000;
 const READ_MORE = 60;
 
 /** Every link as the facts are today. `also`: footballers to know about whatever their fame. */

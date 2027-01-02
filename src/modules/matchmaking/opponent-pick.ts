@@ -72,6 +72,8 @@ export async function opponentCandidates(q: Q | undefined, input: {
   seated?: ReadonlyArray<Pick<Opponent, 'userId' | 'country'>>;
   tuning?: Pick<ResolvedBotTuning, 'activityScale' | 'maxDailyCap'>;
   limit?: number;
+  /** Only players from these countries (a partner's players meet their own country's). */
+  countries?: readonly string[];
 }): Promise<Opponent[]> {
   const tuning = input.tuning ?? DEFAULT_RESOLVED_TUNING;
   // The operator's cap is hard only once the roster is actually throttled.
@@ -101,6 +103,7 @@ export async function opponentCandidates(q: Q | undefined, input: {
         AND NOT EXISTS (SELECT 1 FROM synthetic_bot_reservations r WHERE r.bot_user_id = p.user_id)
         AND NOT EXISTS (SELECT 1 FROM room_seats s WHERE s.user_id = p.user_id AND s.active)
         AND NOT (p.user_id = ANY(${seated}::uuid[]))
+        ${input.countries ? db(q)`AND upper(u.country) = ANY(${input.countries as string[]}::text[])` : db(q)``}
     ), near AS MATERIALIZED (
       -- The closest few hundred not just met: the duty hours below cost a time zone each.
       SELECT r.*, ceil(GREATEST(0, ${input.wish.lo}::float8 - r.elo, r.elo - ${input.wish.hi}::float8) / ${STEP_ELO}) AS miss

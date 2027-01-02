@@ -346,7 +346,7 @@ export const freecrocoTiles: TileDef[] = [
                CASE WHEN p.game_id <> 'ranked'
                       THEN CASE WHEN p.refunded THEN 'returned' WHEN s.end_reason = 'blocked' THEN 'blocked' ELSE 'voided' END
                     WHEN e.terminal_cause = 'blocked' THEN 'blocked'
-                    WHEN e.match_id IS NULL THEN CASE WHEN p.refunded THEN 'search_cancelled' ELSE 'left_before_match' END
+                    WHEN e.match_id IS NULL AND e.room_match_id IS NULL THEN CASE WHEN p.refunded THEN 'search_cancelled' ELSE 'left_before_match' END
                     ELSE coalesce(e.terminal_cause, 'unknown') END AS key,
                count(*)::int AS n
           FROM partner_plays p
@@ -496,5 +496,16 @@ function rankedMatches(tx: Tx, from: string) {
         ) o ON true
        WHERE ${fc(tx, 'e')} AND e.match_id IS NOT NULL
          AND e.created_at >= ${dayStart(tx, from)} - interval '1 day' AND m.started_at >= ${dayStart(tx, from)}
+      UNION ALL
+      SELECT (m.created_at AT TIME ZONE 'Asia/Tbilisi')::date,
+             extract(epoch FROM m.created_at - e.created_at) * 1000,
+             CASE WHEN o.partner_slug IS NOT NULL THEN 'partner' WHEN o.is_ai THEN 'bot' ELSE 'member' END
+        FROM partner_ranked_entries e
+        JOIN room_matches m ON m.id = e.room_match_id
+        LEFT JOIN LATERAL (
+          SELECT u.partner_slug, u.is_ai FROM room_seats s JOIN users u ON u.id = s.user_id
+           WHERE s.match_id = e.room_match_id AND s.user_id <> e.user_id LIMIT 1
+        ) o ON true
+       WHERE ${fc(tx, 'e')} AND e.created_at >= ${dayStart(tx, from)} - interval '1 day' AND m.created_at >= ${dayStart(tx, from)}
     )`;
 }

@@ -1,58 +1,47 @@
 import { describe, expect, it, vi } from 'vitest';
 import '../setup.js';
-import type { TttAttempt } from '../../src/modules/harness/harness.report-rules.js';
+import type { OwnAnswer } from '../../src/modules/harness/harness.report-rules.js';
 
 vi.mock('../../src/db/index.js', () => ({ sql: vi.fn(async () => []) }));
 const {
-  closedDay, closedSaid, dayForAll, georgianDay, isSample, NO_ANSWERS, needsWords, nothingSaid, nothingToCheck, onlyOf, PARKED, sampleSaid, tttKind, tttVerdict,
+  closedDay, closedSaid, dayForAll, georgianDay, isSample, needsWords, nothingSaid, nothingToCheck, onlyOf, PARKED, plainReason, readerEnd, sampleSaid,
   CLOSED_DAY_CLASSES, NEEDS_WORDS_CLASSES, TTT_CLASSES,
 } = await import('../../src/modules/harness/harness.report-rules.js');
 
-const P1 = '00000000-0000-4000-8000-000000000001';
-const try_ = (over: Partial<TttAttempt>): TttAttempt => ({ outcome: 'wrong', cell: 4, reason: 'recognized_not_in_cell', player: P1, claimedBefore: false, ...over });
-const accepted = try_({ outcome: 'correct', reason: 'accepted' });
-const used = try_({ outcome: 'already_used', reason: 'player_already_used', claimedBefore: true });
+const own = (over: Partial<OwnAnswer>): OwnAnswer => ({ outcome: 'wrong', cell: 4, exact: true, claimedBefore: false, verdict: null, reason: null, ...over });
+const on = (cell: number, ...mine: OwnAnswer[]) => ({ cell, mine });
+const accepted = own({ outcome: 'correct' });
 
-describe('Tic Tac Toe: one answer', () => {
-  it('an accepted answer or a pass refuses nothing', () => {
-    expect(tttKind(accepted)).toBe('none');
-    expect(tttKind(try_({ outcome: 'pass', reason: null }))).toBe('none');
+describe('a refused answer ends by what the game stored and what the readers said', () => {
+  it('no answer of the reporter on the square: not recorded, a fault of the app; one on another square does not count', () => {
+    expect(readerEnd([on(8, own({ cell: 6, outcome: 'correct' }))])?.rule).toBe('not-recorded');
+    expect(readerEnd([on(4)])?.rule).toBe('not-recorded');
   });
-  it('a footballer used before is explained only by an earlier claim in the same match', () => {
-    expect(tttKind(used)).toBe('used');
-    expect(tttKind({ ...used, claimedBefore: false })).toBe('open');
-    expect(tttKind({ ...used, player: null })).toBe('open');
+  it('the answer was accepted on the square: it counted', () => {
+    expect(readerEnd([on(4, accepted)])?.rule).toBe('counted');
   });
-  it('a name recognized but not in the square is a question of fact: no rule settles it', () => {
-    expect(tttKind(try_({}))).toBe('open');
+  it('a refused answer waits for the readers, then ends by their verdict, with their reason in one sentence', () => {
+    expect(readerEnd([on(4, own({}))])).toBeNull();
+    expect(readerEnd([on(4, own({ verdict: 'unsure' }))])).toBeNull();
+    expect(readerEnd([on(4, own({ verdict: 'right', reason: 'He played for both. Source: a club page.' }))])).toEqual({ rule: 'reader-right', reason: 'He played for both.' });
+    expect(readerEnd([on(4, own({ verdict: 'wrong', reason: 'He never played for that club.' }))])).toEqual({ rule: 'reader-wrong', reason: 'He never played for that club.' });
+    // One right of two refusals on the square: the player was right.
+    expect(readerEnd([on(4, own({ verdict: 'wrong', reason: 'x.' }), own({ verdict: 'right', reason: 'y.' }))])?.rule).toBe('reader-right');
   });
-  it('any other refusal stays open', () => {
-    for (const outcome of ['late', 'stale', 'ambiguous', 'internal_error']) expect(tttKind(try_({ outcome, reason: null }))).toBe('open');
-    expect(tttKind(try_({ reason: 'no_matching_alias' }))).toBe('open');
+  it('already used ends by the match only when the name was read as that man exactly; otherwise it waits for the readers', () => {
+    expect(readerEnd([on(4, own({ outcome: 'already_used', claimedBefore: true }))])?.rule).toBe('already-used');
+    expect(readerEnd([on(4, own({ outcome: 'already_used', claimedBefore: true, exact: false }))])).toBeNull();
+    expect(readerEnd([on(4, own({ outcome: 'already_used', claimedBefore: true, exact: false, verdict: 'wrong', reason: 'Placed already.' }))])?.rule).toBe('reader-wrong');
   });
-});
-
-describe('Tic Tac Toe: the rule for an item, from the reporter\'s own answers', () => {
-  const on = (cell: number, ...mine: TttAttempt[]) => ({ cell, mine });
-  it('no refusal only when none of the reporter\'s answers was refused and one was on the reported square', () => {
-    expect(tttVerdict([on(4, accepted, { ...accepted, cell: 1 })])?.rule).toBe('ttt-no-refusal');
-    expect(tttVerdict([on(4, accepted, { ...used, cell: 1 })])).toBeNull();
+  it('a report whose reporter or match is not known, or reporters that end differently: it waits', () => {
+    expect(readerEnd([on(4, accepted), null])).toBeNull();
+    expect(readerEnd([on(4, accepted), on(4)])).toBeNull();
+    expect(readerEnd([])).toBeNull();
   });
-  it('an answer of the reporter only on another square proves nothing for this one: parked', () => {
-    expect(tttVerdict([on(8, { ...accepted, cell: 6 })])).toBe(NO_ANSWERS);
-    expect(tttVerdict([on(4)])).toBe(NO_ANSWERS);
-  });
-  it('already used only when the refused answers on this square are the reporter\'s and were placed earlier', () => {
-    expect(tttVerdict([on(4, { ...accepted, cell: 0 }, used)])).toMatchObject({ rule: 'ttt-already-used' });
-    expect(tttVerdict([on(2, { ...used, cell: 4 }, { ...accepted, cell: 8 })])).toBe(NO_ANSWERS);
-    // An unexplained refusal of theirs on another square: no rule.
-    expect(tttVerdict([on(4, used, try_({ cell: 7, reason: 'no_matching_alias' }))])).toBeNull();
-  });
-  it('a refusal of a name not in the square, one not explained, or a report whose reporter or match is not known: left to the checkers or a person', () => {
-    expect(tttVerdict([on(4, try_({}), used)])).toBeNull();
-    expect(tttVerdict([on(4, used, try_({ reason: 'no_matching_alias' }))])).toBeNull();
-    expect(tttVerdict([on(4, used), null])).toBeNull();
-    expect(tttVerdict([])).toBeNull();
+  it('says what a player may read', () => {
+    expect(closedSaid({ rule: 'reader-wrong', reason: 'He never played there' })).toBe('Read and wrong: He never played there. Closed by rule reader-wrong');
+    expect(closedSaid({ rule: 'counted', reason: 'the answer was accepted on this square' })).toMatch(/^Your answer counted: /);
+    expect(plainReason('  One.  Two.')).toBe('One.');
   });
 });
 

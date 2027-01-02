@@ -88,7 +88,7 @@ const AGAIN_DAYS = { fine: 30, person: 30, out: 2, gone: 2, byPerson: 30 } as co
 
 /** `strange`: no player said so, their answers did. */
 type ItemKind = ReportKind | 'strange';
-export type ItemState = 'waiting' | 'asked' | 'out' | 'fine' | 'person' | 'gone';
+export type ItemState = 'waiting' | 'asked' | 'out' | 'fine' | 'person' | 'gone' | 'bug';
 interface ItemRow { game: string; shelf: ShelfKey; item_id: string; state: ItemState; kinds: ItemKind[]; players: number; tries: number; asked_at: Date | null }
 /** `cents`: what it was expected to cost, both checkers together. */
 type Given = Asked & { game: string; shelf: ShelfKey; cents?: number };
@@ -112,7 +112,8 @@ async function settleItem(tx: Db, r: ItemRow, state: ItemState, said = '', title
   // A person has called it wrong, and what they had not seen is no reason to bring it back.
   if (!(await wordsOn(tx))) return state === 'fine' && item.out_why ? writeItem(tx, r, 'out', item.out_why, title) : writeItem(tx, r, state, said, title);
   await notePressed(tx, (rows) => reachOf(tx, rows), await wordsSince(tx), r);
-  const open = await closeBy(tx, r, state, said);
+  // The checkers never end an item as a fault of the app: that is the report rules' alone.
+  const open = await closeBy(tx, r, state === 'bug' ? 'person' : state, said);
   const out = state === 'out' ? said || 'Both checkers call it wrong' : item.out_why;
   if (state === 'person') return writeItem(tx, r, 'person', said, title, out);
   if (open.again) {
@@ -624,7 +625,7 @@ export const answerLinksSchema = z.object({
 }).strict();
 
 const REPORTS_PAGE = 25;
-export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone']).optional() });
+export const reportsQuerySchema = z.object({ page: z.coerce.number().int().min(0).max(10_000).default(0), state: z.enum(['waiting', 'asked', 'out', 'fine', 'person', 'gone', 'bug']).optional() });
 export type ReportsQuery = z.infer<typeof reportsQuerySchema>;
 export const closeReportSchema = z.object({ game: z.string().min(1).max(40), shelf: z.string().min(1).max(40), itemId: z.string().min(1).max(200),
   /** The reports the person was shown, by the ids the list gives them. Only these are closed. (An older HQ does not say.) */
@@ -668,7 +669,8 @@ export const playerReports = {
   /** For the page of refused answers: how much came in, what waits and what was spent. The rows are `list`. */
   async summary() {
     // A refused answer found in the words is there twice.
-    const passedOn = sql`coalesce(starts_with(source_ref, 'words:'), false)`;
+    // … and one the report rules handed to the readers from the game's own attempt is no new report either.
+    const passedOn = sql`coalesce(starts_with(source_ref, 'words:') OR starts_with(source_ref, 'attempt:'), false)`;
     const [counts] = await sql<Array<{ week: number; players: number; answers: number; old: number }>>`
       SELECT count(*) FILTER (WHERE created_at > now() - interval '7 days' AND NOT ${passedOn})::int AS week, count(DISTINCT coalesce(user_id, guest_id)) FILTER (WHERE created_at > now() - interval '7 days')::int AS players,
              count(*) FILTER (WHERE kind = 'answer_right' AND read_at IS NULL)::int AS answers, count(*) FILTER (WHERE source_ref IS NOT NULL AND NOT ${passedOn})::int AS old FROM game_reports`;

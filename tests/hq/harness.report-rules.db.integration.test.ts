@@ -51,10 +51,11 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
   // The reporter, and the other player of the match.
   const me = randomUUID(), rival = randomUUID();
   const rows = [randomUUID(), randomUUID(), randomUUID()], cols = [randomUUID(), randomUUID(), randomUUID()], rowDef = randomUUID(), colDef = randomUUID();
-  const attempt = (over: { cell?: number; outcome: string; reason: string | null; player?: string | null; at?: Date; count?: number; by?: string }) => db.sql`
-    INSERT INTO football_grid_attempts (inbox_id, match_id, actor_user_id, turn_number, cell_index, locale, outcome, resolved_player_id, admitted_at, resolved_at, resolution_diagnostics)
+  const attempt = (over: { cell?: number; outcome: string; reason: string | null; player?: string | null; at?: Date; count?: number; by?: string; method?: string; typed?: string }) => db.sql<[{ id: string }]>`
+    INSERT INTO football_grid_attempts (inbox_id, match_id, actor_user_id, turn_number, cell_index, locale, outcome, resolved_player_id, admitted_at, resolved_at, resolution_diagnostics, submitted_text)
     VALUES (${randomUUID()}, ${match}, ${over.by ?? me}, 3, ${over.cell ?? 2}, 'en', ${over.outcome}, ${over.outcome === 'correct' ? over.player ?? player : null}, ${over.at ?? ago(3)}, ${over.at ?? ago(3)},
-            ${db.sql.json({ version: 1, reason: over.reason, method: 'exact', candidatePlayerIds: over.player === null ? [] : [over.player ?? player], candidateCount: over.count ?? 1, candidatesTruncated: false, cellCandidateCount: 0 })})`;
+            ${db.sql.json({ version: 1, reason: over.reason, method: over.method ?? 'exact', candidatePlayerIds: over.player === null ? [] : [over.player ?? player], candidateCount: over.count ?? 1, candidatesTruncated: false, cellCandidateCount: 0 })},
+            ${over.typed ?? 'Pim Dovarel'}) RETURNING id`;
   const ttt = (cell: number) => reported('football-grid', 'boards', `${board}:${cell}`, 'answer_refused', { place: 'match', context: match, round: cell });
 
   const clean = async () => {
@@ -136,65 +137,95 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     expect(await rowOf('minuto', 'days', `${dayFrom(-4)}:0`)).toMatchObject({ state: 'fine', decided_by: 'rule:closed-day' });
   });
 
-  it('Tic Tac Toe: a footballer placed earlier in the match, or nothing refused in the reporter\'s match; a name not in the square is left to the checkers', async () => {
+  // What the ledger does after the readers judged a handed-over answer: it links the report to its verdict.
+  const verdictFor = async (attemptId: string, verdict: string, reason: string) => {
+    const id = randomUUID().replace(/-/g, '').slice(0, 24);
+    await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state)
+      VALUES (${id}, current_date, 'tic-tac-toe', 'Moon League × Forward', 'Pim Dovarel', 1, ${verdict}, ${reason}, '', '', '', 'found')`;
+    await db.sql`UPDATE game_reports SET refusal_pair_id = ${id} WHERE source_ref = ${`attempt:${attemptId}`}`;
+  };
+  const handed = async () => db.sql<Array<Record<string, any>>>`SELECT * FROM game_reports WHERE source_ref LIKE 'attempt:%'`;
+  afterAll(async () => { if (db.sql) await db.sql`DELETE FROM harness.refused_answers WHERE question = 'Moon League × Forward'`; });
+
+  it('a refused answer of the reporter goes to the readers as the game stored it, waits, and ends by their verdict with their reason', async () => {
+    const [{ id }] = await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell' });
+    await ttt(2);
+    expect(await step()).toMatchObject({ closed: 0 });
+    const [given] = await handed();
+    expect(given).toMatchObject({ kind: 'answer_right', typed: 'Pim Dovarel', refusal_checked: true, user_id: me, item_id: `${board}:2`, read_at: null });
+    expect((await rowOf('football-grid', 'boards', `${board}:2`)).state).toBe('person');
+    // Handed over once only.
+    await step();
+    expect(await handed()).toHaveLength(1);
+
+    await verdictFor(id, 'wrong', 'He never played for a club of that league. Source: the league page.');
+    expect(await step()).toMatchObject({ closed: 1 });
+    const row = await rowOf('football-grid', 'boards', `${board}:2`);
+    expect(row).toMatchObject({ state: 'fine', decided_by: 'rule:reader-wrong' });
+    expect(row.said).toBe('Read and wrong: He never played for a club of that league. Closed by rule reader-wrong');
+    expect(await openOf(`${board}:2`)).toBe(0);
+
+    await clean(); await on(true);
+    const [{ id: two }] = await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell' });
+    await ttt(2); await step();
+    await verdictFor(two, 'right', 'He played there in 2031.');
+    await step();
+    expect((await rowOf('football-grid', 'boards', `${board}:2`)).said).toMatch(/^You were right: He played there in 2031\./);
+  });
+
+  it('the reporter\'s own "my answer was right" of the same answer stands for it: nothing is handed over twice, and its verdict ends the report', async () => {
+    await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell', typed: 'Ollo Brindle' });
+    await ttt(2);
+    const own = await report('football-grid', 'boards', `${board}:2`, { place: 'match', context: match, round: 2, kind: 'answer_right' });
+    await db.sql`UPDATE game_reports SET typed = 'ollo brindle', refusal_checked = true WHERE id = ${own}`;
+    expect(await step()).toMatchObject({ closed: 0 });
+    expect(await handed()).toHaveLength(0);
+    const pair = randomUUID().replace(/-/g, '').slice(0, 24);
+    await db.sql`INSERT INTO harness.refused_answers (id, day, game, question, answer, players, verdict, reason, cause, action, owner, state)
+      VALUES (${pair}, current_date, 'tic-tac-toe', 'Moon League × Forward', 'Ollo Brindle', 1, 'wrong', 'He never played there.', '', '', '', 'found')`;
+    await db.sql`UPDATE game_reports SET refusal_pair_id = ${pair} WHERE id = ${own}`;
+    expect(await step()).toMatchObject({ closed: 1 });
+    expect((await rowOf('football-grid', 'boards', `${board}:2`)).decided_by).toBe('rule:reader-wrong');
+  });
+
+  it('already used ends by the match only for a name read as that man exactly; a guess goes to the readers', async () => {
     const claimed = randomUUID();
-    await db.sql`INSERT INTO football_grid_claims (match_id, cell_index, football_player_id, claimant_user_id, turn_number, submitted_locale, created_at) VALUES (${match}, 5, ${claimed}, ${randomUUID()}, 1, 'en', ${ago(10)})`;
+    await db.sql`INSERT INTO football_grid_claims (match_id, cell_index, football_player_id, claimant_user_id, turn_number, submitted_locale, created_at) VALUES (${match}, 5, ${claimed}, ${rival}, 1, 'en', ${ago(10)})`;
     await attempt({ cell: 4, outcome: 'already_used', reason: 'player_already_used', player: claimed });
-    await attempt({ cell: 0, outcome: 'correct', reason: 'accepted', player: other });
     await ttt(4);
     expect(await step()).toMatchObject({ closed: 1 });
-    expect(await rowOf('football-grid', 'boards', `${board}:4`)).toMatchObject({ state: 'fine', decided_by: 'rule:ttt-already-used' });
-
-    // The whole match counts, not only the last minutes; another match on the same board does not.
-    await clean(); await on(true);
-    await attempt({ cell: 1, outcome: 'correct', reason: 'accepted', player: other, at: ago(90) });
-    await attempt({ cell: 4, outcome: 'late', reason: null, by: rival });
-    await db.sql`INSERT INTO football_grid_attempts (inbox_id, match_id, actor_user_id, turn_number, cell_index, locale, outcome, resolved_player_id, admitted_at, resolved_at, resolution_diagnostics)
-      VALUES (${randomUUID()}, ${strangers}, ${randomUUID()}, 3, 1, 'en', 'late', NULL, ${ago(2)}, ${ago(2)}, ${db.sql.json({ version: 1, reason: null })})`;
-    await ttt(1);
-    await step();
-    expect(await rowOf('football-grid', 'boards', `${board}:1`)).toMatchObject({ state: 'fine', decided_by: 'rule:ttt-no-refusal' });
-
-    // A refusal of the reporter elsewhere in the match: no rule says nothing was refused.
-    await clean(); await on(true);
-    await attempt({ cell: 1, outcome: 'correct', reason: 'accepted', player: other });
-    await attempt({ cell: 5, outcome: 'wrong', reason: 'no_matching_alias' });
-    await ttt(1);
-    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
+    expect(await rowOf('football-grid', 'boards', `${board}:4`)).toMatchObject({ state: 'fine', decided_by: 'rule:already-used' });
+    expect(await handed()).toHaveLength(0);
 
     await clean(); await on(true);
-    await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell' });
-    await ttt(2);
-    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
-    expect(await rowOf('football-grid', 'boards', `${board}:2`)).toMatchObject({ state: 'person', decided_by: null });
+    await db.sql`INSERT INTO football_grid_claims (match_id, cell_index, football_player_id, claimant_user_id, turn_number, submitted_locale, created_at) VALUES (${match}, 5, ${claimed}, ${rival}, 1, 'en', ${ago(10)})`;
+    await attempt({ cell: 4, outcome: 'already_used', reason: 'player_already_used', player: claimed, method: 'name_form' });
+    await ttt(4);
+    expect(await step()).toMatchObject({ closed: 0 });
+    expect(await handed()).toHaveLength(1);
   });
 
-  it('Tic Tac Toe: no stored answer of the reporter\'s match proves nothing: parked, not closed; an item the checkers were asked about is left alone', async () => {
-    await ttt(8);
-    expect(await step()).toMatchObject({ closed: 0, parked: 1 });
-    const row = await rowOf('football-grid', 'boards', `${board}:8`);
-    expect(row).toMatchObject({ state: 'person', decided_by: null });
-    expect(row.said.startsWith(PARKED)).toBe(true);
-    expect(await openOf(`${board}:8`)).toBe(1);
-
-    await clean(); await on(true);
-    await attempt({ cell: 0, outcome: 'correct', reason: 'accepted', player: other });
-    await reported('football-grid', 'boards', `${board}:0`, 'answer_refused', { place: 'match', context: match, round: 0 }, 'asked');
-    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
-    expect((await rowOf('football-grid', 'boards', `${board}:0`)).state).toBe('asked');
-  });
-
-  it('Tic Tac Toe: the opponent\'s answers prove nothing for the reporter: an answer of theirs only on another square, or only the rival\'s on this one, is parked', async () => {
+  it('no answer of the reporter on the square is a fault of the app (not fine); an accepted one counted; the opponent\'s answers prove nothing', async () => {
     await attempt({ cell: 6, outcome: 'correct', reason: 'accepted', player: other });
-    await attempt({ cell: 8, outcome: 'correct', reason: 'accepted', player: player, by: rival });
+    await attempt({ cell: 8, outcome: 'wrong', reason: 'recognized_not_in_cell', by: rival });
     await ttt(8);
-    const claimed = randomUUID();
-    await db.sql`INSERT INTO football_grid_claims (match_id, cell_index, football_player_id, claimant_user_id, turn_number, submitted_locale, created_at) VALUES (${match}, 0, ${claimed}, ${rival}, 1, 'en', ${ago(10)})`;
-    await attempt({ cell: 4, outcome: 'already_used', reason: 'player_already_used', player: claimed });
-    await attempt({ cell: 2, outcome: 'correct', reason: 'accepted', player: other, by: rival });
-    await ttt(2);
-    expect(await step()).toMatchObject({ closed: 0, parked: 2 });
-    for (const cell of [8, 2]) expect((await rowOf('football-grid', 'boards', `${board}:${cell}`)).said.startsWith(PARKED)).toBe(true);
+    await attempt({ cell: 1, outcome: 'correct', reason: 'accepted', player: other });
+    await ttt(1);
+    expect(await step()).toMatchObject({ closed: 2 });
+    expect(await rowOf('football-grid', 'boards', `${board}:8`)).toMatchObject({ state: 'bug', decided_by: 'rule:not-recorded' });
+    expect((await rowOf('football-grid', 'boards', `${board}:8`)).said).toMatch(/^Answer not recorded: /);
+    expect(await rowOf('football-grid', 'boards', `${board}:1`)).toMatchObject({ state: 'fine', decided_by: 'rule:counted' });
+    expect(await handed()).toHaveLength(0);
+  });
+
+  it('a refusal with another complaint, or a person\'s word, leaves it alone', async () => {
+    await attempt({ cell: 3, outcome: 'wrong', reason: 'no_matching_alias' });
+    await ttt(3);
+    await complaint('football-grid', 'boards', `${board}:3`, await report('football-grid', 'boards', `${board}:3`, { place: 'match', context: match, round: 3, kind: 'question_wrong' }), 'fact_or_question_wrong');
+    await item('football-grid', 'boards', `${board}:7`, { state: 'fine', decided_by: 'Milo' });
+    expect(await step()).toMatchObject({ closed: 0 });
+    expect((await rowOf('football-grid', 'boards', `${board}:3`)).state).toBe('person');
+    expect(await rowOf('football-grid', 'boards', `${board}:7`)).toMatchObject({ state: 'fine', decided_by: 'Milo' });
   });
 
   it('of what waits for a person, touches only what the reader left there a day ago and no member has marked', async () => {
@@ -242,36 +273,6 @@ describe.skipIf(!url)('report rules on real Postgres', { timeout: 60_000 }, () =
     await db.sql`UPDATE harness.report_items SET decided_at = now() - interval '2 days'`;
     expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
     expect(await db.sql.begin((tx) => reopenRuled(tx as never, at, 'Ada'))).toBe(false);
-  });
-
-  it('Tic Tac Toe: a name not in the square stays with the checkers, whatever the versions say', async () => {
-    const newer = randomUUID();
-    await db.sql`UPDATE football_grid_judge_versions SET status = 'ready' WHERE id = ${version}`;
-    await db.sql`INSERT INTO football_grid_judge_versions (id, label, status, ready_at, activated_at) VALUES (${newer}, 'rules-test-v2', 'active', now(), ${ago(0.5)})`;
-    await db.sql`INSERT INTO football_grid_criterion_bindings (judge_version_id, criterion_id, definition_id, status, reason) VALUES (${newer}, ${rows[0]!}, ${rowDef}, 'bound', 'test'), (${newer}, ${cols[2]!}, ${colDef}, 'bound', 'test')`;
-    await db.sql`INSERT INTO football_grid_criterion_players (judge_version_id, definition_id, football_player_id, proof_ref) VALUES (${newer}, ${rowDef}, ${player}, 'm:1'), (${newer}, ${colDef}, ${player}, 'm:2')`;
-    try {
-      await attempt({ cell: 2, outcome: 'wrong', reason: 'recognized_not_in_cell' });
-      await ttt(2);
-      expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
-      expect((await rowOf('football-grid', 'boards', `${board}:2`)).state).toBe('person');
-    } finally {
-      await db.sql`DELETE FROM football_grid_criterion_players WHERE judge_version_id = ${newer}`;
-      await db.sql`DELETE FROM football_grid_criterion_bindings WHERE judge_version_id = ${newer}`;
-      await db.sql`DELETE FROM football_grid_judge_versions WHERE id = ${newer}`;
-      await db.sql`UPDATE football_grid_judge_versions SET status = 'active' WHERE id = ${version}`;
-    }
-  });
-
-  it('Tic Tac Toe: a refusal nothing explains, another complaint, or a person\'s word leave it alone', async () => {
-    await attempt({ cell: 3, outcome: 'late', reason: null });
-    await ttt(3);
-    await reported('football-grid', 'boards', `${board}:6`, 'fact_or_question_wrong', { place: 'match', context: match, round: 6 });
-    await item('football-grid', 'boards', `${board}:7`, { state: 'fine', decided_by: 'Milo' });
-    expect(await step()).toEqual({ closed: 0, sample: 0, parked: 0 });
-    expect((await rowOf('football-grid', 'boards', `${board}:3`)).state).toBe('person');
-    expect((await rowOf('football-grid', 'boards', `${board}:6`)).state).toBe('person');
-    expect(await rowOf('football-grid', 'boards', `${board}:7`)).toMatchObject({ state: 'fine', decided_by: 'Milo' });
   });
 
   it('every 10th closure of a rule goes to a person as a sample, with what is open still open', async () => {

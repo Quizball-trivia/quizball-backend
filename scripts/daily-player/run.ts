@@ -62,7 +62,7 @@ const { contextFor, playAll } = await import('../../src/modules/daily-player/dai
 /** A private list beside the reports; nothing when it is not there. */
 const listFrom = (name: string) => { const file = arg(name); return file && existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []; };
 const wanted = arg('games')?.split(',');
-if (!part && !wanted) throw new Error('All games in one process need too much memory: --part 1/3, 2/3, 3/3 and then --merge 3, or --games');
+if (!wanted && !(part && parts! >= 3)) throw new Error('All games in one process need too much memory: --part 1/3, 2/3, 3/3 and then --merge 3, or --games');
 const onlyUnits = arg('units')?.split(',');
 const size = Math.ceil(DAILY_PLAYERS.length / (parts || 1));
 const games = (part ? DAILY_PLAYERS.slice((part - 1) * size, part * size) : DAILY_PLAYERS).filter((p) => !wanted || wanted.includes(p.id))

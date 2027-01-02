@@ -1507,6 +1507,45 @@ describe('Football Grid shared judge', { timeout: 30_000 }, () => {
     }
   });
 
+  it('ranks the known ones by fame, and leaves the little-known where they are', async (context) => {
+    if (!ready(context)) return;
+    const release = 'it-fame-newest';
+    const [star, other, lost, little] = [playerOf(0, 0), playerOf(0, 1), playerOf(0, 2), playerOf(1, 0)];
+    const everybody = async (tx: postgres.Sql) => new Map((await tx<Array<{ id: string; rank: number }>>`
+      SELECT football_player_id::text AS id, rank_score::int AS rank FROM football_grid_judge_players WHERE judge_version_id = ${factVersion}`).map((row) => [row.id, row.rank]));
+    /** The three places that only ask whether somebody is little known. */
+    const below = async (tx: postgres.Sql) => ({
+      listed: (await tx<Array<{ id: string }>>`SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${factVersion} AND rank_score >= 0 ORDER BY 1`).map((row) => row.id),
+      page: (await tx<Array<{ id: string }>>`SELECT football_player_id::text AS id FROM football_grid_judge_players WHERE judge_version_id = ${factVersion} AND rank_score < 0 ORDER BY 1`).map((row) => row.id),
+      renown: (await tx<Array<{ id: string; n: number }>>`
+        SELECT cp.football_player_id::text AS id, CASE WHEN jp.rank_score < 0 THEN least(count(*), 10) ELSE count(*) END::int AS n FROM football_grid_criterion_players cp
+          JOIN football_grid_judge_players jp ON jp.judge_version_id = cp.judge_version_id AND jp.football_player_id = cp.football_player_id
+         WHERE cp.judge_version_id = ${factVersion} GROUP BY 1, jp.rank_score ORDER BY 1`).map((row) => [row.id, row.n]),
+    });
+    const taken = new Error('taken back');
+    // A sealed version takes no writes: its guards are off inside this transaction only, and nothing of it stays.
+    await expect(db.begin(async (transaction) => {
+      const tx = transaction as unknown as postgres.Sql;
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`DELETE FROM wordgame_releases`;
+      await tx`UPDATE football_grid_judge_players SET rank_score = -1 WHERE judge_version_id = ${factVersion} AND football_player_id = ${little}`;
+      const inside = Object.assign((...args: Parameters<postgres.Sql>) => tx(...args), { begin: (work: (sql: postgres.Sql) => Promise<unknown>) => work(tx) }) as unknown as postgres.Sql;
+      const before = [await everybody(tx), await below(tx)] as const;
+      expect(await m.builder.rankByFame(inside, factVersion)).toBe(0);
+      expect(await everybody(tx)).toEqual(before[0]);
+
+      await tx`INSERT INTO wordgame_releases (id, fingerprint, matcher_version, players, created_at) VALUES ('it-fame-older', 'aaaaaaaa', 1, 1, now() - interval '1 day'), (${release}, 'bbbbbbbb', 1, 4, now())`;
+      await tx`UPDATE football_players SET wikidata_id = 'Q-it-fame-1' WHERE id = ${star}`;
+      for (const [id, pid, fame] of [['it-fame-older', lost, 90], [release, star, 3], [release, 'wd:Q-it-fame-1', 77], [release, other, 12], [release, little, 99]] as const)
+        await tx`INSERT INTO wordgame_players (release_id, pid, name, game_name, fame) VALUES (${id}, ${pid}, 'Quill', 'Quill', ${fame})`;
+      expect(await m.builder.rankByFame(inside, factVersion)).toBe(2);
+      const ranks = await everybody(tx);
+      expect([star, other, lost, little].map((id) => ranks.get(id))).toEqual([77, 12, 0, -1]);
+      expect(await below(tx)).toEqual(before[1]);
+      throw taken;
+    })).rejects.toBe(taken);
+  });
+
   it('one the version calls little known stays so, however many facts it holds of him', async (context) => {
     if (!ready(context)) return;
     const id = playerOf(0, 0);

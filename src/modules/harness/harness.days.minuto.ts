@@ -3,7 +3,7 @@ import { logger } from '../../core/logger.js';
 import type { sql } from '../../db/index.js';
 import { addDays, dayNumber } from '../minuto/minuto.days.js';
 import { checkGoal, MINUTO_CONTENT_LOCK, parseDayFile, publishedKeys, seedDaysWithin } from '../minuto/minuto.seed.js';
-import { asciiDigits, goalSchema, nameProblem, namesMinuteValue, type MinutoGoal } from '../minuto/minuto.goal.js';
+import { asciiDigits, goalSchema, nameProblem, namesMinuteValue, scorerInLatin, type MinutoGoal } from '../minuto/minuto.goal.js';
 
 export { nameProblem, namesMinuteValue };
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
@@ -144,8 +144,9 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
   if (!c.goal || c.goal.id !== goal.id || c.goal.fingerprint !== goal.fingerprint) return fail('the checked goal is not its candidate');
   // The verdict was given about the match as the candidate described it then: if the candidate's facts changed since,
   // the verdict is about another match and does not count.
-  const names = (n: Record<string, unknown> | undefined) => ['es', 'en', 'ka', 'tr'].map((l) => n?.[l]);
-  const facts = (g: Record<string, any>) => JSON.stringify([g.comp, g.year, g.date, g.stage, g.group, g.leg, names(g.home?.name), names(g.away?.name), g.side, names(g.scorer?.name), g.score, g.scoreAfter, g.penalty, g.aet, g.pens]);
+  // The scorer's Georgian name says nothing about the match, and its letters may be mended after the check.
+  const names = (n: Record<string, unknown> | undefined, locales = ['es', 'en', 'ka', 'tr']) => locales.map((l) => n?.[l]);
+  const facts = (g: Record<string, any>) => JSON.stringify([g.comp, g.year, g.date, g.stage, g.group, g.leg, names(g.home?.name), names(g.away?.name), g.side, names(g.scorer?.name, ['es', 'en', 'tr']), g.score, g.scoreAfter, g.penalty, g.aet, g.pens]);
   if (facts(c.goal as Record<string, any>) !== facts(goal as unknown as Record<string, any>)) return fail('the candidate changed after its check');
   if (!sameMinute(c.goal.minute as never, goal.minute)) return fail('the checked minute is not the candidate\'s');
   // The whole verdict, checked again here against the candidate: the worker's check is not taken on trust.
@@ -179,6 +180,8 @@ export function minutoGoal(candidate: unknown, checked: unknown, localized: unkn
     }
   }
   const merged = { ...goal, home: { ...goal.home, name: named.home }, away: { ...goal.away, name: named.away }, scorer: { ...goal.scorer, name: named.scorer } };
+  const latin = scorerInLatin(merged.scorer.name);
+  if (latin.length > 0) return fail(`the scorer stands in Latin letters in ${latin.join(', ')}`);
   const broken = brokenTexts(merged)[0];
   if (broken) return fail(`${broken.path} is ${brokenNote(broken.words)}`);
   // The seed's own check: the schema, and no public text that names the minute (a translated name could).
@@ -870,7 +873,7 @@ export interface CandidateRow {
  * Pure: the candidates of a private candidates file ({game: 'minuto', items: [{key, goal, fame, sources, checks}]}),
  * each validated with the seed's own checks. A bad item refuses the whole file, named by its position only (never a
  * goal or a minute). `minFame`: items below it are left out (counted in `belowFloor`). An item whose team or scorer
- * name is not a plain name, or carries a number equal to the minute, is left out too (counted in `badNames`): such a
+ * name is not a plain name, whose scorer stands in Latin letters in a language with its own, or whose name carries a number equal to the minute, is left out too (counted in `badNames`): such a
  * name would show the checker a page or the players the answer.
  */
 export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows: CandidateRow[]; belowFloor: number; badNames: number } {
@@ -927,7 +930,7 @@ export function parseCandidates(raw: unknown, opts: { minFame: number }): { rows
     if ('reason' in checked) return fail(checked.reason);
     const goal = checked.goal;
     const names = [goal.home.name, goal.away.name, goal.scorer.name].flatMap((n) => Object.values(n)).filter((t): t is string => typeof t === 'string');
-    const badName = names.some((t) => nameProblem(t) || namesMinuteValue(t, goal.minute));
+    const badName = names.some((t) => nameProblem(t) || namesMinuteValue(t, goal.minute)) || scorerInLatin(goal.scorer.name).length > 0;
     if (typeof it.key !== 'string' || it.key !== goal.id.replace(/-/g, '') || !/^[a-z0-9]{2,120}$/.test(it.key)) fail('key must be the goal id without hyphens');
     const { fame, sources, checks, official } = meta(goal.minute);
     once([`key:${goal.id}`, `fp:${goal.fingerprint}`]);

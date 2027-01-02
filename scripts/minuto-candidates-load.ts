@@ -79,7 +79,7 @@ async function main(): Promise<void> {
   const floor = args.all ? -Infinity : args.minFame ?? (fileFloor as number | undefined) ?? 0;
   const { rows, belowFloor, badNames } = parseCandidates(raw, { minFame: floor });
   console.log(`[minuto:candidates] database: ${target.label}`);
-  console.log(`[minuto:candidates] file: ${rows.length + belowFloor + badNames} valid goals; ${belowFloor} below the fame floor ${args.all ? '(none: --all)' : floor}; ${badNames} left out for a name that is not a plain name or carries the minute`);
+  console.log(`[minuto:candidates] file: ${rows.length + belowFloor + badNames} valid goals; ${belowFloor} below the fame floor ${args.all ? '(none: --all)' : floor}; ${badNames} left out for a name that is not a plain name, carries the minute, or is a scorer in Latin letters where the language has its own`);
 
   const sql = postgres(process.env.DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 15, onnotice: () => undefined, ssl: target.kind === 'local' ? false : 'require' });
   try {

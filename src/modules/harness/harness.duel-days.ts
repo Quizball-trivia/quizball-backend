@@ -4,6 +4,7 @@ import { parsePoolFile, type PoolRow } from '../duel/duel.seed.js';
 import { DUEL_GAMES, type DuelGameId } from '../duel/duel.types.js';
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { releaseDay } from '../daily/daily.calendar.js';
+import { scorerInLatin } from '../minuto/minuto.goal.js';
 import type { UltimoCategory } from '../ultimo/ultimo.match.js';
 import { keysOf, sameKeys, type CategoryKeys } from '../ultimo/ultimo.seed.js';
 import { LANGS, pacer } from './harness.days.facts.js';
@@ -27,7 +28,7 @@ const DAYS: Readonly<Record<DuelGameId, { table: string; column: string; answers
   ultimo: { table: 'ultimo_days', column: 'categories', answers: false },
 };
 
-/** `lacks`: a language is missing. `twins`: the rounds that ask the same, by their ids. */
+/** `lacks`: a language is missing, or a scorer stands in the wrong letters. `twins`: the rounds that ask the same, by their ids. */
 export interface PastRound extends PoolRow { dayPart: string; /** The accepted spellings of the day itself. */ own: Record<string, string[]>; lacks: boolean; twins: string[] }
 
 /** Pure: a day's rounds as duels keep them, in the day's order. Rounds a day only numbers get a name of their own. */
@@ -49,6 +50,39 @@ export function inEveryLanguage(value: unknown): boolean {
   const o = value as Record<string, unknown>;
   if (typeof o.en === 'string' && typeof o.es === 'string') return LANGS.every((lang) => typeof o[lang] === 'string' && (o[lang] as string).trim() !== '');
   return Object.values(o).every(inEveryLanguage);
+}
+
+type Scorer = { name: Record<string, string>; photo?: string | null };
+const scorerOf = (goal: unknown) => (goal as { scorer?: Scorer } | null)?.scorer;
+const idIn = (photo: string | null | undefined) => /players\/([0-9a-f-]{36})\./.exec(photo ?? '')?.[1];
+
+/** Pure: a day's goals with a scorer's Georgian name in Georgian letters where it is known: days until January 2027 have it in Latin ones, and a day that was played is not changed. */
+export function inGeorgian(goals: unknown, known: ReadonlyMap<string, string>): unknown {
+  if (!Array.isArray(goals)) return goals;
+  return goals.map((goal: unknown) => {
+    const scorer = scorerOf(goal);
+    if (!scorer?.name || !scorerInLatin(scorer.name).includes('ka')) return goal;
+    const ka = known.get(scorer.name.en!) ?? known.get(idIn(scorer.photo) ?? '');
+    return ka ? { ...(goal as object), scorer: { ...scorer, name: { ...scorer.name, ka } } } : goal;
+  });
+}
+
+/** Georgian names of these days' scorers, by the English name (from other goals, and from the copy there is already: a name mended there stays) and by the footballer's id (from the names of Tic Tac Toe). */
+async function georgianNames(tx: Db, days: readonly Day[]): Promise<Map<string, string>> {
+  const scorers = days.flatMap(({ content }) => (Array.isArray(content) ? content : []).flatMap((goal) => scorerOf(goal) ?? [])).filter((s) => s.name && scorerInLatin(s.name).includes('ka'));
+  if (scorers.length === 0) return new Map();
+  const names = [...new Set(scorers.map((s) => s.name.en!))];
+  const ids = [...new Set(scorers.flatMap((s) => idIn(s.photo) ?? []))];
+  const rows = await tx<Array<{ key: string; ka: string }>>`
+    WITH goals AS (
+      SELECT goal -> 'scorer' -> 'name' AS name FROM harness.minuto_candidates
+      UNION ALL SELECT payload -> 'scorer' -> 'name' FROM duel_pool WHERE game = 'minuto')
+    SELECT DISTINCT ON (key) key, ka FROM (
+      SELECT name ->> 'en' AS key, name ->> 'ka' AS ka FROM goals WHERE name ->> 'en' = ANY(${names}::text[])
+      UNION ALL SELECT football_player_id::text, name_ka FROM football_grid_judge_players
+       WHERE judge_version_id = (SELECT id FROM football_grid_judge_versions WHERE status = 'active') AND football_player_id = ANY(${ids}::uuid[])) n
+     WHERE ka ~ '[ა-ჰ]' AND ka !~ '[A-Za-z]' ORDER BY key, ka`;
+  return new Map(rows.map((r) => [r.key, r.ka]));
 }
 
 /** What tells one round from another; a whole round has it, and so has the light part of one the pool is asked for. */
@@ -168,7 +202,7 @@ export async function pastRounds(game: DuelGameId, days: readonly Day[], there: 
       const was = here.get(fresh.itemId);
       const own = Object.fromEntries(spellings(game, fresh.payload));
       const row = was ? withAdded(game, fresh, was, before?.[fresh.itemId] ?? (same ? own : null)) : fresh;
-      out.push({ ...row, own, dayPart, lacks: !inEveryLanguage(row.payload), twins: known.like(row) });
+      out.push({ ...row, own, dayPart, lacks: !inEveryLanguage(row.payload) || (game === 'minuto' && scorerInLatin(scorerOf(row.payload)?.name ?? {}).length > 0), twins: known.like(row) });
       ids.add(row.itemId);
       known.add(row.itemId, row);
     }
@@ -194,6 +228,10 @@ async function bringInGame(tx: Db, game: DuelGameId, today: string): Promise<num
     loaded: { table: 'duel_pool', where: 'day_part IS NULL' },
   }, today, AT_ONCE);
   if (days.length === 0) return 0;
+  if (game === 'minuto') {
+    const known = await georgianNames(tx, days);
+    for (const d of days) d.content = inGeorgian(d.content, known);
+  }
   const taken = days.map((d) => d.day);
   const there = await tx.unsafe<There[]>(`
     SELECT p.item_id AS "itemId", p.fingerprint, ${LIGHT[game]} AS payload FROM duel_pool p

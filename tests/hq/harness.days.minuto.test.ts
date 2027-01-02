@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
-import { candidateItem, checkedOf, inventedGoal, keyOf, localizedOf, officialPageFor, type Tier } from './minuto-hq.fixtures.js';
+import { candidateItem, checkedOf, inLetters, inventedGoal, keyOf, localizedOf, officialPageFor, type Tier } from './minuto-hq.fixtures.js';
 
 const {
   minutoGoal, findMinutoDay, clashBlock, PREFERENCE_PAIRS, SEARCH_DEADLINE_MS, daysNeed, capToRoom, possibleDays, parseCandidates, goalLine, sameScorer, officialRecord, nameProblem, namesMinuteValue,
@@ -38,6 +38,20 @@ describe('day builder: Minuto', () => {
     expect(minutoGoal(goal, checkedOf(goal), data).ok).toBe(false);
   });
 
+  it('wants a scorer in the letters of the language, from the candidates file and from the Localizer', () => {
+    const goal = inventedGoal(3, 'easy');
+    const latin = { ...goal, scorer: { ...goal.scorer, name: { ...goal.scorer.name, ka: goal.scorer.name.en } } };
+    expect(parseCandidates({ game: 'minuto', items: [candidateItem(latin), candidateItem(inventedGoal(4, 'easy'))] }, { minFame: 0 })).toMatchObject({ badNames: 1, rows: [{ key: keyOf(inventedGoal(4, 'easy')) }] });
+    expect(minutoGoal(latin, checkedOf(latin), { ...localizedOf(latin) })).toEqual({ ok: false, why: 'the scorer stands in Latin letters in ka' });
+    const data = localizedOf(goal);
+    (data.scorer as Record<string, string>).el = goal.scorer.name.en;
+    expect(minutoGoal(goal, checkedOf(goal), data)).toEqual({ ok: false, why: 'the scorer stands in Latin letters in el' });
+    // Mending the letters after the check loses nothing; another man does.
+    expect(minutoGoal(goal, checkedOf(latin), localizedOf(goal)).ok).toBe(true);
+    const other = { ...latin, scorer: { ...latin.scorer, name: { ...latin.scorer.name, en: 'Darro Else' } } };
+    expect(minutoGoal(goal, checkedOf(other), localizedOf(goal))).toEqual({ ok: false, why: 'the candidate changed after its check' });
+  });
+
   it('builds days of four easy, four medium and two hard goals, easy first', () => {
     expect(MINUTO_PATTERN).toEqual(['easy', 'easy', 'easy', 'easy', 'medium', 'medium', 'medium', 'medium', 'hard', 'hard']);
     expect(MINUTO_PER_DAY).toEqual({ easy: 4, medium: 4, hard: 2 });
@@ -48,7 +62,7 @@ describe('day builder: Minuto', () => {
     const made = minutoGoal(goal, checkedOf(goal), localizedOf(goal));
     if (!made.ok) throw new Error(made.why);
     expect(made.goal.minute).toEqual(goal.minute);
-    expect(made.goal.scorer.name).toMatchObject({ en: goal.scorer.name.en, ka: goal.scorer.name.ka, ru: `${goal.scorer.name.en} ru`, el: `${goal.scorer.name.en} el` });
+    expect(made.goal.scorer.name).toMatchObject({ en: goal.scorer.name.en, ka: goal.scorer.name.ka, ru: inLetters(`${goal.scorer.name.en} ru`, 'ru'), el: inLetters(`${goal.scorer.name.en} el`, 'el') });
     expect(made.goal.home.name.fr).toBe(`${goal.home.name.en} fr`);
     // A round that tries to carry another English name, or another minute, changes nothing: the candidate is the truth.
     const tampered = { ...localizedOf(goal), scorer: { ...localizedOf(goal).scorer, en: 'Someone Else' } };

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { LANGS } from '../../src/modules/harness/harness.days.facts.js';
-import { inEveryLanguage, KnownRounds, pastRounds, roundsOfDay } from '../../src/modules/harness/harness.duel-days.js';
+import { inEveryLanguage, inGeorgian, KnownRounds, pastRounds, roundsOfDay } from '../../src/modules/harness/harness.duel-days.js';
 import { letIn, whoIsAsked, type Came } from '../../src/modules/harness/harness.past-days.js';
+import { inLetters, inventedGoal } from './minuto-hq.fixtures.js';
 import { parsePoolFile } from '../../src/modules/duel/duel.seed.js';
 
 // Invented footballers only: this repository is public.
@@ -21,6 +22,23 @@ describe('rounds of past days for friend duels', () => {
     const rounds = roundsOfDay('buscaminas', '2026-10-03', { rounds: [mines('Alpha'), { ...mines('Beta'), id: 'r2' }] }, { r1: twelve, r2: ['c15'] }) as Array<{ id: string; ok: string[] }>;
     expect(rounds.map((r) => [r.id, r.ok.length])).toEqual([['d20261003-1', 12], ['d20261003-2', 1]]);
     expect(roundsOfDay('pistas', '2026-10-03', null, null)).toEqual([]);
+  });
+
+  it('gives an old goal the Georgian name of its scorer, and holds one whose name nobody knows', async () => {
+    const id = '11111111-2222-4333-8444-555555555555';
+    const latin = (i: number, photo: string | null = null) => {
+      const g = inventedGoal(i, 'easy');
+      const added = (n: Record<string, string>, l: string) => inLetters(n.en!, l);
+      const full = (n: Record<string, string>) => ({ ...n, ...Object.fromEntries(LANGS.filter((l) => !(l in n)).map((l) => [l, added(n, l)])) });
+      return { ...g, home: { ...g.home, name: full(g.home.name) }, away: { ...g.away, name: full(g.away.name) }, scorer: { photo, name: { ...full(g.scorer.name), ka: g.scorer.name.en } } };
+    };
+    const goals = [latin(1), latin(2, `football-grid/v1/players/${id}.webp`), latin(3)];
+    const known = new Map([[goals[0]!.scorer.name.en!, 'დარო ერთი'], [id, 'დარო ორი']]);
+    const mended = inGeorgian(goals, known) as typeof goals;
+    expect(mended.map((g) => g.scorer.name.ka)).toEqual(['დარო ერთი', 'დარო ორი', goals[2]!.scorer.name.en]);
+    expect(goals[0]!.scorer.name.ka).toBe(goals[0]!.scorer.name.en);
+    expect((await pastRounds('minuto', [day('2026-10-04', mended)], [])).map((r) => r.lacks)).toEqual([false, false, true]);
+    expect(inGeorgian(null, known)).toBeNull();
   });
 
   it('says where each round comes from, which others ask the same, and whether a language is missing', async () => {

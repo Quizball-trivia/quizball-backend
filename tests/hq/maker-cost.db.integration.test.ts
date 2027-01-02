@@ -71,6 +71,13 @@ describe.skipIf(!url)('proof on the cost page', () => {
       await inbox();
       await db`INSERT INTO harness.events(type,message,data) VALUES ('editor','x','{"action":"approve"}')`;
       expect((await people()).find(p => p.kind === 'question')).toMatchObject({ pressed: 1, under_ten: true });
+      // The claim uses clock_timestamp(), the corresponding state change uses transaction time.
+      await db`INSERT INTO harness.editor_decisions (user_id,member,kind,item_id,word)
+        SELECT gen_random_uuid(),'Reader','refused',lpad(i::text,16,'0'),'yes' FROM generate_series(1,5) i`;
+      await db`INSERT INTO harness.refused_answers (id,day,game,question,answer,players,verdict,action,owner,state,state_by,state_at)
+        SELECT item_id,current_date,'moon-quiz','q',item_id,1,'right','check','person','ready',member,now()
+        FROM harness.editor_decisions WHERE kind='refused'`;
+      expect((await people()).find(p => p.kind === 'refused')).toMatchObject({ pressed: 5, daily_total: 6, under_ten: true });
       await scriptDays();
       throw new Error('rollback');
     })).rejects.toThrow('rollback');

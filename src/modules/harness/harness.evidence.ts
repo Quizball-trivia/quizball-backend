@@ -85,9 +85,9 @@ export async function people() {
       UNION ALL SELECT 'question',created_at FROM harness.events WHERE type='editor' AND data ? 'action'
       UNION ALL SELECT 'answer tester',state_at FROM harness.answer_finds WHERE state_by IS NOT NULL AND state_by <> 'Answer Tester'
       UNION ALL SELECT 'goal',decided_at FROM harness.goal_boards b WHERE decided_by IS NOT NULL AND decided_by <> 'Goal gate'
-        AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='goal' AND e.item_id=b.id::text AND e.decided_at=b.decided_at)
+        AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='goal' AND e.item_id=b.id::text AND e.member=left(b.decided_by,200))
       UNION ALL SELECT 'refused',state_at FROM harness.refused_answers a WHERE state_by IS NOT NULL
-        AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='refused' AND e.item_id=a.id AND e.decided_at=a.state_at)
+        AND NOT EXISTS (SELECT FROM harness.editor_decisions e WHERE e.kind='refused' AND e.item_id=a.id AND e.member=left(a.state_by,200))
     ), done AS (
       SELECT (at_time AT TIME ZONE 'Asia/Tbilisi')::date AS day,kind,count(*)::int AS pressed FROM decisions
       WHERE at_time >= ((now() AT TIME ZONE 'Asia/Tbilisi')::date-13)::timestamp AT TIME ZONE 'Asia/Tbilisi' GROUP BY 1,2

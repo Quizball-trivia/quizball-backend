@@ -1,4 +1,5 @@
 import type { sql } from '../../db/index.js';
+import { noteWeak } from './harness.days.weak.js';
 import { addDays } from '../buscaminas/buscaminas.days.js';
 import { codeOf } from '../new-games/new-games.code.js';
 import type { DayMaker, MadeDay } from './harness.days.facts.js';
@@ -71,6 +72,13 @@ export async function bringSpares(tx: Db, game: string, maker: DayMaker, days: r
     }
     return null;
   };
+  /** One that came although it repeats what its neighbours ask is below the bar. */
+  const noteRepeats = async (spares: readonly Spare[]) => {
+    for (const { day } of spares.filter((s) => s.repeats)) {
+      const [r] = await tx.unsafe<Array<{ version: string }>>(`SELECT content_version::text AS version FROM public.${maker.table} WHERE day = $1::date`, [day]);
+      if (r) await noteWeak(tx, game, day, r.version, 'a spare day that repeats what a day near it asks');
+    }
+  };
   const [one, two, ...more] = days;
   if (empty && two && more.length === 0) {
     const tried = await order(one!);
@@ -82,7 +90,11 @@ export async function bringSpares(tx: Db, game: string, maker: DayMaker, days: r
       if (await put(from, one!)) {
         free.delete(from);
         const other = await bring(two, true);
-        if (other) return [{ day: one!, from, ...(bad >= NO_PLACE && { repeats: true as const }) }, other];
+        if (other) {
+          const both = [{ day: one!, from, ...(bad >= NO_PLACE && { repeats: true as const }) }, other];
+          await noteRepeats(both);
+          return both;
+        }
       }
       await tx.unsafe('ROLLBACK TO SAVEPOINT two_days');
       free.set(from, number);
@@ -90,5 +102,6 @@ export async function bringSpares(tx: Db, game: string, maker: DayMaker, days: r
   }
   const came: Spare[] = [];
   for (const day of days) { const it = await bring(day, !empty); if (it) came.push(it); }
+  await noteRepeats(came);
   return came;
 }

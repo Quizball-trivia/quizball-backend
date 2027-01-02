@@ -115,7 +115,7 @@ export async function raceDay(day: string, tournaments: readonly RaceTournamentD
         await breathe();
         const deal = dealRace(data, SEATS, (seed + turn * 1009 + k * 7919) >>> 0, wanted);
         if (!deal) break;
-        if (deal.fair) return rowOf(day, cutRace(data, deal.racers));
+        if (deal.fair) return { ...rowOf(day, cutRace(data, deal.racers)), ...(most > 0 && { weak: 'fewer big nations than a day should have, or one that also runs next to it' }) };
         // A less even four is kept in reserve only if every nation can still reach the daily finish line.
         if (Math.min(...deal.leads) < SOLO_TARGET) continue;
         const spread = Math.min(...deal.leads) / Math.max(1, ...deal.leads);

@@ -139,6 +139,7 @@ const TESTED_AS: Readonly<Record<string, string>> = { 'grid-daily': 'daily-tic-t
 async function moveNotes(tx: Db, game: string, a: string, b: string): Promise<void> {
   const tested = TESTED_AS[game] ?? game;
   for (const [from, to] of steps(a, b)) {
+    await tx`UPDATE harness.weak_days SET day = ${to}::date WHERE game = ${game} AND day = ${from}::date`;
     await tx`UPDATE harness.quality_readings SET item_id = ${to}::text || substr(item_id, 11), item_group = replace(item_group, ${from}, ${to}) WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ${from}`;
     await tx`UPDATE harness.content_marks SET item_id = ${to}::text || substr(item_id, 11) WHERE game = ${game} AND shelf = 'days' AND left(item_id, 10) = ${from}`;
     await tx`UPDATE harness.answer_finds SET question_id = ${to}::text || substr(question_id, 11), day = ${to}::date, change = replace(change::text, ${from}, ${to})::jsonb WHERE game = ${tested} AND left(question_id, 10) = ${from}`;

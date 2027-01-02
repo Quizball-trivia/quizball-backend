@@ -1,3 +1,6 @@
+import type { TransactionSql } from 'postgres';
+import { logger } from '../../core/logger.js';
+import { besideTx } from '../../db/beside.js';
 import type { sql } from '../../db/index.js';
 import { addDays } from '../buscaminas/buscaminas.days.js';
 
@@ -8,20 +11,24 @@ type Db = typeof sql;
 export const WEAK_LINE = 'days.weak.line';
 export const AHEAD_DAYS = 30;
 
-export const noteWeak = (tx: Db, game: string, day: string, version: string | number, why: string) =>
-  tx`INSERT INTO harness.events (type, level, data, message) VALUES ('day_weak', 'info', ${tx.json({ game, day, version: String(version), why })}, ${`${game} ${day}: ${why}`.slice(0, 1000)})`;
+/** In a savepoint of the transaction that stores the day: a note that fails is warned of and never takes the day with it. */
+export const noteWeak = (tx: Db, game: string, day: string, version: string | number, why: string): Promise<void> =>
+  besideTx(tx as unknown as TransactionSql, async (sp) => {
+    await (sp as unknown as Db)`INSERT INTO harness.weak_days (game, day, version, why) VALUES (${game}, ${day}::date, ${String(version)}, ${why.slice(0, 500)})
+      ON CONFLICT (game, day) DO UPDATE SET version = EXCLUDED.version, why = EXCLUDED.why, noted_at = now()`;
+  }, (err) => { logger.warn({ err, game, day }, 'A weak day was not noted'); });
 
-/** The days from today on, by game, that hold what was noted. `tables`: where the days of each game are stored. */
+/** The stored days from today on that are still as they were noted. `tables`: where the days of each game are stored. */
 export async function readNotedWeak(tx: Db, today: string, tables: Readonly<Record<string, string>>): Promise<Array<{ game: string; day: string }>> {
-  const rows = await tx<Array<{ game: string; versions: string[] }>>`
-    SELECT data->>'game' AS game, array_agg(DISTINCT data->>'version') AS versions FROM harness.events
-     WHERE type = 'day_weak' AND created_at > now() - interval '120 days' GROUP BY 1`;
   const out: Array<{ game: string; day: string }> = [];
-  for (const { game, versions } of rows) {
+  const noted = await tx<Array<{ game: string }>>`SELECT DISTINCT game FROM harness.weak_days WHERE day >= ${today}::date`;
+  for (const { game } of noted) {
     if (!Object.hasOwn(tables, game)) continue;
-    // The table's name comes from the caller's fixed list of games.
+    // The table's name comes from the caller's fixed list of games. A board only reserved is not a day yet.
+    const reserved = game === 'grid-daily' ? `AND NOT jsonb_exists(d.board, 'reserved')` : '';
     const days = await tx.unsafe<Array<{ day: string }>>(
-      `SELECT day::text AS day FROM public.${tables[game]} WHERE day >= $1::date AND day < $2::date AND content_version::text = ANY($3::text[])`, [today, addDays(today, AHEAD_DAYS), versions]);
+      `SELECT d.day::text AS day FROM harness.weak_days w JOIN public.${tables[game]} d ON d.day = w.day AND d.content_version::text = w.version
+        WHERE w.game = $1 AND w.day >= $2::date AND w.day < $3::date ${reserved}`, [game, today, addDays(today, AHEAD_DAYS)]);
     out.push(...days.map((d) => ({ game, day: d.day })));
   }
   return out;

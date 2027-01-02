@@ -321,7 +321,7 @@ const allAlike = (mines: readonly Card[], right: readonly Card[], over?: boolean
 /** Rounds a day has already, by their place in it. */
 export type KeptRounds = ReadonlyMap<number, SeedDay['rounds'][number]>;
 /** Pure: the twenty rounds of a day, or null when the claims do not reach. */
-export async function minesweeperDay(day: string, claims: readonly Claim[], cards: readonly Card[], shown: readonly ShownRound[], seed: number, kept: KeptRounds = new Map()): Promise<SeedDay | null> {
+export async function minesweeperDay(day: string, claims: readonly Claim[], cards: readonly Card[], shown: readonly ShownRound[], seed: number, kept: KeptRounds = new Map(), lowered: () => void = () => {}): Promise<SeedDay | null> {
   const random = seeded(seed);
   const turn = pacer();
   const card = new Map(cards.map((c) => [c.id, c]));
@@ -395,7 +395,7 @@ export async function minesweeperDay(day: string, claims: readonly Claim[], card
         for (const claim of order) {
           await turn();
           made = deal(claim, difficulty);
-          if (made) { for (const x of claim.about) about.add(x); break; }
+          if (made) { for (const x of claim.about) about.add(x); if (among === 'early' || among === 'dull') lowered(); break; }
         }
         if (made) break;
       }
@@ -549,11 +549,12 @@ export async function buscaminasRows(tx: Db, days: readonly string[], today: str
     const window = windowOf(today, day);
     const claims = certain.get(window) ?? (await claimsOf(today, day, cards, asked, lists, links, false, filterDenied)).filter((c) => !duels.has(roundKey(c.text)) && !avoid.has(c.text.en));
     certain.set(window, claims);
-    const made = await minesweeperDay(day, claims, cards, shown, seedOf(), stay.get(day));
+    let weak: string | undefined;
+    const made = await minesweeperDay(day, claims, cards, shown, seedOf(), stay.get(day), () => { weak = 'a claim came back early or a dull one was asked'; });
     if (!made) continue;
     for (const [at, r] of made.rounds.entries()) if (!stay.get(day)!.has(at)) show(day, r);
     const { number, contentVersion, board, answers } = toDayRow(made);
-    out.push({ day, number, contentVersion, content: board, apart: { answers } });
+    out.push({ day, number, contentVersion, content: board, apart: { answers }, ...(weak && { weak }) });
   }
   return out;
 }

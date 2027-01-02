@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { AuthorizationError, ConflictError, NotFoundError } from '../../core/errors.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
+import { addDays, releaseDay } from '../daily/daily.calendar.js';
 import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan } from '../footballers/footballers.names.js';
 import { hqService } from '../hq/hq.service.js';
 import { ADDS, answerAdds, type Change } from './harness.answer-adds.js';
@@ -42,6 +43,14 @@ const LOAD = 6;
 const WEIGHT: Record<AnswerKind, number> = { one: 1, closed: 3, many: 3 };
 /** A question is not asked again for so long. */
 const AGAIN_DAYS = 120;
+/**
+ * Longshot, in the Monday show and every day: its questions are each played once, so every one of the coming week has to
+ * be tried before it is. They go first from midnight on, the show before the daily one, one hunt at a time and so many a
+ * day for both; the second place is the other games'.
+ */
+const EVERY_ONE: readonly string[] = ['monday-show', 'sky-shot'];
+const EVERY_ONE_DAYS = 7;
+const EVERY_ONE_HUNTS = 6;
 const GIVE_UP_HOURS = 8;
 const LOOKED_AT = 60;
 const MOST_CHECKED = 40;
@@ -125,19 +134,23 @@ async function openAsked(game: TrialGame | undefined, id: string, title: string)
   return question && question.day !== null && question.title.slice(0, 300) !== title ? null : question;
 }
 
-/** The next questions of a game: the coming days first, then any it was not asked lately. */
-async function pick(game: TrialGame, now: Date): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
-  const tomorrow = trialToday(new Date(now.getTime() + 86_400_000));
-  const titles = await game.list({ from: tomorrow, limit: LOOKED_AT, any: true });
+/** A day's question is known by its place and its words: days change places, and another question may stand there by now. */
+const askedKey = (q: { id: string; day: string | null; title: string }) => (q.day === null ? q.id : `${q.id} ${q.title.slice(0, 300)}`);
+/** The next questions of a game: the coming days first, then any it was not asked lately. `within`: only those of so many days. */
+async function pick(game: TrialGame, now: Date, within?: number): Promise<Array<{ asked: Asked; open: TrialQuestion }>> {
+  // A day's game begins at 07:00 in Georgia: until then the day that is to come is still to come.
+  const tomorrow = game.evening ? trialToday(now) : addDays(releaseDay(now), 1);
+  const last = within === undefined ? null : addDays(tomorrow, game.evening ? within : within - 1);
+  const titles = (await game.list({ from: tomorrow, limit: LOOKED_AT, any: true })).filter((t) => last === null || (t.day !== null && t.day <= last));
   if (titles.length === 0) return [];
-  const known = new Set((await sql<Array<{ id: string }>>`
-    SELECT DISTINCT q ->> 'id' AS id FROM harness.answer_hunts, jsonb_array_elements(questions) q
-     WHERE game = ${game.id} AND step <> 'failed' AND created_at > now() - make_interval(days => ${AGAIN_DAYS})`).map((r) => r.id));
+  const known = new Set((await sql<Array<{ id: string; day: string | null; title: string }>>`
+    SELECT DISTINCT q ->> 'id' AS id, q ->> 'day' AS day, q ->> 'title' AS title FROM harness.answer_hunts, jsonb_array_elements(questions) q
+     WHERE game = ${game.id} AND step <> 'failed' AND created_at > now() - make_interval(days => ${AGAIN_DAYS})`).map(askedKey));
   const out: Array<{ asked: Asked; open: TrialQuestion }> = [];
   let load = 0;
   for (const t of titles) {
     if (load >= LOAD || (t.day !== null && t.day < tomorrow)) continue;
-    if (known.has(t.id)) continue;
+    if (known.has(askedKey(t))) continue;
     const open = await game.open(t.id);
     if (!open?.ask || load + WEIGHT[open.kind] > LOAD) continue;
     load += WEIGHT[open.kind];
@@ -150,22 +163,31 @@ async function start(now: Date): Promise<string | null> {
   if (!(await policy('on', false))) return null;
   const hour = hourInTbilisi(now);
   if (hour < HOURS.from || hour >= HOURS.until) return null;
-  const rows = await sql<Array<{ game: string; last: Date; open: boolean }>>`
-    SELECT game, max(created_at) AS last, bool_or(step IN ('hunt', 'check')) AS open FROM harness.answer_hunts GROUP BY game`;
+  const midnight = midnightInTbilisi(now);
+  const rows = await sql<Array<{ game: string; last: Date; open: boolean; today: number }>>`
+    SELECT game, max(created_at) AS last, bool_or(step IN ('hunt', 'check')) AS open, (count(*) FILTER (WHERE created_at >= ${midnight} AND questions <> '[]'::jsonb))::int AS today FROM harness.answer_hunts GROUP BY game`;
   if (rows.filter((r) => r.open).length >= AT_ONCE) return null;
   const [{ active }] = await sql<Array<{ active: number }>>`SELECT count(*)::int AS active FROM harness.agents WHERE slug IN (${HUNTER}, ${CHECKER}) AND status = 'active'`;
   if (active < 2) return null;
   const last = new Map(rows.map((r) => [r.game, r.last]));
-  for (const id of nextGames(TRIAL_GAMES.map((g) => g.id), last, midnightInTbilisi(now))) {
+  const theirs = rows.filter((r) => EVERY_ONE.includes(r.game));
+  const first = theirs.some((r) => r.open) || theirs.reduce((t, r) => t + r.today, 0) >= EVERY_ONE_HUNTS ? [] : EVERY_ONE.filter((id) => gameOf(id));
+  const others = nextGames(TRIAL_GAMES.map((g) => g.id).filter((id) => first.length > 0 || !EVERY_ONE.includes(id)), last, midnight);
+  for (const { id, more } of [...first.map((g) => ({ id: g, more: true })), ...others.map((g) => ({ id: g, more: false }))]) {
     const game = gameOf(id)!;
-    const questions = await pick(game, now).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
-    // Tried again at the next round; the next game has its turn now.
-    if (!questions) continue;
+    const questions = await pick(game, now, more ? EVERY_ONE_DAYS : undefined).catch((err: unknown) => { logger.warn({ err, game: id }, 'Answer Tester: the questions of this game could not be read'); return null; });
+    // Tried again at the next round, or all tried; the next game has its turn now.
+    if (!questions || (more && questions.length === 0)) continue;
+    const counted = more ? [...EVERY_ONE] : [id];
+    const most = more ? EVERY_ONE_HUNTS : 1;
     const number = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
       await tx`SELECT pg_advisory_xact_lock(hashtext('harness_answer_hunt'))`;
       // Another server may have been first.
-      const [busy] = await tx<Array<{ yes: boolean }>>`SELECT (count(*) >= ${AT_ONCE} OR bool_or(game = ${id})) AS yes FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ${id} AND created_at >= ${midnightInTbilisi(now)})`;
+      const [busy] = await tx<Array<{ yes: boolean }>>`
+        SELECT (count(*) FILTER (WHERE step IN ('hunt', 'check')) >= ${AT_ONCE} OR coalesce(bool_or(game = ANY(${counted}::text[]) AND step IN ('hunt', 'check')), false)
+                OR count(*) FILTER (WHERE game = ANY(${counted}::text[]) AND created_at >= ${midnight} AND (${!more} OR questions <> '[]'::jsonb)) >= ${most}) AS yes
+          FROM harness.answer_hunts WHERE step IN ('hunt', 'check') OR (game = ANY(${counted}::text[]) AND created_at >= ${midnight})`;
       if (busy!.yes) return null;
       // Nothing it was not asked lately: that is its turn for today, on every server.
       if (questions.length === 0) return void (await tx`INSERT INTO harness.answer_hunts (game, step, questions, result, finished_at) VALUES (${id}, 'done', '[]', ${tx.json({ answers: 0, accepted: 0, refused: 0, right: 0, added: 0 })}, now())`);
@@ -271,6 +293,8 @@ async function afterHunt(hunt: Hunt, now: Date): Promise<boolean> {
 
 interface Findable { id: string; game: string; question_id: string; question: string; answer: string; forms: string[]; source: string | null; state: FindState }
 const FULL = 'The most a day was reached: it is added tomorrow.';
+/** Nothing is written into the pack of a show by itself. */
+const BY_HAND = 'For the Monday show: what is found for it is loaded by hand, until 17:00 on its day.';
 const nowhere = (game: string) => (game === 'sky-shot' ? 'Not added: the day has begun, or Sky Shot holds a verdict on it already. That one is changed on the Sky Shot page.' : 'Not added: this game keeps no list for it, it is there already, or the day has begun.');
 
 /** Takes an added answer out of its game, and records it, in one transaction; also when somebody has taken it out already. False: it is still in, and still recorded as in. */
@@ -294,6 +318,7 @@ const addsLock = async (tx: Db) => { await tx`SET LOCAL lock_timeout = '5s'`; aw
  * whatever is in a game can be taken out in HQ. `perDay`: only while fewer than that were added today.
  */
 async function put(find: Findable, means: string | null, by: string, model: string, perDay?: number): Promise<{ added: boolean; note: string }> {
+  if (find.game === 'monday-show') return { added: false, note: BY_HAND };
   let change: Change | string;
   try {
     const question = await openAsked(gameOf(find.game), find.question_id, find.question);

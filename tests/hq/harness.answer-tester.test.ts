@@ -291,6 +291,146 @@ describe.skipIf(!url)('on real Postgres', { timeout: 30_000 }, () => {
     expect(JSON.stringify(hunter)).not.toMatch(/@|TOKEN/);
   });
 
+  describe('Sky Shot, whose every question is played on one day', () => {
+    const day = (n: number) => new Date(NOW.getTime() + n * 86_400_000 + 4 * 3_600_000).toISOString().slice(0, 10);
+    const sky = (titles: Record<string, string>) => ({
+      id: 'sky-shot', name: 'Moon Shot', about: 'Many right answers.', people: false,
+      list: async () => Object.entries(titles).map(([id, title]) => ({ id, day: id.slice(0, 10), title })),
+      open: async (id: string) => (titles[id] ? { id, day: id.slice(0, 10), title: titles[id], kind: 'many', ask: titles[id], total: 1, answers: ['Dru'], judge: () => yes('Dru') } : null),
+    });
+    /** One round of the server and one hunt answered: the questions that were asked. */
+    const turn = async () => {
+      await answerTester.runDue(NOW);
+      const [job] = await waiting();
+      if (!job) return null;
+      const questions = (job.input.questions as Array<{ ask: string }>).map((q) => q.ask);
+      expect(await answer(job.id, questions.map((_, i) => ({ n: i + 1, answer: 'Dru', forms: [], page: null })))).toBe(true);
+      return questions;
+    };
+    it('keeps its turn until the coming week is tried, and the other games get theirs', async () => {
+      trial.games = [sky({ [`${day(1)}:0`]: 'A', [`${day(1)}:1`]: 'B', [`${day(2)}:0`]: 'C', [`${day(7)}:0`]: 'D', [`${day(8)}:0`]: 'E' }), bankGame()];
+      expect(await turn()).toEqual(['A', 'B']);
+      expect(await turn()).toEqual(['C', 'D']);
+      // The eighth day is not due yet: the next game has its turn.
+      expect(await turn()).toEqual(['Which pebble rolled from Moon to Mars?']);
+      await answerTester.runDue(NOW);
+      expect((await hunts()).map((h) => h.game)).toEqual(['sky-shot', 'sky-shot', 'career-path']);
+    });
+    it('asks again when another question stands in the place, and stops at six hunts a day', async () => {
+      trial.games = [sky({ [`${day(1)}:0`]: 'A' })];
+      expect(await turn()).toEqual(['A']);
+      expect(await turn()).toBeNull();
+      for (const other of ['B', 'C', 'D', 'E', 'F']) { trial.games = [sky({ [`${day(1)}:0`]: other })]; expect(await turn()).toEqual([other]); }
+      trial.games = [sky({ [`${day(1)}:0`]: 'G' })];
+      expect(await turn()).toBeNull();
+    });
+    it('is first in the morning, though it was the last the evening before, and takes the day that begins at 07:00', async () => {
+      const one = { ...bankGame(), id: 'who-am-i' };
+      trial.games = [one, sky({ [`${day(0)}:0`]: 'Begun', [`${day(1)}:0`]: 'A' }), bankGame()];
+      const yesterday = new Date(NOW.getTime() - 20 * 3_600_000);
+      await db.sql`INSERT INTO harness.answer_hunts (game, step, questions, created_at) VALUES ('sky-shot', 'done', '[{"id":"x","title":"x"}]', ${yesterday}), ('who-am-i', 'done', '[{"id":"x","title":"x"}]', ${new Date(yesterday.getTime() - 3_600_000)})`;
+      expect(await turn()).toEqual(['A']);
+      // 03:00 in Georgia: the same date's game has not begun.
+      await db.sql`DELETE FROM harness.answer_hunts`; await db.sql`DELETE FROM harness.jobs WHERE kind = 'answer_hunt'`;
+      await answerTester.runDue(new Date(NOW.getTime() - 7 * 3_600_000));
+      expect(((await waiting())[0]!.input.questions as Array<{ ask: string }>).map((q) => q.ask)).toEqual(['Begun', 'A']);
+    });
+    it('says two days before which questions nobody tried', async () => {
+      const { untriedSkyDays } = await import('../../src/modules/harness/harness.sky-untried.js');
+      const days = [1, 2, 3].map(day);
+      const put = (d: string, ...titles: string[]) => db.sql`INSERT INTO sky_shot_days (day, number, content_version, prompts) VALUES (${d}, ${Number(d.slice(8)) + 900}, 1, ${db.sql.json({ prompts: titles.map((en, i) => ({ id: `q${i}`, question: { en } })) })})`;
+      const tried = (step: string, ...qs: string[][]) => db.sql`INSERT INTO harness.answer_hunts (game, step, questions) VALUES ('sky-shot', ${step}, ${db.sql.json(qs.map(([id, title]) => ({ id: id!, title: title!, day: id!.slice(0, 10), kind: 'many' })))})`;
+      await db.sql`DELETE FROM sky_shot_days WHERE day = ANY(${days}::date[])`;
+      try {
+        await put(days[0]!, 'A', 'B'); await put(days[1]!, 'C', 'D'); await put(days[2]!, 'E');
+        await tried('done', [`${days[0]}:0`, 'A'], [`${days[0]}:1`, 'B']);
+        // One is still being checked, the other place held another question when it was tried.
+        await tried('check', [`${days[1]}:0`, 'C']); await tried('done', [`${days[1]}:1`, 'Older']);
+        expect(await untriedSkyDays(db.sql as never, NOW)).toEqual([{ day: days[1], untried: 2, of: 2 }]);
+        // Still said in the night before it begins.
+        await tried('failed', [`${days[0]}:0`, 'A']); await db.sql`UPDATE harness.answer_hunts SET step = 'failed' WHERE step = 'done'`;
+        expect((await untriedSkyDays(db.sql as never, new Date(NOW.getTime() + 17 * 3_600_000))).map((d) => d.day)).toContain(days[0]);
+      } finally { await db.sql`DELETE FROM sky_shot_days WHERE day = ANY(${days}::date[])`; }
+    });
+  });
+
+  describe('the Longshot of a Monday show that is still to come', () => {
+    const show = '2031-01-06';
+    const before = (hours: number) => new Date(Date.parse(`${show}T18:00:00Z`) - hours * 3_600_000);
+    const town = (en: string, a: string[] = [], t = 1) => ({ n: { en, ka: `${en}-ka` }, a, t });
+    const ask = (en: string, open = true) => ({ prompt: { ka: `${en}-ka`, en }, sky: { people: false, kind: 'other', rule: 'Any pebble town.', open, answers: [town('Mossford', ['Moss']), town('Green Vale'), town('Oolby')] } });
+    const pack = (...questions: object[]) => ({ slug: 'orshabatoba', eventDate: show, rounds: [{ kind: 'true_false', questions: [{ prompt: { ka: 'x', en: 'x' }, correct: 'true' }] }, { kind: 'sky_shot', questions }] });
+    const store = (...questions: object[]) => db.sql`INSERT INTO wl_show_packs (slug, event_date, pack, updated_at) VALUES ('orshabatoba', ${show}, ${db.sql.json(pack(...questions) as never)}, '2031-01-01') ON CONFLICT (slug, event_date) DO UPDATE SET pack = excluded.pack, updated_at = excluded.updated_at`;
+    const event = (over: { started?: boolean; status?: string }) => db.sql`INSERT INTO wl_tournaments (week_key, is_test, status, config, qualifier_starts_at) VALUES (${show}, true, ${over.status ?? 'entry_open'}, ${db.sql.json({ event_slug: 'orshabatoba', event_date: show, host_email: 'host@moon.example' })}, ${over.started ? before(0) : null})`;
+    const clear = async () => { await db.sql`DELETE FROM wl_tournaments WHERE config->>'event_date' = ${show}`; await db.sql`DELETE FROM wl_show_packs WHERE event_date = ${show}`; };
+    beforeEach(async () => {
+      await clear();
+      await store(ask('Name a pebble town'), ask('Name all pebble towns', false));
+    });
+    afterEach(clear);
+
+    it('is offered by the show’s own judge until somebody starts it', async () => {
+      const { TRIAL_GAMES: real } = await vi.importActual<typeof import('../../src/modules/harness/harness.answer-trial.games.js')>('../../src/modules/harness/harness.answer-trial.games.js');
+      const game = real.find((g) => g.id === 'monday-show')!;
+      const coming = async () => (await game.list({ from: show, limit: 60, any: true })).filter((t) => t.day === show).map((t) => [t.id, t.title]);
+      expect(await coming()).toEqual([[`${show}:0`, 'Name a pebble town'], [`${show}:1`, 'Name all pebble towns']]);
+      const question = (await game.open(`${show}:0`))!;
+      expect(question).toMatchObject({ day: show, kind: 'many', total: 3, ask: 'Name a pebble town\nWhat counts: Any pebble town.' });
+      expect([(await question.judge('Moss')).verdict, (await question.judge('Wrongford')).verdict]).toEqual(['accepted', 'refused']);
+      expect((await game.open(`${show}:1`))!.kind).toBe('closed');
+      expect(await game.open(`${show}:2`)).toBeNull();
+      await event({ started: true });
+      expect(await coming()).toEqual([]);
+    });
+    it('keeps what it finds on its list: nothing goes into the pack, by itself or from HQ', async () => {
+      const { TRIAL_GAMES: real } = await vi.importActual<typeof import('../../src/modules/harness/harness.answer-trial.games.js')>('../../src/modules/harness/harness.answer-trial.games.js');
+      trial.games = [real.find((g) => g.id === 'monday-show')!];
+      const pack = async () => (await db.sql<Array<{ h: string }>>`SELECT md5(pack::text) AS h FROM wl_show_packs WHERE event_date = ${show}`)[0]!.h;
+      const was = await pack();
+      const [hunt] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.answer_hunts (game, step, questions, answered_by, checked_by, finished_at) VALUES ('monday-show', 'done', '[]', 'claude-one', 'claude-two', now()) RETURNING id`;
+      for (const [cause, answer, forms] of [['spelling', 'Mossford', ['Mossies']], ['missing', 'Tarnby', []]] as const) await db.sql`
+        INSERT INTO harness.answer_finds (hunt_id, game, question_id, question, day, answer, forms, cause, verdict, proved, state, note) VALUES (${hunt!.id}, 'monday-show', ${`${show}:0`}, 'Name a pebble town', ${show}, ${answer}, ${forms as unknown as string[]}, ${cause}, 'right', true, 'waiting', ${cause === 'spelling' ? 'The most a day was reached: it is added tomorrow.' : ''})`;
+      await answerTester.runDue(NOW);
+      expect(await finds()).toMatchObject([{ answer: 'Mossford', state: 'waiting', note: expect.stringContaining('loaded by hand') }, { answer: 'Tarnby', state: 'waiting' }]);
+      for (const find of await finds()) await expect(answerTester.decide(find.id, { action: 'add' }, 'm1')).rejects.toThrow(/loaded by hand/);
+      expect(await pack()).toBe(was);
+    });
+    it('comes before the daily one, which waits for it, and both share the hunts of a day', async () => {
+      const today = new Date(NOW.getTime() + 4 * 3_600_000).toISOString().slice(0, 10), tomorrow = new Date(NOW.getTime() + 28 * 3_600_000).toISOString().slice(0, 10);
+      const game = (id: string, day: string, titles: string[], evening?: true) => ({ id, name: id, about: 'Many right answers.', people: false, ...(evening ? { evening } : {}),
+        list: async () => titles.map((title, i) => ({ id: `${day}:${i}`, day, title })), open: async (at: string) => { const title = titles[Number(at.split(':')[1])]!; return { id: at, day, title, kind: 'many', ask: title, total: 1, answers: ['Dru'], judge: () => yes('Dru') }; } });
+      trial.games = [game('sky-shot', tomorrow, ['S1', 'S2', 'S3', 'S4', 'S5']), game('monday-show', today, Array.from({ length: 8 }, (_, i) => `M${i}`), true), bankGame()];
+      const asked: string[] = [];
+      for (let i = 0; i < 8; i += 1) {
+        await answerTester.runDue(NOW);
+        const [job] = (await waiting()).filter((j) => (j.input.questions as Array<{ ask: string }>).every((q) => /^[MS]\d$/.test(q.ask)));
+        if (!job) break;
+        asked.push((job.input.questions as Array<{ ask: string }>).map((q) => q.ask).join(' '));
+        // While one of the two is open, only another game may start.
+        await answerTester.runDue(NOW);
+        expect((await hunts()).filter((h) => h.step === 'hunt' && h.game !== 'career-path')).toHaveLength(1);
+        await answer(job.id, [{ n: 1, answer: 'Dru', forms: [], page: null }]);
+      }
+      expect(asked).toEqual(['M0 M1', 'M2 M3', 'M4 M5', 'M6 M7', 'S1 S2', 'S3 S4']);
+    });
+    it('is said in HQ when nobody tried it, but not in the first hours after it was stored', async () => {
+      const { untriedSkyDays } = await import('../../src/modules/harness/harness.sky-untried.js');
+      const said = async (now: Date) => (await untriedSkyDays(db.sql as never, now)).filter((d) => d.show);
+      expect(await said(before(24 * 4))).toEqual([]);
+      expect(await said(before(24))).toEqual([{ day: show, untried: 2, of: 2, show: true }]);
+      await db.sql`INSERT INTO harness.answer_hunts (game, step, questions) VALUES ('monday-show', 'done', ${db.sql.json([{ id: `${show}:1`, title: 'Name all pebble towns', day: show, kind: 'closed' }])})`;
+      expect(await said(before(1))).toEqual([{ day: show, untried: 1, of: 2, show: true }]);
+      // Stored late: its hunts get their time, but from noon of its day on it is said.
+      await db.sql`UPDATE wl_show_packs SET updated_at = ${before(21)} WHERE event_date = ${show}`;
+      expect(await said(before(12))).toEqual([]);
+      await db.sql`UPDATE wl_show_packs SET updated_at = ${before(11)} WHERE event_date = ${show}`;
+      expect(await said(before(1))).toHaveLength(1);
+      await db.sql`UPDATE wl_show_packs SET updated_at = '2031-01-01' WHERE event_date = ${show}`;
+      await event({ started: true });
+      expect(await said(before(1))).toEqual([]);
+    });
+  });
+
   it('gives a game with nothing new to ask its turn for today, and goes on to the next', async () => {
     trial.games = [{ ...factGame, list: async () => [] }, bankGame()];
     expect(await answerTester.runDue(NOW)).toMatch(/Pebble Path/);

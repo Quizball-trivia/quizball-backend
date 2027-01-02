@@ -86,6 +86,8 @@ const normal = (random: () => number) => Math.sqrt(-2 * Math.log(1 - random())) 
  * never under 4.
  */
 const READ_MS = 500;
+/** Nobody reads four answers and hits one sooner than this. */
+const LEAST_MS = 600;
 const THINK_MS = { knows: { easy: 1700, hard: 2250 }, guesses: { easy: 2150, hard: 2700 } };
 const NUMBER_MS = { median: 8400, least: 4200, spread: 0.3 };
 /** Of the answers that would come too late, the share that never comes; the others are rushed in just before the end. */
@@ -95,7 +97,8 @@ const TOO_LATE = 0.3;
 export function answerTimeMs(right: number, knows: boolean, pace: number, random: () => number = Math.random): number {
   const { easy, hard } = knows ? THINK_MS.knows : THINK_MS.guesses;
   const think = easy + (hard - easy) * clamp((0.9 - right) / 0.55, 0, 1);
-  return READ_MS * (1 + 0.1 * clamp(normal(random), -2, 2)) + think * pace * Math.exp(0.55 * normal(random));
+  // (The least is a little different every time too: no two answers at the same millisecond.)
+  return Math.max(LEAST_MS * (1 + 0.2 * random()), READ_MS * (1 + 0.1 * clamp(normal(random), -2, 2)) + think * pace * Math.exp(0.55 * normal(random)));
 }
 
 /** How long a typed number would take it. */

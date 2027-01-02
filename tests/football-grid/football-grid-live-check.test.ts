@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Reply = (query: string, values: unknown[]) => unknown[];
 const db = vi.hoisted(() => ({ replies: [] as Array<{ match: string; reply: Reply }>, queries: [] as Array<{ query: string; values: unknown[] }> }));
-const model = vi.hoisted(() => ({ recall: vi.fn(), search: vi.fn(), readEvidence: vi.fn(), takeCheck: vi.fn() }));
+const model = vi.hoisted(() => ({ recall: vi.fn(), search: vi.fn(), readEvidence: vi.fn(), takeCheck: vi.fn(), giveBackCheck: vi.fn() }));
 
 vi.mock('../../src/db/index.js', () => {
   const sql = (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -21,7 +21,8 @@ vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
   search: model.search,
   readEvidence: model.readEvidence,
 }));
-vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck }));
+vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck, giveBackCheck: model.giveBackCheck,
+  takeCheckOn: async (...args: unknown[]) => ((await model.takeCheck(...args)) ? '2030-01-02' : null) }));
 
 import {
   clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
@@ -152,6 +153,7 @@ describe('Tic Tac Toe live check: one move', () => {
     model.search.mockReset();
     model.readEvidence.mockReset();
     model.takeCheck.mockReset().mockResolvedValue(true);
+    model.giveBackCheck.mockReset().mockResolvedValue(undefined);
     db.replies.push(
       { match: 'SELECT outcome, verdict, searched, source_url', reply: () => [] },
       { match: 'AS today', reply: () => [{ today: 0 }] },
@@ -613,6 +615,138 @@ describe('Tic Tac Toe live check: one move', () => {
       expect(String(model.readEvidence.mock.calls[0]![1])).toContain('2003-2005 Lumen FC');
     });
 
+    describe('on the subscription, when his page is read slowly', () => {
+      const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
+      const after = <T,>(ms: number, value: T) => () => new Promise<T>((done) => { setTimeout(() => done(value), ms); });
+      const web = { ...yes, source: page };
+      /** The verdict, or why there is none, and after how many seconds. */
+      const run = async (sheet: () => Promise<unknown>, search: () => Promise<unknown>, policy: 'ranked' | 'unranked' = 'ranked') => {
+        hold(own);
+        model.readEvidence.mockImplementation(sheet as never);
+        model.search.mockImplementation(search as never);
+        const began = Date.now();
+        const check = runFootballGridLiveCheck(input(policy)).then((ok) => ok, (e: Error) => e.message).then((said) => [said, Math.round((Date.now() - began) / 1_000)]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        return check;
+      };
+      beforeEach(() => { vi.useFakeTimers(); Object.assign(config, { ANSWER_CHECKER_URL: 'http://checker.test', FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: 15_000 }); });
+      afterEach(() => { vi.useRealTimers(); Object.assign(config, { ANSWER_CHECKER_URL: undefined, FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: wait }); });
+
+      it('the web search starts beside it, and the page decides when it is first', async () => {
+        expect(await run(after(6_000, ['yes', 'yes']), after(11_000, web))).toEqual([true, 6]);
+        expect(model.search).toHaveBeenCalledOnce();
+        expect(model.search.mock.calls[0]![2]).toBeGreaterThan(10_000);
+        const update = db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!;
+        expect(update.values).toEqual(expect.arrayContaining(['accepted', 'career', expect.stringContaining('"decidedBy":"sheet"')]));
+        expect(await run(after(6_000, ['yes', 'no']), after(11_000, web))).toEqual([false, 6]);
+      });
+
+      it('the web decides when it is first, and when the page leaves the square open', async () => {
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 7]);
+        expect(db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!.values).not.toContain('career');
+        // The page agrees a moment later: it was the web that decided.
+        db.queries.length = 0;
+        expect(await run(after(7_200, ['yes', 'yes']), after(3_000, web))).toEqual([true, 7]);
+        expect(db.queries.find(q => q.query.includes('UPDATE football_grid_live_checks lc'))!.values).not.toContain('career');
+        expect(await run(after(6_000, ['yes', 'unsure']), after(8_000, web))).toEqual([true, 12]);
+        expect(await run(after(6_000, null), after(8_000, { ...no, source: page }))).toEqual([false, 12]);
+      });
+
+      it('a web search that settles nothing or fails leaves it to the page', async () => {
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, { ...yes, source: null }))).toEqual([true, 9]);
+        expect(await run(after(9_000, ['yes', 'yes']), async () => { throw new Error('down'); })).toEqual([true, 9]);
+        model.takeCheck.mockImplementation(async (_pool: string, step: string) => step !== 'search');
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 9]);
+      });
+
+      it('nobody knows when both have settled it and do not agree', async () => {
+        expect(await run(after(7_000, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 7]);
+        expect(decided).toBe('unsure');
+        // A moment apart is as good as at once.
+        expect(await run(after(7_150, ['yes', 'no']), after(3_000, web))).toEqual([expect.stringContaining('temporarily unavailable'), 7]);
+      });
+
+      it('memory does not go before a page that came while it was asked', async () => {
+        model.recall.mockImplementation(after(4_600, no) as never);
+        expect(await run(after(4_300, ['yes', 'yes']), after(3_000, web), 'unranked')).toEqual([true, 5]);
+        expect(model.search).not.toHaveBeenCalled();
+        db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => [{ key: 'club:lumen-fc' }] });
+        expect(await run(after(4_300, ['no', 'yes']), after(3_000, web), 'unranked')).toEqual([true, 8]);
+      });
+
+      it('a page answered in time is in time, also while our own records are still asked', async () => {
+        const records = (rows: unknown[]) => db.replies.push({ match: 'SELECT k.key FROM (VALUES', reply: () => new Promise((done) => { setTimeout(() => done(rows), 4_050); }) as never });
+        model.recall.mockResolvedValue(yes);
+        records([]);
+        expect(await run(after(3_850, ['no', 'yes']), after(3_000, web), 'unranked')).toEqual([false, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('an allowance that cannot be asked, or slowly, takes nothing from the page', async () => {
+        const asked = (search: () => Promise<boolean>) => model.takeCheck.mockImplementation((_pool: string, step: string) => (step === 'search' ? search() : Promise.resolve(true)));
+        asked(async () => { throw new Error('down'); });
+        expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        asked(() => new Promise(() => {}));
+        expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        expect(model.giveBackCheck).not.toHaveBeenCalled();
+        asked(after(3_000, true));
+        expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        expect(model.search).not.toHaveBeenCalled();
+        // Taken after the page had decided, and no search was asked for it: it goes back, once.
+        expect(model.giveBackCheck.mock.calls).toEqual([['football_grid_ranked', 'search', '2030-01-02']]);
+        // Taken when all the time was gone: the same. One that was used up is none to give back.
+        asked(after(14_000, true));
+        await run(after(18_000, ['yes', 'yes']), after(3_000, web));
+        expect(model.giveBackCheck).toHaveBeenCalledTimes(2);
+        asked(async () => false);
+        await run(after(6_000, ['yes', 'yes']), after(3_000, web));
+        expect(model.giveBackCheck).toHaveBeenCalledTimes(2);
+      });
+
+      it('a search that was asked is never given back, also when the page was quicker', async () => {
+        expect(await run(after(6_000, ['yes', 'yes']), after(11_000, web))).toEqual([true, 6]);
+        expect(model.giveBackCheck).not.toHaveBeenCalled();
+      });
+
+      it('what the slower one used is noted after the verdict, and changes nothing else', async () => {
+        const used = { input_tokens: 70, output_tokens: 7, server_tool_use: { web_search_requests: 1 } };
+        const metered = <T,>(ms: number, value: T, at: number) => (...args: unknown[]) => new Promise<T>((done) => { setTimeout(() => { (args[at] as (u: typeof used) => void)(used); done(value); }, ms); });
+        const notes = () => db.queries.filter((q) => q.query.startsWith('UPDATE football_grid_live_checks SET check_details')).map((q) => JSON.parse(String(q.values[0])));
+        db.replies.push({ match: 'UPDATE football_grid_live_checks lc', reply: () => [{ outcome: 'accepted' }] });
+        expect(await run(metered(6_000, ['yes', 'yes'], 3) as never, metered(5_000, web, 3) as never)).toEqual([true, 6]);
+        expect(notes()).toEqual([expect.objectContaining({ decidedBy: 'sheet', sheet: expect.objectContaining({ input: 70 }), search: expect.objectContaining({ input: 70, searches: 1 }) })]);
+        db.queries.length = 0;
+        expect(await run(metered(9_000, ['yes', 'yes'], 3) as never, metered(3_000, web, 3) as never)).toEqual([true, 7]);
+        expect(notes()).toEqual([expect.objectContaining({ sheet: expect.objectContaining({ input: 70 }) })]);
+        // Nothing came after the verdict: nothing is written again.
+        db.queries.length = 0;
+        expect(await run(metered(3_000, ['yes', 'yes'], 3) as never, metered(3_000, web, 3) as never)).toEqual([true, 3]);
+        expect(notes()).toEqual([]);
+      });
+
+      it('the paid key keeps the old order: the page is stopped, then the web is asked', async () => {
+        Object.assign(config, { ANSWER_CHECKER_URL: undefined });
+        hold(own);
+        model.readEvidence.mockImplementation(((_t: string, _e: string, ms: number) => new Promise((done) => { setTimeout(() => done(ms >= 4_000 ? ['yes', 'yes'] : null), 3_900); })) as never);
+        const began = Date.now();
+        const check = runFootballGridLiveCheck(input('ranked')).then((ok) => [ok, Math.round((Date.now() - began) / 1_000)]);
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(await check).toEqual([true, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('a page read in time decides alone', async () => {
+        expect(await run(after(3_500, ['yes', 'yes']), after(3_000, web))).toEqual([true, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+
+      it('other games: what the model remembers still spares the search', async () => {
+        model.recall.mockResolvedValue(no);
+        expect(await run(after(9_000, ['yes', 'yes']), after(3_000, web), 'unranked')).toEqual([false, 4]);
+        expect(model.search).not.toHaveBeenCalled();
+      });
+    });
+
     it('on the subscription: time for a web search stays free, and a sheet that has too little left is not read', async () => {
       const wait = config.FOOTBALL_GRID_LIVE_CHECK_WAIT_MS;
       Object.assign(config, { ANSWER_CHECKER_URL: 'http://checker.test', FOOTBALL_GRID_LIVE_CHECK_WAIT_MS: 15_000 });
@@ -622,7 +756,6 @@ describe('Tic Tac Toe live check: one move', () => {
       try {
         await expect(runFootballGridLiveCheck(input('ranked'))).resolves.toBe(true);
         expect(model.readEvidence.mock.calls[0]![2]).toBeGreaterThanOrEqual(2_000);
-        expect(model.readEvidence.mock.calls[0]![2]).toBeLessThanOrEqual(4_000);
         expect(model.search.mock.calls[0]![2]).toBeGreaterThan(10_000);
         model.readEvidence.mockClear();
         await expect(runFootballGridLiveCheck({ ...input('ranked'), until: Date.now() + 12_400 })).resolves.toBe(true);

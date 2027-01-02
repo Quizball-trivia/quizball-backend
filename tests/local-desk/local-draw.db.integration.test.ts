@@ -604,6 +604,23 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     await sql`DELETE FROM harness.label_changes WHERE question_id = ${id}`;
   });
 
+  it('the days left and the refill go back out and in again, and touch no table players use', async () => {
+    const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
+    const files = ['20270103180000_country_days_left', '20270103181000_country_refill'];
+    const body = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
+    for (const f of files) { const text = await body(`migrations/${f}.sql`); expect(classifyMigration(text).nonTransactional).toBe(false); expect(text).not.toMatch(/ALTER TABLE public\./); }
+    const columns = async (tx: typeof sql) => (await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'harness' AND (table_name LIKE 'refill_%' OR (table_name = 'local_desk_summaries' AND column_name IN ('days_left', 'low_since')))`)[0]!.n;
+    const all = await columns(sql);
+    await expect(sql.begin(async (t) => {
+      const tx = t as unknown as typeof sql;
+      for (const f of [...files].reverse()) await tx.unsafe((await body(`rollbacks/${f}_rollback.sql`)).replace(/^(BEGIN|COMMIT);$/gm, ''));
+      expect(await columns(tx)).toBe(0);
+      for (const f of files) await tx.unsafe(await body(`migrations/${f}.sql`));
+      expect(await columns(tx)).toBe(all);
+      throw new Error('undone');
+    })).rejects.toThrow('undone');
+  });
+
   it('the migration passes the release runner\'s rules and touches no table players use', async () => {
     const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
     const body = await readFile(new URL('../../supabase/migrations/20261231390300_local_questions_in_four_dailies.sql', import.meta.url), 'utf8');

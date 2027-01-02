@@ -62,11 +62,58 @@ function contentWords(text: string): Set<string> {
   );
 }
 
-/** Extract explicit 4-digit football years (1860-2099) from normalized text. */
+/** Extract explicit 4-digit football years (1860-2099), and the short form of a tournament ("Euro 96"). */
 function yearsOf(text: string): Set<string> {
   const out = new Set<string>();
   for (const m of text.matchAll(/\b(18\d\d|19\d\d|20\d\d)\b/g)) out.add(m[1]!);
+  for (const m of text.matchAll(/\b(?:euro|italia|usa|france|mexico|espana) ?['’]?(\d\d)\b(?![-/\d])/gi)) out.add(`${Number(m[1]) < 60 ? 20 : 19}${m[1]}`);
   return out;
+}
+
+const COUNT_ANSWER =
+  /^(?:\d+|none|never|once|twice|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)(?: (?:times?|goals?))?$/;
+/** Words with a capital letter that name nobody, and those of the competitions themselves. */
+const NOT_A_NAME = new Set(
+  (
+    'which who whom whose what when where how in on at by of for from with after before as the an and only ' +
+    'january february march april may june july august september october november december ' +
+    'uefa fifa afc caf conmebol concacaf fa efl european euro euros europa conference cup cups copa coupe coppa pokal dfb world club champions ' +
+    'championship championships league leagues premier serie bundesliga liga libertadores sudamericana afcon africa nations asian afro gold ' +
+    'super intercontinental ballon or golden boot ball award'
+  ).split(' '),
+);
+
+/** Who a prompt is about: the words with a capital letter besides the competition, by their first six letters. */
+function namesOf(text: string): Set<string> {
+  const out = new Set<string>();
+  const plain = text.replace(/['’]s\b/g, '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+  for (const [name] of plain.matchAll(/\b[A-Z][A-Za-z]+/g)) {
+    const w = name.toLowerCase();
+    if (!NOT_A_NAME.has(w)) out.add(w.slice(0, 6));
+  }
+  return out;
+}
+
+/** The stages of a competition a prompt names. "Round of 16" and "last 16" are one. */
+function stagesOf(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const m of text.toLowerCase().matchAll(/\b(quarter|semi)[- ]?finals?\b|\b(third)[- ]place|\b(?:last|round of)[- ](16|32)\b|\b(final)\b/g)) {
+    out.add((m[1] ?? m[2] ?? m[3] ?? m[4])!);
+  }
+  return out;
+}
+
+/**
+ * True when two alike questions with one answer plainly ask two facts: each names somebody, they have nobody in common
+ * ("two" titles of one club, "two" of another), and the answer is a mere number, or they are about two stages. One
+ * name in common is enough to leave the pair in: the same fact is often told with one name more.
+ */
+function asksAnotherFact(a: string, b: string, normAnswer: string): boolean {
+  const sa = stagesOf(a), sb = stagesOf(b);
+  const otherStage = sa.size > 0 && sb.size > 0 && ![...sa].some((x) => sb.has(x));
+  if (!otherStage && !COUNT_ANSWER.test(normAnswer)) return false;
+  const na = namesOf(a), nb = namesOf(b);
+  return na.size > 0 && nb.size > 0 && ![...na].some((x) => nb.has(x));
 }
 
 /** True when both questions name explicit years and share none (e.g. 2018 final vs 2022 final). */
@@ -92,7 +139,7 @@ function sharesAnswerToken(a: string, b: string): boolean {
   return tokA.some((w) => setB.has(w));
 }
 
-/** Calibrated against the live 15k+ public MCQ bank: 100% precision on sampled borderline hits. */
+/** Calibrated against the live 15k+ public MCQ bank. */
 const SAME_ANSWER_PROMPT_SCORE = 0.45;
 const SAME_ANSWER_MIN_WORDS = 2;
 const NEAR_VERBATIM_PROMPT_SCORE = 0.85;
@@ -173,7 +220,7 @@ function stepIndex(
       const isMatch =
         (sameAnswer(ans, ansJ) && score >= SAME_ANSWER_PROMPT_SCORE) ||
         (cnt >= NEAR_VERBATIM_MIN_WORDS && score >= NEAR_VERBATIM_PROMPT_SCORE && sharesAnswerToken(ans, ansJ));
-      if (isMatch && score > bestScore) {
+      if (isMatch && score > bestScore && !asksAnotherFact(q.prompt, ordered[j]!.prompt, ans)) {
         bestScore = score;
         bestIdx = j;
       }

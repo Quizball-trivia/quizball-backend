@@ -28,7 +28,7 @@ const TROUBLES: Record<string, string> = {
 /** A daily played alone is its game's id with `_daily`. */
 const DAILY = Object.fromEntries(['darts501', 'tenable', 'countdown', 'career_path', 'aproximado', 'minuto', 'shared_player', 'name_chain', 'pistas', 'buscaminas', 'dato_falso']
   .map((id) => [`${id}_daily`, `${GAMES[id]} (daily)`]));
-const GAME_NAMES = { ...GAMES, ...DAILY };
+const GAME_NAMES = { ...GAMES, ...DAILY, name_chain_practice: 'Name Chain (practice)' };
 
 /** `code` in words; a code this list does not know yet stays as it is. */
 const words = (tx: Tx, code: string, map: Record<string, string>) => tx`coalesce(${tx.json(map)}::jsonb ->> (${tx.unsafe(code)}), ${tx.unsafe(code)}, 'Not known')`;
@@ -36,7 +36,7 @@ const since = (tx: Tx, days: number) => dayStart(tx, addDays(georgiaToday(), 1 -
 
 /** The events of real visitors: no robots, no team. */
 const seen = (tx: Tx, ctx: Ctx, days: number) => tx`
-  SELECT e.distinct_id AS who, e.ts, e.os, e.browser, e.device_type AS device, e.props->>'game' AS game, e.props->>'phase' AS phase, e.props->>'shown' AS shown,
+  SELECT e.distinct_id AS who, e.ts, e.os, e.browser, e.device_type AS device, e.props->>'game' AS game, e.props->>'phase' AS phase, e.props->>'drew' = 'true' AS drew, e.props->>'shown' AS shown,
          e.props->>'reason' AS reason, e.props->>'card' AS card, e.props->>'earlier' = 'true' AS earlier, nullif(e.props->>'in_app', 'no') AS in_app
     FROM analytics.events e LEFT JOIN users u ON u.id = e.user_id
    WHERE e.event = 'graphics_view' AND e.ts >= ${since(tx, days)} AND e.props->>'game' IS NOT NULL
@@ -44,15 +44,19 @@ const seen = (tx: Tx, ctx: Ctx, days: number) => tx`
      AND (u.id IS NULL OR (${realIdentity(tx, 'u', ctx)}))`;
 
 /** What a row of `outcomes` stands for, beside the player. */
-const PER = { game: 'game', device: 'game, device, os, browser, in_app', day: "(ts AT TIME ZONE 'Asia/Tbilisi')::date" } as const;
+const PER = { game: 'game', device: 'device, os, browser, in_app', day: "(ts AT TIME ZONE 'Asia/Tbilisi')::date" } as const;
 
-/** One row per player and `per`: how it went, the worst that happened first. 3D that never drew and then gave way to 2D was never seen. */
+/**
+ * One row per player and `per`: how it went, the worst of it first. A player counts as `none` where at least one game
+ * never showed its 3D (judged game by game: another one that did does not make up for it).
+ */
 const outcomes = (tx: Tx, ctx: Ctx, days: number, per: keyof typeof PER) => tx`
-  SELECT who, ${tx.unsafe(per === 'day' ? `${PER.day} AS day` : PER[per])},
-         CASE WHEN bool_or(shown = '2d' AND phase = 'change') AND bool_or(shown = '3d') THEN 'dropped' WHEN bool_or(shown = '2d') THEN 'flat'
-              WHEN bool_or(shown = '3d') THEN 'drawn' ELSE 'none' END AS went
-    FROM (${seen(tx, ctx, days)}) s
-   GROUP BY who, ${tx.unsafe(PER[per])}`;
+  SELECT who, ${tx.unsafe(per === 'day' ? 'day' : PER[per])},
+         CASE WHEN bool_or(fell) THEN 'dropped' WHEN bool_or(flat) THEN 'flat' WHEN bool_or(NOT drew) THEN 'none' ELSE 'drawn' END AS went
+    FROM (SELECT who, game, ${tx.unsafe(per === 'game' ? '' : per === 'day' ? `${PER.day} AS day,` : `${PER.device},`)}
+                 bool_or(shown = '2d' AND drew) AS fell, bool_or(shown = '2d') AS flat, bool_or(shown = '3d') AS drew
+            FROM (${seen(tx, ctx, days)}) s GROUP BY who, game${tx.unsafe(per === 'game' ? '' : `, ${PER[per]}`)}) g
+   GROUP BY who, ${tx.unsafe(per === 'day' ? 'day' : PER[per])}`;
 
 const COUNTS = `count(*)::int AS "Players",
   count(*) FILTER (WHERE went = 'drawn')::int AS "3D",
@@ -91,7 +95,7 @@ export const graphicsTiles: TileDef[] = [
   },
   {
     id: 'graphics-devices',
-    note: `${WINDOW.slice(0, -1)} and device.`,
+    note: 'Last 7 days = today and the 6 Georgia days before it. Website only. A player counts once per device and browser, by the worst that happened on it.',
     async run(tx, ctx) {
       if (!(await stored(tx))) return [];
       return tx`
@@ -123,7 +127,7 @@ export const graphicsTiles: TileDef[] = [
                count(DISTINCT who) FILTER (WHERE device = 'Mobile')::int AS "Phones", count(DISTINCT who) FILTER (WHERE device IS DISTINCT FROM 'Mobile')::int AS "Others",
                count(DISTINCT who)::int AS "Players"
           FROM (${seen(tx, ctx, 7)}) s
-         WHERE reason IN ('slow_load', 'left_early', 'context_lost', 'quality_changed') OR (phase = 'change' AND shown = '2d')
+         WHERE reason IN ('slow_load', 'left_early', 'context_lost', 'quality_changed') OR (shown = '2d' AND NOT earlier AND reason IN ('crawl', 'crash', 'context_lost'))
          GROUP BY 1, 2 ORDER BY 5 DESC, 1, 2`;
     },
   },

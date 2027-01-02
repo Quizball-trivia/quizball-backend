@@ -44,7 +44,7 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     const add = (who: string, on: typeof phone, props: Record<string, string | boolean>, user: string | null = null, daysAgo = 0) => sql`
       INSERT INTO analytics.events (ts, event, distinct_id, user_id, browser, os, device_type, props)
       VALUES (now() - make_interval(days => ${daysAgo}, secs => ${100 - (second += 1)}), 'graphics_view', ${who}, ${user}, ${on.browser}, ${on.os}, ${on.device},
-              ${sql.json({ phase: 'start', shown: '3d', reason: 'ok', card: 'adreno', earlier: false, in_app: 'no', ...props })})`;
+              ${sql.json({ phase: 'start', shown: '3d', reason: 'ok', drew: props.shown === undefined || props.shown === '3d', card: 'adreno', earlier: false, in_app: 'no', ...props })})`;
     await add('fine', phone, { game: 'auction' });
     await add('fine', phone, { game: 'auction' });
     await add('fine', phone, { game: 'zone_match' });
@@ -52,7 +52,7 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     await add('lower', phone, { game: 'zone_match', phase: 'change', reason: 'quality_changed' });
     // Crawls in Kick Off, and its next game opens flat because of it.
     await add('slow', phone, { game: 'zone_match' });
-    await add('slow', phone, { game: 'zone_match', phase: 'change', shown: '2d', reason: 'crawl' });
+    await add('slow', phone, { game: 'zone_match', phase: 'change', shown: '2d', reason: 'crawl', drew: true });
     await add('slow', phone, { game: 'auction', shown: '2d', reason: 'crawl', earlier: true });
     await add('creator', laptop, { game: 'auction', shown: '2d', reason: 'software', card: 'software' });
     // 3D that never drew before it gave way; a player with a phone and a laptop.
@@ -60,6 +60,8 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     await add('late', phone, { game: 'sky_shot', phase: 'change', shown: '2d', reason: 'crash' });
     await add('both', phone, { game: 'pistas_daily', shown: '2d', reason: 'refused' });
     await add('both', laptop, { game: 'pistas_daily' });
+    // Gave way on the phone without ever drawing, fine on the laptop: nobody saw 3D turn into 2D.
+    await add('late', laptop, { game: 'sky_shot' });
     await add('insta', phone, { game: 'auction', shown: 'waiting', reason: 'slow_load', in_app: 'instagram' });
     // Never counted: the team, a robot, too long ago.
     await add('team', laptop, { game: 'auction', shown: '2d', reason: 'refused' }, staff);
@@ -85,8 +87,8 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
 
   it('per device and browser', async () => {
     expect(await tile('graphics-devices')).toEqual([
-      { Device: 'Mobile', System: 'Android', Browser: 'Chrome', ...row(7, 3, 3, 1, 0, 57.1) },
-      { Device: 'Desktop', System: 'Windows', Browser: 'Chrome', ...row(2, 1, 1, 0, 0, 50) },
+      { Device: 'Mobile', System: 'Android', Browser: 'Chrome', ...row(5, 2, 2, 1, 0, 60) },
+      { Device: 'Desktop', System: 'Windows', Browser: 'Chrome', ...row(3, 2, 1, 0, 0, 33.3) },
       { Device: 'Mobile', System: 'Android', Browser: 'Chrome inside instagram', ...row(1, 0, 0, 0, 1, 100) },
     ]);
   });

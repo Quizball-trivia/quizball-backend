@@ -65,6 +65,21 @@ describe('what a player typed in the show is kept', () => {
     expect(record.mock.lastCall?.[0]).toMatchObject({ verdict: 'unknown', text: 'Pim Farran' });
   });
 
+  it('a refusal that asks for a club’s full name has the same lock and is kept like any other', async () => {
+    show('sky_shot', { kind: 'club', answers: [{ n: { en: 'Tarnby United' }, t: 1 }] });
+    check.said = { fits: false, ask: 'full_name' };
+    redis.eval.mockResolvedValueOnce([-3, 1000]);
+    expect(await say('Kelm')).toEqual({ accepted: false, reason: 'wrong', lock_ms: 1000, ask: 'full_name' });
+    expect(record.mock.lastCall?.[0]).toMatchObject({ verdict: 'miss', text: 'Kelm' });
+    check.said = 'which';
+    expect(await say('Ostrane')).toEqual({ accepted: false, reason: 'unsure', lock_ms: 0, ask: 'full_name' });
+    expect(record.mock.lastCall?.[0]).toMatchObject({ verdict: 'unknown', text: 'Ostrane' });
+    // The question closed meanwhile, or the player is locked: nothing is asked.
+    check.said = { fits: false, ask: 'full_name' };
+    redis.eval.mockResolvedValueOnce([-2, 400]);
+    expect(await say('Selby')).toEqual({ accepted: false, reason: 'locked', lock_ms: 400 });
+  });
+
   it('an answer that is checked later is put in line, not refused; a typo of a listed one still counts at once', async () => {
     show('sky_shot', { people: true, answers: [{ n: { en: 'Tomas Varnik' }, t: 1 }] });
     check.said = 'later';

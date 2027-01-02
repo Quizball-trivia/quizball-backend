@@ -86,7 +86,7 @@ export interface SkyShotDeps {
   /** The longest a player waits for one verdict (their clock stands still meanwhile). */
   judgeWaitMs: () => number;
   /** The verdict on an answer the stored list does not know; null when nobody could judge it, 'later' when it is looked up in the background. */
-  judge: (prompt: rules.SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions) => Promise<rules.Verdict | null | 'later'>;
+  judge: (prompt: rules.SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions) => Promise<rules.Verdict | null | 'later' | 'which'>;
   /** Puts an answer in line for the background check (sky-shot.lookups.ts). */
   lookUp?: (lookup: Lookup) => Promise<void>;
   /** Whether this server runs the live check at all (a model key). Without it a typo of a listed answer counts, as before. */
@@ -192,7 +192,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
       const off = checked === null && !!deps.checking && !deps.checking();
       const near = off ? matcher?.find(text) ?? null : null;
       const settled = !off ? checked : near !== null ? { fits: true as const, answer: near, name: '', tier: 0 } : prompt?.open ? null : { fits: false as const };
-      const found = settled !== null && settled !== 'later' && settled.fits;
+      const found = settled !== null && settled !== 'later' && settled !== 'which' && settled.fits;
       // Typed again: only a "right" is told now. A "wrong" reaches the run by itself, without blocking the box.
       let verdict = held.again && !found ? 'later' : settled;
       // In line before the run says it waits: a server that stops in between leaves a lookup nobody needs, never a player
@@ -215,7 +215,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
         // Judged as of the moment it was typed, against the clock as it was then (the hold's time taken off again).
         const released = rules.release(s);
         // Found out while it was typed again: the first time counts, it had more time left.
-        const out = held.again && verdict && verdict !== 'later'
+        const out = held.again && verdict && verdict !== 'later' && verdict !== 'which'
           ? { state: rules.confirm(released, s.r, answerKey(text), current, verdict), result: 'ok' as const }
           : rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
         said = { prompt: current, result: out.result, locale: s.lc };

@@ -10,6 +10,7 @@ import { currentFootballerNames, identityOf, namesPending, namesSomeoneElseThan 
 import { normalizeAnswer } from '../pistas/pistas.normalize.js';
 import { answerKey, looksLike, misspells, type Matcher } from './sky-shot.match.js';
 import { isPeople, type SkyShotPrompt, type Verdict } from './sky-shot.rules.js';
+import { asksWhichClub } from './sky-shot.which-club.js';
 
 /**
  * The Sky Shot judge. The stored list of a question answers at once; a typed answer it does not know (a spelling in
@@ -223,9 +224,19 @@ async function leftOpen(prompt: SkyShotPrompt, key: string, deps: JudgeDeps): Pr
 /**
  * The daily game's verdict while the player waits: the stored one, or what the model knows. 'later': a search has to
  * settle it, or the model was too slow; the player goes on. Null: nobody can (it was searched already, or no check is
- * left for this answer).
+ * left for this answer). 'which': the same, and it is only a part of several clubs' names.
  */
-export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps = live): Promise<Verdict | null | 'later'> {
+export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps = live): Promise<Verdict | null | 'later' | 'which'> {
+  const said = await verdictNow(prompt, matcher, typed, opts, deps);
+  if (said === 'later' || said?.fits || !asksWhichClub(prompt.kind, typed)) return said;
+  // Only after a verdict that stands, and never in its place: it is stored, counted and read again like any other.
+  const key = answerKey(typed);
+  const stands = await within((deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key)).catch(() => null), MIN_WAIT_MS);
+  if (!stands || stands.fits || isDoubt(prompt, stands) || !asksWhichClub(prompt.kind, typed, stands.name)) return said;
+  return said ? { ...said, ask: 'full_name' } : 'which';
+}
+
+async function verdictNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {
   const started = Date.now();
   const key = answerKey(typed);
   if (!key) return { fits: false };

@@ -1013,7 +1013,7 @@ export async function wlAcceptAnswer(input: {
   bot?: boolean;
 }): Promise<
   | { accepted: true; correct: boolean; points: number; elapsedMs: number; carry?: number; answer_id?: string; correct_id?: string; sky?: { name: Record<string, string>; tier: number } }
-  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'later' | 'locked'; lock_ms?: number }
+  | { accepted: false; reason: 'closed' | 'not_participant' | 'duplicate' | 'unknown_attempt' | 'wrong' | 'unsure' | 'later' | 'locked'; lock_ms?: number; ask?: 'full_name' }
 > {
   const runKey = `${input.tournamentId}:${input.attemptId}`;
   // Cache only the live shape: window stamps are immutable, and closure is
@@ -1311,6 +1311,8 @@ async function acceptSkyShot(
     if (code === -2) return { accepted: false, reason: 'locked', lock_ms: Number(out[1]) || WL_SKY_WRONG_LOCK_MS };
     return refused(miss, Number(out[1]) || 0);
   };
+  /** As in the daily game: the same refusal, with the words that ask for the full name. */
+  const asking = (out: AcceptResult): AcceptResult => (!out.accepted && (out.reason === 'wrong' || out.reason === 'unsure') ? { ...out, ask: 'full_name' } : out);
   const listed = (index: number) => ({ answer: String(index), points: wlSkyTierPoints(question.prompt.answers[index]?.tier ?? 0) });
 
   const question = wlSkyQuestion(input.questionId, input.prompt, evaluation);
@@ -1326,7 +1328,7 @@ async function acceptSkyShot(
     const until = deadline + WL_SKY_CLOSE_MS;
     if (checked === 'closed') return { accepted: false, reason: 'closed' };
     if (checked === 'busy') return { accepted: false, reason: 'locked', lock_ms: 500 };
-    if (checked === 'later' || checked === 'off' || checked === 'unsure' || checked === 'spent') {
+    if (checked === 'later' || checked === 'off' || checked === 'unsure' || checked === 'which' || checked === 'spent') {
       // Nobody could tell: a typo of a listed answer still counts, and nothing else is called wrong for it.
       const near = question.matcher.find(typed);
       if (near !== null) return admit(listed(near), 'wrong', until);
@@ -1335,14 +1337,15 @@ async function acceptSkyShot(
         return { accepted: false, reason: 'later', lock_ms: 0 };
       }
       // As in the daily game a doubt costs nothing; guesses past a player's checks do, or a script could try every name.
-      if (checked === 'unsure') {
+      if (checked === 'unsure' || checked === 'which') {
         const prior = priorResult(await redis.hGet(aKey, input.userId).catch(() => null));
         if (prior) return prior;
-        return refused('unsure', 0, false);
+        const out = await refused('unsure', 0, false);
+        return checked === 'which' ? asking(out) : out;
       }
       return admit(null, checked === 'off' && !question.prompt.open ? 'wrong' : 'unsure', until);
     }
-    if (!checked.fits) return admit(null, 'wrong', until);
+    if (!checked.fits) { const out = await admit(null, 'wrong', until); return checked.ask ? asking(out) : out; }
     return admit(checked.answer !== null ? listed(checked.answer) : { answer: wlSkyJudgedAnswer(checked.name, checked.tier), points: wlSkyTierPoints(checked.tier) }, 'wrong', until);
   });
 }

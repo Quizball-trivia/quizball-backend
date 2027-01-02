@@ -19,6 +19,10 @@ export interface TeamNames {
   /** The teams with this word in their own name (no spaces, as in `near`). */
   withWord?(word: string): Array<{ eid: string; fame: number }>;
   fame?(eid: string): number;
+  /** All of a name some team goes by that is at least so well known, not one word of a longer one. */
+  whole?(text: string, leastFame: number): boolean;
+  /** Every team at least so well known that has these whole words in its own name (in Georgian letters, which no own name has, in an alias). */
+  sharing?(text: string, leastFame: number): readonly string[];
 }
 
 const words = (list: string): string[] => normalizeAnswer(list).split(' ');
@@ -45,6 +49,9 @@ const INITIALS = /(?<!\p{L})\p{L}(?: \p{L}(?!\p{L}))+/gu;
 export const teamWords = (name: string, articles = false): string[] => normalizeAnswer(name).replace(INITIALS, (letters) => letters.replace(/ /g, '')).replace(CLUB_OF, '').split(' ')
   .filter((word) => word && (!EMPTY.has(word) || (articles && PARTICLES.has(word))))
   .map((word) => (/^[ა-ჰ]{4,}$/u.test(word) ? word.replace(/ი$/u, '') : word));
+
+/** How many words people say of a name: "1. FC Oddmere" and "S.L. Oddmere" are one. */
+export const spokenWords = (name: string): number => { const all = teamWords(name); return all.filter((word) => word.replace(/\P{L}/gu, '').length >= 3).length || all.length; };
 
 /** Without spaces. An alias keeps its article: "La Dalvia" is one club, "Dalvia" another. */
 export const nameKey = (name: string): string => teamWords(name).join('');
@@ -83,6 +90,9 @@ let current: readonly TeamNames[] = [];
 
 /** The clubs and the national teams of the newest release loaded in this process; none before the first load. */
 export const currentTeamNames = (): readonly TeamNames[] => current;
+
+/** The clubs alone; null while they are not loaded. */
+export const clubNames = (): TeamNames | null => installed.get('club')?.names ?? null;
 
 /** The text is a country, or a registered name or alias of a club or national team, however little known. Null while the clubs are not loaded: nobody can tell. */
 export function isTeamName(text: string): boolean | null {

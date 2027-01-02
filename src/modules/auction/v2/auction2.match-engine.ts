@@ -620,17 +620,22 @@ function scoreGrid(pair: Pair): Float64Array {
   // heap inside this loop: 100 ms of work became stops of a second.
   let grid = new Float64Array(GRID * GRID), next = new Float64Array(GRID * GRID);
   grid[0] = 1;
+  // Goals a minute for each side, by its lead.
+  const forHome = [0, 0, 0, 0, 0], forAway = [0, 0, 0, 0, 0];
   // Three to nine minutes are added over the two halves: six on average.
   for (let clock = 1; clock <= 96; clock++) {
     const minute = Math.min(clock, 90);
-    const chance = [-2, -1, 0, 1, 2].map((lead) => [rateAt(pair, 0, lead, minute) * pair.worth![0], rateAt(pair, 1, -lead, minute) * pair.worth![1]]);
+    for (let lead = -2; lead <= 2; lead++) {
+      forHome[lead + 2] = rateAt(pair, 0, lead, minute) * pair.worth![0];
+      forAway[lead + 2] = rateAt(pair, 1, -lead, minute) * pair.worth![1];
+    }
     next.fill(0);
     for (let h = 0; h < GRID; h++) {
       for (let a = 0; a < GRID; a++) {
         const here = grid[h * GRID + a];
         if (here === 0) continue;
-        const [home, away] = chance[Math.max(-2, Math.min(2, h - a)) + 2];
-        const up = h < GRID - 1 ? home : 0, across = a < GRID - 1 ? away : 0;
+        const lead = Math.max(-2, Math.min(2, h - a)) + 2;
+        const up = h < GRID - 1 ? forHome[lead] : 0, across = a < GRID - 1 ? forAway[lead] : 0;
         next[h * GRID + a] += here * (1 - up - across);
         if (up > 0) next[(h + 1) * GRID + a] += here * up;
         if (across > 0) next[h * GRID + a + 1] += here * across;
@@ -661,8 +666,17 @@ const NO_REDS: readonly Auction2EngineRed[] = [];
  * asking who shot. Prepared once a pairing; only a match with a sending-off is walked through minute by minute.
  */
 export function quickMatches(home: Auction2Side, away: Auction2Side): (draw: () => number) => [home: number, away: number, reds: readonly Auction2EngineRed[]] {
+  const full = valued(home, away);
   let sum = 0;
-  const upTo = scoreGrid(valued(home, away)).map((chance) => (sum += chance));
+  const upTo = scoreGrid(full).map((chance) => (sum += chance));
+  // The two sides as they stand after sendings-off, by who is gone (-1: nobody). One match in ten asks, mostly for the same few.
+  const left = new Map<string, Pair>();
+  const remaining = (homeOff: number, awayOff: number): Pair => {
+    const key = `${homeOff}|${awayOff}`;
+    let pair = left.get(key);
+    if (!pair) left.set(key, pair = valued(homeOff < 0 ? home : without(home, homeOff), awayOff < 0 ? away : without(away, awayOff)));
+    return pair;
+  };
   return (draw) => {
     const reds = [redOf(home, draw), redOf(away, draw)] as const;
     if (!reds[0] && !reds[1]) {
@@ -673,14 +687,14 @@ export function quickMatches(home: Auction2Side, away: Auction2Side): (draw: () 
     }
     const goals: [number, number] = [0, 0];
     const off: [boolean, boolean] = [false, false];
-    let pair = valued(home, away);
+    let pair = full;
     for (let clock = 1; clock <= 96; clock++) {
       const minute = Math.min(clock, 90);
       for (const index of [0, 1] as const) {
         const red = reds[index];
         if (!red || off[index] || minute < red.minute) continue;
         off[index] = true;
-        pair = valued(off[0] ? without(home, reds[0]!.index) : home, off[1] ? without(away, reds[1]!.index) : away);
+        pair = remaining(off[0] ? reds[0]!.index : -1, off[1] ? reds[1]!.index : -1);
       }
       const lead = goals[0] - goals[1];
       const homeGoal = rateAt(pair, 0, lead, minute) * pair.worth![0], roll = draw();

@@ -348,10 +348,24 @@ function playFixture(input: {
 
 
 /** Every squad as the chance engine reads it, and the meetings already prepared for the title chances. */
-interface EngineSquads { sides: ReadonlyMap<string, Auction2Side>; quick: Map<string, ReturnType<typeof quickMatches>> }
+interface EngineSquads {
+  sides: ReadonlyMap<string, Auction2Side>;
+  quick: Map<string, ReturnType<typeof quickMatches>>;
+  /** The same squads with one of them, by seat, playing as an academy eleven: for the ties of a manager who quit. */
+  academy: Map<string, EngineSquads>;
+}
 
-function engineSquads(seats: readonly AuctionPlayer[], academySeatId?: string): EngineSquads {
-  return { sides: new Map(seats.map((seat) => [seat.seatId, engineSide(seat, { academy: seat.seatId === academySeatId })])), quick: new Map() };
+const engineSquads = (seats: readonly AuctionPlayer[]): EngineSquads => (
+  { sides: new Map(seats.map((seat) => [seat.seatId, engineSide(seat)])), quick: new Map(), academy: new Map() }
+);
+
+function withAcademy(engine: EngineSquads, seat: AuctionPlayer): EngineSquads {
+  let squads = engine.academy.get(seat.seatId);
+  if (!squads) {
+    squads = { sides: new Map(engine.sides).set(seat.seatId, engineSide(seat, { academy: true })), quick: new Map(), academy: new Map() };
+    engine.academy.set(seat.seatId, squads);
+  }
+  return squads;
 }
 
 /**
@@ -583,10 +597,10 @@ export function playTournament(
         if (seatId === walkover) continue;
         const lines = AUCTION2_ACADEMY_RATING;
         tieStrengths.set(seatId, { ...strengths.get(seatId)!, gk: lines, def: lines, mid: lines, att: lines, overall: lines });
-        if (tieEngine) tieEngine = engineSquads(seats, seatId);
+        if (engine) tieEngine = withAcademy(engine, bySeat.get(seatId)!);
       }
     }
-    const play = (tieSeed: string, help?: number) => playFixture({
+    const play = (tieSeed: string, help?: number, told = true) => playFixture({
       seed: tieSeed,
       fixtureId,
       stage,
@@ -595,18 +609,22 @@ export function playTournament(
       away: bySeat.get(awayId)!,
       strengths: tieStrengths,
       hot,
-      computeOdds: options?.computeOdds,
-      computeStory: options?.computeStory,
+      computeOdds: told ? options?.computeOdds : false,
+      computeStory: told ? options?.computeStory : false,
       scoreOnly: options?.scoreOnly,
       engine: tieEngine,
       halfTime: options?.halfTime,
       goesOn,
       ...(walkover && help ? { help: { seatId: walkover, by: help } } : {}),
     });
-    let tie = play(seed);
+    const tie = play(seed);
+    if (!walkover || tie.winnerSeatId === walkover) return tie;
     // (Far behind at the break against someone who quit, he is helped back into it a little more every time.)
-    for (let replay = 1; walkover && tie.winnerSeatId !== walkover && replay <= 500; replay++) tie = play(`${seed}|replay-${replay}`, goesOn ? replay * 0.01 : undefined);
-    return tie;
+    const again = (replay: number, told?: boolean) => play(`${seed}|replay-${replay}`, goesOn ? replay * 0.01 : undefined, told);
+    // Only who wins is asked of a replay; the one that stands is then told in full, from the same seed.
+    let replay = 1;
+    while (replay < 500 && again(replay, false).winnerSeatId !== walkover) replay++;
+    return again(replay);
   };
   const { afterBreak } = options ?? {};
 

@@ -465,13 +465,15 @@ export async function pairsWrongNow(tx: Db, rows: ReadonlyArray<{ day: string; c
   }))));
   const careerOf = withoutNamesakes(await careers(tx, version, [...new Set(shown.map((x) => x.man.id))]), people, lists);
   const out = new Map<string, string[]>();
+  const factKeys = new Map<string, string>();
   for (const { day, pair, man, club } of shown) {
     const career = careerOf.get(man.id);
     if (career && mentions(career, club.names)) continue;
     if (!career?.whole || !rulesOut(career, club.refs)) { unseen.add(pair); continue; }
+    factKeys.set(day, JSON.stringify([man.id, club.key]));
     out.set(day, [...(out.get(day) ?? []), `${man.name} is shown for ${club.label.en}, which the career page rules out`]);
   }
-  return { wrong: out, unseen: unseen.size };
+  return { wrong: out, factKeys, unseen: unseen.size };
 }
 
 export const SHARED_PLAYER: DayMaker = {

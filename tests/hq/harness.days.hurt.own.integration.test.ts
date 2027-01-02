@@ -53,6 +53,7 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
     await db.sql`DELETE FROM name_chain_days WHERE day = '2027-02-01'`;
     await db.sql`INSERT INTO name_chain_days (day, number, content_version, chain) VALUES ('2027-02-01', 1, 1, ${db.sql.json({ release: RELEASE, seed: 1 })})`;
     for (const key of ['hurt.auto', 'hurt.darts501', 'days.pistas.store']) await switchTo(key, true);
+    await switchTo('hurt.same_fact', false);
     await switchTo('hurt.most', 25);
     await switchTo('hurt.pistas_orders', 3);
   });
@@ -380,6 +381,24 @@ describe.skipIf(!url)('stored Who Am I? and Darts 501 days with an old mistake, 
   const lookedAt = (at: Date, games = ALL_GAMES) => db.sql`INSERT INTO harness.policies AS p (key, value, note) VALUES ('hurt.looks', ${db.sql.json(Object.fromEntries(games.map((g) => [g, { at: at.toISOString(), days: 1, failed: '' }])))}, 'test') ON CONFLICT (key) DO UPDATE SET value = p.value || excluded.value`;
   const wrongDays = (game: string, from: string, n: number, over: object = {}) => db.sql`INSERT INTO harness.hurt_days ${db.sql(Array.from({ length: n }, (_, i) => ({ game, day: add(from, i), version: 1, what: ['invented'], ...over })) as never[])}`;
   const askedFor = async () => (await db.sql<Array<{ game: string; day: string }>>`SELECT game, day::text AS day FROM harness.hurt_days WHERE state = 'asked' ORDER BY day, game`).map((r) => `${r.game} ${r.day}`);
+
+  it.each(['one', 'different', 'many', 'unknown', 'share', 'off'])('uses the single fact limit only with safe coverage (%s)', async (mode) => {
+    await lookedAt(NIGHT);
+    await switchTo('hurt.same_fact', mode !== 'off');
+    await db.sql`UPDATE harness.policies SET value=jsonb_set(value,'{pistas,days}',${mode === 'share' ? '19' : '20'}::jsonb) WHERE key='hurt.looks'`;
+    await wrongDays('pistas','2027-03-12',5, { fact_key: mode === 'unknown' ? null : 'shared' });
+    if (mode === 'different') await db.sql`UPDATE harness.hurt_days SET fact_key='another' WHERE day='2027-03-12'`;
+    if (mode === 'many') await db.sql`UPDATE harness.hurt_days SET fact_key=day::text`;
+    await hurtDays.runDue(NIGHT);
+    const n = mode === 'one' ? 5 : mode === 'different' || mode === 'off' ? 3 : 0;
+    expect(await askedFor()).toHaveLength(n);
+    if (n === 0) expect((await hurtDays.board(NIGHT)).stopped).toBeTruthy();
+    if (mode === 'one') {
+      await switchTo('hurt.same_fact', false);
+      await work(NIGHT);
+      expect(await askedFor()).toHaveLength(2);
+    }
+  });
 
   it('asks the same night for every day of the next ten, and for three later ones a day', async () => {
     await lookedAt(NIGHT);

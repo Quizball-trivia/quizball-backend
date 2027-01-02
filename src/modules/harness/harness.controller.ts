@@ -361,6 +361,9 @@ export const harnessController = {
   async playerReports(req: Request, res: Response): Promise<void> {
     res.json(await playerReports.list(req.validated.query as ReportsQuery));
   },
+  async playerReportFinderPreview(req: Request, res: Response): Promise<void> {
+    res.json(await playerReports.finderPreview(req.user?.id));
+  },
   async playerReportFine(req: Request, res: Response): Promise<void> {
     res.json(await playerReports.fine(req.validated.body as CloseReport, req.user?.id));
   },

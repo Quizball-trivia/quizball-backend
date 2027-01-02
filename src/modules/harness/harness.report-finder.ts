@@ -52,3 +52,27 @@ export async function findDraftPicks(tx: Db): Promise<number> {
   }
   return moved;
 }
+
+/** One line of the preview: what the finder would do with one open complaint of a Draft match report. No word of a player. */
+export interface FinderLine { item: string; at: string; complaint: string; class: string; would: 'move' | 'no name' | 'no pick named' | 'not fact'; pick: string | null }
+
+/**
+ * What findDraftPicks would do with the open complaints of Draft match reports of the last `days` days, one line each, and
+ * nothing written. The pick is shown by its footballer as the match has him (our own content), never the name the player
+ * wrote.
+ */
+export async function previewDraftPicks(tx: Db, days = 30): Promise<FinderLine[]> {
+  const rows = await tx<Array<{ complaint: string; class: string; name: string | null; item_id: string; at: Date; state: unknown }>>`
+    SELECT c.id::text AS complaint, c.class, c.name, i.item_id, i.last_at AS at, m.state
+      FROM harness.report_items i JOIN harness.report_complaints c ON c.game = i.game AND c.shelf = i.shelf AND c.item_id = i.item_id
+      LEFT JOIN room_matches m ON m.id = CASE WHEN i.item_id ~ '^room:[0-9a-f-]{36}$' THEN substring(i.item_id FROM 6)::uuid END AND m.game = 'draft' AND m.status = 'completed'
+     WHERE i.game = 'draft' AND i.shelf = ${NO_ITEM} AND c.closed_at IS NULL AND i.last_at > now() - make_interval(days => ${days})
+     ORDER BY i.last_at DESC, c.id LIMIT 500`;
+  return rows.map((r) => {
+    const line = { item: r.item_id, at: r.at.toISOString(), complaint: r.complaint, class: r.class, pick: null as string | null };
+    if (r.class !== 'fact_or_question_wrong') return { ...line, would: 'not fact' as const };
+    if (!r.name?.trim()) return { ...line, would: 'no name' as const };
+    const pick = namedPick(draftPicks(r.state), r.name);
+    return pick ? { ...line, would: 'move' as const, pick: `${pick.name} (${pick.id})` } : { ...line, would: 'no pick named' as const };
+  });
+}

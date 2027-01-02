@@ -20,7 +20,7 @@ import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { BY_RULE, PARKED, ruleStep } from './harness.report-rules.js';
-import { findDraftPicks } from './harness.report-finder.js';
+import { findDraftPicks, previewDraftPicks } from './harness.report-finder.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
@@ -648,6 +648,12 @@ export const playerReports = {
         FROM (SELECT * FROM game_reports WHERE kind = 'answer_right' AND read_at IS NULL AND typed IS NOT NULL ${only} ORDER BY created_at LIMIT ${BATCH}) r
        GROUP BY game, coalesce(item_id, context), CASE WHEN item_id IS NULL THEN round END, CASE WHEN item_id IS NULL THEN subject END, lower(typed) ORDER BY players DESC, at LIMIT ${limit}`;
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
+  },
+
+  /** What the Draft finder would do, nothing written, for a person who looks before it is switched on. */
+  async finderPreview(userId: string | null | undefined) {
+    await hqService.actingMember(userId);
+    return { lines: await previewDraftPicks(sql) };
   },
 
   async answersRead(ids: readonly string[]): Promise<{ read: number }> {

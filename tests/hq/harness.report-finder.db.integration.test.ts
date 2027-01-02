@@ -12,7 +12,7 @@ vi.mock('../../src/db/index.js', async (original) => ({ ...(await original<objec
 const url = process.env.DAILY_MAKERS_TEST_DATABASE_URL;
 if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:5432\/quizball_room_test_[a-z0-9_]+$/.test(url)) throw new Error('Isolated local room test database required');
 
-const { findDraftPicks, namedPick } = await import('../../src/modules/harness/harness.report-finder.js');
+const { findDraftPicks, namedPick, previewDraftPicks } = await import('../../src/modules/harness/harness.report-finder.js');
 
 describe('finding the item in a match', () => {
   it('names one pick only when exactly one footballer of the match has that name', () => {
@@ -72,6 +72,17 @@ describe.skipIf(!url)('the Draft finder on real Postgres', { timeout: 60_000 }, 
     const old = await rowOf('none', item);
     expect(old).toMatchObject({ state: 'fine', decided_by: 'rule:moved-to-pick' });
     expect(old!.said).toMatch(/^Moved to the pick it names: Tavo Voss\. .*not judged$/);
+  });
+
+  it('previews what it would do, one line per open complaint, with no word of a player and nothing written', async () => {
+    await complain('fact_or_question_wrong', 'tavo voss');
+    await complain('fact_or_question_wrong', 'Nobody Here');
+    await complain('picture_or_name', 'Tavo Voss');
+    const lines = await db.sql.begin((tx) => previewDraftPicks(tx as never));
+    expect(lines.map((l) => [l.class, l.would, l.pick])).toEqual(expect.arrayContaining([
+      ['fact_or_question_wrong', 'move', 'Tavo Voss (p1)'], ['fact_or_question_wrong', 'no pick named', null], ['picture_or_name', 'not fact', null]]));
+    expect(JSON.stringify(lines)).not.toContain('Nobody Here');
+    expect((await db.sql`SELECT shelf FROM harness.report_complaints WHERE game = 'draft'`).map((r) => r.shelf)).toEqual(['none', 'none', 'none']);
   });
 
   it('leaves what names nobody of the match, a picture, or a switch that is off; and keeps the match row while something of it is open', async () => {

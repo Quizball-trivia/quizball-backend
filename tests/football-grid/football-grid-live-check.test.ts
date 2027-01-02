@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Reply = (query: string, values: unknown[]) => unknown[];
 const db = vi.hoisted(() => ({ replies: [] as Array<{ match: string; reply: Reply }>, queries: [] as Array<{ query: string; values: unknown[] }> }));
-const model = vi.hoisted(() => ({ recall: vi.fn(), search: vi.fn(), readEvidence: vi.fn(), takeCheck: vi.fn() }));
+const model = vi.hoisted(() => ({ recall: vi.fn(), search: vi.fn(), readEvidence: vi.fn(), takeCheck: vi.fn(), giveBackCheck: vi.fn() }));
 
 vi.mock('../../src/db/index.js', () => {
   const sql = (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -21,7 +21,7 @@ vi.mock('../../src/modules/open-answers/open-answers.check.js', () => ({
   search: model.search,
   readEvidence: model.readEvidence,
 }));
-vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck }));
+vi.mock('../../src/modules/open-answers/open-answers.budget.js', () => ({ takeCheck: model.takeCheck, giveBackCheck: model.giveBackCheck }));
 
 import {
   clueRule, liveCheckCandidate, liveCheckOutcome, liveCheckPolicy, liveCheckQuestion, nameJudged,
@@ -152,6 +152,7 @@ describe('Tic Tac Toe live check: one move', () => {
     model.search.mockReset();
     model.readEvidence.mockReset();
     model.takeCheck.mockReset().mockResolvedValue(true);
+    model.giveBackCheck.mockReset().mockResolvedValue(undefined);
     db.replies.push(
       { match: 'SELECT outcome, verdict, searched, source_url', reply: () => [] },
       { match: 'AS today', reply: () => [{ today: 0 }] },
@@ -686,9 +687,40 @@ describe('Tic Tac Toe live check: one move', () => {
         expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
         asked(() => new Promise(() => {}));
         expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
+        expect(model.giveBackCheck).not.toHaveBeenCalled();
         asked(after(3_000, true));
         expect(await run(after(6_000, ['yes', 'yes']), after(3_000, web))).toEqual([true, 6]);
         expect(model.search).not.toHaveBeenCalled();
+        // Taken after the page had decided, and no search was asked for it: it goes back, once.
+        expect(model.giveBackCheck.mock.calls).toEqual([['football_grid_ranked', 'search']]);
+        // Taken when all the time was gone: the same. One that was used up is none to give back.
+        asked(after(14_000, true));
+        await run(after(18_000, ['yes', 'yes']), after(3_000, web));
+        expect(model.giveBackCheck).toHaveBeenCalledTimes(2);
+        asked(async () => false);
+        await run(after(6_000, ['yes', 'yes']), after(3_000, web));
+        expect(model.giveBackCheck).toHaveBeenCalledTimes(2);
+      });
+
+      it('a search that was asked is never given back, also when the page was quicker', async () => {
+        expect(await run(after(6_000, ['yes', 'yes']), after(11_000, web))).toEqual([true, 6]);
+        expect(model.giveBackCheck).not.toHaveBeenCalled();
+      });
+
+      it('what the slower one used is noted after the verdict, and changes nothing else', async () => {
+        const used = { input_tokens: 70, output_tokens: 7, server_tool_use: { web_search_requests: 1 } };
+        const metered = <T,>(ms: number, value: T, at: number) => (...args: unknown[]) => new Promise<T>((done) => { setTimeout(() => { (args[at] as (u: typeof used) => void)(used); done(value); }, ms); });
+        const notes = () => db.queries.filter((q) => q.query.startsWith('UPDATE football_grid_live_checks SET check_details')).map((q) => JSON.parse(String(q.values[0])));
+        db.replies.push({ match: 'UPDATE football_grid_live_checks lc', reply: () => [{ outcome: 'accepted' }] });
+        expect(await run(metered(6_000, ['yes', 'yes'], 3) as never, metered(5_000, web, 3) as never)).toEqual([true, 6]);
+        expect(notes()).toEqual([expect.objectContaining({ decidedBy: 'sheet', sheet: expect.objectContaining({ input: 70 }), search: expect.objectContaining({ input: 70, searches: 1 }) })]);
+        db.queries.length = 0;
+        expect(await run(metered(9_000, ['yes', 'yes'], 3) as never, metered(3_000, web, 3) as never)).toEqual([true, 7]);
+        expect(notes()).toEqual([expect.objectContaining({ sheet: expect.objectContaining({ input: 70 }) })]);
+        // Nothing came after the verdict: nothing is written again.
+        db.queries.length = 0;
+        expect(await run(metered(3_000, ['yes', 'yes'], 3) as never, metered(3_000, web, 3) as never)).toEqual([true, 3]);
+        expect(notes()).toEqual([]);
       });
 
       it('the paid key keeps the old order: the page is stopped, then the web is asked', async () => {

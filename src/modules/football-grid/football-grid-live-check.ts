@@ -8,7 +8,7 @@ import { careerSheets, ownTeammate, provableVerdicts, SHEET_TASK, sheetQuestion,
 import { config } from '../../core/config.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
-import { takeCheck } from '../open-answers/open-answers.budget.js';
+import { giveBackCheck, takeCheck } from '../open-answers/open-answers.budget.js';
 import { onSeat } from '../open-answers/open-answers.seat.js';
 import { checksEnabled, readEvidence, recall, search, type CheckUsage, type OpenQuestion, type Reading } from '../open-answers/open-answers.check.js';
 import type { FootballGridCriterionView, FootballGridResolvedAnswer, FootballGridState } from './football-grid.types.js';
@@ -562,7 +562,7 @@ export async function runFootballGridLiveCheck(input: {
     return null;
   }) : null;
   /** His page, while it is read on beside the other steps; `said` once it is there (null: it leaves the square open). */
-  const late: { page: Promise<SheetVerdict | null> | null; said?: SheetVerdict | null } = { page: null };
+  const late: { page: Promise<SheetVerdict | null> | null; said?: SheetVerdict | null; web?: Promise<unknown> } = { page: null };
   const bySheet = (verdict: SheetVerdict): void => {
     searched = { ...verdict, name: input.playerName, rarity: 0 };
     // Stored like a match sheet's decision, which no version of this code ever reuses.
@@ -610,11 +610,20 @@ export async function runFootballGridLiveCheck(input: {
     const needsSearch = !searched && recalled?.verdict !== 'no' && (policy === 'ranked' || (!unavailable && recalled?.verdict !== 'yes'));
     if (needsSearch && late.page && left() > 1_500) {
       // The allowance is asked beside the page too, and not spent when the page was quicker.
-      await firstSafe((async () => {
-        if (!(await within(takeCheck(pool, 'search', 0.25), false))) { unavailable = true; return null; }
-        if (late.said || left() <= 1_500) return null;
+      const putBack = (): Promise<void> => giveBackCheck(pool, 'search').catch((err: unknown) => { logger.warn({ err }, 'Football Grid search allowance not put back'); });
+      const web = (async () => {
+        const taken = takeCheck(pool, 'search', 0.25);
+        if (!(await within(taken, false))) {
+          // Used up, or the lookup came too late: then it may still take one.
+          unavailable = true;
+          void taken.then((ok) => (ok ? putBack() : undefined), () => undefined);
+          return null;
+        }
+        if (late.said || left() <= 1_500) { await putBack(); return null; }
         return forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
-      })(), late.page);
+      })();
+      late.web = web.catch(() => null);
+      await firstSafe(web, late.page);
     } else if (needsSearch && left() > 1_500) {
       if (!(await within(takeCheck(pool, 'search', 0.25), false))) unavailable = true;
       else if (left() > 1_500) searched = await forFootballer(isSame, await search(question, input.playerName, left(), meter('search')));
@@ -633,17 +642,25 @@ export async function runFootballGridLiveCheck(input: {
   const outcome: StoredOutcome = decided === 'unsure' && unavailable ? 'unavailable' : decided;
   const reading = searched ?? recalled;
   // Too late (database time) is a timeout whatever the model said; a worker that lost the command decides nothing.
+  const noted = JSON.stringify(usage);
   const [stored] = await sql<Array<{ outcome: StoredOutcome }>>`
     UPDATE football_grid_live_checks lc
        SET outcome = CASE WHEN now() <= lc.cutoff_at THEN ${outcome} ELSE 'timeout' END,
            verdict = ${reading?.verdict ?? null}, searched = ${searched !== null},
            source_url = ${searched?.source?.slice(0, 500) ?? null}, model = ${usage.decidedBy ? 'career' : config.ANSWER_CHECK_MODEL}, decided_at = now(),
-           check_details = check_details || ${JSON.stringify(usage)}::text::jsonb
+           check_details = check_details || ${noted}::text::jsonb
      WHERE lc.command_inbox_id = ${input.commandInboxId} AND lc.outcome = 'pending'
        AND EXISTS (
          SELECT 1 FROM football_grid_command_inbox i
           WHERE i.id = lc.command_inbox_id AND i.status = 'processing' AND i.processing_fence = ${input.processingFence}
        )
     RETURNING outcome`;
+  // The slower of page and web ends after the verdict: what it used is noted then, and nobody waits for it.
+  if (stored && late.page) {
+    void Promise.all([late.page, late.web]).then(async () => {
+      const all = JSON.stringify(usage);
+      if (all !== noted) await sql`UPDATE football_grid_live_checks SET check_details = check_details || ${all}::text::jsonb WHERE command_inbox_id = ${input.commandInboxId} AND outcome <> 'pending'`;
+    }).catch((err: unknown) => logger.warn({ err }, 'Football Grid late usage not noted'));
+  }
   return stored ? settled(stored.outcome) : false;
 }

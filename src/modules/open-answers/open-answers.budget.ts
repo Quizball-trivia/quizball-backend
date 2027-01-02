@@ -25,3 +25,8 @@ export async function takeCheck(pool: string, step: CheckStep, share = 1, limitM
   const rows = limitMs ? await bounded(sql, limitMs, async (tx) => take(tx as typeof sql)) : await take(sql);
   return rows.length > 0;
 }
+
+/** Puts back a check that was taken and never asked. */
+export async function giveBackCheck(pool: string, step: CheckStep): Promise<void> {
+  await sql`UPDATE open_answer_checks SET used = used - 1 WHERE day = (now() AT TIME ZONE 'UTC')::date AND game = ${pool} AND step = ${step} AND used > 0`;
+}

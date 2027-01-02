@@ -61,5 +61,7 @@ describe('replica monitor telemetry', () => {
     const firstPayload = loggerInfo.mock.calls[0]?.[0] as Record<string, unknown>;
     expect(firstPayload.heapAfterMajorGcMiB).toBeNull();
     expect(firstPayload).toHaveProperty('cgroup');
+    expect(firstPayload.nativeMiB).toEqual(expect.any(Number));
+    expect(firstPayload.arrayBuffersMiB).toEqual(expect.any(Number));
   });
 });

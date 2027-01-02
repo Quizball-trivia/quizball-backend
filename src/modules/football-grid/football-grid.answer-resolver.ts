@@ -2,7 +2,7 @@ import { NameHolders } from '../../core/name-holders.js';
 import { grownNumbers, PackedTexts } from '../../core/packed-texts.js';
 import { foldArabic } from '../../lib/arabic-fold.js';
 import { currentFootballerNames, holdersOfText, MAX_RESPACED_LETTERS, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
-import { NAME_RULES, nameList, mayBeNearest, nearestListed, readName, withoutFirstNames, type NameEntry } from '../name-reader/name-reader.js';
+import { NAME_RULES, nameList, mayBeNearest, nearestListed, readName, withoutFirstNames, type NameEntry, type NameList } from '../name-reader/name-reader.js';
 import { listedInPlace, mayBePartOfName } from '../name-reader/listed-spelling.js';
 import { boundedTypoDistance, compact, normalizeAnswer, PARTICLES } from '../name-reader/name-text.js';
 import type {
@@ -666,30 +666,52 @@ export function resolveFootballGridAnswer(input: FootballGridAnswerInput): Footb
   return names && read.outcome === 'wrong' ? readAsNearest(input, read, names) : read;
 }
 
+interface SquareList { men: readonly FootballGridPlayerNameRecord[]; list: NameList; players: readonly FootballGridPlayerNameRecord[]; renown: ReadonlyMap<string, number> }
+/** By the square's own right answers, then by alphabet: gone with the square. */
+const squareLists = new WeakMap<Iterable<string> & object, Map<string, SquareList>>();
+/** The squares that have one, oldest first. Hundreds of boards are held at once, and a list for every square would fill the memory. */
+const squaresWithLists: Array<WeakRef<Iterable<string> & object>> = [];
+const SQUARES_WITH_LISTS = 200;
+
+/** The well-known footballers right for a square, by their names in the alphabet typed and in Latin, which says who each is. */
+function squareList(input: FootballGridAnswerInput, renown: ReadonlyMap<string, number>, script: string): SquareList {
+  const players = input.boardPlayerNames ?? input.validPlayerNames ?? [];
+  const square = input.validPlayerIds as Iterable<string> & object;
+  let held = squareLists.get(square);
+  if (!held) {
+    squareLists.set(square, (held = new Map()));
+    squaresWithLists.push(new WeakRef(square));
+    const oldest = squaresWithLists.length > SQUARES_WITH_LISTS ? squaresWithLists.shift()!.deref() : undefined;
+    if (oldest) squareLists.delete(oldest);
+  }
+  const kept = held.get(script);
+  if (kept && kept.players === players && kept.renown === renown) return kept;
+  const valid = new Set(input.validPlayerIds);
+  const men = players.filter((player) => valid.has(player.playerId) && (renown.get(player.playerId) ?? 0) > LITTLE_KNOWN);
+  const entries = men.map((player): NameEntry => ({ names: shownNames(player).filter((name) => name === player.nameEn || scriptOf(name) === script) }));
+  const made: SquareList = { men, list: nameList(entries, { people: true }), players, renown };
+  held.set(script, made);
+  return made;
+}
+
 /**
  * Last, a text that is nobody's name: the one well-known footballer right for the square it is clearly nearest to
- * (`nearestListed`, as in the games with a list of their own). Its list is built anew for each text: one kept for every
- * square would fill the memory.
+ * (`nearestListed`, as in the games with a list of their own). Finished names only: half a name is a guess, and here it
+ * would win a square from somebody.
  */
 function readAsNearest(input: FootballGridAnswerInput, read: FootballGridResolvedAnswer, names: FootballerNames): FootballGridResolvedAnswer {
   const { renown, universe } = input;
   const text = input.submittedText.normalize('NFKC');
   if (!renown || !universe || input.exactOnly || universe.pending?.() || !mayBeNearest(text, names)) return read;
-  const known = (id: string): number => renown.get(id) ?? 0;
   // Named elsewhere, or a slip near a well-known footballer who is not right here: it is his.
   const { reason, candidatePlayerIds, candidatesTruncated } = read.diagnostics;
-  if (reason !== 'no_matching_alias' && !(reason === 'nearest_typo_not_in_cell' && !candidatesTruncated && candidatePlayerIds.every((id) => known(id) <= LITTLE_KNOWN))) return read;
-  const valid = new Set(input.validPlayerIds);
-  const men = (input.boardPlayerNames ?? input.validPlayerNames ?? [])
-    .filter((player) => valid.has(player.playerId) && known(player.playerId) > LITTLE_KNOWN);
-  // In the alphabet typed, and in Latin, which says who he is.
-  const script = scriptOf(text);
-  const entries = men.map((player): NameEntry => ({ names: shownNames(player).filter((name) => name === player.nameEn || scriptOf(name) === script) }));
-  const at = nearestListed(nameList(entries, { people: true }), text, names);
+  if (reason !== 'no_matching_alias' && !(reason === 'nearest_typo_not_in_cell' && !candidatesTruncated && candidatePlayerIds.every((id) => (renown.get(id) ?? 0) <= LITTLE_KNOWN))) return read;
+  const { men, list } = squareList(input, renown, scriptOf(text));
+  const at = nearestListed(list, text, names, { finished: true });
   if (at === null) return read;
   return classifyCandidates({
     candidates: [universeRecord({ playerId: men[at].playerId, raw: read.normalizedInput })],
-    validRank: new Map([...valid].map((id, i) => [id, i])), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
+    validRank: new Map([[men[at].playerId, 0]]), usedPlayerIds: new Set(input.usedPlayerIds), normalizedInput: read.normalizedInput,
     method: 'safe_typo', players: men, renown,
   });
 }

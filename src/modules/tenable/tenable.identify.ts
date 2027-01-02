@@ -1142,7 +1142,7 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
   const all = [...teams, ...currentTeamNames()];
   const part = readPartOfOne(held.list, text, (slot) => !found.has(slot), teams, all);
   if (part !== null) return part;
-  const far = farTeam(held.list, text, teams, all) ?? nearestListed(held.list, text, currentFootballerNames(), teams, all);
+  const far = farTeam(held.list, text, teams, all) ?? nearestListed(held.list, text, currentFootballerNames(), { teams, everywhere: all });
   return far !== null && !found.has(far) ? far : null;
 }
 

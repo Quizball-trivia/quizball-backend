@@ -36,7 +36,7 @@ const type = (text: string, { valid = SQUARE, used = [] as string[], known = ren
 
 describe('a text that is nobody\'s name, on a square', () => {
   it('means the one well-known right footballer it is nearest to', () => {
-    for (const text of ['quistelw', 'bastor quistelw']) {
+    for (const text of ['quitselwiegr', 'bsator quitselwiegr']) {
       expect(type(text), text).toMatchObject({ outcome: 'correct', playerId: 'quist', diagnostics: { method: 'safe_typo' } });
       config.NAME_NEAREST_LISTED = 'off';
       expect(type(text).outcome, text).toBe('wrong');
@@ -45,23 +45,28 @@ describe('a text that is nobody\'s name, on a square', () => {
   });
 
   it('reads the alphabet typed', () => {
-    expect(type('ქვისტელვეი')).toMatchObject({ outcome: 'correct', playerId: 'quist' });
+    expect(type('ქვიტსელვიეგრი')).toMatchObject({ outcome: 'correct', playerId: 'quist' });
     config.NAME_NEAREST_LISTED = 'off';
-    expect(type('ქვისტელვეი').outcome).toBe('wrong');
+    expect(type('ქვიტსელვიეგრი').outcome).toBe('wrong');
   });
 
   it('says nothing in an alphabet whose names are not loaded', () => {
-    expect(type('квистельв').outcome).toBe('wrong');
+    expect(type('квитсельвйегер').outcome).toBe('wrong');
+  });
+
+  it('is not for half a name: here it would win a square from somebody', () => {
+    for (const text of ['quistelw', 'quistelwei', 'bastor quistelwei', 'ქვისტელვეი']) expect(type(text).outcome, text).toBe('wrong');
   });
 
   it('is said to be used when he is', () => {
-    expect(type('quistelw', { used: ['quist'] }).outcome).toBe('already_used');
+    expect(type('quitselwiegr', { used: ['quist'] }).outcome).toBe('already_used');
   });
 
   it('means nobody when he is not right here, or hardly known', () => {
-    expect(type('quistelw', { valid: ['dorv', 'menk', 'unsung', 'outside'] }).outcome).toBe('wrong');
-    expect(type('ferrik jolmu').outcome).toBe('wrong');
-    expect(type('ferrik jolmu', { known: new Map([...renown, ['unsung', 60]]) })).toMatchObject({ outcome: 'correct', playerId: 'unsung' });
+    expect(type('quitselwiegr', { valid: ['dorv', 'menk', 'unsung', 'outside'] }).outcome).toBe('wrong');
+    expect(type('feirrk jolmnudsne').outcome).toBe('wrong');
+    expect(type('feirrk jolmnudsne', { known: new Map([...renown, ['unsung', 60]]) })).toMatchObject({ outcome: 'correct', playerId: 'unsung' });
+    expect(type('feirrk jolmnudsne').outcome, 'the same square with the old figures again').toBe('wrong');
   });
 
   it('stays a footballer\'s who is not right here', () => {

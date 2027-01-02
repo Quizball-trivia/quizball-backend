@@ -57,7 +57,7 @@ describe.skipIf(!url)('nightly costs', () => {
 
 describe.skipIf(!url)('proof on the cost page', () => {
   it('never clears on a partial or older read, counts an unaided recovery and a retry separately', async () => {
-    const { observe, alarmHistory, people, scriptDays, inbox, markAlarm } = await import('../../src/modules/harness/harness.evidence.js');
+    const { observe, hqSnapshot, alarmHistory, people, scriptDays, inbox, markAlarm } = await import('../../src/modules/harness/harness.evidence.js');
     await expect(root.begin(async tx => {
       db = tx as unknown as typeof root;
       const now = new Date();
@@ -71,6 +71,12 @@ describe.skipIf(!url)('proof on the cost page', () => {
       expect(rows.find(a => a.key === 'a')).toMatchObject({ false_alarm: true, minutes_to_notice: '1.0' });
       const retry = rows.find(a => a.key === 'b')!;
       expect(retry.false_alarm).toBe(false);
+      // A job that failed has failed: the good run after it does not make the alarm a false one.
+      await observe('job-tell', [{ key: 'failed:moon' }], first);
+      await observe('job-tell', [], now);
+      expect((await alarmHistory()).find(a => a.key === 'failed:moon')).toMatchObject({ false_alarm: false, cleared_at: expect.any(Date) });
+      // HQ could not read something for a moment: that is on its page and no alarm of the day.
+      expect(hqSnapshot({ outputs: [], queues: [], alarms: [{ key: 'not-read' }, { key: 'monday-show' }] } as never).map(a => a.key)).toEqual(['monday-show']);
       expect(await markAlarm({ day: retry.day, key: 'b', source: 'hq', action: 'false' })).toBe(true);
       expect((await alarmHistory()).find(a => a.key === 'b')!.false_alarm).toBe(true);
       await inbox();

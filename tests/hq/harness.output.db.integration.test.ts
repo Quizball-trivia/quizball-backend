@@ -296,7 +296,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await db.sql`INSERT INTO harness.jobs (kind, agent_slug, status, input, created_at, started_at, lease_owner, lease_token, lease_until) VALUES ('refusal_read', 'refusal-reader-claude', 'running', '{"items":[],"round":2}', '2099-03-10T07:00:00Z', '2099-03-10T08:00:00Z', 'w', gen_random_uuid(), '2099-03-10T12:05:00Z')`;
     const { readKinds } = await import('../../src/modules/harness/harness.output.lines.js');
     const { kinds, machine } = await readKinds(db.sql as never, NOW);
-    expect(kinds.map((k) => [k.waiting, k.since.toISOString()])).toEqual([[1, '2099-03-10T11:40:00.000Z']]);
+    expect(kinds.map((k) => [k.waiting, k.groups.map((g) => [g.n, new Date(g.since).toISOString(), g.word])])).toEqual([[1, [[1, '2099-03-10T11:40:00.000Z', 'waiting for an account (busy): moon-1']]]]);
     expect(machine).toMatchObject({ held: 1, heldSince: new Date('2099-03-10T08:00:00Z'), doneKinds: [] });
   });
 
@@ -364,8 +364,8 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     const { board } = await one('pistas');
     expect(board.queues.map((q) => q.cause)).toEqual(['accounts', 'accounts', 'accounts']);
     const about = board.alarms.filter((a) => /^(accounts|seat:|queue:)/.test(a.key));
-    expect(about.map((a) => [a.key, a.level])).toEqual([['queue:nothing', 'red'], ['accounts', 'orange']]);
-    expect(about[1]!.text).toMatch(/^AI accounts are used up, or have used their share of the week\. 3 kinds of work wait: .*New questions \(2 jobs since 10 Mar 12:00\).* The first goes on by itself about 10 Mar 21:52\./);
+    expect(about.map((a) => [a.key, a.level])).toEqual([['accounts', 'orange']]);
+    expect(about[0]!.text).toMatch(/^AI accounts are used up, or have used their share of the week\. 3 kinds of work wait: .*New questions \(2 jobs since 10 Mar 12:00\).* The first goes on by itself about 10 Mar 21:52\./);
     const mock = vi.spyOn(output, 'board').mockResolvedValue({ ...board, notRead: [] });
     try {
       const told = (await output.alarms()).alarms.filter((a) => a.key === 'accounts');
@@ -401,7 +401,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     await atWork();
     await db.sql`UPDATE harness.settings SET daily_run_limit = 7`;
     await db.sql`INSERT INTO harness.daily_claims (day, n) VALUES ('2099-03-10', 7) ON CONFLICT (day) DO UPDATE SET n = 7`;
-    expect(await said()).toMatchObject([{ key: 'queue:nothing', level: 'red' }, { key: 'queue:all', level: 'orange', text: expect.stringContaining('all 7 runs of today') }]);
+    expect(await said()).toMatchObject([{ key: 'queue:all', level: 'orange', text: expect.stringContaining('all 7 runs of today') }]);
   });
 
   it('says how many finished questions nobody could look at, once they wait for an hour', async () => {

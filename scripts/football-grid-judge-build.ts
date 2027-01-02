@@ -783,6 +783,7 @@ export async function build(sql: postgres.Sql, args: Args): Promise<string> {
     `)).count;
   }
   log(`Board hints copied: ${hintCount} (${dealable.length} boards)`);
+  log(`Known footballers with their fame: ${await rankByFame(sql, versionId)}`);
   if (pendingRetracts.length > 0) {
     const retracts = pendingRetracts.map((row) => ({ definition_id: definitionIds.get(row.definitionKey)!, player_id: twinCanonical.get(row.playerId) ?? row.playerId }));
     log(`Well-known answers replaced: ${await replaceHints(sql, versionId, retracts)}`);
@@ -817,6 +818,31 @@ async function refreshStatistics(sql: postgres.Sql): Promise<void> {
       await tx`ANALYZE ${tx(table)}`;
     }).catch((error: Error) => { throw new Error(`Row counts of ${table} not refreshed: ${error.message}`); });
   }
+}
+
+/**
+ * The rank of a version's known footballers: how famous they are (0 to 100), as the word games' newest list has them
+ * under either id. It says who comes first where several are right. A little-known one (below 0) stays below 0, a known
+ * one the list does not have gets 0. Returns how many got a fame; without such a list the ranks stay as they are.
+ */
+export async function rankByFame(sql: postgres.Sql, versionId: string): Promise<number> {
+  return sql.begin(async (transaction) => {
+    const tx = transaction as unknown as postgres.Sql;
+    await tx`SET LOCAL statement_timeout = '120s'`;
+    const ranked = await tx<Array<{ fame: number }>>`
+      WITH newest AS (SELECT id FROM wordgame_releases ORDER BY created_at DESC, id DESC LIMIT 1),
+      fames AS MATERIALIZED (SELECT pid, least(greatest(fame, 0), 100) AS fame FROM wordgame_players WHERE release_id = (SELECT id FROM newest))
+      UPDATE football_grid_judge_players p SET rank_score = f.fame
+        FROM (SELECT jp.football_player_id AS id, coalesce(greatest(own.fame, wiki.fame), 0) AS fame
+                FROM football_grid_judge_players jp
+                JOIN football_players fp ON fp.id = jp.football_player_id
+                LEFT JOIN fames own ON own.pid = fp.id::text
+                LEFT JOIN fames wiki ON wiki.pid = 'wd:' || fp.wikidata_id
+               WHERE jp.judge_version_id = ${versionId} AND jp.rank_score >= 0) f
+       WHERE EXISTS (SELECT 1 FROM newest) AND p.judge_version_id = ${versionId} AND p.football_player_id = f.id
+      RETURNING f.fame::int AS fame`;
+    return ranked.filter((row) => row.fame > 0).length;
+  }) as Promise<number>;
 }
 
 /** 8. Seal: checksums what the build wrote and marks the version ready (immutable from here on). */
@@ -1099,6 +1125,7 @@ export async function extend(sql: postgres.Sql, args: Args): Promise<string | nu
     added += (await sql`INSERT INTO football_grid_criterion_players ${sql(chunk)} ON CONFLICT DO NOTHING`).count;
   }
   log(`Facts: ${facts.length} read, ${added} memberships added`);
+  log(`Known footballers with their fame: ${await rankByFame(sql, version.id)}`);
   if (folds.size > 0) await foldInto(sql, version.id, base.id, folds, seconds, log);
   // What a second record held alone was never copied (foldInto).
   const own = retracts.filter((row) => !folds.has(row.player_id));

@@ -3,7 +3,7 @@
 # that was killed is told too: until the last line here, the word left for HQ is "Not finished".
 set -uo pipefail
 OUT=${DAILY_PLAYER_OUT:?folder for the reports}/$(TZ=Asia/Tbilisi date +%F)
-START_WITH=3500 STOP_BELOW=${DAILY_PLAYER_STOP_BELOW:-1000}
+PARTS=5 START_WITH=3500 STOP_BELOW=${DAILY_PLAYER_STOP_BELOW:-1000}
 word=${QUIZBALL_MAKERS_HOME:-$HOME}/.local/state/quizball-makers/daily-player.says
 mkdir -p "$OUT" "$(dirname "$word")"
 tell() { printf '%s\n' "$1" > "$word.new" && mv "$word.new" "$word"; }
@@ -20,7 +20,7 @@ export DATABASE_URL; DATABASE_URL=$(cat "${CREDENTIALS_DIRECTORY:?}"/prod-read)
 short=
 # One part, watched: when others need the memory it goes, and what it did not reach is named in the report.
 part() {
-  setsid npx tsx scripts/daily-player/run.ts --out "$OUT" --part "$1/3" --known "$DAILY_PLAYER_OUT/known.json" --womens-side "$DAILY_PLAYER_OUT/womens-side.json" > "$OUT/log-$1" 2>&1 &
+  setsid npx tsx scripts/daily-player/run.ts --out "$OUT" --part "$1/$PARTS" --known "$DAILY_PLAYER_OUT/known.json" --womens-side "$DAILY_PLAYER_OUT/womens-side.json" > "$OUT/log-$1" 2>&1 &
   local pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     sleep 3
@@ -29,10 +29,10 @@ part() {
   done
   wait "$pid" 2>/dev/null
 }
-# Three processes, one after another: all games in one need more memory than this job may have.
-rm -rf "$OUT"/part-[1-3]
-for n in 1 2 3; do [ -n "$short" ] || part "$n"; done
+# One process after another: all games in one, or a third of them, need more memory than this job may have.
+rm -rf "$OUT"/part-[1-9]
+for n in $(seq 1 $PARTS); do [ -n "$short" ] || part "$n"; done
 rm -f "$OUT/says"
-npx tsx scripts/daily-player/run.ts --out "$OUT" --merge 3 > "$OUT/log" 2>&1
+npx tsx scripts/daily-player/run.ts --out "$OUT" --merge $PARTS > "$OUT/log" 2>&1
 if [ $? = 0 ] && [ ! -s "$OUT/faults.jsonl" ]; then result=ok; else result=failed; fi
 tell "$result: $short$(cat "$OUT/says" 2>/dev/null || echo 'Not finished: the report could not be written.')"

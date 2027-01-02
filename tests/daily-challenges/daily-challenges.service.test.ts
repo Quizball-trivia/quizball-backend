@@ -7,6 +7,7 @@ const listConfigsMock = vi.fn();
 const listCompletionsForUserOnDayMock = vi.fn();
 const getConfigMock = vi.fn();
 const getCompletionForUserOnDayMock = vi.fn();
+const learnedLevelsMock = vi.fn();
 const listStatSniperCandidatesMock = vi.fn();
 const listPublishedQuestionsByTypeAndCategoriesMock = vi.fn();
 const countPublishedQuestionsByTypeAndCategoriesMock = vi.fn();
@@ -38,7 +39,7 @@ vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({
     listCompletionsForUserOnDay: (...args: unknown[]) => listCompletionsForUserOnDayMock(...args),
     getConfig: (...args: unknown[]) => getConfigMock(...args),
     getCompletionForUserOnDay: (...args: unknown[]) => getCompletionForUserOnDayMock(...args),
-    learnedLevels: async () => new Map(),
+    learnedLevels: (...args: unknown[]) => learnedLevelsMock(...args),
     listStatSniperCandidates: (...args: unknown[]) => listStatSniperCandidatesMock(...args),
     listPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => listPublishedQuestionsByTypeAndCategoriesMock(...args),
     countPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => countPublishedQuestionsByTypeAndCategoriesMock(...args),
@@ -1143,8 +1144,9 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
     });
   });
 
-  it('keeps the Stat Sniper paper stable across locales with separate guest selection and player bests', async () => {
-    getConfigMock.mockResolvedValue(configFor('statSniper', { questionCount: 5, secondsPerQuestion: 20 }));
+  it.each([false, true])('starts with a stable Stat Sniper paper when learned levels are absent or unavailable (changed=%s)', async (changed) => {
+    learnedLevelsMock.mockRejectedValue(new Error('unavailable'));
+    getConfigMock.mockResolvedValue({ ...configFor('statSniper', { questionCount: 5, secondsPerQuestion: 20 }), has_learned_levels: changed });
     const { dailyChallengesService } = await import('../../src/modules/daily-challenges/daily-challenges.service.js');
     const rows = Array.from({ length: 300 }, (_, i) => ({
       id: String(i), category_id: categoryId, difficulty: ['easy','medium','hard'][i % 3],
@@ -1172,6 +1174,7 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
     expect(a.questions.map(q => q.id)).toEqual(b.questions.map(q => q.id));
     expect(a.questions.map(q => q.id)).not.toEqual(guest.questions.map(q => q.id));
     expect(b.questions[0].prompt).toBe('Goles');
+    expect(learnedLevelsMock).toHaveBeenCalledTimes(changed ? 1 : 0);
     expect(a.personalBest).toBe(83);
     expect(b.personalBest).toBe(40);
     expect(guest).not.toHaveProperty('personalBest');

@@ -206,6 +206,8 @@ export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
       INSERT INTO harness.label_changes (game,item_id,question_id,was,now,right_count,answers)
       SELECT ${game}, x.item_id, x.item_id::uuid, x.difficulty, x."to", x."right", x.answers
         FROM jsonb_to_recordset(${tx.json(changes)}) x(item_id text, difficulty text, "to" text, "right" int, answers int)`;
+    if (run.changed) await tx`UPDATE daily_challenge_configs SET has_learned_levels = true
+      WHERE challenge_type = ${game} AND NOT has_learned_levels`;
     await tx`INSERT INTO harness.policies (key,value,note) VALUES (${key + '.day'},to_jsonb((now() AT TIME ZONE 'UTC')::date), 'Last label count')
       ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
     await tx`INSERT INTO harness.events (type,level,message) VALUES ('content_check',${tooMany ? 'warn' : 'info'},${game + ' ' + sayRun(run)})`;

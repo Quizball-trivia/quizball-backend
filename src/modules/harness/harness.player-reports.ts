@@ -19,6 +19,7 @@ import { claimOf, closeBy, complaintsOf, coverBy, nextOf, NOT_ABOUT, notAboutCon
 import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
+import { BY_RULE, PARKED, ruleStep } from './harness.report-rules.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
@@ -181,6 +182,9 @@ export async function takeOld(tx: Db, limit = OLD_PER_NIGHT): Promise<number> {
 const titleOf = (tx: Db) => tx`coalesce(max(r.subject), CASE WHEN k.shelf <> ${NO_ITEM} THEN '' WHEN min(r.context) = 'rating' THEN 'A comment left with few stars' ELSE
              CASE min(r.place) WHEN 'daily' THEN 'The day ' || min(r.context) WHEN 'solo' THEN 'A game played alone, ' || left(min(r.context), 8) ELSE 'A match, ' || left(min(r.context), 8) END || coalesce(', round ' || (min(r.round) + 1), '') END)`;
 
+/** Nobody decided it, or a rule did (harness.report-rules.ts): not a person's word. `i`: the item. */
+const byMachine = (tx: Db) => tx`(i.decided_by IS NULL OR starts_with(i.decided_by, ${BY_RULE}))`;
+
 /** Adds what is new, the oldest first, to the items it is about. Returns how many reports it read. */
 export async function groupReports(tx: Db, limit = BATCH, withReaders = false): Promise<number> {
   const fresh = await tx<Array<{ game: string; shelf: string; item_id: string; pressed: boolean }>>`
@@ -190,8 +194,8 @@ export async function groupReports(tx: Db, limit = BATCH, withReaders = false): 
   const items = [...new Map(fresh.map((f) => [keyOf(f), { game: f.game, shelf: f.shelf, item_id: f.item_id, pressed: fresh.some((x) => x.pressed && keyOf(x) === keyOf(f)) }])).values()];
   // What was decided is opened again by a new kind of complaint, or after a while. What a person said: after a while only. What
   // was closed for its words alone says nothing of the question, so any new report opens it.
-  const again = tx`(i.state NOT IN ('waiting', 'asked') AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${tx.json(items as never)}) AS p(game text, shelf text, item_id text, pressed boolean) WHERE p.pressed AND p.game = i.game AND p.shelf = i.shelf AND p.item_id = i.item_id) AND ((i.decided_by IS NULL AND (NOT excluded.kinds <@ i.kinds OR i.said IN (${NOT_ABOUT}, ${PASSED_ON}))) OR i.decided_at < now() - make_interval(days =>
-    CASE WHEN i.decided_by IS NOT NULL THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
+  const again = tx`(i.state NOT IN ('waiting', 'asked') AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${tx.json(items as never)}) AS p(game text, shelf text, item_id text, pressed boolean) WHERE p.pressed AND p.game = i.game AND p.shelf = i.shelf AND p.item_id = i.item_id) AND ((${byMachine(tx)} AND (NOT excluded.kinds <@ i.kinds OR i.said IN (${NOT_ABOUT}, ${PASSED_ON}))) OR i.decided_at < now() - make_interval(days =>
+    CASE WHEN NOT ${byMachine(tx)} THEN ${AGAIN_DAYS.byPerson}::int WHEN i.state = 'fine' THEN ${AGAIN_DAYS.fine}::int WHEN i.state = 'person' THEN ${AGAIN_DAYS.person}::int WHEN i.state = 'out' THEN ${AGAIN_DAYS.out}::int ELSE ${AGAIN_DAYS.gone}::int END)))`;
   // What was said before is over then, unless it still waited for a person: that nobody has answered.
   const over = tx`(${again} AND (i.state <> 'person' OR i.decided_by IS NOT NULL))`;
   if (items.length > 0) await tx`
@@ -676,11 +680,12 @@ export const playerReports = {
          AND EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.answers.links' AND value = 'true'::jsonb)
        GROUP BY 1 ORDER BY 1`;
     const states = await sql<Array<{ state: ItemState; n: number }>>`SELECT state, count(*)::int AS n FROM harness.report_items GROUP BY 1`;
+    const [{ parked }] = await sql<[{ parked: number }]>`SELECT count(*)::int AS parked FROM harness.report_items WHERE state = 'person' AND starts_with(said, ${PARKED})`;
     return {
       ...(outcomes.length ? { answerOutcomes14d: outcomes } : {}),
       on: makerIsOn(REPORT_READER), week: counts!.week, players: counts!.players, answersWaiting: counts!.answers, oldTaken: counts!.old,
       ...await issueGroups(sql),
-      states: Object.fromEntries(states.map((s) => [s.state, s.n])), spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
+      states: Object.fromEntries(states.map((s) => [s.state, s.n])), parked, spentCents: (await spentToday(sql)).cents, dayCents: DAY_CENTS,
       words: { on: await wordsOn(), notAbout: await notAboutContent(), ...await readersToday() },
     };
   },
@@ -689,16 +694,16 @@ export const playerReports = {
   async list({ page, state }: ReportsQuery) {
     const where = state ? sql`WHERE state = ${state}` : sql``;
     const [{ total }] = await sql<[{ total: number }]>`SELECT count(*)::int AS total FROM harness.report_items ${where}`;
-    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ItemKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; comments: Array<{ comment: string; place: string; context: string }>; out: boolean; complaints: Array<{ class: WordClass; english: string | null; name: string | null; language: string | null; open: boolean; place: string | null; context: string | null }>; picked: { right: number; wrong: number; all: number } | null }>>`
+    const items = await sql<Array<{ game: string; shelf: string; itemId: string; kinds: ItemKind[]; players: number; state: ItemState; title: string; said: string; lastAt: Date; parked: boolean; comments: Array<{ comment: string; place: string; context: string }>; out: boolean; complaints: Array<{ class: WordClass; english: string | null; name: string | null; language: string | null; open: boolean; place: string | null; context: string | null }>; picked: { right: number; wrong: number; all: number } | null }>>`
       SELECT game, shelf, item_id AS "itemId", kinds, players, state, title, said, last_at AS "lastAt",
              (SELECT coalesce(jsonb_agg(c), '[]') FROM (SELECT r.comment, r.place, r.context FROM game_reports r WHERE r.game = i.game AND r.about = i.item_id AND coalesce(r.shelf, ${NO_ITEM}) = i.shelf AND r.comment IS NOT NULL ORDER BY r.created_at DESC LIMIT 3) c) AS comments,
-             out_why IS NOT NULL AS out,
+             out_why IS NOT NULL AS out, state = 'person' AND starts_with(said, ${PARKED}) AS parked,
              (SELECT coalesce(jsonb_agg(jsonb_build_object('class', c.class, 'english', c.english, 'name', c.name, 'language', c.language, 'open', c.closed_at IS NULL, 'place', r.place, 'context', r.context) ORDER BY c.closed_at IS NOT NULL, c.created_at DESC, c.n), '[]')
                 FROM (SELECT * FROM harness.report_complaints x WHERE x.game = i.game AND x.shelf = i.shelf AND x.item_id = i.item_id AND x.n > 0 AND x.class <> 'unread' ORDER BY x.closed_at IS NOT NULL, x.created_at DESC, x.n LIMIT 6) c LEFT JOIN game_reports r ON r.id = c.report_id) AS complaints,
              CASE WHEN 'strange' = ANY(kinds) THEN (SELECT jsonb_build_object('right', max(n) FILTER (WHERE o = (p.payload->>'correctIndex')::int + 1), 'wrong', max(n) FILTER (WHERE o <> (p.payload->>'correctIndex')::int + 1), 'all', sum(n))
                FROM room_pool p JOIN room_item_crowd c ON c.game = p.game AND c.item_id = p.item_id CROSS JOIN LATERAL unnest(c.picks) WITH ORDINALITY u(n, o) WHERE p.game = 'zone_match' AND p.item_id = i.item_id HAVING sum(n) > 0) END AS picked
         FROM harness.report_items i ${where}
-       ORDER BY CASE state WHEN 'person' THEN 0 WHEN 'out' THEN 1 WHEN 'asked' THEN 2 WHEN 'waiting' THEN 3 ELSE 4 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
+       ORDER BY CASE WHEN state = 'person' AND starts_with(said, ${PARKED}) THEN 4 WHEN state = 'person' THEN 0 WHEN state = 'out' THEN 1 WHEN state = 'asked' THEN 2 WHEN state = 'waiting' THEN 3 ELSE 5 END, players DESC, last_at DESC, game, shelf, item_id LIMIT ${REPORTS_PAGE} OFFSET ${page * REPORTS_PAGE}`;
     // Everything that is open, however much, whether or not an AI reads it: a person closes only what they were shown.
     const open = await outstandingOf(sql, items.map((i) => ({ game: i.game, shelf: i.shelf, item_id: i.itemId })), await wordsSince());
     // Players of a match are people: their names are not shown beside what somebody says of them.
@@ -797,6 +802,8 @@ export const playerReports = {
         const readings = withReaders ? await wordsStep(tx) : 0;
         await movedToPerson(tx);
         await lateToPerson(tx, days, withReaders);
+        // (Nothing while reports.rules.on is not true.)
+        const ruled = await ruleStep(tx, now);
         const before = await handedOn(tx, days);
         const all = await waiting(tx, 200, days);
         const banks = await bankIds(tx, [...before, ...all]);
@@ -821,7 +828,8 @@ export const playerReports = {
         await settleHanded(tx, before, banks, days);
         const handed = night ? await handToChecker(tx, bank, banks, since) : 0;
         await tx`DELETE FROM harness.content_rounds WHERE game = ${GAME} AND status <> 'checking' AND created_at < now() - make_interval(days => ${ROUNDS_KEPT_DAYS})`;
-        if (first || read + handed + asked + readings > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports${strange ? `, took ${strange} ${strange === 1 ? 'question' : 'questions'} with strange answers` : ''}. Asked the checkers about ${handed + asked} items${readings ? `, and the readers about the words of ${readings}` : ''}.` }, now, tx);
+        const byRule = ruled.closed + ruled.sample + ruled.parked;
+        if (first || read + handed + asked + readings + byRule > 0) await reportMaker(REPORT_READER, { event: 'end', result: 'ok', says: `Read ${read} new and ${old} older reports${strange ? `, took ${strange} ${strange === 1 ? 'question' : 'questions'} with strange answers` : ''}. Asked the checkers about ${handed + asked} items${readings ? `, and the readers about the words of ${readings}` : ''}.${byRule ? ` Rules closed ${ruled.closed}, sent ${ruled.sample} as samples to a person, and parked ${ruled.parked} for the words.` : ''}` }, now, tx);
       });
     } catch (error) {
       await reportMaker(REPORT_READER, { event: 'end', result: 'failed', says: 'It stopped on an error. Nothing was changed.' }, now);

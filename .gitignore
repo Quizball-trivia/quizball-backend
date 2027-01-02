@@ -253,6 +253,7 @@ scripts/guess-the-goal/*.data.ts
 !scripts/categories-fr.ts
 !scripts/clue-cards-fr.ts
 !scripts/football-grid-label-fr.ts
+!scripts/football-grid-country-boards.ts
 !scripts/tenable-titles-fr.ts
 !scripts/tenable-fr-aliases.ts
 !scripts/tenable-locale-titles.ts

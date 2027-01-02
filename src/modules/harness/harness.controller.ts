@@ -639,6 +639,9 @@ export const harnessController = {
   async localDeskCancelOrder(req: Request, res: Response): Promise<void> {
     res.json(await localDesk.cancelOrder((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
   },
+  async localDeskCancelRefill(req: Request, res: Response): Promise<void> {
+    res.json(await localDesk.cancelRefill((req.validated.params as LocalDeskOrderParam).orderId, localDeskActor(req)));
+  },
   async localDeskConfirmIdea(req: Request, res: Response): Promise<void> {
     res.status(201).json(await localDesk.confirmIdea((req.validated.params as LocalDeskIdeaParam).ideaId, req.validated.body as LocalDeskConfirmIdeaBody, localDeskActor(req)));
   },

@@ -30,6 +30,11 @@ router.post('/questions/:id/back', validate({ params: itemSchema }), async (req,
   res.json(await questionChecker.putBack((req.validated.params as z.infer<typeof itemSchema>).id, by));
 });
 
+router.post('/questions/:id/leave-out', validate({ params: itemSchema }), async (req, res) => {
+  const by = await member(req, 'leave questions out');
+  res.json(await questionChecker.leaveOut((req.validated.params as z.infer<typeof itemSchema>).id, by));
+});
+
 // By hand: what the window of a question asks before it offers the button, the button, and the undo of that very removal.
 const outSchema = z.object({ version: z.string().max(120).optional() }).strict();
 /** The question, or its copy as Kick Off's list names it. */

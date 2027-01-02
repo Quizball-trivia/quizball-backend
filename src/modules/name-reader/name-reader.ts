@@ -99,8 +99,6 @@ export interface NameList {
   known?: { names: FootballerNames; byScript: Map<string, Map<string, number[]>> };
   /** The listed men's names in the spelling list by length, per script, for slips. */
   spelled?: { names: FootballerNames; byScript: Map<string, Map<number, Form[]>> };
-  /** For whose names `prepareSpellings` built everything. */
-  prepared?: FootballerNames;
   /** Who may be called what, per script, for a text listed only for a question (`calledSo`). */
   parts?: { names: FootballerNames; byScript: Map<string, Parts> };
   /** Of which teams it is a list, if of any, and per entry its names word by word. */
@@ -254,16 +252,6 @@ export async function prepareNames(list: NameList): Promise<void> {
   if (!namesReady(list)) list.index = index;
 }
 
-/** Everything a Latin text is read with, built with pauses too: whom the release takes each entry for, and his listed spellings. */
-export async function prepareSpellings(list: NameList, names: FootballerNames): Promise<void> {
-  if (spellingsReady(list, names)) return;
-  await prepareNames(list);
-  if (names.spellingsOf) await loadIndex(spelledSteps(list, names, 'a'));
-  else await loadIndex(listedSteps(list, names, 'a'));
-  list.prepared = names;
-}
-export const spellingsReady = (list: NameList, names: FootballerNames): boolean => namesReady(list) && list.prepared === names;
-
 /** A first name and more, not a surname with its particle. */
 const isLong = (name: string): boolean => {
   const words = normalizeAnswer(name).split(' ');
@@ -381,15 +369,13 @@ const opensName = (words: string, entry: NameEntry): boolean => {
 };
 
 /** Which entries each footballer is, for a text in this script. */
-const listedAs = (list: NameList, names: FootballerNames, text: string): Map<string, number[]> => finishIndex(listedSteps(list, names, text));
-function* listedSteps(list: NameList, names: FootballerNames, text: string): Generator<void, Map<string, number[]>> {
+function listedAs(list: NameList, names: FootballerNames, text: string): Map<string, number[]> {
   if (list.known?.names !== names) list.known = { names, byScript: new Map() };
   const script = scriptOf(text);
   const known = list.known.byScript.get(script);
   if (known) return known;
   const entries = new Map<string, number[]>();
   for (const [i, entry] of list.entries.entries()) {
-    if (i > 0 && i % ENTRIES_A_STEP === 0) yield;
     const meant = [...identity(names, text, entry)];
     const best = fameOf(names, meant);
     // Listed by a surname alone, he is only the man it makes everybody think of; two men of one name of several words are both him.
@@ -399,7 +385,7 @@ function* listedSteps(list: NameList, names: FootballerNames, text: string): Gen
     if (clear) for (const pid of meant) if (sure || fameOf(names, [pid]) === best) put(entries, pid, i);
   }
   // Russian and Arabic names may be loaded later.
-  if (entries.size > 0 && list.known?.names === names) list.known.byScript.set(script, entries);
+  if (entries.size > 0) list.known.byScript.set(script, entries);
   return entries;
 }
 
@@ -433,16 +419,13 @@ function bySpelling(list: NameList, names: FootballerNames, text: string): numbe
 }
 
 /** Every way the listed men are written in the spelling list, in the script of the text. */
-const spelledForms = (list: NameList, names: FootballerNames, text: string): Map<number, Form[]> => finishIndex(spelledSteps(list, names, text));
-function* spelledSteps(list: NameList, names: FootballerNames, text: string): Generator<void, Map<number, Form[]>> {
+function spelledForms(list: NameList, names: FootballerNames, text: string): Map<number, Form[]> {
   if (list.spelled?.names !== names) list.spelled = { names, byScript: new Map() };
   const script = scriptOf(text);
   const held = list.spelled.byScript.get(script);
   if (held) return held;
   const forms: Forms = new Map();
-  let read = 0;
-  for (const [pid, who] of yield* listedSteps(list, names, text)) {
-    if (++read % ENTRIES_A_STEP === 0) yield;
+  for (const [pid, who] of listedAs(list, names, text)) {
     for (const spelling of names.spellingsOf!(pid)) if (scriptOf(spelling) === script) for (const i of who) addForm(forms, normalizeAnswer(spelling), i);
   }
   const byLength = new Map<number, Form[]>();
@@ -451,7 +434,7 @@ function* spelledSteps(list: NameList, names: FootballerNames, text: string): Ge
     if (same) same.push(form);
     else byLength.set(form.key.length, [form]);
   }
-  if (forms.size > 0 && list.spelled?.names === names) list.spelled.byScript.set(script, byLength);
+  if (forms.size > 0) list.spelled.byScript.set(script, byLength);
   return byLength;
 }
 
@@ -856,6 +839,8 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
   let distance = Infinity;
   let mine = new Set<number>();
   let forms = new Set<string>();
+  // Near a name of his, or one slip at most from a way he is misspelt already.
+  let near = false;
   const spelled = names.spellingsOf ? spelledForms(list, names, typed) : null;
   for (const byLength of [...index.slips, ...(spelled ? [spelled] : [])]) {
     for (let length = Math.max(4, key.length - 4); length <= key.length + 4; length += 1) {
@@ -866,8 +851,9 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
         if (limit < 1 || (byLength === spelled && !opens) || (single && form.words[1] === ' ') || farApart(letters, form.letters, limit * 2)) continue;
         const slips = boundedTypoDistance(key, form.key, limit);
         if (slips > limit || !eachWordNear(names, typed, form.words) || (!index.whole.has(form.key) && index.first.has(form.words))) continue;
-        if (slips < distance) { mine = new Set(); forms = new Set(); }
+        if (slips < distance) { mine = new Set(); forms = new Set(); near = false; }
         distance = slips;
+        near ||= byLength !== spelled || slips <= 1;
         forms.add(form.key);
         for (const i of form.who) mine.add(i);
       }
@@ -879,7 +865,7 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
   if (meant.size === 0) return null;
   const fame = fameOf(names, meant);
   // On a question's own list he is the likely meaning: as near, only somebody everybody knows, and no less than him, is another.
-  const listed = config.NAME_NEAREST_LISTED === 'on' && list.entries.length >= NAME_RULES.ownList && compact(typed).length >= 6;
+  const listed = near && config.NAME_NEAREST_LISTED === 'on' && list.entries.length >= NAME_RULES.ownList && compact(typed).length >= 6;
   const rival = (pid: string): boolean => (listed ? fameOf(names, [pid]) >= Math.max(NAME_RULES.household, fame) : fameOf(names, [pid]) * 2 > fame);
   const others = names.rivals!(typed, distance).some((man) => !meant.has(man.pid) && !forms.has(man.form) && (man.distance < distance || rival(man.pid)));
   const his = new Set([...meant].map((pid) => lastWord(names, pid)));
@@ -937,9 +923,11 @@ function wordsNear(typed: readonly string[], form: readonly string[], slips: num
   if (typed.length !== form.length) return typed.length === 1 && slips <= Math.max(1, NAME_RULES.farSlips(Math.min(...form.map((word) => word.length))));
   if (typed.length < 2) return true;
   const open = [...form];
-  return typed.every((word) => {
+  return typed.every((word, i) => {
     const at = open.findIndex((other) => {
-      const limit = NAME_RULES.farSlips(Math.min(word.length, other.length));
+      // Only the first word may open with another letter, one slip fewer then ("Norven" is no "Sorven" after it).
+      const opens = word[0] === other[0] || ALIKE.has(word[0] + other[0]);
+      const limit = opens ? NAME_RULES.farSlips(Math.min(word.length, other.length)) : i > 0 ? 0 : NAME_RULES.farSlips(Math.min(word.length, other.length)) - 1;
       return word === other || (limit > 0 && (sameSounds(word, other) || boundedTypoDistance(word, other, limit) <= limit));
     });
     if (at >= 0) open.splice(at, 1);
@@ -957,13 +945,13 @@ export function farTeam(list: NameList, given: string, teams: readonly TeamNames
   const typed = normalizeAnswer(given);
   const said = teamWords(given);
   const key = said.join('') || compact(typed);
-  if (isOtherSide(given, [])) return null;
   const { kind } = teamsOf(list, teams);
   if (key.length < 4 || !kind?.near || countryKeys().has(compact(typed)) || everywhere.some((names) => names.all(given).length > 0)) return null;
   const letters = lettersOf(key);
   let distance = Infinity;
   let mine = new Set<number>();
   for (const [i, entry] of list.entries.entries()) {
+    if (isOtherSide(given, [...entry.names, ...(entry.aliases ?? [])])) continue;
     for (const { words, form, letters: his } of teamForms(entry)) {
       if (digitsOf(form) !== digitsOf(key)) continue;
       const opens = form[0] === key[0] || ALIKE.has(key[0] + form[0]);

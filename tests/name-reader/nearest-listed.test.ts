@@ -61,6 +61,28 @@ describe('the one club of a question a badly misspelt name is nearest to', () =>
     expect(said('Marvenal Unitet')).toBe(2);
     expect(top('Dostrova')).toBe('right');
   });
+  it('is meant by its initial, and a listed second or women\'s team by its own name', () => {
+    const teams = [club('bv', 'Brissen Vennich', 80, ['Vennich']), club('cp', 'Crovel Pallast', 60, ['Pallast']), club('w2', 'Marlem II', 50), club('dw', 'Dostrova Women', 40), club('do', 'Quellhaven', 60)];
+    const directory = buildDirectory('club', 'rel5', teams);
+    installTeamNames('club', teamNamesOf(directory)[0]!);
+    const list5 = nameList(teams.map(({ name, aliases }) => ({ names: [name], aliases })));
+    const said = (text: string) => { const r = readName(list5, text, null); return r.kind === 'one' ? r.index : null; };
+    const both = (text: string) => { const on = said(text); config.NAME_NEAREST_LISTED = 'off'; const off = said(text); config.NAME_NEAREST_LISTED = 'on'; return [off, on]; };
+    for (const [text, index] of [['B. Vennich', 0], ['B Vennich', 0], ['C. Pallast', 1], ['Marlem II', 2], ['Dostrova Women', 3]] as const) expect(both(text), text).toEqual([index, index]);
+    expect(said('Malrem II')).toBe(2);
+    expect(said('Dosrtova Women')).toBe(3);
+    expect(said('Marlem B')).toBeNull();
+    const top = (text: string) => judge(directory, teams.map(({ eid }) => eid), new Set(), text).kind;
+    for (const text of ['B. Vennich', 'C. Pallast', 'Marlem II', 'Dostrova Women']) { const on = top(text); config.NAME_NEAREST_LISTED = 'off'; expect(top(text), text).toBe(on); config.NAME_NEAREST_LISTED = 'on'; }
+    for (const text of ['Marlem II', 'Dostrova Women']) expect(top(text), text).toBe('right');
+  });
+  it('is not meant when a later word opens with another letter', () => {
+    const teams = [club('bm', 'Bravern Mulnich', 90), club('do', 'Dostrova', 60), club('qu', 'Quellhaven', 60)];
+    installTeamNames('club', teamNamesOf(buildDirectory('club', 'rel6', teams))[0]!);
+    const list6 = nameList(teams.map(({ name }) => ({ names: [name] })));
+    expect(readName(list6, 'Bravern Zulrich', null).kind).toBe('unknown');
+    expect(readName(list6, 'Bravenr Mulinch', null)).toMatchObject({ kind: 'one', index: 0 });
+  });
   it('sees a nearer club that is known with its article', () => {
     installTeamNames('club', teamNamesOf(buildDirectory('club', 'rel4', [club('dv', 'Dalvinia', 70), club('ld', 'Rovers Norte', 80, ['La Dalvia']), club('do', 'Dostrova', 60), club('qu', 'Quellhaven', 60)]))[0]!);
     const r = readName(nameList(['Dalvinia', 'Dostrova', 'Quellhaven'].map((name) => ({ names: [name] }))), 'La Dalviaa', null);

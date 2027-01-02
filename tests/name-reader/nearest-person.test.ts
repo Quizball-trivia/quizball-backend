@@ -54,6 +54,13 @@ describe('a far slip on a question\'s own list', () => {
     expect(read('Zenderucho')).toMatchObject({ kind: 'one', index: 0 });
     expect(read('Zenderucho', P('o', 'Ivo Zandruchto', 45))).toMatchObject({ kind: 'one', index: 0 });
   });
+  it('is not his when it is far from his name and only near a way he is misspelt', () => {
+    const people = footballerNamesOf(buildUniverse('r', [P('z', 'Rufo Bilanopa', 35), P('g', 'Ezio Galtero', 50), P('v', 'Taro Velmar', 20), P('o', 'Ivo Tellanopa', 19)]));
+    const names = { ...people, spelled: () => [], spellingsOf: (pid: string) => (pid === 'z' ? ['Billanopa'] : []) };
+    const on = nameList(['Rufo Bilanopa', 'Ezio Galtero', 'Taro Velmar'].map((name) => ({ names: [name] })));
+    expect(readName(on, 'Bellanuepa', names).kind).not.toBe('one');
+    expect(readName(on, 'Billanoqa', names)).toMatchObject({ kind: 'one', index: 0 });
+  });
   it('is nobody when somebody everybody knows is as near, however well known he is himself', () => {
     expect(read('Zenderucho', P('o', 'Ivo Zandruchto', 100)).kind).not.toBe('one');
     expect(read('Zenderucho', P('o', 'Ivo Zandruchto', 55)).kind).not.toBe('one');

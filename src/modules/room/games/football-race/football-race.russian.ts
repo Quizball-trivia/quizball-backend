@@ -1,3 +1,4 @@
+import { opponents } from './football-race.opponents.js';
 import type { L10n } from './football-race.rules.js';
 import { RACE_RUSSIAN } from './football-race.ru.js';
 import { RACE_PORTUGUESE } from './football-race.pt.js';
@@ -397,8 +398,11 @@ const RACE_GREEK: { text: Readonly<Record<string, string>>; keywords: Readonly<R
 const MATCH_LINE = /^(-?\d+–-?\d+) vs (.+) · (\d{4})$/;
 const own = (table: Readonly<Record<string, string>>, key: string): string | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
 
-type DictionaryLocale = 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
+type DictionaryLocale = 'es' | 'ka' | 'tr' | 'ru' | 'pt' | 'de' | 'fr' | 'el' | 'it' | 'id' | 'ar';
 const DICTIONARIES: Record<DictionaryLocale, { text: Readonly<Record<string, string>>; keywords: Readonly<Record<string, string>>; versus: string }> = {
+  es: { text: opponents('es'), keywords: {}, versus: 'contra' },
+  ka: { text: opponents('ka'), keywords: {}, versus: '—' },
+  tr: { text: opponents('tr'), keywords: {}, versus: '—' },
   ru: { ...RACE_RUSSIAN, versus: '—' },
   pt: { ...RACE_PORTUGUESE, versus: 'x' },
   de: { ...RACE_GERMAN, versus: 'gegen' },
@@ -418,15 +422,21 @@ export function dictionaryText(locale: DictionaryLocale, en: string): string {
   return opponent ? `${line[1]} ${versus} ${opponent} · ${line[3]}` : en;
 }
 
+// Some stored translations still contain the whole English score line.
+export function raceText(text: L10n, locale: DictionaryLocale): string {
+  const stored = text[locale];
+  if (stored && !MATCH_LINE.test(stored)) return stored;
+  return dictionaryText(locale, stored || text.en);
+}
+
 export const russianText = (en: string): string => dictionaryText('ru', en);
 
 /** The label with its dictionary languages attached where they have one (otherwise unchanged: a reader falls back to the English). */
 export function withRussian<T extends L10n>(text: T): T {
   let out = text;
   for (const locale of Object.keys(DICTIONARIES) as DictionaryLocale[]) {
-    if (out[locale]) continue;
-    const translated = dictionaryText(locale, text.en);
-    if (translated !== text.en) out = { ...out, [locale]: translated };
+    const translated = raceText(text, locale);
+    if (translated !== text.en && translated !== text[locale]) out = { ...out, [locale]: translated };
   }
   return out;
 }

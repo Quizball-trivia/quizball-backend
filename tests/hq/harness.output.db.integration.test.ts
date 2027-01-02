@@ -64,11 +64,13 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
 
   it('counts gaps in unique race labels and details on stored days', async () => {
     const race = { data: tournament('MOON'), racers: [] };
+    const raw = '8–9 vs Moonland · 2098';
+    race.data.stats[0]!.details!.extra = { en: raw, es: raw, ka: raw, tr: 'translated' };
     await db.sql`INSERT INTO football_race_days (day, number, content_version, race)
       VALUES ('2099-03-11', 3101, 1, ${db.sql.json(race)})`;
     const alert = (await one('pistas')).board.alarms.find((a) => a.key === 'languages:Horserace');
-    expect(alert?.text).toContain('ka (14)');
-    expect(alert?.text).not.toContain('es (');
+    expect(alert?.text).toContain('ka (15)');
+    expect(alert?.text).toContain('es (1)');
   });
 
   it('warns separately about empty active games even with no work queued', async () => {

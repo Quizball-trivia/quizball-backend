@@ -99,7 +99,7 @@ describe.skipIf(!ADMIN_URL)('2D or 3D (real Postgres)', () => {
     const rows = await tile('graphics-reasons');
     expect(rows).toHaveLength(5);
     expect(rows).toContainEqual({ 'Why 2D': 'No graphics card in use, the processor draws', Device: 'Desktop', System: 'Windows', Browser: 'Chrome', 'Graphics card': 'software', Games: 'Auction', Players: 1 });
-    expect(rows.map((r) => r['Why 2D'])).toContain('Too slow: under 10 frames a second for 6 seconds (in an earlier game in the same tab)');
+    expect(rows.map((r) => r['Why 2D'])).toContain('Too slow: under 10 frames a second for 6 seconds (earlier in the same tab)');
   });
 
   it('what went wrong during a game', async () => {

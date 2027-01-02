@@ -688,7 +688,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
 
   it('the days left and the refill go back out and in again, and touch no table players use', async () => {
     const { classifyMigration } = await import('../../scripts/migration-safety.mjs' as string) as { classifyMigration: (body: string) => { nonTransactional: boolean } };
-    const files = ['20270103180000_country_days_left', '20270103181000_country_refill', '20270103230000_country_levels'];
+    const files = ['20270103180000_country_days_left', '20270103181000_country_refill', '20270104000000_country_levels'];
     const body = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
     for (const f of files) { const text = await body(`migrations/${f}.sql`); expect(classifyMigration(text).nonTransactional).toBe(false); expect(text).not.toMatch(/ALTER TABLE public\./); }
     const columns = async (tx: typeof sql) => (await tx<Array<{ n: number }>>`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = 'harness' AND (table_name LIKE 'refill_%' OR table_name = 'home_levels' OR (table_name = 'local_desk_summaries' AND column_name IN ('days_left', 'low_since')))`)[0]!.n;

@@ -1,4 +1,4 @@
--- Undo of 20270103230000 and 20270103230100. The worker goes back first. The counts of past weeks are lost.
+-- Undo of 20270104000000 and 20270103230100. The worker goes back first. The counts of past weeks are lost.
 BEGIN;
 SET LOCAL lock_timeout = '2s';
 DELETE FROM harness.jobs WHERE kind = 'repeat_sample';

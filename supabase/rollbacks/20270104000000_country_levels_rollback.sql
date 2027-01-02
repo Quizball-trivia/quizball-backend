@@ -1,4 +1,4 @@
--- Undo of 20270103230000: every question has its own level again, everywhere.
+-- Undo of 20270104000000: every question has its own level again, everywhere.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
 DELETE FROM harness.policies WHERE key IN ('labels.countries', 'labels.countries.day');

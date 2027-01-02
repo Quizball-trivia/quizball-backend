@@ -218,8 +218,7 @@ export function createSkyShotService(deps: SkyShotDeps) {
         const out = held.again && verdict && verdict !== 'later' && verdict !== 'which'
           ? { state: rules.confirm(released, s.r, answerKey(text), current, verdict), result: 'ok' as const }
           : rules.answer(held.waitMs > 0 && !admitted ? { ...released, ja: Math.max(0, (released.ja ?? 1) - 1) } : released, current, served.matchers[s.r], text, held.at, verdict);
-        // A part of a name is no gap in the list.
-        said = verdict === 'which' ? null : { prompt: current, result: out.result, locale: s.lc };
+        said = { prompt: current, result: out.result, locale: s.lc };
         const back = rules.giveBack(out.state, now - held.at);
         // Not settled by the verdict, and less time was left to give back than the check took: the clock ran out meanwhile,
         // so the kick ends now, written as of its real deadline (and ranked by it, like any kick that ran out).

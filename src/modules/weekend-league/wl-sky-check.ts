@@ -191,7 +191,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 /**
  * `later`: only a search can tell, or the model was too slow: checked in the background. `off`: no answers are checked now, so only a typo of a listed answer counts. `unsure`: nobody could tell, or nobody
  * answered in time. `spent`: the same, but this player's checks for the question are used up. `busy`: another answer of this player is still being checked. `closed`: the question is over.
- * `which`: only a part of a club's name.
+ * `which`: `unsure`, and only a part of several clubs' names.
  */
 export type WlSkyChecked = Verdict | 'later' | 'which' | 'unsure' | 'spent' | 'off' | 'busy' | 'closed';
 

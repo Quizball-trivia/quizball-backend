@@ -1023,7 +1023,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const words = new Map<string, Set<string>>();
   const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
-  // Which well known ones have a word in any of their names and aliases, for `sharing`.
+  // Which well known ones have a word in their own name, for `sharing`. In Georgian there are only aliases.
   const famous = new Map<string, Set<string>>();
   let read = 0;
   for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
@@ -1033,7 +1033,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           if (++read % NAMES_A_STEP === 0) yield;
           if (map === names) scripts.add(scriptOf(form));
           const key = map === names ? nameKey(form) : aliasKey(form);
-          if ((directory.entity(eid)?.fame ?? 0) >= DOMINANT_MIN_FAME) for (const word of teamWords(form)) famous.set(word, (famous.get(word) ?? new Set()).add(eid));
+          if ((directory.entity(eid)?.fame ?? 0) >= DOMINANT_MIN_FAME && (map === names || isGeorgian(form))) for (const word of teamWords(form)) famous.set(word, (famous.get(word) ?? new Set()).add(eid));
           if (nearest && map === names) for (const word of teamWords(form)) words.set(word, (words.get(word) ?? new Set()).add(eid));
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
@@ -1072,7 +1072,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
       const held = words.map((word) => famous.get(word));
       // All of the words first, then side by side.
       return [...(held[0] ?? [])].filter((eid) => fame(eid) >= leastFame && held.every((eids) => eids?.has(eid))
-        && (words.length === 1 || sides(eid).some((e) => [e.name, e.known, ...e.aliases].some((form) => ` ${teamWords(form).join(' ')} `.includes(` ${words.join(' ')} `)))));
+        && (words.length === 1 || sides(eid).some((e) => [e.name, e.known, ...e.aliases.filter(isGeorgian)].some((form) => ` ${teamWords(form).join(' ')} `.includes(` ${words.join(' ')} `)))));
     },
     near: (key, limit) => {
       const letters = lettersOf(key);

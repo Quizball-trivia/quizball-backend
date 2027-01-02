@@ -48,20 +48,12 @@ describe.skipIf(!url)('Sky Shot content on real Postgres', () => {
       CREATE TABLE IF NOT EXISTS public.users (id uuid PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS public.guest_sessions (id uuid PRIMARY KEY);
       CREATE OR REPLACE FUNCTION public.trigger_set_updated_at() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.updated_at = now(); RETURN NEW; END';`);
-    for (const name of ['20261210120000_sky_shot_daily.sql', '20261213120000_sky_shot_questions.sql', '20261219210000_open_answer_checks.sql', '20261220010000_sky_shot_origin.sql', '20261220020000_sky_shot_builder.sql', '20261231120000_sky_shot_lookups.sql', '20270104180000_sky_shot_no_overtaken.sql']) {
+    for (const name of ['20261210120000_sky_shot_daily.sql', '20261213120000_sky_shot_questions.sql', '20261219210000_open_answer_checks.sql', '20261220010000_sky_shot_origin.sql', '20261220020000_sky_shot_builder.sql', '20261231120000_sky_shot_lookups.sql']) {
       await db.sql.begin((tx) => tx.unsafe(migration(name)));
     }
   });
   beforeEach(async () => { await db.sql`TRUNCATE sky_shot_lookups, sky_shot_questions, sky_shot_days, sky_shot_judgements, open_answer_checks, sky_shot_build_requests, sky_shot_builder_status CASCADE`; });
   afterAll(async () => { await db.sql?.end(); });
-
-  it('counts a stored no that was not said, and leaves it as it is', async () => {
-    await hq().createQuestion({ id: 'league-0', content: content(0), status: 'ready', source: 'owner', note: '' } as never, null);
-    await db.sql`INSERT INTO sky_shot_judgements (question_id, key, typed, fits, name, model) VALUES ('league-0', 'town', 'Town', false, 'Town United', 'a model')`;
-    await judgementStore.overtaken!('league-0', 'town');
-    await judgementStore.overtaken!('league-0', 'town');
-    expect(await db.sql`SELECT fits, name, asked, overtaken FROM sky_shot_judgements`).toMatchObject([{ fits: false, name: 'Town United', asked: 1, overtaken: 2 }]);
-  });
 
   it('builds days from today on after a gap, numbered by the calendar, and says what HQ needs to know', async () => {
     for (let n = 0; n < 21; n += 1) await hq().createQuestion({ id: `league-${n}`, content: content(n), status: 'ready', source: 'owner', note: '' } as never, null);

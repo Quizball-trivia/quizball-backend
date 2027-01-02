@@ -43,8 +43,6 @@ export interface JudgementStore {
   peek?(questionId: string, key: string): Promise<StoredJudgement | null>;
   /** The verdict that stands on the answer of this name (`standing`), whatever spelling brought it up; null when there is none. */
   named(questionId: string, name: string): Promise<StoredJudgement | null>;
-  /** A stored "no" was not said, for the text is only a word of a club's name (sky-shot.which-club.ts). */
-  overtaken?(questionId: string, key: string): Promise<void>;
   /** One more player typed it (one who waited for another player's check). */
   touch(questionId: string, key: string): Promise<void>;
 }
@@ -107,9 +105,6 @@ export const judgementStore: JudgementStore = {
   async named(questionId, name) {
     const rows = await sql<NamedRow[]>`${namedRows(sql as unknown as Sql, questionId)}`;
     return standing(rows.filter((a) => answerKey(a.name) === answerKey(name)).map(stored));
-  },
-  async overtaken(questionId, key) {
-    await sql`UPDATE sky_shot_judgements SET overtaken = overtaken + 1 WHERE question_id = ${questionId} AND key = ${key}`;
   },
   async touch(questionId, key) {
     await sql`UPDATE sky_shot_judgements SET asked = asked + 1 WHERE question_id = ${questionId} AND key = ${key}`;
@@ -229,9 +224,19 @@ async function leftOpen(prompt: SkyShotPrompt, key: string, deps: JudgeDeps): Pr
 /**
  * The daily game's verdict while the player waits: the stored one, or what the model knows. 'later': a search has to
  * settle it, or the model was too slow; the player goes on. Null: nobody can (it was searched already, or no check is
- * left for this answer). 'which': only a part of a club's name; the player is asked for all of it, and nothing is stored.
+ * left for this answer). 'which': the same, and it is only a part of several clubs' names.
  */
 export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps = live): Promise<Verdict | null | 'later' | 'which'> {
+  const said = await verdictNow(prompt, matcher, typed, opts, deps);
+  if (said === 'later' || said?.fits || !asksWhichClub(prompt.kind, typed)) return said;
+  // Only after a verdict that stands, and never in its place: it is stored, counted and read again like any other.
+  const key = answerKey(typed);
+  const stands = await within((deps.store.peek ? deps.store.peek(prompt.id, key) : deps.store.get(prompt.id, key)).catch(() => null), MIN_WAIT_MS);
+  if (!stands || stands.fits || isDoubt(prompt, stands) || !asksWhichClub(prompt.kind, typed, stands.name)) return said;
+  return said ? { ...said, ask: 'full_name' } : 'which';
+}
+
+async function verdictNow(prompt: SkyShotPrompt, matcher: Matcher, typed: string, opts: JudgeOptions, deps: JudgeDeps): Promise<Verdict | null | 'later'> {
   const started = Date.now();
   const key = answerKey(typed);
   if (!key) return { fits: false };
@@ -240,14 +245,6 @@ export async function judgeNow(prompt: SkyShotPrompt, matcher: Matcher, typed: s
   if (sure?.fits) return sure;
   const left = () => opts.waitMs - (Date.now() - started);
   const mayAsk = left() >= MIN_ASK_MS && deps.enabled();
-  // Before what a model once said of it, never over what a person in HQ decided. It uses up one of the player's checks, as
-  // asking a model would: what it tells of the list is told four times a question at most.
-  if (mayAsk && known?.pending !== false && asksWhichClub(prompt, matcher, typed, known?.name)) {
-    opts.admitted?.();
-    // The stored "no" stays as it is; HQ can count how often it was not said.
-    if (known && !known.unsure) void deps.store.overtaken?.(prompt.id, key).catch(() => undefined);
-    return 'which';
-  }
   if (known) {
     if (!mayAsk || !isDoubt(prompt, known)) return storedVerdict(prompt, matcher, known);
     opts.admitted?.();

@@ -208,6 +208,23 @@ it('keeps a refused answer with the question and the language of the run, once i
   } finally { kept.mockRestore(); }
 });
 
+it('a refusal that asks for a club’s full name is kept for the readers like every other one', async () => {
+  const kept = vi.spyOn(contentGaps, 'record').mockImplementation(() => undefined);
+  try {
+    const judge = vi.fn(async (_p: unknown, _m: unknown, typed: string) => (typed === 'Tarnby' ? { fits: false as const, ask: 'full_name' as const } : 'which' as const));
+    const { service } = fixture(judge as unknown as SkyShotDeps['judge'], true);
+    const member = { kind: 'member', userId: 'member' } as const;
+    let at = (await service.start(day, member)).run;
+    at = (await service.next(member, at.id, at.version)).run;
+    const doubt = await service.answer(member, at.id, at.version, 'Kelm Town');
+    expect(doubt).toMatchObject({ result: 'unsure', state: { open: true, last: { kind: 'unsure', ask: 'full_name' } } });
+    expect(kept.mock.lastCall?.[0]).toMatchObject({ verdict: 'unknown', text: 'Kelm Town' });
+    const no = await service.answer(member, at.id, doubt.run.version, 'Tarnby');
+    expect(no).toMatchObject({ result: 'wrong', state: { open: true, last: { kind: 'wrong', text: 'Tarnby', ask: 'full_name' } } });
+    expect(kept.mock.lastCall?.[0]).toMatchObject({ game: 'sky_shot', verdict: 'miss', text: 'Tarnby' });
+  } finally { kept.mockRestore(); }
+});
+
 describe('an answer looked up in the background', () => {
   const member = { kind: 'member', userId: 'member' } as const;
   const right = { fits: true as const, answer: null, name: 'Brenmoor', tier: 3 };

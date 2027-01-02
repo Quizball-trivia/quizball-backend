@@ -26,8 +26,6 @@ export interface Matcher {
   identify(name: string): number | null;
   /** The listed person the reader every game shares takes it for; null on a list that is not of people, and while the names load. */
   read(typed: string): number | null;
-  /** The spellings that have these whole words in them and more, with whose they are. None for a text the list takes. */
-  holding(typed: string): Array<{ index: number; text: string }>;
 }
 
 const wordsOf = (text: string): string[] => normalizeAnswer(text).split(' ').filter(Boolean);
@@ -146,18 +144,6 @@ export function buildMatcher(answers: readonly MatchAnswer[], people: boolean): 
       return whole.get(answerKey(name)) ?? null;
     },
     read: (typed: string): number | null => listed(shared(typed)),
-    holding(typed: string): Array<{ index: number; text: string }> {
-      const words = wordsOf(typed).join(' ');
-      const key = words.replace(/ /g, '');
-      if (!key || exact.has(key)) return [];
-      // The keys have no spaces: only the answers with these letters in a row are read word by word.
-      const read = new Set<number>();
-      for (const [spelling, index] of exact) {
-        if (read.has(index) || !spelling.includes(key)) continue;
-        read.add(index);
-      }
-      return [...read].flatMap((index) => spellingsOf(answers[index]).filter((text) => ` ${wordsOf(text).join(' ')} `.includes(` ${words} `)).map((text) => ({ index, text })));
-    },
     exact(typed: string): number | null {
       const key = answerKey(typed);
       return key ? exact.get(key) ?? asClub(typed) ?? null : null;

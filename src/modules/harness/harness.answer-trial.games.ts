@@ -29,7 +29,6 @@ import { checksEnabled } from '../open-answers/open-answers.check.js';
 import { answerKey } from '../sky-shot/sky-shot.match.js';
 import { knownVerdict, type StoredJudgement } from '../sky-shot/sky-shot.judge.js';
 import { TIER_POINTS } from '../sky-shot/sky-shot.rules.js';
-import { asksWhichClub } from '../sky-shot/sky-shot.which-club.js';
 import { skyShotContent } from '../sky-shot/sky-shot.service.js';
 import { squadSpinRepo } from '../squad-spin/squad-spin.repo.js';
 import { resolveSquadSpinAnswer } from '../squad-spin/squad-spin.resolver.js';
@@ -39,7 +38,6 @@ import { judge as judgeTenable, prepareBoardFully } from '../tenable/tenable.ide
 import { tenableDailyContent } from '../tenable-daily/tenable-daily.service.js';
 import { matchOpenAnswer, ultimoCategorySchema } from '../ultimo/ultimo.match.js';
 import { matchesAccepted } from '../weekend-league/wl-live-engine.js';
-import { wlSkyQuestion } from '../weekend-league/wl-sky-check.js';
 import { wlSkyScore, type WlSkyAnswer } from '../weekend-league/wl-sky-shot.js';
 import { frozenUniverse, overlaysForStart, withUniverses } from '../wordgame-daily/wordgame-daily.shared.js';
 import type { AnswerKind, Trial, TrialGame, TrialQuestion, TrialTitle } from './harness.answer-trial.js';
@@ -273,8 +271,6 @@ const lastAnswer: TrialGame = {
 /** Not on our list, and an AI would be asked while the player waits. For the Answer Tester that is a gap in the list, not an answer taken. */
 const LEFT_TO_THE_CHECK: Trial = { verdict: 'unclear', means: null, note: 'Not on the list. The live check would decide.', unlisted: true };
 
-const WHICH_CLUB: Trial = { verdict: 'unclear', means: null, note: 'Only a part of a club’s name. The game asks for the full name.' };
-
 type SkyDay = Awaited<ReturnType<typeof skyShotContent.get>> extends ReadonlyMap<string, infer D> ? D : never;
 type SkyItem = { prompt: SkyDay['prompts'][number]; matcher: SkyDay['matchers'][number] };
 const skyShot = stored<SkyItem, SkyDay>({
@@ -293,7 +289,6 @@ const skyShot = stored<SkyItem, SkyDay>({
         const [row] = await sql<StoredJudgement[]>`SELECT fits, unsure, name, tier, answer_id AS "answerId", review = 'pending' AS pending FROM sky_shot_judgements WHERE question_id = ${prompt.id} AND key = ${answerKey(typed)}`;
         const said = knownVerdict(prompt, matcher, typed, row ?? null);
         if (said?.fits && said.answer !== null && !row?.fits) return listed(said.answer);
-        if (!said?.fits && row?.pending !== false && asksWhichClub(prompt, matcher, typed, row?.name)) return WHICH_CLUB;
         if (said) return plain(said.fits, row!.name, said.fits ? 'It was checked before and counts.' : 'It was checked before and does not count.');
         const live = checksEnabled();
         const slip = live ? null : matcher.find(typed);
@@ -530,8 +525,6 @@ const show: TrialGame = {
         judge(typed) {
           const said = wlSkyScore(r.evaluation, typed);
           if (said.correct) return plain(true, answers[said.index!]?.n.en ?? null, `Worth ${said.points} points.`);
-          const asked = wlSkyQuestion(r.id, head.title, r.evaluation);
-          if (asksWhichClub(asked.prompt, asked.matcher, typed)) return WHICH_CLUB;
           return open && checksEnabled() ? LEFT_TO_THE_CHECK : plain(false, null, 'Not on the list.');
         },
       };

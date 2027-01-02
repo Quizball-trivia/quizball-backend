@@ -1,95 +1,106 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installTeamNames } from '../../src/modules/name-reader/name-teams.js';
-import { judgeNow, type JudgeDeps, type StoredJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
+import { judgeNow, type JudgeDeps, type NewJudgement, type StoredJudgement } from '../../src/modules/sky-shot/sky-shot.judge.js';
 import { buildMatcher } from '../../src/modules/sky-shot/sky-shot.match.js';
 import * as rules from '../../src/modules/sky-shot/sky-shot.rules.js';
 import { asksWhichClub } from '../../src/modules/sky-shot/sky-shot.which-club.js';
 import { buildDirectory, teamNamesOf } from '../../src/modules/tenable/tenable.identify.js';
 
-// Invented clubs only: the repository is public. Oddmere is a town with a big club of its name, Tarnby one with a small club.
-const club = (name: string, fame: number, aliases: string[] = []) => ({ eid: name, name, known: name, fame, aliases, qualifier: null });
+// Invented clubs only: the repository is public.
+const club = (name: string, fame: number, aliases: string[] = [], known = name) => ({ eid: name, name, known, fame, aliases, qualifier: null });
 const world = teamNamesOf(buildDirectory('club', 'r', [
-  club('FC Oddmere', 90, ['Oddies', 'ოდმერე']), club('FC Tarnby', 40), club('1. S.L. Ostrane', 80, ['Ostrane']), club('Royal Vellmora', 95, ['Royal']), club('Royal Kelm', 50), club('Royal Ostmere', 70), club('Tarnby Dynamo', 30), club('West Hamlin United', 90, ['West Hamlin', 'United']), club('Newmoor United', 80, ['Newmoor']), club('Kelmstead', 70),
+  club('FC Oddmere', 90, ['Oddies', 'ოდმერე']), club('Oddmere Jets', 45), club('Royal Vellmora', 95, ['Royal', 'როიალ ველმორა']), club('Royal Kelm', 65, ['როიალ კელმი']), club('Tarnby United', 70), club('Tarnby Dynamo', 45, ['Tarnby Blues']),
+  club('West Hamlin United', 90, ['West Hamlin', 'United']), club('Ostrane FC', 50), club('West Ostrane Rovers', 45), club('Port Brenmoor', 80, ['Blues of Selby']), club('Selby CFC', 85, ['Selby']), club('Lone Star', 70), club('Small Star', 20),
 ]))[0]!;
-const A = (id: string, en: string, alt: string[] = []): rules.SkyShotAnswer => ({ id, name: { en }, alt, tier: 1 });
-const answers = [A('a', 'Oddmere Rangers Reserves'), A('b', 'Tarnby Dynamo', ['ტარნბის დინამო']), A('c', 'Royal Kelm'), A('d', 'FC Brenmoor'), A('e', 'Georgia Stars'), A('f', 'SC Freiberg'), A('g', 'West Hamlin United')];
-const matcher = buildMatcher(answers, false);
-const prompt = (kind: rules.AnswerKind = 'club', open = true): rules.SkyShotPrompt => ({ id: 'q', kind, question: { en: 'Name a club' }, rule: 'Any.', open, answers });
-const which = (typed: string, kind: rules.AnswerKind = 'club') => asksWhichClub(prompt(kind), matcher, typed);
+const which = (typed: string, read?: string) => asksWhichClub('club', typed, read);
 
 beforeEach(() => installTeamNames('club', world));
 afterEach(() => installTeamNames('club', null));
 
-describe('a word of a listed club’s name', () => {
-  it('asks for the full name when it is a town, a word of many clubs, or a small club called like its town', () => {
-    for (const typed of ['Tarnby', 'royal', 'Dynamo', 'ტარნბის', 'rangers reserves', 'Hamlin']) expect([typed, which(typed)]).toEqual([typed, true]);
+describe('a refused text that does not say which club', () => {
+  it('is a town or a word that several known clubs have in their name, in any letters we know them in', () => {
+    for (const typed of ['Tarnby', 'royal', 'United', 'როიალი']) expect([typed, which(typed)]).toEqual([typed, true]);
   });
-  it('is no question when a well known club is called just that, in any of its names', () => {
-    expect(which('Oddmere')).toBe(false);
-    const oddies = buildMatcher([A('a', 'Oddies of Kelm', ['ოდმერე კელმი']), A('b', 'Ostrane Kelm')], false);
-    for (const typed of ['Oddies', 'ოდმერე', 'Ostrane']) expect(asksWhichClub({ ...prompt(), answers: [A('a', 'Oddies of Kelm'), A('b', 'Ostrane Kelm')] }, oddies, typed)).toBe(false);
+  it('is never what one clear club is called, though others have the word too', () => {
+    for (const typed of ['Oddmere', 'FC Oddmere', 'ოდმერე', 'West Hamlin', 'Royal Vellmora', 'Tarnby Dynamo']) expect([typed, which(typed)]).toEqual([typed, false]);
   });
-  it('is none for the whole name, a name in no list, a country, letters any club has, or a question about something else', () => {
-    for (const typed of ['Royal Kelm', 'Kelm City', 'Vellmora', 'Georgia', 'FC', 'Tarn', '']) expect([typed, which(typed)]).toEqual([typed, false]);
-    expect(which('Tarnby', 'place')).toBe(false);
+  it('is never a full name already, nor a word of one club only: a nickname of another does not count', () => {
+    for (const typed of ['Ostrane FC', 'Selby', 'Star', 'Lone', 'Blues']) expect([typed, which(typed)]).toEqual([typed, false]);
+    expect(which('Ostrane')).toBe(true);
   });
-  it('goes to the judge where it is a listed club’s name but for its letters, or what everybody calls a big club of the list', () => {
-    for (const typed of ['Brenmoor', 'Freiberg', 'West Hamlin']) expect([typed, which(typed)]).toEqual([typed, false]);
-    // "United" is what people call the big club: on a list without it, it is a word of many.
-    expect(asksWhichClub({ kind: 'club', answers: [A('a', 'Kelm United')] }, buildMatcher([A('a', 'Kelm United')], false), 'United')).toBe(true);
+  it('is not one where the check wrote whose whole name it is', () => {
+    expect([which('როიალი', 'Oddmere'), which('როიალი', 'Royal Vellmora'), which('როიალი', 'Nobody')]).toEqual([false, true, true]);
   });
-  it('leaves a no about a fact: the text means one clear club, which is not an answer here', () => {
-    const ask = (typed: string, listed: string, read?: string) => asksWhichClub({ kind: 'club', answers: [A('a', listed)] }, buildMatcher([A('a', listed)], false), typed, read);
-    // Only one well known club is called so, and no other has the word; a small one on the list does.
-    expect(ask('Newmoor', 'Newmoor Jets')).toBe(false);
-    // Two well known ones have it.
-    expect(ask('United', 'Kelm United')).toBe(true);
-    // Letters our list of clubs lacks: the check wrote whose whole name it is.
-    for (const [typed, read] of [['კელმსთედი', 'Kelmstead'], ['ოსტრანე', '1. S.L. Ostrane'], ['ოდმერე ', 'FC Oddmere']]) expect([read, ask(typed!, `${typed} ჯუნიორსი`, read)]).toEqual([read, false]);
-    // It wrote a longer name, or none: that was a guess from one word.
-    expect([ask('ნიუმური', 'ნიუმური ჯეტსი', 'Newmoor United'), ask('ნიუმური', 'ნიუმური ჯეტსი', null)]).toEqual([true, true]);
-  });
-  it('cannot be told while the clubs are not loaded', () => {
+  it('is none for a country, a name nobody has, letters any club has, another kind of answer, or while the clubs are not loaded', () => {
+    for (const typed of ['Georgia', 'Kelmstead', 'FC', '']) expect([typed, which(typed)]).toEqual([typed, false]);
+    expect(asksWhichClub('place', 'Tarnby')).toBe(false);
     installTeamNames('club', null);
     expect(which('Tarnby')).toBe(false);
   });
 });
 
-describe('the judge', () => {
-  const deps = (row: StoredJudgement | null) => {
-    const asked = vi.fn();
-    const put = vi.fn();
-    const overtaken = vi.fn(async () => undefined);
-    return { asked, put, overtaken, deps: { store: { overtaken, get: async () => row, put, named: async () => null, touch: async () => undefined }, recall: asked, search: asked, enabled: () => true, take: async () => true } as unknown as JudgeDeps };
+describe('the live check decides first', () => {
+  const answers = [{ id: 'a', name: { en: 'Oddmere Jets' }, alt: [], tier: 1 }];
+  const matcher = buildMatcher(answers, false);
+  const prompt = (open = true, listed = answers): rules.SkyShotPrompt => ({ id: 'q', kind: 'club', question: { en: 'Name a club' }, rule: 'Any.', open, answers: listed });
+  const game = (reading: { verdict: 'yes' | 'no' | 'unsure'; name: string } | null, row: StoredJudgement | null = null, over: Partial<JudgeDeps> = {}) => {
+    const rows = new Map<string, StoredJudgement>(row ? [['tarnby', row]] : []);
+    const recall = vi.fn(async () => (reading ? { ...reading, rarity: 3, source: null } : null));
+    const put = vi.fn(async (_q: string, key: string, r: NewJudgement): Promise<StoredJudgement> => { const kept = { fits: r.fits, name: r.name, tier: r.tier, answerId: r.answerId, unsure: r.unsure, searched: r.searched, pending: true }; rows.set(key, kept); return kept; });
+    const get = async (_q: string, key: string) => rows.get(key) ?? null;
+    const deps = { store: { get, peek: get, put, named: async () => null, touch: async () => undefined }, recall, search: vi.fn(async () => null), enabled: () => true, take: async () => true, ...over } as unknown as JudgeDeps;
+    return { rows, recall, put, say: (typed = 'Tarnby', opts = {}, p = prompt()) => judgeNow(p, matcher, typed, { pool: 'ranked', waitMs: 4_000, ...opts }, deps) };
   };
-  const no: StoredJudgement = { fits: false, name: 'FC Tarnby', tier: null, answerId: null, unsure: false, searched: true, pending: true };
-  const say = (row: StoredJudgement | null, d = deps(row), opts = {}) => judgeNow(prompt(), matcher, 'Tarnby', { pool: 'ranked', waitMs: 4_000, ...opts }, d.deps);
+  const no: StoredJudgement = { fits: false, name: null, tier: null, answerId: null, unsure: false, searched: false, pending: true };
 
-  it('asks no model and stores nothing, also where a model once called it wrong', async () => {
-    for (const row of [null, no]) {
-      const d = deps(row);
-      expect(await say(row, d)).toBe('which');
-      // The stored "no" is counted, never changed.
-      expect([d.asked.mock.calls.length, d.put.mock.calls.length, d.overtaken.mock.calls.length]).toEqual([0, 0, row ? 1 : 0]);
-    }
+  it('a yes stays a yes, new or stored', async () => {
+    expect(await game({ verdict: 'yes', name: 'Tarnby United' }).say()).toMatchObject({ fits: true, name: 'Tarnby United' });
+    expect(await game(null, { ...no, fits: true, name: 'Tarnby United', tier: 2 }).say()).toMatchObject({ fits: true });
   });
-  it('uses up one of the player’s checks, and says nothing once they are spent or while no answer is checked', async () => {
+  it('a no is stored as ever, and asks for the full name; the next player hears the same without another check', async () => {
+    const g = game({ verdict: 'no', name: 'Tarnby United' });
     const admitted = vi.fn();
-    expect(await say(null, deps(null), { admitted })).toBe('which');
-    expect(admitted).toHaveBeenCalledTimes(1);
-    expect(await say(null, deps(null), { admitted, waitMs: 0 })).toBeNull();
-    const off = deps(null);
-    expect(await say(null, { ...off, deps: { ...off.deps, enabled: () => false } }, { admitted })).toBeNull();
-    expect(admitted).toHaveBeenCalledTimes(1);
+    for (let n = 0; n < 2; n += 1) expect(await g.say('Tarnby', { admitted })).toEqual({ fits: false, ask: 'full_name' });
+    expect([g.recall.mock.calls.length, g.put.mock.calls.length, admitted.mock.calls.length]).toEqual([1, 1, 1]);
+    expect(g.rows.get('tarnby')).toMatchObject({ fits: false, unsure: false, pending: true });
   });
-  it('leaves a yes, and what a person decided', async () => {
-    expect(await say({ ...no, fits: true, tier: 3 })).toMatchObject({ fits: true });
-    expect(await say({ ...no, pending: false })).toEqual({ fits: false });
+  it('a stored no needs no check left, also one a person gave', async () => {
+    for (const row of [no, { ...no, pending: false }]) expect(await game(null, row).say('Tarnby', { waitMs: 0 })).toEqual({ fits: false, ask: 'full_name' });
   });
-});
+  it('a plain no stays plain', async () => {
+    expect(await game({ verdict: 'no', name: 'FC Oddmere' }).say('Oddmere')).toEqual({ fits: false });
+  });
+  it('a doubt asks only once it stands; before that it is looked up', async () => {
+    const doubt = { ...no, unsure: true };
+    expect(await game(null, doubt).say()).toBe('later');
+    expect(await game(null, doubt).say('Tarnby', { waitMs: 0 })).toBeNull();
+    expect(await game(null, { ...doubt, searched: true }).say()).toBe('which');
+    // On a complete list nobody doubts: it is a no.
+    expect(await game(null, doubt).say('Tarnby', {}, prompt(false))).toEqual({ fits: false, ask: 'full_name' });
+  });
+  it('without a verdict nothing is said: no check left, or none running', async () => {
+    for (const over of [{ take: async () => false }, { enabled: () => false }]) expect(await game({ verdict: 'no', name: '' }, null, over).say()).toBeNull();
+    expect(await game({ verdict: 'no', name: '' }).say('Tarnby', { waitMs: 0 })).toBeNull();
+  });
+  it('a verdict is never lost over the words', async () => {
+    const get = vi.fn(async () => no).mockResolvedValueOnce(no);
+    const store = { get, peek: async () => { throw new Error('gone'); } };
+    expect(await judgeNow(prompt(), matcher, 'Tarnby', { pool: 'ranked', waitMs: 4_000 }, { store, enabled: () => true } as unknown as JudgeDeps)).toEqual({ fits: false });
+  });
+  it('tells nothing about the list: the same words whether a club with the word is an answer or not', async () => {
+    const other = [{ id: 'b', name: { en: 'Tarnby Dynamo' }, alt: [], tier: 1 }];
+    const said = await Promise.all([prompt(), prompt(true, other)].map((p) => judgeNow(p, buildMatcher(p.answers, false), 'Tarnby', { pool: 'ranked', waitMs: 0 }, { store: { get: async () => no }, enabled: () => true } as unknown as JudgeDeps)));
+    expect(said).toEqual([{ fits: false, ask: 'full_name' }, { fits: false, ask: 'full_name' }]);
+  });
 
-it('costs the player nothing, and the page is told what to ask for, also on a full list', () => {
-  const state = rules.next(rules.newState(), 1_000);
-  const out = rules.answer(state, prompt('club', false), matcher, ' Tarnby ', 2_000, 'which');
-  expect(out).toMatchObject({ result: 'unsure', state: { open: true, lock: state.lock, last: { kind: 'unsure', text: 'Tarnby', ask: 'full_name' } } });
+  it('costs what a plain no or doubt costs: the same result and the same lock, only the words differ', () => {
+    const state = rules.next(rules.newState(), 1_000);
+    const play = (verdict: Parameters<typeof rules.answer>[5]) => rules.answer(state, prompt(), matcher, ' Tarnby ', 2_000, verdict);
+    for (const [asked, plain] of [[{ fits: false as const, ask: 'full_name' as const }, { fits: false as const }], ['which' as const, null]] as const) {
+      const [a, b] = [play(asked), play(plain)];
+      expect(a.state.last).toEqual({ ...b.state.last, ask: 'full_name' });
+      expect({ ...a, state: { ...a.state, last: null } }).toEqual({ ...b, state: { ...b.state, last: null } });
+    }
+    expect(play({ fits: false, ask: 'full_name' })).toMatchObject({ result: 'wrong', state: { lock: 2_000 + rules.WRONG_LOCK_MS } });
+  });
 });

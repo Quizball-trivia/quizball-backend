@@ -20,6 +20,7 @@ import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { BY_RULE, PARKED, ruleStep } from './harness.report-rules.js';
+import { findDraftPicks } from './harness.report-finder.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
@@ -804,6 +805,8 @@ export const playerReports = {
         await lateToPerson(tx, days, withReaders);
         // (Nothing while reports.rules.on is not true.)
         const ruled = await ruleStep(tx, now);
+        // (Nothing while reports.finder.on is not true.)
+        await findDraftPicks(tx);
         const before = await handedOn(tx, days);
         const all = await waiting(tx, 200, days);
         const banks = await bankIds(tx, [...before, ...all]);

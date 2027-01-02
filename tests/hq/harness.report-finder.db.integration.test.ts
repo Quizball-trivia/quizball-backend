@@ -96,4 +96,13 @@ describe.skipIf(!url)('the Draft finder on real Postgres', { timeout: 60_000 }, 
     expect(await step()).toBe(1);
     expect((await rowOf('none', item))!.state).toBe('person');
   });
+
+  it('keeps the match row while a report of it is unread, and survives a Draft row that names no match', async () => {
+    await db.sql`INSERT INTO harness.report_items (game, shelf, item_id, kinds, players, first_at, last_at, state, said, decided_at)
+      VALUES ('draft', 'none', 'daily:rating', ARRAY['other'], 1, now(), now(), 'person', 'Waits for a person', now() - interval '2 days')`;
+    await complain('fact_or_question_wrong', 'Tavo Voss');
+    await db.sql`INSERT INTO game_reports (game, place, context, kind, locale, user_id) VALUES ('draft', 'room', ${match}, 'other', 'en', ${randomUUID()})`;
+    expect(await step()).toBe(1);
+    expect((await rowOf('none', item))!.state).toBe('person');
+  });
 });

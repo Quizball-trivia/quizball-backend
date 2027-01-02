@@ -488,7 +488,7 @@ describe('work that waits and does not get done', () => {
   });
   const put = (...parts: string[]) => [`waiting for an account: ${parts.join('; ')}`];
   const [gptUsed, claudeUsed] = ['gpt-1: its share of the week is used (75% of 74%)', 'cl-1: its share of the week is used (61% of 58%)'];
-  const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds });
+  const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds, ...(l.gptWeek && { gptWeek: l.gptWeek }) });
   const alarms = (found: ReturnType<typeof lines>, over: object = {}) => alarmsOf({ paused: false, outputs: [], seats: [], queues: found.map(view), lists: NO_LISTS, ...over }, [], now);
 
   it('is said after an hour in which nothing of its kind was done, not before', () => {

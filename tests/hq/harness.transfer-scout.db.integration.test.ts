@@ -66,7 +66,7 @@ describe.skipIf(!url)('the Transfer Scout on real Postgres', () => {
     await work((_, input) => ({ moves: input.beat === 'england' ? [move()] : [], read: ['moon.test'], unproven: 0 }));
     expect(await transferScout.settle(noon)).toBe(4);
     expect((await transferScout.view(noon)).moves).toMatchObject([{ name: 'Ollo Brindle', from: 'Quillby', to: 'Mossford City', state: 'one_site', games: null, unmatched: '' }]);
-    expect((await transferScout.forDatabase(noon)).news).toEqual([]);
+    expect(await transferScout.forDatabase(noon)).toMatchObject({ news: [], rumours: [{ name: 'Ollo Brindle' }] });
     // The next round is told of it, and finds it elsewhere under a shorter name.
     const later = new Date(noon.getTime() + 5 * 3_600_000);
     await s()`UPDATE harness.transfer_rounds SET created_at = created_at - interval '1 day'`;
@@ -76,6 +76,7 @@ describe.skipIf(!url)('the Transfer Scout on real Postgres', () => {
     await transferScout.settle(later);
     const sent = await transferScout.forDatabase(later);
     expect(sent.news).toMatchObject([{ name: 'Ollo Brindle', to: 'Mossford City', day: dayOf(noon) }]);
+    expect(sent.rumours).toEqual([]);
     const view = await transferScout.view(later);
     expect(view).toMatchObject({ on: true, working: false, sites: ['moon.test', 'star.test'], moves: [{ state: 'confirmed', sources: [{ site: 'moon.test' }, { site: 'star.test' }] }] });
     expect(view.moves).toHaveLength(1);

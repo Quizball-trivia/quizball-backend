@@ -227,6 +227,52 @@ export async function learnDaily(game: DailyGame): Promise<LabelRun | null> {
   }) as Promise<LabelRun | null>;
 }
 
+export interface HomeLevel { game: string; market: string; id: string; was: Label; to: Label; right: number; answers: number }
+/**
+ * The level of a question in its country (harness.home_levels), from 30 of that country's players on: what was a guess is counted
+ * then, also when it stays the same. One vote a member, and a success is what it is in learnDaily. Only these two games keep an
+ * answer that can be read as one. Switch: `labels.countries`.
+ */
+export async function learnHomes(): Promise<HomeLevel[] | null> {
+  const key = 'labels.countries';
+  return sql.begin(async (t) => {
+    const tx = t as unknown as Db;
+    const [lock] = await tx`SELECT pg_try_advisory_xact_lock(hashtext(${key})) AS got`;
+    if (!lock?.got) return null;
+    const [on] = await tx`SELECT 1 FROM harness.policies WHERE key = ${key} AND value = 'true'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM harness.policies WHERE key = ${key + '.day'} AND value = to_jsonb((now() AT TIME ZONE 'UTC')::date)) FOR SHARE`;
+    if (!on) return null;
+    await tx`SET LOCAL statement_timeout = '10s'`;
+    const rows = await tx<Array<Omit<HomeLevel, 'to'>>>`
+      WITH home AS MATERIALIZED (
+        SELECT h.challenge_type, h.market, h.question_id, harness.home_level(h.challenge_type, h.market, q.id, q.difficulty) AS level, p.updated_at FROM daily_home_items h
+          JOIN questions q ON q.id = h.question_id AND q.status = 'published' JOIN question_payloads p ON p.question_id = q.id
+         WHERE h.out_at IS NULL AND h.challenge_type IN ('careerPath', 'missingXi')
+      ), votes AS (
+        SELECT DISTINCT ON (h.challenge_type, h.market, h.question_id, a.user_id) h.challenge_type, h.market, h.question_id, h.level,
+               CASE WHEN h.challenge_type = 'careerPath' THEN v.s @> '{"correct":true}'::jsonb ELSE 2 * jsonb_array_length(v.s->'claimed') >= jsonb_array_length(v.i->'slots') END AS success
+          FROM daily_challenge_attempts a JOIN users u ON u.id = a.user_id CROSS JOIN LATERAL ROWS FROM (jsonb_array_elements(a.items), jsonb_array_elements(a.item_states)) v(i, s)
+          JOIN home h ON h.challenge_type = a.challenge_type AND h.market = harness.local_desk_country(u.country) AND h.question_id::text = v.i->>'id'
+         WHERE a.challenge_type IN ('careerPath', 'missingXi') AND a.state = 'finished' AND a.created_at >= h.updated_at AND v.s @> '{"resolved":true}'::jsonb
+           AND (v.s @> '{"answered":true}'::jsonb OR v.s->>'cause' IN ('skipped', 'timeout'))
+           AND (h.challenge_type = 'careerPath' OR (jsonb_typeof(v.s->'claimed') = 'array' AND jsonb_typeof(v.i->'slots') = 'array' AND jsonb_array_length(v.i->'slots') > 0))
+         ORDER BY h.challenge_type, h.market, h.question_id, a.user_id, a.created_at
+      )
+      SELECT challenge_type AS game, market, question_id::text AS id, level AS was, count(*)::int AS answers, (count(*) FILTER (WHERE success))::int AS "right"
+        FROM votes GROUP BY 1, 2, 3, 4 HAVING count(*) >= ${MIN_ANSWERS} ORDER BY 1, 2, 3`;
+    const levels = rows.map((r) => ({ ...r, to: labelFrom(r.was, r.right, r.answers) }));
+    const changed = levels.filter((l) => l.to !== l.was);
+    // The same brake as above: so many at once are a fault in the counting.
+    if (changed.length <= Math.max(MOST_AT_LEAST, levels.length * MOST) && levels.length) await tx`
+      INSERT INTO harness.home_levels (challenge_type, market, question_id, level, guess, why)
+      SELECT x.game, x.market, x.id, x."to", false, x."right" || ' of ' || x.answers || ' players of the country solved it' FROM jsonb_to_recordset(${tx.json(levels as never)}) AS x(game text, market text, id uuid, "to" text, "right" int, answers int)
+      ON CONFLICT (market, challenge_type, question_id) DO UPDATE SET level = EXCLUDED.level, guess = false, why = EXCLUDED.why, at = now()`;
+    await tx`INSERT INTO harness.policies (key, value, note) VALUES (${key + '.day'}, to_jsonb((now() AT TIME ZONE 'UTC')::date), 'Last count of the countries'' levels') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+    if (changed.length) await tx`INSERT INTO harness.events (type, level, message) VALUES ('content_check', 'info', ${`Levels of the countries’ own questions: ${levels.length} counted, ${changed.length} moved`})`;
+    return levels;
+  }) as Promise<HomeLevel[] | null>;
+}
+
 export const labels = {
   /** Kick Off, now. Null: another server is at it, or it was done already. */
   async kickOff(again = false): Promise<LabelRun | null> {

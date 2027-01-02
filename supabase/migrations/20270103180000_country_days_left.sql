@@ -1,5 +1,6 @@
--- How many days a country's questions last for somebody who plays every day. HQ counts it itself every half hour (harness.home-days.ts);
+-- How many days a country's questions last for somebody who plays every day. HQ counts it itself every hour (harness.home-days.ts);
 -- until it has, these are empty and the page says what the counters say.
+SET LOCAL lock_timeout = '3s';
 ALTER TABLE harness.local_desk_summaries
   ADD COLUMN days_left integer CHECK (days_left >= 0),
   -- Of how many players of the last seven days it is the fewest. 0: nobody played, so it is that of somebody new.

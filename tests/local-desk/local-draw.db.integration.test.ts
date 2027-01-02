@@ -510,13 +510,15 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
     const counted = async (country = 'ge') => (await sql<Line[]>`SELECT market, game, days_left, days_players, low_since IS NOT NULL AS low, items_ready FROM harness.local_desk_summaries WHERE market = ${country} AND game = 'careerPath'`)[0];
     const says = async () => (await sql<Array<{ message: string }>>`SELECT message FROM harness.events WHERE type = 'local_days' ORDER BY id`).map((e) => e.message);
     const played = async (user: string, ids: string[], ago = 1) => {
-      await sql`INSERT INTO daily_challenge_attempts (user_id, challenge_type, challenge_day, locale, header, items, item_states, state, created_at) VALUES (${user}, 'careerPath', (now() AT TIME ZONE 'UTC')::date - ${ago}::int, 'en', '{}', '[]', '[]', 'finished', now() - make_interval(days => ${ago}))`;
+      await sql`INSERT INTO daily_challenge_completions (user_id, challenge_type, challenge_day, score) VALUES (${user}, 'careerPath', (now() AT TIME ZONE 'UTC')::date - ${ago}::int, 100)`;
       if (ids.length) await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${user}, unnest(${sql.array(ids)}::uuid[])`;
     };
+    /** An hour later each time: it counts once an hour. */
+    const counts = async () => { await sql`DELETE FROM harness.policies WHERE key = 'home-days.counted_at'`; return homeDays.runDue(); };
     let homeDays: typeof import('../../src/modules/harness/harness.home-days.js').homeDays;
     beforeEach(async () => {
       ({ homeDays } = await import('../../src/modules/harness/harness.home-days.js'));
-      await sql`DELETE FROM harness.local_desk_summaries`; await sql`DELETE FROM harness.events WHERE type = 'local_days'`;
+      await sql`DELETE FROM daily_challenge_completions`; await sql`DELETE FROM harness.local_desk_summaries`; await sql`DELETE FROM harness.events WHERE type = 'local_days'`;
       await set('local-content.floor', 30); await set('local-content.alarm', 10);
     });
 
@@ -524,7 +526,7 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       const ids: string[] = [];
       for (let i = 0; i < 20; i += 1) ids.push(await home('careerPath'));
       await allOn();
-      await homeDays.runDue();
+      await counts();
       // Nobody played: it is that of somebody new.
       expect(await counted()).toMatchObject({ days_left: 20, days_players: 0, low: false });
       await played(await player('GE'), ids.slice(0, 2));
@@ -532,16 +534,16 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       // Another country's player, and one who has not played for long, count for nothing.
       await played(await player('TR'), ids.slice(0, 15));
       await played(await player('GE'), ids.slice(0, 15), 12);
-      await homeDays.runDue();
+      await counts();
       expect(await counted()).toMatchObject({ days_left: 14, days_players: 2, low: false });
       expect(await counted('tr')).toBeUndefined();
       // What is closed is no stock: taken out, or called bad.
       await sql`UPDATE daily_home_items SET out_at = now() WHERE question_id = ${ids[19]!}`; await word(ids[18]!, 'careerPath', 'bad');
-      await homeDays.runDue();
+      await counts();
       expect((await counted())!.days_left).toBe(12);
       // Nothing left at all: they played all the same.
       await sql`UPDATE daily_home_items SET out_at = now()`;
-      await homeDays.runDue();
+      await counts();
       expect(await counted()).toMatchObject({ days_left: 0, days_players: 2 });
     });
 
@@ -549,23 +551,23 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       const ids: string[] = [];
       for (let i = 0; i < 12; i += 1) ids.push(await home('careerPath'));
       await allOn();
-      await homeDays.runDue();
+      await counts();
       // Of the other three games there is nothing at all: one line for them, and it is not said a second time.
       expect(await says()).toHaveLength(1);
       expect((await says())[0]).toMatch(/Under 10 days.*Money Drop in Georgia \(0\)/);
       expect((await says())[0]).not.toMatch(/Career Path/);
-      await homeDays.runDue();
+      await counts();
       expect(await says()).toHaveLength(1);
       const keen = await player('GE');
       await played(keen, ids.slice(0, 4));
-      await homeDays.runDue(); await homeDays.runDue();
+      await counts(); await counts();
       expect((await says()).slice(1)).toEqual([expect.stringMatching(/Career Path in Georgia \(8\)$/)]);
       expect((await counted())!.low).toBe(true);
       for (let i = 0; i < 3; i += 1) await home('careerPath');
-      await homeDays.runDue();
+      await counts();
       expect(await counted()).toMatchObject({ days_left: 11, low: false });
       await sql`INSERT INTO daily_challenge_served_questions (user_id, question_id) SELECT ${keen}, unnest(${sql.array(ids.slice(4, 8))}::uuid[])`;
-      await homeDays.runDue();
+      await counts();
       expect(await says()).toHaveLength(3);
       expect(await sql`SELECT 1 FROM harness.events WHERE type = 'local_days' AND level <> 'info'`).toHaveLength(0);
     });
@@ -574,16 +576,33 @@ const payloadOf = (game: Game, mark: string): Record<string, unknown> => ({
       await set('local-content.floor', 5); await set('local-content.alarm', 60);
       for (let i = 0; i < 9; i += 1) await home('careerPath');
       await allOn();
-      await homeDays.runDue();
+      await counts();
       expect(await counted()).toMatchObject({ days_left: 5, low: false });
+    });
+
+    it('counts once an hour, and a second server does not even begin while another one is at it', async () => {
+      await home('careerPath'); await allOn();
+      const at = (min: number) => new Date(Date.now() + min * 60_000);
+      await sql`DELETE FROM harness.policies WHERE key = 'home-days.counted_at'`;
+      const both = await Promise.all([homeDays.runDue(at(0)), homeDays.runDue(at(0))]);
+      expect(both.filter((x) => x !== null)).toHaveLength(1);
+      await home('careerPath');
+      expect(await homeDays.runDue(at(30))).toBeNull();
+      expect((await counted())!.days_left).toBe(1);
+      expect(await homeDays.runDue(at(60))).not.toBeNull();
+      expect((await counted())!.days_left).toBe(2);
+      await sql.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('home-days.round'))`;
+        expect(await homeDays.runDue(at(120))).toBeNull();
+      });
     });
 
     it('a country that is switched off has no number', async () => {
       await home('careerPath'); await allOn();
-      await homeDays.runDue();
+      await counts();
       expect((await counted())!.days_left).toBe(1);
       await set('local-content.market.ge.on', false);
-      await homeDays.runDue();
+      await counts();
       expect(await counted()).toMatchObject({ days_left: null, days_players: null, low: false });
     });
   });

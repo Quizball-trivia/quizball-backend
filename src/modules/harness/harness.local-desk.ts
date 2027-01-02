@@ -1301,6 +1301,15 @@ export const localDesk = {
     return this.withDesk(actor, cancelled.market, cancelled);
   },
 
+  /** Takes back what HQ ordered by itself and nobody has brought yet. For whom orders are open. */
+  async cancelRefill(orderId: string, actorInput: LocalDeskActor | null | undefined) {
+    await assertEnabled();
+    const actor = assertActor(actorInput);
+    if (!(await mayOrder(actor))) throw new ConflictError('Orders and ideas are not open yet.');
+    const cancelled = await refill.cancel(orderId, actor.name);
+    return this.withDesk(actor, cancelled.market, cancelled);
+  },
+
   async confirmIdea(ideaId: string, change: LocalDeskConfirmIdeaBody, actorInput: LocalDeskActor | null | undefined) {
     await assertEnabled();
     const actor = assertActor(actorInput);

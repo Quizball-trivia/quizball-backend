@@ -1,6 +1,8 @@
 -- Undo of 20270103180000. The servers from before know none of it.
 BEGIN;
 SET LOCAL lock_timeout = '3s';
+-- Levels it changed go back first: the function from before knows no Career Path.
+SELECT harness.undo_daily_levels('career_path');
 CREATE OR REPLACE FUNCTION harness.undo_daily_levels(kind text, OUT restored int, OUT skipped int) LANGUAGE plpgsql AS $$
 DECLARE
   daily text := CASE kind WHEN 'stat_sniper' THEN 'statSniper' WHEN 'missing_xi' THEN 'missingXi' END;
@@ -40,6 +42,6 @@ BEGIN
   skipped := cardinality(wanted) - restored;
 END $$;
 REVOKE ALL ON FUNCTION harness.undo_daily_levels(text) FROM PUBLIC;
-DELETE FROM harness.policies WHERE key IN ('labels.career_path', 'labels.career_path.day');
+DELETE FROM harness.policies WHERE key IN ('labels.career_path', 'labels.career_path.day', 'home-days.counted_at');
 ALTER TABLE harness.local_desk_summaries DROP COLUMN days_left, DROP COLUMN days_players, DROP COLUMN days_counted_at, DROP COLUMN low_since;
 COMMIT;

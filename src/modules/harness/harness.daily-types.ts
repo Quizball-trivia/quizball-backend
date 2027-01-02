@@ -9,6 +9,7 @@ import { DAILY_MAKER, GUESTS_TODAY } from './harness.game-shelves.js';
 import { IMPORTED_MAKER, isImported, notImportedDraftSql } from './harness.import-origin.js';
 import { pacer } from './harness.days.facts.js';
 import { KINDS, OWN_SWITCH, STEP_AGENT, STEPS, TYPE_KINDS, asBefore, asItem, askFor, calls, chainNow, cleaned, dayShares, findTwin, homeOf, judgeInput, languageFaults, moved, nearestSliced, ready, sameQuestion, shapeFaults, wholeOf, wordsOf, writersOf, type Before, type CallSize, type Move, type Need, type OnItsWay, type Step, type TypeDraft, type TypeKind } from './harness.daily-types.rules.js';
+import { typedTrouble } from './harness.home-checks.rules.js';
 import { refillOn } from './harness.refill.js';
 import { gaveWay } from './harness.rounds.js';
 
@@ -67,11 +68,11 @@ async function rulesNow(db: Db = sql, lock = false): Promise<TypesRules> {
 
 /** The kinds that move now. One a newer server put on the line, which this one cannot read, stays where it is too. */
 const kindsOn = async (db: Db = sql): Promise<TypeKind[]> => { const { off } = await rulesNow(db); return KINDS.filter((k) => !off.includes(k)); };
-/** A kind switched off on its way waits where it stood: calls no agent has begun are taken apart, and the other questions in them are asked anew. */
-async function holdBack(tx: Db, on: readonly TypeKind[]): Promise<void> {
+/** A kind switched off on its way, or a country's drafts while the refill is off, wait where they stood: calls no agent has begun are taken apart, and the other questions in them are asked anew. */
+async function holdBack(tx: Db, on: readonly TypeKind[], homeOn: boolean): Promise<void> {
   await tx`
     WITH gone AS (UPDATE harness.jobs SET status = 'cancelled', finished_at = now(), error = 'A kind of question in it was switched off'
-                   WHERE status = 'queued' AND id IN (SELECT job_id FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) AND kind <> ALL(${[...on]}::text[])) RETURNING id)
+                   WHERE status = 'queued' AND id IN (SELECT job_id FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) AND (kind <> ALL(${[...on]}::text[]) OR (NOT ${homeOn} AND coalesce(said ->> 'home', '') <> ''))) RETURNING id)
     UPDATE harness.type_drafts SET job_id = NULL, answer = NULL WHERE job_id IN (SELECT id FROM gone)`;
 }
 
@@ -320,7 +321,9 @@ async function publishOne(tx: Db, id: string): Promise<{ kind: TypeKind; out: bo
     const [open] = await tx<Array<{ yes: boolean }>>`SELECT EXISTS (SELECT 1 FROM categories c WHERE c.id = ${category} AND ${drawn(tx)}) AS yes`;
     if (!open!.yes) categoryWhy = { state: 'dropped', reason: 'No daily asks questions of its category now' };
   }
-  const why = no ?? categoryWhy;
+  // Players of the country type it in any of the languages; the reader has looked at the words, this at what the game takes.
+  const typed = country && !no ? typedTrouble({ id: row.question_id, difficulty: next.difficulty, prompt: next.prompt as Record<string, string>, payload: next.payload as J }) : [];
+  const why = no ?? categoryWhy ?? (typed.length ? { state: 'refused' as const, reason: `An answer of its own is not taken when typed: ${typed.slice(0, 3).join('; ')}`.slice(0, 400) } : null);
   // Read again and locked right before anything is written: switched off, the draft stays as it is, neither in the game nor refused.
   const barrier = await rulesNow(tx, true);
   if (!barrier.on || barrier.off.includes(row.kind)) return null;
@@ -527,7 +530,8 @@ export const dailyTypes = {
   async give(lost = true): Promise<number> {
     return (await alone(async (tx) => {
       const on = await kindsOn(tx);
-      await holdBack(tx, on);
+      const homeOn = await refillOn(tx);
+      await holdBack(tx, on, homeOn);
       // It counts as an answer that did not come, and any model may read it then. (Only one the agents did ask for and
       // had no account for: one that lay here while they were paused has not waited for a reader.)
       await tx`
@@ -535,7 +539,7 @@ export const dailyTypes = {
                         WHERE kind = 'types_read' AND status = 'queued' AND created_at < now() - make_interval(hours => ${NO_READER_HOURS}) AND error LIKE 'waiting for an account%' AND input -> 'wrote' <> '[]'::jsonb RETURNING id)
         UPDATE harness.type_drafts SET said = said || '{"anyone": true}' WHERE job_id IN (SELECT id FROM stuck)`;
       const rows = await tx<Array<Row & { waited: boolean }>>`
-        SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) AND kind = ANY(${on}::text[]) ORDER BY created_at, id FOR UPDATE`;
+        SELECT *, updated_at < now() - make_interval(hours => ${WAIT_HOURS}) AS waited FROM harness.type_drafts WHERE state = ANY(${[...STEPS]}::text[]) AND kind = ANY(${on}::text[]) AND (${homeOn} OR coalesce(said ->> 'home', '') = '') ORDER BY created_at, id FOR UPDATE`;
       let jobs = 0;
       let live: Before[] | null = null;
       for (const [i, step] of STEPS.entries()) {

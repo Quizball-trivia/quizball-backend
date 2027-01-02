@@ -371,11 +371,11 @@ async function tick(): Promise<void> {
       await round.run('Question costs not counted', async () => (await import('./harness.maker-costs.js')).makerCosts.runDue());
       await round.run('Which questions of the countries are ready was not looked at', async () => (await import('./harness.home-checks.js')).homeChecks.runDue());
       await round.run('The days left of the countries’ own questions were not counted', async () => (await import('./harness.home-days.js')).homeDays.runDue());
-      await round.run('The refill of the countries’ own questions did not look', async () => (await import('./harness.refill.js')).refill.runDue());
       // Paused means the agents do nothing.
       const [settings] = await sql<Array<{ paused: boolean }>>`SELECT paused FROM harness.settings WHERE id`;
       if (!settings || settings.paused) return;
       // Each step is caught on its own: one that cannot run must not stop the ones after it.
+      await round.run('The refill of the countries’ own questions did not look', async () => (await import('./harness.refill.js')).refill.runDue());
       await round.run('Reports not started', async () => reports.runDue());
       // The weekly ideas round rides the same clock. Imported here, not at the top: the ideas module reads this one.
       await round.run('Ideas round not started', async () => (await import('./harness.ideas.js')).ideas.runDue());

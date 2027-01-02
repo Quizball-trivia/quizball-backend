@@ -16,7 +16,7 @@ if (url && !/^postgresql:\/\/[^@]+@127\.0\.0\.1:(5432|5436)\/quizball_room_test_
 db.sql = postgres(url ?? 'postgresql://unused@127.0.0.1:1/unused', { max: 4, onnotice: () => undefined });
 const { REPORTED, questionChecker, takeOffDoubted, nightOf, nightsOf, stateOf, twoWay } = await import('../../src/modules/harness/harness.question-checker.js');
 const { contentMarks, setMarkBodySchema } = await import('../../src/modules/harness/harness.marks.js');
-const { gptSample } = await import('../../src/modules/harness/harness.gpt-sample.js');
+const { gptSample, oneMakerQuestions } = await import('../../src/modules/harness/harness.gpt-sample.js');
 const { gptGap } = await import('../../src/modules/harness/harness.gpt-gap.js');
 const { contentHash, loadable } = await import('../../src/modules/room/content-checks.js');
 const { closedQuestion, copyVersion, proposal } = await import('../../src/modules/harness/harness.question-repairs.js');
@@ -173,6 +173,30 @@ describe.skipIf(!url)('the Question Checker on real Postgres', () => {
     } finally { codexModel = 'gpt-6.3-astra'; }
     expect(await last()).toMatchObject({ status: 'done', result: { confirmed: 11, switchedOff: 0, secondLook: 1 } });
     expect(await statusOf(ids[0]!)).toBe('published');
+  });
+
+  it('a live question whose facts only Claude checked is the first GPT reads, once its account has room', async () => {
+    const [alone, both, neon, off] = [await add(700), await add(701), await add(702), await add(703)];
+    const checked = async (id: string, ...models: string[]) => {
+      const [item] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.items (mode, contract_version, difficulty, payload, version, question_id) SELECT mode, version, 'easy', '{}', 1, ${id}::uuid FROM harness.contracts LIMIT 1 RETURNING id`;
+      for (const model of models) {
+        const [job] = await db.sql<Array<{ id: string }>>`INSERT INTO harness.jobs (kind, agent_slug, status, item_id, item_version, input, finished_at) VALUES ('fact_check', 'fact-checker', 'done', ${item!.id}, 1, '{}', now()) RETURNING id`;
+        await db.sql`INSERT INTO harness.runs (job_id, agent_slug, provider, model, prompt_version, worker, status) VALUES (${job!.id}, 'fact-checker', ${model.startsWith('gpt') ? 'codex' : 'claude'}, ${model}, '1', 't', 'succeeded')`;
+      }
+    };
+    await checked(alone, 'claude-sonnet-5-6'); await checked(both, 'claude-sonnet-5-6', 'gpt-6.3-astra'); await checked(neon, 'claude-sonnet-5-6'); await checked(off, 'claude-sonnet-5-6');
+    await db.sql`INSERT INTO content_checks (game, item_id, checker, model, content_hash, verdict, how) VALUES ('bank', ${neon}, 'neon', 'gemini-4-neon', 'x', 'ok', 'known')`;
+    await db.sql`UPDATE questions SET status = 'archived' WHERE id = ${off}::uuid`;
+    const room = (waits: string[]) => db.sql`UPDATE harness.accounts SET status = 'active', reserved_for_people = false, blocked_until = NULL, windows = ${db.sql.json({ seven_day: { status: 'allowed', utilization: 0.2, resets_at: new Date(Date.now() + 9e7).toISOString(), seen_at: new Date().toISOString(), waits } })} WHERE provider = 'codex'`;
+    await room(['stored']);
+    expect(await oneMakerQuestions(db.sql)).toEqual([]);
+    await room([]);
+    expect(await oneMakerQuestions(db.sql)).toEqual([alone]);
+    for (let n = 0; n < 30; n += 1) await add(710 + n);
+    await questionChecker.runDue(MIDNIGHT);
+    expect((await round())!.asked.find((a) => a.id === alone)).toMatchObject({ again: true });
+    // Asked once, it does not come first in every round of the next days.
+    expect(await oneMakerQuestions(db.sql)).toEqual([]);
   });
 
   it('gives GPT one in twenty of what a second Claude read, first, once its account has room, and counts them', async () => {

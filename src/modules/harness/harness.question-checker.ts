@@ -5,7 +5,7 @@ import { sql } from '../../db/index.js';
 import { contentHash, kickOffPoolId, kickOffStatPoolId, ZONE_PUBLISH_LOCK } from '../room/content-checks.js';
 import { zoneCategoryCatalog } from '../room/games/zone-match/zone-match.categories.js';
 import { TIMES, canFollow, closeRepair, closedQuestion, copyTouched, copyVersion, decideRepair, dropRepairs, isMoved, noteLeft, oldLanguages, openRepairs, ownCopies, proposedRepairs, readsAs, renewCopies, settleRepairs, startRepairs, waitingCopies, WENT_OFF, whyOff, type OffWith } from './harness.question-repairs.js';
-import { gptSample } from './harness.gpt-sample.js';
+import { gptSample, oneMakerQuestions } from './harness.gpt-sample.js';
 import { holdMarks } from './harness.marks.js';
 import { CHECKERS, ENOUGH_TO_JUDGE, decide, judgeWithEvidence, optionOrder, pairTrouble, reasonOf, scoreOf, scoresBefore, shown, standsIn, trouble, warnThin, type Answer, type Asked, type Judged, type Outcome } from './harness.content-care.js';
 import { bankClaims } from './harness.player-complaints.js';
@@ -139,7 +139,7 @@ export const changedAt = () => sql`date_trunc('milliseconds', greatest(q.updated
 
 async function inTurn(db: Db, limit: number): Promise<Array<Row & { picture: boolean }>> {
   const changed = changedAt();
-  const again = await gptSample(db, GAME);
+  const again = [...new Set([...await oneMakerQuestions(db), ...await gptSample(db, GAME)])];
   return db<Array<Row & { picture: boolean }>>`
     WITH tried AS (
       -- Asked in a round that came to nothing: last in their turn for a while, so the next round is another eighteen.

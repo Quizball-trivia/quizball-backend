@@ -17,8 +17,6 @@ const OLD_MS = 24 * HOUR;
 /** A worker that was just started gets this long to pick up its first job; one started this often within the hour gets none. */
 const STARTING_MS = HOUR / 4;
 const STARTS_TOO_MANY = 3;
-/** A job put off for longer than this could not start meanwhile. One put off for less (all places of an account taken) is asked again and again, and waits all along. */
-const SHORT_PUT_OFF = '20 minutes';
 /** The worker writes down every ten minutes that it is there. */
 const GONE_MS = HOUR / 2;
 /** So long the worker's word on an account counts. It asks again every hour at the latest, and a moment more until it gets to it. */
@@ -46,17 +44,19 @@ const LINES: ReadonlyArray<{ key: string; name: string; kinds: readonly string[]
 const lineOf = (kind: string) => LINES.find((l) => l.kinds.includes(kind)) ?? { key: kind, name: `${kind[0]!.toUpperCase()}${kind.slice(1).replaceAll('_', ' ')}` };
 
 /** One kind of job. `words`: what the worker wrote lately on those no account could take. `plain`: the oldest of the others. `running`: those an agent really works on: its hold on the job is alive, and it began within the hour. */
-export interface KindRow { kind: string; waiting: number; oldest: Date; words: string[] | null; plain: Date | null; done: Date | null; running: number; failed: number; /** Those that could start now, and since when the first of them could. */ ready: number; readySince: Date | null; agents: string[] }
+export interface KindRow { kind: string; waiting: number; oldest: Date; words: string[] | null; plain: Date | null; done: Date | null; running: number; failed: number; /** Since when the first of them could have started. */ since: Date; agents: string[] }
 /** `atWork`: how many agents were at work in the last hour, on average, of `places`. `seen`: when the worker last said that it is there. */
-/** `started`, `starts`: the last start of a worker within the hour, and how many there were. `busyAgents`: those with a job really running. */
-export interface Machine { places: number; limit: number; claimed: number; atWork: number; lastRun: Date | null; seen: Date | null; started: Date | null; starts: number; busyAgents: string[] }
+/**
+ * `started`, `starts`: the last start of a worker within the hour, and how many there were. `held`, `heldSince`: the jobs a worker holds
+ * by a live lease, however long ago they began. `doneKinds`: of which a job ended well in the last hour.
+ */
+export interface Machine { places: number; limit: number; claimed: number; atWork: number; lastRun: Date | null; seen: Date | null; started: Date | null; starts: number; held: number; heldSince: Date | null; doneKinds: string[] }
 
 export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; machine: Machine }> {
   // A job planned for later counts from its time on, one that an account put off since it was made. One whose question has moved on since is given to nobody.
   const kinds = await tx<KindRow[]>`
     WITH due AS (
-      SELECT j.kind, j.agent_slug, j.error, j.error_at, j.created_at, j.not_before,
-             ${PUT_OFF(tx)} AND coalesce(j.not_before - j.error_at <= ${SHORT_PUT_OFF}::interval, false) AS short, CASE WHEN ${PUT_OFF(tx)} THEN j.created_at ELSE greatest(j.created_at, j.not_before) END AS at,
+      SELECT j.kind, j.agent_slug, j.error, j.error_at, coalesce(j.first_due, j.created_at) AS since, CASE WHEN ${PUT_OFF(tx)} THEN j.created_at ELSE greatest(j.created_at, j.not_before) END AS at,
              ${PUT_OFF(tx)} AND j.error_at > ${now}::timestamptz - make_interval(mins => ${WORD_MINUTES}) AS said
         FROM harness.jobs j JOIN harness.agents a ON a.slug = j.agent_slug AND a.status = 'active'
        WHERE j.status = 'queued' AND j.kind !~ ${NOT_CONTENT} AND (j.not_before <= ${now} OR ${PUT_OFF(tx)})
@@ -70,19 +70,18 @@ export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; 
         LEFT JOIN LATERAL (SELECT finished_at FROM harness.jobs WHERE agent_slug = a.slug AND finished_at > greatest(k.oldest, ${now}::timestamptz - interval '7 days') AND finished_at <= ${now} AND kind = k.kind AND status = 'done' ORDER BY finished_at DESC LIMIT 1) d ON true
         LEFT JOIN LATERAL (SELECT count(*) AS n FROM harness.jobs WHERE agent_slug = a.slug AND finished_at > ${now}::timestamptz - interval '1 hour' AND finished_at <= ${now} AND kind = k.kind AND status = 'failed') f ON true GROUP BY k.kind)
     SELECT d.kind, count(*)::int AS waiting, min(d.at) AS oldest, (array_agg(d.error ORDER BY d.error_at DESC) FILTER (WHERE d.said))[1:20] AS words, min(d.at) FILTER (WHERE d.said IS NOT TRUE) AS plain,
-           p.done, coalesce(p.running, 0) AS running, coalesce(p.failed, 0) AS failed,
-           count(*) FILTER (WHERE d.short OR d.not_before <= ${now})::int AS ready,
-           min(CASE WHEN d.short THEN d.created_at ELSE greatest(d.created_at, d.not_before) END) FILTER (WHERE d.short OR d.not_before <= ${now}) AS "readySince",
-           array_agg(DISTINCT d.agent_slug) AS agents
+           p.done, coalesce(p.running, 0) AS running, coalesce(p.failed, 0) AS failed, min(d.since) AS since, array_agg(DISTINCT d.agent_slug) AS agents
       FROM due d LEFT JOIN past p ON p.kind = d.kind GROUP BY d.kind, p.done, p.running, p.failed ORDER BY d.kind`;
   const [machine] = await tx<Machine[]>`
     SELECT s.max_concurrent_runs AS places, s.daily_run_limit AS limit, coalesce((SELECT n FROM harness.daily_claims WHERE day = (${now}::timestamptz AT TIME ZONE 'Asia/Tbilisi')::date), 0)::int AS claimed,
            (SELECT coalesce(sum(extract(epoch FROM least(coalesce(r.ended_at, r.started_at + interval '15 minutes'), ${now}) - greatest(r.started_at, ${now}::timestamptz - interval '1 hour'))) / 3600, 0)::float8
               FROM harness.runs r WHERE r.started_at > ${now}::timestamptz - interval '2 hours' AND r.started_at <= ${now} AND coalesce(r.ended_at, r.started_at + interval '15 minutes') > ${now}::timestamptz - interval '1 hour') AS "atWork",
            (SELECT max(started_at) FROM harness.runs) AS "lastRun", (SELECT max(seen_at) FROM harness.worker_skills) AS seen,
-           up.started, up.starts,
-           ARRAY(SELECT DISTINCT r.agent_slug FROM harness.jobs r WHERE r.status = 'running' AND r.lease_until > ${now} AND r.started_at > ${now}::timestamptz - interval '1 hour') AS "busyAgents"
-      FROM (SELECT max(created_at) AS started, count(*)::int AS starts FROM harness.events WHERE created_at > ${now}::timestamptz - interval '1 hour' AND created_at <= ${now} AND type = 'worker' AND message LIKE 'worker % started') up, harness.settings s WHERE s.id`;
+           up.started, up.starts, held.held, held."heldSince",
+           ARRAY(SELECT DISTINCT d.kind FROM harness.agents a CROSS JOIN LATERAL (SELECT kind FROM harness.jobs WHERE agent_slug = a.slug AND finished_at > ${now}::timestamptz - interval '1 hour' AND finished_at <= ${now} AND status = 'done') d) AS "doneKinds"
+      FROM (SELECT max(created_at) AS started, count(*)::int AS starts FROM harness.events WHERE created_at > ${now}::timestamptz - interval '1 hour' AND created_at <= ${now} AND type = 'worker' AND message LIKE 'worker % started') up,
+           (SELECT count(*)::int AS held, min(started_at) AS "heldSince" FROM harness.jobs WHERE status = 'running' AND lease_until > ${now}) held,
+           harness.settings s WHERE s.id`;
   return { kinds, machine: machine! };
 }
 
@@ -92,7 +91,7 @@ export async function readKinds(tx: Db, now: Date): Promise<{ kinds: KindRow[]; 
  * stands: nothing explains it. worker, limit: nothing at all is done.
  */
 export type StuckCause = 'accounts' | 'login' | 'turn' | 'nobody' | 'fails' | 'stands' | 'worker' | 'limit';
-export interface StuckLine { key: string; name: string; kinds: string[]; waiting: number; since: Date; cause: StuckCause; /** When an account can take it again, as near as can be told. */ backAt: Date | null; why: string; /** Of these, what could start an hour ago and of which none got done: red. */ halted?: { waiting: number; since: Date } }
+export interface StuckLine { key: string; name: string; kinds: string[]; waiting: number; since: Date; cause: StuckCause; /** When an account can take it again, as near as can be told. */ backAt: Date | null; why: string }
 
 /** Of two causes under one name the one that is said. */
 const URGENT: readonly StuckCause[] = ['worker', 'limit', 'fails', 'stands', 'nobody', 'login', 'accounts', 'turn'];
@@ -137,7 +136,7 @@ const forHours = (ms: number): string => { const h = Math.floor(ms / HOUR); retu
 const jobs = (n: number): string => `${n} ${n === 1 ? 'job' : 'jobs'}`;
 
 /** Pure: the work that waits and does not get done, one line for each thing a person knows by name. Nothing while HQ is paused: the caller says that. */
-export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: readonly SeatRow[], now: Date, noAccount: ReadonlySet<string> = new Set()): StuckLine[] {
+export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: readonly SeatRow[], now: Date): StuckLine[] {
   const since = (at: Date | null) => (at ? now.getTime() - at.getTime() : Infinity);
   if (!kinds.length) return [];
   const all = (cause: 'worker' | 'limit' | 'stands', why: string): StuckLine[] => [{
@@ -174,7 +173,7 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
   });
 
   // The worker is there, and nobody started or was put off for an hour: one stop, not one for each kind.
-  if (since(m.lastRun) > QUIET_MS && !kinds.some((k) => k.words?.length) && found.some((f) => f.cause === 'stands')) return all('stands', 'No agent has started a job for an hour. Start the worker again on the HQ server').map((l) => halt(l, kinds, m, seats, noAccount, now));
+  if (since(m.lastRun) > QUIET_MS && !kinds.some((k) => k.words?.length) && found.some((f) => f.cause === 'stands')) return all('stands', 'No agent has started a job for an hour. Start the worker again on the HQ server');
 
   const lines = new Map<string, StuckLine>();
   /** Since when that waits which a line gives as its reason: not always the oldest of the line. */
@@ -190,24 +189,32 @@ export function stuckLines(kinds: readonly KindRow[], m: Machine, seatRows: read
     if (says < 0) told.set(at, k.oldest);
     lines.set(at, { ...had, kinds: [...had.kinds, k.kind], waiting: had.waiting + k.waiting, since: first ? k.oldest : had.since, ...(says < 0 && { cause, why }), backAt: back && (!had.backAt || back < had.backAt) ? back : had.backAt });
   }
-  return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime()).map((l) => halt(l, kinds, m, seats, noAccount, now));
+  return [...lines.values()].sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
-/**
- * Pure: marks a line of which some kind could have been worked on for an hour and got nothing done: none done, none running, no agent of
- * it at work, a free place, and an account that has room. What runs of other kinds, and what fails at once, changes nothing of that.
- */
-function halt(line: StuckLine, kinds: readonly KindRow[], m: Machine, seats: ReadonlyMap<string, SeatRow>, noAccount: ReadonlySet<string>, now: Date): StuckLine {
-  const since = (at: Date | null) => (at ? now.getTime() - at.getTime() : Infinity);
-  if (m.atWork >= m.places / 2 || (m.started && m.starts < STARTS_TOO_MANY && since(m.started) < STARTING_MS)) return line;
-  const halted = kinds.filter((k) => line.kinds.includes(k.kind) && k.ready > 0 && k.running === 0 && Math.min(since(k.readySince), since(k.done)) > QUIET_MS
-    && !k.agents.every((a) => noAccount.has(a) || m.busyAgents.includes(a))
-    && !(k.plain === null && k.words?.every((w) => ['accounts', 'login'].includes(readWord(w, seats, now).cause))));
-  if (!halted.length) return line;
-  return {
-    ...line, ...(line.cause === 'turn' && { why: 'Nothing of it was done for an hour, although places are free. Start the worker again on the HQ server' }),
-    halted: { waiting: halted.reduce((n, k) => n + k.ready, 0), since: new Date(Math.min(...halted.map((k) => k.readySince!.getTime()))) },
-  };
+/** Work of one name that has waited for an hour and of which nothing ended well in it. `why`: what is seen. */
+export interface Halt { name: string; waiting: number; since: Date; why: string }
+
+/** Pure: the one rule of the red alarm. Places and accounts do not hold it back, they only say why. Nothing while HQ is paused: the caller sees to that. */
+export function haltedLines(kinds: readonly KindRow[], m: Machine, seatRows: readonly SeatRow[], now: Date, noAccount: ReadonlySet<string>, at: (when: Date) => string): Halt[] {
+  const ago = (when: Date) => now.getTime() - when.getTime();
+  if (m.started && m.starts < STARTS_TOO_MANY && ago(m.started) < STARTING_MS) return [];
+  const seats = new Map(seatRows.map((s) => [s.id, s]));
+  const done = new Set(m.doneKinds.map((kind) => lineOf(kind).key));
+  const full = (k: KindRow) => k.agents.every((a) => noAccount.has(a)) || (k.plain === null && !!k.words?.every((w) => ['accounts', 'login'].includes(readWord(w, seats, now).cause)));
+  const sees = m.heldSince && ago(m.heldSince) > HOUR ? `The worker hangs: it holds a job since ${at(m.heldSince)}, ${m.held} of ${m.places} places are held. Start it again on the HQ server`
+    : m.held >= m.places ? `All ${m.places} places are held, the oldest since ${at(m.heldSince ?? now)}`
+      : `${m.places - m.held} of ${m.places} places are free. Start the worker again on the HQ server`;
+  const lines = new Map<string, { name: string; kinds: KindRow[] }>();
+  for (const k of kinds) {
+    const line = lineOf(k.kind);
+    if (!done.has(line.key)) lines.set(line.key, { name: line.name, kinds: [...(lines.get(line.key)?.kinds ?? []), k] });
+  }
+  return [...lines.values()].flatMap(({ name, kinds: of }) => {
+    const since = new Date(Math.min(...of.map((k) => k.since.getTime())));
+    if (ago(since) < HOUR) return [];
+    return [{ name, waiting: of.reduce((n, k) => n + k.waiting, 0), since, why: of.every(full) ? 'Its AI accounts are at their limit' : sees }];
+  }).sort((a, b) => a.since.getTime() - b.since.getTime());
 }
 
 /** An account that has room for a moment and is full again is one story: the alarm ends when an hour went by without it. */
@@ -220,7 +227,7 @@ export function steady(lines: readonly StuckLine[], kept: ReadonlyMap<string, Da
   const empty = also || lines.some((l) => l.cause === 'accounts');
   const eased = !empty && kept.has('accounts') && since('eased') <= EASED_MS ? kept.get('eased') ?? now : null;
   return {
-    shown: lines.filter((l) => l.cause !== 'turn' || l.halted || since(turn(l)) > TURN_MS), eased,
+    shown: lines.filter((l) => l.cause !== 'turn' || since(turn(l)) > TURN_MS), eased,
     keys: [...lines.filter((l) => l.cause === 'turn').map(turn), ...(empty || eased ? ['accounts'] : []), ...(eased ? ['eased'] : [])],
   };
 }

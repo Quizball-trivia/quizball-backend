@@ -4,7 +4,7 @@ import '../setup.js';
 const { alarmsOf, gapsOf, holesToSay, hqMakesDays, makerHung, makerOutputSilent, makerStands, outputOf, roundAlarms, seatWords, shortSince, skyQuestionsWanted, wantedDays, whyStopped } = await import('../../src/modules/harness/harness.output.js');
 const { listUse } = await import('../../src/modules/harness/harness.lists.js');
 const NO_LISTS = { games: [], unfinished: null, lacks: null };
-const { roomAt, steady, stuckLines } = await import('../../src/modules/harness/harness.output.lines.js');
+const { haltedLines, roomAt, steady, stuckLines } = await import('../../src/modules/harness/harness.output.lines.js');
 const { gptWait, namedReturn, seatIsAlarm, seatsDown, seatView } = await import('../../src/modules/harness/harness.output.seats.js');
 type Evidence = Parameters<typeof outputOf>[0];
 type Seat = Parameters<typeof seatView>[0];
@@ -473,8 +473,8 @@ describe('work that waits and does not get done', () => {
     seat({ id: 'gpt-1', provider: 'codex', windows: { seven_day: { resets_at: reset } } }),
     seat({ id: 'cl-1', provider: 'claude', windows: { seven_day: { resets_at: reset }, five_hour: { resets_at: ago(-2).toISOString() } } }),
   ];
-  const kind = (k: Partial<K> = {}): K => ({ kind: 'refusal_read', waiting: 3, oldest: ago(5), words: null, plain: k.words ? null : k.oldest ?? ago(5), done: ago(3), running: 0, failed: 0, ready: k.waiting ?? 3, readySince: k.oldest ?? ago(5), agents: ['moon-reader'], ...k });
-  const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), started: null, starts: 0, busyAgents: [], ...m });
+  const kind = (k: Partial<K> = {}): K => ({ kind: 'refusal_read', waiting: 3, oldest: ago(5), words: null, plain: k.words ? null : k.oldest ?? ago(5), done: ago(3), running: 0, failed: 0, since: k.oldest ?? ago(5), agents: ['moon-reader'], ...k });
+  const machine = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => ({ places: 5, limit: 100_000, claimed: 40, atWork: 0.4, lastRun: ago(0.2), seen: ago(0.1), started: null, starts: 0, held: 0, heldSince: null, doneKinds: [], ...m });
   const lines = (kinds: K[], m = machine(), rows = seats) => stuckLines(kinds, m, rows, now);
 
   it('of two alike gives the reason of the older, also when a third that only waits its turn is the oldest of the line', () => {
@@ -488,8 +488,29 @@ describe('work that waits and does not get done', () => {
   });
   const put = (...parts: string[]) => [`waiting for an account: ${parts.join('; ')}`];
   const [gptUsed, claudeUsed] = ['gpt-1: its share of the week is used (75% of 74%)', 'cl-1: its share of the week is used (61% of 58%)'];
-  const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds, ...(l.halted && { halted: { waiting: l.halted.waiting, since: l.halted.since.toISOString() } }) });
+  const view = (l: ReturnType<typeof lines>[number]) => ({ agent: l.key, name: l.name, waiting: l.waiting, since: l.since.toISOString(), why: l.why, plain: l.why, cause: l.cause, backAt: l.backAt?.toISOString() ?? null, kinds: l.kinds });
   const alarms = (found: ReturnType<typeof lines>, over: object = {}) => alarmsOf({ paused: false, outputs: [], seats: [], queues: found.map(view), lists: NO_LISTS, ...over }, [], now);
+
+  it('is red when work has waited an hour and nothing of its maker ended well in it, whatever the places say', () => {
+    const red = (k: Partial<K> = {}, m: Partial<Parameters<typeof stuckLines>[1]> = {}, down: string[] = []) => haltedLines([kind({ waiting: 58, ...k })], machine(m), seats, now, new Set(down), (at) => at.toISOString().slice(11, 16));
+    // An invented day: 58 jobs for five hours, nothing of them done.
+    expect(red()).toEqual([{ name: 'Refused answers', waiting: 58, since: ago(5), why: '5 of 5 places are free. Start the worker again on the HQ server' }]);
+    expect(red({}, { held: 5, heldSince: ago(0.5), atWork: 5 })[0]!.why).toBe('All 5 places are held, the oldest since 11:30');
+    expect(red({}, { held: 2, heldSince: ago(3) })[0]!.why).toBe('The worker hangs: it holds a job since 09:00, 2 of 5 places are held. Start it again on the HQ server');
+    expect(red({ words: put(claudeUsed), plain: null })[0]!.why).toBe('Its AI accounts are at their limit');
+    expect(red({}, {}, ['moon-reader'])[0]!.why).toBe('Its AI accounts are at their limit');
+    // Waited less, something of its maker ended well (also of another of its kinds), or a worker just started.
+    expect(red({ since: ago(0.9) })).toEqual([]);
+    expect(red({ kind: 'plan' }, { doneKinds: ['fact_check'] })).toEqual([]);
+    expect(red({}, { doneKinds: ['plan'] })).toHaveLength(1);
+    expect(red({}, { started: ago(0.1), starts: 2 })).toEqual([]);
+    expect(red({}, { started: ago(0.1), starts: 3 })).toHaveLength(1);
+    // One alarm for all of it, and its own line is not said a second time. A gone worker says it itself.
+    const said = (queues: ReturnType<typeof lines>) => alarms(queues, { halted: red() }).map((a) => [a.key, a.level]);
+    expect(said(lines([kind()]))).toEqual([['queue:nothing', 'red']]);
+    expect(said(lines([kind()], machine({ seen: ago(0.6), lastRun: ago(0.6) })))).toEqual([['queue:all', 'red']]);
+    expect(alarms([], { halted: red(), paused: true }).map((a) => a.key)).not.toContain('queue:nothing');
+  });
 
   it('is said after an hour in which nothing of its kind was done, not before', () => {
     expect(lines([kind()])).toMatchObject([{ key: 'refused-answers', name: 'Refused answers', waiting: 3, since: ago(5), cause: 'stands' }]);
@@ -598,7 +619,7 @@ describe('work that waits and does not get done', () => {
   });
 
   it('is said for itself when nothing explains it, when nobody may take it, and when it fails', () => {
-    expect(alarms(lines([kind()]))).toMatchObject([{ key: 'queue:nothing', level: 'red', text: 'Work waits and nothing of it got done for 60 minutes: 3 jobs wait, the oldest since 10 Mar 11:00. Refused answers: Nothing was done for 3 hours, although nothing keeps it. If it stays so, start the worker again on the HQ server' }]);
+    expect(alarms(lines([kind()]))).toMatchObject([{ key: 'queue:refused-answers', level: 'orange', text: 'Refused answers: 3 jobs wait, the oldest since 10 Mar 11:00. Nothing was done for 3 hours, although nothing keeps it. If it stays so, start the worker again on the HQ server' }]);
     expect(lines([kind({ words: put("cl-1: of the writer's own make", 'gpt-1: a codex account') })])).toMatchObject([{ cause: 'nobody', why: expect.stringContaining('another account in HQ') }]);
     expect(lines([kind({ words: put('cl-1: MOON_TOKEN is not set on this worker') })])).toMatchObject([{ cause: 'nobody' }]);
     expect(lines([kind({ failed: 4 })])).toMatchObject([{ cause: 'fails', why: expect.stringContaining('4 jobs failed in the last hour') }]);
@@ -626,29 +647,5 @@ describe('work that waits and does not get done', () => {
     expect(lines(all.map((k) => ({ ...k, words: put(claudeUsed), plain: null })), machine({ lastRun: ago(9) })).map((l) => l.cause)).toEqual(['accounts', 'accounts', 'accounts']);
     // Nothing has waited for long: nobody needs the worker yet.
     expect(lines([kind({ oldest: ago(0.2) })], machine({ seen: ago(3), lastRun: ago(3) }))).toEqual([]);
-  });
-
-  it('is red when a kind of work got nothing done for an hour, whatever else runs and whatever its jobs say', () => {
-    // An invented day: 58 jobs put off as "busy", something else ran a moment ago.
-    const waits = (k: Partial<K> = {}) => [kind({ waiting: 58, words: put('cl-1: busy (4 running)'), plain: null, done: ago(1.1), ...k })];
-    const idle = (m: Partial<Parameters<typeof stuckLines>[1]> = {}) => machine({ lastRun: ago(0.1), ...m });
-    expect(alarms(lines(waits(), idle()))).toMatchObject([{ key: 'queue:nothing', level: 'red', text: 'Work waits and nothing of it got done for 60 minutes: 58 jobs wait, the oldest since 10 Mar 11:00. Refused answers: Nothing of it was done for an hour, although places are free. Start the worker again on the HQ server' }]);
-    const not = (found: ReturnType<typeof lines>) => expect(found.filter((l) => l.halted)).toEqual([]);
-    // Could start only half an hour ago, done lately, running, nothing that may run now.
-    not(lines(waits({ readySince: ago(0.5) }), idle()));
-    not(lines(waits({ done: ago(0.9) }), idle()));
-    not(lines(waits({ running: 1 }), idle()));
-    not(lines(waits({ ready: 0, readySince: null }), idle()));
-    // Its agent is at other work, all places are taken, or no account has room.
-    not(lines(waits(), idle({ busyAgents: ['moon-reader'] })));
-    not(lines(waits(), idle({ atWork: 4.6 })));
-    not(lines(waits({ words: put(claudeUsed) }), idle()));
-    not(stuckLines(waits(), idle(), seats, now, new Set(['moon-reader'])));
-    // A worker just started gets a quarter of an hour, counted from its last start; one that starts again and again gets none.
-    not(lines(waits(), idle({ started: ago(0.1), starts: 2 })));
-    expect(lines(waits(), idle({ started: ago(0.1), starts: 3 }))).toMatchObject([{ halted: { waiting: 58 } }]);
-    expect(lines(waits(), idle({ started: ago(0.5), starts: 1 }))).toMatchObject([{ halted: { waiting: 58 } }]);
-    // The same when no agent at all has started a job.
-    expect(lines([kind()], idle({ lastRun: ago(1.2) }))).toMatchObject([{ key: 'all', halted: { waiting: 3 } }]);
   });
 });

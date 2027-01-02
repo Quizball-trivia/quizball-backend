@@ -20,7 +20,7 @@ import { goalBoards } from './harness.goal-boards.js';
 import { checkLists, type ListCheck } from './harness.lists.js';
 import { makersService, type MakerView } from './harness.makers.js';
 import { partsKeeper, type NotRead } from './harness.output.parts.js';
-import { NOT_CONTENT, PUT_OFF, readKinds, steady, stuckLines, type StuckCause } from './harness.output.lines.js';
+import { haltedLines, NOT_CONTENT, PUT_OFF, readKinds, steady, stuckLines, type Halt, type StuckCause } from './harness.output.lines.js';
 import { AI_NAME, gptWait, seatIsAlarm, seatsDown, seatView, type GptWait, type QuestionsWait, type SeatAgent, type SeatRow, type SeatView } from './harness.output.seats.js';
 import { KICKS_PER_DAY } from '../sky-shot/sky-shot.rules.js';
 import { isRoomGameEnabled } from '../room/room.config.js';
@@ -305,7 +305,7 @@ const readLastLook = async (tx: Db): Promise<{ waiting: number; oldest: Date | n
    WHERE i.mode = 'classic' AND i.stage IN ('localized', 'approved') AND i.question_id IS NULL`)[0];
 
 /** Work that waits and does not get done. `agent`: the line it is of. `backAt`: for `accounts`, when the first has room again. */
-export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string; cause: StuckCause; backAt: string | null; kinds: string[]; halted?: { waiting: number; since: string } }
+export interface QueueView { agent: string; name: string; waiting: number; since: string; why: string; plain: string; cause: StuckCause; backAt: string | null; kinds: string[] }
 export interface RoomPoolStock {
   game: string;
   name: string;
@@ -318,7 +318,7 @@ export interface RoomPoolStock {
   tierWant?: number;
 }
 /** `countedAt`: when the oldest of the slow numbers was counted, null when none is known (what Kick Off, the Daily Challenges and the goals still want, and the lists of names). */
-export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; /** What an agent found in a random part of the new questions, last Monday. */ repeatSample?: RepeatSample | null; /** Both numbers in words, for the page also when neither is an alarm. */ repeatsSaid?: string | null; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** Games that stopped for themselves. */ factStops?: FactStop[]; /** Games whose stored days the last look could hold against nothing. */ blindDays?: Blind[]; /** After the quiet hours: games not looked at tonight, or whose look failed. */ unlookedDays?: Unlooked[]; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
+export interface OutputBoard { at: string; countedAt: string | null; paused: boolean; outputs: OutputView[]; seats: SeatView[]; queues: QueueView[]; halted?: Halt[]; /** The accounts have room again since then, and their alarm stands for a while yet. */ accountsEased?: string | null; lists: ListCheck; repeats?: RepeatsSummary; /** What an agent found in a random part of the new questions, last Monday. */ repeatSample?: RepeatSample | null; /** Both numbers in words, for the page also when neither is an alarm. */ repeatsSaid?: string | null; roomPools?: RoomPoolStock[]; trebleStale?: { listId: string | null; moved: MovedMan[]; unplaced?: UnplacedMan[] }; dailyPools?: DailyPoolHealth[]; tooManyWrong?: TooMany | null; /** Games that stopped for themselves. */ factStops?: FactStop[]; /** Games whose stored days the last look could hold against nothing. */ blindDays?: Blind[]; /** After the quiet hours: games not looked at tonight, or whose look failed. */ unlookedDays?: Unlooked[]; /** What could not be read, and the lines left out because of it. */ notRead: NotRead[]; unknown: Array<{ key: string; name: string }>; alarms: Alarm[] }
 
 /** Finished, and nobody took the last look for this long. */
 const LAST_LOOK_MS = HOUR;
@@ -526,17 +526,17 @@ export function alarmsOf(b: Omit<OutputBoard, 'alarms' | 'at' | 'countedAt' | 'n
   });
   // GPT's own alarm says it of the fact check that waits for an account. What else is wrong with it is said as always.
   const waits = b.paused ? [] : b.queues.filter((q) => !(gone && (q.cause === 'accounts' || q.cause === 'login') && q.kinds.length > 0 && q.kinds.every((k) => k === 'fact_check')));
-  const others = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login');
-  const queues = others.filter((q) => !q.halted).map((q): Alarm => {
+  // The red alarm says these itself. A gone worker is red already and says it of everything.
+  const halted = b.paused || b.queues.some((q) => q.cause === 'worker') ? [] : b.halted ?? [];
+  const inRed = new Set(halted.map((h) => h.name));
+  const queues = waits.filter((q) => q.cause !== 'accounts' && q.cause !== 'login' && !inRed.has(q.name)).map((q): Alarm => {
     const say = (why: string) => `${q.name}: ${many(q.waiting, ['job waits', 'jobs wait'])}, the oldest since ${ge(q.since)}. ${why}`.trim();
     return { key: `queue:${q.agent}`, name: q.name, level: q.cause === 'worker' ? 'red' : 'orange', text: say(q.why), plain: say(q.plain) };
   });
-  // One red alarm for all of which nothing got done for an hour, with the reason of each.
-  const halted = others.filter((q) => q.halted);
   if (halted.length) {
-    const first = halted.map((q) => q.halted!.since).sort()[0]!;
-    const say = (why: (q: QueueView) => string) => `Work waits and nothing of it got done for 60 minutes: ${many(halted.reduce((n, q) => n + q.halted!.waiting, 0), ['job waits', 'jobs wait'])}, the oldest since ${ge(first)}. ${halted.map((q) => `${q.name}: ${why(q)}`).join('. ')}`;
-    queues.unshift({ key: 'queue:nothing', name: 'Work waits and nothing of it got done', level: 'red', text: say((q) => q.why), plain: say((q) => q.plain) });
+    const n = halted.reduce((sum, h) => sum + h.waiting, 0);
+    const first = new Date(Math.min(...halted.map((h) => h.since.getTime())));
+    queues.unshift({ key: 'queue:nothing', name: 'Work waits and nothing of it got done', level: 'red', ...same(`Work waits and nothing of it got done for 60 minutes: ${many(n, ['job waits', 'jobs wait'])}, the oldest since ${ge(first)}. ${halted.map((h) => `${h.name}: ${h.why}`).join('. ')}`) });
   }
   const accounts = accountsAlarm(waits.filter((q) => q.cause === 'accounts'), b.paused ? [] : b.outputs.filter((o) => o.state === 'stopped' && o.noAccount), b.paused ? null : b.accountsEased);
   const lists = b.lists.games.filter((l) => l.wrong).map((l): Alarm => ({ key: `list:${l.key}:${l.kind}`, name: l.name, level: 'red', ...same(`${l.name}: new days are still made with an old list of names. The newest is ${l.newest}, and ${many(l.days, ['coming day is', 'coming days are'])} not on it`) }));
@@ -836,22 +836,23 @@ async function look(now: Date): Promise<OutputBoard> {
   const holesSince = days ? (await it.read('holes', 'since when a day is missing', () => noteShort('holes', holes, [], now)))?.value : undefined;
   for (const [key, g] of gaps) if (stores(key)) gaps.set(key, { ...g, holes: holesToSay(g.holes, new Map(g.holes.flatMap((d) => { const at = holesSince?.get(`${key} ${d}`); return at ? [[d, at] as const] : []; })), today, now) });
   const outputs = found.map((e) => outputOf({ ...e, says: e.says || (blind(e) ? 'Why could not be read just now' : ''), jobsDone: jobs.get(e.key)?.done ?? 0, jobsFailed: jobs.get(e.key)?.failed ?? 0 }, down, now, gaps.get(e.key)));
-  const stuck = work && seatRows && !switches?.paused ? stuckLines(work.kinds, work.machine, seatRows, now, new Set(without.keys())) : null;
+  const stuck = work && seatRows && !switches?.paused ? stuckLines(work.kinds, work.machine, seatRows, now) : null;
   const noAccount = outputs.some((o) => o.state === 'stopped' && o.noAccount);
+  const halted = work && seatRows && !switches?.paused ? haltedLines(work.kinds, work.machine, seatRows, now, new Set(without.keys()), ge) : [];
   // Since when each of these is so. What could not be read changes nothing of it.
   const calm = stuck && (await it.read('queues', 'since when work waits', async () => {
     const said = steady(stuck, await shortly((tx) => sinceWhen(tx, 'queues')), noAccount, now);
     return steady(stuck, await noteShort('queues', said.keys, [], now), noAccount, now);
   }))?.value;
   const queues = stuck
-    ? (calm?.shown ?? stuck.filter((l) => l.cause !== 'turn' || l.halted)).map(({ key, name, waiting, since, cause, backAt, kinds: of, why, halted }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)), ...(halted && { halted: { waiting: halted.waiting, since: halted.since.toISOString() } }) }))
+    ? (calm?.shown ?? stuck.filter((l) => l.cause !== 'turn')).map(({ key, name, waiting, since, cause, backAt, kinds: of, why }): QueueView => ({ agent: key, name, waiting, since: since.toISOString(), cause, backAt: backAt?.toISOString() ?? null, kinds: of, ...queueWhy(same(why)) }))
     : [];
   if (lastLook?.oldest && now.getTime() - lastLook.oldest.getTime() > LAST_LOOK_MS) {
     queues.push({ agent: 'last-look', name: 'New questions, last look', waiting: lastLook.waiting, since: lastLook.oldest.toISOString(), cause: 'stands', backAt: null, kinds: [], ...queueWhy(same('They are finished, but nobody could look whether the game asks the same already')) });
   }
   const names = new Map([...PLAYED.map((g) => [g.key, NAMES[g.key] ?? g.label] as const), ...pools.map((e) => [e.key, e.name] as const)]);
   const unknown = [...names].filter(([key]) => !isKnown(key)).map(([key, name]) => ({ key, name }));
-  const board = { paused: switches?.paused ?? false, outputs, seats, queues, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, repeatSample: stock.repeatSample, repeatsSaid: repeatsSaid(stock.repeats, stock.repeatSample), roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: wrongDays?.many ?? null, factStops: wrongDays?.stops ?? [], blindDays: wrongDays?.blind ?? [], unlookedDays: wrongDays?.unlooked ?? [] };
+  const board = { paused: switches?.paused ?? false, outputs, seats, queues, halted, accountsEased: calm?.eased?.toISOString() ?? null, notRead: it.notRead, unknown, lists: stock.lists ?? { games: [], unfinished: null, lacks: null }, repeats: stock.repeats, repeatSample: stock.repeatSample, repeatsSaid: repeatsSaid(stock.repeats, stock.repeatSample), roomPools: stock.roomPools, trebleStale: stock.trebleStale, dailyPools: stock.dailyPools, tooManyWrong: wrongDays?.many ?? null, factStops: wrongDays?.stops ?? [], blindDays: wrongDays?.blind ?? [], unlookedDays: wrongDays?.unlooked ?? [] };
   const alarms = alarmsOf(board, makers?.makers ?? [], now, questionsWait ? gptWait(questionsWait, now) : null);
   const noIdeas = ideasMissingSays(ideas ?? []);
   if (noIdeas) alarms.push({ key: 'local-ideas', name: 'Local ideas', level: 'orange', ...same(noIdeas) });

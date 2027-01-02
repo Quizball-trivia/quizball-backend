@@ -20,6 +20,7 @@ import { forPeople, isMatch, namesIn } from './harness.player-names.js';
 import { askReaders, forgetReadings, readersToday, readingState, takeReadings, wordsOn, wordsSince } from './harness.player-words.js';
 import { READ_PLACES } from './harness.quality-rules.js';
 import { BY_RULE, PARKED, ruleStep } from './harness.report-rules.js';
+import { findDraftPicks, previewDraftPicks } from './harness.report-finder.js';
 import { asOne } from './harness.quality.js';
 import { changedAt, nightOf, REPORTED, twoWay } from './harness.question-checker.js';
 import { closedQuestion } from './harness.question-repairs.js';
@@ -649,6 +650,12 @@ export const playerReports = {
     return { answers: rows.map((r) => ({ ...r, at: r.at.toISOString() })) };
   },
 
+  /** What the Draft finder would do, nothing written, for a person who looks before it is switched on. */
+  async finderPreview(userId: string | null | undefined) {
+    await hqService.actingMember(userId);
+    return { lines: await previewDraftPicks(sql) };
+  },
+
   async answersRead(ids: readonly string[]): Promise<{ read: number }> {
     return { read: (await sql`UPDATE game_reports SET read_at = now() WHERE id = ANY(${ids as string[]}::uuid[]) AND kind = 'answer_right' AND read_at IS NULL`).count };
   },
@@ -804,6 +811,8 @@ export const playerReports = {
         await lateToPerson(tx, days, withReaders);
         // (Nothing while reports.rules.on is not true.)
         const ruled = await ruleStep(tx, now);
+        // (Nothing while reports.finder.on is not true.)
+        await findDraftPicks(tx);
         const before = await handedOn(tx, days);
         const all = await waiting(tx, 200, days);
         const banks = await bankIds(tx, [...before, ...all]);

@@ -416,13 +416,17 @@ describe('from one step to the next', () => {
       // A club it had keeps its names in every language.
       const named = { ...short, payload: { ...(short.payload as J), clubs: [{ en: 'Crater City', ka: 'კრატერი' }, { en: 'Dust United' }, { en: 'Orbit Town' }] } };
       expect((check(named, said, off()).draft.payload as J).clubs[3]).toEqual({ en: 'Crater City', ka: 'კრატერი' });
+      // Only pages that were seen are kept.
+      const half = check(short, said, { 0: { verdict: 'false', is: right }, 1: { verdict: 'false', is: 'Nova SC is missing', url: '', seen: null } });
+      expect(half).toMatchObject({ state: 'judge', said: { mended: { pages: [page] } } });
       // The second time it is out.
       expect(check(m.draft, { ...m.said, answer: { model: 'claude-x' } }, off('Crater City → Dust United → Nova SC → Orbit Town'))).toMatchObject({ state: 'refused' });
       expect(blind(m.draft, m.said, { verdict: 'wrong', note: 'Vega FC is missing' })).toMatchObject({ state: 'refused', reason: expect.stringContaining('Vega FC') });
     });
     it('takes no way without its page, no half one, no other man’s, and not two that differ', () => {
       for (const over of [off(right, { seen: false }), off(right, { seen: null }), off('Nova SC before Dust United'), off('After Orbit Town: Nova SC → Vega FC'), off('Nova SC → Vega FC → Lune AC → Sun SK → Orbit Town'),
-        { 0: { verdict: 'false', is: right }, 1: { verdict: 'false', is: 'Crater City → Dust United → Vega FC → Orbit Town' } }]) expect([over, check(short, said, over).state]).toEqual([over, 'refused']);
+        { 0: { verdict: 'false', is: right }, 1: { verdict: 'false', is: 'Crater City → Dust United → Vega FC → Orbit Town' } },
+        { 0: { verdict: 'false', is: right }, 1: { verdict: 'false', is: 'Crater City → Dust United → Vega FC → Orbit Town', seen: false } }]) expect([over, check(short, said, over).state]).toEqual([over, 'refused']);
       expect(check(short, said, off(Array.from({ length: 16 }, (_, i) => ['Crater City', 'Dust United', 'Orbit Town', `Moon ${i}`][i % 4]).join(' → ')))).toMatchObject({ state: 'refused', reason: expect.stringContaining('16 clubs') });
     });
     it('the way that was put right has to be looked up by another maker, on a page that shows its clubs', () => {
@@ -431,8 +435,11 @@ describe('from one step to the next', () => {
       expect(blind(m.draft, m.said, { model: 'gpt-y' }).state).toBe('answer');
       expect(blind(m.draft, m.said, { how: 'known' }).state).toBe('answer');
       const order = (R.askFor(q('facts', m.draft, { said: m.said })) as { claims: R.Claim[] }).claims[0]!;
-      expect(order.need).toBe(5);
-      expect(JSON.stringify(order.must)).toContain('Nova SC');
+      // He and four different clubs: the one he came back to counts once, so none of them can be missing on the page.
+      expect([order.need, order.must.length]).toEqual([5, 5]);
+      expect(order.must.map((names) => names[0])).toEqual(['Vexo Lunardi', 'Crater City', 'Nova SC', 'Dust United', 'Orbit Town']);
+      expect(JSON.stringify(R.askFor(q('answer', m.draft, { said: m.said })))).toContain('Open a page with his whole career');
+      expect(JSON.stringify(R.askFor(q('answer', short)))).not.toContain('Open a page');
       // The blind checker's own maker wrote it: it may come back another week.
       expect(check(short, said, off(), 'claude-y')).toMatchObject({ state: 'dropped', reason: expect.stringContaining('no other maker') });
     });

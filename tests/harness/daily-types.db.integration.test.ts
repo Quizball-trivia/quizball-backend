@@ -151,6 +151,10 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await question(id)).status).toBe('draft');
     const jobs = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`;
     expect(JSON.stringify(jobs)).toContain('ONLY FOR PLAYERS IN BRAZIL');
+    // No country after all: it is everybody's.
+    await s()`UPDATE harness.type_drafts SET said = said || '{"home": null}' WHERE question_id = ${id}`;
+    await dailyTypes.publish();
+    expect((await question(id)).status).toBe('published');
   });
 
   it('a kind switched off on its way waits where it stands, and the others in its call go on without it', async () => {

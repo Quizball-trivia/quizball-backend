@@ -95,6 +95,7 @@ export interface Dealing {
   answered?: ReadonlySet<string>;
   /** Whether the game takes a name of one card for the other. */
   mixed?: (a: string, b: string) => boolean;
+  lowered?: () => void;
 }
 
 /** Pure: the ten cards of one day, in the order they are played; null when the pool has not ten different footballers for it. */
@@ -104,6 +105,7 @@ export function dealCards(d: Dealing): string[] | null {
   return ids;
 }
 /** The best deal so far, after each try. The first cards of a deal can shut out others by a shared name: another order can still find every level, or ten new ones. */
+/** `d.lowered` is told when no try came as near to what the pool allows as it should have. */
 export function* tries(d: Dealing): Generator<string[] | null> {
   let best: Dealt | null = null;
   for (let n = 0; n < TRIES && !(best && best.lacks <= best.least.lacks && best.back <= best.least.back); n += 1) {
@@ -112,6 +114,7 @@ export function* tries(d: Dealing): Generator<string[] | null> {
     if (now && (!best || now.lacks < best.lacks || (now.lacks === best.lacks && now.back < best.back))) best = now;
     yield best?.ids ?? null;
   }
+  if (best && (best.lacks > best.least.lacks || best.back > best.least.back)) d.lowered?.();
 }
 /** Pure: the cards that may still come on the day. */
 const openCards = ({ day, cards, uses, keep = [], not = new Set(), answered = new Set() }: Dealing): PoolCard[] => {
@@ -407,12 +410,13 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
     keeps.set(day, ids.reduce<string[]>((all, id) => (all.some((x) => mixed(x, id)) ? all : [...all, id]), []));
   }
   const dealt: CardUse[] = [];
+  const weak = new Set<string>();
   for (const day of days) {
     await breathe();
     // What stays in another day of the round is taken before that day's turn comes.
     const not = new Set([...avoid, ...[...keeps].flatMap(([other, ids]) => (other === day ? [] : ids))]);
     let ids: string[] | null = null;
-    for (const best of tries({ day, cards: f.cards, uses, random: seeded(seedOf()), keep: keeps.get(day)!, not, answered: f.sibling.get(day), mixed })) { ids = best; await breathe(); }
+    for (const best of tries({ day, cards: f.cards, uses, random: seeded(seedOf()), keep: keeps.get(day)!, not, answered: f.sibling.get(day), mixed, lowered: () => weak.add(day) })) { ids = best; await breathe(); }
     if (!ids) break;
     uses.push({ day, ids });
     dealt.push({ day, ids });
@@ -421,7 +425,7 @@ async function cardRows(tx: Db, days: readonly string[], _today: string, seedOf:
   for (const { day, ids } of dealt) {
     await breathe();
     const others = otherDays(uses, day);
-    out.push(rowOf(day, ids.map((id) => ({ ...shown(f.rows.get(id)!, f), on: others(id) }))));
+    out.push({ ...rowOf(day, ids.map((id) => ({ ...shown(f.rows.get(id)!, f), on: others(id) }))), ...(weak.has(day) && { weak: 'levels are missing or cards came back though others could have been dealt' }) });
   }
   return out;
 }

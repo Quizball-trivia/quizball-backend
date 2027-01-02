@@ -199,7 +199,7 @@ const whos = (person: Person): string[] => [`id:${person.p.id}`, `id:${person.p.
 const seatKey = (link: string, player: string) => `${link}|${player}`;
 
 /** Pure: the board of a day, or null when no good one is left. `avoid`: footballers under a link that were turned down. */
-export async function connectionsBoard(made: string, day: string, links: readonly Link[], people: readonly Person[], shown: readonly Shown[], rooms: readonly Shown[], seed: number, avoid: ReadonlySet<string> = new Set()): Promise<DayBoard | null> {
+export async function connectionsBoard(made: string, day: string, links: readonly Link[], people: readonly Person[], shown: readonly Shown[], rooms: readonly Shown[], seed: number, avoid: ReadonlySet<string> = new Set(), lowered: () => void = () => {}): Promise<DayBoard | null> {
   const cells = new Map<Link, Map<Person, Cell>>(links.map((l) => [l, new Map()]));
   const cellOf: CellOf = (link, person) => {
     const known = cells.get(link)!;
@@ -207,9 +207,9 @@ export async function connectionsBoard(made: string, day: string, links: readonl
     if (!cell) known.set(person, (cell = avoid.has(seatKey(link.key, person.p.id)) ? 'maybe' : link.cell(person.p.id, person.career, made, day)));
     return cell;
   };
-  for (const rests of RESTS) {
+  for (const [level, rests] of RESTS.entries()) {
     const board = await boardWith(rests, day, links, people, cellOf, shown, rooms, seed);
-    if (board) return board;
+    if (board) { if (level > 0) lowered(); return board; }
   }
   return null;
 }
@@ -359,13 +359,14 @@ export async function conexionesRows(tx: Db, days: readonly string[], today: str
   const out: MadeDay[] = [];
   const never = new Set([...avoid].flatMap((key) => key.split('\n')));
   for (const day of days) {
-    const made = await connectionsBoard(today, day, links, people, shown, rooms, seedOf(), never);
+    let weak: string | undefined;
+    const made = await connectionsBoard(today, day, links, people, shown, rooms, seedOf(), never, () => { weak = 'footballers or links came back sooner than they should'; });
     if (!made) continue;
     const { board } = made;
     const tiles = new Map(board.tiles.map((t) => [t.id, t]));
     for (const g of board.groups) for (const m of g.members) shown.push({ day, board: board.id, group: g.id, link: g.key, pid: tiles.get(m)!.player, name: foldName(tiles.get(m)!.name.en) });
     const contentVersion = (parseInt(createHash('sha256').update(JSON.stringify(made)).digest('hex').slice(0, 8), 16) % 0xfffffffe) + 1;
-    out.push({ day, number: conexionesCalendar.dayNumber(day), contentVersion, content: made });
+    out.push({ day, number: conexionesCalendar.dayNumber(day), contentVersion, content: made, ...(weak && { weak }) });
   }
   return out;
 }

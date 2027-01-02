@@ -85,7 +85,7 @@ export function spoilsLater(day: string, others: readonly RacedDay[]): Set<strin
   return new Set(ahead.flatMap((r) => [...r.racers]).filter(spoils));
 }
 
-export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace; plain?: true }
+export interface RaceRow { day: string; number: number; contentVersion: number; content: DayRace; plain?: true; weak?: string }
 
 /** Pure: how far four nations are from what a day should have: two big ones and at most one from the days beside it. Zero: just right. */
 export function farFrom(racers: readonly string[], lately: ReadonlySet<string>): number {
@@ -122,7 +122,7 @@ export async function raceDay(day: string, tournaments: readonly RaceTournamentD
         if (!best || spread > best.spread) best = { data, racers: deal.racers, spread };
       }
     }
-    if (best) return rowOf(day, cutRace(best.data, best.racers));
+    if (best) return { ...rowOf(day, cutRace(best.data, best.racers)), weak: 'no tournament gave an even four' };
   }
   const other = home.length ? await raceDay(day, tournaments, used, seed, [], lately, tired) : null;
   return other && { ...other, plain: true };
@@ -167,7 +167,8 @@ export async function raceRows(tx: typeof sql, days: readonly string[], seedOf: 
   for (const day of days) {
     const make = (tired?: ReadonlySet<string>) => raceDay(day, facts.tournaments, used, seedOf(), homes.get(day), nextTo(day, races), tired);
     const tired = tiredNations(day, races);
-    const row = (strict ? await make(new Set([...tired, ...spoilsLater(day, races)])) : null) ?? await make(tired) ?? (strict ? null : await make());
+    let row = (strict ? await make(new Set([...tired, ...spoilsLater(day, races)])) : null) ?? await make(tired);
+    if (!row && !strict) { const any = await make(); row = any && { ...any, weak: 'a nation that ran too often runs again' }; }
     if (!row) break;
     used.add(foursomeKey(row.content.racers));
     races.push({ day, racers: row.content.racers });

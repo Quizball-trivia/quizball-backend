@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { noteWeak } from './harness.days.weak.js';
 import { sql } from '../../db/index.js';
 import { newGameKeys, type NewGameKey } from '../games/new-games.js';
 import { codeOf } from '../new-games/new-games.code.js';
@@ -273,6 +274,7 @@ export async function loadDays(plan: Plan, limit: number, now?: Date, hooks: Hoo
       if (stop) return say(d.day, stop);
       await keepOld(tx, plan, d, await takeOut(tx, plan.game, d.day, items));
       await put(tx, plan.game, d.after);
+      if (d.after.weak) await noteWeak(tx, plan.game, d.day, d.after.contentVersion, d.after.weak);
       await maker?.stored?.(tx, d.after);
       await own?.stored(tx, plan.id, d);
       await hooks.done?.(tx);

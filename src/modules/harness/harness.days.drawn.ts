@@ -9,6 +9,7 @@ import { nameChainCalendar } from '../name-chain-daily/name-chain-daily.days.js'
 import { nameChainPackSchema } from '../room/games/name-chain/name-chain.engine.js';
 import { contentHash, WORDGAMES_CONTENT_LOCK } from '../wordgame-daily/wordgame-daily.seed.js';
 import { DAYS_PER_ROUND, type DayMaker, type MadeDay } from './harness.days.facts.js';
+import { noteWeak } from './harness.days.weak.js';
 import { abandon, handToJudge, nextStep, sayBrought, turnedDown, type NextStep } from './harness.days.judge.js';
 import { CONEXIONES } from './harness.days.connections.js';
 import { buildCountryGridDays } from './harness.days.grid.countries.js';
@@ -184,6 +185,7 @@ async function store(tx: Db, game: DrawnGame, column: string, rows: readonly Mad
     if (!out.length) continue;
     added.push(r.day);
     await makerOf(game)?.stored?.(tx, r);
+    if (r.weak) await noteWeak(tx, game, r.day, r.contentVersion, r.weak);
   }
   const maker = makerOf(game);
   const today = todayOf(game, now);

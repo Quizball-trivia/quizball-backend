@@ -19,6 +19,8 @@ export interface MadeDay {
   /** The country the day was made for (markets.code), and whether nothing about it was left. */
   lean?: string;
   plain?: true;
+  /** Why it is below its maker's own bar: nothing better was found, and it is stored all the same (harness.days.weak.ts). */
+  weak?: string;
 }
 
 /** One puzzle of a day. `key`: what identifies it when a later day is made; one line for each part that can be wrong by itself. */

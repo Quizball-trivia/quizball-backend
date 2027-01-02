@@ -1,4 +1,5 @@
 import { ConflictError, NotFoundError, ValidationError } from '../../core/errors.js';
+import { noteWeak } from './harness.days.weak.js';
 import { BROKEN_NOTE } from '../questions/broken-words.js';
 import { logger } from '../../core/logger.js';
 import { sql } from '../../db/index.js';
@@ -273,6 +274,10 @@ async function assemble(game: DayGame): Promise<string[]> {
           await tx`UPDATE harness.day_rounds SET status = 'used', used_on = ${built}, updated_at = now() WHERE id = ANY(${rows.map((r) => r.id)}::uuid[])`;
           const note = substituted ? `; easy ran out, so ${substituted} easy place${substituted === 1 ? '' : 's'} took a medium goal` : '';
           await event(tx, 'info', `${DAY_GAMES[game].label}: day ${number} (${built}) built from rounds ${rows.map((r) => r.number).join(', ')}${note}`);
+          if (substituted) {
+            const [day] = await tx<Array<{ version: string }>>`SELECT content_version::text AS version FROM public.minuto_days WHERE day = ${built}::date`;
+            if (day) await noteWeak(tx, game, built, day.version, `easy goals ran out, ${substituted} medium stand in easy places`);
+          }
         }, {
           substitute,
           plan: plan!,

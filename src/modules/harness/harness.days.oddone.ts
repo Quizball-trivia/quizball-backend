@@ -170,8 +170,13 @@ export function cardAbout(person: Footballer, career: Career, kind: Kind, diffic
 /** Cards a day has already, by their place in it. */
 export type KeptCards = ReadonlyMap<number, DfCard>;
 /** Pure: the ten cards of a day, or null when too few good ones are left. */
-export const pickCards = async (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, kept: KeptCards = new Map()): Promise<Picked | null> =>
-  (await attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT, kept))) ?? attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER, kept));
+export const pickCards = async (today: string, day: string, u: Universe, careerOf: ReadonlyMap<string, Career>, shown: readonly Shown[], seed: number, kept: KeptCards = new Map(), lowered: () => void = () => {}): Promise<Picked | null> => {
+  const strict = await attempts(3, (i) => pick(today, day, u, careerOf, shown, seed + i, STRICT, kept));
+  if (strict) return strict;
+  const looser = await attempts(9, (i) => pick(today, day, u, careerOf, shown, seed + i, LOOSER, kept));
+  if (looser) lowered();
+  return looser;
+};
 
 /** An unlucky order of kinds can leave no card for the last places; another order may do. */
 async function attempts<T>(most: number, make: (i: number) => Promise<T | null>): Promise<T | null> {
@@ -330,11 +335,12 @@ export async function datoFalsoRows(tx: Db, days: readonly string[], today: stri
   const turn = pacer();
   for (const day of days) {
     await turn();
-    const made = await pickCards(today, day, u, careerOf, shown, seedOf(), stay.get(day));
+    let weak: string | undefined;
+    const made = await pickCards(today, day, u, careerOf, shown, seedOf(), stay.get(day), () => { weak = 'no strict day could be made, the looser rules were used'; });
     if (!made) continue;
     shown.push(...made.shown.filter((_, slot) => !stay.get(day)!.has(slot)));
     // Players see the version too, so it is no hash of the answers.
-    out.push({ day, number: datoFalsoCalendar.dayNumber(day), contentVersion: randomInt(1, 0xffff_ffff), content: made.cards });
+    out.push({ day, number: datoFalsoCalendar.dayNumber(day), contentVersion: randomInt(1, 0xffff_ffff), content: made.cards, ...(weak && { weak }) });
   }
   return out;
 }

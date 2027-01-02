@@ -11,6 +11,7 @@ import { wlHostRunShowAt, wlHostRunWeek } from '../weekend-league/wl-week.js';
 import { DRAWN_GAMES, isDrawnGame, makerOf } from './harness.days.drawn.js';
 import { blindGames, factStops, tooMany, type Blind, type FactStop, type TooMany, type Unlooked } from './harness.days.hurt.js';
 import { daysWithWeak } from './harness.days.judge.js';
+import { readNotedWeak, WEAK_LINE, weakSaid } from './harness.days.weak.js';
 import { DAYS_AHEAD } from './harness.days.js';
 import { ideasMissing } from './harness.local-desk-orders.js';
 import { ideasMissingSays } from './harness.local-desk.pure.js';
@@ -729,6 +730,8 @@ async function look(now: Date): Promise<OutputBoard> {
   const wrongDays = await read('hurt-days', 'old mistakes in stored days', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = 'hurt.auto' AND value = 'true'::jsonb`).length ? { many: await tooMany(tx, now), stops: await factStops(tx, now), ...(await blindGames(tx, now)) } : null));
   const rounds = await read('rounds', 'the rounds that start the work', async (tx) => [await roundState(tx, ROUNDS.half), await roundState(tx, ROUNDS.quick)]);
   const weakDays = await read('weak-days', 'stored days with a weak puzzle', (tx) => readWeakDays(tx, today));
+  const noted = await read('noted-weak', 'the days stored below the bar', async (tx) => ((await tx`SELECT 1 FROM harness.policies WHERE key = ${WEAK_LINE} AND value = 'true'::jsonb`).length
+    ? readNotedWeak(tx, today, { ...Object.fromEntries(Object.entries(DRAWN_GAMES).map(([game, g]) => [game, g.table])), minuto: 'minuto_days' }) : null));
   const checks = await read('checks', 'the checks of live questions', readStoppedChecks);
   const noStep = await read('no-step', 'the refused answers nobody works on', (tx) => readNoStep(tx, now));
   const checkWindows = config.NODE_ENV === 'prod' && onSeat() ? await read('check-seat', 'the account of the live answer check', (tx) => readCheckSeat(tx, cardOfSeat())) : null;
@@ -852,6 +855,10 @@ async function look(now: Date): Promise<OutputBoard> {
   if (show) alarms.unshift({ key: 'monday-show', name: 'Monday show', level: 'red', ...same(show) });
   if (!board.paused) alarms.push(...roundAlarms(rounds ?? [], serverStart, now));
   for (const w of weakDays ?? []) alarms.push({ key: `weak-day:${w.game}`, name: w.label, level: 'orange', ...same(`${w.label}: ${w.days.map(dayName).join(', ')} ${w.days.length === 1 ? 'has' : 'have'} one weak puzzle. The Day Judge sent it back four times, and no good day was left to take its place. HQ → Content shows the puzzle: change it there, or leave it`) });
+  // The judge's own weak days are counted with the noted ones.
+  const weakLine = noted && weakSaid([...noted, ...(weakDays ?? []).flatMap((w) => w.days.map((day) => ({ game: w.game, day })))], today,
+    (game) => (game === 'minuto' ? 'What Minute?' : isDrawnGame(game) ? DRAWN_GAMES[game].label : game));
+  if (weakLine) alarms.push({ key: 'weak-days', name: 'Weak days', level: 'orange', ...same(weakLine) });
   // A check that switched itself off waits for a person, and nothing else tells it.
   for (const c of checks ?? []) alarms.unshift({ key: `check:${c.game}`, name: c.name, level: 'red', ...same(`${c.name}: it switched itself off ${ge(c.at)}, so live questions are not checked again. ${c.error}`) });
   // The round of Kick Off copies has stopped itself: said first.

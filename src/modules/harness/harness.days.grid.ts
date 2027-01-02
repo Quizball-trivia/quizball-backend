@@ -1,4 +1,5 @@
 import { randomInt, randomUUID } from 'node:crypto';
+import { noteWeak } from './harness.days.weak.js';
 import { sql } from '../../db/index.js';
 import { boardId, isBoardId } from '../football-grid/football-grid-board-id.js';
 import { gridDailyCalendar, releaseDay } from '../grid-daily/grid-daily.days.js';
@@ -266,16 +267,19 @@ async function reserveBoards(tx: Db, token: string, theme: string, minScore: num
   // The nearest days first: when the pool runs short, it is the far days that wait.
   for (const day of days) {
     // Everybody's day is never empty: when no board is different enough, the best-known one.
-    const board = left.find((b) => variedEnough(day, b.clues, shown)) ?? left[0];
+    const varied = left.find((b) => variedEnough(day, b.clues, shown));
+    const board = varied ?? left[0];
     if (!board) break;
     left.splice(left.indexOf(board), 1);
     shown.push({ day, clues: board.clues });
-    const out = await tx<Array<{ day: string }>>`
+    const out = await tx<Array<{ day: string; version: string }>>`
       INSERT INTO grid_daily_days (day, number, content_version, board)
       VALUES (${day}::date, ${gridDailyCalendar.dayNumber(day)}, ${randomInt(1, 2 ** 32)},
               jsonb_build_object('boardId', ${board.id}::text, 'checksum', ${board.checksum}::text, 'reserved', ${token}::text))
-      ON CONFLICT (day) DO NOTHING RETURNING day::text AS day`;
+      ON CONFLICT (day) DO NOTHING RETURNING day::text AS day, content_version::text AS version`;
     reserved.push(...out.map((r) => r.day));
+    // Noted at once; should the board be taken out again before it is published, its version is gone and it is not counted.
+    if (!varied && out[0]) await noteWeak(tx, 'grid-daily', day, out[0].version, 'no board was different enough from the days around it');
   }
   return reserved;
 }

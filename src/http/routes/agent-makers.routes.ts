@@ -2,7 +2,7 @@ import { observe, watchSnapshot } from '../../modules/harness/harness.evidence.j
 import { Router } from 'express';
 import { makerMachineAuth, watchMachineAuth } from '../middleware/maker-machine-auth.js';
 import { validate } from '../middleware/validate.js';
-import { answerLinksSchema, answersQuerySchema, answersReadSchema, factDaysSchema, footballCopySchema, harnessController, makerSyncBodySchema, refusalReadsBodySchema, refusedReportSchema, transfersReportSchema, trebleMenBodySchema } from '../../modules/harness/index.js';
+import { answerLinksSchema, answersQuerySchema, answersReadSchema, factDaysSchema, footballCopySchema, harnessController, jobCausesBodySchema, makerSyncBodySchema, refusalReadsBodySchema, refusedReportSchema, transfersReportSchema, trebleMenBodySchema } from '../../modules/harness/index.js';
 
 // The machines that run content makers outside HQ: "may I run?", "this is what happened", the football database's
 // copy for HQ, which stored boards its records call wrong, the refused answers its daily check read again, the transfers
@@ -15,6 +15,7 @@ router.post('/football', validate({ body: footballCopySchema }), harnessControll
 router.post('/fact-days', watchMachineAuth, validate({ body: factDaysSchema }), harnessController.receiveFactDays);
 router.post('/refused', validate({ body: refusedReportSchema }), harnessController.receiveRefused);
 router.post('/refused/reads', validate({ body: refusalReadsBodySchema }), harnessController.refusalReads);
+router.post('/causes', validate({ body: jobCausesBodySchema }), harnessController.jobCauses);
 router.get('/tester-facts', harnessController.testerFacts);
 router.get('/reported-answers', validate({ query: answersQuerySchema }), harnessController.reportedAnswers);
 router.post('/reported-answers/links', validate({ body: answerLinksSchema }), harnessController.reportedAnswerLinks);

@@ -59,8 +59,20 @@ describe('a star and an unknown man called almost like him', () => {
     // Nobody confuses him with a man of quite another surname.
     expect(await ids('kristan', [['star', 120_000_000]])).toEqual(['far', 'star', 'mid', 'un']);
   });
+  it('is quick for two letters that thousands match', async () => {
+    const many = Array.from({ length: 30_000 }, (_, i) => p(`m${i}`, `Marlo ${String.fromCharCode(97 + (i % 26))}${String.fromCharCode(97 + (i % 23))}ok${i}`));
+    const index = await GridSuggestIndex.build(many, new Map(), new Map(many.filter((_, i) => i % 200 === 0).map((m) => [m.id, 90_000_000])));
+    const from = performance.now();
+    expect(index.search('ma', 'en')).toHaveLength(6);
+    expect(performance.now() - from).toBeLessThan(400);
+  });
   it('leaves a name typed to its end, a man about as well known and a lesser star where they are', async () => {
     expect(await ids('kristan veland', [['star', 120_000_000]])).toEqual(['un']);
+    // In another language his whole name may open the star's.
+    const both = [p('un', 'Kristan Veld', { nameKa: 'კრისტან ველ' }), p('star', 'Kristan Veldaro', { nameKa: 'კრისტან ველდარო' })];
+    const index = await GridSuggestIndex.build(both, new Map(), new Map([['star', 120_000_000]]));
+    expect(index.search('კრისტან ველ', 'ka').map((x) => x.id)).toEqual(['un', 'star']);
+    expect(index.search('კრისტან ვე', 'ka').map((x) => x.id)).toEqual(['star', 'un']);
     expect(await ids('kristan ve', [['star', 120_000_000], ['mid', 80_000_000], ['un', 90_000_000]])).toEqual(['mid', 'un', 'star']);
     expect(await ids('kristan ve', [['star', 30_000_000]])).toEqual(['mid', 'un', 'star']);
   });

@@ -91,7 +91,7 @@ export interface GameRow {
   duties?: Duties;
 }
 
-const ROOM = place('src/realtime/services/room-realtime.service.ts#dueMatches');
+const ROOM = place('src/realtime/services/room-realtime.service.ts#startRecovery');
 const ALONE = notNeeded('it is played alone, so nobody waits');
 const ATTEMPT = place('src/modules/daily-challenges/verified/attempt.service.ts#startDailyAttemptSweeper');
 /** A bad stored day is made again, and its old self kept. */
@@ -162,7 +162,7 @@ export const GAME_TABLE = {
     name: 'Monday show', ids: { hq: 'orshabatoba' },
     duties: {
       writer: maker('show'), facts: agents(['show-checker'], 'question-maker'), sense: person('approves the pack'), languages: notNeeded('it is played in Georgia only'), refill: maker('show'),
-      alarm: place("src/modules/harness/harness.output.ts#if (show) alarms.unshift"), page: listed, reports: notNeeded('a person leads it live and each question is asked once, so a report comes too late to change anything'), typed: open('G21'), undo: place('src/modules/harness/harness.show.ts#async swap'), stuck: place('src/modules/weekend-league/wl-orchestrator.ts#export'),
+      alarm: place("src/modules/harness/harness.output.ts#if (show) alarms.unshift"), page: listed, reports: notNeeded('a person leads it live and each question is asked once, so a report comes too late to change anything'), typed: open('G21'), undo: place('src/modules/harness/harness.show.ts#async swap'), stuck: place('src/modules/weekend-league/wl-orchestrator.ts#startWlOrchestrator'),
     },
   },
 
@@ -192,7 +192,7 @@ export const GAME_TABLE = {
   darts501: {
     name: 'Darts 501', ids: { hq: 'darts501', room: 'darts501', cards: ['football-darts-501'], reports: ['darts501'], typed: ['darts'], tables: ['darts501_days', 'darts501_runs'] },
     duties: {
-      writer: maker('darts'), facts: open('G69'), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Darts 501', body->'title'"), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
+      writer: maker('darts'), facts: maker('fact-verify'), sense: listed, languages: place("src/modules/harness/harness.game-supply.ts#'Darts 501', body->'title'"), refill: maker('darts-days'), alarm: STOCK, page: listed, reports: listed,
       typed: listed, undo: listed, stuck: ROOM,
     },
   },

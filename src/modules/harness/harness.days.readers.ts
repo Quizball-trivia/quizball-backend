@@ -596,6 +596,7 @@ export const dayReaders = {
 const says = (who: string, s: Said) => `${who}: ${s.verdict}.${s.why ? ` ${s.why}` : ''}`;
 /** What was said of the parts of one stored day, by the place of each in the day, in words for people. */
 export async function readerNotes(game: string, day: string): Promise<Map<number, string>> {
+  if (game === 'grid-daily') return (await import('./harness.grid-judge.js')).boardNotes(day);
   if (!READ_GAMES.includes(game as ReadGame)) return new Map();
   const { table } = DRAWN_GAMES[game as ReadGame];
   const [row] = await sql.unsafe<Array<{ state: State | null; parts: Part[] | null; note: string | null; replace: boolean }>>(

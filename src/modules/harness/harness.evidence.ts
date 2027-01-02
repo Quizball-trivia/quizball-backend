@@ -1,3 +1,4 @@
+import { BOARD_ID_PATTERN } from '../football-grid/football-grid-board-id.js';
 import { z } from 'zod';
 import { sql, withStatementTimeout } from '../../db/index.js';
 import { logger } from '../../core/logger.js';
@@ -133,7 +134,8 @@ const list = (json: string) => `jsonb_array_elements(CASE WHEN jsonb_typeof(${js
 export async function scriptDays() {
   const { DRAWN_GAMES } = await import('./harness.days.drawn.js');
   const stored = Object.entries(DRAWN_GAMES).map(([game, { table }]) =>
-    `SELECT '${game}' AS game,day,content_version FROM public.${table}, dates WHERE day BETWEEN ${game === 'card-detective' ? 'utc' : 'release'}-13 AND ${game === 'card-detective' ? 'utc' : 'release'}`);
+    // A Tic Tac Toe board is read as a board, not as a day (harness.grid-judge.ts).
+    `SELECT '${game}' AS game,day,content_version,${game === 'grid-daily' ? `(SELECT 'grid-board/' || b.canonical_checksum FROM football_grid_boards b WHERE b.id = CASE WHEN ${table}.board->>'boardId' ~* '${BOARD_ID_PATTERN}' THEN (${table}.board->>'boardId')::uuid END)` : 'NULL::text'} AS read_key FROM public.${table}, dates WHERE day BETWEEN ${game === 'card-detective' ? 'utc' : 'release'}-13 AND ${game === 'card-detective' ? 'utc' : 'release'}`);
   const query = stored.join(' UNION ALL ');
   return withStatementTimeout(async transaction => (transaction as unknown as typeof sql).unsafe(`
     WITH dates AS (SELECT (now() AT TIME ZONE 'UTC')::date AS utc,(now() AT TIME ZONE 'America/Argentina/Buenos_Aires')::date AS release),
@@ -150,12 +152,12 @@ export async function scriptDays() {
       WHERE type='day_build' AND created_at>now()-interval '${BUILT_WITHIN}' GROUP BY 1,2,3
     )
     SELECT v.day::text,v.game,b.at_time<=opens AS code_before_open,
-      coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].said',false) AS judge_before_open,
+      coalesce(j.finished_at<=opens,false) OR coalesce(r.updated_at<=opens AND r.state='good' AND (r.parts @? '$[*].said' OR r.parts @? '$[*].first'),false) AS judge_before_open,
       coalesce(r.updated_at<=opens AND r.state='good' AND r.parts @? '$[*].second',false) AS second_before_open,
       EXISTS(SELECT FROM harness.replaced_days d WHERE d.game=v.game AND d.day=v.day AND d.new_version=v.content_version) AS replaced,
       j.weak AS kept_after_retries
     FROM versions v LEFT JOIN builds b ON b.game=v.game AND b.label=v.day::text AND b.version=v.content_version::text
     LEFT JOIN LATERAL (SELECT * FROM judged WHERE game=v.game AND label=v.day::text AND version=v.content_version::text ORDER BY finished_at LIMIT 1) j ON true
-    LEFT JOIN harness.day_reads r ON r.game=v.game AND r.day=v.day AND r.content_version=v.content_version
+    LEFT JOIN harness.day_reads r ON r.game=coalesce(v.read_key,v.game) AND (v.read_key IS NOT NULL OR (r.day=v.day AND r.content_version=v.content_version))
     ORDER BY v.day DESC,v.game`), 3000);
 }

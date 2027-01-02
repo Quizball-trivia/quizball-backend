@@ -11237,6 +11237,13 @@
                               "minLength": 1
                             },
                             "minItems": 1
+                          },
+                          "shown": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "minLength": 1
+                            }
                           }
                         },
                         "required": [
@@ -42508,6 +42515,13 @@
                                         "minLength": 1
                                       },
                                       "minItems": 1
+                                    },
+                                    "shown": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "string",
+                                        "minLength": 1
+                                      }
                                     }
                                   },
                                   "required": [

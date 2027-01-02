@@ -268,6 +268,7 @@ const countdownRoundSchema = z.object({
       id: z.string().min(1),
       display: z.string().min(1),
       acceptedAnswers: z.array(z.string().min(1)).min(1),
+      shown: z.array(z.string().min(1)).optional(),
     })
   ),
 });

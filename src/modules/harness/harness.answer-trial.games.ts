@@ -1,8 +1,8 @@
 import { sql } from '../../db/index.js';
 import type { Json } from '../../db/types.js';
 import { mergeLocalizedAcceptedAnswers } from '../../lib/localization.js';
-import { fuzzyMatchesAnswer, matchesName, type CountdownGroup } from '../daily-challenges/verified/answer-matching.js';
-import { readCountdown } from '../daily-challenges/verified/countdown.read.js';
+import { fuzzyMatchesAnswer, matchesName } from '../daily-challenges/verified/answer-matching.js';
+import { readCountdown, shownNames } from '../daily-challenges/verified/countdown.read.js';
 import { missingXiServedSlots } from '../daily-challenges/missing-xi-layout.js';
 import { passChainTrial } from '../daily-challenges/daily-challenges.service.js';
 import { d501CategorySchema, type D501Category } from '../darts501/darts501.content.js';
@@ -443,7 +443,7 @@ const missingXi = bank({ id: 'missing-xi', name: 'Missing XI', about: 'The line-
 });
 const countdown = bank({ id: 'countdown', name: 'Countdown', about: 'A list with a fixed set of answers. The player names as many as possible before the clock runs out.', people: false }, 'countdown_list', ({ payload, prompt }) => {
   const stored_ = payload.answer_groups as Array<{ id: string; display: unknown; accepted_answers: string[] }>;
-  const groups: CountdownGroup[] = stored_.map((g) => ({ id: g.id, acceptedAnswers: mergeLocalizedAcceptedAnswers(texts(g.accepted_answers), g.display as Json) }));
+  const groups = stored_.map((g) => ({ id: g.id, acceptedAnswers: mergeLocalizedAcceptedAnswers(texts(g.accepted_answers), g.display as Json), shown: shownNames(g.display) }));
   const shownOf = new Map(stored_.map((g) => [g.id, words(g.display)]));
   const title = words(payload.prompt) || words(prompt);
   return [{ key: 'list', title, question: { kind: 'many', total: groups.length, answers: [...shownOf.values()], ask: title, judge: (typed) => { const id = readCountdown(typed, groups, []); return plain(id !== null, id === null ? null : shownOf.get(id) ?? null); } } }];

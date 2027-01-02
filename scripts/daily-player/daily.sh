@@ -15,7 +15,7 @@ for _ in $(seq 1 60); do busy || { [ "$(free)" -ge $START_WITH ] && break; }; sl
 if busy; then tell "failed: Not started: $DAILY_PLAYER_AFTER is still running."; exit 1; fi
 room=$(free)
 if [ "$room" -lt $START_WITH ]; then tell "failed: Not started: only $room MB of memory free."; exit 1; fi
-export DATABASE_URL; DATABASE_URL=$(cat "${CREDENTIALS_DIRECTORY:?}"/ttt-production)
+export DATABASE_URL; DATABASE_URL=$(cat "${CREDENTIALS_DIRECTORY:?}"/prod-read)
 
 short=
 # One part, watched: when others need the memory it goes, and what it did not reach is named in the report.

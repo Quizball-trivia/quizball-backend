@@ -2,6 +2,7 @@ import { footballGridRosterRepo } from './football-grid-roster.repo.js';
 import { sql, type TransactionSql } from '../../db/index.js';
 import { sharedTexts } from '../../core/shared-texts.js';
 import { LITTLE_KNOWN } from './football-grid.answer-resolver.js';
+import { firstOfAnother } from './football-grid-nations.js';
 import type { FootballGridAliasRecord } from './football-grid.types.js';
 
 /** Once valued at this much, a footballer is well known whatever a version holds of him. */
@@ -25,6 +26,8 @@ export interface FootballGridJudgeCellRow {
   nameRu: string | null;
   nameEl: string | null; nameAr?: string | null;
   imageUrl: string | null;
+  /** Right when typed, but never shown, offered or played by the computer (see firstOfAnother). */
+  unshown?: boolean;
 }
 
 type Executor = TransactionSql | typeof sql;
@@ -125,6 +128,7 @@ export const footballGridEligibilityRepo = {
     const rows = await sql<Array<{
       cell_index: number; football_player_id: string; name_en: string; name_ka: string | null;
       name_ru: string | null; name_el: string | null; name_ar?: string | null; image_url: string | null;
+      nationality: string | null; row_country: string | null; col_country: string | null;
     }>>`
       WITH cells AS (
         SELECT r.i * 3 + c.i AS cell_index,
@@ -132,8 +136,11 @@ export const footballGridEligibilityRepo = {
                (${columnDefinitions}::uuid[])[c.i + 1] AS col_def
           FROM generate_series(0, 2) AS r(i) CROSS JOIN generate_series(0, 2) AS c(i)
       )
-      SELECT cells.cell_index, rp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar, fp.image_url
+      SELECT cells.cell_index, rp.football_player_id, jp.name_en, jp.name_ka, jp.name_ru, jp.name_el, arabic.name_ar, fp.image_url,
+             fp.nationality, row_clue.entity_ref AS row_country, col_clue.entity_ref AS col_country
         FROM cells
+        LEFT JOIN football_grid_criterion_definitions row_clue ON row_clue.id = cells.row_def AND row_clue.family = 'country'
+        LEFT JOIN football_grid_criterion_definitions col_clue ON col_clue.id = cells.col_def AND col_clue.family = 'country'
         JOIN football_grid_criterion_players rp
           ON rp.judge_version_id = ${versionId} AND rp.definition_id = cells.row_def
         JOIN football_grid_criterion_players cp
@@ -159,6 +166,7 @@ export const footballGridEligibilityRepo = {
       nameRu: row.name_ru,
       nameEl: row.name_el, nameAr: row.name_ar,
       imageUrl: row.image_url,
+      ...(firstOfAnother(row.row_country, row.nationality) || firstOfAnother(row.col_country, row.nationality) ? { unshown: true } : {}),
     }));
   },
 

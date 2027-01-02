@@ -14,6 +14,7 @@ import {
   buildFootballGridOptions,
   footballGridSecret,
   getFootballGridBoardPlayers,
+  shownOnes,
   type FootballGridBoardPlayers,
   type FootballGridOption,
 } from './football-grid-options.js';
@@ -411,7 +412,7 @@ export const footballGridSoloService = {
     }
     return Array.from({ length: 9 }, (_, cellIndex) => ({
       cellIndex,
-      players: (players.get(cellIndex) ?? []).slice(0, perCell).map((player) => ({
+      players: shownOnes(players.get(cellIndex) ?? []).slice(0, perCell).map((player) => ({
         playerId: player.playerId, name: player.name, nameKa: player.nameKa, nameRu: player.nameRu, nameEl: player.nameEl, nameAr: player.nameAr, imageUrl: player.imageUrl,
       })),
     }));

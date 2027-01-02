@@ -184,6 +184,8 @@ function stepIndex(
   pairs: RepeatPair[],
   i: number,
   cutoff: number,
+  /** Every question it looks like, and not only the one it looks like most. */
+  every = false,
 ): boolean {
   const { ordered, wordSets, normAnswers, yearSets, docFreq, norms, common, n } = state;
   const rare = (w: string) => Math.log((n + 1) / (docFreq.get(w) ?? 1));
@@ -206,8 +208,7 @@ function stepIndex(
       }
     }
 
-    let bestIdx = -1;
-    let bestScore = 0;
+    let found: Array<{ j: number; score: number }> = [];
     const ans = normAnswers[i]!;
     const denomI = norms[i]!;
     const yrsI = yearSets[i]!;
@@ -220,21 +221,20 @@ function stepIndex(
       const isMatch =
         (sameAnswer(ans, ansJ) && score >= SAME_ANSWER_PROMPT_SCORE) ||
         (cnt >= NEAR_VERBATIM_MIN_WORDS && score >= NEAR_VERBATIM_PROMPT_SCORE && sharesAnswerToken(ans, ansJ));
-      if (isMatch && score > bestScore && !asksAnotherFact(q.prompt, ordered[j]!.prompt, ans)) {
-        bestScore = score;
-        bestIdx = j;
+      if (isMatch && (every || score > (found[0]?.score ?? 0)) && !asksAnotherFact(q.prompt, ordered[j]!.prompt, ans)) {
+        found = every ? [...found, { j, score }] : [{ j, score }];
       }
     }
 
-    if (bestIdx >= 0) {
-      const twin = ordered[bestIdx]!;
+    for (const { j, score } of found) {
+      const twin = ordered[j]!;
       pairs.push({
         questionId: q.id,
         twinId: twin.id,
         prompt: q.prompt.slice(0, 160),
         twinPrompt: twin.prompt.slice(0, 160),
         answer: q.answer.slice(0, 80),
-        score: Math.round(bestScore * 100) / 100,
+        score: Math.round(score * 100) / 100,
         createdAt: q.createdAt.toISOString(),
       });
     }
@@ -280,7 +280,7 @@ export function countRepeats(all: readonly BankQuestion[], now: Date, windowDays
   return finalizeRepeats(pairs, checked, windowDays);
 }
 
-/** Pure: which of these new questions look like one the bank asks, or like another of them. All of them, not only the first ten. */
+/** Pure: every question of the bank, and of the new ones themselves, that one of these new questions looks like. */
 export function repeatsOf(fresh: ReadonlyArray<Omit<BankQuestion, 'createdAt'>>, bank: readonly BankQuestion[]): RepeatPair[] {
   const ids = new Set(fresh.map((q) => q.id));
   const old = bank.filter((q) => !ids.has(q.id));
@@ -288,7 +288,7 @@ export function repeatsOf(fresh: ReadonlyArray<Omit<BankQuestion, 'createdAt'>>,
   const state = prepareIndex([...old, ...fresh.map((q) => ({ ...q, createdAt: after }))]);
   const pairs: RepeatPair[] = [];
   const posting = new Map<string, number[]>();
-  for (let i = 0; i < state.n; i++) stepIndex(state, posting, pairs, i, after.getTime());
+  for (let i = 0; i < state.n; i++) stepIndex(state, posting, pairs, i, after.getTime(), true);
   return pairs;
 }
 
@@ -344,7 +344,9 @@ export async function countRepeatsAsync(all: readonly BankQuestion[], now: Date,
 
 /**
  * Reads published public MCQ questions with strict `jsonb_typeof` guards and zero unsafe casts
- * so a malformed payload row can never throw and take down HQ output alarms.
+ * so a malformed payload row can never throw and take down HQ output alarms. One without an English prompt is left out
+ * below and not in the query: with that condition in it the database expects 64 rows instead of 15,000, looks every one up
+ * by itself, and took 7.5 seconds instead of 1.5.
  */
 export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
   const rows = await tx<Array<{ id: string; prompt: string | null; answer: string | null; created_at: Date }>>`
@@ -370,9 +372,7 @@ export async function readBankQuestions(tx: Db): Promise<BankQuestion[]> {
       JOIN public.question_payloads qp ON qp.question_id = q.id
      WHERE q.status = 'published'
        AND q.visibility IN ('public', 'local')
-       AND q.type = 'mcq_single'
-       AND jsonb_typeof(q.prompt) = 'object'
-       AND q.prompt ->> 'en' IS NOT NULL`;
+       AND q.type = 'mcq_single'`;
   return rows
     .filter((r): r is { id: string; prompt: string; answer: string | null; created_at: Date } => typeof r.prompt === 'string' && r.prompt.trim().length > 0)
     .map((r) => ({ id: r.id, prompt: r.prompt, answer: r.answer ?? '', createdAt: new Date(r.created_at) }));

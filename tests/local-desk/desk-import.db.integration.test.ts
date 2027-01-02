@@ -21,6 +21,7 @@ const { importQuestions, lineTo, readChecks, readQuestions, refusedByDatabase, u
 
 const TATO = { id: '00000000-0000-4000-8000-00000000d001', name: 'Tarn Editor', isAdmin: false };
 type Hand = ReturnType<typeof byHand>;
+const FINALS = ['arlen', 'brosk', 'celmo', 'dovir', 'estan'];
 const file = (path: string) => readFile(new URL(`../../supabase/${path}`, import.meta.url), 'utf8');
 
 describe('the two files', () => {
@@ -43,7 +44,7 @@ describe('the two files', () => {
   });
   it('the checks are of exactly these questions', () => {
     const q = readQuestions([one()]);
-    expect(readChecks({ [q[0]!.id]: ALL_PASSED }, q).get(q[0]!.id)).toEqual({ source: { state: 'passed' }, blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: { state: 'passed' }, repeat: { state: 'passed', by: 'gpt-test', note: 'another final' } });
+    expect(readChecks({ [q[0]!.id]: ALL_PASSED }, q).get(q[0]!.id)).toEqual({ source: { state: 'passed' }, blind: { state: 'passed', by: 'gpt-test', note: 'answered it alone' }, language: { state: 'passed' }, repeat: { state: 'passed', by: 'gpt-test' } });
     expect(() => readChecks({}, q)).toThrow(/Without checks: g01/);
     expect(() => readChecks({ [q[0]!.id]: ALL_PASSED, [randomUUID()]: ALL_PASSED }, q)).toThrow(/no question here/);
     expect(() => readChecks({ [q[0]!.id]: { source: 'passed', blind: 'yes', language: 'passed' } }, q)).toThrow(/blind/);
@@ -154,6 +155,9 @@ describe('what the checks of the pull request found', () => {
   });
   beforeEach(async () => {
     await wipe(sql); undo = null;
+    // What a test before put into the bank would look like the questions of this one.
+    await sql`DELETE FROM daily_home_items WHERE question_id IN (SELECT id FROM questions WHERE visibility = 'local')`;
+    await sql`DELETE FROM questions WHERE visibility = 'local'`;
     await sql`TRUNCATE harness.local_desk_summaries, harness.home_item_checks`;
     await sql`DELETE FROM harness.policies WHERE key LIKE 'local-content.%' OR key LIKE 'local_desk.%'`;
     // The desk is on, and nobody has opened the orders.
@@ -195,7 +199,7 @@ describe('what the checks of the pull request found', () => {
   });
 
   it('come in the order of the file, before what is there, and the stock counts them', async () => {
-    const hand = Array.from({ length: 5 }, (_, i) => byHand(`zorp ${i}`, `g0${i}`));
+    const hand = Array.from({ length: 5 }, (_, i) => byHand(`zorp ${FINALS[i]}`, `g0${i}`));
     const have = async () => (await desk.read(TATO, { country: 'ge' })).needs.find((n) => n.country === 'ge' && n.game === 'moneyDrop')?.have ?? 0;
     const before = await have();
     await load(hand, { g03: { ...ALL_PASSED, blind: 'failed' } });
@@ -205,9 +209,9 @@ describe('what the checks of the pull request found', () => {
 
   it('a second import stands before the first, in every country by itself, also before what the bank has there', async () => {
     await sql`INSERT INTO harness.local_desk_cards (challenge_type, market, question_id, difficulty, sort_order, all_passed, has_failed, preview_en, preview_ka, proof, checks) VALUES ('moneyDrop', 'tr', ${randomUUID()}, 'easy', -40, false, false, '{}', '{}', '{}', '[]')`;
-    const first = Array.from({ length: 5 }, (_, i) => byHand(`zorp ${i}`, `g0${i}`));
+    const first = Array.from({ length: 5 }, (_, i) => byHand(`zorp ${FINALS[i]}`, `g0${i}`));
     await load(first);
-    const second = [byHand('quax a', 'g10'), byHand('quax t', 't10', { market: 'tr' }), byHand('quax b', 'g11')];
+    const second = [byHand('quax arlen', 'g10'), byHand('quax celmo', 't10', { market: 'tr' }), byHand('quax brosk', 'g11')];
     // The first ones again in the same file: they stay where they are.
     await load([first[2]!, ...second]);
     expect((await queue()).map((c) => c.id)).toEqual([second[0]!, second[2]!, ...first].map((q) => q.id));
@@ -368,25 +372,26 @@ describe('what the checks of the pull request found', () => {
   it('one that looks like a question of the shelf or the bank stops the import until somebody says why not', async () => {
     const one = byHand('zorp bank', 'g01');
     await load([one]);
-    const looked = { ...ALL_PASSED, repeat: { state: 'passed', by: 'gpt-test' } };
     const again = byHand('zorp bank', 'g02');
     again.content.prompt.en = 'In the zorp bank final, who scored twice for Tarnwick?';
-    for (const write of [false, true]) await expect(load([again], { g02: looked }, { write })).rejects.toThrow(/g02: it looks like .*"Who scored twice for Tarnwick in the zorp bank final\?"/);
+    for (const write of [false, true]) await expect(load([again], {}, { write })).rejects.toThrow(new RegExp(`g02: it looks like ${one.id}, "Who scored twice for Tarnwick in the zorp bank final\\?"`));
     // The same of one in the bank, on a quiz page or not.
     const [category, id] = [randomUUID(), randomUUID()];
     await sql`INSERT INTO categories (id, slug, name, is_active, campaign_only) VALUES (${category}, ${`tarnwick-${category}`}, '{"en": "Tarnwick"}', true, true)`;
-    const inBank = byHand('orvel bridge', 'g08');
-    await sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', 'published', ${sql.json(inBank.content.prompt)})`;
-    await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json(inBank.content.payload as never)})`;
-    const same = byHand('orvel bridge', 'g09');
-    same.content.prompt.en = 'In the orvel bridge final, who scored twice for Tarnwick?';
-    await expect(load([same], { g09: looked })).rejects.toThrow(new RegExp(`g09: it looks like ${id}`));
-    // Two of one file.
-    const twin = byHand('quax tower', 'g04');
-    twin.content.prompt.en = 'In the quax tower final, who scored twice for Tarnwick?';
-    await expect(load([byHand('quax tower', 'g03'), twin], { g03: looked, g04: looked })).rejects.toThrow(/it looks like g0[34]/);
-    expect(await load([again])).toMatchObject({ added: [again.id], ready: 1 });
-    expect(await load([byHand('quax', 'g05')], { g05: looked })).toMatchObject({ ready: 1 });
+    await sql`INSERT INTO questions (id, category_id, type, difficulty, status, prompt) VALUES (${id}, ${category}, 'mcq_single', 'easy', 'published', ${sql.json({ en: 'In the final of the zorp bank, who scored twice for Tarnwick?' })})`;
+    await sql`INSERT INTO question_payloads (question_id, payload) VALUES (${id}, ${sql.json(one.content.payload as never)})`;
+    // A reason is about one question: no general note, and not the reason for another one, lets it through.
+    const not = (ids: string[]) => ({ g02: { ...ALL_PASSED, repeat: { state: 'passed', by: 'gpt-test', note: 'nothing like it', not_same_as: Object.fromEntries(ids.map((i) => [i, 'another final'])) } } });
+    await expect(load([again], not([]))).rejects.toThrow(one.id);
+    await expect(load([again], not([one.id]))).rejects.toThrow(new RegExp(`imported:\\s+g02: it looks like ${id}[^\\n]*$`));
+    await expect(load([again], not([id, randomUUID()]))).rejects.toThrow(new RegExp(`imported:\\s+g02: it looks like ${one.id}[^\\n]*$`));
+    expect(await load([again], not([one.id, id]))).toMatchObject({ added: [again.id], ready: 1 });
+    await sql`DELETE FROM questions WHERE id = ${id}`;
+    // Two of one file: the reason may stand with either.
+    const [left, right] = [byHand('quax tower', 'g03'), byHand('quax tower', 'g04')];
+    right.content.prompt.en = 'In the quax tower final, who scored twice for Tarnwick?';
+    await expect(load([left, right])).rejects.toThrow(/it looks like g0[34] \(/);
+    expect(await load([left, right], { g03: { ...ALL_PASSED, repeat: { ...ALL_PASSED.repeat, not_same_as: { [right.id]: 'another tower' } } } })).toMatchObject({ ready: 2 });
   });
 
   it('an import and the round that puts the shelf into the bank never run beside each other: a check that failed meanwhile keeps its question out', async () => {

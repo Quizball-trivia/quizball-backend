@@ -68,11 +68,12 @@ export async function missingGameLanguages(tx: Db, today: string): Promise<Alarm
         UNION ALL SELECT jsonb_path_query(body, '$.scopes[*].label')
         UNION ALL SELECT jsonb_path_query(body, '$.families[*].label')
         UNION ALL SELECT jsonb_path_query(body, '$.metrics[*].label')
-        UNION ALL SELECT jsonb_path_query(body, '$.stats[*].details.*')
+        UNION ALL SELECT jsonb_path_query(body, '$.stats[*] ? (@.metric != "award_winners" && @.metric != "defender_goals" && @.metric != "oldest_player" && @.metric != "top_scorer_goals" && @.metric != "youngest_player").details.*')
       ) fields
     ), dictionary AS (
       SELECT key AS lang, jsonb_array_elements_text(value) AS label FROM jsonb_each(${tx.json(raceDictionaryKeys())}::jsonb)
     ), race_words AS MATERIALIZED (
+      -- The five numbers left out above have only names of footballers beside them, which stay as they are written in every language.
       -- As in dictionaryText, a score line needs just the opponent's name. Bare scores and years need no translation.
       SELECT words, coalesce(substring(words->>'en' FROM '^-?[0-9]+–-?[0-9]+ vs (.+) · [0-9]{4}$'), words->>'en') AS label
         FROM race_labels WHERE coalesce(words->>'en', '') !~ '^[0-9 .,:/–−+-]+$'

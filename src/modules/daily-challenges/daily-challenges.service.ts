@@ -1135,7 +1135,7 @@ type DailyItem<TType extends QuestionPayloadType> = { row: QuestionContentRow; p
 async function listTypedQuestionRows<TType extends QuestionPayloadType>(
   categoryIds: string[],
   questionType: TType,
-  options?: { limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean }
+  options?: { dailyDay?: string; limit?: number; excludeImagePayloads?: boolean; firstOptionCorrect?: boolean }
 ): Promise<Array<{ row: QuestionContentRow; payload: PayloadOfType<TType> }>> {
   const cacheKey = sharedDailyContentKey(
     'rows',
@@ -1145,7 +1145,7 @@ async function listTypedQuestionRows<TType extends QuestionPayloadType>(
     options?.excludeImagePayloads,
     options?.firstOptionCorrect
   );
-  const rows = await getOrLoadJson(cacheKey, DAILY_CONTENT_CACHE_TTL_SECONDS, () =>
+  const rows = await getOrLoadJson(options?.dailyDay ? cacheKey + ':' + options.dailyDay : cacheKey, DAILY_CONTENT_CACHE_TTL_SECONDS, () =>
     dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
       questionType,
       categoryIds,
@@ -1748,7 +1748,7 @@ export const dailyChallengesService = {
       const settings = missingXiSettingsSchema.parse(config.settings);
       await ensureActiveCategories(config.challenge_type, settings.categoryIds);
       const playable = dealable(locale);
-      const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40 }))
+      const validRows = (await sample(settings.categoryIds, 'missing_xi', { limit: settings.squadCount * 40, dailyDay: day }))
         .filter(playable);
       markGameplay('poolLoaded');
       const recentlyServed = await history;
@@ -2150,13 +2150,13 @@ export const dailyChallengesService = {
 
         // Both seeds depend only on id and difficulty. Recheck publication and
         // validate the chosen payloads before returning either paper.
-        const candidates = await dailyChallengesRepo.listStatSniperCandidates(settings.categoryIds);
+        const candidates = await dailyChallengesRepo.listStatSniperCandidates(settings.categoryIds, day);
         if (candidates.length >= settings.questionCount && candidates.length <= 5000) {
           const member = await select(candidates, day);
           const guest = await select(candidates, `${day}:guest`);
           const questionIds = [...new Set([...member, ...guest].map(item => item.id))];
           const rows = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
-            'stat_sniper', settings.categoryIds, { questionIds },
+            'stat_sniper', settings.categoryIds, { questionIds, dailyDay: day },
           );
           const byId = new Map(rows.map(row => [row.id, row]));
           const hydrate = (items: typeof candidates) => items.flatMap(({ id, difficulty }) => {
@@ -2173,7 +2173,7 @@ export const dailyChallengesService = {
         // Missing, invalid or edited choice, or an oversized pool: reproduce
         // the full validated draw, including its original 5,000-row cap.
         const rows = await dailyChallengesRepo.listPublishedQuestionsByTypeAndCategories(
-          'stat_sniper', settings.categoryIds, { limit: 5000 },
+          'stat_sniper', settings.categoryIds, { limit: 5000, dailyDay: day },
         );
         const valid = [];
         for (const [index, row] of rows.entries()) {

@@ -1165,7 +1165,7 @@ describe('dailyChallengesService session shaping (difficulty curve, answer balan
     // must yield the same paper, irrespective of the database row order.
     listPublishedQuestionsByTypeAndCategoriesMock.mockResolvedValueOnce([]).mockResolvedValue([...rows].reverse());
     const b = await session('b', 'es');
-    expect(listPublishedQuestionsByTypeAndCategoriesMock).toHaveBeenLastCalledWith('stat_sniper', expect.any(Array), { limit: 5000 });
+    expect(listPublishedQuestionsByTypeAndCategoriesMock).toHaveBeenLastCalledWith('stat_sniper', expect.any(Array), { limit: 5000, dailyDay: expect.any(String) });
     listStatSniperCandidatesMock.mockResolvedValueOnce(Array(5001).fill(rows[0]));
     const guest = await session('guest', 'en', true);
     expect(a.questions.map(q => q.id)).toEqual(b.questions.map(q => q.id));

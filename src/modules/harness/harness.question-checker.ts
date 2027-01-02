@@ -39,6 +39,14 @@ const TRIED_DAYS = 7;
 /** How often one round looks further when it meets only questions it cannot ask (a load of picture questions). */
 const PAGES = 6;
 const KEEP_DAYS = 120;
+/** Days a question whose repair failed waits for a person before the rule leaves it out. */
+export const LEAVE_OUT_DAYS = 2;
+export const LEFT_BY_RULE = 'rule:repair-failed';
+/** Of `w` (watch), `q` and `qp`: off by the checkers, its last repair failed LEAVE_OUT_DAYS ago, and nobody touched it since it went off. */
+const failedLong = () => sql`w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived'
+  AND greatest(q.updated_at, qp.updated_at) <= w.off_at AND NOT ${copyTouched()}
+  AND (SELECT x.state = 'failed' AND x.decided_at < now() - make_interval(days => ${LEAVE_OUT_DAYS}) FROM harness.question_repairs x
+        WHERE x.question_id = w.question_id AND x.created_at >= w.off_at ORDER BY x.created_at DESC LIMIT 1)`;
 /** What HQ shows: so many nights, and so many questions of each list. */
 const NIGHTS = 14;
 const SHOWN = 200;
@@ -499,6 +507,7 @@ export const questionChecker = {
   async runDue(now = new Date()): Promise<void> {
     await settleOpen();
     await settleRepairs();
+    await this.leaveOutFailed();
     await startRound(now);
     await sql`DELETE FROM harness.content_rounds WHERE game IN (${GAME}, 'bank_repair') AND status <> 'checking' AND created_at < now() - make_interval(days => ${KEEP_DAYS})`;
   },
@@ -575,11 +584,29 @@ export const questionChecker = {
     return now;
   },
   /**
+   * A question the checkers took off whose repair failed, and that nobody decided on for LEAVE_OUT_DAYS days, is left out by
+   * rule: it was out of the games already, nothing repairs it again and it no longer waits for a person. The undo of a
+   * removal brings it back as for one a person left out. Not while the Question Checker is off, and not one a person
+   * touched since it went off: its text, its options or a Kick Off copy (what HQ shows as "a person has to look").
+   */
+  async leaveOutFailed(): Promise<number> {
+    if (!(await policy(sql, 'on', false))) return 0;
+    const due = await sql<Array<{ id: string }>>`
+      SELECT w.question_id::text AS id FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id
+       WHERE ${failedLong()} ORDER BY w.off_at LIMIT 20`;
+    let left = 0;
+    for (const { id } of due) {
+      try { await this.leaveOut(id, LEFT_BY_RULE, true); left += 1; } catch (err) { if (!(err instanceof ConflictError)) throw err; }
+    }
+    return left;
+  },
+
+  /**
    * A person leaves out a question the checkers took off and nobody could repair: it is no longer theirs to decide, nothing
    * mends it again, and it leaves the list of what waits for a person. It stays out, as a removal by that person, so the undo
    * of a removal (takeBack) brings it back exactly as it went, with its copies.
    */
-  async leaveOut(id: string, by: string): Promise<ByHand> {
+  async leaveOut(id: string, by: string, byRule = false): Promise<ByHand> {
     const name = by.trim().slice(0, 120) || 'HQ';
     const now = await sql.begin(async (t) => {
       const tx = t as unknown as Db;
@@ -587,6 +614,9 @@ export const questionChecker = {
       const [w] = await tx<Array<{ off_reason: string | null }>>`SELECT w.off_reason FROM harness.question_watch w JOIN questions q ON q.id = w.question_id
         WHERE w.question_id = ${id}::uuid AND w.off_at IS NOT NULL AND w.off_by IS NULL AND q.status = 'archived' FOR UPDATE OF w`;
       if (!w) throw new ConflictError('The Question Checker has not taken this question off, or a person decided on it already');
+      // The rule's reason, read again under the lock: a person may have touched it since the list was made.
+      if (byRule && !(await tx`SELECT 1 FROM harness.question_watch w JOIN questions q ON q.id = w.question_id JOIN question_payloads qp ON qp.question_id = q.id
+        WHERE w.question_id = ${id}::uuid AND ${failedLong()} FOR SHARE OF q, qp`).length) throw new ConflictError('It changed since the rule looked at it');
       await closeRepair(tx, id, `${name} left the question out`);
       await tx`UPDATE harness.question_watch w SET off_by = ${name}::text, off_reason = left(concat_ws(' · ', w.off_reason, ${`Left out by ${name}`}::text), 500),
         off_with = coalesce(w.off_with, '{}'::jsonb) || jsonb_build_object('pending', '[]'::jsonb, 'logged', '[]'::jsonb, 'rows', jsonb_build_object(

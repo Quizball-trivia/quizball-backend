@@ -38,6 +38,7 @@ vi.mock('../../src/modules/daily-challenges/daily-challenges.repo.js', () => ({
     listCompletionsForUserOnDay: (...args: unknown[]) => listCompletionsForUserOnDayMock(...args),
     getConfig: (...args: unknown[]) => getConfigMock(...args),
     getCompletionForUserOnDay: (...args: unknown[]) => getCompletionForUserOnDayMock(...args),
+    learnedLevels: async () => new Map(),
     listStatSniperCandidates: (...args: unknown[]) => listStatSniperCandidatesMock(...args),
     listPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => listPublishedQuestionsByTypeAndCategoriesMock(...args),
     countPublishedQuestionsByTypeAndCategories: (...args: unknown[]) => countPublishedQuestionsByTypeAndCategoriesMock(...args),

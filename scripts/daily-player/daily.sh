@@ -20,7 +20,7 @@ export DATABASE_URL; DATABASE_URL=$(cat "${CREDENTIALS_DIRECTORY:?}"/ttt-product
 short=
 # One part, watched: when others need the memory it goes, and what it did not reach is named in the report.
 part() {
-  setsid npx tsx scripts/daily-player/run.ts --out "$OUT" --part "$1/3" --known "$DAILY_PLAYER_OUT/known.json" > "$OUT/log-$1" 2>&1 &
+  setsid npx tsx scripts/daily-player/run.ts --out "$OUT" --part "$1/3" --known "$DAILY_PLAYER_OUT/known.json" --womens-side "$DAILY_PLAYER_OUT/womens-side.json" > "$OUT/log-$1" 2>&1 &
   local pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     sleep 3

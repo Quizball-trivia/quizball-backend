@@ -37,6 +37,7 @@ export function report(outcome: Outcome, now = new Date(), missing: readonly str
     + (once.length ? ` ${once.length} went wrong in one try only.` : '');
   const byKind = Object.keys(FAULT_KINDS).map((k) => [k, faults.filter((f) => f.kind === k)] as [FaultKind, Fault[]]).filter(([, f]) => f.length);
   const stock = lines.filter((l) => l.stock);
+  const undecided = lines.flatMap((l) => (l.undecided ?? []).map((u) => `${l.day ?? l.unit}: ${u}`));
   const text = [
     `# Daily player, ${georgia(now)} (Georgia)`, '', says, '',
     '| Game | Day | Played | Right | Faults | Known |', '|---|---|---:|---:|---:|---:|',
@@ -44,6 +45,7 @@ export function report(outcome: Outcome, now = new Date(), missing: readonly str
     ...(stock.length ? ['## What the online games can deal', '', '| Game | In stock | Really dealt | Left out by its rules | Matches that could not start |', '|---|---:|---:|---:|---:|',
       ...stock.map((l) => `| ${l.unit} | ${l.stock!.items} | ${l.stock!.dealable}${l.stock!.untried ? ` (${l.stock!.untried} not tried)` : ''} | ${l.stock!.onPurpose} | ${l.stock!.failed} of ${l.stock!.tries} |`), ''] : []),
     ...byKind.flatMap(([kind, list]) => [`## ${FAULT_KINDS[kind]} (${list.length})`, '', ...list.map((f) => `- **${lines.find((l) => l.game === f.game)?.name ?? f.game}${f.day ? `, ${f.day}` : ''}**${f.unit === 'day' ? '' : ` (${f.unit})`}: ${f.piece}${f.locales ? ` [${f.locales.join(', ')}]` : ''}. ${f.detail}`), '']),
+    ...(undecided.length ? [`## Women's side, not decided yet and no fault (${undecided.length})`, '', ...undecided.map((u) => `- ${u}`), ''] : []),
     ...(known.length ? [`Known and accepted for now: ${known.length}.`] : []), ...(once.length ? [`Went wrong in one try only, not counted: ${once.length}.`] : []), '',
   ].join('\n');
   return { text, says };

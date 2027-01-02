@@ -10,7 +10,7 @@ const { MemoryRuns } = await import('../../src/modules/daily-player/daily-player
 const { fillBoard } = await import('../../src/modules/daily-player/players/grid.js');
 const { dartsToZero } = await import('../../src/modules/daily-player/players/typed-daily.js');
 const { daysToPlay } = await import('../../src/modules/daily-player/players/daily-kit.js');
-const { disagreements, clubKey } = await import('../../src/modules/daily-player/players/two-lists.js');
+const { disagreements, clubKey, fromWomensSide } = await import('../../src/modules/daily-player/players/two-lists.js');
 const { showQuestionFault } = await import('../../src/modules/daily-player/players/solo-and-live.js');
 const { playPageCards } = await import('../../src/modules/daily-player/players/play-page.js');
 
@@ -61,6 +61,15 @@ describe('texts in twelve languages', () => {
     const goal = { credit: 'Photo by the harbour of Norland', goals: [{ home: { name: short } }] };
     compareScreens(club, 'screen', goal, goal, 'ka');
     expect(club.faults).toEqual([]);
+  });
+
+  it('finds an English name behind a Greek article, but leaves a band in Latin letters', () => {
+    const cup = { en: 'The VA Cup', ka: 'ვორდას თასი', ru: 'Кубок Ворды', ar: 'كأس فوردا', de: 'Der VA Cup', el: 'Το VA Cup' };
+    const greek = (over: object) => { const sheet = sheetOf(); checkTexts(sheet, 'cup', { text: { ...cup, ...over } }, { locales: ['en', 'ka', 'ru', 'ar', 'de', 'el'] }); return kinds(sheet.faults); };
+    expect(greek({})).toEqual(['text_english el']);
+    expect(greek({ el: 'Το Κύπελλο Βόρντα' })).toEqual([]);
+    expect(greek({ el: 'Το Κύπελλο Βόρντα (VA Cup)' })).toEqual([]);
+    expect(greek({ en: 'The Tin Moles', ka: 'The Tin Moles', ru: 'The Tin Moles', ar: 'The Tin Moles', el: 'Οι Tin Moles' })).toEqual([]);
   });
 
   it('compares screens and never takes an address or an id for a text', () => {
@@ -154,6 +163,12 @@ describe('one footballer in two games', () => {
   it('leaves out who is little known, and who has another record in the other game', () => {
     expect(of(['p1', 'p3'])).toEqual([]);
     expect(of(['p1', 'p4'])).toEqual([]);
+  });
+
+  it('names whom a pair accepts from a women\'s side', () => {
+    const pair = { a: { label: { en: 'Vorda' } }, b: { label: { en: 'Norland' } }, accepted: ['p1', 'w1', 'w2'] } as unknown as Parameters<typeof fromWomensSide>[0];
+    expect(fromWomensSide(pair, new Set(['w1', 'w2', 'w3']), new Map([['w1', 'Ada Vell']]))).toEqual(['Vorda and Norland: Ada Vell', 'Vorda and Norland: w2']);
+    expect(fromWomensSide(pair, new Set(), new Map())).toEqual([]);
   });
 });
 
@@ -282,6 +297,22 @@ describe('a run', () => {
     expect(page).toContain('**Played in all 12 languages:** Moon ball.');
     expect(morning(fine, now, ['Star spin'])).not.toContain('all is well');
     expect(morning({ ...fine, lines: [] }, now)).not.toContain('all is well');
+  });
+
+  it('what nobody has decided yet has a group of its own on the page and is no fault', async () => {
+    const { morning } = await import('../../src/modules/daily-player/daily-player.morning.js');
+    const now = new Date('2026-01-02T03:00:00Z');
+    const told = (day: string | null, ...names: string[]) => ({ day, id: 'pairs', play: async (sheet: InstanceType<typeof Sheet>) => { sheet.ok(); for (const n of names) sheet.undecided.add(n); } });
+    const pairs: GamePlayer = { id: 'pairs', name: 'Pairs', covers: [], units: async () => [told('2026-01-04', 'Vorda and Norland: Ada Vell'), told(null, 'Vorda and Oro: Ada Vell', 'Oro and Norland: Una Tarn')] };
+    const outcome = await playAll([pairs], ctx);
+    expect([outcome.faults, outcome.once, outcome.known]).toEqual([[], [], []]);
+    const group = "## Women's side\n\nPlayed for Both accepts these footballers under the men's club name. No fault, nothing to do: whether they count there is not decided yet.\n\n- 4 January, Vorda and Norland: Ada Vell.\n- Friends and online: 2 more, named in the full report.\n";
+    expect(morning(outcome, now)).toBe(`2 January: all is well. 1 games were played, 0 of them in all 12 languages. Nothing to do.\n\n${group}`);
+    const page = morning({ ...outcome, faults: [{ game: 'pairs', day: '2026-01-02', unit: 'pairs', kind: 'broken', piece: 'the game', detail: 'x' }] }, now);
+    expect(page).toContain('**One thing to do**');
+    expect(page).toContain(`${group}\n## What was played`);
+    expect(report(outcome, now).text).toContain("(3)\n\n- 2026-01-04: Vorda and Norland: Ada Vell\n- pairs: Vorda and Oro: Ada Vell");
+    expect(report(outcome, now).says).toContain('Nothing wrong');
   });
 
   it('a part that was stopped is named with its games, and never counts as without faults', async () => {

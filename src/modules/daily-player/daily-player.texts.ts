@@ -31,6 +31,19 @@ function leftInEnglish(value: Record<string, unknown> & { en: string }, locale: 
   return own.length >= 2 && own.every((l) => LETTERS[l]!.test(value[l] as string)) && latin.length >= 5 && latin.filter((l) => value[l] !== value.en).length >= 5;
 }
 
+/**
+ * "Το Vorda Cup" for "The Vorda Cup": a Greek article is no Greek name. When the other languages with letters of their
+ * own all write the name in them, the Greek one was forgotten; a band or a ship stays in Latin letters there too.
+ */
+const GREEK_ARTICLE = /^(?:ο|η|το|τον|την?|οι|τα|τους|τις|του|της|των|στον?|στην?)\s+(?=\P{Script=Greek}+$)/iu;
+function onlyArticleInGreek(value: Record<string, unknown> & { en: string }): boolean {
+  const text = typeof value.el === 'string' ? value.el.trim() : '';
+  const name = text.replace(GREEK_ARTICLE, '');
+  if (name === text || !/\p{L}{3}/u.test(name)) return false;
+  const own = (['ka', 'ru', 'ar'] as const).filter((l) => typeof value[l] === 'string');
+  return own.length >= 2 && own.every((l) => LETTERS[l]!.test(value[l] as string));
+}
+
 /** Club names stay in Latin letters in Georgian: Quizball writes them so everywhere. A match says who plays at home and away. */
 const SIDES = new Set(['home', 'away']);
 const isClub = (v: object): boolean => (v as { kind?: unknown }).kind === 'club' || String((v as { crest?: unknown }).crest ?? '').startsWith('club');
@@ -71,7 +84,7 @@ export function checkTexts(sheet: Sheet, piece: string, value: unknown, options:
       const sentence = isSentence(v.en) && !options.names?.has(key);
       let bad = false;
       for (const locale of options.locales ?? LOCALES) {
-        const trouble = textTrouble(v.en, v[locale], locale) ?? (!club && !SIDES.has(key) && leftInEnglish(v, locale) ? 'text_english' : null);
+        const trouble = textTrouble(v.en, v[locale], locale) ?? (!club && !SIDES.has(key) && (leftInEnglish(v, locale) || (locale === 'el' && onlyArticleInGreek(v))) ? 'text_english' : null);
         // A name without a translation is shown as it is; an empty or broken string is a hole on the screen.
         if (!trouble || (!sentence && trouble === 'text_missing' && (v[locale] === undefined || v[locale] === null))) continue;
         bad = true;

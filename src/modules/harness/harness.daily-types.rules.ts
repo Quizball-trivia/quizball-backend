@@ -139,13 +139,16 @@ export function withTexts(d: TypeDraft, texts: Readonly<Record<string, Text>>): 
 const lineUpTitle = (team: Text, match: Text): Text => Object.fromEntries(ROOM_LOCALES.flatMap((l) => (team[l] && match[l] ? [[l, `${team[l]} – ${match[l]}`]] : [])));
 /**
  * Pure: a draft as the line works on it: without the empty texts its writer left for a translator ("ka": ""), which no
- * game accepts, and without the second line and the picture sign of a thing to put in order, which no step checks.
+ * game accepts, without a club that stands twice in a row, and without the second line and the picture sign of a thing to put in order, which no step checks.
  */
 export function cleaned(d: TypeDraft): TypeDraft {
   const { prompt, payload } = withTexts(d, {});
+  // A loan that became a move stands there twice; for a player it is one stay.
+  if (d.kind === 'career_path') payload.clubs = oneStay(arr(payload.clubs));
   if (d.kind === 'put_in_order') payload.items = arr(payload.items).map((x) => ({ ...obj(x), details: null, emoji: null }));
   return { ...d, prompt, payload };
 }
+const oneStay = (clubs: unknown[]) => clubs.filter((c, i) => i === 0 || normalizeAnswer(en(c)) !== normalizeAnswer(en(clubs[i - 1])));
 const lastWord = (s: string) => s.trim().split(/\s+/).pop() ?? '';
 function withSurnames(accepted: string[], display: Text): string[] {
   const surname = normalizeAnswer(lastWord(display.en ?? ''));
@@ -429,14 +432,22 @@ function asShown(d: TypeDraft): ReturnType<typeof asItem> {
 }
 /** What a new question can do wrong next to the ones in the game. Added to the judge's own reasons. */
 export const JUDGE_REASONS = { repeat: 'it asks the same thing as one listed under it as ALREADY IN THE GAME, only in other words; the same subject with another fact is no repeat' };
+/** A question of one country is never shown to anybody else, so whether the world knows the man does not matter. */
+const AT_HOME = 'An entry marked ONLY FOR PLAYERS IN a country is shown in that country and nowhere else. Read it as a football fan who grew up there: somebody every fan there remembers is known, also when nobody abroad has heard of him, and "right" is of 100 fans there. It has to mean something to them: one whom hardly any fan in that very country would know is "too obscure" as ever.';
+/** "br" is Brazil; the game says "uk" where the standard says "gb". */
+const countryName = (market: string): string => new Intl.DisplayNames(['en'], { type: 'region' }).of(market === 'uk' ? 'GB' : market.toUpperCase()) ?? market;
+/** Pure: the country a question is made for, or null: it is for everybody. */
+export const homeOf = (said: J): string | null => (typeof said.home === 'string' && /^[a-z]{2}$/.test(said.home) ? said.home : null);
+
 /** Pure: the judge's job: the rules of each kind as the Quality Reader has them, and each question with the live ones closest to it. */
-export function judgeInput(rows: ReadonlyArray<{ id: string; draft: TypeDraft; near: readonly Before[] }>): J {
+export function judgeInput(rows: ReadonlyArray<{ id: string; draft: TypeDraft; near: readonly Before[]; home?: string | null }>): J {
   const kinds = [...new Set(rows.map((r) => r.draft.kind))];
+  const atHome = rows.some((r) => r.home);
   return {
     game: 'daily-challenges', name: 'the Daily Challenges (several small games; the word in [brackets] says which one a question is for)', reasons: JUDGE_REASONS,
-    about: kinds.map((k) => `[${TYPE_KINDS[k].name}] ${READ_PLACES.find((p) => p.game === 'daily-challenges' && p.group === k)!.about}`).join('\n'),
-    items: rows.map(({ id, draft, near }) => ({
-      id, text: [readText(asShown(draft), `${TYPE_KINDS[draft.kind].name}, ${draft.difficulty}`), ...near.map((b) => `   ALREADY IN THE GAME: ${cut(b.title, 200)}${draft.kind === 'true_false' ? '' : ` (${cut(b.names.join(', '), 200)})`}`)].join('\n'),
+    about: kinds.map((k) => `[${TYPE_KINDS[k].name}] ${READ_PLACES.find((p) => p.game === 'daily-challenges' && p.group === k)!.about}`).join('\n') + (atHome ? `\n${AT_HOME}` : ''),
+    items: rows.map(({ id, draft, near, home }) => ({
+      id, text: [readText(asShown(draft), `${TYPE_KINDS[draft.kind].name}, ${draft.difficulty}${home ? `, ONLY FOR PLAYERS IN ${countryName(home).toUpperCase()}` : ''}`), ...near.map((b) => `   ALREADY IN THE GAME: ${cut(b.title, 200)}${draft.kind === 'true_false' ? '' : ` (${cut(b.names.join(', '), 200)})`}`)].join('\n'),
     })),
   };
 }
@@ -455,14 +466,14 @@ const hex = (s: string) => createHash('sha256').update(s).digest('hex');
 /** Pure: the order things are shown in, its own for every question and try, so nobody learns from a place. */
 export const shuffled = (n: number, salt: string): number[] => Array.from({ length: n }, (_, i) => i).sort((a, b) => (hex(`${salt}:${a}`) < hex(`${salt}:${b}`) ? -1 : 1));
 
-/** Pure: the question without its answer. */
-export function blindAsk(d: TypeDraft, salt: string): J {
+/** Pure: the question without its answer. `mended`: its way was put right by another checker, so memory is not enough. */
+export function blindAsk(d: TypeDraft, salt: string, mended = false): J {
   const p = obj(d.payload);
   const texts = slotsOf(d);
   const game = TYPE_KINDS[d.kind].game;
   const lettered = (items: string[]) => Object.fromEntries(shuffled(items.length, salt).map((at, i) => [LETTERS[i], items[at]!]));
   switch (d.kind) {
-    case 'career_path': return { game, clubs: arr(p.clubs).map(en) };
+    case 'career_path': return { game, clubs: arr(p.clubs).map(en), question: 'Who is he? And is this every club of his senior career, loans included, in the order he played for them? It is "wrong" when one is missing, does not belong or stands in another place; still give his name then.' + (mended ? ' Open a page with his whole career and hold every club against it, also when you know him well: here only "web" with that page counts.' : '') };
     case 'clue_chain': return { game, clues: arr(p.clues).map((c) => en(obj(c).content)) };
     case 'true_false': return { game, statement: texts[0]!.text.en };
     case 'put_in_order': return { game, task: texts[0]!.text.en, items: lettered(texts.slice(1).map((s) => s.text.en!)) };
@@ -478,7 +489,7 @@ export interface BlindAnswer { answer?: unknown; also?: unknown; verdict?: unkno
 /** go: it is ours. no: refused, with why. again: nothing can be said, so somebody is asked once more. */
 export type Said<T = unknown> = { say: 'go'; with: T } | { say: 'no'; why: string } | { say: 'again'; why: string };
 /** What the blind checker found that ours does not have, for the fact check. */
-export interface Differs { /** The name fans know him by, where ours is another one it takes too ("Vexo" for "Vexandro da Silva Neto"). */ known?: string; /** Right answers we do not list. */ more: string[]; /** Ours the checker did not name. */ less: string[]; /** Numbers of the pairs, as the checker has them. */ numbers: Array<[number | null, number | null]> }
+export interface Differs { /** The name fans know him by, where ours is another one it takes too ("Vexo" for "Vexandro da Silva Neto"). */ known?: string; /** Right answers we do not list. */ more: string[]; /** Ours the checker did not name. */ less: string[]; /** What the blind checker has against the way of a footballer he knew all the same. */ path?: string; /** Numbers of the pairs, as the checker has them. */ numbers: Array<[number | null, number | null]> }
 const NOTHING: Differs = { more: [], less: [], numbers: [] };
 /** Pure: whether two names are one man's or one club's: by the game's own reader, or all words of the shorter in the longer. */
 export function sameName(theirs: string, accepted: readonly string[], display: string): boolean {
@@ -524,10 +535,13 @@ function eachHisOwn(men: readonly J[], theirs: readonly string[]): { less: strin
 const lettersOf = (v: unknown) => (typeof v === 'string' ? v : list(v).join('')).toUpperCase().replace(/[^A-L]/g, '');
 const say = (note: unknown, or: string) => (typeof note === 'string' && note.trim() ? note.trim().slice(0, 300) : or);
 
-/** Pure: what a blind answer means next to ours. No answer, no evidence or doubt is "again", never "fine". */
-export function readBlind(d: TypeDraft, salt: string, a: BlindAnswer | null | undefined): Said<Differs> {
+/** Pure: what a blind answer means next to ours. No answer, no evidence or doubt is "again", never "fine". `mended`: the way of this career was put right once already. */
+export function readBlind(d: TypeDraft, salt: string, a: BlindAnswer | null | undefined, mended = false): Said<Differs> {
   if (!a) return { say: 'again', why: 'The checker gave no answer' };
   const p = obj(d.payload);
+  // He knew the man, only the way is not right: the fact checker looks up the whole of it, once.
+  if (d.kind === 'career_path' && !mended && (a.verdict === 'wrong' || a.verdict === 'stale') && typeof a.answer === 'string' && sameName(a.answer, list(p.accepted_answers), en(p.display_answer)))
+    return { say: 'go', with: { ...NOTHING, path: say(a.note, 'The way is not right') } };
   const no = (why: string): Said<Differs> => ({ say: 'no', why });
   if (a.verdict === 'ambiguous') return no(`More than one answer is right: ${say(a.note, 'the checker did not say which')}`);
   if (a.verdict === 'stale') return no(`It is about something that keeps changing: ${say(a.note, 'no day or season is named')}`);
@@ -650,8 +664,23 @@ export function namesIn(sentence: string): string[] {
   return names.filter((_, i) => !wordsOfName.some((other, j) => j !== i && wordsOfName[i]!.every((w) => other.includes(w)) && (other.length > wordsOfName[i]!.length || j < i)));
 }
 
-/** Pure: what has to be true for the question to be right, one claim at a time. */
-export function claimsOf(d: TypeDraft, differs: Differs = NOTHING): { question: string; claims: Claim[] } {
+/** What a career is put right with. */
+const WHOLE_WAY = '"is", when it is false: the WHOLE right way, every club he played a senior match for from the first to the last, separated by " → ", our spelling for the clubs we have, and nothing else.';
+/**
+ * Pure: the clubs of a career as a checker gives them, or null when it is no whole way or hardly the same man's. A club we
+ * have keeps its texts in every language.
+ */
+export function wayOf(is: string, ours: readonly unknown[]): Text[] | null {
+  const had = new Map(ours.map((c) => [normalizeAnswer(en(c)), textOf(c)]));
+  const names = is.replace(/\.\s*$/, '').split(/\s*(?:→|->)\s*/).map((x) => x.replace(/\s*\([^)]*\)\s*$/, '').trim());
+  if (names.length < 2 || names.some((x) => !/^[\p{L}\p{N}]/u.test(x) || x.length > MAX.name || /[:;,]/.test(x))) return null;
+  const way = oneStay(names.map((x) => had.get(normalizeAnswer(x)) ?? { en: x })) as Text[];
+  const found = new Set(names.map(normalizeAnswer));
+  return [...had.keys()].filter((x) => found.has(x)).length * 2 >= had.size ? way : null;
+}
+
+/** Pure: what has to be true for the question to be right, one claim at a time. `mended`: a way a checker gave, which the page has to show club by club. */
+export function claimsOf(d: TypeDraft, differs: Differs = NOTHING, mended = false): { question: string; claims: Claim[] } {
   const p = obj(d.payload);
   const texts = slotsOf(d);
   const title = texts[0]?.text.en ?? '';
@@ -665,9 +694,11 @@ export function claimsOf(d: TypeDraft, differs: Differs = NOTHING): { question: 
   switch (d.kind) {
     case 'career_path': {
       const clubs = arr(p.clubs).map(en);
+      // He and every club, each once: a page that lacks one of them proves nothing.
+      const each = [...new Map(clubs.map((c) => [normalizeAnswer(c), [c, ...spelled(c)]])).values()];
       return { question: `Career path of ${who}: ${clubs.join(' → ')}`, claims: [
-        { about: 'order', must: him, text: `${who} played senior football for these clubs in this order: ${clubs.join(' → ')}.` },
-        { about: 'whole', must: him, text: `No other club of his senior career is missing there, loans included. (Youth teams, reserve teams, clubs he never played a match for and what he did after his last season do not count. "is": the missing club and where it belongs.)` },
+        { about: 'order', ...(mended ? { must: [...him, ...each], need: him.length + each.length } : { must: him }), text: `${who} played senior football for these clubs in this order: ${clubs.join(' → ')}. (A return from a loan is a stay of its own only when he played for the club again. ${WHOLE_WAY})` },
+        { about: 'whole', must: him, text: `No other club of his senior career is missing there, loans included. (Youth teams, reserve teams, clubs he never played a match for and what he did after his last season do not count. ${WHOLE_WAY})` },
         ...called,
       ] };
     }
@@ -772,8 +803,8 @@ function compared(a: string, b: string): number | null {
 
 const settledClaim = (c: Checked) => c.verdict !== 'unsure';
 /** Pure: what the fact checker is asked: all claims, or after a first check only the ones no page has settled. `at`: which of all claims each one is. */
-export function factsAsk(d: TypeDraft, differs: Differs, before?: FactAnswer | null): { question: string; claims: Claim[]; at: number[] } {
-  const { question, claims } = claimsOf(d, differs);
+export function factsAsk(d: TypeDraft, differs: Differs, before?: FactAnswer | null, mended = false): { question: string; claims: Claim[]; at: number[] } {
+  const { question, claims } = claimsOf(d, differs, mended);
   const checked = before ? checkedClaims(claims, before) : [];
   // What follows from the others is asked with them again.
   const at = claims.flatMap((c, i) => (checked[i] && settledClaim(checked[i]!) && !c.follows ? [] : [i]));
@@ -782,18 +813,18 @@ export function factsAsk(d: TypeDraft, differs: Differs, before?: FactAnswer | n
   return { question, claims: at.map((i) => ({ ...claims[i]!, text: told(i) })), at };
 }
 /** Pure: the second answer put together with what the first one had settled. */
-export function factsTogether(d: TypeDraft, differs: Differs, before: FactAnswer | null | undefined, a: FactAnswer | null | undefined): FactAnswer | null {
+export function factsTogether(d: TypeDraft, differs: Differs, before: FactAnswer | null | undefined, a: FactAnswer | null | undefined, mended = false): FactAnswer | null {
   if (!a) return before ?? null;
-  const { at } = factsAsk(d, differs, before);
+  const { at } = factsAsk(d, differs, before, mended);
   const fresh = arr(a.claims).map(obj).flatMap((c) => { const i = at[Number(c.c) - 1]; return i === undefined ? [] : [{ ...c, c: i + 1 }]; });
   return { claims: [...arr(before?.claims).map(obj).filter((c) => !at.includes(Number(c.c) - 1)), ...fresh], problem: a.problem };
 }
 
-export interface Proven { /** The question put right where both checkers found the same, or as it was. */ payload: J; changes: string[]; sources: string[] }
+export interface Proven { /** The question put right where both checkers found the same, or as it was. */ payload: J; changes: string[]; sources: string[]; /** The way of a career is another one now: every step looks at it from the start. */ mended?: true }
 /** Pure: what the pages said of a question. It goes on only when every claim is true on a page our own code has seen, or when both checkers put the same thing right and a page shows it. */
-export function readFacts(d: TypeDraft, differs: Differs, a: FactAnswer | null | undefined): Said<Proven> {
+export function readFacts(d: TypeDraft, differs: Differs, a: FactAnswer | null | undefined, mended = false): Said<Proven> {
   if (!a) return { say: 'again', why: 'The fact check gave no answer' };
-  const { claims } = claimsOf(d, differs);
+  const { claims } = claimsOf(d, differs, mended);
   const checked = checkedClaims(claims, a);
   const payload = structuredClone(obj(d.payload));
   const changes: string[] = [];
@@ -833,6 +864,23 @@ export function readFacts(d: TypeDraft, differs: Differs, a: FactAnswer | null |
     changes.push(...more.map((x) => `${x} added`));
     if (by('whole')?.verdict === 'false' && by('whole')!.is) return { say: 'no', why: `The list is not whole: ${by('whole')!.is}` };
     if (changes.length > 3) return { say: 'no', why: `Too much of the list had to be changed: ${changes.join('; ')}` };
+  }
+  if (d.kind === 'career_path') {
+    const [order, whole] = [by('order')!, by('whole')!];
+    const off = [order, whole].filter((c) => c.verdict === 'false');
+    if (off.length && !mended) {
+      const ways = off.map((c) => wayOf(c.is, arr(payload.clubs)));
+      const shown = off.filter((c) => c.seen === true && c.url);
+      const way = ways.find((w, i) => w && shown.includes(off[i]!));
+      // Two ways that differ: nobody knows which is right, whether their pages were seen or not.
+      if (way && ways.every((w) => !w || w.map(en).join() === way.map(en).join())) {
+        const next = { ...payload, clubs: way };
+        const fault = shapeFaults({ ...d, payload: next })[0];
+        if (fault) return { say: 'no', why: `Put right it does not fit the game: ${fault}` };
+        if (way.map(en).join() !== arr(payload.clubs).map(en).join()) return { say: 'go', with: { payload: next, mended: true, sources: [...new Set(shown.map((c) => c.url!))], changes: [`The way was ${arr(payload.clubs).map(en).join(' → ')}`] } };
+      }
+    }
+    if (!off.length && differs.path) return { say: 'no', why: `The checkers do not agree on his way: ${differs.path}` };
   }
   const names = claims.findIndex((c) => c.about === 'names');
   if (names >= 0 && checked[names]!.verdict === 'false' && d.kind === 'missing_xi') {
@@ -1059,11 +1107,11 @@ export function askFor(q: OnItsWay): J {
   const { draft, said } = q;
   switch (q.step) {
     case 'judge': return {};
-    case 'answer': return { ask: blindAsk(draft, saltOf(q)) };
+    case 'answer': return { ask: blindAsk(draft, saltOf(q), mendedBy(said) !== null) };
     case 'facts': {
-      const { question, claims } = factsAsk(draft, differsOf(said), said.facts as FactAnswer | undefined);
-      const doubt = obj(said.judge).doubt;
-      return { question, claims, ...(typeof doubt === 'string' && doubt ? { asked: doubt } : {}) };
+      const { question, claims } = factsAsk(draft, differsOf(said), said.facts as FactAnswer | undefined, mendedBy(said) !== null);
+      const doubts = [obj(said.judge).doubt, differsOf(said).path].filter((x) => typeof x === 'string' && x);
+      return { question, claims, ...(doubts.length ? { asked: doubts.join(' / ') } : {}) };
     }
     case 'write': return toWrite(draft) ?? {};
     case 'read': {
@@ -1074,11 +1122,16 @@ export function askFor(q: OnItsWay): J {
     }
   }
 }
+/** The way of a career that was put right, by whom. */
+const mendedBy = (said: J): string | null => { const by = obj(said.mended).by; return typeof by === 'string' ? by : null; };
+/** Claude or GPT, or nobody we know. */
+const makerOf = (model: unknown) => /^(claude|gpt)-/.exec(String(model ?? ''))?.[1] ?? null;
 const differsOf = (said: J): Differs => ({ ...NOTHING, ...(obj(said.differs) as Partial<Differs>) });
 
 /** Pure: where a question goes with the answer of its step, or without one. Everything that lets a question on is in here. */
 export function moved(q: OnItsWay, answer: J | null, why = 'No answer came'): Move {
   const { draft } = q;
+  const mended = mendedBy(q.said);
   const stay = { draft, said: q.said, tries: q.tries, lost: q.lost };
   if (!answer) {
     const lost = q.lost + 1;
@@ -1098,13 +1151,18 @@ export function moved(q: OnItsWay, answer: J | null, why = 'No answer came'): Mo
       return v.say === 'go' ? on('answer') : v.say === 'no' ? no(v.why) : moved(q, null);
     }
     case 'answer': {
-      const v = readBlind(draft, saltOf(q), answer);
+      const v = readBlind(draft, saltOf(q), answer, mended !== null);
+      // A way one checker wrote has to be looked up by a checker of another maker.
+      if (v.say === 'go' && mended !== null && (answer.how !== 'web' || !makerOf(mended) || !makerOf(answer.model) || makerOf(mended) === makerOf(answer.model))) return again('Nobody of another maker looked up the way that was put right');
       if (v.say === 'go') return on('facts', { differs: v.with }, underKnownName(draft, v.with.known));
       return v.say === 'no' ? no(v.why) : again(`Nobody could answer it for sure: ${v.why}`);
     }
     case 'facts': {
-      const facts = { ...factsTogether(draft, differsOf(q.said), q.said.facts as FactAnswer | undefined, answer), model: answer.model } as J;
-      const v = readFacts(draft, differsOf(q.said), facts);
+      const facts = { ...factsTogether(draft, differsOf(q.said), q.said.facts as FactAnswer | undefined, answer, mended !== null), model: answer.model } as J;
+      const v = readFacts(draft, differsOf(q.said), facts, mended !== null);
+      // The blind checker looks the new way up next, so it must not come from his own maker. Another week may bring the other one.
+      if (v.say === 'go' && v.with.mended && (!makerOf(answer.model) || makerOf(answer.model) === makerOf(obj(q.said.answer).model))) return { ...stay, state: 'dropped', said: { ...said, facts, ...ended }, reason: `Its way is not right, and no other maker was free to look the right one up: ${v.with.changes[0]}`.slice(0, 400) };
+      if (v.say === 'go' && v.with.mended) return on('judge', { facts: null, differs: null, mended: { by: answer.model ?? '', was: v.with.changes[0], pages: v.with.sources } }, { ...draft, payload: v.with.payload });
       if (v.say === 'go') return languages({ ...draft, payload: v.with.payload }, { facts, changes: v.with.changes, sources: v.with.sources });
       return v.say === 'no' ? no(v.why, { facts }) : again(v.why, { facts });
     }

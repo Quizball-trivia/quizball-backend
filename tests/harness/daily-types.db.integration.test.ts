@@ -139,6 +139,24 @@ describe.skipIf(!url)('the Daily questions maker on real Postgres', () => {
     expect((await line(id)).state).toBe('judge');
   });
 
+  it('one made for a country is judged for its fans, and never goes into everybody’s game', async () => {
+    const id = await add(career());
+    await dailyTypes.runDue(late());
+    await s()`UPDATE harness.type_drafts SET said = '{"home": "br"}', job_id = NULL WHERE question_id = ${id}`;
+    await s()`DELETE FROM harness.jobs WHERE kind = 'types_judge'`;
+    let asked = '';
+    await through((step, _item) => { if (step === 'judge') asked = 'yes'; return undefined; });
+    expect(asked).toBe('yes');
+    expect(await line(id)).toMatchObject({ state: 'ready', said: { home: 'br' } });
+    expect((await question(id)).status).toBe('draft');
+    const jobs = await s()<J[]>`SELECT input FROM harness.jobs WHERE kind = 'types_judge'`;
+    expect(JSON.stringify(jobs)).toContain('ONLY FOR PLAYERS IN BRAZIL');
+    // No country after all: it is everybody's.
+    await s()`UPDATE harness.type_drafts SET said = said || '{"home": null}' WHERE question_id = ${id}`;
+    await dailyTypes.publish();
+    expect((await question(id)).status).toBe('published');
+  });
+
   it('a kind switched off on its way waits where it stands, and the others in its call go on without it', async () => {
     const [id, other] = [await add(lineUp()), await add(statement(), { age: 1 })];
     await dailyTypes.runDue(late());

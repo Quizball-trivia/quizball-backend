@@ -7,6 +7,7 @@ import { gptGap } from './harness.gpt-gap.js';
 import { notImportedItemSql } from './harness.import-origin.js';
 import { isSetAside, secondReaderRepo } from './harness.second-reader.js';
 import { bankChange } from '../room/content-checks.js';
+import { officialReady } from '../room/games/shared-player/official.js';
 
 type Db = typeof sql;
 
@@ -178,6 +179,8 @@ export const harnessRepo = {
     // through /admin/harness/outreach, never in this overview every admin sees.
     return sql<Array<{ key: string; value: unknown; note: string; updated_at: Date }>>`SELECT key, value, note, updated_at FROM harness.policies WHERE key NOT LIKE 'investors.%' ORDER BY key`;
   },
+
+  officialReady: () => officialReady(sql),
 
   async setPolicy(key: string, value: unknown): Promise<boolean> {
     const rows = await sql`UPDATE harness.policies SET value = ${sql.json(value as never)}, updated_at = now() WHERE key = ${key} RETURNING key`;

@@ -1,10 +1,11 @@
+import { config } from '../../core/config.js';
 import { finishIndex, loadIndex } from '../../core/index-build.js';
 import { holdersOf, holdersOfText, identityOf, namesPending, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import type { NearName } from '../footballers/footballers.universe.js';
 import { earFor, firstSounds, heardAsName, latinEar, maybeName, type Ear, type Typed } from './name-ear.js';
-import { aliasKey, currentTeamNames, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
+import { aliasKey, currentTeamNames, isOtherSide, meansAnother, teamWords, tellsTeam, type TeamNames } from './name-teams.js';
 import { listedInPlace } from './listed-spelling.js';
-import { boundedTypoDistance, compact, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
+import { boundedTypoDistance, compact, countryCodes, countryKeys, digitsOf, GENERATIONS, JUNIOR, normalizeAnswer, PARTICLES } from './name-text.js';
 
 /**
  * The one reader of typed names. A game gives it the names it accepts (`nameList`) and the text (`readName`), and gets
@@ -28,6 +29,8 @@ export const NAME_RULES = {
    */
   farSlips: (letters: number): number => (letters >= 12 ? 4 : letters >= 9 ? 3 : letters >= 6 ? 2 : letters >= 4 ? 1 : 0),
   minForm: 5,
+  /** A list shorter than this says too little about what its one nearest answer is worth. */
+  ownList: 3,
   /** From here a footballer is well known; below it he hides nobody at least twice as well known. */
   wellKnown: 20,
   /** Below this a footballer is nobody's likely meaning: a slip near him is not looked for. */
@@ -719,6 +722,14 @@ function readAnywhere(list: NameList, given: string, names: FootballerNames | nu
   const input = initialApart(list, given, names);
   const read = readAsTyped(list, input, names);
   if (read.kind === 'one' && read.how === 'typo' && !list.index?.people && otherTeam(list, read.index, input)) return { kind: 'unknown', otherTeam: true };
+  if (config.NAME_NEAREST_LISTED === 'on' && read.kind === 'one' && !list.index?.people) {
+    const { names: own, aliases = [] } = list.entries[read.index];
+    if (isOtherSide(input, [...own, ...aliases]) && teamsOf(list, currentTeamNames()).kind) return { kind: 'unknown', otherTeam: true };
+  }
+  if (!typing && read.kind === 'unknown' && !read.otherTeam && !list.index?.people) {
+    const team = farTeam(list, input);
+    if (team !== null) return { kind: 'one', index: team, how: 'typo' };
+  }
   if (typing || read.kind !== 'unknown' || !names?.rivals || !list.index?.people || holdersOfText(names, input).length > 0) return read;
   const found = (text: string, turned: boolean): Reading | null => {
     const again = readAsTyped(list, text, names, turned);
@@ -738,7 +749,7 @@ function readAnywhere(list: NameList, given: string, names: FootballerNames | nu
     const again = countryKeys().has(words[words.length - 1]) && names.holders([words[words.length - 1], ...words.slice(0, -1)].join(' ')).length === 0 ? found(words.slice(0, -1).join(' '), false) : null;
     if (again) return again;
   }
-  const far = farOff(list, typed, names);
+  const far = farOff(list, typed, names) ?? cutOff(list, typed, names);
   return far === null ? read : { kind: 'one', index: far, how: 'typo' };
 }
 
@@ -828,6 +839,8 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
   let distance = Infinity;
   let mine = new Set<number>();
   let forms = new Set<string>();
+  // Near a name of his, or one slip at most from a way he is misspelt already.
+  let near = false;
   const spelled = names.spellingsOf ? spelledForms(list, names, typed) : null;
   for (const byLength of [...index.slips, ...(spelled ? [spelled] : [])]) {
     for (let length = Math.max(4, key.length - 4); length <= key.length + 4; length += 1) {
@@ -838,8 +851,9 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
         if (limit < 1 || (byLength === spelled && !opens) || (single && form.words[1] === ' ') || farApart(letters, form.letters, limit * 2)) continue;
         const slips = boundedTypoDistance(key, form.key, limit);
         if (slips > limit || !eachWordNear(names, typed, form.words) || (!index.whole.has(form.key) && index.first.has(form.words))) continue;
-        if (slips < distance) { mine = new Set(); forms = new Set(); }
+        if (slips < distance) { mine = new Set(); forms = new Set(); near = false; }
         distance = slips;
+        near ||= byLength !== spelled || slips <= 1;
         forms.add(form.key);
         for (const i of form.who) mine.add(i);
       }
@@ -850,10 +864,121 @@ function farOff(list: NameList, typed: string, names: FootballerNames): number |
   const meant = identity(names, typed, list.entries[i]);
   if (meant.size === 0) return null;
   const fame = fameOf(names, meant);
-  const others = names.rivals!(typed, distance).some((man) => !meant.has(man.pid) && !forms.has(man.form) && (man.distance < distance || fameOf(names, [man.pid]) * 2 > fame));
+  // On a question's own list he is the likely meaning: as near, only somebody everybody knows, and no less than him, is another.
+  const listed = near && config.NAME_NEAREST_LISTED === 'on' && list.entries.length >= NAME_RULES.ownList && compact(typed).length >= 6;
+  const rival = (pid: string): boolean => (listed ? fameOf(names, [pid]) >= Math.max(NAME_RULES.household, fame) : fameOf(names, [pid]) * 2 > fame);
+  const others = names.rivals!(typed, distance).some((man) => !meant.has(man.pid) && !forms.has(man.form) && (man.distance < distance || rival(man.pid)));
   const his = new Set([...meant].map((pid) => lastWord(names, pid)));
   return others || names.heard?.(typed).some((man) => !meant.has(man.pid) && !his.has(lastWord(names, man.pid))) ? null : i;
 }
+/**
+ * The one person of a question's list whose name was sent before it was finished ("Tomas Varn" of Tomas Varnik): all of his
+ * name but the end of his surname. Nobody else of the list, and no well-known footballer anywhere, goes on like that. In
+ * Latin letters only: elsewhere not every footballer's first name is known.
+ */
+function cutOff(list: NameList, typed: string, names: FootballerNames): number | null {
+  if (config.NAME_NEAREST_LISTED !== 'on' || list.entries.length < NAME_RULES.ownList) return null;
+  const words = typed.split(' ');
+  const last = words[words.length - 1];
+  if (words.length < 2 || last.length < 3 || words[0].length < 3 || scriptOf(typed) !== 'latin' || holdersOfText(names, typed).length > 0) return null;
+  const goesOn = (name: string): boolean => {
+    const his = normalizeAnswer(name).split(' ');
+    return his.length >= words.length && words.every((word, i) => (i < words.length - 1 ? his[i] === word : his[i].length > word.length && his[i].startsWith(word)));
+  };
+  // No letter of the surname, no guess: "Tomas Alb" of Tomas Alberto Varnik.
+  const toTheEnd = (name: string): boolean => normalizeAnswer(name).split(' ').length === words.length && goesOn(name);
+  const mine = list.entries.flatMap((entry, i) => ([...entry.names, ...(entry.aliases ?? [])].some(goesOn) ? [i] : []));
+  if (mine.length !== 1) return null;
+  const meant = identity(names, typed, list.entries[mine[0]]);
+  const fame = fameOf(names, meant);
+  // (`firstNamed` holds nobody less known than that: a better known one could not be seen.)
+  if (fame < NAME_RULES.wellKnown || !list.entries[mine[0]].names.some(toTheEnd)) return null;
+  const others = (names.firstNamed?.(words[0]) ?? []).filter((pid) => {
+    const man = meant.has(pid) ? undefined : names.player?.(pid);
+    return man !== undefined && [man.name, man.game, ...man.aliases, ...(names.spellingsOf?.(pid) ?? [])].some(goesOn);
+  });
+  return others.length > 0 ? null : mine[0];
+}
+
+let countryNames: Array<{ name: string; letters: ReturnType<typeof lettersOf>; codes: ReadonlySet<string> }> | undefined;
+const countries = () => (countryNames ??= [...countryCodes()].map(([name, codes]) => ({ name, letters: lettersOf(name), codes })));
+
+interface TeamForm { words: readonly string[]; form: string; letters: ReturnType<typeof lettersOf> }
+const teamFormsOf = new WeakMap<object, TeamForm[]>();
+/** A club's names as they are compared, made once for each entry of a list. */
+function teamForms(entry: NameEntry): TeamForm[] {
+  let forms = teamFormsOf.get(entry);
+  if (!forms) {
+    forms = [...entry.names, ...(entry.aliases ?? [])].map((name) => teamWords(name)).map((words) => ({ words, form: words.join('') })).filter(({ form }) => form.length >= 4).map((made) => ({ ...made, letters: lettersOf(made.form) }));
+    teamFormsOf.set(entry, forms);
+  }
+  return forms;
+}
+
+/**
+ * Every word typed is a misspelt one of the other name, each of another: none is left over ("Dostrova B") and none is
+ * another word ("North" of "South", "Union" of "United"). Written as one word it may be off by what its shortest word may.
+ */
+function wordsNear(typed: readonly string[], form: readonly string[], slips: number): boolean {
+  if (typed.length !== form.length) return typed.length === 1 && slips <= Math.max(1, NAME_RULES.farSlips(Math.min(...form.map((word) => word.length))));
+  if (typed.length < 2) return true;
+  const open = [...form];
+  return typed.every((word, i) => {
+    const at = open.findIndex((other) => {
+      // Only the first word may open with another letter, one slip fewer then ("Norven" is no "Sorven" after it).
+      const opens = word[0] === other[0] || ALIKE.has(word[0] + other[0]);
+      const limit = opens ? NAME_RULES.farSlips(Math.min(word.length, other.length)) : i > 0 ? 0 : NAME_RULES.farSlips(Math.min(word.length, other.length)) - 1;
+      return word === other || (limit > 0 && (sameSounds(word, other) || boundedTypoDistance(word, other, limit) <= limit));
+    });
+    if (at >= 0) open.splice(at, 1);
+    return at >= 0;
+  });
+}
+
+/**
+ * The one club or national team of a question's list a badly misspelt name is clearly nearest to ("Marvanol" of
+ * "Marvenal"), as `farOff` is for people. Not when the text is a team's or a country's own name, when two of the list are
+ * as near, or when another team anywhere is nearer, or as near and nearly as well known. `teams`: of which kind the list is.
+ */
+export function farTeam(list: NameList, given: string, teams: readonly TeamNames[] = currentTeamNames(), everywhere: readonly TeamNames[] = currentTeamNames()): number | null {
+  if (config.NAME_NEAREST_LISTED !== 'on' || list.entries.length < NAME_RULES.ownList) return null;
+  const typed = normalizeAnswer(given);
+  const said = teamWords(given);
+  const key = said.join('') || compact(typed);
+  const { kind } = teamsOf(list, teams);
+  if (key.length < 4 || !kind?.near || countryKeys().has(compact(typed)) || everywhere.some((names) => names.all(given).length > 0)) return null;
+  const letters = lettersOf(key);
+  let distance = Infinity;
+  let mine = new Set<number>();
+  for (const [i, entry] of list.entries.entries()) {
+    if (isOtherSide(given, [...entry.names, ...(entry.aliases ?? [])])) continue;
+    for (const { words, form, letters: his } of teamForms(entry)) {
+      if (digitsOf(form) !== digitsOf(key)) continue;
+      const opens = form[0] === key[0] || ALIKE.has(key[0] + form[0]);
+      const limit = Math.min(distance, NAME_RULES.farSlips(Math.min(form.length, key.length)) - (opens ? 0 : 1));
+      if (limit < 1 || farApart(letters, his, limit * 2)) continue;
+      const slips = boundedTypoDistance(key, form, limit);
+      if (slips > limit || !wordsNear(said, words, slips)) continue;
+      if (slips < distance) mine = new Set();
+      distance = slips;
+      mine.add(i);
+    }
+  }
+  if (mine.size !== 1) return null;
+  const [i] = mine;
+  const entry = list.entries[i];
+  const own = new Set(entry.teams ?? [...entry.names, ...(entry.aliases ?? [])].flatMap((name) => kind.of(name)));
+  if (own.size === 0) return null;
+  const fame = Math.max(...[...own].map((eid) => kind.fame?.(eid) ?? 0));
+  if (everywhere.some((names) => names.near?.(key, distance).some((team) => !own.has(team.eid) && (team.distance < distance || team.fame * 2 > fame)))) return null;
+  // A country in another language is its own name there ("Marvenia" typed "Marvenija").
+  const forms = new Set([...entry.names, ...(entry.aliases ?? [])].map((name) => compact(normalizeAnswer(name))));
+  // (Not when it is the same country in one more language.)
+  const codes = new Set([...forms, ...teamForms(entry).map(({ form }) => form)].flatMap((form) => [...(countryCodes().get(form) ?? [])]));
+  return countries().some(({ name, letters: its, codes: whose }) => Math.abs(name.length - key.length) <= distance && !farApart(letters, its, distance * 2) && ![...whose].some((code) => codes.has(code))
+    && boundedTypoDistance(key, name, distance) <= distance && !kind.of(name).some((eid) => own.has(eid))) ? null : i;
+}
+
 /** Each word of a name of several is a misspelt one of his, not another word. */
 function eachWordNear(names: FootballerNames, typed: string, form: string): boolean {
   const [a, b] = [typed.split(' '), form.split(' ')];

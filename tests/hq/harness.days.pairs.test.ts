@@ -120,3 +120,30 @@ describe('Played for Both days', () => {
     expect(first).toEqual(row.content.pairs[3]);
   });
 });
+
+describe('official first-team matches only', async () => {
+  const { officialRule } = await import('../../src/modules/room/games/shared-player/official.js');
+  const [a, b] = stored;
+  const pair = (...accepted: string[]) => ({ a: a!, b: b!, accepted }) as never;
+
+  it('refuses at both clubs only whom the audit checked there', () => {
+    const rule = officialRule({ women: [], out: [
+      { club: a!.key, ids: ['academy', 'reserve'], reason: 'youth-or-reserve' },
+      { club: b!.key, ids: ['friendly'], reason: 'friendly' },
+    ] });
+    for (const id of ['academy', 'reserve', 'friendly']) expect(rule.wrong(pair('cup', id))).toBe(true);
+    expect(rule.wrong(pair('cup'))).toBe(false);
+    expect(rule.refuses(b!.key, 'academy')).toBe(false);
+  });
+
+  it('knows a man by every id he has', () => {
+    const rule = officialRule({ women: [], out: [{ club: a!.key, ids: ['one'], reason: 'zero-official' }] }, [['one', 'two']], [['two', 'record-two']]);
+    expect(rule.refused(pair('two', 'record-two', 'cup')).map((x) => x.id)).toEqual(['two', 'record-two']);
+  });
+
+  it('refuses women at every club, and never a man who played an official men’s match', () => {
+    const rule = officialRule({ out: [], women: ['star', 'mislabelled', 'namesake'], men: ['mislabelled'] }, [['namesake', 'a-man']], [['star', 'record-star'], ['mislabelled', 'record-man']]);
+    for (const id of ['star', 'record-star']) expect([rule.refuses(a!.key, id), rule.refuses(b!.key, id)]).toEqual([true, true]);
+    for (const id of ['mislabelled', 'record-man', 'a-man', 'cup']) expect(rule.wrong(pair(id))).toBe(false);
+  });
+});

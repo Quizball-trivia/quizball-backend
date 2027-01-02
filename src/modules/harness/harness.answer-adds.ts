@@ -1,3 +1,4 @@
+import { officialAdds } from '../room/games/shared-player/official.js';
 import { sql } from '../../db/index.js';
 import { currentFootballerNames } from '../footballers/footballers.names.js';
 import { contentHash as pistasHash, parseDayFile } from '../pistas/pistas.seed.js';
@@ -76,9 +77,10 @@ async function write(tx: Db, change: Change, how: 'add' | 'remove'): Promise<str
   if (table === 'shared_player_days') {
     // Found by the pair, not by the day: days change places when the team asks for one (harness.wishes.days.ts).
     const [row] = await tx<Array<{ day: string; pairs: Rec }>>`SELECT day::text AS day, pairs FROM shared_player_days WHERE pairs->'pairs' @> ${tx.json([{ id: at }])} ORDER BY day DESC LIMIT 1 FOR UPDATE`;
-    const items = list(byId(row?.pairs.pairs, at)?.accepted);
+    const pair = byId(row?.pairs.pairs, at);
+    const items = list(pair?.accepted);
     if (!items) return null;
-    const changed = edit(items, added, how);
+    const changed = edit(items, how === 'add' ? await officialAdds(tx, pair as never, added) : added, how);
     if (!changed.length) return none;
     sharedPlayerPackSchema.parse(row!.pairs);
     return done(changed, await tx`
@@ -88,7 +90,7 @@ async function write(tx: Db, change: Change, how: 'add' | 'remove'): Promise<str
   if (table === 'room_pool') {
     const [row] = await tx<Array<{ payload: Rec }>>`SELECT payload FROM room_pool WHERE game = ${at} AND item_id = ${key} FOR UPDATE`;
     const items = list(row?.payload.accepted);
-    const changed = items ? edit(items, added, how) : [];
+    const changed = items ? edit(items, how === 'add' ? await officialAdds(tx, row!.payload as never, added) : added, how) : [];
     if (!changed.length) return none;
     sharedPlayerItemSchema.parse(row!.payload);
     return done(changed, await tx`UPDATE room_pool SET payload = ${tx.json(row!.payload as never)} WHERE game = ${at} AND item_id = ${key}`);

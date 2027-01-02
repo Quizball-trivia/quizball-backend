@@ -142,13 +142,13 @@ describe.skipIf(!url)('labels from answers on real Postgres', () => {
     });
   });
 
-  it('counts a Missing XI set that was skipped or ran out of time as not solved', async () => {
+  it('counts a Missing XI set that was skipped or ran out of time: solved with half the shirts, not solved with nobody named', async () => {
     const skipped = { resolved: true, cause: 'skipped', claimed: [], misses: 0 };
-    const id = await daily('missingXi', [...times(30, solved), ...times(20, skipped), ...times(20, { ...skipped, cause: 'timeout' }), ...times(5, { ...solved, cause: 'skipped' })]);
+    const id = await daily('missingXi', [...times(30, solved), ...times(20, skipped), ...times(20, { ...skipped, cause: 'timeout' }), ...times(10, { ...solved, cause: 'skipped', claimed: ['a'] }), ...times(10, { ...solved, cause: 'timeout', claimed: ['a'] })]);
     await switchedOn('missingXi', async () => {
-      // 30 of 75, not 35 of 35.
-      expect(await learnDaily('missingXi')).toMatchObject({ looked: 1, changed: 0 });
-      expect(await levelOf(id)).toBe('hard');
+      // 50 of 90: not 30 of 90 (hard), and not 50 of 50 (easy).
+      expect(await learnDaily('missingXi')).toMatchObject({ looked: 1, changed: 1 });
+      expect(await levelOf(id)).toBe('medium');
     });
   });
 

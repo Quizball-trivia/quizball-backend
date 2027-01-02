@@ -963,7 +963,7 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
     await policy('reports.words.reports_per_day', 1);
     await day();
     expect(await readings()).toHaveLength(0);
-    vi.stubEnv('HQ_RETRY_UNREAD_REPORTS', 'true');
+    await policy('reports.words.retry', true);
     try {
       await says('That was close', {}, 'rep-pw1');
       await db.sql`UPDATE game_reports SET created_at = now() - interval '25 hours' WHERE read_at IS NULL`;
@@ -976,11 +976,11 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
       await day();
       expect((await items())[0]!.state).toBe('fine');
       expect(await readings()).toHaveLength(2);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { await policy('reports.words.retry', false); }
   });
 
   it('does not keep retrying a failed reader or remove the human fallback', async () => {
-    vi.stubEnv('HQ_RETRY_UNREAD_REPORTS', 'true');
+    await policy('reports.words.retry', true);
     try {
       await says('Bad luck');
       await day();
@@ -993,7 +993,7 @@ describe.skipIf(!url)('the words of players, on real Postgres', () => {
       }
       expect(await readings()).toHaveLength(2);
       expect(await complaints()).toMatchObject([{ class: 'unread', route: 'person' }]);
-    } finally { vi.unstubAllEnvs(); }
+    } finally { await policy('reports.words.retry', false); }
   });
 
   it('with no worker that can read: it waits by day, goes to a person at night, and is read after all when there is one', async () => {

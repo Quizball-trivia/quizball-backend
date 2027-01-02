@@ -127,10 +127,10 @@ export async function askReaders(tx: Db, since: Date | null, itemOf: ItemOf): Pr
      WHERE c.route = 'second' AND c.closed_at IS NULL AND r.comment IS NOT NULL AND NOT EXISTS (${ON_ITS_WAY(tx, 'second')}) ORDER BY today DESC, c.created_at, c.id LIMIT ${room}`;
   let places = Math.max(0, now!.places);
   const seconds = await order(tx, alone.filter((w) => w.today || places-- > 0).map((w) => ({ maker: w.maker, texts: [w] })), itemOf);
-  const [rest] = await tx<Array<{ places: number }>>`SELECT (${numberOf(tx, 'reports_per_day')} - ${GIVEN(tx, 'any')})::int AS places`;
+  const [rest] = await tx<Array<{ places: number; retry: boolean }>>`SELECT EXISTS (SELECT 1 FROM harness.policies WHERE key = 'reports.words.retry' AND value = 'true'::jsonb) AS retry, (${numberOf(tx, 'reports_per_day')} - ${GIVEN(tx, 'any')})::int AS places`;
   if (rest!.places <= 0 || seconds >= room) return seconds;
   // First protect reports still within their first day, oldest first. Use remaining places for the backlog.
-  const retry = process.env.HQ_RETRY_UNREAD_REPORTS === 'true';
+  const retry = rest!.retry;
   const fresh = await tx<Written[]>`
     SELECT i.game, i.shelf, i.item_id, r.id, r.kind, r.comment, r.place, r.context ${UNREAD(tx, since, retry)} AND NOT EXISTS (${ON_ITS_WAY(tx, 'first')})
        AND NOT EXISTS (SELECT 1 FROM harness.report_words w WHERE w.game = i.game AND w.shelf = i.shelf AND w.item_id = i.item_id AND w.reader = 'first' AND w.taken_at IS NULL)

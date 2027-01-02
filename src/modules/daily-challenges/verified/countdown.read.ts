@@ -1,5 +1,5 @@
 import { currentFootballerNames, type FootballerNames } from '../../footballers/footballers.names.js';
-import { namedInPlace, nameList, readName, type NameList } from '../../name-reader/name-reader.js';
+import { namedInPlace, nameList, nearestListed, readName, type NameList } from '../../name-reader/name-reader.js';
 import { normalizeAnswer } from '../../name-reader/name-text.js';
 import type { CountdownGroup } from './answer-matching.js';
 
@@ -15,9 +15,10 @@ const lists = new WeakMap<readonly CountdownGroup[], NameList>();
  * Countdown: the one answer a guess names, read by the shared reader (name-reader.ts); null when it names none or one
  * already found. A guess that fits several credits the one still open, when only one is. `groups` is kept with the
  * content, so its index is too. A text listed for one of them only where he is an answer counts too, but not while it is
- * the start of any answer's name: the player may be typing on.
+ * the start of any answer's name: the player may be typing on. `done`: he is not, so a badly misspelt name is the answer it
+ * is clearly nearest to.
  */
-export function readCountdown(input: string, groups: readonly CountdownGroup[], found: readonly string[], names: FootballerNames | null = currentFootballerNames()): string | null {
+export function readCountdown(input: string, groups: readonly CountdownGroup[], found: readonly string[], names: FootballerNames | null = currentFootballerNames(), done = false): string | null {
   let list = lists.get(groups);
   if (!list) lists.set(groups, (list = nameList(groups.map((group) => ({ names: group.acceptedAnswers })), { anyWords: true })));
   const open = (indexes: readonly number[]): string | null => {
@@ -36,5 +37,8 @@ export function readCountdown(input: string, groups: readonly CountdownGroup[], 
       if (own.length > 0) return open(own);
     }
   }
-  return read.kind === 'one' ? open([read.index]) : read.kind === 'several' ? open(read.indexes) : null;
+  if (read.kind === 'one') return open([read.index]);
+  if (read.kind === 'several') return open(read.indexes);
+  const near = done && !(read.kind === 'unknown' && read.otherTeam) ? nearestListed(list, input, names) : null;
+  return near === null ? null : open([near]);
 }

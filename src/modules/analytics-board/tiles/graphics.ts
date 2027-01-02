@@ -54,7 +54,7 @@ const outcomes = (tx: Tx, ctx: Ctx, days: number, per: keyof typeof PER) => tx`
   SELECT who, ${tx.unsafe(per === 'day' ? 'day' : PER[per])},
          CASE WHEN bool_or(fell) THEN 'dropped' WHEN bool_or(flat) THEN 'flat' WHEN bool_or(NOT drew) THEN 'none' ELSE 'drawn' END AS went
     FROM (SELECT who, game, ${tx.unsafe(per === 'game' ? '' : per === 'day' ? `${PER.day} AS day,` : `${PER.device},`)}
-                 bool_or(shown = '2d' AND drew) AS fell, bool_or(shown = '2d') AS flat, bool_or(shown = '3d') AS drew
+                 bool_or(shown = '2d' AND drew) AS fell, bool_or(shown = '2d') AS flat, bool_or(shown = '3d' OR drew) AS drew
             FROM (${seen(tx, ctx, days)}) s GROUP BY who, game, view${tx.unsafe(per === 'game' ? '' : `, ${PER[per]}`)}) g
    GROUP BY who, ${tx.unsafe(per === 'day' ? 'day' : PER[per])}`;
 

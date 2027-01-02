@@ -5,7 +5,11 @@
  *
  *   npx tsx scripts/football-grid-country-boards.ts --target local|staging|production [--dry-run]
  *
- * Way back: switch the release off and retire it; HQ then takes its coming days out by itself.
+ * Way back of one set, both steps in one transaction. Retired alone, its coming days would stay:
+ *   INSERT INTO football_grid_content_quarantines (release_id, action, reason, actor)
+ *     SELECT id, 'disable', 'taken back', '<who>' FROM football_grid_content_releases WHERE version = <version>;
+ *   UPDATE football_grid_content_releases SET status = 'retired' WHERE version = <version> AND status = 'published';
+ * HQ then takes its coming days of the countries out by itself. A day of the world made from it has to be taken out by hand.
  */
 import 'dotenv/config';
 import { createHash } from 'node:crypto';
@@ -158,8 +162,16 @@ export async function makeOrdered(sql: Db, { dryRun = false, want = WANT }: { dr
   if (dryRun) return { order, status: 'dry-run', boards: fresh.length, version: null, reason: '' };
   if (fresh.length < FEWEST) {
     const reason = country ? `Only ${fresh.length} new boards fit the rules. It needs more clues about the country, or more of its footballers known.` : 'Nobody has said yet which clues are this country’s own.';
-    await sql.begin(async (t) => { const tx = t as unknown as Db; if ((await close(tx, order, 'nothing', { reason })).count === 1) await say(tx, `No new Tic Tac Toe boards for ${order.market.toUpperCase()}: ${reason}`); });
-    return nobody('nothing', order, reason);
+    const closed = await sql.begin(async (t) => {
+      const tx = t as unknown as Db;
+      await tx`SET LOCAL lock_timeout = '5s'`;
+      await tx`SET LOCAL statement_timeout = '30s'`;
+      // As before a set goes out: switched off or paused meanwhile, the order is left as it is.
+      if (!(await wanted(tx, true)) || (await close(tx, order, 'nothing', { reason })).count === 0) return false;
+      await say(tx, `No new Tic Tac Toe boards for ${order.market.toUpperCase()}: ${reason}`);
+      return true;
+    });
+    return closed ? nobody('nothing', order, reason) : nobody('held', order);
   }
   const version = await publish(sql, order, from, fresh);
   return version === null ? nobody('held', order) : { order, status: 'made', boards: fresh.length, version, reason: '' };

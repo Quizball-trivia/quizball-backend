@@ -74,10 +74,10 @@ const both = (a: Bits, b: Bits): Bits => a.map((v, i) => v & b[i]!);
 
 interface Clue extends MakerClue { bits: Bits; size: number; famous: number; home: boolean; logit: number; most: number }
 
-/** One clue for one thing: of two with the same name, or nearly the same men, the longer list stays. */
-function oneOfEach(clues: Clue[]): Clue[] {
+/** One clue for one thing: of two with the same name, or nearly the same men, the longer list stays; but `own`, the country's, whatever its twin holds. */
+function oneOfEach(clues: Clue[], own: ReadonlySet<string | null>): Clue[] {
   const out: Clue[] = [];
-  for (const c of [...clues].sort((a, b) => b.size - a.size || (a.key < b.key ? -1 : 1))) {
+  for (const c of [...clues].sort((a, b) => Number(own.has(b.key)) - Number(own.has(a.key)) || b.size - a.size || (a.key < b.key ? -1 : 1))) {
     const twin = out.some((o) => {
       if (o.family !== c.family || c.family === 'wildcard') return false;
       if (plain(o.label) === plain(c.label)) return true;
@@ -109,7 +109,7 @@ export function makeCountryBoards({ clues, fame, country, had, never, overall, w
     const bits = new Uint32Array(words);
     for (const man of c.men) bits[man >>> 5]! |= 1 << (man & 31);
     return { ...c, bits, size: shared(bits), famous: shared(bits, world), home: false, logit: logit(c.rate ?? 0.5), most: 0 };
-  }));
+  }), new Set([country.nation, country.league]));
   const nation = all.find((c) => c.key === country.nation);
   const league = country.league ? all.find((c) => c.key === country.league) : undefined;
   if (!nation || (country.league && !league)) return [];

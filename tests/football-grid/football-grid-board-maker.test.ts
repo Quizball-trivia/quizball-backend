@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../setup.js';
 import { makeCountryBoards } from '../../src/modules/football-grid/football-grid-board-maker.js';
-import { HOME, input, keysOf, menOf, MEN } from './invented-country.js';
+import { clues, HOME, input, keysOf, LEAGUE, menOf, MEN, NATION } from './invented-country.js';
 
 describe('the maker of a country’s boards', () => {
   const made = makeCountryBoards(input());
@@ -41,6 +41,13 @@ describe('the maker of a country’s boards', () => {
     expect(makeCountryBoards(input())).toEqual(made);
     const next = makeCountryBoards(input({ had: made.map(keysOf) }));
     for (const b of next) for (const a of made) expect(keysOf(a).filter((k) => keysOf(b).includes(k)).length).toBeLessThanOrEqual(3);
+  });
+
+  it('keeps the country’s own clues when a twin of them holds more men', () => {
+    const twin = (key: string) => { const c = clues.find((x) => x.key === key)!; const more = Array.from({ length: MEN }, (_, i) => i).filter((i) => !c.men.includes(i)).slice(0, 2); return { ...c, key: `${key}-twin`, definition: `${key}-twin`, men: [...c.men, ...more] }; };
+    const twins = makeCountryBoards(input({ clues: [twin(NATION), twin(LEAGUE), ...clues] }));
+    expect(twins).toHaveLength(12);
+    expect(twins.flatMap(keysOf).some((k) => k.endsWith('-twin'))).toBe(false);
   });
 
   it('never uses a clue that is on the list, and makes nothing for a country without its clue', () => {

@@ -138,6 +138,19 @@ describe.skipIf(!url)('a country’s Tic Tac Toe boards refill by themselves', {
     expect(await countryBoards.shown()).toMatchObject({ on: true, lines: [{ market: 'tr', state: 'open' }] });
   });
 
+  it('switched off or paused while it was at work, an order with nothing to make stays as it is', async () => {
+    await policy('local-content.boards.never', [NATION]);
+    await order();
+    // The last thing it reads before it closes the order: from then on HQ is paused.
+    let asked = 0;
+    const late = new Proxy(sql, { apply: (target, self, args) => { if (String(args[0]?.[0]).includes('DISTINCT canonical_checksum')) asked += 1; return Reflect.apply(target as never, self, args); }, get: (target, key) => (key === 'begin' && asked > 0
+      ? async (...args: unknown[]) => { await sql`UPDATE harness.settings SET paused = true`; return (target.begin as (...a: unknown[]) => unknown)(...args); } : Reflect.get(target, key)) });
+    expect(await makeOrdered(late as never, { want: 15 })).toMatchObject({ status: 'held' });
+    expect(asked).toBe(1);
+    expect(await orders()).toMatchObject([{ state: 'open' }]);
+    expect(await events()).toEqual([]);
+  });
+
   it('a fault makes no board and keeps the order: answers without fame, or a set that breaks half way', async () => {
     await order();
     await write((tx) => tx`UPDATE football_grid_judge_players SET rank_score = 0`);

@@ -71,7 +71,7 @@ it('repairs English score lines in stored room and daily labels while keeping lo
     expect(names.length).toBeGreaterThan(0);
     for (const [name, translated] of names) {
       const raw = L(`8–9 vs ${name} · 2098`);
-      const expected = `8–9 ${lang === 'es' ? 'contra' : '—'} ${translated} · 2098`;
+      const expected = `8–9 ${lang === 'es' ? 'vs' : '—'} ${translated} · 2098`;
       expect(l10n(raw, lang)).toBe(expected);
       expect(withRussian(raw)[lang]).toBe(expected);
       expect(l10n({ ...raw, [lang]: 'local' }, lang)).toBe('local');

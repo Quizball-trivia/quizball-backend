@@ -48,7 +48,10 @@ BEGIN
     $re$\ybearer\s+\S+|\ybasic\s+[A-Za-z0-9+/]{16,}={0,2}$re$,
     $re$[[:alnum:]_-]*(token|secret|password|passwd|pwd|credential|api[_-]?key|[_-]key|\ykey|authorization|cookie)s?(_[[:alnum:]_]+)?["']?\s*[=:]\s*("[^"]*"|'[^']*'|[^\s,;&]+)$re$,
     $re$\y(eyJ|sk-|sk_|ghp_|gho_|ghs_|github_pat_|phc_|phx_|xox[a-z]-|sb_secret_|AKIA|AIza)[A-Za-z0-9_.+/=-]{8,}$re$,
+    $re$\y(bot)?[0-9]{8,12}:[A-Za-z0-9_-]{30,}$re$,
     $re$\y[a-f0-9]{32,}\y|[A-Za-z0-9+/_]{40,}={0,2}$re$,
+    -- With hyphens only when 20 stand unbroken among them: names of files and units, and dates, are short words.
+    $re$\y(?=[A-Za-z0-9_-]{40})([A-Za-z0-9]{0,19}[_-])*[A-Za-z0-9]{20}[A-Za-z0-9_-]*$re$,
     $re$\y([0-9]{1,3}\.){3}[0-9]{1,3}\y|([0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}|([0-9a-f]{1,4}:)+:([0-9a-f]{1,4}(:[0-9a-f]{1,4})*)?$re$,
     $re$[a-z0-9.-]*\.(supabase\.(co|com)|rlwy\.net|railway\.(app|internal))[^\s"']*$re$,
     $re$"[^"\n]{80,}"|`[^`\n]{80,}`|“[^”\n]{80,}”|«[^»\n]{80,}»$re$

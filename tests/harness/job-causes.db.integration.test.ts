@@ -75,9 +75,9 @@ describe.skipIf(!url)('the cause of a broken job on real Postgres', () => {
   it('stores no key, address, email or long quotation, neither of the log nor of the answer', async () => {
     const hidden = [
       'postgres://pebble:not-a-real-one@db.pebble.invalid:5432/stones', 'https://pebble.invalid/a?x=1', 'quarry@pebble.invalid', '10.20.30.40', 'fe80:0:0:1::7',
-      'PEBBLE_API_KEY=abc123', 'password: "grey stone"', 'Bearer abc.def.ghi', 'sk-pebble0123456789', 'a1'.repeat(20), 'stones.rlwy.net:5432', `'${'grey stone '.repeat(9)}'`, `"${'flat stone '.repeat(9)}"`,
+      'PEBBLE_API_KEY=abc123', 'password: "grey stone"', 'Bearer abc.def.ghi', 'sk-pebble0123456789', 'a1'.repeat(20), `${'1'.repeat(9)}:${'Ab-_'.repeat(9)}`, `${'a1'.repeat(12)}-${'b2'.repeat(10)}`, 'stones.rlwy.net:5432', `'${'grey stone '.repeat(9)}'`, `"${'flat stone '.repeat(9)}"`,
     ];
-    const kept = "KeyError: 'weight' at 15:40:12, pebble 7 doesn't weigh anything in the quarry's book";
+    const kept = "KeyError: 'weight' at 15:40:12, pebble 7 doesn't weigh anything in the quarry's book: quizball-country-careers-prod.service, quizball-pebble-lists-staging-nightly-2027-01-02.log";
     await go({ ask: [one(10, { log: `${kept}\n${hidden.join('\n')}`, about: 'Mails quarry@pebble.invalid', ended: 'at 10.20.30.40' })] });
     const [job] = await jobs();
     expect(job!.input).toMatchObject({ about: 'Mails ***', ended: 'at ***' });

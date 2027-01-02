@@ -13,6 +13,8 @@ const root = url ? postgres(url, { max: 1 }) : null!;
 // Some modules build a fragment while they load.
 db.sql = root ?? ((() => ({})) as never);
 const { config } = await import('../../src/core/config.js');
+const { supplyWarnings } = await import('../../src/modules/harness/harness.game-supply.js');
+const { tournament } = await import('./race.fixtures.js');
 const { ROOM_LOCALES } = await import('../../src/modules/room/room.types.js');
 const { output } = await import('../../src/modules/harness/harness.output.js');
 const { kickOffCopies } = await import('../../src/modules/harness/harness.kick-off-copies.js');
@@ -52,6 +54,23 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
     expect(board.outputs.map((o) => o.key)).not.toContain('ultimo');
   });
 
+  it('uses full days of stock at the two warning thresholds', () => {
+    const alerts = (have: number) => supplyWarnings([{ game: 'moon', name: 'Moon', have, need: 5 }]);
+    expect(alerts(69)).toMatchObject([{ level: 'red', text: expect.stringContaining('13 days') }]);
+    expect(alerts(70)).toMatchObject([{ level: 'orange', text: expect.stringContaining('14 days') }]);
+    expect(alerts(149)).toMatchObject([{ level: 'orange' }]);
+    expect(alerts(150)).toEqual([]);
+  });
+
+  it('counts gaps in unique race labels and details on stored days', async () => {
+    const race = { data: tournament('MOON'), racers: [] };
+    await db.sql`INSERT INTO football_race_days (day, number, content_version, race)
+      VALUES ('2099-03-11', 3101, 1, ${db.sql.json(race)})`;
+    const alert = (await one('pistas')).board.alarms.find((a) => a.key === 'languages:Horserace');
+    expect(alert?.text).toContain('ka (14)');
+    expect(alert?.text).not.toContain('es (');
+  });
+
   it('warns separately about empty active games even with no work queued', async () => {
     await db.sql`DELETE FROM daily_challenge_configs`;
     await db.sql`INSERT INTO daily_challenge_configs (challenge_type, is_active, settings) VALUES
@@ -59,7 +78,7 @@ describe.skipIf(!url)('what really came out, read from the database', { timeout:
       ('countdown', true, '{"roundCount":2}'), ('statSniper', false, '{"questionCount":4}')`;
     const { board } = await one('pistas');
     const red = board.alarms.filter((a) => a.level === 'red').map((a) => a.key);
-    expect(red).toEqual(expect.arrayContaining(['short:moneyDrop', 'short:countdown', 'short:careerPath', 'short:party-quiz', 'pool:aproximado']));
+    expect(red).toEqual(expect.arrayContaining(['short:moneyDrop', 'short:countdown', 'short:careerPath', 'short:party-quiz', 'short:aproximado']));
     expect(red).not.toContain('short:statSniper');
   });
 

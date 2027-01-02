@@ -409,16 +409,14 @@ const DICTIONARIES: Record<DictionaryLocale, { text: Readonly<Record<string, str
   el: { ...RACE_GREEK, versus: 'με' },
 };
 
-export function dictionaryTranslation(locale: DictionaryLocale, en: string): string | undefined {
+export function dictionaryText(locale: DictionaryLocale, en: string): string {
   const { text, versus } = DICTIONARIES[locale];
   const exact = own(text, en);
   if (exact) return exact;
   const line = MATCH_LINE.exec(en);
   const opponent = line && own(text, line[2]);
-  return opponent ? `${line[1]} ${versus} ${opponent} · ${line[3]}` : undefined;
+  return opponent ? `${line[1]} ${versus} ${opponent} · ${line[3]}` : en;
 }
-
-export const dictionaryText = (locale: DictionaryLocale, en: string): string => dictionaryTranslation(locale, en) ?? en;
 
 export const russianText = (en: string): string => dictionaryText('ru', en);
 
@@ -448,3 +446,6 @@ export function withAllDictionaryKeywords(label: L10n, keywords: string): string
 }
 
 export const isDictionaryLocale = (locale: string): locale is DictionaryLocale => Object.hasOwn(DICTIONARIES, locale);
+
+/** The keys that gameplay can translate, without sending the full dictionaries to HQ. */
+export const raceDictionaryKeys = () => Object.fromEntries(Object.entries(DICTIONARIES).map(([lang, d]) => [lang, Object.keys(d.text)]));

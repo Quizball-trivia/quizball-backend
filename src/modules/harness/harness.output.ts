@@ -419,7 +419,6 @@ export function makerOutputSilent(
 const ROOM_POOL_TARGETS: ReadonlyArray<{ game: string; name: string; want: number; requiredTiers?: readonly string[]; tierWant?: number }> = [
   // Ten tournaments, not rounds: the room deals a new race out of one each time.
   { game: 'football_race', name: 'Horserace rooms', want: 10 },
-  { game: 'aproximado', name: 'Closest Wins rooms', want: 20 },
   { game: 'conexiones', name: 'Connections rooms', want: 100, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 20 },
   { game: 'darts501', name: 'Darts 501 rooms', want: 80, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 15 },
   { game: 'dato_falso', name: 'Odd One Out rooms', want: 150, requiredTiers: ['easy', 'medium', 'hard'], tierWant: 30 },

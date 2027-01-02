@@ -16,7 +16,6 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import postgres from 'postgres';
 import { z } from 'zod';
-import { raceLanguageGaps } from '../src/modules/football-race/football-race.languages.js';
 import { dealRace, raceTournamentDataSchema } from '../src/modules/room/games/football-race/football-race.rules.js';
 import { resolvePistasSeedTarget, SEED_TARGETS, type PistasSeedTarget } from '../src/modules/pistas/pistas.seed.js';
 import { stopOnBrokenWords } from '../src/modules/questions/check-words.js';
@@ -63,8 +62,6 @@ async function main(): Promise<void> {
     const parsed = raceTournamentDataSchema.safeParse(JSON.parse(bytes.toString('utf8')));
     if (!parsed.success) throw new Error(`${t.file}: ${parsed.error.issues.slice(0, 3).map((i) => `${i.path.join('.')} ${i.message}`).join('; ')}`);
     const data = parsed.data;
-    const gaps = raceLanguageGaps(data);
-    if (gaps.length) console.warn(`${t.file}: labels without a translation in ${gaps.join(', ')}`);
     if (data.release !== args.release || data.tournament.id !== t.tournament) throw new Error(`${t.file} holds ${data.release}/${data.tournament.id}`);
     return { tournament: t.tournament, sha, data };
   });

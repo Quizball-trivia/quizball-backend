@@ -235,7 +235,7 @@ export const GAME_TABLE = {
     name: 'Horserace', ids: { hq: 'football-race', room: 'football_race', cards: ['football-horserace'], reports: ['football-race'], tables: ['football_race_days', 'football_race_runs'] },
     duties: {
       writer: maker('draw'), facts: code('tests/hq/harness.days.checks.test.ts#holds the numbers and the names against our records', 'results of tournaments'), sense: notNeeded('a day is four teams over numbers: there is nothing to read, and code runs the race first'),
-      languages: place('scripts/football-race-seed-release.ts#const gaps = raceLanguageGaps(data)'), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
+      languages: place("src/modules/harness/harness.game-supply.ts#'Horserace', lang, count(*)"), refill: maker('draw'), alarm: STOCK, page: listed, reports: listed, typed: NOTHING_TYPED, undo: listed, stuck: ROOM,
     },
   },
   'odd-one-out': {

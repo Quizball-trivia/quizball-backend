@@ -1,11 +1,12 @@
 import { NameHolders } from '../../core/name-holders.js';
 import { letterCount, PackedTexts } from '../../core/packed-texts.js';
+import { config } from '../../core/config.js';
 import { finishIndex, inSlices, loadIndex, sortedByText, sortedRuns } from '../../core/index-build.js';
 import { currentFootballerNames, namesPending, namesSomeoneElseThan, scriptOf, type FootballerNames } from '../footballers/footballers.names.js';
 import { eachOnce, everyRecord, MISSPELT_MIN_FAME } from '../footballers/footballers.universe.js';
 import { EarIndex, earFor, isGeorgian } from '../name-reader/name-ear.js';
-import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, readName, readPartOfOne, type NameEntry, type NameList } from '../name-reader/name-reader.js';
-import { aliasKey, currentTeamNames, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
+import { farApart, farTeam, lettersOf, namedInPlace, nameList, namesReady, prepareNames, prepareSpellings, readName, readPartOfOne, spellingsReady, type NameEntry, type NameList } from '../name-reader/name-reader.js';
+import { aliasKey, currentTeamNames, isOtherSide, isTeamName, nameKey, teamWords, type TeamNames } from '../name-reader/name-teams.js';
 import { boundedTypoDistance, normalizeAnswer } from '../name-reader/name-text.js';
 import { isArabicText, normalizeNameArabic, isCyrillicText, isGreekText, normalizeName as normalizeLatin, normalizeNameCyrillic, normalizeNameGreek, normalizeTyped, surnameOf as surnameOfLatin, surnameOfCyrillicKey, surnameOfGreekKey, surnameOfKey as surnameOfLatinKey, typoBudget, withinEdits, withinOneEdit } from '../footballers/footballers.text.js';
 
@@ -917,6 +918,24 @@ export function boardReady(directory: Directory, board: object): boolean {
   return held !== undefined && namesReady(held.list);
 }
 
+/** A text typed in Latin letters is read against this board without building anything first; not before the footballers and the clubs are loaded. */
+export function boardPrepared(directory: Directory, board: object): boolean {
+  const names = currentFootballerNames();
+  const held = heldBoard(directory, board);
+  return names !== null && held !== undefined && spellingsReady(held.list, names) && isTeamName(NOBODY_TYPED) !== null;
+}
+const NOBODY_TYPED = 'zzorgo qwelt';
+/** Builds what `boardPrepared` asks for, with pauses. Nothing to do yet while the footballers or the clubs are not loaded. */
+export async function prepareBoardFully(directory: Directory, board: object, eids: () => readonly string[]): Promise<void> {
+  const names = currentFootballerNames();
+  if (!names?.rivals || isTeamName(NOBODY_TYPED) === null || boardPrepared(directory, board)) return;
+  await prepareBoard(directory, board, eids);
+  const held = heldBoard(directory, board);
+  if (held) await prepareSpellings(held.list, names);
+}
+/** The footballers and the clubs are there, so a board that is not prepared only has to be. */
+export const boardsCanBePrepared = (): boolean => Boolean(currentFootballerNames()?.rivals) && isTeamName(NOBODY_TYPED) !== null;
+
 const boardsBeingRead = new WeakMap<object, WeakMap<Directory, Promise<void>>>();
 /**
  * Reads the names of a long board ahead, with pauses, once for everybody who asks: the first text `readOnBoard` was
@@ -984,6 +1003,9 @@ function* keysByLength(maps: ReadonlyArray<ReadonlyMap<string, unknown>>): Gener
 function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
   const names = new Map<string, string[]>();
   const aliases = new Map<string, string[]>();
+  // An alias without its article, only for `near`: a text is compared without one.
+  const bare = new Map<string, string[]>();
+  const nearest = config.NAME_NEAREST_LISTED === 'on';
   const scripts = new Set<string>();
   let read = 0;
   for (const side of [directory, directory.russian, directory.greek, directory.arabic]) {
@@ -996,6 +1018,8 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           const held = map.get(key);
           if (!held) map.set(key, [eid]);
           else if (!held.includes(eid)) held.push(eid);
+          const plain = nearest && map === aliases ? nameKey(form) : key;
+          if (plain && plain !== key) bare.set(plain, [...(bare.get(plain) ?? []), eid]);
         }
       }
     }
@@ -1014,7 +1038,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
     const exact = held.filter((eid) => called(eid, text));
     return exact.length > 0 ? exact : held;
   };
-  const byLength = yield* keysByLength([names, aliases]);
+  const byLength = nearest ? yield* keysByLength([names, aliases, bare]) : new Map<number, Key[]>();
   return {
     holds: (text) => directory.namesakes(text).length > 0,
     all: (text) => [...(names.get(nameKey(text)) ?? []), ...(aliases.get(aliasKey(text)) ?? []), ...(aliases.get(nameKey(text)) ?? [])],
@@ -1029,7 +1053,7 @@ function* teamNamesSteps(directory: Directory): Generator<void, TeamNames> {
           if (farApart(letters, theirs, limit * 2)) continue;
           const distance = boundedTypoDistance(key, other, limit);
           if (distance > limit) continue;
-          for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? [])]) if (distance < (found.get(eid) ?? Infinity)) found.set(eid, distance);
+          for (const eid of [...(names.get(other) ?? []), ...(aliases.get(other) ?? []), ...(bare.get(other) ?? [])]) if (distance < (found.get(eid) ?? Infinity)) found.set(eid, distance);
         }
       }
       return [...found].map(([eid, distance]) => ({ eid, distance, fame: fame(eid) }));
@@ -1104,6 +1128,11 @@ function partOfOpenSlot(directory: Directory, slots: readonly ListedSlot[], foun
  */
 export function judge(directory: Directory, list: readonly ListedSlot[], found: ReadonlySet<number>, text: string, picked?: string | null, paid?: ReadonlySet<string>): Verdict {
   const own = judgeByDirectory(directory, list, found, text, picked, paid);
+  // "Dostrova B" is another side than Dostrova, whoever is on the list.
+  if (!picked && config.NAME_NEAREST_LISTED === 'on' && TEAM_KINDS.has(directory.kind)) {
+    const read = own.kind === 'right' || own.kind === 'repeat' ? [directory, directory.russian, directory.greek, directory.arabic].flatMap((side) => side?.entity(own.eid) ?? []) : [];
+    if (isOtherSide(text, read.flatMap((team) => [team.name, team.known, ...team.aliases]))) return read.length > 0 ? { kind: 'unknown' } : own;
+  }
   if (picked || own.kind === 'right') return own;
   const slots = eidsOf(list);
   const inPlace = (): Verdict | null => {

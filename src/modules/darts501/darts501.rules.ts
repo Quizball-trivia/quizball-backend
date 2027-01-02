@@ -342,7 +342,7 @@ function homographInCategory(board: Board, used: ReadonlySet<string>, text: stri
   const own = script.entity(there[0]);
   if (!key || !own) return null;
   // (Or the whole of the one name he has: "Sandero".)
-  const his = (config.NAME_NEAREST_LISTED === 'on' && normalize(own.name) === key) || [own.name, own.known, ...own.aliases].map(normalize).some((name) => name.includes(' ') && endsWithWords(name, key));
+  const his = (config.NAME_NEAREST_LISTED === 'on' && (normalize(own.name) === key || (normalize(own.known) === key && !own.known.trim().includes(' ')))) || [own.name, own.known, ...own.aliases].map(normalize).some((name) => name.includes(' ') && endsWithWords(name, key));
   return his && !meansAnotherEntry(board, text, there[0]) ? there[0] : null;
 }
 
@@ -456,8 +456,8 @@ function maybeAnother(board: Board, text: string, eid: string): boolean {
   const own = new Set([...words, ...words.map((_, i) => words.slice(i).join('')), compact(man.known)]);
   let distance = 1;
   while (distance < BOARD_MAX_SLIPS && ![...own].some((form) => withinEdits(key, form, distance))) distance += 1;
-  // As in the shared reader: he is in the category, so somebody as near is meant only when everybody knows him and far better.
-  const rival = config.NAME_NEAREST_LISTED === 'on' ? Math.max(NAME_RULES.household, man.fame * 2) : man.fame * DOMINANT_RATIO;
+  // As in the shared reader: he is in the category, so somebody as near is meant only when everybody knows him, and no less than him.
+  const rival = config.NAME_NEAREST_LISTED === 'on' ? Math.max(NAME_RULES.household, man.fame) : man.fame * DOMINANT_RATIO;
   return names.rivals(text, distance).some((other) => !own.has(other.form)
     && (other.distance < distance || key.length < SLIP_MIN_LETTERS - 1 || (names.player?.(other.pid)?.fame ?? 0) >= rival));
 }

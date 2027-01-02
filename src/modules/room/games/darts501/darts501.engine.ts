@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { config } from '../../../../core/config.js';
 import { d501CategorySchema, textIn, type D501Category, type D501Locale } from '../../../darts501/darts501.content.js';
 import { ambiguousChoices, D501, entriesOf, finishes, outs, readDart, type AmbiguousReason, type Board, type DartVerdict } from '../../../darts501/darts501.rules.js';
-import { boardReady } from '../../../tenable/tenable.identify.js';
+import { boardPrepared } from '../../../tenable/tenable.identify.js';
 import { shownName } from '../../../tenable/tenable.names.js';
 import type { RoomEngineStanding, RoomEngineState, RoomSeatChange } from '../../room.engine.js';
 
@@ -111,10 +111,10 @@ const boardOf = (content: Darts501Content, leg: number): Board => {
   return board;
 };
 /**
- * A text nobody knows is read against the category too, as in the solo daily, once its names are read (`hydrate` starts
- * that): never while the match is locked. Until then it stays free and not known, as it was.
+ * A text nobody knows is read against the category too, as in the solo daily, when its names are built already: nothing
+ * is built while the match is locked. Until then it stays free and not known, as it was.
  */
-const readAgainst = (board: Board): Board => (config.NAME_NEAREST_LISTED === 'on' && boardReady(board.directory, board.entries) ? { ...board, solo: true } : board);
+export const readAgainst = (board: Board): Board => (config.NAME_NEAREST_LISTED === 'on' && boardPrepared(board.directory, board.entries) ? { ...board, solo: true } : board);
 const usedOf = (s: Darts501State) => new Set(s.thrown.flatMap((d) => (d.e ? [d.e] : [])));
 
 /** A permutation of the seats from the seed (Fisher-Yates over a SHA-256 stream, with rejection): the same on every replica. */

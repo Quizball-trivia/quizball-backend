@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type postgres from 'postgres';
 import { z } from 'zod';
 import { COUNTRY_META, buildPlayerPreview } from '../src/modules/harness/harness.local-desk.pure.js';
+import { readBankQuestions, repeatsOf } from '../src/modules/harness/harness.repeats.js';
 import { LOCAL_DESK_LOAD_LOCK } from './local-desk-load.lib.js';
 
 // Questions made by hand, with their proof, from a private file onto the local desk's shelf (harness.local_desk_questions,
@@ -49,10 +50,21 @@ export type HandQuestion = z.infer<typeof questionSchema>;
 
 const stateSchema = z.enum(['passed', 'failed', 'not done']);
 const checkSchema = z.union([stateSchema, z.object({ state: stateSchema, by: line(80).optional(), note: line(400).optional() }).strict()]).transform((c) => (typeof c === 'string' ? { state: c } : c));
+/** `not_same_as`: the id of each question it looks like (the dry run names them), and why it is another fact. */
+const repeatSchema = z.union([stateSchema, z.object({ state: stateSchema, by: line(80).optional(), note: line(400).optional(), not_same_as: z.record(uuid, line(400)).optional() }).strict()]).transform((c): RepeatCheck => (typeof c === 'string' ? { state: c } : c));
 export type HandCheck = { state: 'passed' | 'failed' | 'not done'; by?: string; note?: string };
-/** The three that must have passed, and two more: what is not known of them is only shown, a no stops the question too. */
-const checksOfOne = z.object({ source: checkSchema, blind: checkSchema, language: checkSchema, country: checkSchema.optional(), repeat: checkSchema.optional() }).strict();
-export type HandChecks = { source: HandCheck; blind: HandCheck; language: HandCheck; country?: HandCheck; repeat?: HandCheck };
+/**
+ * The three that must have passed, and two more, of which a no stops the question too. What is not known of the country is only
+ * shown. The repeat has to be looked at before the import: whether the whole bank, the quiz pages too, asks the same fact
+ * already, and who looked.
+ */
+const checksOfOne = z.object({
+  source: checkSchema, blind: checkSchema, language: checkSchema, country: checkSchema.optional(),
+  repeat: repeatSchema.refine((c) => c.state !== 'not done', 'look first whether the bank asks the same fact already').refine((c) => c.state !== 'passed' || Boolean(c.by), 'say who looked for the same fact in the whole bank ("by")'),
+}).strict();
+export type RepeatCheck = HandCheck & { not_same_as?: Record<string, string> };
+/** `repeat` is missing on questions that came in before it had to be there: those stay as they are. */
+export type HandChecks = { source: HandCheck; blind: HandCheck; language: HandCheck; country?: HandCheck; repeat?: RepeatCheck };
 const DECIDE = ['source', 'blind', 'language'] as const;
 
 function read<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, raw: unknown, what: string): T {
@@ -168,6 +180,34 @@ const shelfOf = (tx: postgres.Sql, ids: string[]) => tx<Array<ShelfRow & { card:
     FROM harness.local_desk_questions q LEFT JOIN harness.local_desk_cards c ON c.question_id = q.id AND c.market = q.country AND c.challenge_type = 'moneyDrop' AND c.by_hand
    WHERE q.id = ANY(${tx.array(ids)}::uuid[])`;
 
+/**
+ * What the new ones look like, by the rule HQ counts repeats with: in the bank, on the shelf, and among themselves. It can be
+ * wrong, and it does not see every repeat, so it takes the place of nobody's look: whoever looked says for each of them, by its
+ * id, why it is another fact. Read by itself, before the import: nothing waits for it and nothing is locked.
+ */
+async function lookAlikes(sql: postgres.Sql, questions: readonly HandQuestion[], checks: ReadonlyMap<string, HandChecks>): Promise<Map<string, string[]>> {
+  const { fresh, asked } = await transaction(sql, false, async (tx) => {
+    const there = new Set((await shelfOf(tx, questions.map((q) => q.id))).map((r) => r.id));
+    const fresh = questions.filter((q) => !there.has(q.id));
+    if (!fresh.length) return { fresh, asked: [] };
+    // The whole bank: some 2 seconds, up to 7 when the database has to fetch it from disk.
+    await tx`SET LOCAL statement_timeout = '30s'`;
+    const shelf = await tx<Array<{ id: string; prompt: string; answer: string | null; createdAt: Date }>>`
+      SELECT d.id, d.prompt ->> 'en' AS prompt, (SELECT o -> 'text' ->> 'en' FROM jsonb_array_elements(d.options) o WHERE o ->> 'is_correct' = 'true' LIMIT 1) AS answer, d.created_at AS "createdAt"
+        FROM harness.local_desk_questions d WHERE d.game = 'moneyDrop' AND d.state <> 'refused' AND d.prompt ->> 'en' IS NOT NULL AND jsonb_typeof(d.options) = 'array'`;
+    return { fresh, asked: [...new Map([...shelf.map((q) => ({ ...q, answer: q.answer ?? '', createdAt: new Date(q.createdAt) })), ...await readBankQuestions(tx)].map((q) => [q.id, q])).values()] };
+  });
+  const key = new Map(fresh.map((q) => [q.id, q.key]));
+  const said = (a: string, b: string) => Boolean(checks.get(a)?.repeat?.not_same_as?.[b] ?? checks.get(b)?.repeat?.not_same_as?.[a]);
+  const out = new Map<string, string[]>();
+  for (const p of repeatsOf(fresh.map((q) => ({ id: q.id, prompt: q.content.prompt.en, answer: q.content.payload.options.find((o) => o.is_correct)!.text.en })), asked)) {
+    if (said(p.questionId, p.twinId) || checks.get(p.questionId)?.repeat?.state === 'failed') continue;
+    const twin = key.has(p.twinId) ? `${key.get(p.twinId)} (${p.twinId})` : p.twinId;
+    out.set(p.questionId, [...(out.get(p.questionId) ?? []), `${key.get(p.questionId)}: it looks like ${twin}, "${p.twinPrompt}". The same fact: leave it out. Another one: say why in its repeat check, "not_same_as": {"${p.twinId}": "why"}`]);
+  }
+  return out;
+}
+
 export interface ImportResult { added: string[]; same: string[]; rechecked: string[]; ready: number; open: number; failed: number }
 
 /**
@@ -179,6 +219,7 @@ export async function importQuestions(sql: postgres.Sql, questions: readonly Han
   const rows = questions.map((q) => rowsOf(q, checks.get(q.id)!, 0));
   const ids = questions.map((q) => q.id);
   const key = new Map(questions.map((q) => [q.id, q.key]));
+  const alike = await lookAlikes(sql, questions, checks);
   return transaction(sql, how.write, async (tx) => {
     const there = new Map((await shelfOf(tx, ids)).map((r) => [r.id, r]));
     const taken = await tx<Array<{ id: string; why: string }>>`
@@ -194,9 +235,10 @@ export async function importQuestions(sql: postgres.Sql, questions: readonly Han
       if (had && (!had.by_hand || !had.card)) trouble.push(`${key.get(shelf.id)}: its id is on the shelf without being one of these`);
       else if (had && contentOf(had) !== contentOf(shelf)) trouble.push(`${key.get(shelf.id)}: it is on the shelf with another text`);
     }
+    const added = rows.filter((r) => !there.has(r.shelf.id));
+    for (const r of added) trouble.push(...alike.get(r.shelf.id) ?? []);
     if (trouble.length) throw new Error(`Nothing is imported:\n  ${trouble.join('\n  ')}`);
 
-    const added = rows.filter((r) => !there.has(r.shelf.id));
     // In the order of the file, and before everything its country has, also what an import before this one put first.
     const first = new Map((await tx<Array<{ market: string; first: number }>>`SELECT market, min(sort_order)::int AS first FROM harness.local_desk_cards GROUP BY 1`).map((r) => [r.market, r.first]));
     for (const [i, { card }] of added.entries()) card.sort_order = Math.min(0, first.get(card.market) ?? 0) - added.length + i;
